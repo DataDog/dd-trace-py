@@ -96,6 +96,14 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
     Datadog::ProfilerStats stats;
     Datadog::ProcessStats process_stats;
     stats.add(Counter::copy_memory_error_count, 13);
+    stats.add(Counter::gc_gc_stats_time_us, 20);
+    stats.add(Counter::gc_get_objects_time_us, 21);
+    stats.add(Counter::gc_name_resolve_time_us, 22);
+    stats.add(Counter::gc_serialize_time_us, 23);
+    stats.add(Counter::gc_snapshot_count, 24);
+    stats.add(Counter::gc_snapshot_wall_time_us, 25);
+    stats.add(Counter::gc_survivor_update_time_us, 26);
+    stats.add(Counter::gc_type_scan_time_us, 27);
     stats.add(Counter::intern_failed_count, 17);
     stats.add(Counter::interpreter_walk_cycle_count, 14);
     stats.add(Counter::interpreter_walk_limit_count, 16);
@@ -129,6 +137,14 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
 
     const std::map<std::string, std::string> expected = {
         { "copy_memory_error_count", "13" },
+        { "gc_gc_stats_time_us", "20" },
+        { "gc_get_objects_time_us", "21" },
+        { "gc_name_resolve_time_us", "22" },
+        { "gc_serialize_time_us", "23" },
+        { "gc_snapshot_count", "24" },
+        { "gc_snapshot_wall_time_us", "25" },
+        { "gc_survivor_update_time_us", "26" },
+        { "gc_type_scan_time_us", "27" },
         { "intern_failed_count", "17" },
         { "interpreter_walk_cycle_count", "14" },
         { "interpreter_walk_limit_count", "16" },

@@ -304,6 +304,19 @@ Datadog::ProfilerStats::get_frame_stats() const
     return frame_stats;
 }
 
+void
+Datadog::ProfilerStats::add_gc_snapshot_timing(const GCSnapshotTiming& t)
+{
+    add(Counter::gc_snapshot_count);
+    add(Counter::gc_snapshot_wall_time_us, t.wall_us);
+    add(Counter::gc_gc_stats_time_us, t.gc_stats_us);
+    add(Counter::gc_get_objects_time_us, t.get_objects_us);
+    add(Counter::gc_type_scan_time_us, t.type_scan_us);
+    add(Counter::gc_survivor_update_time_us, t.survivor_update_us);
+    add(Counter::gc_name_resolve_time_us, t.name_resolve_us);
+    add(Counter::gc_serialize_time_us, t.serialize_us);
+}
+
 std::string
 Datadog::ProfilerStats::internal_metadata_json(const ProcessStats& process_stats,
                                                std::optional<size_t> serialize_failed_count) const
