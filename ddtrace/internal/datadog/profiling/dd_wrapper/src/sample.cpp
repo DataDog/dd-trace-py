@@ -116,7 +116,7 @@ Datadog::Sample::Sample(SampleType _type_mask, unsigned int _max_nframes)
     std::fill(values.begin(), values.end(), 0);
 
     // Initialize other state
-    locations.reserve(max_nframes + 1); // +1 for a "truncated frames" virtual frame
+    locations.reserve(DEFAULT_LOCATIONS_RESERVE);
 }
 
 void
@@ -144,6 +144,11 @@ Datadog::Sample::push_frame_impl(std::string_view name, std::string_view filenam
 void
 Datadog::Sample::push_frame_impl(function_id func_id, uint64_t address, int64_t line)
 {
+    // Never grow past max_nframes + 1 (the frame limit plus the omitted-frames
+    // indicator); plain doubling would overshoot it for deep stacks.
+    if (locations.size() == locations.capacity()) {
+        locations.reserve(std::min<size_t>(locations.capacity() * 2, static_cast<size_t>(max_nframes) + 1));
+    }
     locations.push_back({
       .mapping = nullptr, // No support for mappings in Python
       .function = func_id,
