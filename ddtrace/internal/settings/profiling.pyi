@@ -70,6 +70,7 @@ class ProfilingConfigMemory(DDConfig):
     enabled: bool
     events_buffer: int
     mem_domain_enabled: bool
+    max_frames: Optional[int]
 
 class ProfilingConfigHeap(DDConfig):
     parsed: ProfilingConfigHeap
@@ -105,6 +106,7 @@ stack_is_available: bool
 exception_failure_msg: str
 exception_is_available: bool
 
+def memory_max_frames(config: ProfilingConfig) -> int: ...
 def config_str(config: ProfilingConfig) -> str: ...
 def _is_python_embedded() -> bool: ...
 def _is_platform_supported() -> tuple[str, bool]: ...
