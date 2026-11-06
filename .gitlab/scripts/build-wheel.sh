@@ -2,10 +2,16 @@
 set -euo pipefail
 
 # Source helper functions
-source "$(dirname "$0")/build-wheel-helpers.sh"
-source "$(dirname "$0")/macos-wheel-cache.sh"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "${SCRIPT_DIR}/build-wheel-helpers.sh"
+source "${SCRIPT_DIR}/macos-wheel-cache.sh"
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  source "${SCRIPT_DIR}/setup-libclang-macos.sh"
+fi
 
 setup
+uv run --no-project python "${SCRIPT_DIR}/check-libclang.py"
 macos_cache_mode=$(macos_wheel_cache_mode)
 case "${macos_cache_mode}" in
   read) restore_macos_wheel_cache ;;
