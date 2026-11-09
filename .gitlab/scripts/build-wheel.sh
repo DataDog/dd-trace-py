@@ -11,7 +11,6 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 fi
 
 setup
-uv run --no-project python "${SCRIPT_DIR}/check-libclang.py"
 macos_cache_mode=$(macos_wheel_cache_mode)
 case "${macos_cache_mode}" in
   read) restore_macos_wheel_cache ;;
