@@ -37,6 +37,8 @@ from ._native import TraceBuffer as TraceBuffer
 from ._native import TraceExporter as TraceExporter
 from ._native import TraceExporterBuilder as TraceExporterBuilder
 from ._native import config as config
+from ._native import decode_pathway_b64 as decode_pathway_b64
+from ._native import encode_pathway_b64 as encode_pathway_b64
 from ._native import fnv1_64 as fnv1_64
 from ._native import generate_128bit_trace_id as generate_128bit_trace_id
 from ._native import list_distributions as list_distributions
