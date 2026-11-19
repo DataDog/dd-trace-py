@@ -58,8 +58,7 @@ def _extract_conn_tags(client: Any) -> dict[str, Any]:
     elif hasattr(client, "addresses"):
         # pylibmc
         # FIXME[matt] should we memoize this?
-        # The pylibmc address parser is not annotated yet.
-        addrs = parse_addresses(client.addresses)  # type: ignore[no-untyped-call]
+        addrs = parse_addresses(client.addresses)
         if addrs:
             _, host, port, _ = addrs[0]
             tags[net.TARGET_PORT] = port

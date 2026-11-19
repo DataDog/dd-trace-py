@@ -1,5 +1,5 @@
+from collections.abc import Generator
 from collections.abc import Iterable
-from collections.abc import Iterator
 from contextlib import AbstractContextManager
 from contextlib import contextmanager
 import random
@@ -157,7 +157,7 @@ class TracedClient(ObjectProxy):
                 span._set_attribute(db.ROWCOUNT, 1 if result else 0)
             elif method_name == "gets":
                 # returns a tuple object that may be (None, None)
-                get_result: tuple[Any, Any] = result
+                get_result = cast(tuple[Any, Any], result)
                 span._set_attribute(
                     db.ROWCOUNT, 1 if isinstance(result, Iterable) and len(get_result) > 0 and get_result[0] else 0
                 )
@@ -183,7 +183,7 @@ class TracedClient(ObjectProxy):
             return result
 
     @contextmanager
-    def _no_span(self) -> Iterator[None]:
+    def _no_span(self) -> Generator[None, None, None]:
         yield None
 
     def _span(self, cmd_name: str) -> AbstractContextManager[Optional[Span]]:
