@@ -1312,14 +1312,18 @@ class HTTPPropagator:
             if config._propagation_extract_first:
                 # loop through the extract propagation styles specified in order, return whatever context we get first
                 for prop_style in config._propagation_style_extract:
+                    # baggage is handled separately
+                    if prop_style == _PROPAGATION_STYLE_BAGGAGE:
+                        continue
                     propagator = _PROP_STYLES[prop_style]
-                    context = propagator._extract(normalized_headers)
-                    style = prop_style
-                    if context:
+                    extracted_context = propagator._extract(normalized_headers)
+                    if extracted_context:
+                        context = extracted_context
+                        style = prop_style
                         _record_http_telemetry("context_header_style.extracted", prop_style)
-                    if config._propagation_http_baggage_enabled is True:
-                        _attach_baggage_to_context(normalized_headers, context)
-                    break
+                        if config._propagation_http_baggage_enabled is True:
+                            _attach_baggage_to_context(normalized_headers, context)
+                        break
 
             # loop through all extract propagation styles
             else:
