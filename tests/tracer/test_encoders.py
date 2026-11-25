@@ -1367,3 +1367,44 @@ def test_v05_string_table_overflow_mid_trace_and_dd_origin_roll_back_cleanly():
     ref = MsgpackEncoderV05(1 << 16, 1 << 16)
     ref.put([first])
     assert encoder.encode() == ref.encode()
+
+
+def test_v05_dd_origin_overflow_propagates_and_rolls_back():
+    # Empty buffer + oversized dd_origin raises BufferItemTooLarge without unraisable error.
+    empty_encoder = MsgpackEncoderV05(256, 256)
+    huge_origin_span = Span("op", service="svc", resource="res", context=Context(dd_origin="o" * 300))
+    huge_origin_span.finish()
+    with pytest.raises(BufferItemTooLarge) as exc_info:
+        empty_encoder.put([huge_origin_span])
+    assert isinstance(exc_info.value.args[0], int)
+    assert exc_info.value.args[0] > 256
+    assert len(empty_encoder) == 0
+
+    # Non-empty buffer + dd_origin fitting max_item_size raises BufferFull and preserves prior trace.
+    first = Span("first", service="svc", resource="res")
+    first.set_tag("t1", "a" * 200)
+    first.finish()
+
+    encoder = MsgpackEncoderV05(360, 360)
+    encoder.put([first])
+    assert len(encoder) == 1
+
+    overflow_origin_span = Span("second", service="svc", resource="res", context=Context(dd_origin="o" * 180))
+    overflow_origin_span.finish()
+    with pytest.raises(BufferFull) as exc_info:
+        encoder.put([overflow_origin_span])
+    assert isinstance(exc_info.value.args[0], int)
+    assert exc_info.value.args[0] > 0
+    assert len(encoder) == 1
+
+    ref = MsgpackEncoderV05(1 << 16, 1 << 16)
+    ref.put([first])
+    assert encoder.encode() == ref.encode()
+
+    # Empty dd_origin maps to string table index 0 (NULL pointer) and must still succeed under except? NULL.
+    empty_origin_span = Span("ok", service="svc", resource="res", context=Context(dd_origin=""))
+    empty_origin_span.finish()
+    empty_encoder.put([empty_origin_span])
+    [(payload, num_traces)] = empty_encoder.encode()
+    assert num_traces == 1
+    assert decode(payload)[0][0][1] == b"ok"

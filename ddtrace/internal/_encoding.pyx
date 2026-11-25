@@ -530,7 +530,7 @@ cdef class MsgpackEncoderBase(BufferedEncoder):
         """Return internal buffer."""
         return self.pk.buf + self._update_array_len()
 
-    cdef void * get_dd_origin_ref(self, str dd_origin):
+    cdef void * get_dd_origin_ref(self, str dd_origin) except? NULL:
         raise NotImplementedError()
 
     cdef inline int _pack_trace(self, list trace) except? -1:
@@ -654,7 +654,7 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
             finally:
                 self._reset_buffer()
 
-    cdef void * get_dd_origin_ref(self, str dd_origin):
+    cdef void * get_dd_origin_ref(self, str dd_origin) except? NULL:
         return string_to_buff(dd_origin)
 
     cdef inline int _pack_links(self, list span_links):
@@ -1138,7 +1138,7 @@ cdef class MsgpackEncoderV05(MsgpackEncoderBase):
         string = truncate_string(string)
         return msgpack_pack_uint32(&self.pk, self._st._index(string))
 
-    cdef void * get_dd_origin_ref(self, str dd_origin):
+    cdef void * get_dd_origin_ref(self, str dd_origin) except? NULL:
         return <void *> <size_t> self._st._index(dd_origin)
 
     cdef int pack_span(self, object span, unsigned long long trace_id_64bits, void *dd_origin) except? -1:
