@@ -2043,6 +2043,55 @@ def test_writer_reuse_connections_false():
         assert writer._conn is conn
 
 
+def test_native_writer_v05_string_table_overflow_drops_cleanly():
+    statsd = mock.Mock()
+    with override_global_config(dict(_health_metrics_enabled=True)):
+        writer = NativeWriter(
+            "http://asdf:1234",
+            api_version="v0.5",
+            buffer_size=400,
+            max_payload_size=400,
+            dogstatsd=statsd,
+            sync_mode=True,
+        )
+        try:
+            client = writer._clients[0]
+            first = Span("first", service="svc", resource="res")
+            first.set_tag("t1", "a" * 200)
+            first.finish()
+            writer._write_with_client(client, [first])
+
+            # Second trace overflows the v0.5 string table while fitting in max_item_size.
+            second = Span("second", service="svc", resource="res")
+            second.set_tag("t2", "b" * 200)
+            second.finish()
+            writer._write_with_client(client, [second])
+
+            # Third trace's single tag exceeds max_item_size and overflows the string table.
+            huge = Span("huge", service="svc", resource="res")
+            huge.set_tag("big", "x" * 600)
+            huge.finish()
+            writer._write_with_client(client, [huge])
+
+            assert len(client.encoder) == 1
+            encoded = client.encoder.encode()
+            assert len(encoded) == 1
+            assert encoded[0][1] == 1
+        finally:
+            writer.shutdown_exporter()
+
+    statsd.distribution.assert_has_calls(
+        [
+            mock.call("datadog.%s.buffer.accepted.traces" % writer.STATSD_NAMESPACE, 1, tags=None),
+            mock.call("datadog.%s.buffer.dropped.traces" % writer.STATSD_NAMESPACE, 1, tags=["reason:full"]),
+            mock.call("datadog.%s.buffer.dropped.bytes" % writer.STATSD_NAMESPACE, AnyInt(), tags=["reason:full"]),
+            mock.call("datadog.%s.buffer.dropped.traces" % writer.STATSD_NAMESPACE, 1, tags=["reason:t_too_big"]),
+            mock.call("datadog.%s.buffer.dropped.bytes" % writer.STATSD_NAMESPACE, AnyInt(), tags=["reason:t_too_big"]),
+        ],
+        any_order=True,
+    )
+
+
 @pytest.mark.subprocess(env=dict(DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED="true"))
 def test_trace_with_128bit_trace_ids():
     """Ensure 128bit trace ids are correctly encoded"""
