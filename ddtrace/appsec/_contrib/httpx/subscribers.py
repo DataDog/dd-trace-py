@@ -12,6 +12,7 @@ from ddtrace.appsec._asm_request_context import open_rasp_subcontext_scope
 from ddtrace.appsec._asm_request_context import should_analyze_body_response
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._rasp import get_rasp_capability
+from ddtrace.appsec._utils import downstream_headers
 from ddtrace.contrib._events.http_client import HttpClientEvents
 from ddtrace.contrib._events.http_client import HttpClientRequestEvent
 from ddtrace.contrib._events.http_client import HttpClientSendEvent
@@ -60,7 +61,7 @@ class AppSecHttpxRequestContextSubscriber(ContextSubscriber[HttpClientRequestEve
 
         addresses: dict[str, Any] = {
             "DOWN_RES_STATUS": str(event.response_status_code),
-            "DOWN_RES_HEADERS": event.response_headers,
+            "DOWN_RES_HEADERS": downstream_headers(event.response_headers),
         }
 
         if ctx.get_item(APPSEC_SSRF_ANALYZE_BODY_KEY):
@@ -89,7 +90,7 @@ class AppSecHttpxSingleRequestContextSubscriber(ContextSubscriber[HttpClientSend
         addresses = {
             EXPLOIT_PREVENTION.ADDRESS.SSRF: ctx.event.request_url,
             "DOWN_REQ_METHOD": ctx.event.request_method,
-            "DOWN_REQ_HEADERS": ctx.event.request_headers,
+            "DOWN_REQ_HEADERS": downstream_headers(ctx.event.request_headers),
         }
 
         analyze_body = ctx.find_item(APPSEC_SSRF_ANALYZE_BODY_KEY)
@@ -130,7 +131,7 @@ class AppSecHttpxSingleRequestContextSubscriber(ContextSubscriber[HttpClientSend
 
         addresses = {
             "DOWN_RES_STATUS": str(status),
-            "DOWN_RES_HEADERS": ctx.event.response_headers,
+            "DOWN_RES_HEADERS": downstream_headers(ctx.event.response_headers),
         }
 
         call_waf_callback(

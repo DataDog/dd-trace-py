@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where API security rules for outgoing HTTP requests,
+    such as the redirect detection rules, matched header names only when the application or the
+    remote server used the exact casing the rule expected. Header names of outgoing requests and
+    their responses are now always reported in lowercase, consistent with other Datadog tracers.

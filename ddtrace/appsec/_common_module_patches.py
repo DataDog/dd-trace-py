@@ -1,11 +1,9 @@
 from collections.abc import Collection
-from collections.abc import Iterable
 import io
 import json
 from types import TracebackType
 from typing import Any
 from typing import Optional
-from typing import Union
 from urllib.parse import urlsplit
 from urllib.parse import urlunparse
 import weakref
@@ -33,6 +31,9 @@ from ddtrace.appsec._contrib.webbrowser.patch import unpatch as unpatch_webbrows
 from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._rasp import _must_block
 from ddtrace.appsec._rasp import get_rasp_capability
+from ddtrace.appsec._utils import DownstreamHeaders
+from ddtrace.appsec._utils import downstream_headers
+from ddtrace.appsec._utils import downstream_headers_from_pairs
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.logger import get_logger
@@ -100,20 +101,6 @@ def unpatch_common_modules():
 
     log.debug("Unpatching common modules subprocess, builtins and urllib.request")
     _is_patched = False
-
-
-def _build_headers(lst: Iterable[tuple[str, str]]) -> dict[str, Union[str, list[str]]]:
-    res: dict[str, Union[str, list[str]]] = {}
-    for a, b in lst:
-        if a in res:
-            v = res[a]
-            if isinstance(v, str):
-                res[a] = [v, b]
-            else:
-                v.append(b)
-        else:
-            res[a] = b
-    return res
 
 
 def _parse_http_response_body(response):
@@ -259,7 +246,7 @@ class _SsrfOpenerDirectorOpen(_ScopedRaspContext):
                 if response.__class__.__name__ == "HTTPResponse" and not (300 <= response.status < 400):
                     addresses = {
                         "DOWN_RES_STATUS": str(response.status),
-                        "DOWN_RES_HEADERS": _build_headers(response.getheaders()),
+                        "DOWN_RES_HEADERS": downstream_headers_from_pairs(response.getheaders()),
                     }
                     if self.get("use_body"):
                         addresses["DOWN_RES_BODY"] = _parse_http_response_body(response)
@@ -288,7 +275,7 @@ class _SsrfOpenerDirectorOpen(_ScopedRaspContext):
                     except Exception:
                         status_code = None
                     try:
-                        response_headers = _build_headers(http_error.headers.items())
+                        response_headers = downstream_headers_from_pairs(http_error.headers.items())
                     except Exception:
                         response_headers = None
                     if status_code is not None or response_headers is not None:
@@ -364,7 +351,7 @@ class _SsrfHttpConnectionRequest(_RaspContext):
             frame_locals = self._locals()
             method = frame_locals.get("method")
             body: Any = frame_locals.get("body")
-            headers = frame_locals.get("headers", {})
+            headers = _downstream_request_headers(frame_locals.get("headers"))
             if not _carries_a_host(full_url):
                 # An enclosing republish can shadow the outer client's absolute URL with just the
                 # request path, and SSRF cannot be judged without a host. See APPSEC-70046.
@@ -374,7 +361,7 @@ class _SsrfHttpConnectionRequest(_RaspContext):
                 "DOWN_REQ_METHOD": method,
                 "DOWN_REQ_HEADERS": headers,
             }
-            content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
+            content_type = headers.get("content-type", None)
             if use_body and content_type == "application/json":
                 try:
                     addresses["DOWN_REQ_BODY"] = json.loads(body)
@@ -414,7 +401,7 @@ class _SsrfHttpConnectionGetresponse(WrappingContext):
                     # api10 for redirected response status and headers in urllib
                     addresses = {
                         "DOWN_RES_STATUS": str(status),
-                        "DOWN_RES_HEADERS": _build_headers(response.getheaders()),
+                        "DOWN_RES_HEADERS": downstream_headers_from_pairs(response.getheaders()),
                     }
                     call_waf_callback(addresses, rule_type=EXPLOIT_PREVENTION.TYPE.SSRF_RES)
         except Exception:
@@ -422,9 +409,9 @@ class _SsrfHttpConnectionGetresponse(WrappingContext):
         return super().__return__(response)
 
 
-def _parse_headers_urllib3(headers):
+def _downstream_request_headers(headers: Any) -> DownstreamHeaders:
     try:
-        return dict(headers)
+        return downstream_headers(headers)
     except Exception:
         return {}
 
@@ -498,13 +485,13 @@ class _SsrfUrllib3MakeRequest(_ScopedRaspContext):
         # hook, which cannot be told apart from a hop; one from any other client's hooks gets its own.
         open_rasp_subcontext_scope(SsrfLayer.URLLIB3, inherit_from=(SsrfLayer.REQUESTS, SsrfLayer.URLLIB3))
 
-        headers = _parse_headers_urllib3(self._arg("headers", {}))
+        headers = _downstream_request_headers(self._arg("headers"))
         addresses = {
             EXPLOIT_PREVENTION.ADDRESS.SSRF: full_url,
             "DOWN_REQ_METHOD": self._arg("method"),
             "DOWN_REQ_HEADERS": headers,
         }
-        content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
+        content_type = headers.get("content-type", None)
         if core.find_item("use_body", False) and content_type == "application/json":
             try:
                 addresses["DOWN_REQ_BODY"] = json.loads(self._arg("body"))
@@ -578,8 +565,9 @@ class _AiohttpRaspRequest:
 _aiohttp_pending_bodies: "weakref.WeakKeyDictionary[Any, tuple[Any, Any]]" = weakref.WeakKeyDictionary()
 
 
-def _aiohttp_headers(headers: Any) -> dict[str, Union[str, list[str]]]:
-    return _build_headers((key.lower(), value) for key, value in headers.items())
+def _aiohttp_headers(headers: Any) -> DownstreamHeaders:
+    # A multi-value mapping: items() yields each repeated header on its own.
+    return downstream_headers_from_pairs(headers.items())
 
 
 def _aiohttp_request_body(req: Any) -> Optional[bytes]:
@@ -739,7 +727,7 @@ def wrapped_request_D8CB81E472AF98A2(
                     if response.__class__.__name__ == "Response" and not (300 <= response.status_code < 400):
                         addresses = {
                             "DOWN_RES_STATUS": str(response.status_code),
-                            "DOWN_RES_HEADERS": dict(response.headers),
+                            "DOWN_RES_HEADERS": downstream_headers(response.headers),
                         }
                         if use_body:
                             try:
