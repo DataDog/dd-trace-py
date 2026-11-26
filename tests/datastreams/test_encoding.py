@@ -1,6 +1,9 @@
+import random
+
 from ddtrace.internal.datastreams.encoding import decode_var_int_64
 from ddtrace.internal.datastreams.encoding import encode_var_int_64
 from ddtrace.internal.datastreams.processor import DataStreamsProcessor
+from ddtrace.internal.datastreams.processor import _var_int_64_len
 
 
 def test_encoding():
@@ -52,3 +55,13 @@ def test_pathway_failed_decoding():
         processor.decode_pathway(data)
         processor.set_checkpoint(["direction:in", "type:kafka", "topic:topic1"])
         processor.set_checkpoint(["direction:out", "type:kafka", "topic:topic2"])
+
+
+def test_var_int_64_len_matches_encoding():
+    values = [0, 1, -1]
+    for bits in range(1, 72):
+        values.extend((2**bits - 1, 2**bits, 2**bits + 1, -(2**bits) + 1, -(2**bits), -(2**bits) - 1))
+    rng = random.Random(1234)
+    values.extend(rng.randrange(-(2**64), 2**64) for _ in range(1000))
+    for v in values:
+        assert _var_int_64_len(v) == len(encode_var_int_64(v)), v

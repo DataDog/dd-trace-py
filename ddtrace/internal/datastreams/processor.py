@@ -33,6 +33,7 @@ from ..hostname import get_hostname
 from ..logger import get_logger
 from ..native._msgpack import packb
 from ..periodic import PeriodicService
+from .encoding import MAX_VAR_LEN_64
 from .encoding import decode_var_int_64
 from .encoding import encode_var_int_64
 from .schemas.schema_builder import SchemaBuilder
@@ -180,19 +181,17 @@ class DataStreamsProcessor(PeriodicService):
             return
 
         now_ns = int(now_sec * 1e9)
+        aggr_key = (",".join(edge_tags), hash_value, parent_hash)
 
         with self._lock:
             # Checked under the lock so no recording lands after go_dormant()'s flush.
             if self._dormant:
                 return
             # Align the span into the corresponding stats bucket
-            bucket_time_ns = now_ns - (now_ns % self._bucket_size_ns)
-            aggr_key = (",".join(edge_tags), hash_value, parent_hash)
-            stats = self._buckets[bucket_time_ns].pathway_stats[aggr_key]
+            stats = self._buckets[now_ns - (now_ns % self._bucket_size_ns)].pathway_stats[aggr_key]
             stats.full_pathway_latency.add(full_pathway_latency_sec)
             stats.edge_latency.add(edge_latency_sec)
             stats.payload_size.add(payload_size)
-            self._buckets[bucket_time_ns].pathway_stats[aggr_key] = stats
 
     def track_kafka_produce(self, topic, partition, offset, now_sec, cluster_id=""):
         now_ns = int(now_sec * 1e9)
@@ -415,7 +414,7 @@ class DataStreamsProcessor(PeriodicService):
         if "direction:out" in tags:
             # Add the header for this now, as the callee doesn't have access
             # when producing
-            payload_size += len(ctx.encode_b64()) + len(PROPAGATION_KEY_BASE_64)
+            payload_size += _pathway_b64_len(ctx) + len(PROPAGATION_KEY_BASE_64)
         ctx.set_checkpoint(tags, now_sec=now_sec, payload_size=payload_size, span=span)
         return ctx
 
@@ -433,6 +432,20 @@ class DataStreamsProcessor(PeriodicService):
 
     def get_schema(self, schema_name, iterator):
         return SchemaBuilder.get_schema(schema_name, iterator)
+
+
+def _var_int_64_len(v: int) -> int:
+    """Length of encode_var_int_64(v), which emits at most MAX_VAR_LEN_64 + 1 bytes."""
+    zigzag = (v >> 63) ^ (v << 1)
+    return min(max(1, (zigzag.bit_length() + 6) // 7), MAX_VAR_LEN_64 + 1)
+
+
+def _pathway_b64_len(ctx: DataStreamsCtx) -> int:
+    """Length of ctx.encode_b64() (8 hash bytes and two varints, base64-encoded), computed without encoding."""
+    encoded_len = (
+        8 + _var_int_64_len(int(ctx.pathway_start_sec * 1e3)) + _var_int_64_len(int(ctx.current_edge_start_sec * 1e3))
+    )
+    return 4 * ((encoded_len + 2) // 3)
 
 
 class DataStreamsCtx:
