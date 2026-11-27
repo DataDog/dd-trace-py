@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Code Security: Fixes an issue where sensitive values in vulnerability evidence remain
+    unredacted when user input overlaps a sensitive value or is shared across multiple
+    vulnerabilities in the same request.
