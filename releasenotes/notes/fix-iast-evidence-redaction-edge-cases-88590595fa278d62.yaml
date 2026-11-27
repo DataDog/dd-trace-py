@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Code Security: Fixes evidence redaction gaps and quadratic regex scanning for PostgreSQL
+    dollar-quoted, escape-string, and unterminated SQL literals and comments, unterminated SQL
+    block comments, and URL query strings.
