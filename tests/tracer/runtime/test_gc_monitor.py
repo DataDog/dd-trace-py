@@ -10,6 +10,7 @@ from types import FrameType
 from typing import Any
 from typing import Callable
 from typing import Optional
+import weakref
 
 import pytest
 
@@ -229,12 +230,15 @@ def test_clears_reuse_the_start_list() -> None:
     assert starts == [0, 0, 0]
 
 
-def test_fork_resets_the_plain_lock_in_place_before_other_child_hooks() -> None:
+def test_fork_resets_the_plain_lock_in_place_before_other_child_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
     """A fork can happen while another thread holds the lock, so the child must not inherit it held.
 
     The lock is plain, because _on_gc takes it on every collection. The child resets it from a wrapper hook,
     which runs before the regular after-fork hooks, reset() among them, that take it.
     """
+    # This runs the child-side reset in the test process, so keep it to this test's monitor: monitors left over
+    # from other tests can hold a test double instead of a real lock, or a lock that another thread holds.
+    monkeypatch.setattr(gc_monitor, "_monitors_with_plain_locks", weakref.WeakSet())
     monitor: GCPauseMonitor = GCPauseMonitor()
     lock: Any = monitor._lock
     assert not isinstance(lock, forksafe.ResetObject)
