@@ -16,6 +16,7 @@ import pytest
 
 from ddtrace.internal import forksafe
 from ddtrace.internal.runtime import gc_monitor
+from ddtrace.internal.runtime import metric_collectors
 from ddtrace.internal.runtime.constants import GC_PAUSE_MAX
 from ddtrace.internal.runtime.constants import GC_PAUSE_TIME
 from ddtrace.internal.runtime.constants import GC_RUNTIME_METRICS
@@ -954,6 +955,29 @@ def test_runtime_metrics_flush_does_not_wait_for_a_lock_left_held() -> None:
     metrics: dict[str, Any] = dict(collected[0])
     assert metrics[GC_PAUSE_TIME] == 0
     assert metrics[GC_PAUSE_MAX] == 0
+
+
+def test_runtime_metrics_keeps_other_references_when_acquire_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """acquire() gives up on a lock left held before it takes a reference, so the collector must not release one."""
+    monitor: GCPauseMonitor = GCPauseMonitor()
+    monkeypatch.setattr(metric_collectors, "gc_pause_monitor", lambda: monitor)
+    monkeypatch.setattr(gc_monitor, "_HELD_LOCK_TIMEOUT_S", 0.01)
+    # Another holder, such as the profiler.
+    monitor.acquire()
+    try:
+        monitor._lock.acquire()
+        try:
+            collector: GCRuntimeMetricCollector = GCRuntimeMetricCollector()
+        finally:
+            monitor._lock.release()
+        # The next section applies any release queued while the lock was held.
+        monitor.snapshot_and_reset()
+
+        assert not collector.enabled
+        assert collector._monitor is None
+        assert monitor._refcount == 1
+    finally:
+        monitor.release()
 
 
 class _InjectedError(Exception):
