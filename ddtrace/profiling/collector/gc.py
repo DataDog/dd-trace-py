@@ -3,6 +3,7 @@ from __future__ import annotations
 import _thread
 import gc
 import logging
+import sys
 import time
 from typing import Any
 from typing import Callable
@@ -107,7 +108,8 @@ class GCCollector(collector.Collector):
             if pause_event_threshold_ms is not None
             else config.gc_time.pause_event_threshold_ms
         )
-        self._event_threshold_ns: int = int(threshold_ms * 1_000_000)
+        # The setting accepts inf: then no pause is long enough to get a sample of its own.
+        self._event_threshold_ns: int = int(min(threshold_ms * 1_000_000, sys.maxsize))
         # A plain lock, not forksafe.Lock(): _on_pause takes it on every collection, and
         # the forksafe proxy makes each acquire and release many times slower. Created
         # once: a restart that replaced it would leave a caller between its acquire and

@@ -399,6 +399,18 @@ def test_pause_event_threshold_from_config(monkeypatch: pytest.MonkeyPatch) -> N
     assert GCCollector(pause_event_threshold_ms=2.5)._event_threshold_ns == 2_500_000
 
 
+def test_infinite_pause_event_threshold_keeps_every_pause_in_the_totals(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DD_PROFILING_GC_TIME_PAUSE_EVENT_THRESHOLD_MS", "inf")
+    threshold_ms: float = ProfilingConfig().gc_time.pause_event_threshold_ms
+    assert threshold_ms == float("inf")
+    col: GCCollector = _make_isolated_collector(pause_event_threshold_ms=threshold_ms)
+    col._on_pause(2, 60_000_000_000)
+
+    assert col._event_count == 0
+    assert col._pause_count[2] == 1
+    assert col._pause_total_ns[2] == 60_000_000_000
+
+
 def test_on_pause_does_not_grow_event_buffers() -> None:
     """GC callback must write into the preallocated ring, not append/allocate lists."""
     col: GCCollector = _make_isolated_collector(pause_event_threshold_ms=1.0)
