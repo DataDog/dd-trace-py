@@ -10,19 +10,30 @@ to a record file. The test process merges the record into that context.
 A process forked from the test process or from a child records the lines it runs from the fork
 on, for the context that ran the fork (start_forked_record()): the lines run before the fork are
 in its parent's record. It writes them however it ends: at exit, through os._exit(), and on
-SIGTERM or SIGHUP unless the signal is ignored. A thread that ends the process while another
-writes the record waits for it, up to two seconds.
+SIGTERM unless the signal is ignored or handled outside Python. A thread that ends the process
+while another writes the record waits for it, up to two seconds.
 
 A multiprocessing child writes its record when its run ends instead, at the end of
 BaseProcess._bootstrap, for the context that started the process (run_process()): fork and
-forkserver children leave through os._exit(), which skips atexit, and Pool.terminate() ends its
-workers with SIGTERM. SIGTERM can also end a spawn child before its run starts, while it
+forkserver children leave through os._exit(), which skips atexit, and Process.terminate() ends a
+child with SIGTERM. SIGTERM can also end a spawn child before its run starts, while it
 unpickles its process, which imports the modules the target needs: the child then writes its
 record for the context named at its start (start()), as its Process object is not unpickled yet.
 The handler that writes the record is set when the unpickling starts, after the child's start-up
 hooks (sitecustomize, usercustomize): a hook that handles SIGTERM only while the signal has its
 default action still does, and the record's handler passes the signal on to it. Code that the
 unpickling or the run imports or runs finds the record's handler in place instead.
+
+A worker of a multiprocessing pool also writes its record before it sends each result, when it
+ran lines since its last record. Pool.terminate(), which leaving a with block on a pool calls,
+sends SIGTERM to the workers and waits for each to end. CPython runs a Python signal handler only
+between bytecodes, so a worker whose handler is a Python function can miss the signal for good
+when it arrives just as the worker blocks waiting for its next task, and the pool waits forever.
+A pool worker that had no Python handler for SIGTERM keeps the action it had, by default the one
+that ends it at once, and loses the lines of a task that terminate() cuts short. Another process
+can miss the signal the same way when it arrives as the process blocks: on Linux, where the
+record's handler replaced the default action, a watchdog in the collector ends the process as that
+action would, without its record, if the handler has not started 100 ms after the signal.
 
 Each record holds the lines run since the process last wrote one, so a process that writes more
 than one, as when a signal handler lets it go on, reports each line once.
@@ -33,11 +44,13 @@ which skip sitecustomize; another Python version or build than the test process'
 is not forked and exits through os._exit() or a signal, except a multiprocessing child that
 SIGTERM ends once its run started and a spawn child that SIGTERM ends while it unpickles its
 process, unless its run replaced the SIGTERM handler without calling the one before; a forked
-process that calls an os._exit() bound before following started, or that a signal handler set
-after its fork ends without calling the one before; what a forked process runs in the exit
-handlers registered before its fork; a process that a multiprocessing fork server forks, outside
-its run; children still running when the test session ends; a file outside the workspace that
-is a link to a file in it.
+process that a signal other than SIGTERM ends, that calls an os._exit() bound before following
+started, or that a SIGTERM handler set after its fork ends without calling the one before; what
+a forked process runs in the exit handlers registered before its fork; the lines a pool worker
+without a Python SIGTERM handler runs after its last result, when SIGTERM ends it; a process the
+SIGTERM watchdog ends because its handler did not start in time; a process that
+a multiprocessing fork server forks, outside its run; children still running when the test
+session ends; a file outside the workspace that is a link to a file in it.
 """
 
 from __future__ import annotations
@@ -73,8 +86,6 @@ _startup_record: _ProcessRecord | None = None
 _start_pid = 0
 # The record of this process when it is a forked process.
 _forked: _ForkedRecord | None = None
-# The handlers that _on_signal passes SIGTERM and SIGHUP on to, in a forked process.
-_signal_handlers: dict[int, Any] = {}
 # The os._exit that _exit_with_record replaced.
 _original_exit: Any = None
 
@@ -199,7 +210,8 @@ def _write_record(linecov: Any, directory: str, owner: int) -> None:
     # Through the posix module: the child's program may have left the os functions and open patched
     # (pyfakefs, mock) by the time it exits.
     try:
-        files = linecov.union()
+        # Taken in one step: other threads run while the record is written.
+        files = linecov.take()
         if not files:
             return
         import marshal
@@ -215,7 +227,6 @@ def _write_record(linecov: Any, directory: str, owner: int) -> None:
         finally:
             posix.close(fd)
         posix.replace(temporary, directory + "/" + name + ".rec")
-        linecov.forget()
         # A process forked from the test process does not map the state file; mapping it again
         # where it is mapped costs a few system calls.
         linecov.share_state(directory + "/state")
@@ -258,12 +269,15 @@ class _ProcessRecord:
             import signal
 
             previous = signal.getsignal(signal.SIGTERM)
-            if replacing is not None and previous == replacing.on_sigterm:
+            if replacing is not None and _is_record_handler(previous, replacing):
                 previous = replacing.previous
-            # An ignored signal ends nothing, and a handler set outside Python stays.
-            if previous is signal.SIG_DFL or callable(previous):
+            # An ignored signal ends nothing, and a handler set outside Python stays, even one the
+            # signal module reports as SIG_DFL.
+            if callable(previous) or (_is_default_action(previous) and self.linecov.sigterm_has_default_action()):
                 self.previous = previous
                 signal.signal(signal.SIGTERM, self.on_sigterm)
+                if _is_default_action(_action_before_coverage(previous)):
+                    self.linecov.arm_sigterm_watchdog(True)
         except Exception:  # nosec: not the main thread
             pass
         if replacing is not None:
@@ -279,6 +293,7 @@ class _ProcessRecord:
             self.writing = False
 
     def on_sigterm(self, signum: int, frame: Any) -> None:
+        self.linecov.disarm_sigterm_watchdog()
         if self.writing:
             # Handled once the record is written.
             self.pending = (signum, frame)
@@ -316,7 +331,7 @@ class _ForkedRecord:
         self.pid = posix.getpid()
         # The thread writing the record, or 0.
         self.writer = 0
-        # A signal that arrived on that thread while it wrote, as (signum, frame).
+        # A signal that arrived on that thread while it wrote, as (handler, signum, frame).
         self.pending: Any = None
 
     def write(self) -> None:
@@ -346,7 +361,8 @@ class _ForkedRecord:
         pending = self.pending
         if pending is not None:
             self.pending = None
-            _pass_on_signal(*pending)
+            handler, signum, frame = pending
+            handler.pass_on(signum, frame)
 
 
 def has_forked_record() -> bool:
@@ -363,32 +379,102 @@ def _write_forked_record() -> None:
         record.write()
 
 
-def _on_signal(signum: int, frame: Any) -> None:
-    """Write the record of this forked process, then handle the signal as before."""
-    import _thread
+class _ForkedSignalHandler:
+    """The SIGTERM handler of a forked process: writes the record of the process it runs in, then
+    handles the signal as the handler it replaced would have.
 
-    record = _forked
-    if record is not None:
-        if record.writer == _thread.get_ident():
-            # Handled once the record is written.
-            record.pending = (signum, frame)
+    Each holds the handler it replaced, so a process forked from a process that has one, even
+    under a handler of the program's that calls it, passes the signal down the same chain.
+    """
+
+    __slots__ = ("previous",)
+
+    def __init__(self, previous: Any) -> None:
+        # SIG_DFL or a Python function.
+        self.previous = previous
+
+    def __call__(self, signum: int, frame: Any) -> None:
+        record = _forked
+        if record is not None:
+            record.linecov.disarm_sigterm_watchdog()
+            import _thread
+
+            if record.writer == _thread.get_ident():
+                # Handled once the record is written.
+                record.pending = (self, signum, frame)
+                return
+            record.write()
+        self.pass_on(signum, frame)
+
+    def pass_on(self, signum: int, frame: Any) -> None:
+        previous = self.previous
+        if callable(previous):
+            # A handler that returns lets the process go on: the lines it runs from then on are
+            # written when it ends.
+            previous(signum, frame)
             return
-        record.write()
-    _pass_on_signal(signum, frame)
+        import _signal
+        import posix
+
+        _signal.signal(signum, _signal.SIG_DFL)
+        posix.kill(posix.getpid(), signum)
 
 
-def _pass_on_signal(signum: int, frame: Any) -> None:
-    previous = _signal_handlers.get(signum)
-    if callable(previous):
-        # A handler that returns lets the process go on: the lines it runs from then on are
-        # written when it ends.
-        previous(signum, frame)
-        return
+class _Bound:
+    def method(self) -> None:
+        pass
+
+
+# The type of a bound method, without importing types. Its attributes run no code of the program's.
+_MethodType: Any = type(_Bound().method)
+
+
+def _action_before_coverage(handler: Any) -> Any:
+    """The SIGTERM action that handler leads to past the handlers coverage set: SIG_DFL, SIG_IGN, a
+    handler of the program's, or None for one set outside Python.
+    """
+    # Each handler coverage sets holds the one in place before it, so the chain ends. Exact types:
+    # isinstance() and getattr() can run a property of a program's handler, which may raise.
+    while True:
+        kind = type(handler)
+        if kind is _ForkedSignalHandler:
+            handler = handler.previous
+        elif (
+            kind is _MethodType
+            and type(handler.__self__) is _ProcessRecord
+            and handler.__func__ is _ProcessRecord.on_sigterm
+        ):
+            handler = handler.__self__.previous
+        else:
+            return handler
+
+
+def _is_record_handler(handler: Any, record: _ProcessRecord) -> bool:
+    # By identity: a program's handler may define __eq__.
+    return type(handler) is _MethodType and handler.__self__ is record and handler.__func__ is _ProcessRecord.on_sigterm
+
+
+def _handles_sigterm(record: _ProcessRecord) -> bool:
+    """Whether the handler of record is SIGTERM's handler."""
+    try:
+        import signal
+
+        return _is_record_handler(signal.getsignal(signal.SIGTERM), record)
+    except Exception:  # nosec: not the main thread
+        return False
+
+
+def _is_default_action(handler: Any) -> bool:
+    """Whether handler is SIG_DFL, as _signal (an int) or signal (a member of signal.Handlers) gives it.
+
+    Never compared with ==, which a program's handler may define.
+    """
     import _signal
-    import posix
 
-    _signal.signal(signum, _signal.SIG_DFL)
-    posix.kill(posix.getpid(), signum)
+    if type(handler) is int:
+        return bool(handler == _signal.SIG_DFL)
+    signal = sys.modules.get("signal")
+    return signal is not None and handler is getattr(signal, "SIG_DFL", None)
 
 
 def _exit_with_record(status: int) -> None:
@@ -418,8 +504,8 @@ def start_forked_record(linecov: Any, directory: str, owner: int) -> None:
     """Record the lines this forked process runs from now on, for the context owner names.
 
     The lines its parent ran before the fork are its parent's to report. The record is written at
-    exit, through os._exit() once wrap_exit() ran, and on SIGTERM or SIGHUP unless the signal is
-    ignored or handled outside Python.
+    exit, through os._exit() once wrap_exit() ran, and on SIGTERM unless the signal is ignored or
+    handled outside Python.
     """
     global _forked, _owner
 
@@ -435,18 +521,25 @@ def start_forked_record(linecov: Any, directory: str, owner: int) -> None:
     # before it, and the record holds what they run.
     atexit.unregister(_write_forked_record)
     atexit.register(_write_forked_record)
-    for signum in (_signal.SIGTERM, _signal.SIGHUP):
-        try:
-            handler = _signal.getsignal(signum)
-            # Inherited from the parent, with the handler it passes the signal on to.
-            if handler is _on_signal:
-                continue
-            # An ignored signal ends nothing, and a handler set outside Python stays.
-            if handler == _signal.SIG_DFL or callable(handler):
-                _signal_handlers[signum] = handler
-                _signal.signal(signum, _on_signal)
-        except Exception:  # nosec: not the main thread
-            pass
+    try:
+        handler = _signal.getsignal(_signal.SIGTERM)
+        action = _action_before_coverage(handler)
+        # A handler inherited from the parent writes this process's record too. A multiprocessing
+        # child's record handler is its own process's: this one takes over from it.
+        inherited = type(handler) is _ForkedSignalHandler
+        if not inherited:
+            # An ignored signal ends nothing, and a handler set outside Python stays, even one the
+            # signal module reports as SIG_DFL.
+            if not callable(action) and not _is_default_action(action):
+                return
+            if _is_default_action(handler) and not linecov.sigterm_has_default_action():
+                return
+            _signal.signal(_signal.SIGTERM, _ForkedSignalHandler(action))
+        # The parent's watchdog does not run in this process.
+        if _is_default_action(action):
+            linecov.arm_sigterm_watchdog(not inherited)
+    except Exception:  # nosec: not the main thread
+        pass
 
 
 def _follow_forks(linecov: Any, directory: str) -> None:
@@ -464,6 +557,63 @@ def _follow_forks(linecov: Any, directory: str) -> None:
     wrap_exit()
 
 
+def _pool_results(process: Any) -> Any:
+    """The queue a multiprocessing pool worker sends its results on, or None for another process."""
+    pool = sys.modules.get("multiprocessing.pool")
+    worker = getattr(pool, "worker", None)
+    if worker is None or getattr(process, "_target", None) is not worker:
+        return None
+    # Pool starts each worker with (inqueue, outqueue, initializer, initargs, maxtasks, wrap_exception).
+    args: tuple[Any, ...] = getattr(process, "_args", ())
+    return args[1] if len(args) > 1 else None
+
+
+def _keep_sigterm_action(record: _ProcessRecord, startup: _ProcessRecord | None) -> bool:
+    """Give SIGTERM back the action it had before coverage set a handler, unless that was a Python
+    function, and tell whether it did. A record passed as startup writes nothing from then on.
+    """
+    try:
+        import signal
+
+        handler = signal.getsignal(signal.SIGTERM)
+        action = _action_before_coverage(handler)
+        if callable(action):
+            return False
+        if handler is not action and action is not None:
+            signal.signal(signal.SIGTERM, action)
+    except Exception:  # nosec: not the main thread
+        return False
+    if startup is not None:
+        startup.replaced = True
+        # Passed on when the run ends.
+        record.pending = startup.pending
+    return True
+
+
+def _write_before_each_result(record: _ProcessRecord, results: Any) -> None:
+    """Make a pool worker write its record before it sends each result, when it ran lines since its
+    last record: the test that waits for the result then finds them when it ends.
+    """
+    try:
+        # The worker reads the method once, before its first task.
+        put = results.put
+        has_lines = record.linecov.has_lines
+
+        def put_after_record(obj: Any) -> Any:
+            if has_lines():
+                record.write()
+                pending = record.pending
+                if pending is not None:
+                    # A SIGTERM that arrived during the write.
+                    record.pending = None
+                    record.pass_on(*pending)
+            return put(obj)
+
+        results.put = put_after_record
+    except Exception:  # nosec: the worker then writes its record when its run ends, as other children do
+        pass
+
+
 def run_process(linecov: Any, directory: str, owner: int, bootstrap: Any, process: Any, args: Any, kwargs: Any) -> Any:
     """Run a multiprocessing child's BaseProcess._bootstrap, for the context owner names, and write
     the record of its lines when the run ends or when SIGTERM arrives.
@@ -477,15 +627,25 @@ def run_process(linecov: Any, directory: str, owner: int, bootstrap: Any, proces
     if forked is not None and has_forked_record():
         # So does the record an os._exit() in the run writes.
         forked.owner = owner
-    record = _ProcessRecord(linecov, directory, owner)
-    record.handle_sigterm(_startup_record)
+    startup = _startup_record
     _startup_record = None
+    results = _pool_results(process)
+    if results is None and startup is not None and _handles_sigterm(startup):
+        # The startup record's handler stays in place, with the action it replaced and the watchdog it
+        # armed: it writes the run's record from now on.
+        startup.owner = owner
+        record = startup
+    else:
+        record = _ProcessRecord(linecov, directory, owner)
+        if results is None or not _keep_sigterm_action(record, startup):
+            record.handle_sigterm(startup)
+    if results is not None:
+        _write_before_each_result(record, results)
     try:
         return bootstrap(process, *args, **kwargs)
     finally:
-        record.write()
         # A spawn child runs atexit handlers next: their lines make a record of their own.
-        linecov.forget()
+        record.write()
         pending = record.pending
         if pending is not None:
             record.pending = None

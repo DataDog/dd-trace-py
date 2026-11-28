@@ -6,6 +6,30 @@ active. A test's context is active from its setup to its teardown. A line run wi
 to the process's Shared record: initialiser lines (module and class bodies), suite-scope fixture setups,
 and everything else ("unowned").
 
+Only Python source files (`importlib.machinery.SOURCE_SUFFIXES`) are recorded with their lines. A module
+that an import loader runs from another kind of file records its file alone, as line 0, in each context
+that runs code the module defines after its import. The module's own code records nothing while its body
+runs; code in other files that the body calls records as usual. Code that `exec()` runs from such files,
+as template engines do, is not recorded (`test_only_python_source_files_are_recorded`,
+`test_modules_loaded_from_other_files_record_the_file`). A module whose body raises leaves nothing to record
+(`test_module_from_another_file_whose_import_fails_is_not_recorded`), and modules that one loader instance
+runs each record their own file (`test_modules_from_other_files_through_one_loader_record_their_files`).
+That file entry has known limits:
+
+- The file is the one the module's code names (`co_filename`), as for `.py` files, and it is recorded
+  only when that is the module's own file (`__file__`).
+- A loader that caches a module's code objects and runs them again on reload or re-import: code of the
+  module that ran in an earlier import and that the body calls records the file during the import.
+- A loader that runs a module's code itself in `exec_module()`, without `get_code()`: the file is not
+  recorded.
+- A loader that builds the module's code with `code.replace()` from the code of a `.py` module, sharing
+  its nested code objects: those record the other file from then on, and the `.py` module loses their
+  lines.
+- A coroutine that another context resumes on the line where it was suspended delivers no line event
+  there, as for `.py` files: that context does not get the file when that is all it ran of it.
+- When instrumenting the module's code fails after its body ran, the failure is logged and the import
+  succeeds without the file entry, where the same failure on a `.py` module fails the import.
+
 Work a test starts somewhere else runs for the test when that work carries the test's context:
 
 | Work started by a test | How it carries the context |
@@ -14,17 +38,34 @@ Work a test starts somewhere else runs for the test when that work carries the t
 | A `ThreadPoolExecutor` work item | `submit()` runs each item in the submitter's context |
 | An asyncio task created with the default context | asyncio copies the creator's contextvars context |
 | A task created with an explicit `context=` through `loop.create_task()`, `asyncio.create_task()` or `TaskGroup.create_task()` (asyncio's loops and uvloop) | The wrapped `create_task()` writes the creator's context into the given context when it names none. Tasks and callbacks started from that task inherit it |
-| A child process (subprocess, multiprocessing) | The child's own collector writes a record that the test's window merges |
-| A process forked with `os.fork()` or `os.forkpty()`, by the test or by one of its child processes | The forked process drops the lines it inherited and records the lines it runs from the fork on, for the context that ran the fork. It writes the record at exit, through `os._exit()`, and on SIGTERM or SIGHUP unless the signal is ignored |
+| A child process (subprocess, multiprocessing) | The child's own collector writes a record that the test's window merges. A multiprocessing pool worker also writes one before it sends each result, when it ran lines since its last one |
+| A process forked with `os.fork()` or `os.forkpty()`, by the test or by one of its child processes | The forked process drops the lines it inherited and records the lines it runs from the fork on, for the context that ran the fork. It writes the record at exit, through `os._exit()`, and on SIGTERM unless the signal is ignored or handled outside Python |
 
 A context given to a thread or a task gains `ctx_native` and no other variable
 (`test_a_given_context_gains_only_the_tracer_variable`).
 
 While child processes are followed, `os._exit` in the test process is a wrapper that writes the
 record of a forked process first, so code that checks the identity of `os._exit` sees the wrapper
-(`test_exit_wrapper_is_exit_without_a_forked_record`). A forked process blocked in a C call that
-signals do not interrupt dies from SIGHUP only when that call returns, because the handler that
-writes its record runs between bytecodes (`test_forked_process_blocked_in_a_call_ends_on_sighup`).
+(`test_exit_wrapper_is_exit_without_a_forked_record`). The handler that writes a forked process's
+record on SIGTERM runs between bytecodes: a call that signals interrupt, such as `time.sleep()`, lets
+it run at once (`test_forked_process_blocked_in_a_call_ends_on_sigterm`), and a C call that signals do
+not interrupt holds it until the call returns, or until the watchdog below ends the process.
+
+For the same reason, a Python SIGTERM handler can miss the signal for good when it arrives just as the
+process blocks, and `Pool.terminate()`, which leaving a `with` block on a pool calls, then waits forever
+for that worker. So a pool worker whose SIGTERM action was not a Python function before coverage keeps
+that action: `terminate()` ends it at once, as without coverage, and the lines of a task it cuts short
+are lost. The record the worker writes before each result holds the lines of the tasks it finished. A
+worker that inherits a Python handler, as a fork worker of a process that has one does, keeps coverage's
+handler (`test_pool_workers_write_a_record_before_each_result`). In another child process where coverage's
+SIGTERM handler replaced the default action, a watchdog in the collector ends the process as that action
+would, without its record, when the handler has not started 100 ms after the signal
+(`test_sigterm_watchdog_ends_a_child_whose_handler_cannot_start`). The watchdog runs on Linux only: on
+other systems such a process can still miss the signal. On Linux too, two cases stay open. A SIGTERM
+that arrives after `signal.signal()` set coverage's handler and before the watchdog is armed starts no
+countdown. A SIGTERM that arrives while the signal of the watchdog's timer for an earlier countdown is
+still pending merges with it, as the kernel keeps one pending SIGTERM per process: the watchdog takes
+it for that stale signal and drops it, so the process does not see it.
 The child bootstrap's docstring lists the processes that are not recorded.
 
 The ways below start work in a context that names no running test, and its lines go to the Shared record.
@@ -72,6 +113,12 @@ the `_dd.ci.code_coverage.native_lines.<name>` tags say which path each start-up
 the tags are the workers', which run the tests; a tag whose value differs between workers lists their values,
 sorted and separated by `; `. Turning native collection off with `_DD_COVERAGE_NATIVE_LINES=false` is the
 user's choice, and nothing is recorded for it.
+
+A tracer set with `sys.settrace` when native collection starts makes the INSTRUCTION probe self-test fail:
+coverage.py's default tracer, which pytest-cov starts before Test Optimization does, is one. CPython then runs
+that tracer's line handling at every line start whatever this collector does, so `events` reads `LINE events`
+and the same lines are recorded. coverage.py run with `COVERAGE_CORE=sysmon` takes a `sys.monitoring` slot of
+its own instead, and INSTRUCTION probes stay on.
 
 A failed start is known only once coverage starts. By then the skippable-tests request has gone out without the
 header that tells the backend not to fill in the coverage of the tests it skips, so the backend does that work

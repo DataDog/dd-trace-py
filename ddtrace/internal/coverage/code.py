@@ -22,6 +22,7 @@ from ddtrace.internal.coverage.context_state import ctx_coverage_enabled
 from ddtrace.internal.coverage.context_state import ctx_is_import_coverage  # noqa: F401
 from ddtrace.internal.coverage.coverage_lines import CoverageLines
 from ddtrace.internal.coverage.instrumented_mode import InstrumentedCoverage
+from ddtrace.internal.coverage.instrumented_mode import log_obfuscated
 from ddtrace.internal.coverage.mode import CollectorContract
 from ddtrace.internal.coverage.mode import CoverageMode
 from ddtrace.internal.coverage.report import gen_json_report
@@ -67,8 +68,9 @@ def _is_site_packages_path(path: Path) -> bool:
 # Hosts that fold case in paths compare them through pathlib, which folds per component.
 _CASE_INSENSITIVE_PATHS = os.path.normcase("A") != "A"
 
-# Native line collection records Python source files only. Template engines such as Jinja compile
-# code named after the template file, whose line numbers are those of the generated code.
+# Native line collection records the lines of Python source files only. Template engines such as Jinja
+# compile code named after the template file, whose line numbers are those of the generated code. A
+# module that an import loader runs from another kind of file is recorded as the file alone.
 _PYTHON_SOURCE_SUFFIXES = tuple(SOURCE_SUFFIXES)
 
 
@@ -94,6 +96,9 @@ class ModuleCodeCollector(ModuleWatchdog):
         # Code file names the path checks rejected. The import hooks and the exec callback both see
         # each imported module, and the checks cost a stat call.
         self._rejected_files: set[str] = set()
+        # The module code an import loader compiled from a file that is not Python source, by the
+        # file the code names, until the module has run or its import failed (see _instrument_file_only).
+        self._file_only_code: dict[str, CodeType] = {}
 
         self._coverage_enabled: bool = False
         self._file_level_coverage: bool = False
@@ -156,6 +161,7 @@ class ModuleCodeCollector(ModuleWatchdog):
         # exclude everything under it on macOS (var -> private/var) or symlinked checkouts.
         cls._instance._include_paths = [p.resolve() for p in include_paths]
         cls._instance._rejected_files.clear()
+        cls._instance._file_only_code.clear()
         cls._instance._collect_import_coverage = collect_import_time_coverage
         # The mode starts native line collection where it was asked for: whether it runs decides the default.
         cls._instance._mode.install()
@@ -164,7 +170,7 @@ class ModuleCodeCollector(ModuleWatchdog):
         )
         native_lines.log_unavailable(cls._instance._file_level_coverage)
 
-        if cls._instance._collect_import_coverage:
+        if cls._instance._collect_import_coverage or native_lines.enabled():
             ModuleCodeCollector.register_import_exception_hook(
                 lambda x: True, cls._instance._exit_context_on_exception_hook
             )
@@ -681,7 +687,11 @@ class ModuleCodeCollector(ModuleWatchdog):
         if filename in self._rejected_files:
             return code
         if native_lines.enabled() and not filename.endswith(_PYTHON_SOURCE_SUFFIXES):
-            self._rejected_files.add(filename)
+            # Only an import loader's module code is kept, for after the import: code run with exec(),
+            # such as a compiled template, is not recorded. Kept by the file the code names, as the
+            # module passed with it is not always the one that runs it.
+            if _module is not None and code.co_name == "<module>":
+                self._file_only_code[filename] = code
             return code
         # The same memoized realpath as instrument_module's, so a module's file is resolved once.
         if not self._is_instrumentable_file(resolved_path(filename)):
@@ -716,13 +726,56 @@ class ModuleCodeCollector(ModuleWatchdog):
         self._import_time_contexts[code.co_filename] = module_context
 
     def _exit_context_on_exception_hook(self, _, _module: ModuleType) -> None:
+        # A module whose body raised has no code to record.
+        if self._file_only_code:
+            self._pop_file_only_code(_module)
         self._finish_module_context(_module)
 
     def after_import(self, _module: ModuleType) -> None:
+        if self._file_only_code:
+            self._instrument_file_only(_module)
+
         if not self._collect_import_coverage:
             return
 
         self._finish_module_context(_module)
+
+    def _instrument_file_only(self, module: ModuleType) -> None:
+        """Record the code a module defines as its file only, once the module body has run.
+
+        The module's file is not Python source, so the line numbers of its code may not be the
+        file's: each run of that code records the file, with no lines. The module's own code records
+        nothing while its body runs; code in other files that the body calls records as usual.
+        """
+        code = self._pop_file_only_code(module)
+        if code is None:
+            return
+        path = resolved_path(code.co_filename)
+        if not self._is_instrumentable_file(path):
+            self._rejected_files.add(code.co_filename)
+            return
+        if native_lines.instrument(code, path, file_only=True) < 0:
+            log_obfuscated(code)
+
+    def _pop_file_only_code(self, module: ModuleType) -> t.Optional[CodeType]:
+        """Remove and return the module code kept for the module's file, if any."""
+        # From the namespace: a module's __getattr__ would run for a missing name.
+        namespace = module.__dict__
+        origin = namespace.get("__file__")
+        if not isinstance(origin, str):
+            origin = getattr(namespace.get("__spec__"), "origin", None)
+            if not isinstance(origin, str):
+                return None
+        pending = self._file_only_code
+        code = pending.pop(origin, None)
+        if code is not None:
+            return code
+        # The code may name the file another way, as a relative path or through a link.
+        path = resolved_path(origin)
+        for filename in pending:
+            if resolved_path(filename) == path:
+                return pending.pop(filename)
+        return None
 
     def _finish_module_context(self, _module: ModuleType) -> None:
         """Close a module's import context and record what its body covered.

@@ -35,6 +35,13 @@ _PY_GE_313 = sys.version_info >= (3, 13)
 _EMPTY_MODULE_BYTES = compile("", "<empty>", "exec").co_code
 
 
+def log_obfuscated(code: CodeType) -> None:
+    log.warning(
+        "Cannot instrument %r for coverage: code object appears to be obfuscated (e.g. by PyArmor)",
+        code.co_name,
+    )
+
+
 class InstrumentedCoverage(CoverageMode):
     """Default mode: instrument code objects via the version-specific ladder."""
 
@@ -57,10 +64,7 @@ class InstrumentedCoverage(CoverageMode):
         if module is None:
             return code
         if is_obfuscated_code(code):
-            log.warning(
-                "Cannot instrument %r for coverage: code object appears to be obfuscated (e.g. by PyArmor)",
-                code.co_name,
-            )
+            log_obfuscated(code)
             return code
         if self._seen.get(id(code)) is code:
             return code
@@ -85,10 +89,7 @@ class InstrumentedCoverage(CoverageMode):
         # The native walk checks every code object for obfuscation and skips the ones that look
         # obfuscated, with the code nested in them.
         if native_lines.instrument(code, resolved_path(code.co_filename)) < 0:
-            log.warning(
-                "Cannot instrument %r for coverage: code object appears to be obfuscated (e.g. by PyArmor)",
-                code.co_name,
-            )
+            log_obfuscated(code)
         return code
 
     def after_module_context(self, code: CodeType, module: t.Optional[ModuleType]) -> None:

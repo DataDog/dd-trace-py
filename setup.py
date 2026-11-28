@@ -1867,6 +1867,8 @@ if not IS_PYSTON:
                         "ddtrace/internal/coverage/_linecov.c",
                     ],
                     extra_compile_args=extra_compile_args + debug_compile_args + fast_build_args,
+                    # POSIX timers are in librt before glibc 2.34.
+                    libraries=["rt"] if CURRENT_OS == "Linux" else [],
                     optional=True,
                 )
             )

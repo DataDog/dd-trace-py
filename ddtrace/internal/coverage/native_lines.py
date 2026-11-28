@@ -526,15 +526,17 @@ def _apply_exec_callback() -> None:
             builtins.exec = original
 
 
-def instrument(code: CodeType, path: str) -> int:
+def instrument(code: CodeType, path: str, file_only: bool = False) -> int:
     """Enable LINE events on a module's code tree, attached to its file. path is the canonical file path.
 
     The module body and the class bodies nested statically in it are marked as initialiser code.
-    Obfuscated code objects, and the code nested in them, are left alone. Returns the number of
-    code objects instrumented, or -1 when the module body itself looks obfuscated.
+    With file_only, for a module whose body has run, the initialiser code is left alone and the rest
+    records the file only, as line 0, wherever its lines would go. Obfuscated code objects, and the
+    code nested in them, are left alone. Returns the number of code objects instrumented, or -1 when
+    the module body itself looks obfuscated.
     """
     assert _linecov is not None  # nosec
-    return t.cast(int, _linecov.instrument(code, _file_id(path)))
+    return t.cast(int, _linecov.instrument(code, _file_id(path), file_only))
 
 
 def new_context(fixture: bool = False) -> t.Any:

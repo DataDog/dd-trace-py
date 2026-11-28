@@ -57,13 +57,24 @@
 #include <string.h>
 
 #ifndef _WIN32
+#include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 #define DD_HAVE_SHARED_STATE 1
 #else
 #define DD_HAVE_SHARED_STATE 0
+#endif
+
+/* The SIGTERM watchdog needs POSIX timers, which macOS lacks, and is built on Linux only. */
+#if defined(__linux__)
+#include <pthread.h>
+#define DD_HAVE_SIGTERM_WATCHDOG 1
+#else
+#define DD_HAVE_SIGTERM_WATCHDOG 0
 #endif
 
 #if PY_VERSION_HEX < 0x030C0000
@@ -280,13 +291,21 @@ enum
     PROBES_BLOCK = 3,       /* INSTRUCTION events on the block probes, see "Block probes" */
 };
 
+/* Where the lines of a code object go. */
+enum
+{
+    CODE_PLAIN = 0, /* to the context the running thread or task carries */
+    CODE_INIT = 1,  /* initialiser code: to the file's initialiser lines */
+    CODE_FILE = 2,  /* code whose line numbers may not be its file's: line 0, the file's own entry */
+};
+
 typedef struct BlockInfo BlockInfo;
 
 typedef struct
 {
     PyObject* code; /* borrowed: the code object owns this struct through co_extra */
     int32_t file_id;
-    uint8_t is_init;  /* initialiser code: its lines go to the file's initialiser lines */
+    uint8_t kind;     /* CODE_* */
     uint8_t dirty;    /* listed in g_dirty since the last re-arm */
     uint8_t rearm;    /* 0: not decided, 1: internal, 2: public toggle */
     uint8_t probes;   /* PROBES_* */
@@ -861,7 +880,7 @@ choose_probes(CodeInfo* ci, PyCodeObject* co)
 {
     ci->probes = PROBES_LINE;
 #if DD_HAVE_BLOCK_PROBES
-    if (g_block_probes && !ci->is_init && choose_block_probes(ci, co))
+    if (g_block_probes && ci->kind == CODE_PLAIN && choose_block_probes(ci, co))
         return;
 #endif
     if (!g_instruction_probes || !can_switch_to_instruction_events(co) || !has_computed_lines(co))
@@ -1055,8 +1074,11 @@ current_owner(void)
 static inline PyObject*
 record_line(CodeInfo* ci, uint32_t line)
 {
-    if (DD_UNLIKELY(ci->is_init))
-        return record_init_line(ci, line);
+    if (DD_UNLIKELY(ci->kind != CODE_PLAIN)) {
+        if (ci->kind == CODE_INIT)
+            return record_init_line(ci, line);
+        line = 0;
+    }
     int32_t file_id = ci->file_id;
     Context* owner = g_n_active > 0 ? current_owner() : NULL;
     if (DD_LIKELY(owner != NULL)) {
@@ -1151,7 +1173,7 @@ line_event(PyObject* Py_UNUSED(callable), PyObject* const* args, size_t nargsf, 
  * contextvars.Context.run() for another context is credited to that one.
  *
  * Greenlets switch frames without a yield: block probes stop for good once greenlet is imported.
- * Initialiser code keeps line-start probes.
+ * Initialiser code, and code that records its file only, keeps line-start probes.
  */
 enum
 {
@@ -3339,9 +3361,10 @@ mod_register_file(PyObject* Py_UNUSED(self), PyObject* const* args, Py_ssize_t n
     return PyLong_FromLong(g_n_files++);
 }
 
-/* Attaches a code object to a file. is_init < 0 keeps an existing initialiser mark. */
+/* Attaches a code object to a file. A negative kind keeps the code object's kind, CODE_PLAIN when it
+   is new. */
 static int
-attach_code(PyObject* code, int32_t file_id, int is_init)
+attach_code(PyObject* code, int32_t file_id, int kind)
 {
     CodeInfo* ci = codeinfo_get(code);
     if (ci == NULL) {
@@ -3357,8 +3380,8 @@ attach_code(PyObject* code, int32_t file_id, int is_init)
         }
     }
     ci->file_id = file_id;
-    if (is_init >= 0)
-        ci->is_init = (uint8_t)is_init;
+    if (kind >= 0)
+        ci->kind = (uint8_t)kind;
     return 0;
 }
 
@@ -3386,10 +3409,14 @@ mod_attach(PyObject* Py_UNUSED(self), PyObject* const* args, Py_ssize_t nargs)
     int32_t file_id;
     if (parse_file_id(args[1], &file_id) < 0)
         return NULL;
-    int is_init = -1;
-    if (nargs == 3 && (is_init = PyObject_IsTrue(args[2])) < 0)
-        return NULL;
-    if (attach_code(args[0], file_id, is_init) < 0)
+    int kind = -1;
+    if (nargs == 3) {
+        int is_init = PyObject_IsTrue(args[2]);
+        if (is_init < 0)
+            return NULL;
+        kind = is_init ? CODE_INIT : CODE_PLAIN;
+    }
+    if (attach_code(args[0], file_id, kind) < 0)
         return NULL;
     Py_RETURN_NONE;
 }
@@ -3487,16 +3514,17 @@ typedef struct
     uint8_t is_init;
 } PendingCode;
 
-/* instrument(module_code, file_id) -> int: enables LINE events on every code object of the tree,
-   except obfuscated ones and the code nested in them, and attaches each to the file. The module
-   body and the class bodies nested statically in it are marked as initialiser code. Returns how
-   many code objects were instrumented. A code object that cannot be instrumented is counted as
-   an error and skipped, never raised. */
+/* instrument(module_code, file_id, file_only=False) -> int: enables LINE events on every code object
+   of the tree, except obfuscated ones and the code nested in them, and attaches each to the file. The
+   module body and the class bodies nested statically in it are marked as initialiser code. With
+   file_only, for a module whose body has run: the initialiser code is left alone, and the other code
+   records the file only (CODE_FILE). Returns how many code objects were instrumented. A code object
+   that cannot be instrumented is counted as an error and skipped, never raised. */
 static PyObject*
 mod_instrument(PyObject* Py_UNUSED(self), PyObject* const* args, Py_ssize_t nargs)
 {
-    if (nargs != 2 || !PyCode_Check(args[0])) {
-        PyErr_SetString(PyExc_TypeError, "instrument(code, file_id)");
+    if (nargs < 2 || nargs > 3 || !PyCode_Check(args[0])) {
+        PyErr_SetString(PyExc_TypeError, "instrument(code, file_id, file_only=False)");
         return NULL;
     }
     if (!g_initialized) {
@@ -3505,6 +3533,9 @@ mod_instrument(PyObject* Py_UNUSED(self), PyObject* const* args, Py_ssize_t narg
     }
     int32_t file_id;
     if (parse_file_id(args[1], &file_id) < 0)
+        return NULL;
+    int file_only = 0;
+    if (nargs == 3 && (file_only = PyObject_IsTrue(args[2])) < 0)
         return NULL;
 
     PyCodeObject* root = (PyCodeObject*)args[0];
@@ -3524,20 +3555,24 @@ mod_instrument(PyObject* Py_UNUSED(self), PyObject* const* args, Py_ssize_t narg
         PyCodeObject* co = item.code;
         if (is_obfuscated(co))
             continue;
-        PyObject* call_args[3] = { g_tool_id_object, (PyObject*)co, g_line_mask_object };
-        PyObject* r = PyObject_Vectorcall(g_set_local_events, call_args, 3, NULL);
-        if (r == NULL) {
-            PyErr_Clear();
-            g_errors++;
-            continue;
+        /* Initialiser code that has run does not run again: only its nested code needs events. */
+        if (!(file_only && item.is_init)) {
+            PyObject* call_args[3] = { g_tool_id_object, (PyObject*)co, g_line_mask_object };
+            PyObject* r = PyObject_Vectorcall(g_set_local_events, call_args, 3, NULL);
+            if (r == NULL) {
+                PyErr_Clear();
+                g_errors++;
+                continue;
+            }
+            Py_DECREF(r);
+            int kind = item.is_init ? CODE_INIT : file_only ? CODE_FILE : CODE_PLAIN;
+            if (attach_code((PyObject*)co, file_id, kind) < 0) {
+                PyErr_Clear();
+                g_errors++;
+                continue;
+            }
+            instrumented++;
         }
-        Py_DECREF(r);
-        if (attach_code((PyObject*)co, file_id, item.is_init) < 0) {
-            PyErr_Clear();
-            g_errors++;
-            continue;
-        }
-        instrumented++;
         PyObject* consts = co->co_consts;
         for (Py_ssize_t i = 0; i < PyTuple_GET_SIZE(consts); i++) {
             PyObject* c = PyTuple_GET_ITEM(consts, i);
@@ -3852,46 +3887,63 @@ mod_merge(PyObject* Py_UNUSED(self), PyObject* const* args, Py_ssize_t nargs)
     return PyBool_FromLong(owner != NULL);
 }
 
-/* union() -> {report_path: bitmap}: every line the process ran, for files in the workspace. */
+/* take() -> {report_path: bitmap}: every line the process ran since the last call, for files in the
+   workspace. It empties the process-wide sets in the same call, so the lines any thread runs once it
+   returns go to the next call; reading the sets, then emptying them, would lose the lines run between. */
 static PyObject*
-mod_union(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(ignored))
+mod_take(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(ignored))
 {
     PyObject* result = PyDict_New();
     if (result == NULL)
         return NULL;
     for (int32_t f = 0; f < g_n_files; f++) {
         FileInfo* fi = &g_files[f];
-        if (fi->report_path == Py_None)
-            continue;
-        const Bitset* parts[3] = { &fi->init_lines, &fi->suite_lines, &fi->unowned_lines };
+        Bitset* parts[3] = { &fi->init_lines, &fi->suite_lines, &fi->unowned_lines };
         uint32_t n = 0;
         for (int k = 0; k < 3; k++)
             if (parts[k]->used > n)
                 n = parts[k]->used;
         if (n == 0)
             continue;
-        PyObject* bitmap = PyBytes_FromStringAndSize(NULL, n);
-        if (bitmap == NULL) {
-            Py_DECREF(result);
-            return NULL;
+        if (fi->report_path != Py_None) {
+            PyObject* bitmap = PyBytes_FromStringAndSize(NULL, n);
+            if (bitmap == NULL) {
+                Py_DECREF(result);
+                return NULL;
+            }
+            uint8_t* out = (uint8_t*)PyBytes_AS_STRING(bitmap);
+            memset(out, 0, n);
+            for (int k = 0; k < 3; k++)
+                for (uint32_t i = 0; i < parts[k]->used; i++)
+                    out[i] |= parts[k]->bits[i];
+            int rc = PyDict_SetItem(result, fi->report_path, bitmap);
+            Py_DECREF(bitmap);
+            if (rc < 0) {
+                Py_DECREF(result);
+                return NULL;
+            }
         }
-        uint8_t* out = (uint8_t*)PyBytes_AS_STRING(bitmap);
-        memset(out, 0, n);
         for (int k = 0; k < 3; k++)
-            for (uint32_t i = 0; i < parts[k]->used; i++)
-                out[i] |= parts[k]->bits[i];
-        int rc = PyDict_SetItem(result, fi->report_path, bitmap);
-        Py_DECREF(bitmap);
-        if (rc < 0) {
-            Py_DECREF(result);
-            return NULL;
-        }
+            bitset_free(parts[k]);
     }
     return result;
 }
 
+/* has_lines() -> whether take() would return a line, without taking it. */
+static PyObject*
+mod_has_lines(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(ignored))
+{
+    for (int32_t f = 0; f < g_n_files; f++) {
+        const FileInfo* fi = &g_files[f];
+        /* A set's used count grows only when a bit is set, and forget() frees the set. */
+        if (fi->report_path != Py_None && (fi->init_lines.used | fi->suite_lines.used | fi->unowned_lines.used) != 0)
+            Py_RETURN_TRUE;
+    }
+    Py_RETURN_FALSE;
+}
+
 /* forget(): record from now on as a child process that starts here. Closes every window without
-   re-arming and empties the process-wide sets, so union() holds only the lines run after the call.
+   re-arming and empties the process-wide sets, so take() returns only the lines run after the call.
    Meant for a forked process: a line disabled at the fork is in every context active then, which
    the parent reports, and runs here without an event. Block probes stop for good. */
 static PyObject*
@@ -4078,6 +4130,319 @@ mod_realpath(PyObject* Py_UNUSED(self), PyObject* path)
 }
 #endif
 
+/* ------------------------------------------------------------------------------------------------
+ * SIGTERM watchdog. A child process writes its record from a Python SIGTERM handler, which CPython
+ * runs between bytecodes of the main thread: CPython's C handler only marks the signal. A SIGTERM
+ * that arrives after the main thread last checked for signals, and before it blocks in a call no
+ * signal will interrupt, such as a wait on a semaphore that only the terminated processes would
+ * release, leaves the process waiting for good where the default action would have ended it. The
+ * watchdog wraps CPython's C handler: a SIGTERM also starts a timer, which the Python handler stops
+ * as its first step. When the timer expires first, SIGTERM gets its default action back and is
+ * raised again, so the process ends as it would have without coverage, 100 ms later.
+ *
+ * The timer is a POSIX timer that sends SIGTERM marked SI_TIMER with the watchdog's value, which
+ * tells it from a SIGTERM another process sent. A SIGTERM pending when the timer expires merges
+ * with the timer's, so any SIGTERM that finds the timer expired ends the process. The watchdog wraps
+ * CPython's handler only, learned right after signal.signal() set it, and stands down over any other
+ * handler. A forked process inherits the watchdog's handler, which there only calls CPython's: a fork
+ * handler clears the watchdog's state, as the process has no timer, until it arms a watchdog of its
+ * own.
+ *
+ * The handlers call CPython's C handler and functions that POSIX lists as async-signal-safe only:
+ * getpid(), kill(), sigaction(), sigemptyset(), sigaddset(), pthread_sigmask(), raise(),
+ * timer_settime() and timer_gettime().
+ */
+#if DD_HAVE_SIGTERM_WATCHDOG
+/* The phase of the watchdog, in the low bits of its state. */
+enum
+{
+    WATCHDOG_OFF,       /* not armed in this process */
+    WATCHDOG_ARMED,     /* waiting for SIGTERM */
+    WATCHDOG_STARTING,  /* SIGTERM arrived, and a thread starts the timer */
+    WATCHDOG_COUNTING,  /* the timer runs */
+    WATCHDOG_HANDLED,   /* the Python handler started in time */
+    WATCHDOG_EXPIRED,   /* the timer expired first, and the process ends */
+    WATCHDOG_CANCELLED, /* the Python handler started while a thread started the timer, which it stops */
+};
+
+/* The high bits of the state count the countdowns started, so that an expiry decided for one countdown
+   cannot end the next. */
+#define WATCHDOG_PHASE_BITS 3u
+#define WATCHDOG_PHASE_MASK ((1u << WATCHDOG_PHASE_BITS) - 1u)
+#define WATCHDOG_PHASE(state) ((state) & WATCHDOG_PHASE_MASK)
+#define WATCHDOG_WITH_PHASE(state, phase) (((state) & ~WATCHDOG_PHASE_MASK) | (unsigned int)(phase))
+#define WATCHDOG_NEXT_COUNTDOWN(state) ((state) + (1u << WATCHDOG_PHASE_BITS))
+
+/* Read and written atomically: a signal sent to the process runs its handler on any thread that
+   does not block it. Lock-free, so a handler that interrupts one of these operations cannot wait on
+   a lock the operation holds. */
+_Static_assert(__atomic_always_lock_free(sizeof(unsigned int), 0), "unsigned int atomics must be lock-free");
+_Static_assert(__atomic_always_lock_free(sizeof(pid_t), 0), "pid_t atomics must be lock-free");
+_Static_assert(__atomic_always_lock_free(sizeof(uintptr_t), 0), "uintptr_t atomics must be lock-free");
+static unsigned int g_watchdog_state = WATCHDOG_OFF;
+/* The process the watchdog is armed in, or 0. */
+static pid_t g_watchdog_pid = 0;
+/* CPython's C SIGTERM handler, which the watchdog's handler calls. Set once, before the watchdog's
+   handler is first installed. */
+static uintptr_t g_python_handler = 0;
+/* Set before g_watchdog_pid names the process, and read by the handler once it does. */
+static timer_t g_watchdog_timer;
+static struct sigaction g_default_sigterm;
+static int g_watchdog_fork_handler = 0;
+/* Its address is the value the watchdog's timer sends. */
+static const char g_watchdog_mark = 0;
+static const struct itimerspec g_watchdog_delay = { { 0, 0 }, { 0, 100 * 1000 * 1000 } };
+static const struct itimerspec g_watchdog_stop = { { 0, 0 }, { 0, 0 } };
+
+static int
+watchdog_is_mine(void)
+{
+    return __atomic_load_n(&g_watchdog_pid, __ATOMIC_SEQ_CST) == getpid();
+}
+
+/* A forked process has neither the timer nor its deadline. */
+static void
+watchdog_after_fork_in_child(void)
+{
+    __atomic_store_n(&g_watchdog_pid, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_watchdog_state, WATCHDOG_OFF, __ATOMIC_SEQ_CST);
+}
+
+static int
+watchdog_timer_expired(void)
+{
+    struct itimerspec left;
+    return timer_gettime(g_watchdog_timer, &left) == 0 && left.it_value.tv_sec == 0 && left.it_value.tv_nsec == 0;
+}
+
+/* Gives SIGTERM its default action back and sends it again: to this thread, which unblocks it first
+   as a SIGTERM handler runs with SIGTERM blocked, or to the process when that fails. -1 when SIGTERM
+   keeps its handler. */
+static int
+watchdog_end_process(void)
+{
+    if (sigaction(SIGTERM, &g_default_sigterm, NULL) != 0)
+        return -1;
+    sigset_t term;
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    if (pthread_sigmask(SIG_UNBLOCK, &term, NULL) != 0 || raise(SIGTERM) != 0)
+        kill(getpid(), SIGTERM);
+    return 0;
+}
+
+/* Ends the process for the countdown whose state counting is, once, unless the countdown ended. */
+static void
+watchdog_expire(unsigned int counting)
+{
+    if (!__atomic_compare_exchange_n(&g_watchdog_state,
+                                     &counting,
+                                     WATCHDOG_WITH_PHASE(counting, WATCHDOG_EXPIRED),
+                                     0,
+                                     __ATOMIC_SEQ_CST,
+                                     __ATOMIC_SEQ_CST))
+        return;
+    /* A process forked since the exchange, from a handler that interrupted this one, ends on its own. */
+    if (!watchdog_is_mine())
+        return;
+    if (watchdog_end_process() != 0)
+        /* The process goes on as it would without the watchdog. */
+        __atomic_store_n(&g_watchdog_state, WATCHDOG_WITH_PHASE(counting, WATCHDOG_OFF), __ATOMIC_SEQ_CST);
+}
+
+/* Starts the timer for the first SIGTERM since the watchdog was armed. */
+static void
+watchdog_start(void)
+{
+    unsigned int armed = __atomic_load_n(&g_watchdog_state, __ATOMIC_SEQ_CST);
+    unsigned int starting;
+    do {
+        if (WATCHDOG_PHASE(armed) != WATCHDOG_ARMED)
+            return;
+        starting = WATCHDOG_WITH_PHASE(WATCHDOG_NEXT_COUNTDOWN(armed), WATCHDOG_STARTING);
+    } while (!__atomic_compare_exchange_n(&g_watchdog_state, &armed, starting, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+    unsigned int expected = starting;
+    if (timer_settime(g_watchdog_timer, 0, &g_watchdog_delay, NULL) != 0) {
+        /* No deadline: the process goes on as it would without the watchdog. */
+        if (!__atomic_compare_exchange_n(&g_watchdog_state,
+                                         &expected,
+                                         WATCHDOG_WITH_PHASE(starting, WATCHDOG_OFF),
+                                         0,
+                                         __ATOMIC_SEQ_CST,
+                                         __ATOMIC_SEQ_CST))
+            /* Cancelled: the Python handler started. */
+            __atomic_store_n(&g_watchdog_state, WATCHDOG_WITH_PHASE(starting, WATCHDOG_HANDLED), __ATOMIC_SEQ_CST);
+        return;
+    }
+    unsigned int counting = WATCHDOG_WITH_PHASE(starting, WATCHDOG_COUNTING);
+    if (!__atomic_compare_exchange_n(&g_watchdog_state, &expected, counting, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+        /* Cancelled: the Python handler started, and its disarm returned without waiting for the timer. */
+        timer_settime(g_watchdog_timer, 0, &g_watchdog_stop, NULL);
+        __atomic_store_n(&g_watchdog_state, WATCHDOG_WITH_PHASE(starting, WATCHDOG_HANDLED), __ATOMIC_SEQ_CST);
+        return;
+    }
+    /* The timer's signal does nothing when it arrives before the exchange. */
+    if (watchdog_timer_expired())
+        watchdog_expire(counting);
+}
+
+static void
+watchdog_sigterm_handler(int signum, siginfo_t* info, void* Py_UNUSED(context))
+{
+    int saved_errno = errno;
+    /* Sent by the watchdog's timer, not by another process. */
+    int from_timer = info != NULL && info->si_code == SI_TIMER && info->si_value.sival_ptr == (void*)&g_watchdog_mark;
+    if (watchdog_is_mine()) {
+        /* Read before the timer: the timer's state then tells about the countdown this state names. */
+        unsigned int state = __atomic_load_n(&g_watchdog_state, __ATOMIC_SEQ_CST);
+        if (WATCHDOG_PHASE(state) == WATCHDOG_COUNTING && watchdog_timer_expired())
+            watchdog_expire(state);
+        /* Before CPython marks the signal, so the timer runs once the Python handler can start. */
+        if (!from_timer)
+            watchdog_start();
+    }
+    if (!from_timer)
+        ((void (*)(int))__atomic_load_n(&g_python_handler, __ATOMIC_SEQ_CST))(signum);
+    errno = saved_errno;
+}
+
+/* Installs the watchdog's handler in place of CPython's, with its mask and flags. */
+static int
+watchdog_install(const struct sigaction* python_action)
+{
+    struct sigaction wrapper = *python_action;
+    wrapper.sa_sigaction = watchdog_sigterm_handler;
+    wrapper.sa_flags = (python_action->sa_flags | SA_SIGINFO) & ~SA_RESETHAND;
+    return sigaction(SIGTERM, &wrapper, NULL);
+}
+#endif
+
+/* arm_sigterm_watchdog(learn) -> bool: from now on, a SIGTERM whose Python handler has not started
+   100 ms after it arrived ends the process as the default action would. For a Python SIGTERM handler
+   that replaced the default action: call it with learn true once signal.signal() has set that
+   handler, as signal.signal() replaces the watchdog's handler with CPython's, and with learn false
+   for such a handler the process inherited. A countdown under way goes on. False when the watchdog
+   cannot run: SIGTERM's action is not a handler CPython or the watchdog set, no timer, or not Linux. */
+static PyObject*
+mod_arm_sigterm_watchdog(PyObject* Py_UNUSED(self), PyObject* learn_object)
+{
+#if DD_HAVE_SIGTERM_WATCHDOG
+    int learn = PyObject_IsTrue(learn_object);
+    if (learn < 0)
+        return NULL;
+    struct sigaction current;
+    if (sigaction(SIGTERM, NULL, &current) != 0)
+        Py_RETURN_FALSE;
+    /* Whichever member of the union holds them. */
+    if (current.sa_handler == SIG_DFL || current.sa_handler == SIG_IGN)
+        Py_RETURN_FALSE;
+    int wrapped = (current.sa_flags & SA_SIGINFO) && current.sa_sigaction == watchdog_sigterm_handler;
+    uintptr_t python_handler = __atomic_load_n(&g_python_handler, __ATOMIC_SEQ_CST);
+    if (!wrapped) {
+        uintptr_t handler = (uintptr_t)current.sa_handler;
+        if (current.sa_flags & SA_SIGINFO)
+            Py_RETURN_FALSE;
+        if (python_handler == 0 && learn)
+            __atomic_store_n(&g_python_handler, handler, __ATOMIC_SEQ_CST);
+        else if (handler != python_handler)
+            Py_RETURN_FALSE;
+    } else if (python_handler == 0)
+        Py_RETURN_FALSE;
+    if (!watchdog_is_mine()) {
+        if (!g_watchdog_fork_handler) {
+            if (pthread_atfork(NULL, NULL, watchdog_after_fork_in_child) != 0)
+                Py_RETURN_FALSE;
+            g_watchdog_fork_handler = 1;
+        }
+        struct sigevent event;
+        memset(&event, 0, sizeof(event));
+        event.sigev_notify = SIGEV_SIGNAL;
+        event.sigev_signo = SIGTERM;
+        event.sigev_value.sival_ptr = (void*)&g_watchdog_mark;
+        timer_t timer;
+        if (timer_create(CLOCK_MONOTONIC, &event, &timer) != 0)
+            Py_RETURN_FALSE;
+        /* Until g_watchdog_pid names this process, the watchdog's handler only calls CPython's. */
+        if (!wrapped && watchdog_install(&current) != 0) {
+            timer_delete(timer);
+            Py_RETURN_FALSE;
+        }
+        g_watchdog_timer = timer;
+        memset(&g_default_sigterm, 0, sizeof(g_default_sigterm));
+        g_default_sigterm.sa_handler = SIG_DFL;
+        sigemptyset(&g_default_sigterm.sa_mask);
+        unsigned int state = __atomic_load_n(&g_watchdog_state, __ATOMIC_SEQ_CST);
+        __atomic_store_n(&g_watchdog_state, WATCHDOG_WITH_PHASE(state, WATCHDOG_ARMED), __ATOMIC_SEQ_CST);
+        __atomic_store_n(&g_watchdog_pid, getpid(), __ATOMIC_SEQ_CST);
+        Py_RETURN_TRUE;
+    }
+    if (!wrapped && watchdog_install(&current) != 0)
+        Py_RETURN_FALSE;
+    /* Read after the install: an expiry that put the default action back before the install has
+       published its phase by then. A start a disarm cancelled stays disarmed. */
+    unsigned int state = __atomic_load_n(&g_watchdog_state, __ATOMIC_SEQ_CST);
+    while (
+      (WATCHDOG_PHASE(state) == WATCHDOG_OFF || WATCHDOG_PHASE(state) == WATCHDOG_HANDLED) &&
+      !__atomic_compare_exchange_n(
+        &g_watchdog_state, &state, WATCHDOG_WITH_PHASE(state, WATCHDOG_ARMED), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+        ;
+    if (WATCHDOG_PHASE(state) == WATCHDOG_COUNTING && watchdog_timer_expired())
+        /* The timer's signal may have reached CPython's handler while it was in place of the watchdog's. */
+        watchdog_expire(state);
+    else if (WATCHDOG_PHASE(state) == WATCHDOG_EXPIRED)
+        /* The install may have replaced the default action an expiry put back: the process ends. */
+        watchdog_end_process();
+    Py_RETURN_TRUE;
+#else
+    Py_RETURN_FALSE;
+#endif
+}
+
+/* disarm_sigterm_watchdog(): the Python SIGTERM handler started, so the timer stops. The first thing
+   the handler does. It does not wait for another thread: each failed exchange follows a step of the
+   watchdog's handler, which takes a few steps at most from the phase read to its last one. */
+static PyObject*
+mod_disarm_sigterm_watchdog(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(ignored))
+{
+#if DD_HAVE_SIGTERM_WATCHDOG
+    if (watchdog_is_mine()) {
+        unsigned int state = __atomic_load_n(&g_watchdog_state, __ATOMIC_SEQ_CST);
+        for (;;) {
+            unsigned int phase = WATCHDOG_PHASE(state);
+            unsigned int next;
+            if (phase == WATCHDOG_ARMED || phase == WATCHDOG_COUNTING)
+                next = WATCHDOG_WITH_PHASE(state, WATCHDOG_HANDLED);
+            else if (phase == WATCHDOG_STARTING)
+                /* Another thread, in the watchdog's handler, starts the timer: it stops it once started. */
+                next = WATCHDOG_WITH_PHASE(state, WATCHDOG_CANCELLED);
+            else
+                break;
+            if (__atomic_compare_exchange_n(&g_watchdog_state, &state, next, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+                if (phase == WATCHDOG_COUNTING)
+                    timer_settime(g_watchdog_timer, 0, &g_watchdog_stop, NULL);
+                break;
+            }
+        }
+    }
+#endif
+    Py_RETURN_NONE;
+}
+
+/* sigterm_has_default_action() -> bool: whether SIGTERM's action is the default one. The signal
+   module reports SIG_DFL for a handler set outside Python, as by a native library. */
+static PyObject*
+mod_sigterm_has_default_action(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(ignored))
+{
+#ifndef _WIN32
+    struct sigaction current;
+    if (sigaction(SIGTERM, NULL, &current) != 0)
+        Py_RETURN_FALSE;
+    return PyBool_FromLong(current.sa_handler == SIG_DFL);
+#else
+    Py_RETURN_TRUE;
+#endif
+}
+
 static PyMethodDef module_methods[] = {
     { "init", (PyCFunction)(void (*)(void))mod_init, METH_VARARGS | METH_KEYWORDS, "Configure the collector." },
     { "set_running", mod_set_running, METH_O, "Run in a context, and publish it to child processes." },
@@ -4091,7 +4456,8 @@ static PyMethodDef module_methods[] = {
       "Set the function window exits call when child processes wrote records." },
     { "add_record", mod_add_record, METH_NOARGS, "Count a record this child wrote." },
     { "merge", (PyCFunction)(void (*)(void))mod_merge, METH_FASTCALL, "Merge a child's lines." },
-    { "union", mod_union, METH_NOARGS, "Every line run, by report path." },
+    { "take", mod_take, METH_NOARGS, "Every line run since the last call, by report path." },
+    { "has_lines", mod_has_lines, METH_NOARGS, "Whether take() would return a line." },
     { "forget", mod_forget, METH_NOARGS, "Record from now on as a child process that starts here." },
     { "add_exec_hook", mod_add_exec_hook, METH_O, "Call a function with every code object exec() runs." },
     { "set_exec_callback", mod_set_exec_callback, METH_O, "Set the function the exec wrapper calls." },
@@ -4099,6 +4465,15 @@ static PyMethodDef module_methods[] = {
 #if DD_HAVE_SHARED_STATE
     { "realpath", mod_realpath, METH_O, "The C library's realpath(), or None when it fails." },
 #endif
+    { "arm_sigterm_watchdog",
+      mod_arm_sigterm_watchdog,
+      METH_O,
+      "End the process as the default action would when the Python SIGTERM handler cannot start." },
+    { "disarm_sigterm_watchdog", mod_disarm_sigterm_watchdog, METH_NOARGS, "The Python SIGTERM handler started." },
+    { "sigterm_has_default_action",
+      mod_sigterm_has_default_action,
+      METH_NOARGS,
+      "Whether SIGTERM's action is the default one, whatever the signal module reports." },
     { "set_internal_rearm", mod_set_internal_rearm, METH_O, "Switch the internal re-arm." },
     { "set_instruction_probes", mod_set_instruction_probes, METH_O, "Switch INSTRUCTION probes." },
     { "set_block_probes", mod_set_block_probes, METH_O, "Switch block probes." },
