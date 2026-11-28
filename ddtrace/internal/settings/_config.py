@@ -885,7 +885,8 @@ class Config:
 
         self._trace_compute_stats = enabled
         if origin is not None:
-            telemetry_writer.add_configuration("DD_TRACE_STATS_COMPUTATION_ENABLED", enabled, origin)
+            canonical = STARTUP_CONFIGURATIONS["_trace_compute_stats"][0]
+            telemetry_writer.add_configuration(canonical, enabled, origin)
         return enabled
 
     @property

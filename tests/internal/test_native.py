@@ -68,7 +68,7 @@ def test_core_config_resolves_programmatic_values_with_source_ids(report_sources
     )
 
 
-@pytest.mark.parametrize("schema_mode", ["compiled", "host-fallback", "restricted"])
+@pytest.mark.parametrize("schema_mode", ["compiled", "host-fallback", "restricted", "surrogate-escape"])
 @pytest.mark.usefixtures("no_stable_config")
 def test_core_config_reports_programmatic_trace_stats_updates(monkeypatch, startup_schemas, schema_mode):
     name = "DD_TRACE_STATS_COMPUTATION_ENABLED"
@@ -77,19 +77,24 @@ def test_core_config_reports_programmatic_trace_stats_updates(monkeypatch, start
     rejects_false = schema_mode == "restricted"
     if schema_mode == "host-fallback":
         monkeypatch.setattr(_startup, "STARTUP_CONFIG_MANIFEST", "invalid")
+    elif schema_mode == "surrogate-escape":
+        monkeypatch.setenv("DD_ENV", "stage-\udcff")
     elif rejects_false:
         manifest = json.loads(_startup.STARTUP_CONFIG_MANIFEST)
         manifest["supportedConfigurations"][name][0]["allowed"] = "true"
         monkeypatch.setattr(_startup, "STARTUP_CONFIG_MANIFEST", json.dumps(manifest))
 
-    config = Config()
-    recreate = Mock()
     report = Mock()
+    monkeypatch.setattr(telemetry.telemetry_writer, "add_configuration", report)
+    config = Config()
+    report.reset_mock()
+    if schema_mode == "surrogate-escape":
+        assert config.env == "stage-\udcff"
+    recreate = Mock()
     monkeypatch.setattr("ddtrace._trace.tracer.config", config)
     monkeypatch.setattr(tracer, "_recreate", recreate)
     monkeypatch.setattr(tracer, "enabled", tracer.enabled)
     monkeypatch.setattr(telemetry, "telemetry_enabled", True)
-    monkeypatch.setattr(telemetry.telemetry_writer, "add_configuration", report)
 
     tracer.configure()
     for enabled in (False, True):
@@ -233,13 +238,6 @@ def test_core_config_heartbeat_uses_manifest_default(monkeypatch, raw_default, e
     heartbeat = Config()._telemetry_heartbeat_interval
     assert heartbeat == expected
     assert type(heartbeat) is type(expected)
-
-
-@pytest.mark.usefixtures("no_stable_config")
-def test_core_config_accepts_environment_strings_with_surrogate_escapes(monkeypatch):
-    monkeypatch.setenv("DD_ENV", "stage-\udcff")
-
-    assert Config().env == "stage-\udcff"
 
 
 @pytest.mark.usefixtures("no_stable_config")
