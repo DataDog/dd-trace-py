@@ -182,19 +182,17 @@ def _required_startup_properties() -> set[str]:
     constructors = {
         name
         for name, imported in _find_imported_names(module).items()
-        if imported == ("ddtrace.internal.telemetry", "StartupConfig")
+        if imported == ("ddtrace.internal.settings._startup", "StartupConfig")
     }
     nodes = list(ast.walk(module))
-    readers = {
-        target.id
-        for node in nodes
-        if isinstance(node, ast.Assign)
-        and isinstance(node.value, ast.Call)
-        and isinstance(node.value.func, ast.Name)
-        and node.value.func.id in constructors
-        for target in node.targets
-        if isinstance(target, ast.Name)
-    }
+    readers = set()
+    for node in nodes:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        value = node.value
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in constructors:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            readers.update(target.id for target in targets if isinstance(target, ast.Name))
     properties = set()
     for node in nodes:
         if not (

@@ -109,6 +109,7 @@ ddtrace/py.typed                    @DataDog/apm-python-guild
 ddtrace/internal/compat.py          @DataDog/apm-python-guild  @DataDog/apm-core-python
 ddtrace/internal/endpoints.py       @DataDog/apm-python-guild  @DataDog/k9-appsec-python
 ddtrace/internal/settings/_config.py          @DataDog/apm-python-guild  @DataDog/apm-sdk-capabilities
+ddtrace/internal/settings/_startup.py         @DataDog/apm-python-guild  @DataDog/apm-sdk-capabilities
 ddtrace/vendor/                     @DataDog/apm-python-guild  @DataDog/apm-core-python
 ddtrace/version.py                  @DataDog/apm-python-guild  @DataDog/apm-core-python
 # tests files

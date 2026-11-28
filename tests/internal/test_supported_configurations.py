@@ -7,6 +7,7 @@ import sys
 import pytest
 
 
+@pytest.mark.parametrize("annotation", ("", ": Resolver"), ids=["plain", "annotated"])
 @pytest.mark.parametrize("args", [(), ("--check",)], ids=["generate", "check"])
 @pytest.mark.parametrize(
     "read,extra_binding,diagnostic",
@@ -31,14 +32,15 @@ import pytest
     ],
     ids=["missing-positional", "missing-keyword", "dynamic-property", "duplicate-binding", "unsupported-type"],
 )
-def test_startup_registry_rejects_invalid_bindings(tmp_path, args, read, extra_binding, diagnostic):
+def test_startup_registry_rejects_invalid_bindings(tmp_path, annotation, args, read, extra_binding, diagnostic):
     script = tmp_path / "scripts" / "supported_configurations.py"
     script.parent.mkdir()
     shutil.copyfile(Path(__file__).resolve().parents[2] / "scripts" / script.name, script)
     settings = tmp_path / "ddtrace" / "internal" / "settings"
     settings.mkdir(parents=True)
     (settings / "_config.py").write_text(
-        f"from ddtrace.internal.telemetry import StartupConfig as Resolver\nstartup = Resolver()\n{read}\n",
+        "from ddtrace.internal.settings._startup import StartupConfig as Resolver\n"
+        f"startup{annotation} = Resolver()\n{read}\n",
         encoding="utf-8",
     )
     bindings = {"DD_SERVICE": [{"internalPropertyName": "service", "type": "string", "default": None}]}

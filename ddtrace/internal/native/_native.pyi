@@ -28,9 +28,13 @@ class DDSketch:
     @property
     def count(self) -> float: ...
 
-class PyCoreConfigResolver:
-    def __init__(self) -> None: ...
-    def request(self, request: bytes) -> bytes: ...
+_StartupValue = Union[bool, int, float, str]
+
+def resolve_startup_config(
+    manifest: str,
+    layers: list[tuple[str, list[tuple[str, _StartupValue, Optional[str]]]]],
+    report_sources: bool,
+) -> tuple[dict[str, Optional[tuple[_StartupValue, str]]], list[tuple[str, _StartupValue, str, Optional[str]]]]: ...
 
 class PyConfigurator:
     """

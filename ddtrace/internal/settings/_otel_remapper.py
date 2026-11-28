@@ -77,6 +77,13 @@ def is_unset_exporter_list(otel_value: str) -> bool:
     return not _exporter_names(otel_value)
 
 
+def is_otel_env_set(otel_env: str) -> bool:
+    """Whether an OpenTelemetry variable is set, an exporter list without entries counting as unset."""
+    if otel_env not in env:
+        return False
+    return not (otel_env in OTEL_EXPORTER_ENV_VARS and is_unset_exporter_list(env[otel_env]))
+
+
 def _select(names: list[str]) -> Optional[str]:
     # otlp is the only exporter ddtrace supports. Combining it with none is not expected, so
     # picking otlp in that case is a compromise.

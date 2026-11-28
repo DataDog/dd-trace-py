@@ -1460,10 +1460,11 @@ dependencies = [
 [[package]]
 name = "libdd-config-core"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=b3287f9b9836f960264e03c28345578d5e0c7bc9#b3287f9b9836f960264e03c28345578d5e0c7bc9"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=025e0829e284bf406fb1831793ff0b8844570ccf#025e0829e284bf406fb1831793ff0b8844570ccf"
 dependencies = [
  "indexmap",
- "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog.git?rev=b3287f9b9836f960264e03c28345578d5e0c7bc9)",
+ "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog.git?rev=025e0829e284bf406fb1831793ff0b8844570ccf)",
+ "ryu",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -1930,7 +1931,7 @@ dependencies = [
 [[package]]
 name = "libdd-regex"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=b3287f9b9836f960264e03c28345578d5e0c7bc9#b3287f9b9836f960264e03c28345578d5e0c7bc9"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=025e0829e284bf406fb1831793ff0b8844570ccf#025e0829e284bf406fb1831793ff0b8844570ccf"
 dependencies = [
  "regex",
 ]
