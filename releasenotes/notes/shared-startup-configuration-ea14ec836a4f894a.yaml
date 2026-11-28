@@ -1,0 +1,6 @@
+---
+other:
+  - |
+    tracing: The tracer uses Datadog's shared startup configuration code to resolve common
+    settings such as service name, environment, and version from environment variables and
+    Stable Configuration.

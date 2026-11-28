@@ -853,7 +853,7 @@
         "implementation": "A",
         "type": "string",
         "internalPropertyName": "_ci_visibility_agentless_url",
-        "default": null
+        "default": ""
       }
     ],
     "DD_CIVISIBILITY_AUTO_INSTRUMENTATION_PROVIDER": [
@@ -2312,7 +2312,7 @@
         "implementation": "A",
         "type": "boolean",
         "internalPropertyName": "_inject_force",
-        "default": "false"
+        "default": null
       }
     ],
     "DD_INSTRUMENTATION_CONFIG_ID": [
@@ -4041,7 +4041,7 @@
         "implementation": "A",
         "type": "string",
         "internalPropertyName": "_trace_api",
-        "default": ""
+        "default": null
       }
     ],
     "DD_TRACE_AREDIS_ENABLED": [
@@ -5336,6 +5336,9 @@
       {
         "implementation": "C",
         "type": "boolean",
+        "configurationNames": [
+          "stats"
+        ],
         "internalPropertyName": "_trace_compute_stats",
         "default": "true",
         "aliases": [

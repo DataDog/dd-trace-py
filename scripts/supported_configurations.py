@@ -27,6 +27,7 @@ from collections.abc import Sequence
 import functools
 import importlib.util
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -67,9 +68,51 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
     aliases = {name: e["aliases"] for name, e in entries.items() if e.get("aliases")}
     deprecated = sorted(name for name, e in entries.items() if e.get("deprecated"))
     sensitive = sorted(name for name, e in entries.items() if e.get("sensitive"))
-    startup = {name: entry for name, entry in entries.items() if "internalPropertyName" in entry}
+    startup_definitions = {}
+    startup_bindings = []
+    properties = set()
+    converters: dict[str, Callable[[str], object]] = {
+        "boolean": lambda value: value.lower() in ("true", "1"),
+        "int": int,
+        "decimal": float,
+        "string": str,
+    }
+    for name, entry in entries.items():
+        if "internalPropertyName" not in entry:
+            continue
+        property_name = entry["internalPropertyName"]
+        kind = entry["type"]
+        if property_name in properties:
+            raise ValueError(f"Startup configuration property {property_name} is bound more than once")
+        properties.add(property_name)
+        if kind not in converters:
+            raise ValueError(f"Unsupported startup configuration type {kind} for {name}")
+        raw_default = entry["default"]
+        if raw_default is not None and kind == "boolean" and raw_default.lower() not in ("true", "false", "1", "0"):
+            raise ValueError(f"Invalid startup configuration default for {name}: expected a boolean")
+        default = None if raw_default is None else converters[kind](raw_default)
+        if isinstance(default, int) and not -(1 << 63) <= default < (1 << 63):
+            raise ValueError(f"Invalid startup configuration default for {name}: integer out of range")
+        if isinstance(default, str):
+            fallback = json.dumps(default, ensure_ascii=False)
+        elif isinstance(default, float) and not math.isfinite(default):
+            if math.isnan(default):
+                raise ValueError(f"Invalid startup configuration default for {name}: NaN")
+            fallback = f'float("{default}")'
+        else:
+            fallback = repr(default)
+        native_default = default if default is None or isinstance(default, str) else json.dumps(default)
+        startup_definitions[name] = [{**entry, "default": native_default}]
+        binding = f'    "{property_name}": ("{name}", "{kind}", {fallback}),'
+        if len(binding) > 120:
+            binding = f'    "{property_name}": (\n        "{name}",\n        "{kind}",\n        {fallback},\n    ),'
+        startup_bindings.append(binding)
+    if missing := required_startup_properties - properties:
+        raise ValueError(f"Missing startup configuration bindings: {', '.join(sorted(missing))}")
+    startup_bindings_block = "\n".join(startup_bindings)
+
     startup_manifest = json.dumps(
-        {"version": data["version"], "supportedConfigurations": {name: [entry] for name, entry in startup.items()}},
+        {"version": data["version"], "supportedConfigurations": startup_definitions},
         separators=(",", ":"),
     )
     # Keep the embedded JSON within Ruff's line length and quoting rules.
@@ -79,32 +122,6 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
         literal = repr(chunk) if '"' in chunk else json.dumps(chunk)
         startup_manifest_parts.append(f"    {literal}")
     startup_manifest_lines = "\n".join(startup_manifest_parts)
-    startup_bindings = []
-    properties = set()
-    converters: dict[str, Callable[[str], object]] = {
-        "boolean": lambda value: value.lower() in ("true", "1"),
-        "int": int,
-        "decimal": float,
-        "string": str,
-    }
-    for name, entry in startup.items():
-        property_name = entry["internalPropertyName"]
-        kind = entry["type"]
-        if property_name in properties:
-            raise ValueError(f"Startup configuration property {property_name} is bound more than once")
-        properties.add(property_name)
-        if kind not in converters:
-            raise ValueError(f"Unsupported startup configuration type {kind} for {name}")
-        raw_default = entry["default"]
-        default = None if raw_default is None else converters[kind](raw_default)
-        fallback = json.dumps(default) if isinstance(default, str) else repr(default)
-        binding = f'    "{property_name}": ("{name}", "{kind}", {fallback}),'
-        if len(binding) > 120:
-            binding = f'    "{property_name}": (\n        "{name}",\n        "{kind}",\n        {fallback},\n    ),'
-        startup_bindings.append(binding)
-    if missing := required_startup_properties - properties:
-        raise ValueError(f"Missing startup configuration bindings: {', '.join(sorted(missing))}")
-    startup_bindings_block = "\n".join(startup_bindings)
 
     supported = "\n".join(f'        "{n}",' for n in all_names)
 
@@ -179,18 +196,17 @@ def _literal_str(node: ast.AST | None) -> str | None:
 def _required_startup_properties() -> set[str]:
     source = REPO_ROOT / "ddtrace" / "internal" / "settings" / "_config.py"
     module = ast.parse(source.read_text(encoding="utf-8"))
-    constructors = {
-        name
-        for name, imported in _find_imported_names(module).items()
-        if imported == ("ddtrace.internal.settings._startup", "StartupConfig")
-    }
+    imported_names = _find_imported_names(module)
     nodes = list(ast.walk(module))
     readers = set()
     for node in nodes:
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         value = node.value
-        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in constructors:
+        if not isinstance(value, ast.Call) or not (parts := _dotted_name(value.func)):
+            continue
+        imported = imported_names.get(parts[0])
+        if imported and ".".join((*imported, *parts[1:])) == "ddtrace.internal.settings._startup.StartupConfig":
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             readers.update(target.id for target in targets if isinstance(target, ast.Name))
     properties = set()
@@ -660,7 +676,7 @@ def main() -> int:
         print(f"ERROR: {INPUT_FILE} not found.")
         return 1
 
-    with open(INPUT_FILE) as f:
+    with open(INPUT_FILE, encoding="utf-8") as f:
         data = json.load(f)
 
     try:
@@ -674,7 +690,7 @@ def main() -> int:
             print(f"ERROR: {OUTPUT_FILE} does not exist. Run without --check to generate it.")
             return 1
 
-        existing = OUTPUT_FILE.read_text()
+        existing = OUTPUT_FILE.read_text(encoding="utf-8")
         if existing != content:
             print(f"ERROR: {OUTPUT_FILE} is out of date. Run without --check to regenerate it.")
             return 1
@@ -683,7 +699,7 @@ def main() -> int:
         return check_registry(data)
 
     # Generate mode: write the module then verify registry completeness.
-    OUTPUT_FILE.write_text(content)
+    OUTPUT_FILE.write_text(content, encoding="utf-8")
     config_count = len(data["supportedConfigurations"])
     print(f"Generated {OUTPUT_FILE} with {config_count} entries.")
     return check_registry(data)

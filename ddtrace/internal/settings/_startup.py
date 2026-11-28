@@ -17,7 +17,11 @@ from ddtrace.internal.utils.formats import asbool
 log = get_logger(__name__)
 
 _StartupValue = t.Union[bool, int, float, str]
-_STARTUP_MODIFIERS: dict[str, t.Callable[[str], _StartupValue]] = {"boolean": asbool, "int": int, "decimal": float}
+_STARTUP_MODIFIERS: dict[str, t.Callable[[str], t.Union[bool, int, float]]] = {
+    "boolean": asbool,
+    "int": int,
+    "decimal": float,
+}
 _USE_MANIFEST_DEFAULT = object()
 
 
@@ -27,10 +31,6 @@ class StartupConfig:
     def __init__(self) -> None:
         self._settings: dict[str, t.Optional[tuple[_StartupValue, str]]] = {}
         self._sources: dict[str, list[tuple[_StartupValue, str, t.Optional[str]]]] = {}
-        resolve = getattr(_native, "resolve_startup_config", None)
-        if resolve is None:
-            return
-
         layers = []
         fallback = set()
         fleet = _core.FLEET_CONFIG
@@ -54,13 +54,14 @@ class StartupConfig:
                     else:
                         continue
 
-                if kind == "string":
+                modifier = _STARTUP_MODIFIERS.get(kind)
+                if modifier is None:
                     value: _StartupValue = raw
                 elif kind == "boolean":
-                    value = asbool(raw)
+                    value = modifier(raw)
                 else:
                     try:
-                        number = int(raw) if kind == "int" else float(raw)
+                        number = modifier(raw)
                     except (ValueError, OverflowError):
                         fallback.add(property_name)
                         continue
@@ -77,7 +78,9 @@ class StartupConfig:
                 layers.append((origin, entries))
 
         try:
-            settings, sources = resolve(STARTUP_CONFIG_MANIFEST, layers, telemetry.telemetry_enabled)
+            settings, sources = _native.resolve_startup_config(
+                STARTUP_CONFIG_MANIFEST, layers, telemetry.telemetry_enabled
+            )
         except UnicodeEncodeError:
             # os.environ can contain surrogate escapes for bytes that are invalid in UTF-8.
             log.debug("Unable to encode startup configuration for libdatadog")

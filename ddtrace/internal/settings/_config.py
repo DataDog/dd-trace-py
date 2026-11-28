@@ -522,7 +522,7 @@ class Config:
         self._http = HttpConfig(header_tags=self._trace_http_header_tags)
         self._remote_config_enabled = startup.read("_remote_config_enabled")
         self._remote_config_poll_interval = startup.read("_remote_config_poll_interval")
-        self._trace_api = startup.read("_trace_api", None)
+        self._trace_api = startup.read("_trace_api")
         if self._trace_api == "v0.3":
             log.error(
                 "Setting DD_TRACE_API_VERSION to ``v0.3`` is not supported. The default ``v0.5`` format will be used.",
@@ -747,7 +747,7 @@ class Config:
             self._http_tag_query_string = False  # Disable query string tagging if malformed obfuscation pattern
 
         self._ci_visibility_agentless_enabled = agentless.ci_visibility
-        self._ci_visibility_agentless_url = startup.read("_ci_visibility_agentless_url", "")
+        self._ci_visibility_agentless_url = startup.read("_ci_visibility_agentless_url")
         self._ci_visibility_intelligent_testrunner_enabled = startup.read(
             "_ci_visibility_intelligent_testrunner_enabled"
         )
@@ -828,7 +828,7 @@ class Config:
                 removal_version="5.0.0",
                 category=DDTraceDeprecationWarning,
             )
-        self._inject_force = startup.read("_inject_force", None)
+        self._inject_force = startup.read("_inject_force")
         self._inject_enabled = _get_config("DD_INJECTION_ENABLED")
         if "DD_TRACE_INFERRED_SPANS_ENABLED" in env:
             deprecate(
