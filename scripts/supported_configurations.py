@@ -94,6 +94,10 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
         if isinstance(default, int) and not -(1 << 63) <= default < (1 << 63):
             raise ValueError(f"Invalid startup configuration default for {name}: integer out of range")
         if isinstance(default, str):
+            try:
+                default.encode("utf-8")
+            except UnicodeEncodeError as error:
+                raise ValueError(f"Invalid startup configuration default for {name}: expected UTF-8 text") from error
             fallback = json.dumps(default, ensure_ascii=False)
         elif isinstance(default, float) and not math.isfinite(default):
             if math.isnan(default):
@@ -101,6 +105,7 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
             fallback = f'float("{default}")'
         else:
             fallback = repr(default)
+        # Store numeric defaults as text so infinities fit in valid manifest JSON.
         native_default = default if default is None or isinstance(default, str) else json.dumps(default)
         startup_definitions[name] = [{**entry, "default": native_default}]
         binding = f'    "{property_name}": ("{name}", "{kind}", {fallback}),'

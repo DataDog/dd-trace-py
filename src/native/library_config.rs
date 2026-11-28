@@ -56,77 +56,97 @@ fn startup_value(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
     }
 }
 
-#[pyfunction]
-pub fn resolve_startup_config<'py>(
-    py: Python<'py>,
-    manifest: &str,
-    layers: Vec<(String, StartupEntries<'py>)>,
-    report_sources: bool,
-) -> PyResult<StartupSnapshot<'py>> {
-    let schema = ConfigSchema::from_bytes(
-        manifest.as_bytes(),
-        ParsePolicy::default(),
-        &TransformRegistry::with_builtins(),
-    )
-    .map_err(|error| PyValueError::new_err(error.to_string()))?;
-    let mut inputs = ResolveInputs {
-        layers: Vec::with_capacity(layers.len()),
-        report_sources,
-        ..ResolveInputs::default()
-    };
-    for (source, values) in layers {
-        let origin = [Origin::LocalStableConfig, Origin::EnvVar, Origin::FleetStableConfig, Origin::Code]
+#[pyclass(frozen, module = "ddtrace.internal.native._native")]
+pub struct StartupConfigSchema(ConfigSchema);
+
+#[pymethods]
+impl StartupConfigSchema {
+    #[new]
+    fn new(manifest: &str) -> PyResult<Self> {
+        ConfigSchema::from_bytes(
+            manifest.as_bytes(),
+            ParsePolicy::default(),
+            &TransformRegistry::with_builtins(),
+        )
+        .map(Self)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+    }
+
+    #[pyo3(signature = (layers, report_sources, *, skip_defaults = false))]
+    fn resolve<'py>(
+        &self,
+        py: Python<'py>,
+        layers: Vec<(String, StartupEntries<'py>)>,
+        report_sources: bool,
+        skip_defaults: bool,
+    ) -> PyResult<StartupSnapshot<'py>> {
+        let mut inputs = ResolveInputs {
+            layers: Vec::with_capacity(layers.len()),
+            report_sources,
+            skip_defaults,
+        };
+        for (source, values) in layers {
+            let origin = [
+                Origin::LocalStableConfig,
+                Origin::EnvVar,
+                Origin::FleetStableConfig,
+                Origin::Code,
+            ]
             .into_iter()
             .find(|origin| origin_name(*origin) == source)
             .ok_or_else(|| PyValueError::new_err("unknown startup configuration source"))?;
-        let mut entries = Vec::with_capacity(values.len());
-        for (name, value, config_id) in values {
-            entries.push(Entry {
-                name,
-                value: startup_input(&value)?,
-                config_id,
+            let mut entries = Vec::with_capacity(values.len());
+            for (name, value, config_id) in values {
+                entries.push(Entry {
+                    name,
+                    value: startup_input(&value)?,
+                    config_id,
+                });
+            }
+            inputs.layers.push(Layer {
+                origin,
+                entries,
+                skip_empty: false,
+                alias_order: AliasOrder::AsProvided,
             });
         }
-        inputs.layers.push(Layer {
-            origin,
-            entries,
-            skip_empty: false,
-            alias_order: AliasOrder::AsProvided,
-        });
-    }
 
-    let Resolution::Complete(snapshot) = schema
-        .resolve(inputs)
-        .map_err(|error| PyValueError::new_err(error.to_string()))?
-    else {
-        return Err(PyValueError::new_err("startup configuration requires a host transformer"));
-    };
-    let settings = PyDict::new(py);
-    for setting in snapshot.settings() {
-        if let Some(resolved) = setting.resolved {
-            let value = startup_value(py, &resolved.value)?;
-            settings.set_item(setting.property, (value, origin_name(resolved.origin)))?;
-        } else {
-            settings.set_item(setting.property, py.None())?;
-        }
-    }
-    let sources = PyDict::new(py);
-    for event in snapshot.source_events() {
-        if let Some(value) = &event.value {
-            let name = PyString::new(py, event.name.as_str());
-            let source = (
-                startup_value(py, value)?,
-                origin_name(event.origin),
-                event.config_id.as_deref(),
-            );
-            if let Some(events) = sources.get_item(&name)? {
-                events.cast::<PyList>()?.append(source)?;
-            } else {
-                sources.set_item(name, PyList::new(py, [source])?)?;
+        let Resolution::Complete(snapshot) = self
+            .0
+            .resolve(inputs)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?
+        else {
+            return Err(PyValueError::new_err(
+                "startup configuration requires a host transformer",
+            ));
+        };
+        let settings = PyDict::new(py);
+        for setting in snapshot.settings() {
+            if let Some(resolved) = setting.resolved {
+                let value = startup_value(py, &resolved.value)?;
+                settings.set_item(setting.property, (value, origin_name(resolved.origin)))?;
+            } else if !skip_defaults {
+                settings.set_item(setting.property, py.None())?;
             }
         }
+        let sources = PyDict::new(py);
+        for event in snapshot.source_events() {
+            if let Some(value) = &event.value {
+                let name = PyString::new(py, event.name.as_str());
+                let source = (
+                    startup_value(py, value)?,
+                    origin_name(event.origin),
+                    event.config_id.as_deref(),
+                );
+                if let Some(events) = sources.get_item(&name)? {
+                    events.cast::<PyList>()?.append(source)?;
+                } else {
+                    sources.set_item(name, PyList::new(py, [source])?)?;
+                }
+            }
+        }
+        Ok((settings, sources))
     }
-    Ok((settings, sources))
 }
 
 #[pyclass(name = "PyConfigurator", module = "ddtrace.internal.native._native")]

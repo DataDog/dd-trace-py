@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from ddtrace.internal.native._native import resolve_startup_config
+from ddtrace.internal.native._native import StartupConfigSchema
 
 
 @pytest.fixture
@@ -60,6 +60,11 @@ def startup_registry(tmp_path):
         ),
         (
             'startup.read("service")',
+            {"internalPropertyName": "env", "type": "string", "default": "stage-\udcff"},
+            "Invalid startup configuration default for DD_ENV: expected UTF-8 text",
+        ),
+        (
+            'startup.read("service")',
             {"internalPropertyName": "env", "type": "int", "default": str(1 << 63)},
             "Invalid startup configuration default for DD_ENV: integer out of range",
         ),
@@ -81,6 +86,7 @@ def startup_registry(tmp_path):
         "duplicate-binding",
         "unsupported-type",
         "nan",
+        "invalid-unicode",
         "above-integer-range",
         "below-integer-range",
         "invalid-boolean",
@@ -149,6 +155,7 @@ def test_startup_registry_preserves_typed_defaults(tmp_path, startup_registry, k
     assert result.returncode == 0, result.stdout + result.stderr
     generated = runpy.run_path(str(settings / "_supported_configurations.py"))
     assert generated["STARTUP_CONFIGURATIONS"]["service"] == ("DD_SERVICE", kind, expected)
-    resolved, _ = resolve_startup_config(generated["STARTUP_CONFIG_MANIFEST"], [], False)
+    schema = StartupConfigSchema(generated["STARTUP_CONFIG_MANIFEST"])
+    resolved, _ = schema.resolve([], False)
     assert resolved["service"] == (expected, "default")
     assert type(resolved["service"][0]) is type(expected)

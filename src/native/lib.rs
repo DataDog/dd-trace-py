@@ -47,7 +47,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     }
 
     m.add_class::<library_config::PyConfigurator>()?;
-    m.add_function(wrap_pyfunction!(library_config::resolve_startup_config, m)?)?;
+    m.add_class::<library_config::StartupConfigSchema>()?;
 
     #[cfg(feature = "crashtracker")]
     {

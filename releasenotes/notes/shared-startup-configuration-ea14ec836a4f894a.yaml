@@ -1,6 +1,5 @@
 ---
 other:
   - |
-    tracing: The tracer uses Datadog's shared startup configuration code to resolve common
-    settings such as service name, environment, and version from environment variables and
-    Stable Configuration.
+    tracing: Configuration telemetry records client-side stats settings supplied through
+    ``Tracer.configure(compute_stats_enabled=...)`` with the origin ``code``.

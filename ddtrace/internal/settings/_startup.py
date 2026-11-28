@@ -29,6 +29,7 @@ class StartupConfig:
     """Snapshot of the scalar values used to initialize the tracer singleton."""
 
     def __init__(self) -> None:
+        self.schema: t.Optional[_native.StartupConfigSchema] = None
         self._settings: dict[str, t.Optional[tuple[_StartupValue, str]]] = {}
         self._sources: dict[str, list[tuple[_StartupValue, str, t.Optional[str]]]] = {}
         layers = []
@@ -78,9 +79,9 @@ class StartupConfig:
                 layers.append((origin, entries))
 
         try:
-            settings, sources = _native.resolve_startup_config(
-                STARTUP_CONFIG_MANIFEST, layers, telemetry.telemetry_enabled
-            )
+            schema = _native.StartupConfigSchema(STARTUP_CONFIG_MANIFEST)
+            self.schema = schema
+            settings, sources = schema.resolve(layers, telemetry.telemetry_enabled)
         except UnicodeEncodeError:
             # os.environ can contain surrogate escapes for bytes that are invalid in UTF-8.
             log.debug("Unable to encode startup configuration for libdatadog")

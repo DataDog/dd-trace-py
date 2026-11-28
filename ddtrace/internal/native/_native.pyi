@@ -30,13 +30,17 @@ class DDSketch:
 
 _StartupValue = Union[bool, int, float, str]
 
-def resolve_startup_config(
-    manifest: str,
-    layers: list[tuple[str, list[tuple[str, _StartupValue, Optional[str]]]]],
-    report_sources: bool,
-) -> tuple[
-    dict[str, Optional[tuple[_StartupValue, str]]], dict[str, list[tuple[_StartupValue, str, Optional[str]]]]
-]: ...
+class StartupConfigSchema:
+    def __init__(self, manifest: str) -> None: ...
+    def resolve(
+        self,
+        layers: list[tuple[str, list[tuple[str, _StartupValue, Optional[str]]]]],
+        report_sources: bool,
+        *,
+        skip_defaults: bool = False,
+    ) -> tuple[
+        dict[str, Optional[tuple[_StartupValue, str]]], dict[str, list[tuple[_StartupValue, str, Optional[str]]]]
+    ]: ...
 
 class PyConfigurator:
     """

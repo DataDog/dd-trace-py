@@ -4,8 +4,9 @@ from unittest.mock import call
 
 import pytest
 
+from ddtrace import tracer
 from ddtrace.internal import telemetry
-from ddtrace.internal.native._native import resolve_startup_config
+from ddtrace.internal.native._native import StartupConfigSchema
 from ddtrace.internal.settings import _config
 from ddtrace.internal.settings import _core
 from ddtrace.internal.settings import _startup
@@ -18,6 +19,19 @@ def no_stable_config(monkeypatch):
     monkeypatch.setattr(_core, "FLEET_CONFIG", {})
 
 
+@pytest.fixture
+def startup_schemas(monkeypatch):
+    schemas = []
+
+    def observe_schema(manifest):
+        schema = Mock(wraps=StartupConfigSchema(manifest))
+        schemas.append(schema)
+        return schema
+
+    monkeypatch.setattr(_startup._native, "StartupConfigSchema", observe_schema)
+    return schemas
+
+
 def _set_startup_default(monkeypatch, name, value):
     manifest = json.loads(_startup.STARTUP_CONFIG_MANIFEST)
     manifest["supportedConfigurations"][name][0]["default"] = value
@@ -27,8 +41,8 @@ def _set_startup_default(monkeypatch, name, value):
 @pytest.mark.parametrize("report_sources", [False, True])
 def test_core_config_resolves_programmatic_values_with_source_ids(report_sources):
     name = "DD_TRACE_STATS_COMPUTATION_ENABLED"
-    settings, sources = resolve_startup_config(
-        _startup.STARTUP_CONFIG_MANIFEST,
+    schema = StartupConfigSchema(_startup.STARTUP_CONFIG_MANIFEST)
+    settings, sources = schema.resolve(
         [
             ("env_var", [(name, False, None)]),
             ("fleet_stable_config", [(name, True, "fleet-policy")]),
@@ -48,6 +62,58 @@ def test_core_config_resolves_programmatic_values_with_source_ids(report_sources
     else:
         assert sources == {}
 
+    assert schema.resolve([("code", [("stats", True, None)])], False, skip_defaults=True) == (
+        {"_trace_compute_stats": (True, "code")},
+        {},
+    )
+
+
+@pytest.mark.parametrize("schema_mode", ["compiled", "host-fallback", "restricted"])
+@pytest.mark.usefixtures("no_stable_config")
+def test_core_config_reports_programmatic_trace_stats_updates(monkeypatch, startup_schemas, schema_mode):
+    name = "DD_TRACE_STATS_COMPUTATION_ENABLED"
+    monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("DD_TRACE_COMPUTE_STATS", raising=False)
+    rejects_false = schema_mode == "restricted"
+    if schema_mode == "host-fallback":
+        monkeypatch.setattr(_startup, "STARTUP_CONFIG_MANIFEST", "invalid")
+    elif rejects_false:
+        manifest = json.loads(_startup.STARTUP_CONFIG_MANIFEST)
+        manifest["supportedConfigurations"][name][0]["allowed"] = "true"
+        monkeypatch.setattr(_startup, "STARTUP_CONFIG_MANIFEST", json.dumps(manifest))
+
+    config = Config()
+    recreate = Mock()
+    report = Mock()
+    monkeypatch.setattr("ddtrace._trace.tracer.config", config)
+    monkeypatch.setattr(tracer, "_recreate", recreate)
+    monkeypatch.setattr(tracer, "enabled", tracer.enabled)
+    monkeypatch.setattr(telemetry, "telemetry_enabled", True)
+    monkeypatch.setattr(telemetry.telemetry_writer, "add_configuration", report)
+
+    tracer.configure()
+    for enabled in (False, True):
+        tracer.configure(compute_stats_enabled=enabled)
+        if rejects_false and not enabled:
+            assert config._trace_compute_stats is True
+            recreate.assert_not_called()
+        else:
+            assert config._trace_compute_stats is enabled
+            assert recreate.call_args.args[1] is enabled
+
+    stats_reports = [entry for entry in report.call_args_list if entry.args[0] == name]
+    if schema_mode != "host-fallback":
+        (schema,) = startup_schemas
+        assert schema.resolve.call_args_list[1:] == [
+            call([("code", [("stats", False, None)])], False, skip_defaults=True),
+            call([("code", [("stats", True, None)])], False, skip_defaults=True),
+        ]
+        accepted = (True,) if rejects_false else (False, True)
+        assert stats_reports == [call(name, enabled, "code") for enabled in accepted]
+    else:
+        assert startup_schemas == []
+        assert stats_reports == []
+
 
 @pytest.mark.parametrize(("dd_service", "expected"), [(None, "otel-service"), ("dd-service", "dd-service")])
 @pytest.mark.usefixtures("no_stable_config")
@@ -62,10 +128,8 @@ def test_core_config_uses_the_otel_service_mapping_when_set(monkeypatch, dd_serv
 
 
 @pytest.mark.parametrize("buffer_size", ["1_024", str(1 << 80)])
-def test_core_config_loads_one_tracer_startup_snapshot(monkeypatch, buffer_size):
-    resolve = Mock(wraps=resolve_startup_config)
+def test_core_config_loads_one_tracer_startup_snapshot(monkeypatch, startup_schemas, buffer_size):
     report = Mock()
-    monkeypatch.setattr(_startup._native, "resolve_startup_config", resolve)
     monkeypatch.setattr(telemetry, "telemetry_enabled", True)
     monkeypatch.setattr(telemetry.telemetry_writer, "add_configuration", report)
     monkeypatch.setattr(_core, "LOCAL_CONFIG", {"DD_ENV": "local", "DD_TRACE_STARTUP_LOGS": "true"})
@@ -84,8 +148,9 @@ def test_core_config_loads_one_tracer_startup_snapshot(monkeypatch, buffer_size)
 
     config = Config()
 
-    resolve.assert_called_once()
-    _, layers, report_sources = resolve.call_args.args
+    (schema,) = startup_schemas
+    schema.resolve.assert_called_once()
+    layers, report_sources = schema.resolve.call_args.args
     assert report_sources is True
     assert ("DD_REMOTECONFIG_POLL_SECONDS", 6.0, None) in dict(layers)["env_var"]
     assert config.env == "fleet"
@@ -126,15 +191,14 @@ def test_core_config_keeps_numeric_conversion_errors_in_source_order(monkeypatch
 
 @pytest.mark.parametrize("number", ["NaN", "inf", "-inf"])
 @pytest.mark.usefixtures("no_stable_config")
-def test_core_config_preserves_nonfinite_python_values(monkeypatch, number):
-    resolve = Mock(wraps=resolve_startup_config)
-    monkeypatch.setattr(_startup._native, "resolve_startup_config", resolve)
+def test_core_config_preserves_nonfinite_python_values(monkeypatch, startup_schemas, number):
     name = "DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS"
     monkeypatch.setenv(name, number)
 
     assert str(Config()._remote_config_poll_interval) == str(float(number))
-    resolve.assert_called_once()
-    env_entries = dict(resolve.call_args.args[1]).get("env_var", [])
+    (schema,) = startup_schemas
+    schema.resolve.assert_called_once()
+    env_entries = dict(schema.resolve.call_args.args[0]).get("env_var", [])
     assert [value for key, value, _ in env_entries if key == name] == ([] if number == "NaN" else [float(number)])
 
 
@@ -178,27 +242,40 @@ def test_core_config_accepts_environment_strings_with_surrogate_escapes(monkeypa
     assert Config().env == "stage-\udcff"
 
 
+@pytest.mark.usefixtures("no_stable_config")
+def test_core_config_uses_the_compiled_manifest_default(monkeypatch, startup_schemas):
+    name = "DD_TRACE_STARTUP_LOGS"
+    monkeypatch.setattr(telemetry, "telemetry_enabled", False)
+    monkeypatch.delenv(name, raising=False)
+    _set_startup_default(monkeypatch, name, "false")
+
+    assert Config()._startup_logs_enabled is False
+    (schema,) = startup_schemas
+    schema.resolve.assert_called_once()
+    assert schema.resolve.call_args.args[1] is False
+
+
 @pytest.mark.parametrize(
-    "property_name,raw_default,expected",
+    "name,property_name,default,raw,expected",
     [
-        ("_startup_logs_enabled", "false", False),
-        ("_trace_api", "v0.4", "v0.4"),
-        ("_ci_visibility_agentless_url", "https://example.com", "https://example.com"),
-        ("_inject_force", "true", True),
+        ("DD_TRACE_API_VERSION", "_trace_api", None, "v0.4", "v0.4"),
+        (
+            "DD_CIVISIBILITY_AGENTLESS_URL",
+            "_ci_visibility_agentless_url",
+            "",
+            "https://example.com",
+            "https://example.com",
+        ),
+        ("DD_INJECT_FORCE", "_inject_force", None, "true", True),
     ],
 )
 @pytest.mark.usefixtures("no_stable_config")
-def test_core_config_uses_the_compiled_manifest_default(monkeypatch, property_name, raw_default, expected):
-    name, _, _ = _startup.STARTUP_CONFIGURATIONS[property_name]
-    resolve = Mock(wraps=resolve_startup_config)
-    monkeypatch.setattr(_startup._native, "resolve_startup_config", resolve)
-    monkeypatch.setattr(telemetry, "telemetry_enabled", False)
+def test_core_config_keeps_python_unset_defaults(monkeypatch, name, property_name, default, raw, expected):
     monkeypatch.delenv(name, raising=False)
-    _set_startup_default(monkeypatch, name, raw_default)
+    assert getattr(Config(), property_name) == default
 
+    monkeypatch.setenv(name, raw)
     assert getattr(Config(), property_name) == expected
-    resolve.assert_called_once()
-    assert resolve.call_args.args[2] is False
 
 
 @pytest.mark.usefixtures("no_stable_config")
