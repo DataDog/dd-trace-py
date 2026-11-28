@@ -118,7 +118,7 @@ class NoOpTelemetryWriter:
     def _report_dependencies(self) -> Optional[list[dict[str, Any]]]:
         return None
 
-    def _subscribe_worker_changes(self, callback: Any) -> None:
+    def _subscribe_worker_changes(self, callback: Any, expected_worker: Any = None) -> None:
         pass
 
     def periodic(self, force_flush: bool = False) -> None:

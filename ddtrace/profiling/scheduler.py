@@ -6,9 +6,12 @@ from typing import Optional
 import ddtrace
 from ddtrace.internal import periodic
 from ddtrace.internal import service
+from ddtrace.internal._runtime_id import on_runtime_identity_refresh
+from ddtrace.internal._runtime_id import remove_runtime_identity_refresh
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.datadog.profiling._types import ProfilerTracer
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.serverless._microvm_lifecycle import sends_paused
 from ddtrace.internal.settings.profiling import config
 
 
@@ -37,7 +40,18 @@ class Scheduler(periodic.PeriodicService):
         ddup.reset(self._tracer)
         super()._start_service()
         self._last_export = time.time_ns()
+        on_runtime_identity_refresh(self._restart_window)
         LOG.debug("[profiling] Scheduler started")
+
+    def _stop_service(self, *args: Any, **kwargs: Any) -> None:
+        remove_runtime_identity_refresh(self._restart_window)
+        super()._stop_service(*args, **kwargs)
+
+    def _restart_window(self, _runtime_id: str) -> None:
+        # The identity refreshes when a MicroVM clone runs. It must not upload what the snapshotted
+        # process recorded under the previous identity.
+        ddup.reset(self._tracer)
+        self._last_export = time.time_ns()
 
     def _rollback_start(self) -> None:
         with self._service_lock:
@@ -46,6 +60,9 @@ class Scheduler(periodic.PeriodicService):
 
     def flush(self) -> None:
         """Flush profiles to exporters."""
+        if sends_paused():
+            # The profile holds data from before the MicroVM snapshot, which /run discards.
+            return
         LOG.debug("[profiling] Flushing profiles")
         if self.before_flush is not None:
             try:

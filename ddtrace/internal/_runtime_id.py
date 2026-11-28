@@ -4,6 +4,7 @@ import uuid
 
 from ddtrace.internal.serverless import MICROVM_RUN_HOOK_METHOD
 from ddtrace.internal.serverless import MICROVM_RUN_HOOK_PATH
+from ddtrace.internal.serverless import _microvm_lifecycle
 from ddtrace.internal.serverless import in_aws_lambda_microvm
 from ddtrace.internal.settings import env
 
@@ -132,7 +133,7 @@ _IDENTITY_REFRESH_HOOK_REFRESH_LOCK = forksafe.Lock()
 
 
 def maybe_refresh_identity(method: t.Optional[str], path: t.Optional[str]) -> None:
-    """Call refresh_identity() if this request is the AWS Lambda MicroVM /run hook."""
+    """Resume from a snapshot under a new runtime identity if this request is the AWS Lambda MicroVM /run hook."""
     # The listener stays installed for the process lifetime, so check completion first.
     if _IDENTITY_REFRESH_HOOK_REFRESHED.is_set():
         return
@@ -144,9 +145,15 @@ def maybe_refresh_identity(method: t.Optional[str], path: t.Optional[str]) -> No
     with _IDENTITY_REFRESH_HOOK_REFRESH_LOCK:
         if _IDENTITY_REFRESH_HOOK_REFRESHED.is_set():
             return
-        # /run reaches a process once, so there is no retry: callback failures are logged and
-        # each consumer compares its state with get_runtime_id() to rebuild itself.
-        refresh_identity()
+        try:
+            # Drop the workers built before the snapshot first, so none of them sends under the
+            # snapshot's runtime ID while the consumers rebuild.
+            _microvm_lifecycle.prepare_restore()
+            # /run reaches a process once, so there is no retry: callback failures are logged and
+            # each consumer compares its state with get_runtime_id() to rebuild itself.
+            refresh_identity()
+        finally:
+            _microvm_lifecycle.finish_restore()
         _IDENTITY_REFRESH_HOOK_REFRESHED.set()
 
 

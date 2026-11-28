@@ -3,7 +3,9 @@ from os import path
 from ddtrace.internal.settings import env
 
 
-# Fixed platform request details for the AWS Lambda MicroVM /run lifecycle hook.
+# Fixed platform request details for the AWS Lambda MicroVM /ready and /run lifecycle hooks.
+MICROVM_READY_HOOK_METHOD = "POST"
+MICROVM_READY_HOOK_PATH = "/aws/lambda-microvms/runtime/v1/ready"
 MICROVM_RUN_HOOK_METHOD = "POST"
 MICROVM_RUN_HOOK_PATH = "/aws/lambda-microvms/runtime/v1/run"
 

@@ -6,9 +6,7 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::cell::Cell;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
@@ -26,6 +24,9 @@ static CHILD_RESTART_DEFERRED: AtomicBool = AtomicBool::new(false);
 static CHILD_ABANDON_INHERITED: AtomicBool = AtomicBool::new(false);
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static CHILD_RESTART_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+// Set while the runtime stays paused for an AWS Lambda MicroVM snapshot. A fork in that window must
+// not restart the workers in the parent, or the snapshot would hold running senders.
+static HELD_FOR_SNAPSHOT: AtomicBool = AtomicBool::new(false);
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 thread_local! {
     static PYTHON_FORK_IN_PROGRESS: Cell<bool> = const { Cell::new(false) };
@@ -75,7 +76,7 @@ unsafe extern "C" fn before_fork() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 unsafe extern "C" fn after_fork_parent() {
     let python_managed = PYTHON_FORK_IN_PROGRESS.replace(false);
-    if !python_managed {
+    if !python_managed && !HELD_FOR_SNAPSHOT.load(Ordering::Acquire) {
         if let Some(state) = atfork_runtime() {
             let runtime = state.current();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -93,6 +94,7 @@ unsafe extern "C" fn after_fork_child() {
     // The next Python-facing runtime or telemetry operation performs the restart instead.
     CHILD_RESTART_IN_PROGRESS.store(false, Ordering::Release);
     PYTHON_FORK_IN_PROGRESS.set(false);
+    HELD_FOR_SNAPSHOT.store(false, Ordering::Release);
     CHILD_RESTART_PENDING.store(true, Ordering::Release);
     CHILD_RESTART_DEFERRED.store(false, Ordering::Release);
 }
@@ -294,10 +296,22 @@ impl SharedRuntimePy {
     }
 
     fn after_fork_parent(&self) -> PyResult<()> {
+        if HELD_FOR_SNAPSHOT.load(Ordering::Acquire) {
+            return Ok(());
+        }
         self.inner
             .current()
             .after_fork_parent()
             .map_err(shared_runtime_error_to_pyerr)
+    }
+
+    /// Keep the runtime paused across forks until release_snapshot_hold().
+    fn hold_for_snapshot(&self) {
+        HELD_FOR_SNAPSHOT.store(true, Ordering::Release);
+    }
+
+    fn release_snapshot_hold(&self) {
+        HELD_FOR_SNAPSHOT.store(false, Ordering::Release);
     }
 
     /// Whether this process inherited the runtime through a fork and has not rebuilt it yet.

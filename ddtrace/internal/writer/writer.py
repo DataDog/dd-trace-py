@@ -61,6 +61,7 @@ from ..serverless import in_aws_lambda
 from ..serverless import in_aws_lambda_microvm
 from ..serverless import in_azure_function
 from ..serverless import in_gcp_function
+from ..serverless._microvm_lifecycle import sends_paused
 from ..service import ServiceStatusError
 from ..sma import SimpleMovingAverage
 from ..threads import RLock
@@ -505,6 +506,8 @@ class HTTPWriter(periodic.PeriodicService, TraceWriter):
             self._record_trace_telemetry("spans_enqueued_for_serialization", len(spans))
 
     def flush_queue(self, raise_exc: bool = False):
+        if sends_paused():
+            return
         writer_lock = self._writer_lock
         if writer_lock is None:
             self._flush_queue_unlocked(raise_exc)
@@ -638,6 +641,8 @@ class HTTPWriter(periodic.PeriodicService, TraceWriter):
         self.join(timeout=timeout)
 
     def on_shutdown(self):
+        if sends_paused():
+            return
         try:
             self.periodic()
         finally:
@@ -1052,9 +1057,9 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             exporter = getattr(self, "_exporter", None)
             if exporter is not None and not getattr(self, "_exporter_dropped", False):
                 if self._discarded_by_refresh:
-                    # The refresh's nonblocking drop can lose the lock to a non-send holder (e.g. the
-                    # telemetry callback) that never retries. Shutting down would flush the old stats now;
-                    # drop() still leaves the exporter's native workers running (see the MicroVM known gap).
+                    # The refresh's nonblocking drop can lose the lock to a non-send holder (e.g. a test
+                    # session token swap) that never retries. Shutting down would flush the old stats now;
+                    # the /run restore already dropped the exporter's native workers without a flush.
                     self._drop_exporter()
                 else:
                     self._shutdown_exporter(exporter)
@@ -1100,7 +1105,11 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         exporter = builder.build(get_native_runtime())
         if shared_worker is not None:
             exporter.set_telemetry_handle(shared_worker)
-            telemetry_writer._subscribe_worker_changes(self._on_telemetry_worker_changed)
+            if self._writer_lock is not None and getattr(self, "_exporter", None) is None:
+                # The subscription can catch this writer up on a worker a /run refresh replaced after the
+                # handout above, and that re-points self._exporter, so publish the first exporter before it.
+                self._exporter = exporter
+            telemetry_writer._subscribe_worker_changes(self._on_telemetry_worker_changed, shared_worker)
         return exporter
 
     def _set_resource_attributes(self, attributes: dict[str, str]) -> None:
@@ -1109,7 +1118,13 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
     def _on_telemetry_worker_changed(self, worker: "Optional[native.TelemetryWorker]") -> None:
         """Follow the telemetry writer onto a rebuilt worker (or off a stopped one)."""
         try:
-            with self._exporter_lock:
+            if self._writer_lock is None:
+                with self._exporter_lock:
+                    self._exporter.set_telemetry_handle(worker)
+            else:
+                # The /run refresh notifies under the telemetry lock, and an app thread's send can hold the
+                # exporter lock across its retries. set_telemetry_handle() borrows the exporter immutably, like
+                # send(), and it does not release the GIL, so it cannot overlap drop() or shutdown().
                 self._exporter.set_telemetry_handle(worker)
         except Exception:
             log.debug("Failed to re-point the trace exporter at the telemetry worker", exc_info=True)
@@ -1154,6 +1169,9 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
     def shutdown_exporter(self, timeout: float = 3.0) -> None:
         """Tear down the native exporter without going through ``stop()``."""
         self._begin_shutdown()
+        if sends_paused():
+            # A shutdown flushes stats. The /run restore drops the exporter's paused workers instead.
+            return
         if self._writer_lock is None:
             self._shutdown_exporter(self._exporter, timeout)
             return
@@ -1273,8 +1291,8 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             with self._exporter_lock:
                 # MicroVM refresh closes the gate without this lock, so even a final recheck can
                 # race shutdown. Always drop here; a flushing shutdown could outlive the refresh.
-                # Without a refresh this leaves the old exporter's native workers running (see the
-                # MicroVM known gap); a writer downgrades at most once, so at most one set leaks.
+                # drop() leaves the old exporter's native workers running until the /run restore drops
+                # them; after /run a writer downgrades at most once, so at most one set leaks.
                 if self._writer_lock is not None:
                     old_exporter.drop()
                 else:
@@ -1341,7 +1359,7 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             with self._exporter_lock:
                 # drop_buffered_traces() closes the gate before taking this lock, so no send
                 # starts after a refresh and none reaches a dropped exporter.
-                if self._discarded_by_refresh:
+                if self._discarded_by_refresh or sends_paused():
                     return
                 if self._otlp_endpoint is not None:
                     self._exporter.set_otlp_resource_attributes(self._resource_attributes)
@@ -1474,7 +1492,7 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
     def flush_queue(self, raise_exc: bool = False):
         # Not under the writer lock: span finishes take it under the span aggregator lock, so it
         # must not be held across send() retries. _send_payload() rechecks the gate atomically.
-        if self._discarded_by_refresh:
+        if self._discarded_by_refresh or sends_paused():
             return
         try:
             for client in self._clients:
@@ -1552,11 +1570,11 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         self.join(timeout=timeout)
 
     def on_shutdown(self):
-        if self._exporter_dropped:
+        if self._exporter_dropped or sends_paused():
             return
         if self._discarded_by_refresh:
-            # Finish the refresh's discard without the final flush. drop() avoids shutdown()'s stats flush but
-            # leaves the exporter's native workers running (see the MicroVM known gap).
+            # Finish the refresh's discard without the final flush. drop() avoids shutdown()'s stats flush; the
+            # /run restore already dropped the exporter's native workers.
             self._drop_exporter()
             self._exporter_dropped = True
             return
@@ -1770,6 +1788,9 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
                 _safelog(log.warning, "failed to discard the native trace buffer", exc_info=True)
 
     def write(self, spans: Optional[Sequence[SpanData]] = None) -> None:
+        if self._sync_mode and sends_paused():
+            # A sync write exports, and the paused buffer worker would hold it until the timeout.
+            return
         writer_lock = self._writer_lock
         if writer_lock is None:
             self._write_unlocked(spans)
@@ -1871,6 +1892,8 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
             _safelog(log.warning, "native trace buffer dropped spans: %s", reason)
 
     def flush_queue(self, raise_exc: bool = False) -> None:
+        if sends_paused():
+            return
         try:
             self._buffer.flush(_flush_timeout_ns())
         except Exception as exc:
@@ -1902,7 +1925,7 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
         self._stopped = True
         # A forked child that never rebuilt its writer still holds the buffer of the parent. See
         # _discard_buffer for why that buffer must not shut down here.
-        if os.getpid() != self._pid:
+        if os.getpid() != self._pid or sends_paused():
             return
         try:
             self._buffer.shutdown(timeout_ns)

@@ -59,6 +59,7 @@ from ddtrace.internal.native.exceptions import is_panic_exception
 from ddtrace.internal.peer_service.processor import PeerServiceProcessor
 from ddtrace.internal.schema.processor import BaseServiceProcessor
 from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless._microvm_lifecycle import sends_paused
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.asm import config as asm_config
@@ -948,6 +949,8 @@ class Tracer:
 
     def flush(self):
         """Flush the buffer of the trace writer. This does nothing if an unbuffered trace writer is used."""
+        if sends_paused():
+            return
         self._ensure_post_fork_writer()
         self._span_aggregator.writer.flush_queue()
 
@@ -1144,6 +1147,9 @@ class Tracer:
             before exiting or :obj:`None` to block until flushing has successfully completed (default: :obj:`None`)
         :type timeout: :obj:`int` | :obj:`float` | :obj:`None`
         """
+        if sends_paused():
+            # A MicroVM paused for its snapshot sends nothing; the tracer resumes in a restored clone.
+            return
         if not self._shutdown_lock.acquire(blocking=False):
             # Already shutting down from this or another thread — skip re-entrant call
             return

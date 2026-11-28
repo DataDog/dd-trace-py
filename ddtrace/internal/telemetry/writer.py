@@ -31,6 +31,7 @@ from .._runtime_id import on_runtime_identity_refresh
 from .._runtime_id import remove_runtime_identity_refresh
 from ..native.exceptions import is_panic_exception
 from ..periodic import PeriodicService
+from ..serverless import _microvm_lifecycle
 from ..serverless import in_aws_lambda_microvm
 from ..utils.formats import get_test_session_token
 from ..utils.version import version as tracer_version
@@ -254,6 +255,7 @@ class TelemetryWriter:
             forksafe.register(self._fork_writer)
             error_handler = DDTelemetryErrorHandler(self)
             if self._is_microvm:
+                _microvm_lifecycle.on_before_restore(self._disable_worker_fork_restart)
                 on_runtime_identity_refresh(self._refresh_runtime_identity)
                 # emit() forwards ERROR records to add_log() under the handler lock, and add_log() can
                 # wait for the enable lock. Refresh logs DEBUG while holding that lock, so keep lower
@@ -523,13 +525,23 @@ class TelemetryWriter:
             log.debug("Failed to rebuild the stale telemetry worker", exc_info=True)
         return self._worker is None or self._worker_runtime_id == get_runtime_id()
 
+    def _disable_worker_fork_restart(self) -> None:
+        # The /run restore resumes the snapshot's native runtime with after_fork_child(), which
+        # would otherwise reset and restart this worker under the snapshot's runtime ID. Dropped
+        # instead, it sends no final flush and no app-closing.
+        worker = self._worker
+        if worker is not None:
+            worker.disable_fork_restart()
+
     def _discard_worker(self, reason: str) -> None:
         """Stop and detach the worker built for the previous runtime ID.
 
-        stop() ignores its lifecycle argument and flushes the queue and app-closing under the
-        previous runtime ID. That one bounded flush is preferred over keeping the old worker,
-        which would report under the snapshot's shared runtime ID for the rest of the process
-        lifetime.
+        On the /run hook the native runtime has already dropped this worker without a shutdown (see
+        _disable_worker_fork_restart), so stop() finds nothing to stop and sends nothing. Called
+        without that drop, stop() ignores its lifecycle argument and flushes the queue and
+        app-closing under the previous runtime ID. That one bounded flush is preferred over keeping
+        the old worker, which would report under the snapshot's shared runtime ID for the rest of
+        the process lifetime.
 
         The worker is stopped before the writer lets go of it, so a failure leaves the writer
         unchanged and propagates. The /run refresh runs once, so periodic() retries the discard
@@ -581,7 +593,27 @@ class TelemetryWriter:
             _unbind_metric_recorders(self)
             self._notify_worker_changed(None)
 
-    def _subscribe_worker_changes(self, callback: "Callable[[Optional[TelemetryWorker]], None]") -> None:
+    def _subscribe_worker_changes(
+        self,
+        callback: "Callable[[Optional[TelemetryWorker]], None]",
+        expected_worker: Optional["TelemetryWorker"] = None,
+    ) -> None:
+        """Notify callback of every worker change. expected_worker is the worker the caller was handed."""
+        if not self._is_microvm:
+            self._subscribe_worker_changes_without_lock(callback)
+            return
+        # A /run refresh can replace the worker after the caller was handed expected_worker, and notify
+        # before this subscription. Subscribe under the refresh's lock and catch the caller up.
+        with self._enable_lock:
+            self._subscribe_worker_changes_without_lock(callback)
+            worker = self._worker
+            if expected_worker is not None and worker is not expected_worker:
+                try:
+                    callback(worker)
+                except Exception:
+                    log.debug("Telemetry worker subscriber failed", exc_info=True)
+
+    def _subscribe_worker_changes_without_lock(self, callback: "Callable[[Optional[TelemetryWorker]], None]") -> None:
         if any(subscriber() == callback for subscriber in self._worker_subscribers):
             return
 
@@ -1088,6 +1120,8 @@ class TelemetryWriter:
         Args:
             force_flush: If True, force an immediate data flush.
         """
+        if _microvm_lifecycle.sends_paused():
+            return
         # Fallback trigger for the deferred root app-started (e.g. shutdown, CI visibility, tests
         # that flush without going through product load). No-op once already started.
         if self._is_microvm:
@@ -1109,6 +1143,9 @@ class TelemetryWriter:
                 log.debug("Failed to flush the native telemetry worker", exc_info=True)
 
     def app_shutdown(self) -> None:
+        if _microvm_lifecycle.sends_paused():
+            # stop() would drain the paused worker and send app-closing on a temporary runtime.
+            return
         if self._worker is not None:
             # The native stop() unconditionally drains the buffer and sends an
             # app-closing event, so there's no need for an additional flush

@@ -1664,7 +1664,7 @@ def test_native_writer_discarded_stop_does_not_join_and_on_shutdown_drops_export
 
 
 def test_native_writer_del_drops_exporter_when_refresh_lost_lock_to_non_sender(monkeypatch):
-    """A refresh whose drop lost the exporter lock to the telemetry callback gets no retry from a sender.
+    """A refresh whose drop lost the exporter lock to a non-sender gets no retry from a sender.
 
     The writer was never started, so recreate() skips shutdown; __del__ must drop, not send the old stats.
     """
@@ -1674,12 +1674,13 @@ def test_native_writer_del_drops_exporter_when_refresh_lost_lock_to_non_sender(m
     callback_started = threading.Event()
     release_callback = threading.Event()
 
-    def blocked_set_telemetry_handle(worker):
-        callback_started.set()
-        assert release_callback.wait(timeout=5)
+    def hold_exporter_lock():
+        with writer._exporter_lock:
+            callback_started.set()
+            assert release_callback.wait(timeout=5)
 
-    exporter = writer._exporter = mock.Mock(set_telemetry_handle=mock.Mock(side_effect=blocked_set_telemetry_handle))
-    callback_thread = threading.Thread(target=writer._on_telemetry_worker_changed, args=(None,))
+    exporter = writer._exporter = mock.Mock()
+    callback_thread = threading.Thread(target=hold_exporter_lock)
     try:
         callback_thread.start()
         assert callback_started.wait(timeout=5)

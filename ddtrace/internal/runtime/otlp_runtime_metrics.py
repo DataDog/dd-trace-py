@@ -26,7 +26,9 @@ from opentelemetry.metrics import get_meter
 from ddtrace.internal.runtime import get_runtime_id
 
 from .. import forksafe
+from .._runtime_id import on_runtime_identity_refresh
 from ..logger import get_logger
+from ..serverless._microvm_lifecycle import sends_paused
 from . import gc_at_fork
 from .metric_collectors import _ProcessMetrics
 
@@ -51,11 +53,23 @@ RUNTIME_ID_ATTRIBUTE = "datadog.runtime_id"
 _cpu_sample: Optional[tuple[float, float]] = None
 
 
+def _reporting() -> bool:
+    # The OpenTelemetry reader exports on its own thread, which the MicroVM pause does not stop: while paused, the
+    # callbacks report nothing, so no export carries a data point under the snapshot's runtime ID.
+    return _enabled and not sends_paused()
+
+
 def _reset_after_fork() -> None:
     global _cpu_sample
 
     # The next collection takes the first CPU sample of the child: fork hooks do no I/O.
     _cpu_sample = None
+
+
+def _reset_after_identity_refresh(_runtime_id: str) -> None:
+    # A clone restored from a MicroVM snapshot needs the same fresh sample as a fork child, so the first
+    # utilization does not start before the snapshot.
+    _reset_after_fork()
 
 
 def _reset_cpu_sample() -> None:
@@ -98,6 +112,7 @@ def stop() -> None:
 
 def _create_instruments(meter: Meter) -> None:
     forksafe.register(_reset_after_fork)
+    on_runtime_identity_refresh(_reset_after_identity_refresh)
 
     meter.create_observable_counter(
         "cpython.gc.collections",
@@ -168,7 +183,7 @@ def _create_instruments(meter: Meter) -> None:
 
 def _gc_callback(stat: str) -> Callable[[CallbackOptions], list[Observation]]:
     def callback(_options: CallbackOptions) -> list[Observation]:
-        if not _enabled:
+        if not _reporting():
             return []
         runtime_id = get_runtime_id()
         # A forked child reports the GC statistics since the fork.
@@ -185,7 +200,7 @@ def _gc_callback(stat: str) -> Callable[[CallbackOptions], list[Observation]]:
 
 
 def _observe_gc_count(_options: CallbackOptions) -> list[Observation]:
-    if not _enabled:
+    if not _reporting():
         return []
     runtime_id = get_runtime_id()
     return [
@@ -201,7 +216,7 @@ def _process_metrics() -> _ProcessMetrics:
 
 
 def _observe_cpu_time(_options: CallbackOptions) -> list[Observation]:
-    if not _enabled:
+    if not _reporting():
         return []
     metrics = _process_metrics()
     runtime_id = get_runtime_id()
@@ -214,7 +229,7 @@ def _observe_cpu_time(_options: CallbackOptions) -> list[Observation]:
 def _observe_cpu_utilization(_options: CallbackOptions) -> list[Observation]:
     global _cpu_sample
 
-    if not _enabled:
+    if not _reporting():
         return []
     metrics = _process_metrics()
     now = monotonic()
@@ -228,19 +243,19 @@ def _observe_cpu_utilization(_options: CallbackOptions) -> list[Observation]:
 
 
 def _observe_memory_usage(_options: CallbackOptions) -> list[Observation]:
-    if not _enabled:
+    if not _reporting():
         return []
     return [Observation(_process_metrics().rss_bytes, {RUNTIME_ID_ATTRIBUTE: get_runtime_id()})]
 
 
 def _observe_thread_count(_options: CallbackOptions) -> list[Observation]:
-    if not _enabled:
+    if not _reporting():
         return []
     return [Observation(_process_metrics().num_threads, {RUNTIME_ID_ATTRIBUTE: get_runtime_id()})]
 
 
 def _observe_context_switches(_options: CallbackOptions) -> list[Observation]:
-    if not _enabled:
+    if not _reporting():
         return []
     metrics = _process_metrics()
     runtime_id = get_runtime_id()
