@@ -69,7 +69,6 @@ W3C_TRACEPARENT_KEY = "traceparent"
 W3C_TRACESTATE_PARENT_ID_KEY = "p"
 W3C_TRACESTATE_ORIGIN_KEY = "o"
 W3C_TRACESTATE_SAMPLING_PRIORITY_KEY = "s"
-DEFAULT_SAMPLING_RATE_LIMIT = 100
 SAMPLING_HASH_MODULO = 1 << 64
 # Big prime number to make hashing better distributed, it has to be the same factor as the Agent
 # and other tracers to allow chained sampling

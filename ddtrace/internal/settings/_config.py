@@ -8,6 +8,7 @@ from typing import Callable
 from typing import Literal
 from typing import Optional
 from typing import Union
+from typing import cast
 
 from ddtrace.internal import _service_state
 from ddtrace.internal import gitmetadata
@@ -15,7 +16,6 @@ from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_DEFAULT
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_IGNORE
 from ddtrace.internal.constants import _PROPAGATION_STYLE_DEFAULT
 from ddtrace.internal.constants import _PROPAGATION_STYLE_NONE
-from ddtrace.internal.constants import DEFAULT_SAMPLING_RATE_LIMIT
 from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
 from ddtrace.internal.constants import PROPAGATION_STYLE_ALL
 from ddtrace.internal.logger import get_log_injection_state
@@ -29,6 +29,7 @@ from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._agentless import AgentlessConfig
 from ddtrace.internal.settings._otel_remapper import parse_otel_env
 from ddtrace.internal.settings._startup import StartupConfig
+from ddtrace.internal.settings._supported_configurations import STARTUP_CONFIGURATIONS
 from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.telemetry import validate_and_report_otel_metrics_exporter_enabled
@@ -502,7 +503,8 @@ class Config:
         self._dd_app_key = startup.read("_dd_app_key", report_telemetry=False)
 
         self._trace_rate_limit: int = startup.read("_trace_rate_limit")
-        if self._trace_rate_limit != DEFAULT_SAMPLING_RATE_LIMIT and self._trace_sampling_rules in ("", "[]"):
+        default_rate_limit = STARTUP_CONFIGURATIONS["_trace_rate_limit"][2]
+        if self._trace_rate_limit != default_rate_limit and self._trace_sampling_rules in ("", "[]"):
             log.warning(
                 "DD_TRACE_RATE_LIMIT is set to %s and DD_TRACE_SAMPLING_RULES is not set. "
                 "Tracer rate limiting is only applied to spans that match tracer sampling rules. "
@@ -611,7 +613,12 @@ class Config:
         self._health_metrics_enabled = startup.read("_health_metrics_enabled")
 
         self._telemetry_enabled = startup.read("_telemetry_enabled")
-        self._telemetry_heartbeat_interval = startup.read("_telemetry_heartbeat_interval", 60)
+        heartbeat_default = cast(float, STARTUP_CONFIGURATIONS["_telemetry_heartbeat_interval"][2])
+        # Preserve the integer representation of whole-second defaults in configuration telemetry.
+        self._telemetry_heartbeat_interval = startup.read(
+            "_telemetry_heartbeat_interval",
+            int(heartbeat_default) if heartbeat_default.is_integer() else heartbeat_default,
+        )
         self._telemetry_dependency_collection = startup.read("_telemetry_dependency_collection")
 
         # Validate OTEL_METRICS_EXPORTER at most once, so its warnings and telemetry are not duplicated.

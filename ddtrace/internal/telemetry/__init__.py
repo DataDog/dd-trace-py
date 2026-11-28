@@ -21,6 +21,7 @@ from ddtrace.internal.settings._otel_remapper import parse_otel_env
 from ddtrace.internal.settings._otel_remapper import select_exporter
 from ddtrace.internal.settings._supported_configurations import CONFIGURATION_ALIASES
 from ddtrace.internal.settings._supported_configurations import SENSITIVE_CONFIGURATIONS
+from ddtrace.internal.settings._supported_configurations import STARTUP_CONFIGURATIONS
 from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
 from ddtrace.internal.settings.process_tags import process_tags_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
@@ -133,7 +134,8 @@ def get_config(
     return effective_val
 
 
-telemetry_enabled = get_config("DD_INSTRUMENTATION_TELEMETRY_ENABLED", True, asbool, report_telemetry=False)
+_telemetry_env, _, _telemetry_default = STARTUP_CONFIGURATIONS["_telemetry_enabled"]
+telemetry_enabled = get_config(_telemetry_env, _telemetry_default, asbool, report_telemetry=False)
 if telemetry_enabled:
     from .writer import TelemetryWriter
 else:

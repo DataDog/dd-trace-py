@@ -66,7 +66,7 @@ class StartupConfig:
                         continue
                     # The host read preserves Python's exception timing and numbers outside the native value range.
                     if (kind == "int" and not -(1 << 63) <= number < (1 << 63)) or (
-                        kind == "decimal" and not math.isfinite(number)
+                        kind == "decimal" and math.isnan(number)
                     ):
                         fallback.add(property_name)
                         continue
@@ -89,8 +89,7 @@ class StartupConfig:
         for property_name in fallback:
             settings.pop(property_name, None)
         self._settings = settings
-        for name, value, origin, config_id in sources:
-            self._sources.setdefault(name, []).append((value, origin, config_id))
+        self._sources = sources
 
     def read(
         self,
@@ -103,8 +102,8 @@ class StartupConfig:
         use_manifest_default = default is _USE_MANIFEST_DEFAULT
         if use_manifest_default:
             default = manifest_default
-        otel_envs = [otel_env] if isinstance(otel_env, str) else otel_env or []
-        if property_name not in self._settings or any(is_otel_env_set(name) for name in otel_envs):
+        otel_envs = [otel_env] if isinstance(otel_env, str) else otel_env
+        if property_name not in self._settings or (otel_envs and any(is_otel_env_set(name) for name in otel_envs)):
             return telemetry.get_config(canonical, default, _STARTUP_MODIFIERS.get(kind), otel_env, report_telemetry)
 
         resolved = self._settings[property_name]

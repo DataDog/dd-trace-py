@@ -13,11 +13,11 @@ from ddtrace.constants import _SAMPLING_RULE_DECISION
 from ddtrace.constants import AUTO_KEEP
 from ddtrace.constants import USER_KEEP
 from ddtrace.constants import USER_REJECT
-from ddtrace.internal.constants import DEFAULT_SAMPLING_RATE_LIMIT
 from ddtrace.internal.glob_matching import GlobMatcher
 from ddtrace.internal.rate_limiter import RateLimiter
 from ddtrace.internal.sampling import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.sampling import SamplingMechanism
+from ddtrace.internal.settings._supported_configurations import STARTUP_CONFIGURATIONS
 from ddtrace.trace import Span
 from tests.utils import scoped_tracer
 
@@ -610,14 +610,14 @@ def test_datadog_sampler_init():
     assert isinstance(sampler.limiter, RateLimiter), (
         "DatadogSampler initialized with no arguments should hold a RateLimiter"
     )
-    assert sampler.limiter.rate_limit == DEFAULT_SAMPLING_RATE_LIMIT, (
+    assert sampler.limiter.rate_limit == STARTUP_CONFIGURATIONS["_trace_rate_limit"][2], (
         "DatadogSampler initialized with no arguments should hold a RateLimiter with the default limit"
     )
 
     rule = SamplingRule(sample_rate=1)
     sampler = DatadogSampler(rules=[rule])
     assert sampler.rules == [rule], "DatadogSampler initialized with a rule should hold that rule"
-    assert sampler.limiter.rate_limit == DEFAULT_SAMPLING_RATE_LIMIT, (
+    assert sampler.limiter.rate_limit == STARTUP_CONFIGURATIONS["_trace_rate_limit"][2], (
         "DatadogSampler initialized with a rule should hold the default rate limit"
     )
 

@@ -14,7 +14,7 @@ use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString};
 use pyo3::IntoPyObjectExt;
 
 type StartupEntries<'py> = Vec<(String, Bound<'py, PyAny>, Option<String>)>;
-type StartupSnapshot<'py> = (Bound<'py, PyDict>, Bound<'py, PyList>);
+type StartupSnapshot<'py> = (Bound<'py, PyDict>, Bound<'py, PyDict>);
 
 fn origin_name(origin: Origin) -> &'static str {
     match origin {
@@ -110,15 +110,20 @@ pub fn resolve_startup_config<'py>(
             settings.set_item(setting.property, py.None())?;
         }
     }
-    let sources = PyList::empty(py);
+    let sources = PyDict::new(py);
     for event in snapshot.source_events() {
         if let Some(value) = &event.value {
-            sources.append((
-                event.name.as_str(),
+            let name = PyString::new(py, event.name.as_str());
+            let source = (
                 startup_value(py, value)?,
                 origin_name(event.origin),
                 event.config_id.as_deref(),
-            ))?;
+            );
+            if let Some(events) = sources.get_item(&name)? {
+                events.cast::<PyList>()?.append(source)?;
+            } else {
+                sources.set_item(name, PyList::new(py, [source])?)?;
+            }
         }
     }
     Ok((settings, sources))

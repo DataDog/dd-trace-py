@@ -6,6 +6,7 @@ import pytest
 
 from ddtrace.internal import telemetry
 from ddtrace.internal.native._native import resolve_startup_config
+from ddtrace.internal.settings import _config
 from ddtrace.internal.settings import _core
 from ddtrace.internal.settings import _startup
 from ddtrace.internal.settings._config import Config
@@ -33,14 +34,16 @@ def test_core_config_resolves_programmatic_values_with_source_ids(report_sources
 
     assert settings == {"sampleRate": (0.25, "code")}
     assert sources == (
-        [
-            ("DD_TRACE_SAMPLE_RATE", 1.0, "default", None),
-            ("DD_TRACE_SAMPLE_RATE", 0.5, "env_var", None),
-            ("DD_TRACE_SAMPLE_RATE", 0.75, "fleet_stable_config", "fleet-policy"),
-            ("DD_TRACE_SAMPLE_RATE", 0.25, "code", None),
-        ]
+        {
+            "DD_TRACE_SAMPLE_RATE": [
+                (1.0, "default", None),
+                (0.5, "env_var", None),
+                (0.75, "fleet_stable_config", "fleet-policy"),
+                (0.25, "code", None),
+            ]
+        }
         if report_sources
-        else []
+        else {}
     )
 
 
@@ -122,11 +125,56 @@ def test_core_config_keeps_numeric_conversion_errors_in_source_order(monkeypatch
 
 @pytest.mark.parametrize("number", ["NaN", "inf", "-inf"])
 def test_core_config_preserves_nonfinite_python_values(monkeypatch, number):
+    resolve = Mock(wraps=resolve_startup_config)
+    monkeypatch.setattr(_startup._native, "resolve_startup_config", resolve)
     monkeypatch.setattr(_core, "LOCAL_CONFIG", {})
     monkeypatch.setattr(_core, "FLEET_CONFIG", {})
-    monkeypatch.setenv("DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS", number)
+    name = "DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS"
+    monkeypatch.setenv(name, number)
 
     assert str(Config()._remote_config_poll_interval) == str(float(number))
+    resolve.assert_called_once()
+    env_entries = dict(resolve.call_args.args[1]).get("env_var", [])
+    assert [value for key, value, _ in env_entries if key == name] == ([] if number == "NaN" else [float(number)])
+
+
+@pytest.mark.parametrize(("env_limit", "warns"), [(None, False), ("101", False), ("102", True)])
+def test_core_config_rate_limit_warning_uses_manifest_default(monkeypatch, env_limit, warns):
+    name = "DD_TRACE_RATE_LIMIT"
+    manifest = json.loads(_startup.STARTUP_CONFIG_MANIFEST)
+    manifest["supportedConfigurations"][name][0]["default"] = "101"
+    monkeypatch.setattr(_startup, "STARTUP_CONFIG_MANIFEST", json.dumps(manifest))
+    monkeypatch.setitem(_startup.STARTUP_CONFIGURATIONS, "_trace_rate_limit", (name, "int", 101))
+    monkeypatch.setattr(_core, "LOCAL_CONFIG", {})
+    monkeypatch.setattr(_core, "FLEET_CONFIG", {})
+    monkeypatch.delenv("DD_TRACE_SAMPLING_RULES", raising=False)
+    if env_limit is None:
+        monkeypatch.delenv(name, raising=False)
+    else:
+        monkeypatch.setenv(name, env_limit)
+
+    warning = Mock()
+    monkeypatch.setattr(_config.log, "warning", warning)
+    assert Config()._trace_rate_limit == (101 if env_limit is None else int(env_limit))
+    assert any(entry.args[0].startswith("DD_TRACE_RATE_LIMIT is set") for entry in warning.call_args_list) is warns
+
+
+@pytest.mark.parametrize(("raw_default", "expected"), [("61.0", 61), ("61.25", 61.25)])
+def test_core_config_heartbeat_uses_manifest_default(monkeypatch, raw_default, expected):
+    name = "DD_TELEMETRY_HEARTBEAT_INTERVAL"
+    manifest = json.loads(_startup.STARTUP_CONFIG_MANIFEST)
+    manifest["supportedConfigurations"][name][0]["default"] = raw_default
+    monkeypatch.setattr(_startup, "STARTUP_CONFIG_MANIFEST", json.dumps(manifest))
+    monkeypatch.setitem(
+        _startup.STARTUP_CONFIGURATIONS, "_telemetry_heartbeat_interval", (name, "decimal", float(raw_default))
+    )
+    monkeypatch.setattr(_core, "LOCAL_CONFIG", {})
+    monkeypatch.setattr(_core, "FLEET_CONFIG", {})
+    monkeypatch.delenv(name, raising=False)
+
+    heartbeat = Config()._telemetry_heartbeat_interval
+    assert heartbeat == expected
+    assert type(heartbeat) is type(expected)
 
 
 def test_core_config_accepts_environment_strings_with_surrogate_escapes(monkeypatch):

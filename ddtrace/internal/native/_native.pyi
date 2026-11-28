@@ -34,7 +34,9 @@ def resolve_startup_config(
     manifest: str,
     layers: list[tuple[str, list[tuple[str, _StartupValue, Optional[str]]]]],
     report_sources: bool,
-) -> tuple[dict[str, Optional[tuple[_StartupValue, str]]], list[tuple[str, _StartupValue, str, Optional[str]]]]: ...
+) -> tuple[
+    dict[str, Optional[tuple[_StartupValue, str]]], dict[str, list[tuple[_StartupValue, str, Optional[str]]]]
+]: ...
 
 class PyConfigurator:
     """

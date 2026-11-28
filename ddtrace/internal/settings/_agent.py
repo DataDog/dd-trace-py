@@ -3,12 +3,13 @@ import socket
 from typing import Optional
 from typing import TypeVar
 from typing import Union
+from typing import cast
 from urllib.parse import urlparse
 
-from ddtrace.internal.constants import DEFAULT_TIMEOUT
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._core import DDConfig
 from ddtrace.internal.settings._otel_remapper import select_exporter
+from ddtrace.internal.settings._supported_configurations import STARTUP_CONFIGURATIONS
 
 
 DEFAULT_HOSTNAME = "localhost"
@@ -118,7 +119,7 @@ class AgentConfig(DDConfig):
     trace_agent_timeout_seconds = DDConfig.v(
         float,
         "trace_agent_timeout_seconds",
-        default=DEFAULT_TIMEOUT,
+        default=cast(float, STARTUP_CONFIGURATIONS["_agent_timeout_seconds"][2]),
         help_type="Float",
         help="Stores the timeout in seconds for the trace agent",
     )
