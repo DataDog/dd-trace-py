@@ -1,4 +1,3 @@
-import asyncio
 import functools
 from functools import singledispatchmethod
 import inspect
@@ -181,13 +180,28 @@ def iscoroutinefunction(func: Any) -> bool:
     DeprecationWarning on Python 3.12+ while preserving recognition of legacy
     _is_coroutine markers on Python 3.9-3.11.
     """
+    active_asyncio = sys.modules.get("asyncio")
+    legacy_marker = getattr(getattr(active_asyncio, "coroutines", None), "_is_coroutine", None)
+    if legacy_marker is not None and getattr(func, "_is_coroutine", None) is legacy_marker:
+        return True
+    if getattr(func, "_is_coroutine", None) is True:
+        return True
+
     while inspect.ismethod(func):
         func = func.__func__
-    while isinstance(func, functools.partial):
+    while isinstance(func, functools.partial) and not hasattr(func, "_is_coroutine"):
         func = func.func
+
     if inspect.iscoroutinefunction(func):
         return True
-    legacy_marker = getattr(getattr(asyncio, "coroutines", None), "_is_coroutine", None)
+
+    if legacy_marker is None:
+        try:
+            import asyncio as active_asyncio
+            legacy_marker = getattr(getattr(active_asyncio, "coroutines", None), "_is_coroutine", None)
+        except ImportError:
+            legacy_marker = None
+
     if legacy_marker is not None and getattr(func, "_is_coroutine", None) is legacy_marker:
         return True
     return getattr(func, "_is_coroutine", None) is True

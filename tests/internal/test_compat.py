@@ -104,6 +104,13 @@ def test_iscoroutinefunction():
         assert iscoroutinefunction(functools.partial(async_fn)) is True
         assert iscoroutinefunction(functools.partial(sync_fn)) is False
 
+        marked_partial = functools.partial(sync_fn)
+        if legacy_marker is not None:
+            marked_partial._is_coroutine = legacy_marker
+        else:
+            marked_partial._is_coroutine = True
+        assert iscoroutinefunction(marked_partial) is True
+
         deprecation_warnings = [
             w for w in recorded_warnings if issubclass(w.category, DeprecationWarning)
         ]
