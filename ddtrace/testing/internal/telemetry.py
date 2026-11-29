@@ -134,11 +134,13 @@ class TelemetryAPI:
         tags = {"library": coverage_library, "test_framework": test_framework}
         self.add_count_metric("code_coverage_finished", count, tags)
 
+    # Sent once per test, so they call the writer directly: no debug log and no tags to convert.
+
     def record_coverage_is_empty(self) -> None:
-        self.add_count_metric("code_coverage.is_empty", 1)
+        self.writer.add_count_metric(self.namespace, "code_coverage.is_empty", 1, ())
 
     def record_coverage_files(self, count_files: int) -> None:
-        self.add_distribution_metric("code_coverage.files", count_files)
+        self.writer.add_distribution_metric(self.namespace, "code_coverage.files", count_files, ())
 
     # API calls.
 
