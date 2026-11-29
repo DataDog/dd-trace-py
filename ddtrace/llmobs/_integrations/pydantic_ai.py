@@ -103,15 +103,16 @@ def _collect_dynamic_system_prompts(agent: Any) -> list[Any]:
 def _get_tool_output(response: Any) -> Any:
     """Return the tool result recorded on the span.
 
-    A ``ToolReturn`` keeps the result in ``return_value``; its ``content`` is extra content for the model.
+    A ToolReturn keeps the result in return_value. Its content is extra content for the model.
     Depending on the version, the output may otherwise be a ToolReturnPart or the raw response.
     """
     try:
         from pydantic_ai.messages import ToolReturn
     except ImportError:
-        ToolReturn = None  # type: ignore[assignment,misc]
-    if ToolReturn is not None and isinstance(response, ToolReturn):
-        return response.return_value
+        pass
+    else:
+        if isinstance(response, ToolReturn):
+            return response.return_value
     return getattr(response, "content", "") or response
 
 
