@@ -40,6 +40,7 @@ from ddtrace.testing.internal.pytest.utils import item_to_test_ref
 from ddtrace.testing.internal.pytest.utils import nodeid_to_names
 from ddtrace.testing.internal.test_data import TestStatus
 from ddtrace.testing.internal.test_data import TestTag
+from ddtrace.testing.internal.writer import TestCoverageWriter
 from tests.testing.mocks import EventCapture
 from tests.testing.mocks import MockDefaults
 from tests.testing.mocks import TestDataFactory
@@ -655,6 +656,58 @@ class TestSkippingAndITRFeatures:
         mock_coverage_collection.assert_not_called()
         # Coverage is still dispatched (with empty bitmaps) via the same put_coverage path.
         mock_manager.coverage_writer.put_coverage.assert_called_once()
+
+    @staticmethod
+    def _native_window_plugin(pack_event: t.Callable[..., t.Any]) -> tuple[TestOptPlugin, Mock, Mock, t.Any]:
+        """A plugin whose tests run in a fake native window that packs its records."""
+
+        class Window:
+            def pack(self, *file_keys: str) -> tuple[int, bytes]:
+                assert file_keys == TestCoverageWriter.FILE_KEYS
+                return 1, b"files"
+
+        Window.pack_event = pack_event  # type: ignore[attr-defined]
+        mock_manager = session_manager_mock().build_mock()
+        writer = mock_manager.coverage_writer
+        writer.FILE_KEYS = TestCoverageWriter.FILE_KEYS
+        writer.EVENT_KEYS = TestCoverageWriter.EVENT_KEYS
+        plugin = TestOptPlugin(session_manager=mock_manager)
+        plugin._native_window = Window
+        plugin._pack_native_records = True
+        test_run = Mock()
+        test_run.session.item_id = 1
+        test_run.suite.item_id = 2
+        test_run.span_id = 3
+        return plugin, writer, test_run, Window()
+
+    def test_native_window_packs_the_whole_event(self) -> None:
+        """A native window that packs its records hands the writer the whole event, ids included."""
+        calls = []
+
+        def pack_event(window: t.Any, *args: t.Any) -> tuple[int, bytes]:
+            calls.append(args)
+            return 1, b"event"
+
+        plugin, writer, test_run, window = self._native_window_plugin(pack_event)
+
+        plugin._put_test_coverage(test_run, window)
+
+        assert calls == [(TestCoverageWriter.FILE_KEYS, TestCoverageWriter.EVENT_KEYS, 1, 2, 3)]
+        writer.put_packed_event.assert_called_once_with(1, b"event")
+        writer.put_packed_coverage.assert_not_called()
+
+    def test_native_window_id_outside_the_packer_range(self) -> None:
+        """An id the window cannot pack, such as a negative one, leaves the event to the writer."""
+
+        def pack_event(window: t.Any, *args: t.Any) -> tuple[int, bytes]:
+            raise OverflowError("can't convert negative int to unsigned")
+
+        plugin, writer, test_run, window = self._native_window_plugin(pack_event)
+
+        plugin._put_test_coverage(test_run, window)
+
+        writer.put_packed_coverage.assert_called_once_with(test_run, 1, b"files")
+        writer.put_packed_event.assert_not_called()
 
     @pytest.mark.parametrize("coverage_enabled", [False, True])
     def test_coverage_telemetry_follows_coverage_enabled(

@@ -789,6 +789,43 @@ class TestTestCoverageWriter:
         mock_telemetry.record_coverage_is_empty.assert_called_once_with()
 
     @patch("ddtrace.testing.internal.http.BackendConnector")
+    def test_put_packed_event(self, mock_backend_connector: Mock, mock_telemetry: Mock) -> None:
+        """A whole packed event goes into the payload as it is."""
+        writer = TestCoverageWriter(BackendConnectorAgentlessSetup(site="test", api_key="key"))
+        files = [{"filename": "/a.py", "bitmap": b"\x80"}, {"filename": "/b.py", "bitmap": b"\x01\x02"}]
+        event = dict(zip(writer.EVENT_KEYS, (123, 2**40, 2**64 - 1, files)))
+
+        writer.put_packed_event(len(files), msgpack_packb(event))
+
+        assert writer._encode_events(writer.events) == msgpack_packb({"version": 2, "coverages": [event]})
+        mock_telemetry.record_coverage_files.assert_called_once_with(2)
+        mock_telemetry.record_coverage_is_empty.assert_not_called()
+
+    @patch("ddtrace.testing.internal.http.BackendConnector")
+    def test_put_packed_event_empty(self, mock_backend_connector: Mock, mock_telemetry: Mock) -> None:
+        writer = TestCoverageWriter(BackendConnectorAgentlessSetup(site="test", api_key="key"))
+
+        writer.put_packed_event(0, None)
+
+        assert writer.events == []
+        mock_telemetry.record_coverage_files.assert_called_once_with(0)
+        mock_telemetry.record_coverage_is_empty.assert_called_once_with()
+
+    @patch("ddtrace.testing.internal.http.BackendConnector")
+    def test_event_keys_match_put_packed_coverage(self, mock_backend_connector: Mock, mock_telemetry: Mock) -> None:
+        """EVENT_KEYS are the keys put_packed_coverage() packs, in its order."""
+        writer = TestCoverageWriter(BackendConnectorAgentlessSetup(site="test", api_key="key"))
+        test_run = Mock()
+        test_run.session.item_id = 1
+        test_run.suite.item_id = 2
+        test_run.span_id = 3
+        files = [{"filename": "/a.py", "bitmap": b"\x80"}]
+
+        writer.put_packed_coverage(test_run, len(files), msgpack_packb(files))
+
+        assert writer.events == [msgpack_packb(dict(zip(writer.EVENT_KEYS, (1, 2, 3, files))))]
+
+    @patch("ddtrace.testing.internal.http.BackendConnector")
     def test_encode_many_packed_events(self, mock_backend_connector: Mock) -> None:
         """More than 15 events need a longer array header."""
         writer = TestCoverageWriter(BackendConnectorAgentlessSetup(site="test", api_key="key"))

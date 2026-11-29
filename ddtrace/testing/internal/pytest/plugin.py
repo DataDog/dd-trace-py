@@ -675,9 +675,21 @@ class TestOptPlugin(TestOptPluginProtocol):
         """Send the record of a test or test execution: a native window, or a CoverageData."""
         writer = self.manager.coverage_writer
         if type(coverage_data) is self._native_window:
-            # The window packs the files itself, which saves building them as Python objects.
+            # The window packs the event itself, which saves building its files as Python objects.
             if self._pack_native_records:
-                writer.put_packed_coverage(test_run, *coverage_data.pack(*writer.FILE_KEYS))
+                try:
+                    packed = coverage_data.pack_event(
+                        writer.FILE_KEYS,
+                        writer.EVENT_KEYS,
+                        test_run.session.item_id,
+                        test_run.suite.item_id,
+                        test_run.span_id,
+                    )
+                except OverflowError:
+                    # An id outside [0, 2**64): the writer packs it as before.
+                    writer.put_packed_coverage(test_run, *coverage_data.pack(*writer.FILE_KEYS))
+                else:
+                    writer.put_packed_event(*packed)
             else:
                 writer.put_coverage(test_run, native_record_bitmaps(coverage_data, self.manager.workspace_path))
             return

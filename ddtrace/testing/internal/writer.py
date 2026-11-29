@@ -494,7 +494,9 @@ class TestCoverageWriter(BaseWriter[CoverageEvent]):
 
     # The keys of a file entry in a coverage event.
     FILE_KEYS = ("filename", "bitmap")
-    # Whether put_packed_coverage() can be used.
+    # The keys of a test's coverage event, in the order put_packed_coverage() packs them.
+    EVENT_KEYS = ("test_session_id", "test_suite_id", "span_id", "files")
+    # Whether put_packed_coverage() and put_packed_event() can be used.
     accepts_packed_files = True
 
     def __init__(self, connector_setup: BackendConnectorSetup) -> None:
@@ -542,6 +544,18 @@ class TestCoverageWriter(BaseWriter[CoverageEvent]):
                 packed_files,
             )
         )
+        self.put_event(event)
+
+    def put_packed_event(self, count: int, event: t.Optional[bytes]) -> None:
+        """put_coverage() for a whole event already packed: a msgpack map with EVENT_KEYS, as
+        put_packed_coverage() packs it, whose files hold count entries. event is None when there are none.
+        """
+        TelemetryAPI.get().record_coverage_files(count)
+
+        if event is None:
+            TelemetryAPI.get().record_coverage_is_empty()
+            return
+
         self.put_event(event)
 
     def put_suite_coverage(self, suite: TestSuite, coverage_bitmaps: t.Iterable[tuple[str, bytes]]) -> None:

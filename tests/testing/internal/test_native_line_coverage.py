@@ -603,6 +603,75 @@ def test_pack_matches_bitmaps(tmp_path) -> None:
     )
 
 
+def test_pack_event_matches_packb(tmp_path) -> None:
+    """pack_event() encodes the record's whole coverage event as the writer would: each id in msgpack's
+    shortest form, then the files pack() encodes. A record with no files has no event. An id the
+    tracer's packer would not pack as an unsigned integer raises OverflowError.
+    """
+    _run_isolated(
+        f"""
+        import os
+        import sys
+
+        from ddtrace.internal.coverage import native_lines
+        from ddtrace.testing.internal.tracer_api import msgpack_packb
+        from ddtrace.testing.internal.writer import TestCoverageWriter
+
+        sys.monitoring.use_tool_id(5, "test")
+        assert native_lines.init(5)
+        root = {str(tmp_path)!r}
+        native_lines.set_report_root(root)
+        functions = []
+        for i in range(17):
+            path = os.path.join(root, f"module_{{i}}.py")
+            code = compile("X = 1\\ndef f(x):\\n    y = x + 1\\n    return y\\n", path, "exec")
+            native_lines.instrument(code, path)
+            namespace = {{}}
+            exec(code, namespace)
+            functions.append(namespace["f"])
+
+        context = native_lines.new_context()
+        previous = context.enter()
+        for function in functions:
+            function(1)
+        context.exit(previous)
+
+        file_keys, event_keys = TestCoverageWriter.FILE_KEYS, TestCoverageWriter.EVENT_KEYS
+        files = [dict(zip(file_keys, item)) for item in context.bitmaps(True)]
+        assert len(files) == 17
+        ids = [None, 0, 1, 127, 128, 255, 256, 65535, 65536, 2**32 - 1, 2**32, 2**63, 2**64 - 1]
+        for k, session_id in enumerate(ids):
+            suite_id, span_id = ids[(k + 1) % len(ids)], ids[(k + 2) % len(ids)]
+            event = msgpack_packb(dict(zip(event_keys, (session_id, suite_id, span_id, files))))
+            packed = context.pack_event(file_keys, event_keys, session_id, suite_id, span_id)
+            assert packed == (17, event), (session_id, suite_id, span_id)
+
+        empty = native_lines.new_context()
+        assert empty.pack_event(file_keys, event_keys, 1, 2, 3) == (0, None)
+
+        for bad_id in (-1, 2**64):
+            try:
+                context.pack_event(file_keys, event_keys, 1, 2, bad_id)
+            except OverflowError:
+                pass
+            else:
+                raise AssertionError(bad_id)
+        for bad_args in (
+            (file_keys, event_keys, 1, 2),
+            (event_keys, file_keys, 1, 2, 3),
+            (file_keys, event_keys, "1", 2, 3),
+            (file_keys, ("a", "b", "c", 4), 1, 2, 3),
+        ):
+            try:
+                context.pack_event(*bad_args)
+            except TypeError:
+                pass
+            else:
+                raise AssertionError(bad_args)
+        """
+    )
+
+
 @pytest.mark.parametrize("tracer", ["none", "settrace", "coverage"])
 def test_lines_under_a_settrace_tracer(tmp_path, tracer) -> None:
     """A tracer set with sys.settrace before the collector starts, such as coverage.py's C tracer that

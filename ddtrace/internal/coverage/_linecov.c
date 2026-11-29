@@ -237,6 +237,22 @@ bitset_has(const Bitset* b, uint32_t line)
     return byte < b->used && (b->bits[byte] & (uint8_t)(0x80 >> (line & 7)));
 }
 
+/* out[i] |= in[i] for the first n bytes, eight bytes at a time. */
+static inline void
+or_bytes(uint8_t* out, const uint8_t* in, uint32_t n)
+{
+    uint32_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t a, b;
+        memcpy(&a, out + i, 8);
+        memcpy(&b, in + i, 8);
+        a |= b;
+        memcpy(out + i, &a, 8);
+    }
+    for (; i < n; i++)
+        out[i] |= in[i];
+}
+
 static int
 bitset_or(Bitset* dst, const Bitset* src)
 {
@@ -244,8 +260,7 @@ bitset_or(Bitset* dst, const Bitset* src)
         return 0;
     if (bitset_reserve(dst, src->used) < 0)
         return -1;
-    for (uint32_t i = 0; i < src->used; i++)
-        dst->bits[i] |= src->bits[i];
+    or_bytes(dst->bits, src->bits, src->used);
     if (src->used > dst->used)
         dst->used = src->used;
     return 0;
@@ -2633,6 +2648,12 @@ record_free(Record* r)
     PyMem_RawFree(r->sizes);
 }
 
+/* record_collect marks each file it takes with the number of the call, so that it needs no cleared
+   array per record. The GIL serialises the calls. */
+static uint32_t* g_collect_marks = NULL;
+static int32_t g_collect_marks_size = 0;
+static uint32_t g_collect_call = 0;
+
 static int
 record_collect(Record* r, Context* c, int include_init)
 {
@@ -2645,11 +2666,24 @@ record_collect(Record* r, Context* c, int include_init)
     for (Py_ssize_t j = 0; j < r->n_ctxs; j++)
         touched += r->ctxs[j]->n_touched;
     size_t count = touched > 0 ? (size_t)touched : 1;
-    uint8_t* seen = PyMem_RawCalloc(g_n_files > 0 ? (size_t)g_n_files : 1, 1);
+    if (g_collect_marks_size < g_n_files) {
+        uint32_t* grown = PyMem_RawRealloc(g_collect_marks, sizeof(uint32_t) * (size_t)g_n_files);
+        if (grown == NULL) {
+            PyErr_NoMemory();
+            return -1;
+        }
+        memset(grown + g_collect_marks_size, 0, sizeof(uint32_t) * (size_t)(g_n_files - g_collect_marks_size));
+        g_collect_marks = grown;
+        g_collect_marks_size = g_n_files;
+    }
+    if (++g_collect_call == 0) {
+        memset(g_collect_marks, 0, sizeof(uint32_t) * (size_t)g_collect_marks_size);
+        g_collect_call = 1;
+    }
+    const uint32_t call = g_collect_call;
     r->files = PyMem_RawMalloc(sizeof(int32_t) * count);
     r->sizes = PyMem_RawMalloc(sizeof(uint32_t) * count);
-    if (seen == NULL || r->files == NULL || r->sizes == NULL) {
-        PyMem_RawFree(seen);
+    if (r->files == NULL || r->sizes == NULL) {
         PyErr_NoMemory();
         return -1;
     }
@@ -2657,9 +2691,9 @@ record_collect(Record* r, Context* c, int include_init)
         Context* source = r->ctxs[j];
         for (int32_t k = 0; k < source->n_touched; k++) {
             int32_t f = source->touched[k];
-            if (seen[f])
+            if (g_collect_marks[f] == call)
                 continue;
-            seen[f] = 1;
+            g_collect_marks[f] = call;
             FileInfo* fi = &g_files[f];
             if (fi->report_path == Py_None)
                 continue;
@@ -2676,7 +2710,6 @@ record_collect(Record* r, Context* c, int include_init)
             r->n_files++;
         }
     }
-    PyMem_RawFree(seen);
     return 0;
 }
 
@@ -2685,18 +2718,19 @@ static void
 record_merge(const Record* r, Py_ssize_t k, uint8_t* out)
 {
     int32_t f = r->files[k];
-    memset(out, 0, r->sizes[k]);
+    uint32_t start = 0;
     if (r->include_init) {
         const Bitset* init = &g_files[f].init_lines;
-        for (uint32_t b = 0; b < init->used; b++)
-            out[b] |= init->bits[b];
+        start = init->used;
+        if (start > 0)
+            memcpy(out, init->bits, start);
     }
+    memset(out + start, 0, r->sizes[k] - start);
     for (Py_ssize_t i = 0; i < r->n_ctxs; i++) {
         if (f >= r->ctxs[i]->cap_files)
             continue;
         const Bitset* bits = &r->ctxs[i]->files[f];
-        for (uint32_t b = 0; b < bits->used; b++)
-            out[b] |= bits->bits[b];
+        or_bytes(out, bits->bits, bits->used);
     }
 }
 
@@ -2784,6 +2818,92 @@ msgpack_put_str(uint8_t* p, const char* s, size_t n)
     return p + n;
 }
 
+/* A record's files, as a msgpack array of maps {path_key: report path, bitmap_key: bitmap}: the
+   record, the report path of each file and the size of the array. */
+typedef struct
+{
+    Record r;
+    const char** paths;
+    Py_ssize_t* path_sizes;
+    size_t size;
+} PackedFiles;
+
+static void
+packed_files_free(PackedFiles* pf)
+{
+    PyMem_RawFree(pf->paths);
+    PyMem_RawFree(pf->path_sizes);
+    record_free(&pf->r);
+}
+
+static int
+packed_files_init(PackedFiles* pf, Context* c, Py_ssize_t path_key_size, Py_ssize_t bitmap_key_size)
+{
+    memset(pf, 0, sizeof(*pf));
+    if (record_collect(&pf->r, c, 1) < 0)
+        return -1;
+    size_t slots = (size_t)(pf->r.n_files > 0 ? pf->r.n_files : 1);
+    pf->paths = PyMem_RawMalloc(sizeof(char*) * slots);
+    pf->path_sizes = PyMem_RawMalloc(sizeof(Py_ssize_t) * slots);
+    if (pf->paths == NULL || pf->path_sizes == NULL) {
+        PyErr_NoMemory();
+        return -1;
+    }
+    size_t entry = 1 + msgpack_str_header_size((size_t)path_key_size) + (size_t)path_key_size +
+                   msgpack_str_header_size((size_t)bitmap_key_size) + (size_t)bitmap_key_size;
+    pf->size = msgpack_array_header_size((size_t)pf->r.n_files);
+    for (Py_ssize_t k = 0; k < pf->r.n_files; k++) {
+        pf->paths[k] = PyUnicode_AsUTF8AndSize(g_files[pf->r.files[k]].report_path, &pf->path_sizes[k]);
+        if (pf->paths[k] == NULL)
+            return -1;
+        pf->size += entry + msgpack_str_header_size((size_t)pf->path_sizes[k]) + (size_t)pf->path_sizes[k] +
+                    msgpack_bin_header_size(pf->r.sizes[k]) + pf->r.sizes[k];
+    }
+    return 0;
+}
+
+/* Writes the array to p, which holds pf->size bytes, and returns the end. */
+static uint8_t*
+packed_files_write(const PackedFiles* pf,
+                   const char* path_key,
+                   Py_ssize_t path_key_size,
+                   const char* bitmap_key,
+                   Py_ssize_t bitmap_key_size,
+                   uint8_t* p)
+{
+    const Record* r = &pf->r;
+    if (r->n_files <= 15)
+        *p++ = (uint8_t)(0x90 | r->n_files);
+    else
+        p = msgpack_put_length(p, 0, 0xdc, 0xdd, (size_t)r->n_files);
+    for (Py_ssize_t k = 0; k < r->n_files; k++) {
+        *p++ = 0x82;
+        p = msgpack_put_str(p, path_key, (size_t)path_key_size);
+        p = msgpack_put_str(p, pf->paths[k], (size_t)pf->path_sizes[k]);
+        p = msgpack_put_str(p, bitmap_key, (size_t)bitmap_key_size);
+        p = msgpack_put_length(p, 0xc4, 0xc5, 0xc6, r->sizes[k]);
+        record_merge(r, k, p);
+        p += r->sizes[k];
+    }
+    return p;
+}
+
+/* The tuple (count, packed). Steals packed. */
+static PyObject*
+count_and_packed(Py_ssize_t count, PyObject* packed)
+{
+    PyObject* number = PyLong_FromSsize_t(count);
+    PyObject* result = number != NULL ? PyTuple_New(2) : NULL;
+    if (result == NULL) {
+        Py_XDECREF(number);
+        Py_DECREF(packed);
+        return NULL;
+    }
+    PyTuple_SET_ITEM(result, 0, number);
+    PyTuple_SET_ITEM(result, 1, packed);
+    return result;
+}
+
 /* pack(path_key, bitmap_key) -> (count, bytes): the files bitmaps(True) returns, as a msgpack
    array of count maps {path_key: report path, bitmap_key: bitmap}. A record is packed per test,
    so this builds no Python object per file. */
@@ -2799,53 +2919,113 @@ Context_pack(Context* c, PyObject* const* args, Py_ssize_t nargs)
     const char* bitmap_key = PyUnicode_AsUTF8AndSize(args[1], &bitmap_key_size);
     if (path_key == NULL || bitmap_key == NULL)
         return NULL;
-    Record r;
-    if (record_collect(&r, c, 1) < 0) {
-        record_free(&r);
+    PackedFiles pf;
+    PyObject* result = NULL;
+    if (packed_files_init(&pf, c, path_key_size, bitmap_key_size) == 0) {
+        PyObject* bytes = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)pf.size);
+        if (bytes != NULL) {
+            packed_files_write(
+              &pf, path_key, path_key_size, bitmap_key, bitmap_key_size, (uint8_t*)PyBytes_AS_STRING(bytes));
+            result = count_and_packed(pf.r.n_files, bytes);
+        }
+    }
+    packed_files_free(&pf);
+    return result;
+}
+
+/* The size of an id in msgpack's shortest form, as the tracer's packer writes it: nil for None, else
+   an unsigned integer. 0, with an exception set, for anything but None or an int in [0, 2**64). */
+static size_t
+msgpack_id_size(PyObject* id, uint64_t* value)
+{
+    if (id == Py_None)
+        return 1;
+    unsigned long long v = PyLong_AsUnsignedLongLong(id);
+    if (v == (unsigned long long)-1 && PyErr_Occurred())
+        return 0;
+    *value = (uint64_t)v;
+    return v < 0x80 ? 1 : v <= 0xff ? 2 : v <= 0xffff ? 3 : v <= 0xffffffffULL ? 5 : 9;
+}
+
+static uint8_t*
+msgpack_put_id(uint8_t* p, PyObject* id, uint64_t v)
+{
+    if (id == Py_None) {
+        *p++ = 0xc0;
+    } else if (v < 0x80) {
+        *p++ = (uint8_t)v;
+    } else if (v <= 0xff) {
+        *p++ = 0xcc;
+        *p++ = (uint8_t)v;
+    } else if (v <= 0xffff) {
+        *p++ = 0xcd;
+        *p++ = (uint8_t)(v >> 8);
+        *p++ = (uint8_t)v;
+    } else if (v <= 0xffffffffULL) {
+        *p++ = 0xce;
+        for (int shift = 24; shift >= 0; shift -= 8)
+            *p++ = (uint8_t)(v >> shift);
+    } else {
+        *p++ = 0xcf;
+        for (int shift = 56; shift >= 0; shift -= 8)
+            *p++ = (uint8_t)(v >> shift);
+    }
+    return p;
+}
+
+/* pack_event(file_keys, event_keys, session_id, suite_id, span_id) -> (count, bytes or None): the
+   whole coverage event of the record, as the msgpack map {event_keys[0]: session_id,
+   event_keys[1]: suite_id, event_keys[2]: span_id, event_keys[3]: what pack(*file_keys) returns},
+   or None when the record has no files. file_keys holds two str and event_keys four; an id is None
+   or an int in [0, 2**64). */
+static PyObject*
+Context_pack_event(Context* c, PyObject* const* args, Py_ssize_t nargs)
+{
+    if (nargs != 5 || !PyTuple_Check(args[0]) || PyTuple_GET_SIZE(args[0]) != 2 || !PyTuple_Check(args[1]) ||
+        PyTuple_GET_SIZE(args[1]) != 4) {
+        PyErr_SetString(PyExc_TypeError, "pack_event() takes two file keys, four event keys and three ids");
         return NULL;
     }
+    const char* keys[6];
+    Py_ssize_t key_sizes[6];
+    for (Py_ssize_t k = 0; k < 6; k++) {
+        PyObject* key = k < 2 ? PyTuple_GET_ITEM(args[0], k) : PyTuple_GET_ITEM(args[1], k - 2);
+        if (!PyUnicode_Check(key)) {
+            PyErr_SetString(PyExc_TypeError, "pack_event() keys must be str");
+            return NULL;
+        }
+        if ((keys[k] = PyUnicode_AsUTF8AndSize(key, &key_sizes[k])) == NULL)
+            return NULL;
+    }
+    uint64_t ids[3] = { 0, 0, 0 };
+    size_t head = 1 + msgpack_str_header_size((size_t)key_sizes[5]) + (size_t)key_sizes[5];
+    for (Py_ssize_t k = 0; k < 3; k++) {
+        size_t id_size = msgpack_id_size(args[2 + k], &ids[k]);
+        if (id_size == 0)
+            return NULL;
+        head += msgpack_str_header_size((size_t)key_sizes[2 + k]) + (size_t)key_sizes[2 + k] + id_size;
+    }
+    PackedFiles pf;
     PyObject* result = NULL;
-    PyObject* bytes = NULL;
-    uint8_t* p = NULL;
-    size_t slots = (size_t)(r.n_files > 0 ? r.n_files : 1);
-    const char** paths = PyMem_RawMalloc(sizeof(char*) * slots);
-    Py_ssize_t* path_sizes = PyMem_RawMalloc(sizeof(Py_ssize_t) * slots);
-    if (paths == NULL || path_sizes == NULL) {
-        PyErr_NoMemory();
-        goto done;
+    if (packed_files_init(&pf, c, key_sizes[0], key_sizes[1]) == 0) {
+        if (pf.r.n_files == 0) {
+            result = count_and_packed(0, Py_NewRef(Py_None));
+        } else {
+            PyObject* bytes = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)(head + pf.size));
+            if (bytes != NULL) {
+                uint8_t* p = (uint8_t*)PyBytes_AS_STRING(bytes);
+                *p++ = 0x84;
+                for (Py_ssize_t k = 0; k < 3; k++) {
+                    p = msgpack_put_str(p, keys[2 + k], (size_t)key_sizes[2 + k]);
+                    p = msgpack_put_id(p, args[2 + k], ids[k]);
+                }
+                p = msgpack_put_str(p, keys[5], (size_t)key_sizes[5]);
+                packed_files_write(&pf, keys[0], key_sizes[0], keys[1], key_sizes[1], p);
+                result = count_and_packed(pf.r.n_files, bytes);
+            }
+        }
     }
-    size_t total = msgpack_array_header_size((size_t)r.n_files);
-    size_t entry = 1 + msgpack_str_header_size((size_t)path_key_size) + (size_t)path_key_size +
-                   msgpack_str_header_size((size_t)bitmap_key_size) + (size_t)bitmap_key_size;
-    for (Py_ssize_t k = 0; k < r.n_files; k++) {
-        paths[k] = PyUnicode_AsUTF8AndSize(g_files[r.files[k]].report_path, &path_sizes[k]);
-        if (paths[k] == NULL)
-            goto done;
-        total += entry + msgpack_str_header_size((size_t)path_sizes[k]) + (size_t)path_sizes[k] +
-                 msgpack_bin_header_size(r.sizes[k]) + r.sizes[k];
-    }
-    bytes = PyBytes_FromStringAndSize(NULL, (Py_ssize_t)total);
-    if (bytes == NULL)
-        goto done;
-    p = (uint8_t*)PyBytes_AS_STRING(bytes);
-    if (r.n_files <= 15)
-        *p++ = (uint8_t)(0x90 | r.n_files);
-    else
-        p = msgpack_put_length(p, 0, 0xdc, 0xdd, (size_t)r.n_files);
-    for (Py_ssize_t k = 0; k < r.n_files; k++) {
-        *p++ = 0x82;
-        p = msgpack_put_str(p, path_key, (size_t)path_key_size);
-        p = msgpack_put_str(p, paths[k], (size_t)path_sizes[k]);
-        p = msgpack_put_str(p, bitmap_key, (size_t)bitmap_key_size);
-        p = msgpack_put_length(p, 0xc4, 0xc5, 0xc6, r.sizes[k]);
-        record_merge(&r, k, p);
-        p += r.sizes[k];
-    }
-    result = Py_BuildValue("(nN)", r.n_files, bytes);
-done:
-    PyMem_RawFree(paths);
-    PyMem_RawFree(path_sizes);
-    record_free(&r);
+    packed_files_free(&pf);
     return result;
 }
 
@@ -2912,6 +3092,10 @@ static PyMethodDef Context_methods[] = {
     { "include", (PyCFunction)Context_include, METH_O, "Add the own lines of the window around this one." },
     { "bitmaps", (PyCFunction)(void (*)(void))Context_bitmaps, METH_FASTCALL, "Record bitmaps." },
     { "pack", (PyCFunction)(void (*)(void))Context_pack, METH_FASTCALL, "Record bitmaps, packed as msgpack." },
+    { "pack_event",
+      (PyCFunction)(void (*)(void))Context_pack_event,
+      METH_FASTCALL,
+      "The record's coverage event, packed as msgpack." },
     { "covered", (PyCFunction)Context_covered, METH_NOARGS, "Own lines by absolute path." },
     { NULL, NULL, 0, NULL },
 };
