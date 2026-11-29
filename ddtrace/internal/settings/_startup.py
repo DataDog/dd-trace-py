@@ -26,14 +26,14 @@ _USE_MANIFEST_DEFAULT = object()
 
 
 class StartupConfig:
-    """Snapshot of the scalar values used to initialize the tracer singleton."""
+    """Snapshot of the explicit values used to initialize the tracer singleton."""
 
     def __init__(self) -> None:
         self.schema: t.Optional[_native.StartupConfigSchema] = None
-        self._settings: dict[str, t.Optional[tuple[_StartupValue, str]]] = {}
+        self._settings: t.Optional[dict[str, t.Optional[tuple[_StartupValue, str]]]] = {}
         self._sources: dict[str, list[tuple[_StartupValue, str, t.Optional[str]]]] = {}
+        self._fallback: set[str] = set()
         layers = []
-        fallback = set()
         fleet = _core.FLEET_CONFIG
         local = _core.LOCAL_CONFIG
         for origin, lookup in (
@@ -64,36 +64,39 @@ class StartupConfig:
                     try:
                         number = modifier(raw)
                     except (ValueError, OverflowError):
-                        fallback.add(property_name)
+                        self._fallback.add(property_name)
                         continue
                     # The host read preserves Python's exception timing and numbers outside the native value range.
                     if (kind == "int" and not -(1 << 63) <= number < (1 << 63)) or (
                         kind == "decimal" and math.isnan(number)
                     ):
-                        fallback.add(property_name)
+                        self._fallback.add(property_name)
                         continue
                     value = number
                 config_id = _core.FLEET_CONFIG_IDS.get(name) if origin == "fleet_stable_config" else None
-                entries.append((name, value, config_id))
+                # Python's shared propagation alias can supply two fields in the same layer.
+                entries.append((canonical if kind == "raw" else name, value, config_id))
             if entries:
                 layers.append((origin, entries))
 
-        try:
-            schema = _native.StartupConfigSchema(STARTUP_CONFIG_MANIFEST)
-            self.schema = schema
-            settings, sources = schema.resolve(layers, telemetry.telemetry_enabled)
-        except UnicodeEncodeError:
-            # os.environ can contain surrogate escapes for bytes that are invalid in UTF-8.
-            log.debug("Unable to encode startup configuration for libdatadog")
-            return
-        except ValueError as error:
-            log.debug("Unable to resolve startup configuration with libdatadog: %s", error)
+        if not layers:
             return
 
-        for property_name in fallback:
-            settings.pop(property_name, None)
-        self._settings = settings
-        self._sources = sources
+        try:
+            schema = self.compile_schema()
+            self.schema = schema
+            self._settings, self._sources = schema.resolve(layers, telemetry.telemetry_enabled, skip_defaults=True)
+        except UnicodeEncodeError:
+            # os.environ can contain surrogate escapes for bytes that are invalid in UTF-8.
+            self._settings = None
+            log.debug("Unable to encode startup configuration for libdatadog")
+        except ValueError as error:
+            self._settings = None
+            log.debug("Unable to resolve startup configuration with libdatadog: %s", error)
+
+    @staticmethod
+    def compile_schema() -> _native.StartupConfigSchema:
+        return _native.StartupConfigSchema(STARTUP_CONFIG_MANIFEST)
 
     def read(
         self,
@@ -103,26 +106,23 @@ class StartupConfig:
         report_telemetry: bool = True,
     ) -> t.Any:
         canonical, kind, manifest_default = STARTUP_CONFIGURATIONS[property_name]
-        use_manifest_default = default is _USE_MANIFEST_DEFAULT
-        if use_manifest_default:
+        if default is _USE_MANIFEST_DEFAULT:
             default = manifest_default
         otel_envs = [otel_env] if isinstance(otel_env, str) else otel_env
-        if property_name not in self._settings or (otel_envs and any(is_otel_env_set(name) for name in otel_envs)):
+        settings = self._settings
+        if (
+            settings is None
+            or property_name in self._fallback
+            or (otel_envs and any(is_otel_env_set(name) for name in otel_envs))
+        ):
             return telemetry.get_config(canonical, default, _STARTUP_MODIFIERS.get(kind), otel_env, report_telemetry)
 
-        resolved = self._settings[property_name]
         if report_telemetry and telemetry.telemetry_enabled and canonical not in SENSITIVE_CONFIGURATIONS:
-            sources = self._sources.get(canonical)
-            if use_manifest_default and sources and sources[0][1] == "default":
-                default = sources[0][0]
             telemetry.telemetry_writer.add_configuration(canonical, default, "default")
-            for value, origin, config_id in sources or ():
-                if origin == "default":
-                    continue
+            for value, origin, config_id in self._sources.get(canonical, ()):
                 if origin == "fleet_stable_config":
                     telemetry.telemetry_writer.add_configuration(canonical, value, origin, config_id)
                 else:
                     telemetry.telemetry_writer.add_configuration(canonical, value, origin)
-        if resolved is None or (resolved[1] == "default" and not use_manifest_default):
-            return default
-        return resolved[0]
+        resolved = settings.get(property_name)
+        return default if resolved is None else resolved[0]

@@ -85,12 +85,21 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
         if property_name in properties:
             raise ValueError(f"Startup configuration property {property_name} is bound more than once")
         properties.add(property_name)
-        if kind not in converters:
+        native_entry = dict(entry)
+        input_type = native_entry.pop("internalInputType", None)
+        if input_type is not None:
+            if input_type != "raw" or kind not in ("map", "array"):
+                raise ValueError(f"Unsupported startup configuration input type {input_type} for {name} ({kind})")
+            kind = "raw"
+            native_entry["type"] = "string"
+            native_entry.pop("aliases", None)
+        converter = converters.get(native_entry["type"])
+        if converter is None:
             raise ValueError(f"Unsupported startup configuration type {kind} for {name}")
         raw_default = entry["default"]
         if raw_default is not None and kind == "boolean" and raw_default.lower() not in ("true", "false", "1", "0"):
             raise ValueError(f"Invalid startup configuration default for {name}: expected a boolean")
-        default = None if raw_default is None else converters[kind](raw_default)
+        default = None if raw_default is None else converter(raw_default)
         if isinstance(default, int) and not -(1 << 63) <= default < (1 << 63):
             raise ValueError(f"Invalid startup configuration default for {name}: integer out of range")
         if isinstance(default, str):
@@ -107,7 +116,8 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
             fallback = repr(default)
         # Store numeric defaults as text so infinities fit in valid manifest JSON.
         native_default = default if default is None or isinstance(default, str) else json.dumps(default)
-        startup_definitions[name] = [{**entry, "default": native_default}]
+        native_entry["default"] = native_default
+        startup_definitions[name] = [native_entry]
         binding = f'    "{property_name}": ("{name}", "{kind}", {fallback}),'
         if len(binding) > 120:
             binding = f'    "{property_name}": (\n        "{name}",\n        "{kind}",\n        {fallback},\n    ),'

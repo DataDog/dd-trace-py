@@ -32,6 +32,22 @@ def startup_schemas(monkeypatch):
     return schemas
 
 
+@pytest.mark.usefixtures("no_stable_config")
+def test_core_config_defers_schema_until_a_code_input(monkeypatch, startup_schemas):
+    for canonical, _, _ in _startup.STARTUP_CONFIGURATIONS.values():
+        monkeypatch.delenv(canonical, raising=False)
+        for alias in _startup.CONFIGURATION_ALIASES.get(canonical, ()):
+            monkeypatch.delenv(alias, raising=False)
+
+    config = Config()
+
+    assert startup_schemas == []
+    assert config._configure_trace_stats(False) is False
+    assert config._configure_trace_stats(True) is True
+    (schema,) = startup_schemas
+    assert schema.resolve.call_count == 2
+
+
 def _set_startup_default(monkeypatch, name, value):
     manifest = json.loads(_startup.STARTUP_CONFIG_MANIFEST)
     manifest["supportedConfigurations"][name][0]["default"] = value
@@ -109,7 +125,7 @@ def test_core_config_reports_programmatic_trace_stats_updates(monkeypatch, start
     stats_reports = [entry for entry in report.call_args_list if entry.args[0] == name]
     if schema_mode != "host-fallback":
         (schema,) = startup_schemas
-        assert schema.resolve.call_args_list[1:] == [
+        assert schema.resolve.call_args_list[-2:] == [
             call([("code", [("stats", False, None)])], False, skip_defaults=True),
             call([("code", [("stats", True, None)])], False, skip_defaults=True),
         ]
@@ -144,6 +160,9 @@ def test_core_config_loads_one_tracer_startup_snapshot(monkeypatch, startup_sche
     monkeypatch.delenv("DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS", raising=False)
     monkeypatch.setenv("DD_REMOTECONFIG_POLL_SECONDS", "6")
     _set_startup_default(monkeypatch, "DD_TRACE_STARTUP_LOGS", "false")
+    monkeypatch.setitem(
+        _startup.STARTUP_CONFIGURATIONS, "_startup_logs_enabled", ("DD_TRACE_STARTUP_LOGS", "boolean", False)
+    )
     monkeypatch.setenv("DD_ENV", "process")
     monkeypatch.setenv("DD_SERVICE", "service")
     monkeypatch.setenv("DD_VERSION", "version")
@@ -157,6 +176,7 @@ def test_core_config_loads_one_tracer_startup_snapshot(monkeypatch, startup_sche
     schema.resolve.assert_called_once()
     layers, report_sources = schema.resolve.call_args.args
     assert report_sources is True
+    assert schema.resolve.call_args.kwargs == {"skip_defaults": True}
     assert ("DD_REMOTECONFIG_POLL_SECONDS", 6.0, None) in dict(layers)["env_var"]
     assert config.env == "fleet"
     assert config.service == "service"
@@ -184,6 +204,58 @@ def test_core_config_loads_one_tracer_startup_snapshot(monkeypatch, startup_sche
     ]
 
 
+def test_core_config_resolves_raw_values_before_python_parsing(monkeypatch, startup_schemas):
+    mapping = "DD_SERVICE_MAPPING"
+    extract = "DD_TRACE_PROPAGATION_STYLE_EXTRACT"
+    inject = "DD_TRACE_PROPAGATION_STYLE_INJECT"
+    shared = "DD_TRACE_PROPAGATION_STYLE"
+    report = Mock()
+    warning = Mock()
+    monkeypatch.setattr(telemetry, "telemetry_enabled", True)
+    monkeypatch.setattr(telemetry.telemetry_writer, "add_configuration", report)
+    monkeypatch.setattr(_config.log, "warning", warning)
+    monkeypatch.delenv("OTEL_PROPAGATORS", raising=False)
+    monkeypatch.delenv("DD_TRACE_PROPAGATION_BEHAVIOR_EXTRACT", raising=False)
+    monkeypatch.delenv(extract, raising=False)
+    monkeypatch.setenv(shared, " b3 ")
+    monkeypatch.setenv(inject, "datadog")
+    monkeypatch.setenv(mapping, "api:env")
+    monkeypatch.setattr(_core, "LOCAL_CONFIG", {shared: "unknown-local-style", mapping: "api:local"})
+    monkeypatch.setattr(_core, "FLEET_CONFIG", {shared: " TrAcEcOnTeXt ", inject: "", mapping: "key-only,api:frontend"})
+    monkeypatch.setattr(
+        _core, "FLEET_CONFIG_IDS", {shared: "fleet-style", inject: "fleet-inject", mapping: "fleet-map"}
+    )
+
+    config = Config()
+
+    assert config.service_mapping == {"key-only": "", "api": "frontend"}
+    assert config._propagation_style_extract == ["tracecontext"]
+    assert config._propagation_style_inject == []
+    assert not any(entry.args[0].startswith("Unknown DD_TRACE_PROPAGATION_STYLE") for entry in warning.call_args_list)
+    (schema,) = startup_schemas
+    schema.resolve.assert_called_once()
+    layers = dict(schema.resolve.call_args.args[0])
+    assert (extract, "unknown-local-style", None) in layers["local_stable_config"]
+    assert (inject, "unknown-local-style", None) in layers["local_stable_config"]
+    assert (extract, " b3 ", None) in layers["env_var"]
+    assert (inject, "datadog", None) in layers["env_var"]
+    assert (extract, " TrAcEcOnTeXt ", "fleet-style") in layers["fleet_stable_config"]
+    assert (inject, "", "fleet-inject") in layers["fleet_stable_config"]
+    assert (mapping, "key-only,api:frontend", "fleet-map") in layers["fleet_stable_config"]
+    assert [entry for entry in report.call_args_list if entry.args[0] == extract] == [
+        call(extract, "datadog,tracecontext,baggage", "default"),
+        call(extract, "unknown-local-style", "local_stable_config"),
+        call(extract, " b3 ", "env_var"),
+        call(extract, " TrAcEcOnTeXt ", "fleet_stable_config", "fleet-style"),
+    ]
+    assert [entry for entry in report.call_args_list if entry.args[0] == inject] == [
+        call(inject, "datadog,tracecontext,baggage", "default"),
+        call(inject, "unknown-local-style", "local_stable_config"),
+        call(inject, "datadog", "env_var"),
+        call(inject, "", "fleet_stable_config", "fleet-inject"),
+    ]
+
+
 def test_core_config_keeps_numeric_conversion_errors_in_source_order(monkeypatch):
     name = "DD_TRACE_WRITER_BUFFER_SIZE_BYTES"
     monkeypatch.setattr(_core, "LOCAL_CONFIG", {name: "local-invalid"})
@@ -199,6 +271,7 @@ def test_core_config_keeps_numeric_conversion_errors_in_source_order(monkeypatch
 def test_core_config_preserves_nonfinite_python_values(monkeypatch, startup_schemas, number):
     name = "DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS"
     monkeypatch.setenv(name, number)
+    monkeypatch.setenv("DD_ENV", "test")
 
     assert str(Config()._remote_config_poll_interval) == str(float(number))
     (schema,) = startup_schemas
@@ -240,17 +313,18 @@ def test_core_config_heartbeat_uses_manifest_default(monkeypatch, raw_default, e
     assert type(heartbeat) is type(expected)
 
 
-@pytest.mark.usefixtures("no_stable_config")
-def test_core_config_uses_the_compiled_manifest_default(monkeypatch, startup_schemas):
-    name = "DD_TRACE_STARTUP_LOGS"
-    monkeypatch.setattr(telemetry, "telemetry_enabled", False)
-    monkeypatch.delenv(name, raising=False)
-    _set_startup_default(monkeypatch, name, "false")
-
-    assert Config()._startup_logs_enabled is False
-    (schema,) = startup_schemas
-    schema.resolve.assert_called_once()
-    assert schema.resolve.call_args.args[1] is False
+def test_core_config_generated_defaults_match_the_compiled_manifest():
+    schema = StartupConfigSchema(_startup.STARTUP_CONFIG_MANIFEST)
+    settings, sources = schema.resolve([], True)
+    for property_name, (name, _, default) in _startup.STARTUP_CONFIGURATIONS.items():
+        resolved = settings[property_name]
+        if default is None:
+            assert resolved is None
+            assert name not in sources
+        else:
+            assert resolved == (default, "default")
+            assert type(resolved[0]) is type(default)
+            assert sources[name] == [(default, "default", None)]
 
 
 @pytest.mark.parametrize(

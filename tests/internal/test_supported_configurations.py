@@ -55,6 +55,16 @@ def startup_registry(tmp_path):
         ),
         (
             'startup.read("service")',
+            {"internalPropertyName": "env", "type": "map", "default": "", "internalInputType": "formatted"},
+            "Unsupported startup configuration input type formatted for DD_ENV (map)",
+        ),
+        (
+            'startup.read("service")',
+            {"internalPropertyName": "env", "type": "string", "default": "", "internalInputType": "raw"},
+            "Unsupported startup configuration input type raw for DD_ENV (string)",
+        ),
+        (
+            'startup.read("service")',
             {"internalPropertyName": "env", "type": "decimal", "default": "NaN"},
             "Invalid startup configuration default for DD_ENV: NaN",
         ),
@@ -85,6 +95,8 @@ def startup_registry(tmp_path):
         "dynamic-property",
         "duplicate-binding",
         "unsupported-type",
+        "unknown-input-type",
+        "raw-scalar",
         "nan",
         "invalid-unicode",
         "above-integer-range",

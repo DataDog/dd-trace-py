@@ -14,7 +14,6 @@ from ddtrace.internal import _service_state
 from ddtrace.internal import gitmetadata
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_DEFAULT
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_IGNORE
-from ddtrace.internal.constants import _PROPAGATION_STYLE_DEFAULT
 from ddtrace.internal.constants import _PROPAGATION_STYLE_NONE
 from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
 from ddtrace.internal.constants import PROPAGATION_STYLE_ALL
@@ -513,7 +512,7 @@ class Config:
                 self._trace_rate_limit,
             )
         self._partial_flush_enabled = startup.read("_partial_flush_enabled")
-        partial_flush_min_spans = _get_config("DD_TRACE_PARTIAL_FLUSH_MIN_SPANS", 300, int)
+        partial_flush_min_spans = startup.read("_partial_flush_min_spans")
         if partial_flush_min_spans < 1:
             log.warning("DD_TRACE_PARTIAL_FLUSH_MIN_SPANS must be >= 1, defaulting to 1")
             self._partial_flush_min_spans = 1
@@ -597,7 +596,7 @@ class Config:
 
             self._extra_services_queue = SharedStringFile()
 
-        self._unparsed_service_mapping = _get_config("DD_SERVICE_MAPPING", "")
+        self._unparsed_service_mapping = startup.read("_unparsed_service_mapping")
         self.service_mapping = parse_tags_str(self._unparsed_service_mapping)
 
         # The service tag corresponds to span.service and should not be
@@ -661,11 +660,7 @@ class Config:
         )
         if self._propagation_behavior_extract != _PROPAGATION_BEHAVIOR_IGNORE:
             self._propagation_style_extract = _parse_propagation_styles(
-                _get_config(
-                    "DD_TRACE_PROPAGATION_STYLE_EXTRACT",
-                    _PROPAGATION_STYLE_DEFAULT,
-                    otel_env="OTEL_PROPAGATORS",
-                )
+                startup.read("_propagation_style_extract", otel_env="OTEL_PROPAGATORS")
             )
         else:
             log.debug(
@@ -674,11 +669,7 @@ class Config:
             )
             self._propagation_style_extract = [_PROPAGATION_STYLE_NONE]
         self._propagation_style_inject = _parse_propagation_styles(
-            _get_config(
-                "DD_TRACE_PROPAGATION_STYLE_INJECT",
-                _PROPAGATION_STYLE_DEFAULT,
-                otel_env="OTEL_PROPAGATORS",
-            )
+            startup.read("_propagation_style_inject", otel_env="OTEL_PROPAGATORS")
         )
 
         self._propagation_extract_first = startup.read("_propagation_extract_first")
@@ -872,8 +863,11 @@ class Config:
     def _configure_trace_stats(self, enabled: bool) -> Optional[bool]:
         schema = self._startup_schema
         origin = None
-        if schema is not None and isinstance(enabled, bool):
+        if isinstance(enabled, bool):
             try:
+                if schema is None:
+                    schema = StartupConfig.compile_schema()
+                    self._startup_schema = schema
                 settings, _ = schema.resolve([("code", [("stats", enabled, None)])], False, skip_defaults=True)
             except ValueError as error:
                 log.debug("Unable to resolve programmatic trace stats with libdatadog: %s", error)

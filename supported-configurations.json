@@ -3578,7 +3578,12 @@
       {
         "implementation": "C",
         "type": "map",
-        "default": ""
+        "default": "",
+        "configurationNames": [
+          "serviceMapping"
+        ],
+        "internalPropertyName": "_unparsed_service_mapping",
+        "internalInputType": "raw"
       }
     ],
     "DD_SETUP_CACHE_DIR": [
@@ -4935,7 +4940,11 @@
       {
         "implementation": "A",
         "type": "int",
-        "default": "300"
+        "default": "300",
+        "configurationNames": [
+          "flushMinSpans"
+        ],
+        "internalPropertyName": "_partial_flush_min_spans"
       }
     ],
     "DD_TRACE_PEER_SERVICE_DEFAULTS_ENABLED": [
@@ -4989,7 +4998,12 @@
         "default": "datadog,tracecontext,baggage",
         "aliases": [
           "DD_TRACE_PROPAGATION_STYLE"
-        ]
+        ],
+        "configurationNames": [
+          "tracePropagationStyle.extract"
+        ],
+        "internalPropertyName": "_propagation_style_extract",
+        "internalInputType": "raw"
       }
     ],
     "DD_TRACE_PROPAGATION_STYLE_INJECT": [
@@ -4999,7 +5013,12 @@
         "default": "datadog,tracecontext,baggage",
         "aliases": [
           "DD_TRACE_PROPAGATION_STYLE"
-        ]
+        ],
+        "configurationNames": [
+          "tracePropagationStyle.inject"
+        ],
+        "internalPropertyName": "_propagation_style_inject",
+        "internalInputType": "raw"
       }
     ],
     "DD_TRACE_PROTOBUF_ENABLED": [
