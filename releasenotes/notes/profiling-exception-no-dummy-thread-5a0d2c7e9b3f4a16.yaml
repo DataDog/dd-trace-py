@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where the exception profiler registered a dummy
+    thread in ``threading`` for threads it did not know about. With gevent,
+    this could happen to the main thread while gevent was patching
+    ``threading``, and gevent's fork hooks then logged
+    ``TypeError: _ThreadHandle._set_done() takes no keyword arguments`` in
+    forked workers, for example with gunicorn's gevent worker.
