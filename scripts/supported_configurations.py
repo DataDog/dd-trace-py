@@ -92,6 +92,7 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
                 raise ValueError(f"Unsupported startup configuration input type {input_type} for {name} ({kind})")
             kind = "raw"
             native_entry["type"] = "string"
+            # The native schema requires each alias to identify one setting.
             native_entry.pop("aliases", None)
         converter = converters.get(native_entry["type"])
         if converter is None:

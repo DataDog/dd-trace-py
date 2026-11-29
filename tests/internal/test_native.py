@@ -33,25 +33,24 @@ def startup_schemas(monkeypatch):
 
 
 @pytest.mark.usefixtures("no_stable_config")
-def test_core_config_defers_schema_until_a_code_input(monkeypatch, startup_schemas):
+@pytest.mark.parametrize("poll_interval", [None, "NaN"])
+def test_core_config_defers_schema_until_a_code_input(monkeypatch, startup_schemas, poll_interval):
     for canonical, _, _ in _startup.STARTUP_CONFIGURATIONS.values():
         monkeypatch.delenv(canonical, raising=False)
         for alias in _startup.CONFIGURATION_ALIASES.get(canonical, ()):
             monkeypatch.delenv(alias, raising=False)
+    if poll_interval is not None:
+        monkeypatch.setenv("DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS", poll_interval)
 
     config = Config()
 
+    if poll_interval is not None:
+        assert str(config._remote_config_poll_interval) == "nan"
     assert startup_schemas == []
     assert config._configure_trace_stats(False) is False
     assert config._configure_trace_stats(True) is True
     (schema,) = startup_schemas
     assert schema.resolve.call_count == 2
-
-
-def _set_startup_default(monkeypatch, name, value):
-    manifest = json.loads(_startup.STARTUP_CONFIG_MANIFEST)
-    manifest["supportedConfigurations"][name][0]["default"] = value
-    monkeypatch.setattr(_startup, "STARTUP_CONFIG_MANIFEST", json.dumps(manifest))
 
 
 @pytest.mark.parametrize("report_sources", [False, True])
@@ -104,6 +103,8 @@ def test_core_config_reports_programmatic_trace_stats_updates(monkeypatch, start
     monkeypatch.setattr(telemetry.telemetry_writer, "add_configuration", report)
     config = Config()
     report.reset_mock()
+    for schema in startup_schemas:
+        schema.resolve.reset_mock()
     if schema_mode == "surrogate-escape":
         assert config.env == "stage-\udcff"
     recreate = Mock()
@@ -125,7 +126,7 @@ def test_core_config_reports_programmatic_trace_stats_updates(monkeypatch, start
     stats_reports = [entry for entry in report.call_args_list if entry.args[0] == name]
     if schema_mode != "host-fallback":
         (schema,) = startup_schemas
-        assert schema.resolve.call_args_list[-2:] == [
+        assert schema.resolve.call_args_list == [
             call([("code", [("stats", False, None)])], False, skip_defaults=True),
             call([("code", [("stats", True, None)])], False, skip_defaults=True),
         ]
@@ -159,7 +160,6 @@ def test_core_config_loads_one_tracer_startup_snapshot(monkeypatch, startup_sche
     monkeypatch.setenv("DD_APP_KEY", "startup-test-key")
     monkeypatch.delenv("DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS", raising=False)
     monkeypatch.setenv("DD_REMOTECONFIG_POLL_SECONDS", "6")
-    _set_startup_default(monkeypatch, "DD_TRACE_STARTUP_LOGS", "false")
     monkeypatch.setitem(
         _startup.STARTUP_CONFIGURATIONS, "_startup_logs_enabled", ("DD_TRACE_STARTUP_LOGS", "boolean", False)
     )
@@ -284,7 +284,6 @@ def test_core_config_preserves_nonfinite_python_values(monkeypatch, startup_sche
 @pytest.mark.usefixtures("no_stable_config")
 def test_core_config_rate_limit_warning_uses_manifest_default(monkeypatch, env_limit, warns):
     name = "DD_TRACE_RATE_LIMIT"
-    _set_startup_default(monkeypatch, name, "101")
     monkeypatch.setitem(_startup.STARTUP_CONFIGURATIONS, "_trace_rate_limit", (name, "int", 101))
     monkeypatch.delenv("DD_TRACE_SAMPLING_RULES", raising=False)
     if env_limit is None:
@@ -302,7 +301,6 @@ def test_core_config_rate_limit_warning_uses_manifest_default(monkeypatch, env_l
 @pytest.mark.usefixtures("no_stable_config")
 def test_core_config_heartbeat_uses_manifest_default(monkeypatch, raw_default, expected):
     name = "DD_TELEMETRY_HEARTBEAT_INTERVAL"
-    _set_startup_default(monkeypatch, name, raw_default)
     monkeypatch.setitem(
         _startup.STARTUP_CONFIGURATIONS, "_telemetry_heartbeat_interval", (name, "decimal", float(raw_default))
     )
