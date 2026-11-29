@@ -1278,4 +1278,3 @@ def test_is_double_callable_legacy_coroutine_marker():
         legacy_asgi3_app._is_coroutine = True
 
     assert is_double_callable(legacy_asgi3_app) is False
-

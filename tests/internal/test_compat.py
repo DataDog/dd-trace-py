@@ -67,6 +67,7 @@ def test_iscoroutinefunction():
     import asyncio
     import functools
     import warnings
+
     from ddtrace.internal.compat import iscoroutinefunction
 
     async def async_fn():
@@ -111,8 +112,49 @@ def test_iscoroutinefunction():
             marked_partial._is_coroutine = True
         assert iscoroutinefunction(marked_partial) is True
 
-        deprecation_warnings = [
-            w for w in recorded_warnings if issubclass(w.category, DeprecationWarning)
-        ]
+        deprecation_warnings = [w for w in recorded_warnings if issubclass(w.category, DeprecationWarning)]
         assert not deprecation_warnings, f"Unexpected deprecation warnings: {deprecation_warnings}"
 
+
+def test_iscoroutinefunction_after_bootstrap_unload():
+    import sys
+    import warnings
+
+    from ddtrace.internal.compat import iscoroutinefunction
+
+    # Simulate bootstrap module unloading (cleanup_loaded_modules removes asyncio/inspect
+    # while ddtrace.internal.compat remains loaded), followed by app re-importing them.
+    targets = ("asyncio", "inspect")
+    saved = {
+        name: mod
+        for name, mod in list(sys.modules.items())
+        if name in targets or name.startswith(("asyncio.", "inspect."))
+    }
+    for name in saved:
+        sys.modules.pop(name, None)
+
+    try:
+        fresh_asyncio = __import__("asyncio")
+        fresh_inspect = __import__("inspect")
+
+        legacy_marker = getattr(getattr(fresh_asyncio, "coroutines", None), "_is_coroutine", None)
+        if legacy_marker is not None:
+
+            def legacy_wrapper(scope, receive, send):
+                pass
+
+            legacy_wrapper._is_coroutine = legacy_marker
+            assert iscoroutinefunction(legacy_wrapper) is True
+
+        if hasattr(fresh_inspect, "markcoroutinefunction"):
+            marked_wrapper = fresh_inspect.markcoroutinefunction(lambda scope, receive, send: None)
+            with warnings.catch_warnings(record=True) as recorded_warnings:
+                warnings.simplefilter("always")
+                assert iscoroutinefunction(marked_wrapper) is True
+                deprecation_warnings = [w for w in recorded_warnings if issubclass(w.category, DeprecationWarning)]
+                assert not deprecation_warnings
+    finally:
+        for name in list(sys.modules):
+            if name in targets or name.startswith(("asyncio.", "inspect.")):
+                sys.modules.pop(name, None)
+        sys.modules.update(saved)

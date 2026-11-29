@@ -1,6 +1,5 @@
-import functools
+from functools import partial
 from functools import singledispatchmethod
-import inspect
 import ipaddress
 import sys
 from types import TracebackType
@@ -173,36 +172,45 @@ def is_wrapted(o: object) -> bool:
     return isinstance(o, wrapt_class)
 
 
+def _has_legacy_coroutine_marker(obj: Any) -> bool:
+    marker = getattr(obj, "_is_coroutine", None)
+    if marker is None:
+        return False
+    if marker is True:
+        return True
+    active_asyncio = sys.modules.get("asyncio")
+    if active_asyncio is None:
+        try:
+            import asyncio as active_asyncio
+        except ImportError:
+            return False
+    legacy_marker = getattr(getattr(active_asyncio, "coroutines", None), "_is_coroutine", None)
+    return legacy_marker is not None and marker is legacy_marker
+
+
 def iscoroutinefunction(func: Any) -> bool:
     """Return True if func is a coroutine function or legacy-marked coroutine callable.
 
     Non-deprecated compatibility predicate that avoids asyncio.iscoroutinefunction's
     DeprecationWarning on Python 3.12+ while preserving recognition of legacy
-    _is_coroutine markers on Python 3.9-3.11.
+    _is_coroutine markers on Python 3.9-3.11 and resolving active stdlib modules after
+    bootstrap unloading.
     """
-    active_asyncio = sys.modules.get("asyncio")
-    legacy_marker = getattr(getattr(active_asyncio, "coroutines", None), "_is_coroutine", None)
-    if legacy_marker is not None and getattr(func, "_is_coroutine", None) is legacy_marker:
-        return True
-    if getattr(func, "_is_coroutine", None) is True:
+    if _has_legacy_coroutine_marker(func):
         return True
 
-    while inspect.ismethod(func):
-        func = func.__func__
-    while isinstance(func, functools.partial) and not hasattr(func, "_is_coroutine"):
-        func = func.func
+    active_inspect = sys.modules.get("inspect")
+    if active_inspect is None:
+        import inspect as active_inspect
 
-    if inspect.iscoroutinefunction(func):
+    while True:
+        if active_inspect.ismethod(func):
+            func = func.__func__
+        elif isinstance(func, partial) and not hasattr(func, "_is_coroutine"):
+            func = func.func
+        else:
+            break
+
+    if active_inspect.iscoroutinefunction(func):
         return True
-
-    if legacy_marker is None:
-        try:
-            import asyncio as active_asyncio
-            legacy_marker = getattr(getattr(active_asyncio, "coroutines", None), "_is_coroutine", None)
-        except ImportError:
-            legacy_marker = None
-
-    if legacy_marker is not None and getattr(func, "_is_coroutine", None) is legacy_marker:
-        return True
-    return getattr(func, "_is_coroutine", None) is True
-
+    return _has_legacy_coroutine_marker(func)
