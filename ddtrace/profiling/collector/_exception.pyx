@@ -78,8 +78,10 @@ cdef tuple _current_thread():
     # breaks gevent's fork hooks (#22120).
     thread_id = threading.get_ident()
     thread = threading._active.get(thread_id)
-    thread_name = thread.name if thread is not None else get_thread_name(thread_id)
-    return thread_id, thread_name or str(thread_id)
+    if thread is not None:
+        return thread_id, getattr(thread, "native_id", 0) or 0, thread.name or str(thread_id)
+    # Only threads that threading does not know pay for the get_native_id() system call.
+    return thread_id, _thread.get_native_id(), get_thread_name(thread_id) or str(thread_id)
 
 
 cdef void _collect_exception(_SamplerState state, object exc_type, object exc_value, object frame, int count) except *:
@@ -104,8 +106,8 @@ cdef void _collect_exception(_SamplerState state, object exc_type, object exc_va
 
         handle.push_exception_message(exception_message)
 
-    thread_id, thread_name = _current_thread()
-    handle.push_threadinfo(thread_id, _thread.get_native_id(), thread_name)
+    thread_id, native_id, thread_name = _current_thread()
+    handle.push_threadinfo(thread_id, native_id, thread_name)
 
     handle.push_pyframes(frame)
     handle.push_monotonic_ns(time.monotonic_ns())
