@@ -19,6 +19,20 @@ def unresolved(monkeypatch):
     monkeypatch.setattr(inputs, "_attribution", None)
 
 
+@pytest.fixture
+def trust_ddtrace_testing(monkeypatch):
+    """Trust the standalone ddtrace-testing package, which the allowlists list once its name is registered.
+
+    SDTEST-4101 tracks adding it; until then, a real ddtrace-testing is refused like any unlisted distribution.
+    """
+    monkeypatch.setattr(
+        entry_points, "FIRST_PARTY_DISTRIBUTIONS", entry_points.FIRST_PARTY_DISTRIBUTIONS | {"ddtrace-testing"}
+    )
+    monkeypatch.setattr(
+        entry_points, "FIRST_PARTY_MODULE_PREFIXES", entry_points.FIRST_PARTY_MODULE_PREFIXES | {"_ddtrace_testing."}
+    )
+
+
 class _Provider:
     code_roots = ("provider/",)
 
@@ -51,9 +65,9 @@ def test_resolution_is_cached(unresolved, monkeypatch):
     assert inputs.is_library_code("/site-packages/ddtrace/x.py")
 
 
-def test_reading_the_identity_does_not_load_the_entry_point(unresolved, monkeypatch):
+def test_reading_the_identity_does_not_load_the_entry_point(unresolved, trust_ddtrace_testing, monkeypatch):
     # A standalone ddtrace-testing declares the library with a provider in its own _ddtrace_testing
-    # namespace: the shared trust policy allows that namespace, unlike the allowlists this replaced.
+    # namespace: the shared trust policy decides that namespace, unlike the allowlists this replaced.
     found = _declared_by("ddtrace-testing", module="_ddtrace_testing.provider")
     monkeypatch.setattr(found[0][0], "load", lambda: pytest.fail("loaded"))
     monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: found)
@@ -71,7 +85,7 @@ def test_reading_the_identity_does_not_load_the_entry_point(unresolved, monkeypa
         pytest.param(("evil",), ("ddtrace-testing",), "ddtrace-testing", id="untrusted-primary-does-not-hide-fallback"),
     ],
 )
-def test_entry_point_choice(unresolved, monkeypatch, primary, fallback, expected):
+def test_entry_point_choice(unresolved, trust_ddtrace_testing, monkeypatch, primary, fallback, expected):
     declared = {inputs.GROUP: _declared_by(*primary), inputs.FALLBACK_GROUP: _declared_by(*fallback)}
     monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: declared[group])
 
