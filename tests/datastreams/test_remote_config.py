@@ -311,6 +311,28 @@ def test_rc_disable_reports_data_streams_product_deactivated(monkeypatch):
     assert calls == [("data_streams", False)]
 
 
+@pytest.mark.parametrize("toggle", ["enable", "disable"])
+def test_rc_toggle_never_raises_when_product_activated_fails(monkeypatch, toggle):
+    from ddtrace.internal.telemetry import telemetry_writer
+
+    def failing_product_activated(product, status):
+        raise RuntimeError("telemetry failure")
+
+    monkeypatch.setattr(telemetry_writer, "product_activated", failing_product_activated)
+
+    _enable_dsm()
+    processor = datastreams._processor
+    assert processor is not None
+    assert processor.status == ServiceStatus.RUNNING
+
+    if toggle == "disable":
+        _disable_dsm()
+
+        assert datastreams._processor is None
+        assert data_streams_processor() is None
+        assert processor.status == ServiceStatus.STOPPED
+
+
 class SignalingLock:
     """Wraps the processor lock and signals once a thread starts waiting on it."""
 
