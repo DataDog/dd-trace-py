@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    CI Visibility: Logs submitted by the Test Optimization pytest plugin and ``DDTestLogsHandler`` now
+    include the exception traceback in the message when the record carries exception information.
