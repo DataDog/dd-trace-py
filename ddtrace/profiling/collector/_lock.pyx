@@ -62,6 +62,27 @@ cdef extern from "Python.h":
 # Source of _ProfiledLock._profiling_generation values; never reused, so 0 always means stopped.
 cdef unsigned long long _last_profiling_generation = 0
 
+# Telemetry counters for lock profiler overhead, reset on each read.
+cdef long long _telemetry_events_sampled = 0
+cdef long long _telemetry_acquire_overhead_total_ns = 0
+cdef long long _telemetry_acquire_overhead_count = 0
+
+
+def _get_and_reset_lock_telemetry():
+    """Return accumulated lock telemetry counters and reset them.
+
+    Called once per flush cycle from the scheduler.
+    Returns (events_sampled, acquire_overhead_total_ns, acquire_overhead_count).
+    """
+    global _telemetry_events_sampled, _telemetry_acquire_overhead_total_ns, _telemetry_acquire_overhead_count
+    cdef long long events = _telemetry_events_sampled
+    cdef long long overhead_ns = _telemetry_acquire_overhead_total_ns
+    cdef long long overhead_count = _telemetry_acquire_overhead_count
+    _telemetry_events_sampled = 0
+    _telemetry_acquire_overhead_total_ns = 0
+    _telemetry_acquire_overhead_count = 0
+    return events, overhead_ns, overhead_count
+
 
 cdef tuple _current_thread():
     thread_id: int = _thread.get_ident()
@@ -217,6 +238,7 @@ class _ProfiledLock:
         return self._acquire(self.__wrapped__.__aenter__, *args, **kwargs)
 
     def _acquire(self, inner_func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        global _telemetry_events_sampled, _telemetry_acquire_overhead_total_ns, _telemetry_acquire_overhead_count
         cdef CaptureSampler sampler = <CaptureSampler>self.capture_sampler
         cdef unsigned long long generation = self._profiling_generation
         if generation == 0:
@@ -234,6 +256,7 @@ class _ProfiledLock:
             return inner_func(*args, **kwargs)
 
         cdef long long start = time.monotonic_ns()
+        cdef long long after_lock
         cdef long long end
         result: Any = None
         error_info: Optional[tuple[BaseException, Optional[TracebackType]]] = None
@@ -242,23 +265,30 @@ class _ProfiledLock:
         except BaseException as exc:
             error_info = (exc, exc.__traceback__)
 
+        after_lock = time.monotonic_ns()
+
         if result is False and error_info is None:
             return result
 
         # A blocking acquire can finish after the collector stopped (or stopped and
         # restarted), so check that the same collector run is still active.
         if self._profiling_generation == generation:
-            end = time.monotonic_ns()
-            self.acquired_time = end
+            self.acquired_time = after_lock
             self.acquired_generation = generation
             try:
                 self._update_name()
-                self._flush_sample(start, end, True)
+                self._flush_sample(start, after_lock, True)
             except AssertionError:
                 if config.enable_asserts:
                     raise
             except Exception:
                 pass  # nosec
+
+            end = time.monotonic_ns()
+            _telemetry_events_sampled += 1
+            # Overhead is the time spent in instrumentation (after the lock was acquired).
+            _telemetry_acquire_overhead_total_ns += end - after_lock
+            _telemetry_acquire_overhead_count += 1
 
         if error_info is not None:
             err: BaseException
@@ -278,6 +308,7 @@ class _ProfiledLock:
         return self._release(self.__wrapped__.__aexit__, *args, **kwargs)
 
     def _release(self, inner_func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        global _telemetry_events_sampled
         start: Optional[int] = getattr(self, "acquired_time", None)
         self.acquired_time = None
 
@@ -295,6 +326,7 @@ class _ProfiledLock:
 
         try:
             self._flush_sample(start, time.monotonic_ns(), False)
+            _telemetry_events_sampled += 1
         except AssertionError:
             if config.enable_asserts:
                 raise
