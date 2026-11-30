@@ -43,6 +43,7 @@ def emit_profiler_telemetry(flush_wall_time_ns: int, stats_json: str) -> None:
 
     _emit_lock_metrics()
     _emit_exception_metrics()
+    _emit_memalloc_metrics()
 
 
 def _emit_stack_sampler_metrics(stats: dict) -> None:
@@ -73,7 +74,7 @@ def _emit_memory_metrics(stats: dict) -> None:
     """Emit heap tracker metrics."""
     heap_tracker_size = stats.get("heap_tracker_count")
     if heap_tracker_size is not None:
-        telemetry_writer.add_gauge_metric(_NS, "heap.tracker_size", heap_tracker_size)
+        telemetry_writer.add_gauge_metric(_NS, "memalloc.heap.tracker_size", heap_tracker_size)
 
 
 def _emit_lock_metrics() -> None:
@@ -107,3 +108,16 @@ def _emit_exception_metrics() -> None:
 
     if events_sampled > 0:
         telemetry_writer.add_gauge_metric(_NS, "exception.events_sampled", events_sampled)
+
+
+def _emit_memalloc_metrics() -> None:
+    """Emit memory allocation profiler overhead metrics."""
+    try:
+        from ddtrace.profiling.collector.memalloc import _get_and_reset_memalloc_telemetry
+    except ImportError:
+        return
+
+    snapshot_ns = _get_and_reset_memalloc_telemetry()
+
+    if snapshot_ns > 0:
+        telemetry_writer.add_distribution_metric(_NS, "memalloc.snapshot_wall_time_ms", snapshot_ns / 1e6)
