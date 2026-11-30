@@ -12,7 +12,8 @@ import pytest
 
 from ddtrace.internal.native._native import ffe
 from ddtrace.internal.openfeature import _core_provider
-from ddtrace.openfeature import DataDogCoreProvider
+from ddtrace.openfeature import DatadogCoreProvider
+from ddtrace.openfeature import DataDogProvider
 from ddtrace.openfeature import configuration_from_string
 
 
@@ -22,7 +23,13 @@ FR = EvaluationContext(targeting_key="fr", attributes={"country": "FR"})
 
 
 def provider(name="initial", **kwargs):
-    return DataDogCoreProvider(configuration_from_string(json.dumps(WIRES[name])), **kwargs)
+    return DatadogCoreProvider(configuration_from_string(json.dumps(WIRES[name])), **kwargs)
+
+
+def test_public_provider_names_preserve_brand_and_existing_api():
+    assert DatadogCoreProvider is _core_provider.DatadogCoreProvider
+    assert DatadogCoreProvider.__name__ == "DatadogCoreProvider"
+    assert DataDogProvider.__name__ == "DataDogProvider"
 
 
 def test_ready_from_local_configuration_without_default_hooks():

@@ -49,7 +49,7 @@ _ERRORS = (
 )
 
 
-class DataDogCoreProvider(AbstractProvider):
+class DatadogCoreProvider(AbstractProvider):
     """Evaluate a local configuration with no automatic fetching or event tracking.
 
     :param configuration: A parsed rules configuration from a portable helper.

@@ -63,7 +63,7 @@ flag the consumer needs.
 Local evaluation
 ----------------
 
-``DataDogCoreProvider`` owns one immutable configuration and evaluates using
+``DatadogCoreProvider`` owns one immutable configuration and evaluates using
 each call's context. It starts no sources, polling, or event writers and has
 no hooks unless supplied explicitly.
 
@@ -71,9 +71,9 @@ no hooks unless supplied explicitly.
 
     from openfeature import api
     from openfeature.evaluation_context import EvaluationContext
-    from ddtrace.openfeature import DataDogCoreProvider, configuration_from_string
+    from ddtrace.openfeature import DatadogCoreProvider, configuration_from_string
 
-    provider = DataDogCoreProvider(configuration_from_string(wire))
+    provider = DatadogCoreProvider(configuration_from_string(wire))
     api.set_provider(provider)
     enabled = api.get_client().get_boolean_value(
         "checkout-enabled", False, EvaluationContext(targeting_key="user-42")
