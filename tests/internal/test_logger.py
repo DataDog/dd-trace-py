@@ -546,3 +546,19 @@ def test_product_log_formats_exc_info():
 
     assert "example::failed" in output
     assert "ValueError: boom" in output
+
+
+@pytest.mark.parametrize("exc_info", [False, True], ids=["plain", "exc-info"])
+def test_product_log_too_few_format_args_do_not_raise(exc_info):
+    # log_filter runs as a Logger filter, where an exception escapes into the caller instead of being caught by
+    # Handler.handleError, so a malformed logging call must not raise
+    output = _product_log_output("failed %s %s", 1, exc_info=exc_info, extra={"product": "example"})
+
+    assert "example::failed %s %s" in output
+
+
+@pytest.mark.parametrize("exc_info", [False, True], ids=["plain", "exc-info"])
+def test_product_log_wrong_format_arg_type_does_not_raise(exc_info):
+    output = _product_log_output("failed %d", "not a number", exc_info=exc_info, extra={"product": "example"})
+
+    assert "example::failed %d" in output

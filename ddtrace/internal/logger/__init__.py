@@ -239,8 +239,14 @@ def log_filter(record: logging.LogRecord) -> bool:
             # format the stacks if they are present with the right depth
             if stack_limit and record.stack_info:
                 record.stack_info = format_stack(record.stack_info, stack_limit)
-            # Interpolate the arguments now: the exception and stack text appended below is not a format string
-            string_buffer = [f"{product}::{record.getMessage()}{more_info}{skip_str}"]
+            # Interpolate the arguments now: the exception and stack text appended below is not a format string.
+            # This filter runs as a Logger filter, where an exception escapes into the caller instead of being
+            # caught by Handler.handleError, so a malformed logging call must not raise.
+            try:
+                message = record.getMessage()
+            except Exception:
+                message = f"{record.msg!s} {record.args!r}"
+            string_buffer = [f"{product}::{message}{more_info}{skip_str}"]
             if record.stack_info:
                 string_buffer.append(record.stack_info)
             if record.exc_info:
