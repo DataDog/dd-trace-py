@@ -130,3 +130,56 @@ def test_rollback_start_without_worker() -> None:
     s.join()
 
     assert s.status == service.ServiceStatus.STOPPED
+
+
+def test_flush_collects_stats_before_upload() -> None:
+    """Stats must be read before upload, since upload swaps and resets them."""
+    call_order: list[str] = []
+
+    def fake_collect():
+        call_order.append("collect")
+        return '{"sample_count": 1}'
+
+    def fake_upload(*a, **kw):
+        call_order.append("upload")
+
+    s = scheduler.Scheduler()
+    with (
+        mock.patch.object(ddup, "collect_stats_json", fake_collect),
+        mock.patch.object(ddup, "upload", fake_upload),
+        mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as mock_emit,
+    ):
+        s.flush()
+
+    assert call_order == ["collect", "upload"]
+    mock_emit.assert_called_once()
+    # Second argument is the stats JSON collected before upload.
+    assert mock_emit.call_args.args[1] == '{"sample_count": 1}'
+
+
+def test_flush_emits_telemetry_even_on_upload_failure() -> None:
+    s = scheduler.Scheduler()
+    with (
+        mock.patch.object(ddup, "collect_stats_json", return_value='{"sample_count": 0}'),
+        mock.patch.object(ddup, "upload", side_effect=RuntimeError("boom")),
+        mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as mock_emit,
+    ):
+        s.flush()
+
+    mock_emit.assert_called_once()
+    # Flush wall time should be positive.
+    assert mock_emit.call_args.args[0] > 0
+
+
+def test_flush_survives_telemetry_failure() -> None:
+    s = scheduler.Scheduler()
+    with (
+        mock.patch.object(ddup, "collect_stats_json", return_value="{}"),
+        mock.patch.object(ddup, "upload"),
+        mock.patch(
+            "ddtrace.profiling.telemetry.emit_profiler_telemetry",
+            side_effect=RuntimeError("telemetry broke"),
+        ),
+    ):
+        # Must not raise — telemetry failures are swallowed.
+        s.flush()
