@@ -50,6 +50,32 @@ HOUR = 60 * MINUTE
 DAY = 24 * HOUR
 
 
+# Code moved out of ddtrace into packages logs under the module path it had inside ddtrace, so it stays under the
+# `ddtrace` logger (handlers and levels) and keeps its `_DD_<PRODUCT>_LOG_LEVEL` setting name. A package root that
+# is not listed here maps to `ddtrace.<root without the prefix>`, e.g. `_ddtrace_foo.x` logs as `ddtrace.foo.x`.
+_PACKAGE_PREFIX = "_ddtrace_"
+_PACKAGE_PATHS = {
+    "_ddtrace_internal": "ddtrace.internal",
+    "_ddtrace_coverage": "ddtrace.internal.coverage",
+    "_ddtrace_native": "ddtrace.internal.native",
+}
+
+
+def logger_name(name: str) -> str:
+    """Return the ddtrace logger name for the module ``name`` (e.g. ``_ddtrace_coverage.code`` ->
+    ``ddtrace.internal.coverage.code``). Names outside the ``_ddtrace_<package>`` roots are returned unchanged.
+
+    Modules that log through stdlib ``logging`` instead of ``get_logger`` use it as
+    ``logging.getLogger(logger_name(__name__))``, so they stay under the ``ddtrace`` logger once they move into a
+    package.
+    """
+    root, dot, rest = name.partition(".")
+    if not root.startswith(_PACKAGE_PREFIX) or root == _PACKAGE_PREFIX:
+        return name
+    path = _PACKAGE_PATHS.get(root) or f"ddtrace.{root[len(_PACKAGE_PREFIX) :]}"
+    return f"{path}{dot}{rest}"
+
+
 @dataclass
 class LoggerPrefix:
     prefix: str
@@ -66,12 +92,16 @@ class LoggerPrefix:
         parts = name.replace("_", ".").lower().split(".")
         parts.pop(0)  # remove the ddtrace prefix
         current = self
+        level = self.level
         while parts:
             if (part := parts.pop(0)) not in current.children:
-                return current.level
+                break
             current = current.children[part]
+            # Intermediate nodes created only to reach a deeper setting have no level of their own
+            if current.level is not None:
+                level = current.level
 
-        return current.level
+        return level
 
     @classmethod
     def build_trie(cls):
@@ -82,10 +112,15 @@ class LoggerPrefix:
             logger_name = logger_name[4:-10]
             parts = logger_name.lower().split("_")
             current = trie.children
+            node = trie
             while parts:
-                if (part := parts.pop(0)) not in current:
-                    current[part] = cls(prefix=part, level=getattr(logging, level, None) if not parts else None)
-                current = current[part].children
+                part = parts.pop(0)
+                if part not in current:
+                    current[part] = cls(prefix=part)
+                node = current[part]
+                current = node.children
+            # The node may already exist as the parent of a setting processed earlier
+            node.level = getattr(logging, level, None)
 
         return trie
 
@@ -99,7 +134,10 @@ def get_logger(name: str) -> logging.Logger:
 
     Configure all loggers with a rate limiter filter to prevent excessive logging.
 
+    The name of a module moved into a package is normalized to its former ddtrace path (see ``_PACKAGE_PATHS``), so
+    ``get_logger("_ddtrace_coverage.code")`` returns the ``ddtrace.internal.coverage.code`` logger.
     """
+    name = logger_name(name)
     logger = logging.getLogger(name)
     # addFilter will only add the filter if it is not already present
     logger.addFilter(log_filter)
@@ -201,12 +239,20 @@ def log_filter(record: logging.LogRecord) -> bool:
             # format the stacks if they are present with the right depth
             if stack_limit and record.stack_info:
                 record.stack_info = format_stack(record.stack_info, stack_limit)
-            string_buffer = [f"{product}::{record.msg}{more_info}{skip_str}"]
+            # Interpolate the arguments now: the exception and stack text appended below is not a format string.
+            # This filter runs as a Logger filter, where an exception escapes into the caller instead of being
+            # caught by Handler.handleError, so a malformed logging call must not raise.
+            try:
+                message = record.getMessage()
+            except Exception:
+                message = f"{record.msg!s} {record.args!r}"
+            string_buffer = [f"{product}::{message}{more_info}{skip_str}"]
             if record.stack_info:
                 string_buffer.append(record.stack_info)
             if record.exc_info:
                 string_buffer.extend(traceback.format_exception(*record.exc_info, limit=exec_limit or None))
             record.msg = "\n".join(string_buffer)
+            record.args = None
             # clean the record for any subsequent handlers
             record.stack_info = None
             record.exc_info = None

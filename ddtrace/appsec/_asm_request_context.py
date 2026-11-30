@@ -260,6 +260,35 @@ def get_framework() -> str:
     return env.framework
 
 
+_QVALUE = re.compile(r"[01](?:\.[0-9]*)?")
+_ACCEPT_MEDIA_RANGES = frozenset(("text/html", "text/*", "application/json", "application/*"))
+
+
+def _split_unquoted(value: str, sep: str) -> list[str]:
+    """Split *value* on *sep*, ignoring separators inside double-quoted strings."""
+    if '"' not in value:
+        return value.split(sep)
+    parts: list[str] = []
+    start = 0
+    in_quotes = False
+    escaped = False
+    for idx, ch in enumerate(value):
+        if escaped:
+            escaped = False
+        elif in_quotes:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quotes = False
+        elif ch == '"':
+            in_quotes = True
+        elif ch == sep:
+            parts.append(value[start:idx])
+            start = idx + 1
+    parts.append(value[start:])
+    return parts
+
+
 def _use_html(headers: Mapping[str, str]) -> bool:
     """decide if the response should be html or json.
 
@@ -270,21 +299,33 @@ def _use_html(headers: Mapping[str, str]) -> bool:
         return False
     html_score = 0.0
     json_score = 0.0
-    ctypes = ctype.split(",")
+    ctypes = _split_unquoted(ctype, ",")
     for ct in ctypes:
         if len(ct) > 128:
             # ignore long (and probably malicious) headers to avoid performances issues
             continue
-        m = re.match(r"([^/;]+/[^/;]+)(?:;q=([01](?:\.\d*)?))?", ct.strip())
-        if m:
-            if m.group(1) == "text/html":
-                html_score = max(html_score, min(1.0, float(1.0 if m.group(2) is None else m.group(2))))
-            elif m.group(1) == "text/*":
-                html_score = max(html_score, min(1.0, float(0.2 if m.group(2) is None else m.group(2))))
-            elif m.group(1) == "application/json":
-                json_score = max(json_score, min(1.0, float(1.0 if m.group(2) is None else m.group(2))))
-            elif m.group(1) == "application/*":
-                json_score = max(json_score, min(1.0, float(0.2 if m.group(2) is None else m.group(2))))
+        # The weight may follow other media type parameters, with optional whitespace around ";"
+        media_range, sep, rest = ct.partition(";")
+        media_range = media_range.strip()
+        if media_range not in _ACCEPT_MEDIA_RANGES:
+            continue
+        weight: Optional[float] = None
+        if sep:
+            for param in _split_unquoted(rest, ";"):
+                name, _, value = param.partition("=")
+                if name.strip().lower() == "q":
+                    value = value.strip()
+                    if _QVALUE.fullmatch(value):
+                        weight = min(1.0, float(value))
+                        break
+        if media_range == "text/html":
+            html_score = max(html_score, 1.0 if weight is None else weight)
+        elif media_range == "text/*":
+            html_score = max(html_score, 0.2 if weight is None else weight)
+        elif media_range == "application/json":
+            json_score = max(json_score, 1.0 if weight is None else weight)
+        elif media_range == "application/*":
+            json_score = max(json_score, 0.2 if weight is None else weight)
     return html_score > json_score
 
 
