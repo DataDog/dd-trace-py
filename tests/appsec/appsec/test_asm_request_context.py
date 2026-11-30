@@ -149,6 +149,12 @@ def test_set_get_headers_case_sensitive():
         ("application/json;q=0.5foo, text/html;q=0.5", False),
         # irrelevant media ranges with parameters do not interfere
         ("image/png;a=1;q=0.9, text/html;q=0.5, application/json;q=0.1", True),
+        # semicolons, commas, and escapes inside quoted parameter values are ignored
+        ('text/html;profile="urn:example;q=0;v=1", application/json;q=0.5', True),
+        ('text/html;profile="urn:example;q=0;v=1";q=0.1, application/json;q=0.5', False),
+        ('text/html;profile="a,b;q=0";q=0.1, application/json;q=0.5', False),
+        ('text/html;profile="a\\";q=0;b";q=0.9, application/json;q=0.5', True),
+        ('text/html;profile="a\\\\";q=0.1, application/json;q=0.5', False),
     ],
 )
 def test_use_html_accept_weights(accept, expected):
