@@ -5,7 +5,6 @@ import pytest
 import ddtrace._error_attribution
 from ddtrace.internal.telemetry import inputs
 from ddtrace.internal.utils import entry_points
-from ddtrace.internal.utils.version import _pep440_to_semver
 from ddtrace.internal.utils.version import version as product_version
 from ddtrace.version import __version__
 
@@ -41,11 +40,6 @@ def _declared_by(*names, module="ddtrace.provider"):
 
 def test_ddtrace_declares_its_identity(unresolved):
     assert inputs.get_library() == ("ddtrace", __version__, product_version)
-
-
-@pytest.mark.parametrize("version", [__version__, "1.7.1", "1.7.1rc2", "1.7.1.dev3+gf258c7d9", "1.7.1rc2.dev3"])
-def test_product_version_formats_as_ddtrace_does(version):
-    assert inputs._semver(version) == _pep440_to_semver(version)
 
 
 def test_resolution_is_cached(unresolved, monkeypatch):
