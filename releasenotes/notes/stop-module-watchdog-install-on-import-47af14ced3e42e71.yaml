@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    internal: Importing ddtrace no longer installs a process-wide import hook in
+    applications that do not run under ``ddtrace-run``. The hook is only installed by
+    ``ddtrace-run``, where it is required; imports in other processes are no longer
+    intercepted.
