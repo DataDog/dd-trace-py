@@ -1,0 +1,19 @@
+#!/usr/bin/env scripts/uv-run-script
+# -*- mode: python -*-
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["anthropic>=2.15"]
+# ///
+"""Thin wrapper around the workload explorer in scripts/perf_explorer/."""
+
+from pathlib import Path
+import sys
+
+
+HARNESS = Path(__file__).with_name("perf_explorer")
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(HARNESS.parent))
+    from perf_explorer.explore_cli import main
+
+    sys.exit(main(sys.argv[1:]))
