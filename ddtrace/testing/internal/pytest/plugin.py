@@ -439,7 +439,7 @@ class TestOptPlugin(TestOptPluginProtocol):
             if not agentless_config.ci_visibility:
                 # Only an explicit setting warrants a warning: DD_AGENTLESS_ENABLED with
                 # DD_CIVISIBILITY_AGENTLESS_ENABLED=false just opts Test Optimization out.
-                if agentless_config._log_submission:
+                if agentless_config.log_submission_explicit:
                     log.warning(
                         "DD_AGENTLESS_LOG_SUBMISSION_ENABLED is set but agentless mode is not enabled. "
                         "Set DD_AGENTLESS_ENABLED or DD_CIVISIBILITY_AGENTLESS_ENABLED; "

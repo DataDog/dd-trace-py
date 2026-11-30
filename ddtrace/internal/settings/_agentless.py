@@ -31,6 +31,11 @@ class AgentlessConfig(DDConfig):
     #: setting does not route anything else agentlessly (parity with dd-trace-js).
     log_submission = DDConfig.d(bool, lambda c: c.enabled if c._log_submission is None else c._log_submission)
 
+    @property
+    def log_submission_explicit(self) -> t.Optional[bool]:
+        """Whether DD_AGENTLESS_LOG_SUBMISSION_ENABLED is set, rather than following the global switch."""
+        return t.cast(t.Optional[bool], self._log_submission)
+
     #: Whether anything at all submits agentlessly. Products without a transport
     #: setting of their own (instrumentation telemetry) follow this.
     any_enabled = DDConfig.d(bool, lambda c: bool(c.enabled or c.apm_tracing or c.ci_visibility or c.llmobs))

@@ -48,6 +48,6 @@ def log_submission_requested() -> bool:
     """
     if not agentless_config.log_submission:
         return False
-    if agentless_config._log_submission is True:
+    if agentless_config.log_submission_explicit is True:
         return True
     return not otel_logs_enabled()

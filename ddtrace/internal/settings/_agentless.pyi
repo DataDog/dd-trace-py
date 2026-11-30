@@ -16,6 +16,8 @@ class AgentlessConfig(DDConfig):
     ci_visibility: bool
     llmobs: Optional[bool]
     log_submission: bool
+    @property
+    def log_submission_explicit(self) -> Optional[bool]: ...
     any_enabled: bool
     def reported_configuration(self) -> list[tuple[str, Any, str]]: ...
 

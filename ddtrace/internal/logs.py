@@ -33,6 +33,10 @@ class AgentlessLogsHandler(LogsIntakeHandler):
         super().__init__(service="", ddtags="", hostname=get_hostname())
         self._writer = writer
 
+    def discard(self) -> None:
+        """Stop the writer, dropping the records it buffered but has not sent yet."""
+        self._writer.discard()
+
     def emit(self, record: logging.LogRecord) -> None:
         # Submitting ddtrace's own logs could feed back into themselves (e.g. send failures).
         if record.name == "ddtrace" or record.name.startswith("ddtrace."):
@@ -138,4 +142,4 @@ def disable_agentless_log_submission() -> None:
         return
     if logging.Logger.callHandlers is _call_handlers:
         logging.Logger.callHandlers = _original_call_handlers  # type: ignore[method-assign]
-    handler._writer.discard()
+    handler.discard()
