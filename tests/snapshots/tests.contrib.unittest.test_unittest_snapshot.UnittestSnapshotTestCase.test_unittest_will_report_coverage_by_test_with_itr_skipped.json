@@ -232,7 +232,7 @@
                "span.kind": "test",
                "test.class_hierarchy": "CoverageTestCase",
                "test.command": "python -m unittest",
-               "test.coverage": "{\"files\": [{\"filename\": \"test_my_coverage.py\", \"segments\": [[29, 0, 30, 0, -1]]}, {\"filename\": \"ret_false.py\", \"segments\": [[1, 0, 2, 0, -1]]}]}",
+               "test.coverage": "{\"files\": [{\"filename\": \"test_my_coverage.py\", \"segments\": [[8, 0, 9, 0, -1]]}, {\"filename\": \"ret_false.py\", \"segments\": [[1, 0, 2, 0, -1]]}]}",
                "test.framework": "unittest",
                "test.framework_version": "3.12.12",
                "test.itr.tests_skipping.enabled": "true",

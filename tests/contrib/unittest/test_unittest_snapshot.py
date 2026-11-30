@@ -1,3 +1,4 @@
+import os
 import subprocess
 import textwrap
 
@@ -29,7 +30,24 @@ SNAPSHOT_IGNORES = [
     "start",
 ]
 
-SNAPSHOT_IGNORES_ITR_COVERAGE = ["metrics.test.source.start", "metrics.test.source.end", "meta.test.source.file"]
+# What native line coverage chose at start-up, or why it does not run: these depend on the build and the Python version.
+SNAPSHOT_IGNORES_NATIVE_LINE_COVERAGE = [
+    "meta._dd.ci.code_coverage.native_lines.rearm",
+    "meta._dd.ci.code_coverage.native_lines.events",
+    "meta._dd.ci.code_coverage.native_lines.owner_read",
+    "meta._dd.ci.code_coverage.native_lines.block_probes",
+    "meta._dd.ci.code_coverage.native_lines.first_sight",
+    "meta._dd.ci.code_coverage.loaded_before_start",
+    "meta.test.code_coverage.fallback",
+]
+# The coverage snapshots hold coverage.py's per-test segments. Native line coverage, the default on CPython 3.12+, sends
+# line bitmaps the test agent does not show: test_unittest_native_coverage.py covers it.
+COVERAGE_PY_ENV = {"_DD_COVERAGE_NATIVE_LINES": "false"}
+SNAPSHOT_IGNORES_ITR_COVERAGE = [
+    "metrics.test.source.start",
+    "metrics.test.source.end",
+    "meta.test.source.file",
+] + SNAPSHOT_IGNORES_NATIVE_LINE_COVERAGE
 
 SNAPSHOT_IGNORES_GITLAB = [
     "meta._dd.ci.env_vars",
@@ -60,6 +78,15 @@ class UnittestSnapshotTestCase(TracerTestCase):
         self.testdir = testdir
         self.monkeypatch = monkeypatch
         self.git_repo = git_repo
+
+    def _run_before_discovery(self, code):
+        """Make the test process run code at start-up, as a sitecustomize, and return the environment that does it.
+
+        The integration starts Test Optimization, and requests its settings, before unittest imports the test modules,
+        so mocks of those requests cannot live in a test module.
+        """
+        self.testdir.makepyfile(sitecustomize=code)
+        return {"PYTHONPATH": os.pathsep.join(filter(None, [str(self.testdir.tmpdir), os.environ.get("PYTHONPATH")]))}
 
     @snapshot(ignores=SNAPSHOT_IGNORES + SNAPSHOT_IGNORES_GITLAB)
     def test_unittest_generates_source_file_data(self):
@@ -115,8 +142,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
             return True
         """
         self.testdir.makepyfile(lib_fn=lib_fn)
-        test_my_coverage = """
-        import unittest
+        settings_mocks = """
         import ddtrace
         from ddtrace.internal.ci_visibility import CIVisibility as _CIVisibility
         from ddtrace.internal.ci_visibility._api_client import TestVisibilityAPISettings
@@ -125,6 +151,10 @@ class UnittestSnapshotTestCase(TracerTestCase):
         ddtrace.internal.ci_visibility.recorder.CIVisibility._check_enabled_features = Mock(
             return_value=TestVisibilityAPISettings(True, False, False, True)
         )
+        """
+        test_my_coverage = """
+        import unittest
+
         class CoverageTestCase(unittest.TestCase):
             def test_cov(self):
                 from lib_fn import lib_fn
@@ -134,6 +164,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
                 assert not ret_false()
         """
         self.testdir.makepyfile(test_my_coverage=test_my_coverage)
+        startup_env = self._run_before_discovery(settings_mocks)
         self.testdir.chdir()
         subprocess.run(
             ["ddtrace-run", "python", "-m", "unittest"],
@@ -147,6 +178,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                     DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                     _DD_CIVISIBILITY_ITR_SUITE_MODE="false",
                     _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                    **COVERAGE_PY_ENV,
+                    **startup_env,
                 )
             ),
         )
@@ -163,8 +196,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
             return True
         """
         self.testdir.makepyfile(lib_fn=lib_fn)
-        test_my_coverage = """
-        import unittest
+        settings_mocks = """
         import ddtrace
         from ddtrace.internal.ci_visibility import CIVisibility as _CIVisibility
         from ddtrace.internal.ci_visibility._api_client import TestVisibilityAPISettings
@@ -173,6 +205,10 @@ class UnittestSnapshotTestCase(TracerTestCase):
         ddtrace.internal.ci_visibility.recorder.CIVisibility._check_enabled_features = Mock(
             return_value=TestVisibilityAPISettings(True, False, False, True)
         )
+        """
+        test_my_coverage = """
+        import unittest
+
         class CoverageTestCase(unittest.TestCase):
             def test_cov(self):
                 from lib_fn import lib_fn
@@ -183,6 +219,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
                 assert not ret_false()
         """
         self.testdir.makepyfile(test_my_coverage=test_my_coverage)
+        startup_env = self._run_before_discovery(settings_mocks)
         self.testdir.chdir()
         with override_env(
             _get_default_ci_env_vars(
@@ -192,6 +229,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                     DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                     _DD_CIVISIBILITY_ITR_SUITE_MODE="false",
                     _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                    **COVERAGE_PY_ENV,
+                    **startup_env,
                 )
             ),
             replace_os_env=True,
@@ -210,9 +249,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
             return True
         """
         self.testdir.makepyfile(lib_fn=lib_fn)
-        test_my_coverage = textwrap.dedent(
+        settings_mocks = textwrap.dedent(
             """
-            import unittest
             import ddtrace
             from ddtrace.internal.ci_visibility import CIVisibility as _CIVisibility
             from ddtrace.internal.ci_visibility._api_client import ITRData
@@ -234,6 +272,11 @@ class UnittestSnapshotTestCase(TracerTestCase):
             ddtrace.internal.ci_visibility.recorder.CIVisibility._fetch_tests_to_skip = Mock(
                 side_effect=mock_fetch_tests_to_skip_side_effect
             )
+            """
+        )
+        test_my_coverage = textwrap.dedent(
+            """
+            import unittest
 
             class CoverageTestCase(unittest.TestCase):
                 def test_cov(self):
@@ -245,6 +288,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
             """
         )
         self.testdir.makepyfile(test_my_coverage=test_my_coverage)
+        startup_env = self._run_before_discovery(settings_mocks)
         self.testdir.chdir()
         subprocess.run(
             ["ddtrace-run", "python", "-m", "unittest"],
@@ -255,6 +299,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                     DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                     _DD_CIVISIBILITY_ITR_SUITE_MODE="false",
                     _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                    **COVERAGE_PY_ENV,
+                    **startup_env,
                 )
             ),
         )
@@ -271,9 +317,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
             return True
         """
         self.testdir.makepyfile(lib_fn=lib_fn)
-        test_my_coverage = textwrap.dedent(
+        settings_mocks = textwrap.dedent(
             """
-            import unittest
             from unittest.mock import Mock
 
             import ddtrace
@@ -301,6 +346,11 @@ class UnittestSnapshotTestCase(TracerTestCase):
             ddtrace.internal.ci_visibility.recorder.CIVisibility._fetch_tests_to_skip = Mock(
                 side_effect=mock_fetch_tests_to_skip_side_effect
             )
+            """
+        )
+        test_my_coverage = textwrap.dedent(
+            """
+            import unittest
 
             class CoverageTestCase(unittest.TestCase):
                 def test_cov(self):
@@ -312,6 +362,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
             """
         )
         self.testdir.makepyfile(test_my_coverage=test_my_coverage)
+        startup_env = self._run_before_discovery(settings_mocks)
         self.testdir.chdir()
         subprocess.run(
             ["ddtrace-run", "python", "-m", "unittest"],
@@ -322,6 +373,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                     DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                     _DD_CIVISIBILITY_ITR_SUITE_MODE="false",
                     _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                    **COVERAGE_PY_ENV,
+                    **startup_env,
                 )
             ),
         )
@@ -338,9 +391,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
             return True
         """
         self.testdir.makepyfile(lib_fn=lib_fn)
-        test_my_coverage = textwrap.dedent(
+        settings_mocks = textwrap.dedent(
             """
-            import unittest
             import ddtrace
             from unittest import mock
             from unittest.mock import Mock
@@ -368,6 +420,11 @@ class UnittestSnapshotTestCase(TracerTestCase):
             ddtrace.internal.ci_visibility.recorder.CIVisibility._fetch_tests_to_skip = Mock(
                 side_effect=mock_fetch_tests_to_skip_side_effect
             )
+        """
+        )
+        test_my_coverage = textwrap.dedent(
+            """
+            import unittest
 
             class CoverageTestCase(unittest.TestCase):
                 @unittest.skipIf(False, reason="datadog_itr_unskippable")
@@ -380,6 +437,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
         """
         )
         self.testdir.makepyfile(test_my_coverage=test_my_coverage)
+        startup_env = self._run_before_discovery(settings_mocks)
         self.testdir.chdir()
         subprocess.run(
             ["ddtrace-run", "python", "-m", "unittest"],
@@ -390,6 +448,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                     DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                     _DD_CIVISIBILITY_ITR_SUITE_MODE="false",
                     _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                    **COVERAGE_PY_ENV,
+                    **startup_env,
                 )
             ),
         )
@@ -409,9 +469,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
             return True
         """
         self.testdir.makepyfile(lib_fn=lib_fn)
-        test_my_coverage = textwrap.dedent(
+        settings_mocks = textwrap.dedent(
             """
-            import unittest
             from unittest import mock
             from unittest.mock import Mock
 
@@ -439,6 +498,11 @@ class UnittestSnapshotTestCase(TracerTestCase):
             ddtrace.internal.ci_visibility.recorder.CIVisibility._fetch_tests_to_skip = Mock(
                 side_effect=mock_fetch_tests_to_skip_side_effect
             )
+        """
+        )
+        test_my_coverage = textwrap.dedent(
+            """
+            import unittest
 
             class CoverageTestCase(unittest.TestCase):
                 @unittest.skipIf(False, reason="datadog_itr_unskippable")
@@ -455,6 +519,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
         """
         )
         self.testdir.makepyfile(test_my_coverage=test_my_coverage)
+        startup_env = self._run_before_discovery(settings_mocks)
         self.testdir.chdir()
         subprocess.run(
             ["ddtrace-run", "python", "-m", "unittest"],
@@ -465,6 +530,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                     DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                     _DD_CIVISIBILITY_ITR_SUITE_MODE="false",
                     _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                    **COVERAGE_PY_ENV,
+                    **startup_env,
                 )
             ),
         )
@@ -481,9 +548,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
             return True
         """
         self.testdir.makepyfile(lib_fn=lib_fn)
-        test_my_coverage = textwrap.dedent(
+        settings_mocks = textwrap.dedent(
             """
-            import unittest
             from unittest import mock
             from unittest.mock import Mock
 
@@ -511,6 +577,11 @@ class UnittestSnapshotTestCase(TracerTestCase):
             ddtrace.internal.ci_visibility.recorder.CIVisibility._fetch_tests_to_skip = Mock(
                 side_effect=mock_fetch_tests_to_skip_side_effect
             )
+        """
+        )
+        test_my_coverage = textwrap.dedent(
+            """
+            import unittest
 
             class CoverageTestCase(unittest.TestCase):
                 @unittest.skipIf(True, reason="datadog_itr_unskippable")
@@ -532,6 +603,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
         """
         )
         self.testdir.makepyfile(test_my_coverage=test_my_coverage)
+        startup_env = self._run_before_discovery(settings_mocks)
         self.testdir.chdir()
         subprocess.run(
             ["ddtrace-run", "python", "-m", "unittest"],
@@ -542,6 +614,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                     DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                     _DD_CIVISIBILITY_ITR_SUITE_MODE="false",
                     _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                    **COVERAGE_PY_ENV,
+                    **startup_env,
                 )
             ),
         )
@@ -558,9 +632,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                 return True
             """
         self.testdir.makepyfile(lib_fn=lib_fn)
-        test_my_coverage = textwrap.dedent(
+        settings_mocks = textwrap.dedent(
             """
-            import unittest
             from unittest import mock
             from unittest.mock import Mock
 
@@ -588,6 +661,11 @@ class UnittestSnapshotTestCase(TracerTestCase):
             ddtrace.internal.ci_visibility.recorder.CIVisibility._fetch_tests_to_skip = Mock(
                 side_effect=mock_fetch_tests_to_skip_side_effect
             )
+            """
+        )
+        test_my_coverage = textwrap.dedent(
+            """
+            import unittest
 
             class CoverageTestCase(unittest.TestCase):
                 @unittest.skip(reason="something else")
@@ -613,6 +691,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
             """
         )
         self.testdir.makepyfile(test_my_coverage=test_my_coverage)
+        startup_env = self._run_before_discovery(settings_mocks)
         self.testdir.chdir()
         subprocess.run(
             ["ddtrace-run", "python", "-m", "unittest"],
@@ -623,6 +702,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                     DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                     _DD_CIVISIBILITY_ITR_SUITE_MODE="false",
                     _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                    **COVERAGE_PY_ENV,
+                    **startup_env,
                 )
             ),
         )
@@ -639,9 +720,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
             return True
         """
         self.testdir.makepyfile(lib_fn=lib_fn)
-        test_my_coverage = textwrap.dedent(
+        settings_mocks = textwrap.dedent(
             """
-            import unittest
             from unittest import mock
             from unittest.mock import Mock
 
@@ -668,6 +748,11 @@ class UnittestSnapshotTestCase(TracerTestCase):
             ddtrace.internal.ci_visibility.recorder.CIVisibility._fetch_tests_to_skip = Mock(
                 side_effect=mock_fetch_tests_to_skip_side_effect
             )
+        """
+        )
+        test_my_coverage = textwrap.dedent(
+            """
+            import unittest
 
             class CoverageTestCase(unittest.TestCase):
                 @unittest.skipIf(False, reason="datadog_itr_unskippable")
@@ -680,6 +765,7 @@ class UnittestSnapshotTestCase(TracerTestCase):
         """
         )
         self.testdir.makepyfile(test_my_coverage=test_my_coverage)
+        startup_env = self._run_before_discovery(settings_mocks)
         self.testdir.chdir()
         subprocess.run(
             ["ddtrace-run", "python", "-m", "unittest"],
@@ -691,6 +777,8 @@ class UnittestSnapshotTestCase(TracerTestCase):
                     _DD_CIVISIBILITY_ITR_SUITE_MODE="false",
                     DD_TAGS="test.configuration.custom_key:some_value",
                     _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                    **COVERAGE_PY_ENV,
+                    **startup_env,
                 )
             ),
         )
