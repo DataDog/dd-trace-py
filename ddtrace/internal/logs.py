@@ -16,6 +16,7 @@ from ddtrace.internal import uwsgi
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.log_intake import LogsIntakeHandler
 from ddtrace.internal.log_intake import LogsIntakeWriter
+from ddtrace.internal.log_intake import default_intake_url
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.settings._log_submission import log_submission_requested
@@ -85,7 +86,7 @@ def enable_agentless_log_submission() -> bool:
         )
         return False
 
-    intake_url = agentless_config.log_submission_url or "https://http-intake.logs.%s" % agentless_config.site
+    intake_url = agentless_config.log_submission_url or default_intake_url(agentless_config.site)
     try:
         verify_url(intake_url)
     except ValueError:
