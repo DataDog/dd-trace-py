@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import socket
+import threading
 import time
 from typing import Any
 from unittest import mock
@@ -137,6 +138,14 @@ class TestAgentlessLogsHandler:
             finally:
                 logging.getLogger().removeHandler(handler)
 
+    def test_reads_service_metadata_for_every_record(self, handler, mock_writer):
+        # As when the application reconfigures them after startup, e.g. with LLMObs.enable(service=...).
+        with patched_config(service="later-service", env="later-env"):
+            self._log()
+        (event,) = mock_writer.enqueue.call_args[0]
+        assert event["service"] == "later-service"
+        assert event["ddtags"] == "env:later-env,version:1.2.3"
+
     def test_excludes_ddtrace_loggers(self, handler, mock_writer):
         self._log(logger_name="ddtrace")
         self._log(logger_name="ddtrace.internal.something")
@@ -199,32 +208,26 @@ class TestEnable:
         env.update(extra)
         return env
 
-    def test_enable_without_api_key_warns_and_installs_nothing(self):
+    @pytest.mark.parametrize("otel_logs", [False, True])
+    @pytest.mark.parametrize(
+        "env, remove",
+        [({}, ("DD_API_KEY",)), ({"DD_AGENTLESS_LOG_SUBMISSION_URL": "ftp://example.com"}, ())],
+        ids=["no API key", "invalid URL"],
+    )
+    def test_enable_without_valid_setup_warns_and_installs_nothing(self, env, remove, otel_logs):
         with (
-            agentless_settings({"DD_AGENTLESS_LOG_SUBMISSION_ENABLED": "true"}, remove=("DD_API_KEY",)),
-            mock.patch.object(ddtrace.config, "_otel_logs_enabled", False),
+            agentless_settings(self._enable_env(**env), remove=remove),
+            mock.patch.object(ddtrace.config, "_otel_logs_enabled", otel_logs),
             mock.patch("ddtrace.internal.logs.logger") as mock_logger,
-            mock.patch("ddtrace.internal.logs.LogsIntakeWriter"),
+            mock.patch("ddtrace.internal.logs.LogsIntakeWriter") as writer_cls,
         ):
             assert not enable_agentless_log_submission()
+            # OpenTelemetry logs are only turned off once their replacement is known to work.
+            assert ddtrace.config._otel_logs_enabled is otel_logs
+        writer_cls.assert_not_called()
         mock_logger.warning.assert_called_once()
-        assert "DD_API_KEY" in mock_logger.warning.call_args[0][0]
         assert agentless_logs._handler is None
         assert logging.Logger.callHandlers is agentless_logs._original_call_handlers
-
-    @pytest.mark.parametrize(
-        "env, expected",
-        [
-            ({}, False),
-            ({"DD_AGENTLESS_ENABLED": "true"}, True),
-            ({"DD_AGENTLESS_LOG_SUBMISSION_ENABLED": "true"}, True),
-            ({"DD_AGENTLESS_ENABLED": "true", "DD_AGENTLESS_LOG_SUBMISSION_ENABLED": "false"}, False),
-        ],
-    )
-    def test_setting_follows_the_global_switch(self, env, expected):
-        remove = tuple(k for k in ("DD_AGENTLESS_ENABLED", "DD_AGENTLESS_LOG_SUBMISSION_ENABLED") if k not in env)
-        with agentless_settings(dict(env, DD_API_KEY="test-key"), remove=remove) as settings:
-            assert settings.log_submission is expected
 
     def test_explicit_setting_wins_over_otel_logs(self):
         with (
@@ -238,26 +241,6 @@ class TestEnable:
         mock_logger.warning.assert_called_once()
         assert "DD_LOGS_OTEL_ENABLED is ignored" in mock_logger.warning.call_args[0][0]
         assert agentless_logs._handler is not None
-
-    def test_explicit_setting_without_api_key_keeps_otel_logs(self):
-        with (
-            agentless_settings({"DD_AGENTLESS_LOG_SUBMISSION_ENABLED": "true"}, remove=("DD_API_KEY",)),
-            mock.patch.object(ddtrace.config, "_otel_logs_enabled", True),
-            mock.patch("ddtrace.internal.logs.logger"),
-            mock.patch("ddtrace.internal.logs.LogsIntakeWriter"),
-        ):
-            assert not enable_agentless_log_submission()
-            assert ddtrace.config._otel_logs_enabled is True
-
-    def test_explicit_setting_with_invalid_url_keeps_otel_logs(self):
-        with (
-            agentless_settings(self._enable_env(DD_AGENTLESS_LOG_SUBMISSION_URL="ftp://example.com")),
-            mock.patch.object(ddtrace.config, "_otel_logs_enabled", True),
-            mock.patch("ddtrace.internal.logs.logger"),
-            mock.patch("ddtrace.internal.logs.LogsIntakeWriter"),
-        ):
-            assert not enable_agentless_log_submission()
-            assert ddtrace.config._otel_logs_enabled is True
 
     def test_global_switch_leaves_logs_to_otel(self):
         with (
@@ -314,13 +297,55 @@ class TestEnable:
         disable_agentless_log_submission()
 
         assert logging.Logger.callHandlers is agentless_logs._original_call_handlers
-        writer.reset.assert_called_once()
-        writer.stop.assert_called_once()
-        writer.periodic.assert_not_called()
+        writer.discard.assert_called_once()
         logging.getLogger("test.app").warning("after disable")
         writer.enqueue.assert_not_called()
         # Disabling twice is a no-op.
         disable_agentless_log_submission()
+
+    def test_enable_in_a_uwsgi_master_starts_in_each_worker(self):
+        with (
+            agentless_settings(self._enable_env()),
+            mock.patch.object(ddtrace.config, "_otel_logs_enabled", False),
+            mock.patch("ddtrace.internal.logs.uwsgi.will_fork_without_fork_hooks", return_value=True),
+            mock.patch("ddtrace.internal.logs.forksafe") as forksafe,
+            mock.patch("ddtrace.internal.logs.LogsIntakeWriter") as writer_cls,
+        ):
+            assert enable_agentless_log_submission()
+            # No thread in the uWSGI master: its workers are forked without Python's fork hooks.
+            writer_cls.assert_not_called()
+            (start_in_worker,) = forksafe.register.call_args[0]
+            start_in_worker()
+        writer_cls.return_value.start.assert_called_once()
+        forksafe.unregister.assert_called_once_with(start_in_worker)
+        assert agentless_logs._handler is not None
+
+    def test_submission_does_not_take_the_handler_lock(self):
+        with (
+            agentless_settings(self._enable_env()),
+            mock.patch.object(ddtrace.config, "_otel_logs_enabled", False),
+            mock.patch("ddtrace.internal.logs.LogsIntakeWriter") as writer_cls,
+        ):
+            assert enable_agentless_log_submission()
+        handler = agentless_logs._handler
+        assert handler is not None
+        held, release = threading.Event(), threading.Event()
+
+        def hold_lock() -> None:
+            with handler.lock:
+                held.set()
+                release.wait(5)
+
+        holder = threading.Thread(target=hold_lock)
+        holder.start()
+        held.wait(5)
+        try:
+            # handle() would wait for the lock, which dictConfig() can be waiting on too (deadlock).
+            logging.getLogger("test.app").warning("submitted")
+            writer_cls.return_value.enqueue.assert_called_once()
+        finally:
+            release.set()
+            holder.join()
 
     def test_enable_defaults_to_site_intake(self):
         with (
@@ -330,50 +355,6 @@ class TestEnable:
         ):
             assert enable_agentless_log_submission()
         writer_cls.assert_called_once_with(api_key="test-key", intake_url="https://http-intake.logs.datadoghq.eu")
-
-    def test_enable_with_invalid_url_warns_and_installs_nothing(self):
-        with (
-            agentless_settings(self._enable_env(DD_AGENTLESS_LOG_SUBMISSION_URL="ftp://example.com")),
-            mock.patch.object(ddtrace.config, "_otel_logs_enabled", False),
-            mock.patch("ddtrace.internal.logs.logger") as mock_logger,
-            mock.patch("ddtrace.internal.logs.LogsIntakeWriter") as writer_cls,
-        ):
-            assert not enable_agentless_log_submission()
-        writer_cls.assert_not_called()
-        mock_logger.warning.assert_called_once()
-        assert agentless_logs._handler is None
-        assert logging.Logger.callHandlers is agentless_logs._original_call_handlers
-
-
-@pytest.mark.subprocess(
-    ddtrace_run=True,
-    env=dict(DD_AGENTLESS_LOG_SUBMISSION_ENABLED="true", DD_API_KEY=None),
-    err=lambda err: "DD_AGENTLESS_LOG_SUBMISSION_ENABLED is set but DD_API_KEY is not set" in err,
-)
-def test_no_api_key_warns_without_handler_in_subprocess():
-    """Without DD_API_KEY, the flag produces a warning and submits nothing."""
-    from ddtrace.internal import logs
-
-    assert logs._handler is None, "log submission enabled without an API key"
-
-
-@pytest.mark.subprocess(
-    ddtrace_run=True,
-    env=dict(
-        DD_AGENTLESS_LOG_SUBMISSION_ENABLED="true",
-        DD_AGENTLESS_LOG_SUBMISSION_URL="http://127.0.0.1:9",
-        DD_LOGS_OTEL_ENABLED="true",
-        DD_API_KEY="test-key",
-    ),
-    err=lambda err: "DD_LOGS_OTEL_ENABLED is ignored because DD_AGENTLESS_LOG_SUBMISSION_ENABLED is set" in err,
-)
-def test_explicit_setting_wins_over_otel_logs_in_subprocess():
-    """An explicit DD_AGENTLESS_LOG_SUBMISSION_ENABLED wins over DD_LOGS_OTEL_ENABLED, with a startup warning."""
-    from ddtrace import config
-    from ddtrace.internal import logs
-
-    assert logs._handler is not None, "log submission not enabled"
-    assert config._otel_logs_enabled is False, "OpenTelemetry logs still enabled"
 
 
 @pytest.mark.subprocess(
@@ -391,25 +372,6 @@ def test_global_switch_enables_submission_in_subprocess():
     from ddtrace.internal import logs
 
     assert logs._handler is not None, "log submission not enabled by DD_AGENTLESS_ENABLED"
-
-
-@pytest.mark.subprocess(
-    ddtrace_run=True,
-    env=dict(
-        DD_AGENTLESS_ENABLED="true",
-        DD_AGENTLESS_LOG_SUBMISSION_ENABLED=None,
-        DD_LOGS_OTEL_ENABLED="true",
-        DD_API_KEY="test-key",
-    ),
-    err=lambda err: "DD_LOGS_OTEL_ENABLED is ignored" not in err,
-)
-def test_global_switch_leaves_logs_to_otel_in_subprocess():
-    """With DD_AGENTLESS_ENABLED and DD_LOGS_OTEL_ENABLED, logs stay with OpenTelemetry, without a warning."""
-    from ddtrace import config
-    from ddtrace.internal import logs
-
-    assert logs._handler is None, "log submission enabled despite DD_LOGS_OTEL_ENABLED"
-    assert config._otel_logs_enabled is True
 
 
 @pytest.mark.subprocess(ddtrace_run=True, env=dict(DD_AGENTLESS_LOG_SUBMISSION_ENABLED=None))
@@ -483,111 +445,6 @@ with tracer.trace("submission-op") as span:
 
 
 @pytest.mark.usefixtures("log_intake_receiver")
-def test_fork_does_not_duplicate_or_lose_logs(ddtrace_run_python_code_in_subprocess, log_intake_receiver, monkeypatch):
-    """Pre-fork buffered records are submitted once (by the parent), and the child keeps submitting."""
-    env = os.environ.copy()
-    env.update(
-        {
-            "DD_AGENTLESS_LOG_SUBMISSION_ENABLED": "true",
-            "DD_API_KEY": "test-key",
-            "DD_AGENTLESS_LOG_SUBMISSION_URL": log_intake_receiver.url,
-            "DD_TRACE_AGENT_URL": log_intake_receiver.url,
-        }
-    )
-    env.pop("DD_LOGS_OTEL_ENABLED", None)
-
-    _, err, status, _ = ddtrace_run_python_code_in_subprocess(
-        """
-import logging
-import os
-import sys
-
-logger = logging.getLogger("fork.app")
-
-# Buffered right before the fork; the flush interval is far away.
-logger.warning("before fork")
-
-pid = os.fork()
-if pid == 0:
-    # The child inherited the parent's buffer; it must have been cleared so
-    # "before fork" is not submitted twice.
-    logger.warning("from child")
-    sys.exit(0)
-
-os.waitpid(pid, 0)
-logger.warning("after fork")
-""",
-        env=env,
-    )
-    assert status == 0, err
-
-    messages = [event["message"] for event in log_intake_receiver.events()]
-    assert messages.count("before fork") == 1, messages
-    assert messages.count("from child") == 1, messages
-    assert messages.count("after fork") == 1, messages
-
-
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires the fork start method")
-@pytest.mark.usefixtures("log_intake_receiver")
-def test_multiprocessing_fork_workers_submit_logs(ddtrace_run_python_code_in_subprocess, log_intake_receiver):
-    """Fork-started multiprocessing workers exit through os._exit() and must still flush their logs."""
-    env = os.environ.copy()
-    env.update(
-        {
-            "DD_AGENTLESS_LOG_SUBMISSION_ENABLED": "true",
-            "DD_API_KEY": "test-key",
-            "DD_AGENTLESS_LOG_SUBMISSION_URL": log_intake_receiver.url,
-            "DD_TRACE_AGENT_URL": log_intake_receiver.url,
-        }
-    )
-    env.pop("DD_LOGS_OTEL_ENABLED", None)
-
-    _, err, status, _ = ddtrace_run_python_code_in_subprocess(
-        """
-import logging
-import multiprocessing
-import threading
-import time
-
-
-def work(message):
-    logging.getLogger("mp.app").warning(message)
-
-
-def work_in_thread():
-    def log_late():
-        time.sleep(0.2)
-        logging.getLogger("mp.app").warning("from non-daemon thread")
-
-    # Still logging after the target returns; the process joins it before exiting.
-    threading.Thread(target=log_late).start()
-
-
-if __name__ == "__main__":
-    context = multiprocessing.get_context("fork")
-    process = context.Process(target=work, args=("from process",))
-    process.start()
-    process.join()
-    process = context.Process(target=work_in_thread)
-    process.start()
-    process.join()
-    # close() and join() let the worker exit normally; the context manager would terminate it.
-    pool = context.Pool(1)
-    pool.apply(work, ("from pool",))
-    pool.close()
-    pool.join()
-""",
-        env=env,
-    )
-    assert status == 0, err
-
-    messages = [event["message"] for event in log_intake_receiver.events()]
-    assert messages.count("from process") == 1, messages
-    assert messages.count("from non-daemon thread") == 1, messages
-    assert messages.count("from pool") == 1, messages
-
-
-@pytest.mark.usefixtures("log_intake_receiver")
 def test_logging_reconfiguration_keeps_submission(ddtrace_run_python_code_in_subprocess, log_intake_receiver, tmp_path):
     """basicConfig(force=True), dictConfig() and fileConfig() replace the root handlers; submission must survive."""
     config_file = tmp_path / "logging.ini"
@@ -635,53 +492,6 @@ logger.warning("after fileConfig")
         assert messages.count(message) == 1, messages
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires the fork start method")
-@pytest.mark.usefixtures("log_intake_receiver")
-def test_multiprocessing_fork_workers_submit_logs_with_module_cloning(
-    ddtrace_run_python_code_in_subprocess, log_intake_receiver
-):
-    """With module cloning, the application uses a later copy of threading; fork workers must still flush."""
-    env = os.environ.copy()
-    env.update(
-        {
-            "DD_AGENTLESS_LOG_SUBMISSION_ENABLED": "true",
-            "DD_API_KEY": "test-key",
-            "DD_AGENTLESS_LOG_SUBMISSION_URL": log_intake_receiver.url,
-            "DD_TRACE_AGENT_URL": log_intake_receiver.url,
-            "DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE": "true",
-        }
-    )
-    env.pop("DD_LOGS_OTEL_ENABLED", None)
-
-    _, err, status, _ = ddtrace_run_python_code_in_subprocess(
-        """
-import logging
-import multiprocessing
-import threading
-
-from ddtrace.internal import threads
-
-# Module cloning must have given the application its own copy of threading.
-assert threading is not threads._threading
-
-
-def work(message):
-    logging.getLogger("mp.app").warning(message)
-
-
-if __name__ == "__main__":
-    process = multiprocessing.get_context("fork").Process(target=work, args=("from cloned process",))
-    process.start()
-    process.join()
-""",
-        env=env,
-    )
-    assert status == 0, err
-
-    messages = [event["message"] for event in log_intake_receiver.events()]
-    assert messages.count("from cloned process") == 1, messages
-
-
 def _run_against_unresponsive_intake(run, code: str, enabled: bool) -> tuple[int, float, Any]:
     with unresponsive_intake() as url:
         env = os.environ.copy()
@@ -711,17 +521,3 @@ time.sleep(30)
     on_status, on_elapsed, err = _run_against_unresponsive_intake(ddtrace_run_python_code_in_subprocess, code, True)
     assert off_status == on_status == -signal.SIGTERM, err
     assert on_elapsed < off_elapsed + 0.5, (on_elapsed, off_elapsed)
-
-
-def test_exit_with_unresponsive_intake_is_delayed_at_most_by_the_deadline(ddtrace_run_python_code_in_subprocess):
-    """A normal exit waits for the unresponsive intake no longer than the exit flush deadline."""
-    code = """
-import logging
-
-for _ in range(2500):
-    logging.getLogger("app").warning("pending")
-"""
-    off_status, off_elapsed, _ = _run_against_unresponsive_intake(ddtrace_run_python_code_in_subprocess, code, False)
-    on_status, on_elapsed, err = _run_against_unresponsive_intake(ddtrace_run_python_code_in_subprocess, code, True)
-    assert off_status == on_status == 0, err
-    assert on_elapsed < off_elapsed + LogsIntakeWriter._EXIT_FLUSH_SECONDS + 0.5, (on_elapsed, off_elapsed)

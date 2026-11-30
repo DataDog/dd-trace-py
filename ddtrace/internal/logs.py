@@ -11,6 +11,8 @@ import logging
 import typing as t
 
 from ddtrace import config
+from ddtrace.internal import forksafe
+from ddtrace.internal import uwsgi
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.log_intake import LogsIntakeHandler
 from ddtrace.internal.log_intake import LogsIntakeWriter
@@ -27,22 +29,22 @@ class AgentlessLogsHandler(LogsIntakeHandler):
     """Forwards application log records that propagate to the root logger to a LogsIntakeWriter."""
 
     def __init__(self, writer: LogsIntakeWriter) -> None:
-        tags = dict(config.tags)
-        if config.env:
-            tags["env"] = config.env
-        if config.version:
-            tags["version"] = config.version
-        super().__init__(
-            service=config.service or "",
-            ddtags=",".join("%s:%s" % (key, value) for key, value in tags.items()),
-            hostname=get_hostname(),
-        )
+        super().__init__(service="", ddtags="", hostname=get_hostname())
         self._writer = writer
 
     def emit(self, record: logging.LogRecord) -> None:
         # Submitting ddtrace's own logs could feed back into themselves (e.g. send failures).
         if record.name == "ddtrace" or record.name.startswith("ddtrace."):
             return
+        # Read for every record: the application can change them after startup (e.g. through
+        # `LLMObs.enable(service=...)`), and logs must keep matching the traces they correlate with.
+        tags = dict(config.tags)
+        if config.env:
+            tags["env"] = config.env
+        if config.version:
+            tags["version"] = config.version
+        self._service = config.service or ""
+        self._ddtags = ",".join("%s:%s" % (key, value) for key, value in tags.items())
         super().emit(record)
 
     def _submit(self, event: dict[str, t.Any]) -> None:
@@ -67,7 +69,10 @@ def _call_handlers(self: logging.Logger, record: logging.LogRecord) -> None:
         if not logger_.propagate:
             return
         logger_ = logger_.parent
-    handler.handle(record)
+    # emit() rather than handle(): handle() holds the handler lock, and the writer logs (e.g. when its
+    # buffer is full) through ddtrace's logger, which needs the logging module lock that
+    # dictConfig()/fileConfig() hold while waiting for handler locks. emit() is thread-safe on its own.
+    handler.emit(record)
 
 
 def enable_agentless_log_submission() -> bool:
@@ -96,12 +101,25 @@ def enable_agentless_log_submission() -> bool:
         )
         config._otel_logs_enabled = False
 
+    if uwsgi.will_fork_without_fork_hooks():
+        # A uWSGI master that forks its workers without Python's fork hooks hangs a worker forked while
+        # another thread holds the GIL, so start in each worker instead, as the products manager does.
+        def _start_in_worker() -> None:
+            forksafe.unregister(_start_in_worker)
+            _start(intake_url)
+
+        forksafe.register(_start_in_worker)
+    else:
+        _start(intake_url)
+    return True
+
+
+def _start(intake_url: str) -> None:
     global _handler
-    writer = LogsIntakeWriter(api_key=agentless_config.api_key, intake_url=intake_url)
+    writer = LogsIntakeWriter(api_key=t.cast(str, agentless_config.api_key), intake_url=intake_url)
     writer.start()
     _handler = AgentlessLogsHandler(writer)
     logging.Logger.callHandlers = _call_handlers  # type: ignore[method-assign]
-    return True
 
 
 def disable_agentless_log_submission() -> None:
