@@ -58,9 +58,10 @@ class FlagMetadata(dict[str, typing.Any]):
     The slots are set only when used, so read them with getattr(..., None).
     """
 
-    __slots__ = ("_dd_exposure_decision", "_dd_evaluation_context")
+    __slots__ = ("_dd_exposure_decision", "_dd_evaluation_context", "_dd_configuration_identity")
     _dd_exposure_decision: typing.Optional[ExposureDecision]
     _dd_evaluation_context: typing.Optional[EvaluationContext]
+    _dd_configuration_identity: typing.Optional[str]
 
     def __reduce__(self) -> tuple[typing.Any, ...]:
         # Copies and pickles are plain dicts: the decision holds the cache and its lock.

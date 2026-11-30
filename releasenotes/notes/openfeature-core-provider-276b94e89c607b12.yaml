@@ -1,0 +1,5 @@
+features:
+  - |
+    Feature Flags: Adds an evaluation-only OpenFeature provider that starts from
+    local portable rules and supports explicit configuration replacement without
+    automatically fetching configuration or tracking events.
