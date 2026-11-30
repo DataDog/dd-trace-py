@@ -481,3 +481,19 @@ def test_reset_shuts_down_the_replaced_processor():
         assert replacement is not replaced
         replaced.stop()
         replacement.shutdown(timeout=5)
+
+
+def test_exit_hook_of_a_shut_down_processor_logs_nothing():
+    from tests.utils import override_global_config
+
+    """A reset shuts down the processor it replaces, whose exit hook still runs at exit."""
+    from ddtrace.internal.datastreams.processor import _atexit
+
+    processor = DataStreamsProcessor("http://localhost:8126")
+    processor.shutdown(timeout=5)
+    with (
+        override_global_config(dict(_data_streams_enabled=True)),
+        mock.patch("ddtrace.internal.datastreams.processor.log") as log,
+    ):
+        _atexit(obj=processor)
+    log.warning.assert_not_called()
