@@ -69,6 +69,14 @@ def _emit_stack_sampler_metrics(stats: dict) -> None:
     if string_table_count is not None:
         telemetry_writer.add_gauge_metric(_NS, "stack.string_table_count", string_table_count)
 
+    asyncio_task_count = stats.get("asyncio_task_count")
+    if asyncio_task_count is not None:
+        telemetry_writer.add_gauge_metric(_NS, "stack.asyncio_task_count", asyncio_task_count)
+
+    greenlet_count = stats.get("greenlet_count")
+    if greenlet_count is not None:
+        telemetry_writer.add_gauge_metric(_NS, "stack.greenlet_count", greenlet_count)
+
 
 def _emit_memory_metrics(stats: dict) -> None:
     """Emit heap tracker metrics."""
