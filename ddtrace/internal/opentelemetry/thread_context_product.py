@@ -36,7 +36,7 @@ def post_preload() -> None:
 
 def enabled() -> bool:
     # Publication is implemented on Linux only.
-    return sys.platform == "linux" and config._otel_thread_context_enabled
+    return sys.platform == "linux" and bool(config._otel_thread_context_enabled)
 
 
 def start() -> None:
