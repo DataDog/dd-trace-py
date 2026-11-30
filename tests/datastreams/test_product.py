@@ -30,9 +30,11 @@ def test_start_installs_exit_signal_handler_on_main_thread():
     from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
 
     assert exit_signal_callbacks._installed_handlers is None
+    original_sigterm_handler = signal.getsignal(signal.SIGTERM)
 
     product.start()
 
+    assert signal.getsignal(signal.SIGTERM) is not original_sigterm_handler
     assert exit_signal_callbacks._installed_handlers == (
         signal.getsignal(signal.SIGTERM),
         signal.getsignal(signal.SIGINT),
@@ -43,19 +45,22 @@ def test_start_installs_exit_signal_handler_on_main_thread():
     parametrize={
         "DD_TRACE_ENABLED": ["true", "false"],
         "DD_REMOTE_CONFIGURATION_ENABLED": ["true", "false"],
+        "DD_DATA_STREAMS_ENABLED": ["true", "false"],
     },
-    env={"DD_DATA_STREAMS_ENABLED": "false"},
 )
 def test_product_manager_installs_exit_signal_handler_at_startup():
     import os
 
     import ddtrace.auto  # noqa: F401
-    from ddtrace.internal.datastreams import data_streams_processor
+    from ddtrace.internal import datastreams
     from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
     from ddtrace.internal.products import manager
 
-    assert "data-streams" in manager.__products__
-    # No processor exists, so only the product start could have installed the handler.
-    assert data_streams_processor() is None
     rc_enabled = os.environ["DD_REMOTE_CONFIGURATION_ENABLED"] == "true"
-    assert (exit_signal_callbacks._installed_handlers is not None) is rc_enabled
+    dsm_enabled = os.environ["DD_DATA_STREAMS_ENABLED"] == "true"
+
+    assert "data-streams" in manager.__products__
+    if not dsm_enabled:
+        # No processor exists, so only the product start could have installed the handler.
+        assert datastreams._processor is None
+    assert (exit_signal_callbacks._installed_handlers is not None) is (rc_enabled or dsm_enabled)
