@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 from unittest import mock
 
@@ -75,6 +76,40 @@ class TestProfilerTelemetryEndToEnd:
             assert call.args[0] is _NS
         for call in mock_tw.add_distribution_metric.call_args_list:
             assert call.args[0] is _NS
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+class TestLockTelemetryEndToEnd:
+    """Start a real profiler with lock profiling, exercise locks, and verify telemetry."""
+
+    def test_flush_emits_lock_metrics_after_contention(self):
+        with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
+            # Use 100% capture rate so every lock event is sampled.
+            from ddtrace.profiling.collector import CaptureSampler
+
+            p = profiler.Profiler()
+            p.start()
+            try:
+                # Override samplers on lock collectors so new locks use 100% capture.
+                for col in p._profiler._collectors:
+                    if hasattr(col, "_capture_sampler"):
+                        col._capture_sampler = CaptureSampler(100.0)
+
+                # Create lock AFTER sampler override so it gets the 100% sampler.
+                lock = threading.Lock()
+                for _ in range(10):
+                    lock.acquire()
+                    lock.release()
+
+                p._profiler._scheduler.flush()
+            finally:
+                p.stop(flush=False)
+
+        gauge_calls = {c.args[1]: c.args[2] for c in mock_tw.add_gauge_metric.call_args_list}
+        assert "lock.events_sampled" in gauge_calls
+        assert gauge_calls["lock.events_sampled"] > 0
+        assert "lock.avg_acquire_overhead_ns" in gauge_calls
+        assert gauge_calls["lock.avg_acquire_overhead_ns"] >= 0
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")

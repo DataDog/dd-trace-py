@@ -32,17 +32,16 @@ def emit_profiler_telemetry(flush_wall_time_ns: int, stats_json: str) -> None:
         flush_wall_time_ns / 1e6,
     )
 
-    if not stats_json:
-        return
+    if stats_json:
+        try:
+            stats = json.loads(stats_json)
+        except (json.JSONDecodeError, TypeError):
+            LOG.debug("[profiling] Failed to parse profiler stats JSON: %s", stats_json, exc_info=True)
+        else:
+            _emit_stack_sampler_metrics(stats)
+            _emit_memory_metrics(stats)
 
-    try:
-        stats = json.loads(stats_json)
-    except (json.JSONDecodeError, TypeError):
-        LOG.debug("[profiling] Failed to parse profiler stats JSON: %s", stats_json, exc_info=True)
-        return
-
-    _emit_stack_sampler_metrics(stats)
-    _emit_memory_metrics(stats)
+    _emit_lock_metrics()
 
 
 def _emit_stack_sampler_metrics(stats: dict) -> None:
@@ -74,3 +73,20 @@ def _emit_memory_metrics(stats: dict) -> None:
     heap_tracker_size = stats.get("heap_tracker_count")
     if heap_tracker_size is not None:
         telemetry_writer.add_gauge_metric(_NS, "heap.tracker_size", heap_tracker_size)
+
+
+def _emit_lock_metrics() -> None:
+    """Emit lock profiler overhead metrics."""
+    try:
+        from ddtrace.profiling.collector._lock import _get_and_reset_lock_telemetry
+    except ImportError:
+        return
+
+    events_sampled, overhead_total_ns, overhead_count = _get_and_reset_lock_telemetry()
+
+    if events_sampled > 0:
+        telemetry_writer.add_gauge_metric(_NS, "lock.events_sampled", events_sampled)
+
+    if overhead_count > 0:
+        avg_overhead_ns = overhead_total_ns / overhead_count
+        telemetry_writer.add_gauge_metric(_NS, "lock.avg_acquire_overhead_ns", avg_overhead_ns)
