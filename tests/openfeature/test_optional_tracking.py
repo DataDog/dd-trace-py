@@ -19,7 +19,7 @@ from ddtrace.internal.openfeature._flag_eval_evp_hook import FlagEvalEVPHook
 from ddtrace.internal.openfeature._flagevaluation_writer import METADATA_OBSERVE_FULL_EVALUATION_DATA
 from ddtrace.internal.openfeature._flagevaluation_writer import FlagEvaluationWriter
 from ddtrace.internal.periodic import PeriodicService
-from ddtrace.openfeature import DataDogCoreProvider
+from ddtrace.openfeature import DatadogCoreProvider
 from ddtrace.openfeature import configuration_from_string
 from ddtrace.openfeature import create_datadog_tracking_hooks
 
@@ -34,7 +34,7 @@ def writers(monkeypatch):
 
 def provider(hooks):
     wire = json.loads((Path(__file__).parent / "fixtures" / "portable-rules.json").read_text())["initial"]
-    return DataDogCoreProvider(configuration_from_string(json.dumps(wire)), hooks=hooks)
+    return DatadogCoreProvider(configuration_from_string(json.dumps(wire)), hooks=hooks)
 
 
 def test_tracking_creation_and_lifecycle_are_explicit(writers):
