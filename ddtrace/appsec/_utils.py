@@ -294,10 +294,13 @@ def downstream_headers_from_pairs(pairs: typing.Iterable[tuple[Any, Any]]) -> Do
             name = name.lower()
         if name in res:
             previous = res[name]
-            # A new list each time: the first value may be a list owned by the caller.
-            res[name] = [*previous, value] if isinstance(previous, list) else [previous, value]
+            if isinstance(previous, list):
+                previous.append(value)
+            else:
+                res[name] = [previous, value]
         else:
-            res[name] = value
+            # Copy caller-owned lists once; subsequent duplicates can append safely.
+            res[name] = list(value) if isinstance(value, list) else value
     return res
 
 
