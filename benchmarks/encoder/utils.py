@@ -49,12 +49,6 @@ def gen_traces(config: Any) -> "list[list[Span]]":
     tag_keys = _random_values(config.ntags, 16)
     metric_keys = _random_values(config.nmetrics, 16)
     dd_origin_values = ["synthetics", "ciapp-test"]
-    # meta_struct values go through the generic msgpack packer rather than the hand-rolled encoder,
-    # so the shape mirrors what LLMObs and AppSec attach: nested dicts of scalars and short lists.
-    struct_value = {
-        "item-%d" % i: {"v": _rands(size=config.lmetastructs), "seq": [_rands(size=8), str(i)]}
-        for i in range(config.nmetastructs)
-    }
 
     for _ in range(config.ntraces):
         trace: list[Span] = []
@@ -72,8 +66,6 @@ def gen_traces(config: Any) -> "list[list[Span]]":
                     span.context.dd_origin = random.choice(dd_origin_values)  # nosec B311 - benchmark data
                 if config.ntags > 0:
                     span.set_tags(dict(zip(tag_keys, [_rands(size=config.ltags) for _ in range(config.ntags)])))
-                if config.nmetastructs > 0:
-                    span._set_struct_tag("meta_struct", struct_value)
                 if config.nmetrics > 0:
                     span.set_metrics(
                         dict(

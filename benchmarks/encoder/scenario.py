@@ -11,8 +11,6 @@ class Encoder(bm.Scenario):  # type: ignore[misc]
     ntags: int
     ltags: int
     nmetrics: int
-    nmetastructs: int
-    lmetastructs: int
     encoding: str
     dd_origin: bool
 
