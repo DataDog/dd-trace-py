@@ -10,6 +10,13 @@ from typing import Any
 # The buffer reports trace_api.* health metrics through the telemetry worker when telemetry is on,
 # and enabling it would add agent I/O to the benchmark process. Nothing here needs it.
 os.environ["DD_INSTRUMENTATION_TELEMETRY_ENABLED"] = "false"
+# With the default 20 MiB cap and flush threshold, one pyperf sample enqueues faster than the HTTP
+# sink can drain, so writes return BatchFull and every drop logs a warning — the timed region would
+# mix successful enqueues with drop-and-log. Both limits sit above what one sample can enqueue; the
+# 1 s flush interval keeps draining in the background and writer.stop() drains the rest after the
+# timed region.
+os.environ["DD_TRACE_WRITER_BUFFER_SIZE_BYTES"] = str(512 << 20)
+os.environ["DD_TRACE_WRITER_MAX_PAYLOAD_SIZE_BYTES"] = str(512 << 20)
 
 import bm
 
@@ -43,7 +50,6 @@ class TraceBuffer(bm.Scenario):  # type: ignore[misc]
     nspans: int
     nmetastructs: int
     lmetastructs: int
-    init: bool
 
     def _trace(self) -> list[Span]:
         struct_value = {
@@ -66,18 +72,6 @@ class TraceBuffer(bm.Scenario):  # type: ignore[misc]
         return trace
 
     def run(self) -> Generator[Callable[[int], None], None, None]:
-        if self.init:
-            # The eager _msgpack.packb import runs in the constructor; everything else here
-            # (exporter setup, libdatadog worker spawn, shutdown) is identical on both sides of
-            # a comparison, so the delta isolates construction cost.
-            def _(loops: int) -> None:
-                for _ in range(loops):
-                    writer = NativeTraceBuffer("http://127.0.0.1:9")
-                    writer.stop(3.0)
-
-            yield _
-            return
-
         # A local sink keeps the write path realistic — the buffer really exports and frees its
         # bytes — without depending on an external agent.
         server = HTTPServer(("127.0.0.1", 0), _OkHandler)
@@ -93,6 +87,8 @@ class TraceBuffer(bm.Scenario):  # type: ignore[misc]
 
             yield _
         finally:
-            writer.stop(3.0)
+            # The drain waits for the export of everything the samples buffered behind the raised
+            # limits, which can outlast the default shutdown bound.
+            writer.stop(10.0)
             server.shutdown()
             thread.join()
