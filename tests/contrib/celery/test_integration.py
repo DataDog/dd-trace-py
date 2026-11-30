@@ -861,15 +861,20 @@ class CeleryDistributedTracingIntegrationTask(CeleryBaseTestCase):
                 DD_RUNTIME_METRICS_ENABLED="true",
             )
         ):
+            import signal
+
             celery_proc = subprocess.Popen(
                 ["ddtrace-run", "celery", "--app=tests.contrib.celery.tasks", "worker", "--beat", "--loglevel=info"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
             sleep(5)
             celery_proc.terminate()
-            celery_proc.wait(timeout=10)
-
-            output = celery_proc.stdout.read()
+            try:
+                output, _ = celery_proc.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                os.killpg(celery_proc.pid, signal.SIGKILL)
+                output, _ = celery_proc.communicate(timeout=10)
             # Check for panics in the output
             assert b"panic" not in output.lower(), f"Found panic in celery beat output:\n{output}"
