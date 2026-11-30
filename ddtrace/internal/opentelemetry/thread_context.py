@@ -55,3 +55,10 @@ else:
 
     def register_otel_thread_context_listener(tracer: TracerProtocol) -> Optional[_ThreadContextListeners]:
         return None
+
+
+def unregister_otel_thread_context_listener(listeners: _ThreadContextListeners) -> None:
+    """Remove the listeners returned by register_otel_thread_context_listener."""
+    activation_listener, context_switch_listener = listeners
+    core.reset_listeners("ddtrace.context_provider.activate", activation_listener)
+    core.reset_listeners(PYTHON_CONTEXT_SWITCH_EVENT, context_switch_listener)

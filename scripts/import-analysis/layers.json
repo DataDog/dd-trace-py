@@ -62,7 +62,6 @@
     ],
     "top_level": [
       "ddtrace._monkey",
-      "ddtrace._otel",
       "ddtrace.auto",
       "ddtrace.constants",
       "ddtrace.version",

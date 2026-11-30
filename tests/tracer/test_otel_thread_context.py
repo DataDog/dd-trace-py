@@ -184,17 +184,20 @@ def test_only_installed_context_provider_updates_thread_context(tracer: Tracer):
         assert _published_span_id() == span.span_id
 
 
-@pytest.mark.subprocess(env={"DD_TRACE_OTEL_CTX_ENABLED": "false"})
+# The span's flush to the (absent) agent logs to stderr.
+@pytest.mark.subprocess(ddtrace_run=True, env={"DD_TRACE_OTEL_CTX_ENABLED": "false"}, err=None)
 def test_thread_context_listeners_can_be_disabled():
     import sys
 
-    assert "ddtrace" not in sys.modules
-
     from ddtrace.internal import core
+    from ddtrace.internal.opentelemetry import thread_context_product
+    from ddtrace.internal.products import manager
     from ddtrace.internal.settings._config import config
 
     assert config._otel_thread_context_enabled is False
-    assert core.has_listeners("ddtrace.context_provider.activate") is False
+    assert "otel-thread-context" in manager.__products__
+    assert manager.is_enabled("otel-thread-context") is False
+    assert thread_context_product._listeners is None
     assert core.has_listeners("python.context.switch") is False
 
     if sys.implementation.name == "cpython" and sys.version_info >= (3, 14):
@@ -204,24 +207,97 @@ def test_thread_context_listeners_can_be_disabled():
 
 
 # The span's flush to the (absent) agent logs to stderr.
-@pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"}, err=None)
-def test_global_tracer_listener_is_registered_on_explicit_import():
-    """The global tracer publishes its context even when ddtrace does not create it on import."""
+@pytest.mark.subprocess(err=None)
+def test_importing_ddtrace_does_not_publish_thread_context():
+    """Publication is a product side effect: importing ddtrace and using the global tracer does not start it."""
     import sys
 
     import ddtrace  # noqa: F401
     from ddtrace.internal import core
+    from ddtrace.trace import tracer
 
-    assert "ddtrace.trace" not in sys.modules
+    assert "ddtrace.internal.opentelemetry.thread_context" not in sys.modules
+    assert core.has_listeners("ddtrace.context_provider.activate") is False
+    assert core.has_listeners("python.context.switch") is False
+
+    # Imported last: this test module imports the listener registration on import.
+    from tests.tracer.test_otel_thread_context import _published_span_id
+
+    with tracer.trace("test"):
+        assert _published_span_id() is None
+
+
+# The span's flush to the (absent) agent logs to stderr.
+@pytest.mark.subprocess(ddtrace_run=True, err=None)
+def test_ddtrace_run_publishes_global_tracer_context():
+    from ddtrace.internal.opentelemetry import thread_context_product
+    from ddtrace.internal.products import manager
+    from ddtrace.trace import tracer
+    from tests.tracer.test_otel_thread_context import _published_span_id
+
+    assert manager.is_enabled("otel-thread-context") is True
+    assert thread_context_product._listeners is not None
+    with tracer.trace("test") as span:
+        assert _published_span_id() == span.span_id
+    assert _published_span_id() is None
+
+    # Spans finishing during interpreter shutdown must still detach their context.
+    manager.exit_products()
+    assert thread_context_product._listeners is not None
+    with tracer.trace("test") as span:
+        assert _published_span_id() == span.span_id
+    assert _published_span_id() is None
+
+
+# The span's flush to the (absent) agent logs to stderr.
+@pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"}, err=None)
+def test_thread_context_product_lifecycle():
+    import ddtrace  # noqa: F401
+    from ddtrace.internal import core
+    from ddtrace.internal.opentelemetry import thread_context_product as product
+
+    # Without a global tracer there is no context to publish.
+    product.start()
+    assert product._listeners is None
     assert core.has_listeners("ddtrace.context_provider.activate") is False
 
     from ddtrace.trace import tracer
     from tests.tracer.test_otel_thread_context import _published_span_id
 
-    assert core.has_listeners("ddtrace.context_provider.activate") is True
+    product.start()
+    listeners = product._listeners
+    assert listeners is not None
+    product.start()
+    assert product._listeners is listeners
+
     with tracer.trace("test") as span:
         assert _published_span_id() == span.span_id
     assert _published_span_id() is None
+
+    product.stop()
+    assert product._listeners is None
+    # A second registration from the repeated start() would leave a listener behind.
+    assert core.has_listeners("ddtrace.context_provider.activate") is False
+    assert core.has_listeners("python.context.switch") is False
+    with tracer.trace("test"):
+        assert _published_span_id() is None
+
+    product.stop()
+    assert product._listeners is None
+
+
+@pytest.mark.parametrize(
+    "platform,setting,expected",
+    [("linux", True, True), ("linux", False, False), ("darwin", True, False), ("win32", True, False)],
+)
+def test_thread_context_product_enabled(monkeypatch, platform, setting, expected):
+    from ddtrace.internal.opentelemetry import thread_context_product
+    from ddtrace.internal.settings._config import config
+
+    monkeypatch.setattr(thread_context_product.sys, "platform", platform)
+    monkeypatch.setattr(config, "_otel_thread_context_enabled", setting)
+
+    assert thread_context_product.enabled() is expected
 
 
 def test_python_context_switch_syncs_active_span(tracer: Tracer):

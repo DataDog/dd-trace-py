@@ -112,6 +112,7 @@ vllm = "ddtrace.llmobs._contrib.vllm"
 "iast" = "ddtrace.internal.iast.product"
 "sca" = "ddtrace.internal.sca.product"
 "tracer" = "ddtrace._trace.product"
+"otel-thread-context" = "ddtrace.internal.opentelemetry.thread_context_product"
 
 [project.urls]
 "Bug Tracker" = "https://github.com/DataDog/dd-trace-py/issues"
