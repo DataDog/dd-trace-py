@@ -33,16 +33,23 @@ log = logging.getLogger(__name__)
 #   fatal: Unable to create '/path/.git/shallow.lock': File exists.
 #   error: cannot lock ref 'refs/remotes/origin/foo': is at <sha> but expected <sha>
 #   fatal: shallow file has changed since we read it
+def _contains_in_order(text: str, *parts: str) -> bool:
+    # Each part must start at least one character after the previous one ends, like ".+" between them.
+    position = 0
+    for part in parts:
+        index = text.find(part, position)
+        if index < 0:
+            return False
+        position = index + len(part) + 1
+    return True
+
+
 def _is_git_lock_error(stderr: str) -> bool:
-    start = stderr.find("Unable to create ")
-    if start >= 0:
-        lock = stderr.find(".lock", start + 18)
-        if lock >= 0 and stderr.find("File exists", lock + 6) >= 0:
-            return True
-    start = stderr.find("cannot lock ref ")
-    if start >= 0 and stderr.find(" but expected", start + 17) >= 0:
-        return True
-    return "shallow file has changed since we read it" in stderr
+    return (
+        _contains_in_order(stderr, "Unable to create ", ".lock", "File exists")
+        or _contains_in_order(stderr, "cannot lock ref ", " but expected")
+        or "shallow file has changed since we read it" in stderr
+    )
 
 
 _LOCK_MAX_RETRIES = 5
@@ -170,7 +177,7 @@ class Git:
         log.debug("Running git command: %r", git_cmd)
 
         # Force C locale so git's error messages are predictable; the lock-contention
-        # regex in _call_git_with_lock_retry matches the English "File exists" string.
+        # check in _call_git_with_lock_retry matches the English "File exists" string.
         git_env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
         if local_only:
             git_env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")

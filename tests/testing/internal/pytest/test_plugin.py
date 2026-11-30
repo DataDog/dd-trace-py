@@ -1029,6 +1029,9 @@ class TestNodeIdToTestRef:
         assert suite == "unknown_suite"  # Fallback for invalid nodeids (matches old plugin)
         assert test == "some_weird_format"
 
+    def test_nodeid_with_newline_in_name(self) -> None:
+        assert nodeid_to_names("a/b.py::t\nx") == ("a", "b.py", "t\nx")
+
     def test_nodeid_parsing_takes_linear_time(self) -> None:
         start = time.perf_counter()
         nodeid_to_names("::" + "::." * 20_000 + "x\n\n")

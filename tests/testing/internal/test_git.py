@@ -1262,6 +1262,10 @@ class TestIsGitLockError:
             ("fatal: shallow file has changed since we read it", True),
             ("fatal: Unable to create '/path/.git/shallow': File exists.", False),
             ("error: cannot lock ref 'refs/remotes/origin/foo'", False),
+            ("Unable to create x.lockxFile exists", True),
+            ("cannot lock ref x but expected", True),
+            ("Unable to create .lock File exists", False),
+            ("cannot lock ref  but expected", False),
             ("", False),
         ],
     )
