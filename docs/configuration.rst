@@ -1310,7 +1310,10 @@ Agent
          ``DD_API_KEY`` must be set; enabling agentless submission without one raises an error at
          startup. ``DD_SITE`` selects the intake to submit to.
 
-         It also turns on log submission (see ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED``).
+         It also turns on log submission: the Python ``logging`` records that propagate to the
+         root logger are uploaded to the Datadog logs intake, where they are ingested (and
+         billed) as Datadog Logs. ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false`` disables that;
+         see ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED``.
 
          The per-product settings ``DD_CIVISIBILITY_AGENTLESS_ENABLED``,
          ``DD_LLMOBS_AGENTLESS_ENABLED`` and ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED`` default to this
@@ -1401,11 +1404,12 @@ Logs
      default: (the value of DD_AGENTLESS_ENABLED)
 
      description: |
-        Submit records emitted through Python's standard ``logging`` module directly to the Datadog
-        logs intake (``https://http-intake.logs.<DD_SITE>/api/v2/logs``), with ``DD_API_KEY``. The
-        tracer must be installed via ``ddtrace-run`` or ``import ddtrace.auto``. Set to ``false`` to
-        opt out under ``DD_AGENTLESS_ENABLED``, or to ``true`` to submit logs without making anything
-        else agentless.
+        Submit the Python ``logging`` records that propagate to the root logger directly to the
+        Datadog logs intake (``https://http-intake.logs.<DD_SITE>/api/v2/logs``), with
+        ``DD_API_KEY``; the uploaded records are ingested (and billed) as Datadog Logs. The
+        tracer must be installed via ``ddtrace-run`` or ``import ddtrace.auto``. Set
+        ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false`` to disable log submission, including under
+        ``DD_AGENTLESS_ENABLED``; ``true`` submits logs without making anything else agentless.
 
         Records that propagate to the root logger are submitted, with the usual logger levels
         (the root logger defaults to ``WARNING``), and carry service, environment, version and,

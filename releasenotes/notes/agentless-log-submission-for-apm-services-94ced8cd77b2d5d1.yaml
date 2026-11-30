@@ -1,14 +1,16 @@
 ---
 upgrade:
   - |
-    logs: Applications running with ``DD_AGENTLESS_ENABLED=true`` now submit their Python ``logging``
-    records to the Datadog logs intake, and so do agentless Test Optimization sessions. Set
-    ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false`` to keep the previous behavior.
+    logs: Applications running with ``DD_AGENTLESS_ENABLED=true`` now upload the Python ``logging``
+    records that propagate to the root logger to the Datadog logs intake, where they are ingested
+    (and billed) as Datadog Logs; agentless Test Optimization sessions submit their test logs the
+    same way. Set ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false`` to turn log submission off.
 features:
   - |
     logs: Agentless mode (``DD_AGENTLESS_ENABLED=true``, with ``DD_API_KEY``) now also submits Python
     ``logging`` records directly to the Datadog logs intake from any process started with the tracer
-    installed (for example with ``ddtrace-run``), correlated with traces.
+    installed (for example with ``ddtrace-run``), correlated with traces. The records that propagate
+    to the root logger are uploaded and ingested (and billed) as Datadog Logs.
     ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED`` overrides it: ``false`` opts out, and ``true`` submits
     logs without making anything else agentless. It previously applied only to the Test Optimization
     pytest plugin. When ``DD_LOGS_OTEL_ENABLED`` is set, logs stay with OpenTelemetry unless
