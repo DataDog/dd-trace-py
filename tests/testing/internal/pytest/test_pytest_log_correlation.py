@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 
 from _pytest.pytester import Pytester
+import msgpack
 import pytest
 
 from tests.utils import logs_intake_receiver
@@ -250,6 +251,16 @@ def test_root_level_filters_child_logger_records():
     assert captured[0]["status"] == "error"
 """
 
+# A test that emits a log record during the session; with log submission enabled the record
+# would be uploaded to the logs intake, with it disabled nothing may be sent for it.
+_TEST_WITH_LOG_EMISSION = """\
+import logging
+
+
+def test_emits_logs():
+    logging.getLogger("agentless_opt_out").warning("opt-out probe")
+"""
+
 # Loaded with "-p", so it is imported before the plugin's pytest_load_initial_conftests runs: it
 # records whether the ddtrace bootstrap (ddtrace-run) had started APM agentless log submission.
 _APM_LOGS_PROBE_PLUGIN = """\
@@ -461,6 +472,46 @@ class TestAgentlessLogSubmission:
 
         result = pytester.runpytest_subprocess("--ddtrace", "-p", "dd_log_corr_infra", "-v", "-s")
         result.assert_outcomes(passed=1)
+
+    def test_opt_out_sends_no_logs_but_still_reports_tests(
+        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch, subprocess_env: None
+    ) -> None:
+        """DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false opts the session out under DD_AGENTLESS_ENABLED.
+
+        Log records emitted during the tests must not reach the logs intake, while the session's
+        test events are still reported to the CI Visibility backend.
+        """
+        monkeypatch.setenv("DD_AGENTLESS_ENABLED", "true")
+        monkeypatch.setenv("DD_AGENTLESS_LOG_SUBMISSION_ENABLED", "false")
+        monkeypatch.setenv("DD_SERVICE", "log-submission-test-service")
+        # Git info, so the API client can build its requests (the answers it gets are defaults).
+        monkeypatch.setenv("DD_GIT_REPOSITORY_URL", "https://github.com/test/repo.git")
+        monkeypatch.setenv("DD_GIT_COMMIT_SHA", "abc123")
+        monkeypatch.setenv("DD_GIT_BRANCH", "main")
+
+        pytester.makepyfile(test_file=_TEST_WITH_LOG_EMISSION)
+
+        # One receiver stands in for the whole backend: the CI Visibility intakes (test events)
+        # and the logs intake (log records) are told apart by request path.
+        with logs_intake_receiver() as backend:
+            monkeypatch.setenv("DD_CIVISIBILITY_AGENTLESS_URL", backend.url)
+            monkeypatch.setenv("DD_AGENTLESS_LOG_SUBMISSION_URL", backend.url)
+            result = pytester.runpytest_subprocess("--ddtrace", "-v", "-s")
+        result.assert_outcomes(passed=1)
+
+        assert not [request for request in backend.requests if request.path == "/api/v2/logs"], (
+            "no log record may be uploaded with DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false"
+        )
+        test_events = [
+            event
+            for request in backend.requests
+            if request.path == "/api/v2/citestcycle"
+            for event in msgpack.unpackb(request.body).get("events", [])
+            if event.get("type") == "test"
+        ]
+        assert any(event["content"]["meta"]["test.name"] == "test_emits_logs" for event in test_events), (
+            "test events must still be reported"
+        )
 
     @pytest.mark.parametrize("civisibility_agentless", [True, False])
     def test_apm_agentless_log_submission_disabled(
