@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+import ddtrace
 from ddtrace.testing.internal.constants import ITRSkippingLevel
 from ddtrace.testing.internal.http import BackendConnector
 from ddtrace.testing.internal.http import BackendConnectorAgentlessSetup
@@ -529,9 +530,9 @@ class TestTestOptWriter:
         # Check metadata structure
         assert "language" in writer.metadata["*"]
         assert writer.metadata["*"]["language"] == "python"
-        # Test events report the version of the distribution that ships ddtrace.testing: ddtrace in
-        # dd-trace-py, ddtrace-testing once the package is split out of it.
-        assert writer.metadata["*"]["library_version"] == __version__
+        # Test events report the version of the distribution that ships ddtrace.testing, which is
+        # ddtrace in dd-trace-py.
+        assert writer.metadata["*"]["library_version"] == __version__ == ddtrace.__version__
         assert "_dd.origin" in writer.metadata["*"]
 
         # Check test capabilities

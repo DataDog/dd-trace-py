@@ -17,9 +17,9 @@ try:
     __version__ = importlib.metadata.version("ddtrace-testing")
 except Exception:
     try:
-        # The distribution that ships the ddtrace.testing package: ddtrace-testing once split, ddtrace in
-        # dd-trace-py, whose top-level package is ddtrace.
-        _distributions = importlib.metadata.packages_distributions().get("ddtrace.testing")
+        # packages_distributions() is keyed by top-level import name only, so look up the package that
+        # contains this module: ddtrace in dd-trace-py, the split package's own once it is extracted.
+        _distributions = importlib.metadata.packages_distributions().get(__name__.partition(".")[0])
         __version__ = importlib.metadata.version(_distributions[0] if _distributions else "ddtrace")
     except Exception:
         __version__ = "0.0.0"
