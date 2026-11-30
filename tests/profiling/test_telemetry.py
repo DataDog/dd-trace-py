@@ -198,16 +198,20 @@ class TestCollectStatsJson:
 class TestEmitProfilerTelemetryEdgeCases:
     """Unit tests for edge cases that don't need native extensions."""
 
-    def test_empty_stats_json_only_emits_flush_time(self, mock_tw):
-        emit_profiler_telemetry(2_000_000, "")
+    def test_empty_stats_json_only_emits_flush_times(self, mock_tw):
+        emit_profiler_telemetry(2_000_000, 1_000_000, 1_000_000, "")
 
-        mock_tw.add_distribution_metric.assert_called_once_with(_NS, "flush.wall_time_ms", 2.0)
+        dist_calls = {c.args[1] for c in mock_tw.add_distribution_metric.call_args_list}
+        assert "flush.wall_time_ms" in dist_calls
+        assert "flush.snapshot_wall_time_ms" in dist_calls
+        assert "flush.upload_wall_time_ms" in dist_calls
         mock_tw.add_gauge_metric.assert_not_called()
 
     def test_invalid_json_does_not_raise(self, mock_tw):
-        emit_profiler_telemetry(1_000_000, "not valid json{{{")
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, "not valid json{{{")
 
-        mock_tw.add_distribution_metric.assert_called_once()
+        dist_calls = {c.args[1] for c in mock_tw.add_distribution_metric.call_args_list}
+        assert "flush.wall_time_ms" in dist_calls
         mock_tw.add_gauge_metric.assert_not_called()
 
     def test_optional_fields_omitted_when_absent(self, mock_tw):
@@ -218,7 +222,7 @@ class TestEmitProfilerTelemetryEdgeCases:
                 "sample_capture_cpu_time_us": 100,
             }
         )
-        emit_profiler_telemetry(1_000_000, minimal_stats)
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, minimal_stats)
 
         gauge_names = {c.args[1] for c in mock_tw.add_gauge_metric.call_args_list}
         assert "stack.sampling_interval_us" not in gauge_names

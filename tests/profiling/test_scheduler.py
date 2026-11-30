@@ -153,8 +153,8 @@ def test_flush_collects_stats_before_upload() -> None:
 
     assert call_order == ["collect", "upload"]
     mock_emit.assert_called_once()
-    # Second argument is the stats JSON collected before upload.
-    assert mock_emit.call_args.args[1] == '{"sample_count": 1}'
+    # stats_json kwarg is the stats JSON collected before upload.
+    assert mock_emit.call_args.kwargs["stats_json"] == '{"sample_count": 1}'
 
 
 def test_flush_emits_telemetry_even_on_upload_failure() -> None:
@@ -168,7 +168,7 @@ def test_flush_emits_telemetry_even_on_upload_failure() -> None:
 
     mock_emit.assert_called_once()
     # Flush wall time should be positive.
-    assert mock_emit.call_args.args[0] > 0
+    assert mock_emit.call_args.kwargs["flush_wall_time_ns"] > 0
 
 
 def test_flush_survives_telemetry_failure() -> None:
