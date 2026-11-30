@@ -11,7 +11,10 @@ from ddtrace.internal.openfeature.writer import ExposureEvent
 METADATA_EXPOSURE_CACHE_HIT = "__dd_exposure_cache_hit"
 
 ExposureCacheKey = tuple[str, str]
-ExposureCacheValue = tuple[typing.Optional[str], typing.Optional[str], typing.Optional[int]]
+ExposureCacheValue = typing.Union[
+    tuple[typing.Optional[str], typing.Optional[str], typing.Optional[int]],
+    tuple[typing.Optional[str], typing.Optional[str], typing.Optional[int], str],
+]
 
 
 class ExposureDecision:

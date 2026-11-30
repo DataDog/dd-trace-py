@@ -989,6 +989,7 @@ class FlagEvaluationWriter(PeriodicService):
                 on_shutdown=self.periodic,
                 no_wait_at_start=False,
             )
+            self._drain_worker.__autorestart__ = self._autorestart
             self._drain_worker.start()
         except Exception:
             with self._lifecycle_lock:

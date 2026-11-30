@@ -1,0 +1,6 @@
+features:
+  - |
+    OpenFeature: Adds optional exposure and evaluation tracking hooks for
+    ``DatadogCoreProvider``, with explicit initialization and shutdown. Events are
+    delivered through the configured Datadog Agent; offline evaluation does not
+    enable tracking automatically.
