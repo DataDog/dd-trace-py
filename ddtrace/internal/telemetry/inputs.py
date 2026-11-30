@@ -30,6 +30,7 @@ from typing import Optional
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils.entry_points import first_party_entry_points
+from ddtrace.internal.utils.semver import pep440_to_semver
 
 
 if TYPE_CHECKING:
@@ -50,18 +51,6 @@ FALLBACK_GROUP = "ddtrace_internal.library.fallback"
 
 def _no_integration(filename: str) -> Optional[str]:
     return None
-
-
-def _semver(version: str) -> str:
-    """Format a PEP 440 version as the SemVer the Agent expects, e.g. 1.7.1rc2 as 1.7.1-rc2.
-
-    The same formatting as ddtrace.internal.utils.version, which telemetry can't import.
-    """
-    if "rc" in version and "-rc" not in version:
-        return version.replace("rc", "-rc", 1)
-    if ".dev" in version:
-        return version.replace(".dev", "-dev", 1)
-    return version
 
 
 class Library(NamedTuple):
@@ -145,7 +134,7 @@ def get_library() -> Library:
             _library = _UNKNOWN_LIBRARY
         else:
             dist = found[1]
-            _library = Library(dist.metadata["Name"], dist.version, _semver(dist.version))
+            _library = Library(dist.metadata["Name"], dist.version, pep440_to_semver(dist.version))
     return _library
 
 
