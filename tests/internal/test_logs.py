@@ -169,27 +169,6 @@ class TestLogSubmissionRequested:
     _OTEL_ENV = ("DD_LOGS_OTEL_ENABLED", "OTEL_LOGS_EXPORTER", "OTEL_SDK_DISABLED")
 
     @pytest.mark.parametrize(
-        "env",
-        [
-            {},
-            {"DD_LOGS_OTEL_ENABLED": "true"},
-            {"OTEL_LOGS_EXPORTER": "otlp"},
-            {"OTEL_LOGS_EXPORTER": "none"},
-            {"DD_LOGS_OTEL_ENABLED": "true", "OTEL_SDK_DISABLED": "true"},
-            {"DD_LOGS_OTEL_ENABLED": "false", "OTEL_LOGS_EXPORTER": "otlp"},
-        ],
-    )
-    def test_otel_logs_enabled_matches_the_tracer_config(self, env):
-        from ddtrace.internal.settings._config import Config
-        from ddtrace.internal.settings._log_submission import otel_logs_enabled
-
-        with mock.patch.dict(os.environ, env):
-            for key in self._OTEL_ENV:
-                if key not in env:
-                    os.environ.pop(key, None)
-            assert otel_logs_enabled() is Config()._otel_logs_enabled
-
-    @pytest.mark.parametrize(
         "env, expected",
         [
             ({"DD_AGENTLESS_ENABLED": "true"}, True),

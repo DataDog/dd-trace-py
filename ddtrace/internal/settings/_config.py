@@ -34,6 +34,7 @@ from ddtrace.internal.serverless import in_gcp_function
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._agentless import AgentlessConfig
+from ddtrace.internal.settings._log_submission import resolve_otel_logs_enabled
 from ddtrace.internal.settings._otel_remapper import parse_otel_env
 from ddtrace.internal.telemetry import get_config as _get_config
 from ddtrace.internal.telemetry import telemetry_writer
@@ -791,12 +792,7 @@ class Config:
                     (("config_datadog", "dd_trace_span_attribute_schema"),),
                 )
         self._otel_metrics_enabled = otel_metrics_enabled and otel_metrics_exporter_enabled
-        self._otel_logs_enabled = _get_config(
-            "DD_LOGS_OTEL_ENABLED",
-            False,
-            asbool,
-            ["OTEL_LOGS_EXPORTER", "OTEL_SDK_DISABLED"],
-        )
+        self._otel_logs_enabled, otel_logs_overridden = resolve_otel_logs_enabled()
         # Use the same parsing as the OTEL_SDK_DISABLED remapping, so a value is either applied to every
         # signal or rejected as invalid for every signal.
         otel_sdk_disabled_raw, otel_sdk_enabled = parse_otel_env("OTEL_SDK_DISABLED")
@@ -808,8 +804,7 @@ class Config:
             if self._otel_metrics_enabled:
                 self._otel_metrics_enabled = False
                 overridden.append("DD_METRICS_OTEL_ENABLED")
-            if self._otel_logs_enabled:
-                self._otel_logs_enabled = False
+            if otel_logs_overridden:
                 overridden.append("DD_LOGS_OTEL_ENABLED")
             if overridden:
                 _report_otel_sdk_disabled_overrides(overridden, otel_sdk_disabled_raw)

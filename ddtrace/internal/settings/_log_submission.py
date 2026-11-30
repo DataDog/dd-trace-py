@@ -10,16 +10,34 @@ from ddtrace.internal.telemetry import get_config
 from ddtrace.internal.utils.formats import asbool
 
 
+def resolve_otel_logs_enabled(report_telemetry: bool = True) -> tuple[bool, bool]:
+    """Resolve DD_LOGS_OTEL_ENABLED from the environment only.
+
+    Returns whether OpenTelemetry log export is enabled once OTEL_SDK_DISABLED is applied, and
+    whether OTEL_SDK_DISABLED=true turned off a setting that was otherwise enabled: the tracer's
+    configuration warns about and reports that override to telemetry, together with
+    DD_METRICS_OTEL_ENABLED, so it needs the pre-override value as well.
+    """
+    enabled = bool(
+        get_config(
+            "DD_LOGS_OTEL_ENABLED",
+            False,
+            asbool,
+            ["OTEL_LOGS_EXPORTER", "OTEL_SDK_DISABLED"],
+            report_telemetry=report_telemetry,
+        )
+    )
+    # OTEL_SDK_DISABLED=true turns OpenTelemetry log export off even when DD_LOGS_OTEL_ENABLED is true.
+    sdk_disabled = parse_otel_env("OTEL_SDK_DISABLED")[1] == "False"
+    return enabled and not sdk_disabled, enabled and sdk_disabled
+
+
 def otel_logs_enabled() -> bool:
     """Whether OpenTelemetry log export is enabled, resolved as the tracer's configuration resolves it.
 
     The tracer's configuration reports this setting to telemetry, so it is not reported here.
     """
-    enabled = get_config(
-        "DD_LOGS_OTEL_ENABLED", False, asbool, ["OTEL_LOGS_EXPORTER", "OTEL_SDK_DISABLED"], report_telemetry=False
-    )
-    # OTEL_SDK_DISABLED=true turns OpenTelemetry log export off even when DD_LOGS_OTEL_ENABLED is true.
-    return bool(enabled) and parse_otel_env("OTEL_SDK_DISABLED")[1] != "False"
+    return resolve_otel_logs_enabled(report_telemetry=False)[0]
 
 
 def log_submission_requested() -> bool:
