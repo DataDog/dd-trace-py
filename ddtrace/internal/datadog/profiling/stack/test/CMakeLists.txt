@@ -134,6 +134,16 @@ if(DO_VALGRIND)
     target_compile_definitions(test_segv_chain PRIVATE DD_VALGRIND)
 endif()
 
+# The GC pause core in ../../gc_pause is Python-free, so this test links neither _stack nor Python.
+add_executable(test_gc_pause_core test_gc_pause_core.cpp)
+target_include_directories(test_gc_pause_core PRIVATE ../..)
+target_link_libraries(test_gc_pause_core PRIVATE gtest_main Threads::Threads)
+add_ddup_config(test_gc_pause_core)
+gtest_discover_tests(
+    test_gc_pause_core DISCOVERY_MODE PRE_TEST
+    PROPERTIES
+    TIMEOUT 300)
+
 # vm.cc is compiled into the test binary: the fast-copy state lives in inline variables, so the copy in the test
 # executable is distinct from the one in the _stack library and only the constructor linked here initializes it.
 dd_wrapper_add_test(test_embedded_fast_copy test_embedded_fast_copy.cpp ../src/echion/vm.cc)
