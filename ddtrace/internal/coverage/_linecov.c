@@ -190,6 +190,16 @@ typedef _PyCoMonitoringData dd_monitoring;
 #define DD_HAVE_BLOCK_PROBES 0
 #endif
 
+/* First sight (CPython 3.12): instrument() sets up LINE events itself. It reads the interpreter's global
+   events and monitoring version, declared in an internal header, and uses CPython 3.12's opcode numbers. */
+#if DD_HAVE_BLOCK_PROBES
+#define DD_HAVE_FIRST_SIGHT 1
+#include "internal/pycore_interp.h"
+#include "opcode.h"
+#else
+#define DD_HAVE_FIRST_SIGHT 0
+#endif
+
 /* ------------------------------------------------------------------------------------------------
  * Bitsets: one bit per line number, byte = line / 8, bit = 0x80 >> (line % 8), which is the
  * payload format the intake expects.
@@ -485,6 +495,7 @@ static int g_min_instrumented = 256;    /* opcodes from this one up are instrume
 static uint8_t g_superinstruction[256]; /* 1 for an opcode that also runs the next instruction */
 static int g_block_probes = 0;
 static int g_block_tables = 0;       /* init() was given the two tables below */
+static int g_cache_table = 0;        /* init() was given g_cache_entries */
 static uint8_t g_block_kind[256];    /* BK_* of each base opcode */
 static uint8_t g_cache_entries[256]; /* inline cache entries after each base opcode */
 
@@ -507,6 +518,8 @@ static unsigned long long g_switched_block = 0; /* code objects moved to block p
 static unsigned long long g_block_refused = 0;  /* code objects the block analysis could not take */
 static unsigned long long g_converted = 0;      /* code objects moved from block probes to line-start probes */
 static unsigned long long g_rearm_block = 0;
+static unsigned long long g_fast_callback_bails = 0; /* events the one-context callback handed to line_event() */
+static unsigned long long g_exec_skipped = 0;        /* code objects the exec callback skipped by file name */
 
 static DD_COLD int
 context_reserve_files(Context* c, int32_t file_id)
@@ -1162,6 +1175,73 @@ line_event(PyObject* Py_UNUSED(callable), PyObject* const* args, size_t nargsf, 
 #endif
     return record_line(ci, (uint32_t)value);
 }
+
+#if DD_HAVE_CACHED_OWNER
+static int g_disable_immortal = 0; /* DISABLE needs no reference count change */
+
+/* The LINE callback while one context takes lines: line_event() for a line of plain code that the
+   thread runs for an active context, as the context variable's cache says, while every other active
+   context is suspended. record_line() then sets the line in that context and returns DISABLE, as
+   here. Every other case, and each case that would allocate, goes to line_event() before anything
+   is changed. */
+static PyObject*
+line_event_one_context(PyObject* callable, PyObject* const* args, size_t nargsf, PyObject* kwnames)
+{
+    if (DD_UNLIKELY(PyVectorcall_NARGS(nargsf) != 2 || kwnames != NULL || !g_cached_owner))
+        goto full;
+    PyObject* code = args[0];
+    if (DD_UNLIKELY(!PyCode_Check(code)))
+        goto full;
+    dd_code_extra* extra = (dd_code_extra*)((PyCodeObject*)code)->co_extra;
+    if (DD_UNLIKELY(extra == NULL || (size_t)g_extra_index >= (size_t)extra->ce_size))
+        goto full;
+    CodeInfo* ci = (CodeInfo*)extra->ce_extras[g_extra_index];
+    if (DD_UNLIKELY(ci == NULL || ci->kind != CODE_PLAIN))
+        goto full;
+#if DD_HAVE_INSTRUCTION_PROBES
+    if (DD_UNLIKELY(ci->probes == PROBES_UNDECIDED))
+        goto full;
+#endif
+    /* A positive one-digit int, as in event_number(): at least 1. */
+    PyLongObject* number = (PyLongObject*)args[1];
+    if (DD_UNLIKELY(!Py_IS_TYPE((PyObject*)number, &PyLong_Type) ||
+                    (number->long_value.lv_tag & ~(uintptr_t)4) != ((uintptr_t)1 << _PyLong_NON_SIZE_BITS)))
+        goto full;
+    uint32_t line = (uint32_t)number->long_value.ob_digit[0];
+    Context* c = owner_of(cached_value(DD_THREAD_STATE()));
+    if (DD_UNLIKELY(c == NULL))
+        goto full;
+    /* record_line() keeps the line armed only for an active context that is not suspended. */
+    for (int k = 0; k < g_n_active; k++) {
+        Context* other = g_active[k];
+        if (DD_UNLIKELY(other != c && !other->suspended))
+            goto full;
+    }
+    int32_t file_id = ci->file_id;
+    uint32_t byte = line >> 3;
+    if (DD_UNLIKELY(file_id >= c->cap_files))
+        goto full;
+    Bitset* b = &c->files[file_id];
+    if (DD_UNLIKELY(byte >= b->nbytes))
+        goto full;
+    if (DD_UNLIKELY(!ci->dirty)) {
+        if (DD_UNLIKELY(g_n_dirty == g_cap_dirty))
+            goto full;
+        Py_INCREF(ci->code);
+        g_dirty[g_n_dirty++] = ci;
+        ci->dirty = 1;
+    }
+    b->bits[byte] |= (uint8_t)(0x80 >> (line & 7));
+    if (byte >= b->used)
+        b->used = byte + 1;
+    if (DD_LIKELY(g_disable_immortal))
+        return g_disable;
+    return Py_NewRef(g_disable);
+full:
+    g_fast_callback_bails++;
+    return line_event(callable, args, nargsf, kwnames);
+}
+#endif
 
 #if DD_HAVE_BLOCK_PROBES
 /* ------------------------------------------------------------------------------------------------
@@ -2267,6 +2347,377 @@ choose_block_probes(CodeInfo* ci, PyCodeObject* co)
 }
 #endif
 
+#if DD_HAVE_FIRST_SIGHT
+/* ------------------------------------------------------------------------------------------------
+ * First sight (CPython 3.12).
+ *
+ * instrument() sets up LINE events on a code object that was never instrumented, as
+ * sys.monitoring.set_local_events(tool, code, LINE) would, without the Python call and with one walk of
+ * the line table. This is what CPython 3.12's _PyMonitoring_SetLocalEvents(), _Py_Instrument() and
+ * initialize_lines() do when this tool is the only one with events on the code object and no tool has
+ * global events on it: allocate the monitoring data, compute each code unit's line delta and whether it
+ * starts a line, split superinstructions, and put INSTRUMENTED_LINE on each line start.
+ *
+ * Self-check: the first DD_FIRST_SIGHT_CHECKS code objects, and one in DD_FIRST_SIGHT_EVERY after, go
+ * through CPython's call, and what CPython builds is compared with what the port builds from the same
+ * bytecode. One difference turns the port off for the process.
+ */
+#define DD_NO_LINE (-128) /* CPython 3.12's line delta for an instruction without a line */
+#define DD_FIRST_SIGHT_CHECKS 64
+#define DD_FIRST_SIGHT_EVERY 64
+
+static int g_first_sight = 0;
+static unsigned long long g_first_sight_seen = 0;    /* code objects the port could take */
+static unsigned long long g_first_sight_ported = 0;  /* code objects it set up */
+static unsigned long long g_first_sight_checked = 0; /* code objects compared with CPython's set-up */
+static unsigned long long g_first_sight_refused = 0; /* code objects outside what it reads, left to CPython */
+static const char* g_first_sight_failure = NULL;     /* what differed, when the self-check turned it off */
+static int32_t* g_first_sight_targets = NULL;        /* jump targets of the code object being read */
+static int32_t g_first_sight_cap_targets = 0;
+
+/* What the port needs: the opcode tables, CPython 3.12's opcode numbers, and a LINE event that is a
+   local event. */
+static int
+first_sight_possible(void)
+{
+    return g_initialized && g_cache_table && g_instrumented_line == INSTRUMENTED_LINE &&
+           g_min_instrumented == MIN_INSTRUMENTED_OPCODE && g_line_event_index >= 0 &&
+           g_line_event_index < _PY_MONITORING_LOCAL_EVENTS && g_tool_id >= 0;
+}
+
+/* Whether CPython would set up co as the port does: never instrumented, something to instrument, this
+   tool in use, and no global events that would add their own instrumentation. */
+static inline int
+first_sight_eligible(PyCodeObject* co, PyInterpreterState* interp)
+{
+    if (co->_co_monitoring != NULL || co->_co_firsttraceable < 0 || co->_co_firsttraceable >= Py_SIZE(co))
+        return 0;
+    if (interp->monitoring_tool_names[g_tool_id] == NULL)
+        return 0;
+    for (int e = 0; e < _PY_MONITORING_LOCAL_EVENTS; e++)
+        if (interp->monitors.tools[e])
+            return 0;
+    return 1;
+}
+
+/* The line table, read forward as _PyCode_CheckLineNumber() reads it for ascending code units. */
+typedef struct
+{
+    const uint8_t* next;
+    const uint8_t* limit;
+    int computed_line;
+    int line;    /* of the code units before end, from the last entry read */
+    int32_t end; /* code units */
+} LineWalk;
+
+static inline void
+line_walk_init(LineWalk* w, PyCodeObject* co)
+{
+    w->next = (const uint8_t*)PyBytes_AS_STRING(co->co_linetable);
+    w->limit = w->next + PyBytes_GET_SIZE(co->co_linetable);
+    w->computed_line = co->co_firstlineno;
+    w->line = -1;
+    w->end = 0;
+}
+
+/* The line of code unit i, or -1 for none; i ascends from one call to the next. -2 for an entry that
+   runs past the end of the table. */
+static inline int
+line_walk_line(LineWalk* w, int32_t i)
+{
+    while (w->end <= i) {
+        if (w->next >= w->limit)
+            return -1;
+        const uint8_t first = *w->next;
+        const int code = (first >> 3) & 15;
+        int delta = 0;
+        if (code == 13 || code == 14) {
+            /* No columns, or the long form: a signed varint, 6 bits a byte, low bits first. */
+            const uint8_t* p = w->next + 1;
+            unsigned int value = 0, shift = 0, byte;
+            do {
+                if (p >= w->limit || shift > 24)
+                    return -2;
+                byte = *p++;
+                value |= (byte & 63) << shift;
+                shift += 6;
+            } while (byte & 64);
+            delta = (value & 1) ? -(int)(value >> 1) : (int)(value >> 1);
+        }
+        else if (code >= 10 && code <= 12)
+            delta = code - 10; /* one line, 0 to 2 below the last */
+        w->computed_line += delta;
+        w->line = code == 15 ? -1 : w->computed_line;
+        w->end += (first & 7) + 1;
+        do
+            w->next++;
+        while (w->next < w->limit && (*w->next & 128) == 0);
+    }
+    return w->line;
+}
+
+/* Fills lines, one entry per code unit, from code, the code object's bytecode, as CPython 3.12's
+   initialize_lines() does: each instruction's line delta, and whether it starts a line, is a jump target or
+   an exception handler with a line. Returns 0, or -1 for a code object the port does not read, which then
+   goes through CPython. Reads code only. */
+static int
+first_sight_lines(PyCodeObject* co, const uint8_t* code, _PyCoLineInstrumentationData* lines)
+{
+    const int32_t n = (int32_t)Py_SIZE(co);
+    const int32_t first = co->_co_firsttraceable;
+    const int firstlineno = co->co_firstlineno;
+    if (n > g_first_sight_cap_targets) {
+        int32_t cap = n < 1024 ? 1024 : n;
+        int32_t* targets = PyMem_RawRealloc(g_first_sight_targets, sizeof(int32_t) * (size_t)cap);
+        if (targets == NULL)
+            return -1;
+        g_first_sight_targets = targets;
+        g_first_sight_cap_targets = cap;
+    }
+    int32_t* targets = g_first_sight_targets;
+    int32_t n_targets = 0;
+    for (int32_t i = 0; i < first; i++) {
+        lines[i].original_opcode = 0;
+        lines[i].line_delta = DD_COMPUTED_LINE;
+    }
+    LineWalk walk;
+    line_walk_init(&walk, co);
+    int current_line = -1;
+    uint32_t extended = 0;
+    for (int32_t i = first; i < n;) {
+        const uint8_t raw = code[2 * i];
+        if (raw >= MIN_INSTRUMENTED_OPCODE)
+            return -1;
+        const uint8_t op = g_deopt[raw];
+        const int line = line_walk_line(&walk, i);
+        if (line < -1)
+            return -1;
+        if (line < 0)
+            lines[i].line_delta = DD_NO_LINE;
+        else {
+            const int delta = line - firstlineno - (i >> 4);
+            lines[i].line_delta = (int8_t)(delta < 128 && delta > -128 ? delta : DD_COMPUTED_LINE);
+        }
+        const int32_t next = i + 1 + g_cache_entries[op];
+        if (next > n)
+            return -1;
+        switch (op) {
+            case END_ASYNC_FOR:
+            case END_FOR:
+            case END_SEND:
+            case RESUME:
+                lines[i].original_opcode = 0;
+                break;
+            default:
+                lines[i].original_opcode = line != current_line && line >= 0 ? op : 0;
+                current_line = line;
+        }
+        for (int32_t j = i + 1; j < next; j++) {
+            lines[j].original_opcode = 0;
+            lines[j].line_delta = DD_NO_LINE;
+        }
+        const uint32_t arg = (extended << 8) | code[2 * i + 1];
+        extended = 0;
+        int64_t target = -1;
+        switch (op) {
+            case EXTENDED_ARG:
+                extended = arg;
+                break;
+            case POP_JUMP_IF_FALSE:
+            case POP_JUMP_IF_TRUE:
+            case POP_JUMP_IF_NONE:
+            case POP_JUMP_IF_NOT_NONE:
+            case JUMP_FORWARD:
+                target = (int64_t)next + arg;
+                break;
+            case FOR_ITER:
+            case SEND:
+                target = (int64_t)next + arg + 1; /* past END_FOR or END_SEND */
+                break;
+            case JUMP_BACKWARD:
+            case JUMP_BACKWARD_NO_INTERRUPT:
+                target = (int64_t)next - arg;
+                break;
+            default:
+                break;
+        }
+        if (target != -1) {
+            if (target < 0 || target >= n)
+                return -1;
+            targets[n_targets++] = (int32_t)target;
+        }
+        i = next;
+    }
+    /* Jump targets with a line start a line, as do exception handlers with a line, except END_ASYNC_FOR. */
+    for (int32_t k = 0; k < n_targets; k++) {
+        const int32_t t = targets[k];
+        if (lines[t].line_delta != DD_NO_LINE)
+            lines[t].original_opcode = g_deopt[code[2 * t]];
+    }
+    const uint8_t* p = (const uint8_t*)PyBytes_AS_STRING(co->co_exceptiontable);
+    const uint8_t* end = p + PyBytes_GET_SIZE(co->co_exceptiontable);
+    while (p < end) {
+        int32_t start, size, handler, depth;
+        if ((p = read_varint(p, end, &start)) == NULL || (p = read_varint(p, end, &size)) == NULL ||
+            (p = read_varint(p, end, &handler)) == NULL || (p = read_varint(p, end, &depth)) == NULL)
+            return -1;
+        if (handler >= n)
+            return -1;
+        const uint8_t op = g_deopt[code[2 * handler]];
+        if (lines[handler].line_delta != DD_NO_LINE && op != END_ASYNC_FOR)
+            lines[handler].original_opcode = op;
+    }
+    return 0;
+}
+
+/* Splits superinstructions and puts INSTRUMENTED_LINE on every line start of code, as _Py_Instrument()
+   does for a code object with LINE events only. lines comes from first_sight_lines(). */
+static void
+first_sight_arm(PyCodeObject* co, uint8_t* code, _PyCoLineInstrumentationData* lines)
+{
+    const int32_t n = (int32_t)Py_SIZE(co);
+    for (int32_t i = co->_co_firsttraceable; i < n;) {
+        uint8_t op = code[2 * i];
+        if (g_superinstruction[op])
+            code[2 * i] = op = g_deopt[op];
+        const uint8_t base = g_deopt[op];
+        if (lines[i].original_opcode) {
+            lines[i].original_opcode = base;
+            code[2 * i] = INSTRUMENTED_LINE;
+        }
+        i += 1 + g_cache_entries[base];
+    }
+}
+
+/* Sets up LINE events on co. Returns 1 when it did, 0 when co must go through CPython instead. */
+static int
+first_sight_install(PyCodeObject* co, PyInterpreterState* interp)
+{
+    const Py_ssize_t n = Py_SIZE(co);
+    _PyCoLineInstrumentationData* lines = PyMem_Malloc(sizeof(_PyCoLineInstrumentationData) * (size_t)n);
+    if (lines == NULL)
+        return 0;
+    uint8_t* code = (uint8_t*)co->co_code_adaptive;
+    if (first_sight_lines(co, code, lines) < 0) {
+        PyMem_Free(lines);
+        g_first_sight_refused++;
+        return 0;
+    }
+    /* CPython frees the monitoring data and its arrays with PyMem_Free() in code_dealloc(). */
+    _PyCoMonitoringData* m = PyMem_Malloc(sizeof(_PyCoMonitoringData));
+    if (m == NULL) {
+        PyMem_Free(lines);
+        return 0;
+    }
+    memset(m, 0, sizeof(*m));
+    m->local_monitors.tools[g_line_event_index] = g_tool_bit;
+    m->active_monitors.tools[g_line_event_index] = g_tool_bit;
+    /* The global events past the local ones, as CPython 3.12.0 copies them; later 3.12 releases leave these
+       entries unset, and no 3.12 release reads them. */
+    for (int e = _PY_MONITORING_LOCAL_EVENTS; e < _PY_MONITORING_UNGROUPED_EVENTS; e++)
+        m->active_monitors.tools[e] = interp->monitors.tools[e];
+    m->lines = lines;
+    first_sight_arm(co, code, lines);
+    co->_co_monitoring = m;
+    co->_co_instrumentation_version = interp->monitoring_version;
+    g_first_sight_ported++;
+    return 1;
+}
+
+static int
+cpython_line_events(PyCodeObject* co)
+{
+    PyObject* call_args[3] = { g_tool_id_object, (PyObject*)co, g_line_mask_object };
+    PyObject* r = PyObject_Vectorcall(g_set_local_events, call_args, 3, NULL);
+    if (r == NULL)
+        return -1;
+    Py_DECREF(r);
+    return 0;
+}
+
+/* Sets up LINE events on co through CPython, and compares what CPython built with what the port builds
+   from the same bytecode. Returns 1 when they agree or the port would not take co, 0 when they differ,
+   with what differs in why, and -1 when CPython's call failed. */
+static int
+first_sight_agrees(PyCodeObject* co, PyInterpreterState* interp, const char** why)
+{
+    const Py_ssize_t n = Py_SIZE(co);
+    const size_t code_size = sizeof(_Py_CODEUNIT) * (size_t)n;
+    const size_t lines_size = sizeof(_PyCoLineInstrumentationData) * (size_t)n;
+    uint8_t* code = PyMem_RawMalloc(code_size);
+    _PyCoLineInstrumentationData* lines = PyMem_RawMalloc(lines_size);
+    int ported = 0;
+    if (code != NULL && lines != NULL) {
+        memcpy(code, co->co_code_adaptive, code_size);
+        ported = first_sight_lines(co, code, lines) == 0;
+        if (ported)
+            first_sight_arm(co, code, lines);
+    }
+    *why = NULL;
+    int result = cpython_line_events(co);
+    if (result == 0 && ported) {
+        _PyCoMonitoringData* m = co->_co_monitoring;
+        _Py_LocalMonitors local;
+        memset(&local, 0, sizeof(local));
+        local.tools[g_line_event_index] = g_tool_bit;
+        if (m == NULL || m->lines == NULL)
+            *why = "no line data";
+        else if (memcmp(m->lines, lines, lines_size) != 0)
+            *why = "line data";
+        else if (memcmp(co->co_code_adaptive, code, code_size) != 0)
+            *why = "bytecode";
+        else if (m->tools != NULL || m->line_tools != NULL || m->per_instruction_opcodes != NULL ||
+                 m->per_instruction_tools != NULL)
+            *why = "tool arrays";
+        else if (memcmp(&m->local_monitors, &local, sizeof(local)) != 0)
+            *why = "local events";
+        /* CPython sets only the local events of the active ones. */
+        else if (memcmp(m->active_monitors.tools, local.tools, _PY_MONITORING_LOCAL_EVENTS) != 0)
+            *why = "active events";
+        else if (co->_co_instrumentation_version != interp->monitoring_version)
+            *why = "version";
+    }
+    if (result == 0 && ported)
+        g_first_sight_checked++;
+    if (result == 0 && !ported)
+        g_first_sight_refused++;
+    PyMem_RawFree(code);
+    PyMem_RawFree(lines);
+    if (result < 0)
+        return -1;
+    return *why == NULL;
+}
+#endif
+
+/* sys.monitoring.set_local_events(tool, co, LINE) for instrument(), or the port of it. */
+static int
+arm_line_events(PyCodeObject* co, PyInterpreterState* interp)
+{
+#if DD_HAVE_FIRST_SIGHT
+    if (g_first_sight && first_sight_eligible(co, interp)) {
+        g_first_sight_seen++;
+        if (g_first_sight_checked >= DD_FIRST_SIGHT_CHECKS && g_first_sight_seen % DD_FIRST_SIGHT_EVERY != 0) {
+            if (first_sight_install(co, interp))
+                return 0;
+        }
+        else {
+            const char* why;
+            int agrees = first_sight_agrees(co, interp, &why);
+            if (agrees < 0)
+                return -1;
+            if (!agrees) {
+                g_first_sight = 0;
+                g_first_sight_failure = why;
+            }
+            return 0;
+        }
+    }
+#else
+    (void)interp;
+#endif
+    return cpython_line_events(co);
+}
+
 #if DD_HAVE_INSTRUCTION_PROBES
 static PyObject*
 instruction_event(PyObject* Py_UNUSED(callable), PyObject* const* args, size_t nargsf, PyObject* kwnames)
@@ -3292,10 +3743,10 @@ mod_init(PyObject* Py_UNUSED(self), PyObject* args, PyObject* kwds)
         PyErr_SetString(PyExc_ValueError, "superinstructions must be 256 bytes");
         return NULL;
     }
-    int have_tables =
-      block_kinds != NULL && block_kinds != Py_None && cache_entries != NULL && cache_entries != Py_None;
-    if (have_tables && (!PyBytes_Check(block_kinds) || PyBytes_GET_SIZE(block_kinds) != 256 ||
-                        !PyBytes_Check(cache_entries) || PyBytes_GET_SIZE(cache_entries) != 256)) {
+    int have_kinds = block_kinds != NULL && block_kinds != Py_None;
+    int have_caches = cache_entries != NULL && cache_entries != Py_None;
+    if ((have_kinds && (!PyBytes_Check(block_kinds) || PyBytes_GET_SIZE(block_kinds) != 256)) ||
+        (have_caches && (!PyBytes_Check(cache_entries) || PyBytes_GET_SIZE(cache_entries) != 256))) {
         PyBuffer_Release(&deopt);
         PyErr_SetString(PyExc_ValueError, "block_kinds and cache_entries must be 256 bytes");
         return NULL;
@@ -3306,11 +3757,12 @@ mod_init(PyObject* Py_UNUSED(self), PyObject* args, PyObject* kwds)
         memcpy(g_superinstruction, PyBytes_AS_STRING(superinstructions), 256);
     else
         memset(g_superinstruction, 0, 256);
-    if (have_tables) {
+    if (have_kinds)
         memcpy(g_block_kind, PyBytes_AS_STRING(block_kinds), 256);
+    if (have_caches)
         memcpy(g_cache_entries, PyBytes_AS_STRING(cache_entries), 256);
-    }
-    g_block_tables = have_tables;
+    g_block_tables = have_kinds && have_caches;
+    g_cache_table = have_caches;
     PyObject* instruction_mask_object = NULL;
     if (instruction_event_index >= 0 &&
         (instruction_mask_object = PyLong_FromLong(1L << instruction_event_index)) == NULL)
@@ -3341,6 +3793,9 @@ mod_init(PyObject* Py_UNUSED(self), PyObject* args, PyObject* kwds)
     g_line_event_mask = 1L << line_event_index;
     Py_INCREF(disable);
     Py_XSETREF(g_disable, disable);
+#if DD_HAVE_CACHED_OWNER
+    g_disable_immortal = _Py_IsImmortal(disable);
+#endif
     Py_INCREF(set_local_events);
     Py_XSETREF(g_set_local_events, set_local_events);
     Py_INCREF(ctxvar);
@@ -3355,6 +3810,9 @@ mod_init(PyObject* Py_UNUSED(self), PyObject* args, PyObject* kwds)
     g_instruction_probes = DD_HAVE_INSTRUCTION_PROBES && g_internal_rearm && instruction_probes &&
                            instruction_event_index >= 0 && instrumented_instruction > 0 && min_instrumented < 256;
     g_block_probes = block_probes_possible() && block_probes;
+#if DD_HAVE_FIRST_SIGHT
+    g_first_sight = 0;
+#endif
     g_initialized = 1;
     g_child = child;
     return PyBool_FromLong(g_internal_rearm);
@@ -3413,6 +3871,62 @@ mod_set_block_probes(PyObject* Py_UNUSED(self), PyObject* arg)
         return NULL;
     g_block_probes = on && block_probes_possible();
     return PyBool_FromLong(g_block_probes);
+}
+
+/* Switches the port of CPython's LINE set-up for code objects instrument() has not seen. Switching it on
+   starts its self-check again. */
+static PyObject*
+mod_set_first_sight(PyObject* Py_UNUSED(self), PyObject* arg)
+{
+    int on = PyObject_IsTrue(arg);
+    if (on < 0)
+        return NULL;
+#if DD_HAVE_FIRST_SIGHT
+    g_first_sight = on && first_sight_possible();
+    if (g_first_sight) {
+        g_first_sight_seen = 0;
+        g_first_sight_checked = 0;
+        g_first_sight_failure = NULL;
+    }
+    return PyBool_FromLong(g_first_sight);
+#else
+    Py_RETURN_FALSE;
+#endif
+}
+
+/* first_sight_check(code) -> str or None: sets up LINE events on a code object never instrumented through
+   CPython, and says what differs from what the port builds, None when nothing does. For tests. */
+static PyObject*
+mod_first_sight_check(PyObject* Py_UNUSED(self), PyObject* code)
+{
+    if (!PyCode_Check(code)) {
+        PyErr_SetString(PyExc_TypeError, "first_sight_check(code)");
+        return NULL;
+    }
+#if DD_HAVE_FIRST_SIGHT
+    if (!first_sight_possible()) {
+        PyErr_SetString(PyExc_RuntimeError, "first sight is not possible");
+        return NULL;
+    }
+    PyCodeObject* co = (PyCodeObject*)code;
+    PyInterpreterState* interp = PyInterpreterState_Get();
+    if (!first_sight_eligible(co, interp)) {
+        PyErr_SetString(PyExc_ValueError, "the code object is not one the port sets up");
+        return NULL;
+    }
+    const char* why;
+    unsigned long long refused = g_first_sight_refused;
+    if (first_sight_agrees(co, interp, &why) < 0)
+        return NULL;
+    if (g_first_sight_refused != refused)
+        return PyUnicode_FromString("refused");
+    if (why == NULL)
+        Py_RETURN_NONE;
+    return PyUnicode_FromString(why);
+#else
+    PyErr_SetString(PyExc_RuntimeError, "first sight needs CPython 3.12");
+    return NULL;
+#endif
 }
 
 /* Stops block probes for good: every code object with block probes moves to line-start probes, once
@@ -3734,6 +4248,7 @@ mod_instrument(PyObject* Py_UNUSED(self), PyObject* const* args, Py_ssize_t narg
     n++;
 
     long instrumented = 0;
+    PyInterpreterState* interp = PyInterpreterState_Get();
     while (n > 0) {
         PendingCode item = pending[--n];
         PyCodeObject* co = item.code;
@@ -3741,14 +4256,11 @@ mod_instrument(PyObject* Py_UNUSED(self), PyObject* const* args, Py_ssize_t narg
             continue;
         /* Initialiser code that has run does not run again: only its nested code needs events. */
         if (!(file_only && item.is_init)) {
-            PyObject* call_args[3] = { g_tool_id_object, (PyObject*)co, g_line_mask_object };
-            PyObject* r = PyObject_Vectorcall(g_set_local_events, call_args, 3, NULL);
-            if (r == NULL) {
+            if (arm_line_events(co, interp) < 0) {
                 PyErr_Clear();
                 g_errors++;
                 continue;
             }
-            Py_DECREF(r);
             int kind = item.is_init ? CODE_INIT : file_only ? CODE_FILE : CODE_PLAIN;
             if (attach_code((PyObject*)co, file_id, kind) < 0) {
                 PyErr_Clear();
@@ -3855,6 +4367,8 @@ mod_stats(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(ignored))
         { "switched_block", g_switched_block },
         { "block_refused", g_block_refused },
         { "converted", g_converted },
+        { "fast_callback_bails", g_fast_callback_bails },
+        { "exec_skipped", g_exec_skipped },
         { "reverted", g_reverted },
         { "dirty", (unsigned long long)g_n_dirty },
         { "active", (unsigned long long)g_n_active },
@@ -3866,6 +4380,13 @@ mod_stats(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(ignored))
         { "cached_owner", (unsigned long long)g_cached_owner },
         { "instruction_probes", (unsigned long long)g_instruction_probes },
         { "block_probes", (unsigned long long)g_block_probes },
+#if DD_HAVE_FIRST_SIGHT
+        { "first_sight", (unsigned long long)g_first_sight },
+        { "first_sight_seen", g_first_sight_seen },
+        { "first_sight_ported", g_first_sight_ported },
+        { "first_sight_checked", g_first_sight_checked },
+        { "first_sight_refused", g_first_sight_refused },
+#endif
     };
     PyObject* d = PyDict_New();
     if (d == NULL)
@@ -3879,6 +4400,17 @@ mod_stats(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(ignored))
         }
         Py_DECREF(v);
     }
+#if DD_HAVE_FIRST_SIGHT
+    if (g_first_sight_failure != NULL) {
+        PyObject* v = PyUnicode_FromString(g_first_sight_failure);
+        if (v == NULL || PyDict_SetItemString(d, "first_sight_failure", v) < 0) {
+            Py_XDECREF(v);
+            Py_DECREF(d);
+            return NULL;
+        }
+        Py_DECREF(v);
+    }
+#endif
     return d;
 }
 
@@ -4149,10 +4681,11 @@ mod_forget(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(ignored))
 }
 
 static PyObject* g_exec_callback = NULL;
+static PyObject* g_exec_skip = NULL; /* set of file names the exec callback does nothing for, or NULL */
 static int g_exec_hook_added = 0;
 
-/* Hands code to the exec callback, unless it is attached to a file already or was compiled from a
-   string. Never raises. */
+/* Hands code to the exec callback, unless it is attached to a file already, was compiled from a
+   string, or names a file of the skip set. Never raises. */
 static void
 run_exec_callback(PyObject* code)
 {
@@ -4161,6 +4694,15 @@ run_exec_callback(PyObject* code)
     PyObject* filename = ((PyCodeObject*)code)->co_filename;
     if (PyUnicode_Check(filename) && PyUnicode_GET_LENGTH(filename) > 0 && PyUnicode_READ_CHAR(filename, 0) == '<')
         return;
+    if (g_exec_skip != NULL) {
+        int skip = PySet_Contains(g_exec_skip, filename);
+        if (skip > 0) {
+            g_exec_skipped++;
+            return;
+        }
+        if (skip < 0)
+            PyErr_Clear();
+    }
     /* A strong reference: another thread can replace or clear the callback while it runs. */
     PyObject* callback = Py_NewRef(g_exec_callback);
     PyObject* r = PyObject_CallOneArg(callback, code);
@@ -4213,6 +4755,19 @@ mod_set_exec_callback(PyObject* Py_UNUSED(self), PyObject* callback)
         return NULL;
     }
     Py_XSETREF(g_exec_callback, callback == Py_None ? NULL : Py_NewRef(callback));
+    Py_RETURN_NONE;
+}
+
+/* set_exec_skip(names): the set of file names the exec callback is not called for, or None. The
+   caller adds a name only once the callback does nothing for that file's code. */
+static PyObject*
+mod_set_exec_skip(PyObject* Py_UNUSED(self), PyObject* names)
+{
+    if (names != Py_None && !PySet_CheckExact(names)) {
+        PyErr_SetString(PyExc_TypeError, "set_exec_skip(set or None)");
+        return NULL;
+    }
+    Py_XSETREF(g_exec_skip, names == Py_None ? NULL : Py_NewRef(names));
     Py_RETURN_NONE;
 }
 
@@ -4645,6 +5200,7 @@ static PyMethodDef module_methods[] = {
     { "forget", mod_forget, METH_NOARGS, "Record from now on as a child process that starts here." },
     { "add_exec_hook", mod_add_exec_hook, METH_O, "Call a function with every code object exec() runs." },
     { "set_exec_callback", mod_set_exec_callback, METH_O, "Set the function the exec wrapper calls." },
+    { "set_exec_skip", mod_set_exec_skip, METH_O, "Set the file names the exec callback is not called for." },
     { "wrap_exec", mod_wrap_exec, METH_O, "A builtins.exec that calls the exec callback first." },
 #if DD_HAVE_SHARED_STATE
     { "realpath", mod_realpath, METH_O, "The C library's realpath(), or None when it fails." },
@@ -4661,6 +5217,11 @@ static PyMethodDef module_methods[] = {
     { "set_internal_rearm", mod_set_internal_rearm, METH_O, "Switch the internal re-arm." },
     { "set_instruction_probes", mod_set_instruction_probes, METH_O, "Switch INSTRUCTION probes." },
     { "set_block_probes", mod_set_block_probes, METH_O, "Switch block probes." },
+    { "set_first_sight", mod_set_first_sight, METH_O, "Switch the port of CPython's LINE set-up." },
+    { "first_sight_check",
+      mod_first_sight_check,
+      METH_O,
+      "Set up LINE events through CPython and say what differs from the port." },
     { "set_cached_owner", mod_set_cached_owner, METH_O, "Switch the owner lookup's cache read." },
     { "disable_blocks", mod_disable_blocks, METH_NOARGS, "Stop block probes for good." },
     { "blocks", mod_blocks, METH_O, "The block analysis of a code object." },
@@ -4698,6 +5259,9 @@ PyInit__linecov(void)
     }
     /* The sys.monitoring LINE, INSTRUCTION and PY_UNWIND callbacks. */
     if (add_callback(m, "line_event", line_event) < 0
+#if DD_HAVE_CACHED_OWNER
+        || add_callback(m, "line_event_one_context", line_event_one_context) < 0
+#endif
 #if DD_HAVE_INSTRUCTION_PROBES
         || add_callback(m, "instruction_event", instruction_event) < 0
 #endif

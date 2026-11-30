@@ -96,6 +96,12 @@ class ModuleCodeCollector(ModuleWatchdog):
         # Code file names the path checks rejected. The import hooks and the exec callback both see
         # each imported module, and the checks cost a stat call.
         self._rejected_files: set[str] = set()
+        # Code file names the exec callback does nothing for: the rejected files, and files that are not
+        # Python source. The exec wrapper reads this set itself and skips the call for them.
+        self._exec_skip_files: set[str] = set()
+        # The path check's answer by directory, for files whose name decides nothing (see _is_instrumentable_file).
+        self._directory_decisions: dict[str, bool] = {}
+        self._root_strings: frozenset[str] = frozenset(str(p) for p in self._exclude_paths)
         # The module code an import loader compiled from a file that is not Python source, by the
         # file the code names, until the module has run or its import failed (see _instrument_file_only).
         self._file_only_code: dict[str, CodeType] = {}
@@ -134,7 +140,7 @@ class ModuleCodeCollector(ModuleWatchdog):
             pass
         # Native line collection also sees every other exec() of module code, runpy's included.
         if native_lines.requested():
-            native_lines.set_exec_callback(self._on_exec)
+            native_lines.set_exec_callback(self._on_exec, self._exec_skip_files)
 
     @classmethod
     def install(
@@ -161,6 +167,11 @@ class ModuleCodeCollector(ModuleWatchdog):
         # exclude everything under it on macOS (var -> private/var) or symlinked checkouts.
         cls._instance._include_paths = [p.resolve() for p in include_paths]
         cls._instance._rejected_files.clear()
+        cls._instance._exec_skip_files.clear()
+        cls._instance._directory_decisions.clear()
+        cls._instance._root_strings = frozenset(
+            str(p) for p in cls._instance._include_paths + cls._instance._exclude_paths
+        )
         cls._instance._file_only_code.clear()
         cls._instance._collect_import_coverage = collect_import_time_coverage
         # The mode starts native line collection where it was asked for: whether it runs decides the default.
@@ -672,6 +683,19 @@ class ModuleCodeCollector(ModuleWatchdog):
         """
         if _CASE_INSENSITIVE_PATHS:
             return self._is_instrumentable_path(Path(path))
+        if native_lines._hook_memo_requested:
+            # A root ends with a separator once suffixed, and the name holds none, so a root contains
+            # the path exactly when it contains the directory. Only a name that is a site-packages
+            # directory name, or a path that is a root itself, decides more than the directory does.
+            directory, separator, name = path.rpartition(os.sep)
+            if separator and name and name not in _SITE_PACKAGES_DIRNAMES and path not in self._root_strings:
+                decision = self._directory_decisions.get(directory)
+                if decision is None:
+                    decision = self._directory_decisions[directory] = self._check_instrumentable_file(path)
+                return decision
+        return self._check_instrumentable_file(path)
+
+    def _check_instrumentable_file(self, path: str) -> bool:
         if not _SITE_PACKAGES_DIRNAMES.isdisjoint(path.split(os.sep)):
             return False
         if not any(_is_under(path, str(include_path)) for include_path in self._include_paths):
@@ -692,10 +716,13 @@ class ModuleCodeCollector(ModuleWatchdog):
             # module passed with it is not always the one that runs it.
             if _module is not None and code.co_name == "<module>":
                 self._file_only_code[filename] = code
+            elif _module is None:
+                self._exec_skip_files.add(filename)
             return code
         # The same memoized realpath as instrument_module's, so a module's file is resolved once.
         if not self._is_instrumentable_file(resolved_path(filename)):
             self._rejected_files.add(filename)
+            self._exec_skip_files.add(filename)
             return code
 
         retval = self._mode.instrument_module(code, _module)
@@ -753,6 +780,7 @@ class ModuleCodeCollector(ModuleWatchdog):
         path = resolved_path(code.co_filename)
         if not self._is_instrumentable_file(path):
             self._rejected_files.add(code.co_filename)
+            self._exec_skip_files.add(code.co_filename)
             return
         if native_lines.instrument(code, path, file_only=True) < 0:
             log_obfuscated(code)

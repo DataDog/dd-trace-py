@@ -11,6 +11,11 @@ and the blocks that dominate it. Block probes fire fewer events but cost more to
 faster on any repository measured. They also need PY_UNWIND events, and switch off for good once
 greenlet is imported.
 
+On CPython 3.12, instrument() sets up LINE events on a code object no tool has instrumented yet with a port of
+CPython's own set-up, one walk of the line table instead of a call to sys.monitoring.set_local_events(). The first
+64 such code objects, and one in 64 after them, go through CPython and are compared with what the port builds; one
+difference turns the port off for the process. _DD_COVERAGE_FIRST_SIGHT=false leaves every set-up to CPython.
+
 On by default where it can run (CPython 3.12+ builds with the GIL and this extension), and then coverage is
 line-level. _DD_COVERAGE_NATIVE_LINES=false turns it off. The extension and the child process bootstrap are
 loaded when coverage starts, so a process that collects no coverage does not load them. Where native collection
@@ -85,6 +90,10 @@ _reason: t.Optional[str] = _unavailable_here() if _switched_on else None
 _error: t.Optional[str] = None
 _requested: bool = _switched_on and _reason is None
 _block_probes_requested: bool = asbool(env.get("_DD_COVERAGE_BLOCK_PROBES", "false"))
+_first_sight_requested: bool = asbool(env.get("_DD_COVERAGE_FIRST_SIGHT", "true"))
+_fast_callback_requested: bool = asbool(env.get("_DD_COVERAGE_FAST_CALLBACK", "false"))
+_hook_memo_requested: bool = asbool(env.get("_DD_COVERAGE_HOOK_MEMO", "true"))
+_exec_skip: t.Optional[set[str]] = None
 _enabled: bool = False
 _report_root: t.Optional[str] = None
 _file_ids: dict[str, int] = {}
@@ -155,7 +164,8 @@ def self_tests() -> dict[str, str]:
 
     rearm: "internal" or "public". events: "INSTRUCTION probes" or "LINE events". owner_read: "cached" when the
     callbacks read the context variable's cache, else "PyContextVar_Get". block_probes, when
-    _DD_COVERAGE_BLOCK_PROBES asked for them: "on" or "off".
+    _DD_COVERAGE_BLOCK_PROBES asked for them: "on" or "off". first_sight, where the port of CPython's LINE set-up
+    exists: "on", "off", or "stopped: <what differed from CPython's set-up>".
     """
     if not _enabled:
         return {}
@@ -167,6 +177,9 @@ def self_tests() -> dict[str, str]:
     }
     if _block_probes_requested:
         fields["block_probes"] = "on" if stats["block_probes"] else "off"
+    if "first_sight" in stats:
+        failure = stats.get("first_sight_failure")
+        fields["first_sight"] = "stopped: " + failure if failure else "on" if stats["first_sight"] else "off"
     return fields
 
 
@@ -290,7 +303,9 @@ def init(tool_id: int) -> bool:
         return True
     if not _requested or not _load():
         return False
-    tables = _block_tables() if _block_probes_requested and _linecov.HAVE_BLOCK_PROBES else None
+    # The cache table serves the port of CPython's LINE set-up as well as block probes.
+    tables = _block_tables() if _linecov.HAVE_BLOCK_PROBES else None
+    block_tables = tables if _block_probes_requested else None
     try:
         events = _monitoring.events
         # Block probes start off: the first self-tests check the probes that block probes fall back on.
@@ -310,10 +325,13 @@ def init(tool_id: int) -> bool:
             superinstructions=_superinstruction_table(),
             instruction_probes=asbool(env.get("_DD_COVERAGE_INSTRUCTION_PROBES", "true")),
             block_probes=False,
-            block_kinds=tables[0] if tables else None,
+            block_kinds=block_tables[0] if block_tables else None,
             cache_entries=tables[1] if tables else None,
         )
-        _monitoring.register_callback(tool_id, events.LINE, _linecov.line_event)
+        line_callback = _linecov.line_event
+        if _fast_callback_requested and hasattr(_linecov, "line_event_one_context"):
+            line_callback = _linecov.line_event_one_context
+        _monitoring.register_callback(tool_id, events.LINE, line_callback)
         if _linecov.HAVE_INSTRUCTION_PROBES:
             _monitoring.register_callback(tool_id, events.INSTRUCTION, _linecov.instruction_event)
     except Exception as e:
@@ -329,8 +347,10 @@ def init(tool_id: int) -> bool:
     elif _linecov.stats()["instruction_probes"] and not _self_test(tool_id, distant_lines=True):
         _linecov.set_instruction_probes(False)
         log.debug("INSTRUCTION probe self-test failed; using LINE events only")
+    if _first_sight_requested and tables is not None:
+        _linecov.set_first_sight(True)
     # Greenlets switch frames without a yield, which block probes cannot follow.
-    if tables is not None and "greenlet" not in sys.modules and _start_block_probes(tool_id):
+    if block_tables is not None and "greenlet" not in sys.modules and _start_block_probes(tool_id):
         ModuleWatchdog.after_module_imported("greenlet")(_stop_block_probes)
     return True
 
@@ -495,16 +515,20 @@ def _file_id(path: str) -> int:
     return file_id
 
 
-def set_exec_callback(callback: t.Optional[t.Callable[[CodeType], t.Any]]) -> None:
+def set_exec_callback(
+    callback: t.Optional[t.Callable[[CodeType], t.Any]], skip: t.Optional[set[str]] = None
+) -> None:
     """Call callback with each code object exec() is about to run, once native collection is enabled.
 
     It sees the code that loaders compile and run themselves, outside the import hooks. Code already
-    instrumented and code compiled from a string are not passed. builtins.exec is wrapped while a
-    callback is set; None restores it.
+    instrumented, code compiled from a string, and code of a file named in skip are not passed. The
+    caller adds a file name to skip once callback does nothing for that file's code. builtins.exec is
+    wrapped while a callback is set; None restores it.
     """
-    global _exec_callback
+    global _exec_callback, _exec_skip
 
     _exec_callback = callback
+    _exec_skip = skip if callback is not None and _hook_memo_requested else None
     if _enabled:
         _apply_exec_callback()
 
@@ -514,6 +538,8 @@ def _apply_exec_callback() -> None:
 
     assert _linecov is not None  # nosec
     _linecov.set_exec_callback(_exec_callback)
+    if hasattr(_linecov, "set_exec_skip"):
+        _linecov.set_exec_skip(_exec_skip)
     if _exec_callback is not None and _exec_wrapping is None:
         original = builtins.exec
         _exec_wrapping = (original, _linecov.wrap_exec(original))
@@ -610,6 +636,7 @@ def _children_config(include_paths: t.Sequence[str], exclude_paths: t.Sequence[s
         "build=" + sys.version.replace("\n", " "),
         "internal_rearm=%d" % stats["internal_rearm"],
         "instruction_probes=%d" % stats["instruction_probes"],
+        "first_sight=%d" % stats.get("first_sight", 0),
         "deopt=" + _deopt_table().hex(),
         "superinstructions=" + _superinstruction_table().hex(),
         "min_instrumented=%d" % _min_instrumented_opcode(),
@@ -617,6 +644,8 @@ def _children_config(include_paths: t.Sequence[str], exclude_paths: t.Sequence[s
         "instrumented_instruction=%d" % dis.opmap.get("INSTRUMENTED_INSTRUCTION", -1),
         "enter_executor=%d" % dis.opmap.get("ENTER_EXECUTOR", -1),
     ]
+    if stats.get("first_sight"):
+        lines.append("cache_entries=" + bytes(dis._inline_cache_entries).hex())  # type: ignore[attr-defined]
     lines += ["include=" + path for path in include_paths]
     lines += ["exclude=" + path for path in exclude_paths]
     return bytes(_STATE_HEADER_SIZE) + "\n".join(lines).encode("utf-8")

@@ -752,7 +752,10 @@ def start() -> None:
         superinstructions=bytes.fromhex(config["superinstructions"]),
         instruction_probes=config.get("instruction_probes") == "1",
         child=True,
+        cache_entries=bytes.fromhex(config["cache_entries"]) if "cache_entries" in config else None,
     )
+    if config.get("first_sight") == "1":
+        linecov.set_first_sight(True)
     monitoring.register_callback(tool_id, events.LINE, linecov.line_event)
     if linecov.HAVE_INSTRUCTION_PROBES:
         monitoring.register_callback(tool_id, events.INSTRUCTION, linecov.instruction_event)
