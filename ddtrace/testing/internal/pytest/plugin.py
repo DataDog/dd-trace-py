@@ -9,6 +9,7 @@ from io import StringIO
 import logging
 from pathlib import Path
 import random
+import sys
 import traceback
 import types
 import typing as t
@@ -23,6 +24,7 @@ import pytest
 from ddtrace.internal.coverage.util import is_file_level_coverage_enabled
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agentless import config as agentless_config
+from ddtrace.internal.settings._log_submission import log_submission_requested
 from ddtrace.internal.settings._telemetry import config as telemetry_config
 from ddtrace.internal.utils import deprecations as deprecation_utils
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
@@ -428,16 +430,21 @@ class TestOptPlugin(TestOptPluginProtocol):
         if asbool(env.get("DD_LOGS_INJECTION")) and not asbool(env.get("_DD_CIVISIBILITY_USE_CI_CONTEXT_PROVIDER")):
             self.enable_ddtrace_trace_filter = True
 
-        # Agentless log submission: explicit opt-in via DD_AGENTLESS_LOG_SUBMISSION_ENABLED.
-        # Requires agentless mode (i.e. DD_AGENTLESS_ENABLED or DD_CIVISIBILITY_AGENTLESS_ENABLED)
-        self.enable_agentless_log_submission = asbool(env.get("DD_AGENTLESS_LOG_SUBMISSION_ENABLED"))
+        # Agentless log submission: DD_AGENTLESS_LOG_SUBMISSION_ENABLED, defaulting to DD_AGENTLESS_ENABLED.
+        # Requires agentless mode (i.e. DD_AGENTLESS_ENABLED or DD_CIVISIBILITY_AGENTLESS_ENABLED).
+        # With DD_LOGS_OTEL_ENABLED, only an explicit DD_AGENTLESS_LOG_SUBMISSION_ENABLED takes logs away from
+        # OpenTelemetry, as in the ddtrace bootstrap.
+        self.enable_agentless_log_submission = log_submission_requested()
         if self.enable_agentless_log_submission:
             if not agentless_config.ci_visibility:
-                log.warning(
-                    "DD_AGENTLESS_LOG_SUBMISSION_ENABLED is set but agentless mode is not enabled. "
-                    "Set DD_AGENTLESS_ENABLED or DD_CIVISIBILITY_AGENTLESS_ENABLED; "
-                    "logs will not be forwarded."
-                )
+                # Only an explicit setting warrants a warning: DD_AGENTLESS_ENABLED with
+                # DD_CIVISIBILITY_AGENTLESS_ENABLED=false just opts Test Optimization out.
+                if agentless_config._log_submission:
+                    log.warning(
+                        "DD_AGENTLESS_LOG_SUBMISSION_ENABLED is set but agentless mode is not enabled. "
+                        "Set DD_AGENTLESS_ENABLED or DD_CIVISIBILITY_AGENTLESS_ENABLED; "
+                        "logs will not be forwarded."
+                    )
                 self.enable_agentless_log_submission = False
             elif not asbool(env.get("_DD_CIVISIBILITY_USE_CI_CONTEXT_PROVIDER")):
                 # Agentless log submission needs a real ddtrace span to carry trace/span IDs.
@@ -1823,6 +1830,13 @@ def pytest_load_initial_conftests(
     if not _is_enabled_early(early_config, args):
         yield
         return
+
+    # Test sessions submit logs only through this plugin. Stop the APM agentless log submission the
+    # ddtrace bootstrap may have started, before conftest imports log anything. Only the bootstrap
+    # imports that tracer module, so when it is not loaded there is nothing to stop.
+    agentless_logs = sys.modules.get("ddtrace.internal.logs")
+    if agentless_logs is not None:
+        agentless_logs.disable_agentless_log_submission()
 
     setup_logging()
 
