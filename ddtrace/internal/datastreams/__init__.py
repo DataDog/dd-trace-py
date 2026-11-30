@@ -56,6 +56,17 @@ def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor
     return _processor if config._data_streams_enabled else None
 
 
+def _report_product_activated(status: bool) -> None:
+    """Report the RC-toggled DSM state to telemetry. Never raises."""
+    try:
+        from ddtrace.internal.telemetry import telemetry_writer
+
+        # Same name the product manager reports for the data-streams product.
+        telemetry_writer.product_activated("data_streams", status)
+    except Exception:  # noqa: BLE001 - never raise into the RC callback
+        log.debug("failed to report data streams monitoring state to telemetry", exc_info=True)
+
+
 def start_data_streams_processor() -> None:
     """Enable classic DSM at runtime from remote config. Never raises.
 
@@ -63,7 +74,8 @@ def start_data_streams_processor() -> None:
     """
     try:
         _import_integration_modules()
-        data_streams_processor()
+        if data_streams_processor() is not None:
+            _report_product_activated(True)
     except Exception:  # noqa: BLE001 - never raise into the RC callback
         log.debug("failed to enable data streams monitoring at runtime", exc_info=True)
 
@@ -81,6 +93,7 @@ def stop_data_streams_processor() -> None:
         with _processor_lock:
             processor = _processor
             _processor = None
+        _report_product_activated(False)
         if processor is not None:
             from .processor import SHUTDOWN_TIMEOUT
 

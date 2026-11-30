@@ -284,6 +284,31 @@ def test_rc_disable_never_raises_when_processor_already_stopped():
     assert data_streams_processor() is None
 
 
+def _mock_product_activated(monkeypatch):
+    from ddtrace.internal.telemetry import telemetry_writer
+
+    calls = []
+    monkeypatch.setattr(telemetry_writer, "product_activated", lambda product, status: calls.append((product, status)))
+    return calls
+
+
+def test_rc_enable_reports_data_streams_product_activated(monkeypatch):
+    calls = _mock_product_activated(monkeypatch)
+
+    _enable_dsm()
+
+    assert calls == [("data_streams", True)]
+
+
+def test_rc_disable_reports_data_streams_product_deactivated(monkeypatch):
+    _enable_dsm()
+    calls = _mock_product_activated(monkeypatch)
+
+    _disable_dsm()
+
+    assert calls == [("data_streams", False)]
+
+
 class SignalingLock:
     """Wraps the processor lock and signals once a thread starts waiting on it."""
 
