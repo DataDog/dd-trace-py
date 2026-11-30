@@ -512,7 +512,7 @@ def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:
 
 
 # Same order as Datadog::FrameCollector
-_FRAME_COLLECTOR_NAMES: tuple[str, ...] = ("alloc", "heap")
+_FRAME_COLLECTOR_NAMES: tuple[str, ...] = ("stack", "lock", "alloc", "heap")
 
 
 def take_frame_stats() -> dict:

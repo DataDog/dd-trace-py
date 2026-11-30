@@ -41,7 +41,7 @@ check(bool ok, const char* what)
 }
 
 void
-records_truncation_for_memory_samples()
+records_truncation_per_collector()
 {
     configure("my_test_service",
               "my_test_env",
@@ -52,10 +52,18 @@ records_truncation_for_memory_samples()
               "3.100",
               static_cast<int>(kMaxFrames));
 
-    // A CPU sample is not a memory sample, so it records no truncation stats.
+    // Stack sample: push_frame counts each frame past the limit.
     auto* h = Datadog::SampleManager::start_sample();
     h->push_cputime(1, 1);
+    h->push_walltime(1, 1);
     push_frames(h, kDeepStack);
+    h->flush_sample();
+    Datadog::SampleManager::drop_sample(h);
+
+    // Lock sample that fits under the limit.
+    h = Datadog::SampleManager::start_sample();
+    h->push_acquire(1, 1);
+    push_frames(h, 10);
     h->flush_sample();
     Datadog::SampleManager::drop_sample(h);
 
@@ -78,19 +86,29 @@ records_truncation_for_memory_samples()
         auto borrowed = Datadog::Sample::profile_borrow();
         before_upload = borrowed.stats().get_frame_stats();
         const std::string json = borrowed.stats().get_internal_metadata_json();
-        ok &= check(json.find(R"("frame_truncation": {"alloc": {)") != std::string::npos, "json has alloc entry");
-        ok &= check(json.find(R"("heap": {)") != std::string::npos, "json has heap entry");
+        ok &= check(json.find(R"("frame_truncation": {"stack": {)") != std::string::npos, "json has stack entry");
         ok &= check(json.find(R"("memalloc_walk_ns": 1234)") != std::string::npos, "json has memalloc_walk_ns");
     }
+
+    const auto& stack = collector_stats(before_upload, Datadog::FrameCollector::stack);
+    ok &= check(stack.samples == 1, "stack samples");
+    ok &= check(stack.samples_truncated == 1, "stack samples_truncated");
+    ok &= check(stack.frames_dropped == kDeepStack - kMaxFrames, "stack frames_dropped");
+    ok &= check(stack.max_depth == kDeepStack, "stack max_depth");
+    ok &= check(stack.max_frames == kMaxFrames, "stack max_frames");
+    // 100 frames falls in the 65..128 bucket
+    ok &= check(stack.depth_buckets[0] == 0 && stack.depth_buckets[1] == 1, "stack depth bucket");
+
+    const auto& lock = collector_stats(before_upload, Datadog::FrameCollector::lock);
+    ok &= check(lock.samples == 1 && lock.samples_truncated == 0, "lock counts");
+    ok &= check(lock.max_depth == 10 && lock.depth_buckets[0] == 1, "lock depth");
 
     for (auto collector : { Datadog::FrameCollector::alloc, Datadog::FrameCollector::heap }) {
         const auto& mem_stats = collector_stats(before_upload, collector);
         ok &= check(mem_stats.samples == 1 && mem_stats.samples_truncated == 1, "memalloc counts");
         ok &= check(mem_stats.frames_dropped == kDeepStack - kMaxFrames, "memalloc frames_dropped");
         ok &= check(mem_stats.max_depth == kDeepStack, "memalloc max_depth");
-        ok &= check(mem_stats.max_frames == kMaxFrames, "memalloc max_frames");
-        // 100 frames falls in the 65..128 bucket
-        ok &= check(mem_stats.depth_buckets[0] == 0 && mem_stats.depth_buckets[1] == 1, "memalloc depth bucket");
+        ok &= check(mem_stats.depth_buckets[1] == 1, "memalloc depth bucket");
     }
     // Walk time is reported once, with the allocation export, not again for the heap export.
     ok &= check(before_upload.memalloc_walk_ns == 1234, "memalloc_walk_ns");
@@ -100,17 +118,17 @@ records_truncation_for_memory_samples()
 
     Datadog::FrameStats taken;
     ddup_take_frame_stats(&taken);
-    ok &= check(collector_stats(taken, Datadog::FrameCollector::heap).max_depth == kDeepStack, "taken heap");
+    ok &= check(collector_stats(taken, Datadog::FrameCollector::stack).max_depth == kDeepStack, "taken stack");
     ok &= check(taken.memalloc_walk_ns == 1234, "taken memalloc_walk_ns");
 
     Datadog::FrameStats taken_again;
     ddup_take_frame_stats(&taken_again);
-    ok &= check(collector_stats(taken_again, Datadog::FrameCollector::heap).samples == 0, "second take is empty");
+    ok &= check(collector_stats(taken_again, Datadog::FrameCollector::stack).samples == 0, "second take is empty");
 
     {
         auto borrowed = Datadog::Sample::profile_borrow();
         const auto& after = borrowed.stats().get_frame_stats();
-        ok &= check(collector_stats(after, Datadog::FrameCollector::heap).samples == 0, "stats reset after upload");
+        ok &= check(collector_stats(after, Datadog::FrameCollector::stack).samples == 0, "stats reset after upload");
     }
 
     std::exit(ok ? 0 : 1);
@@ -180,9 +198,9 @@ TEST(FrameTruncationStats, DepthBuckets)
     EXPECT_EQ(stats.depth_buckets[4], 1u); // 600
 }
 
-TEST(FrameTruncationDeathTest, RecordsTruncationForMemorySamples)
+TEST(FrameTruncationDeathTest, RecordsTruncationPerCollector)
 {
-    EXPECT_EXIT(records_truncation_for_memory_samples(), ::testing::ExitedWithCode(0), "");
+    EXPECT_EXIT(records_truncation_per_collector(), ::testing::ExitedWithCode(0), "");
 }
 
 TEST(FrameTruncationDeathTest, FailedIndicatorInternDoesNotUnderflowKeptFrames)

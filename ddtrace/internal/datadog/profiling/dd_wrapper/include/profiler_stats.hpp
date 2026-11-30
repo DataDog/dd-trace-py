@@ -7,11 +7,13 @@
 
 namespace Datadog {
 
-// Memory collector sample kinds whose stack truncation we track. The order
-// matches the names returned by frame_collector_name() and the Python telemetry code.
+// Collectors whose stack truncation we track. The order matches the names
+// returned by frame_collector_name() and the Python telemetry code.
 enum class FrameCollector : std::uint8_t
 {
-    alloc = 0,
+    stack = 0,
+    lock,
+    alloc,
     heap,
     count_,
 };
@@ -29,7 +31,9 @@ inline constexpr std::size_t kFrameDepthBucketCount =
   sizeof(kFrameDepthBucketEdges) / sizeof(kFrameDepthBucketEdges[0]) + 1;
 
 // Per-collector stack truncation counters for one profile.
-// "Depth" is kept frames plus omitted frames.
+// "Depth" is kept frames plus omitted frames. Only memalloc always counts every
+// omitted frame; the stack and lock collectors can stop at the limit and report
+// one omitted frame, so for them depth past the limit is a lower bound.
 struct FrameTruncationStats
 {
     unsigned int max_frames = 0;
@@ -118,7 +122,7 @@ class ProfilerStats
     // Total CPU time (in microseconds) spent by the sampler thread capturing samples
     size_t sample_capture_cpu_time_us = 0;
 
-    // Stack truncation counters for alloc and heap samples, plus the time memalloc spent walking stacks
+    // Stack truncation counters per collector, plus the time memalloc spent walking stacks
     FrameStats frame_stats{};
 
   public:

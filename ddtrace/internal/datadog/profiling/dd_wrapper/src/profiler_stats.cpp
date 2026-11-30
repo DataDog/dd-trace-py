@@ -91,6 +91,10 @@ const char*
 Datadog::frame_collector_name(FrameCollector collector)
 {
     switch (collector) {
+        case FrameCollector::stack:
+            return "stack";
+        case FrameCollector::lock:
+            return "lock";
         case FrameCollector::alloc:
             return "alloc";
         case FrameCollector::heap:

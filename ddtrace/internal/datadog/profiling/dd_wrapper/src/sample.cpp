@@ -374,6 +374,12 @@ Datadog::Sample::frame_collector() const
     if (0U != (pushed_types & SampleType::Heap)) {
         return FrameCollector::heap;
     }
+    if (0U != (pushed_types & (SampleType::LockAcquire | SampleType::LockRelease))) {
+        return FrameCollector::lock;
+    }
+    if (0U != (pushed_types & (SampleType::CPU | SampleType::Wall))) {
+        return FrameCollector::stack;
+    }
     return std::nullopt;
 }
 
@@ -421,6 +427,7 @@ Datadog::Sample::push_cputime(int64_t cputime, int64_t count)
     if (0U != (type_mask & SampleType::CPU)) {
         values[ProfilerState::get().profile_state.val().cpu_time] += cputime * count;
         values[ProfilerState::get().profile_state.val().cpu_count] += count;
+        pushed_types |= SampleType::CPU;
         return true;
     }
     if (!already_warned) {
@@ -437,6 +444,7 @@ Datadog::Sample::push_walltime(int64_t walltime, int64_t count)
     if (0U != (type_mask & SampleType::Wall)) {
         values[ProfilerState::get().profile_state.val().wall_time] += walltime * count;
         values[ProfilerState::get().profile_state.val().wall_count] += count;
+        pushed_types |= SampleType::Wall;
         return true;
     }
     if (!already_warned) {
@@ -469,6 +477,7 @@ Datadog::Sample::push_acquire(int64_t acquire_time, int64_t count) // NOLINT (bu
     if (0U != (type_mask & SampleType::LockAcquire)) {
         values[ProfilerState::get().profile_state.val().lock_acquire_time] += acquire_time;
         values[ProfilerState::get().profile_state.val().lock_acquire_count] += count;
+        pushed_types |= SampleType::LockAcquire;
         return true;
     }
     if (!already_warned) {
@@ -485,6 +494,7 @@ Datadog::Sample::push_release(int64_t lock_time, int64_t count) // NOLINT (bugpr
     if (0U != (type_mask & SampleType::LockRelease)) {
         values[ProfilerState::get().profile_state.val().lock_release_time] += lock_time;
         values[ProfilerState::get().profile_state.val().lock_release_count] += count;
+        pushed_types |= SampleType::LockRelease;
         return true;
     }
     if (!already_warned) {

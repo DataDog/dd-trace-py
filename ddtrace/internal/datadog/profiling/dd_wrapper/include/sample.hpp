@@ -88,8 +88,8 @@ class Sample
     bool has_dropped_frames_indicator = false;
     uint64_t samples = 0;
 
-    // Memory value types pushed since the last clear(). Samples from SampleManager all
-    // carry the full profile type mask, so this is how we tell memory samples apart.
+    // Value types pushed since the last clear(). Samples from SampleManager all
+    // carry the full profile type mask, so this is how we tell collectors apart.
     std::uint16_t pushed_types = 0;
 
     // Time spent walking the stack, reported once when an allocation sample is exported
