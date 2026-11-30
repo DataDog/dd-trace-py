@@ -683,7 +683,7 @@ os.kill(os.getpid(), signal.SIGTERM)
 @pytest.mark.parametrize("trace_enabled", [None, "false"])
 def test_sigterm_flushes_once_after_rc_enable_from_a_worker_thread(run_python_code_in_subprocess, trace_enabled):
     # The remote config worker thread cannot install signal handlers: the
-    # handler installed on the main thread at product start must cover it.
+    # handler installed on the main thread by the data-streams product start must cover it.
     code = """
 import os
 import signal
