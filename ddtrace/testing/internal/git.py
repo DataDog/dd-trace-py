@@ -26,18 +26,25 @@ from ddtrace.testing.internal.tracer_api import StopWatch
 
 log = logging.getLogger(__name__)
 
+
 # Matches git lock-contention and shallow-file race errors that can occur when
 # multiple processes (e.g. pytest-xdist workers) issue git fetch --update-shallow
 # concurrently against the same repository:
 #   fatal: Unable to create '/path/.git/shallow.lock': File exists.
 #   error: cannot lock ref 'refs/remotes/origin/foo': is at <sha> but expected <sha>
 #   fatal: shallow file has changed since we read it
-_LOCK_ERROR_RE = re.compile(
-    r"(?:Unable to create .+\.lock.+File exists)"
-    r"|(?:cannot lock ref .+ but expected)"
-    r"|(?:shallow file has changed since we read it)",
-    re.DOTALL,
-)
+def _is_git_lock_error(stderr: str) -> bool:
+    start = stderr.find("Unable to create ")
+    if start >= 0:
+        lock = stderr.find(".lock", start + 18)
+        if lock >= 0 and stderr.find("File exists", lock + 6) >= 0:
+            return True
+    start = stderr.find("cannot lock ref ")
+    if start >= 0 and stderr.find(" but expected", start + 17) >= 0:
+        return True
+    return "shallow file has changed since we read it" in stderr
+
+
 _LOCK_MAX_RETRIES = 5
 _LOCK_BASE_DELAY_SECONDS = 0.5
 
@@ -228,7 +235,7 @@ class Git:
         """
         result = self._call_git(args, input_string)
         for attempt in range(_LOCK_MAX_RETRIES):
-            if result.return_code == 0 or not _LOCK_ERROR_RE.search(result.stderr):
+            if result.return_code == 0 or not _is_git_lock_error(result.stderr):
                 break
             delay = _LOCK_BASE_DELAY_SECONDS * (2**attempt) + random.uniform(0, 1)  # nosec: B311
             log.debug(
