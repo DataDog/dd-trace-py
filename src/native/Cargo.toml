@@ -34,7 +34,7 @@ smallvec = "1"
 tokio = "1"
 # Random bytes come from our own RNG (see rand.rs), so no getrandom feature.
 uuid = { version = "1", default-features = false }
-libdd-ffe = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1", optional = true, features = ["pyo3"] }
+libdd-ffe = { git = "https://github.com/DataDog/libdatadog", rev = "81a3dfecbbf31f61d3c968e88935b5f5c109425a", optional = true, default-features = false, features = ["pyo3", "protobuf"] }
 libdd-ipc = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1", features = ["one_way_shm_futex"] }
 libdd-live-debugger = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1" }
 libdd-remote-config = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1", features = [

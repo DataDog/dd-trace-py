@@ -1,0 +1,4 @@
+features:
+  - |
+    Feature Flags: Adds portable rules configuration parsing and serialization
+    without starting configuration requests or event tracking.

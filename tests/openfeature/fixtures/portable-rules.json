@@ -1,0 +1,18 @@
+{
+  "initial": {
+    "version": 1,
+    "rules": {
+      "response": "CgASBHByb2QabwoJdGVzdC1mbGFnEmIQBBoCKAEaBAgBKAAiKgoKYWxsb2NhdGlvbhAAGgwSCgoEc2FsdBABGGQiCgoECAAQZBgHIAEoASIoCghmYWxsYmFjaxoMEgoKBHNhbHQQARhkIgwKBAgAEGQQARgHIAIoASIGEgQKAggDIgIKACoCb24qA29mZioCVVMqB2NvdW50cnkyBF5VUyQ6CQoBMQoBMgoBM0oFKgMSAQI=",
+      "fetchedAt": 1793318400000,
+      "etag": "baseline-initial"
+    }
+  },
+  "replacement": {
+    "version": 1,
+    "rules": {
+      "response": "CgASBHByb2QabwoJdGVzdC1mbGFnEmIQBBoCKAEaBAgBKAAiLAoKYWxsb2NhdGlvbhAAGgwSCgoEc2FsdBABGGQiDAoECAAQZBABGAcgASgBIiYKCGZhbGxiYWNrGgwSCgoEc2FsdBABGGQiCgoECAAQZBgHIAIoASIGEgQKAggDIgIKACoCb24qA29mZioCVVMqB2NvdW50cnkyBF5VUyQ6CQoBMQoBMgoBM0oFKgMSAQI=",
+      "fetchedAt": 1793318400000,
+      "etag": "baseline-replacement"
+    }
+  }
+}
