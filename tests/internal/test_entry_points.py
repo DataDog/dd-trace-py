@@ -82,17 +82,20 @@ def test_entry_point_module_path_strips_the_object(value, expected):
         ("ddtrace-internal", "_ddtrace_internal.settings._supported_configurations", True),
         ("ddtrace_internal", "_ddtrace_internal.provider", True),  # PEP 503 normalizes to ddtrace-internal
         ("ddtrace-serverless", "ddtrace._product", True),
-        ("ddtrace-coverage", "ddtrace.internal.coverage.provider", True),
-        ("ddtrace-testing", "_ddtrace_testing.provider", True),
         # untrusted: another distribution, or a family name pointing outside the namespaces
         ("evil", "ddtrace.internal.settings._supported_configurations", False),
         ("requests", "ddtrace.provider", False),
         ("ddtrace", "evil_module._supported_configurations", False),
         ("evil", "evil_module._registry", False),
         (None, "ddtrace.internal.settings._supported_configurations", False),  # malformed metadata
-        # names the split design does not settle on: unregistered, so not trusted until a package ships them
+        # split names not registered on PyPI yet: not trusted until their package ships them (SDTEST-4101)
+        ("ddtrace-native", "_ddtrace_native.provider", False),
+        ("ddtrace-native-serverless", "_ddtrace_native.provider", False),
+        ("ddtrace-coverage", "ddtrace.internal.coverage.provider", False),
+        ("ddtrace-testing", "_ddtrace_testing.provider", False),
         ("ddtrace-internal-native", "_ddtrace_internal_native.provider", False),
         ("ddtrace-telemetry", "_ddtrace_telemetry.provider", False),
+        ("ddtrace", "_ddtrace_testing.provider", False),
         ("ddtrace", "_ddtrace_telemetry.provider", False),
         # lookalike module names match no prefix: every prefix ends with the separator
         ("ddtrace", "ddtracefoo.provider", False),
@@ -111,7 +114,8 @@ def test_is_trusted_entry_point(dist_name, value, expected):
     "module_path, expected",
     [
         ("ddtrace.internal.product", True),
-        ("_ddtrace_testing.provider", True),
+        ("_ddtrace_internal.provider", True),
+        ("_ddtrace_testing.provider", False),  # not registered yet (SDTEST-4101)
         ("ddtrace", False),  # a prefix needs a submodule, as before the split
         ("ddtracefoo.provider", False),
         ("evil_module.ddtrace.provider", False),

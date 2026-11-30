@@ -27,33 +27,26 @@ _ENTRY_POINT_HAS_DIST: bool = sys.version_info >= (3, 10)
 # The distributions of the ddtrace product family, the only ones allowed to provide an internal entry-point
 # group: loading an entry point runs the provider's module, and the internal groups are read while ddtrace itself
 # imports, so an unrelated installed distribution must not run code merely because ddtrace starts. ddtrace and
-# ddtrace-serverless publish the ddtrace package (setup.py PACKAGE_NAME); the others are the packages dd-trace-py
-# is split into (the datadog-apm-python repository), each shipping the import namespaces listed in
-# FIRST_PARTY_MODULE_PREFIXES (ddtrace-native-serverless ships _ddtrace_native, like ddtrace-native). Only packages
-# the split design settles on are listed: a new package adds its name and namespace here when it is created.
+# ddtrace-serverless publish the ddtrace package (setup.py PACKAGE_NAME); ddtrace-internal is the first package
+# dd-trace-py is split into (the datadog-apm-python repository). Only names Datadog already publishes are listed: an
+# unregistered name could be published by anyone. Each split package adds its name here, and its namespace to
+# FIRST_PARTY_MODULE_PREFIXES, once its final name is registered (SDTEST-4101).
 FIRST_PARTY_DISTRIBUTIONS = frozenset(
     {
         "ddtrace",
         "ddtrace-serverless",
         "ddtrace-internal",
-        "ddtrace-native",
-        "ddtrace-native-serverless",
-        "ddtrace-coverage",
-        "ddtrace-testing",
     }
 )
 
 # The module namespaces the family ships, paired with the distribution names by the split's naming scheme: each
-# package owns a _ddtrace_<name> namespace, and modules that keep their public path stay under ddtrace.
-# (ddtrace-testing, for instance, ships ddtrace.testing). Every prefix ends with the package separator, so a
-# lookalike module name (ddtracefoo, _ddtrace_testingevil) matches none of them.
+# split package owns a _ddtrace_<name> namespace, and modules that keep their public path stay under ddtrace.
+# Every prefix ends with the package separator, so a lookalike module name (ddtracefoo, _ddtrace_internalfoo)
+# matches none of them.
 FIRST_PARTY_MODULE_PREFIXES = frozenset(
     {
         "ddtrace.",
         "_ddtrace_internal.",
-        "_ddtrace_native.",
-        "_ddtrace_coverage.",
-        "_ddtrace_testing.",
     }
 )
 
@@ -63,7 +56,7 @@ def _normalize(name: str) -> str:
 
 
 def distribution_name(dist: "Distribution") -> str:
-    """Return the PEP 503 normalized name of dist, e.g. ddtrace-testing, or "" when its metadata has none."""
+    """Return the PEP 503 normalized name of dist, e.g. ddtrace-internal, or "" when its metadata has none."""
     # Check before indexing: indexing a missing key warns (DeprecationWarning, Python 3.12+) and raises KeyError
     # from importlib_metadata 8 on. Bound once, as each dist.metadata access re-reads the file.
     metadata = dist.metadata
