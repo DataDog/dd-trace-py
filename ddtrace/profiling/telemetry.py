@@ -16,21 +16,25 @@ LOG = get_logger(__name__)
 _NS = TELEMETRY_NAMESPACE.PROFILER
 
 
-def emit_profiler_telemetry(flush_wall_time_ns: int, stats_json: str) -> None:
+def emit_profiler_telemetry(
+    flush_wall_time_ns: int,
+    snapshot_wall_time_ns: int,
+    upload_wall_time_ns: int,
+    stats_json: str,
+) -> None:
     """Parse native ProfilerStats and emit telemetry metrics.
 
     Called from the scheduler after each flush.
 
-    :param flush_wall_time_ns: Wall-clock duration of the flush (snapshot + upload) in nanoseconds.
+    :param flush_wall_time_ns: Total wall-clock duration of the flush in nanoseconds.
+    :param snapshot_wall_time_ns: Wall-clock duration of the snapshot phase in nanoseconds.
+    :param upload_wall_time_ns: Wall-clock duration of the upload phase in nanoseconds.
     :param stats_json: JSON string from ``ddup.collect_stats_json()``, collected before the
         upload swaps and resets the native stats.
     """
-    # Flush wall time (measured on the Python side)
-    telemetry_writer.add_distribution_metric(
-        _NS,
-        "flush.wall_time_ms",
-        flush_wall_time_ns / 1e6,
-    )
+    telemetry_writer.add_distribution_metric(_NS, "flush.wall_time_ms", flush_wall_time_ns / 1e6)
+    telemetry_writer.add_distribution_metric(_NS, "flush.snapshot_wall_time_ms", snapshot_wall_time_ns / 1e6)
+    telemetry_writer.add_distribution_metric(_NS, "flush.upload_wall_time_ms", upload_wall_time_ns / 1e6)
 
     if stats_json:
         try:
