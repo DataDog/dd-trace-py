@@ -1,4 +1,5 @@
 import importlib.metadata as importlib_metadata
+import logging
 import sys
 
 import pytest
@@ -7,6 +8,7 @@ from ddtrace.internal.utils import entry_points
 from ddtrace.internal.utils.entry_points import distribution_name
 from ddtrace.internal.utils.entry_points import entry_point_module_path
 from ddtrace.internal.utils.entry_points import entry_points_with_distributions
+from ddtrace.internal.utils.entry_points import first_party_entry_points
 from ddtrace.internal.utils.entry_points import is_trusted_entry_point
 
 
@@ -59,27 +61,56 @@ def test_entry_point_module_path_strips_the_object(value, expected):
 @pytest.mark.parametrize(
     "dist_name, value, expected",
     [
-        # ddtrace's own distributions resolving into its module namespaces
+        # the family's distributions resolving into its module namespaces
         ("ddtrace", "ddtrace.internal.settings._supported_configurations", True),
         ("ddtrace", "ddtrace.internal.settings._supported_configurations:REGISTRY", True),
         ("DDTrace", "ddtrace._product", True),  # dist names are normalized
         ("ddtrace-internal", "_ddtrace_internal.settings._supported_configurations", True),
+        ("ddtrace_internal", "_ddtrace_internal.provider", True),  # PEP 503 normalizes to ddtrace-internal
+        ("ddtrace-internal-native", "_ddtrace_internal_native.provider", True),
         ("ddtrace-serverless", "ddtrace._product", True),
-        # untrusted: another distribution, or a trusted name pointing outside the namespaces
+        ("ddtrace-coverage", "ddtrace.internal.coverage.provider", True),
+        ("ddtrace-testing", "_ddtrace_testing.provider", True),
+        # untrusted: another distribution, or a family name pointing outside the namespaces
         ("evil", "ddtrace.internal.settings._supported_configurations", False),
+        ("requests", "ddtrace.provider", False),
         ("ddtrace", "evil_module._supported_configurations", False),
         ("evil", "evil_module._registry", False),
         (None, "ddtrace.internal.settings._supported_configurations", False),  # malformed metadata
+        # lookalike module names match no prefix: every prefix ends with the separator
+        ("ddtrace", "ddtracefoo.provider", False),
+        ("ddtrace", "ddtracer.provider", False),
+        ("ddtrace-internal", "_ddtrace_internalfoo.provider", False),
+        ("ddtrace-testing", "_ddtrace_testingevil.provider", False),
     ],
 )
 def test_is_trusted_entry_point(dist_name, value, expected):
-    trusted_dists = frozenset({"ddtrace", "ddtrace-serverless", "ddtrace-internal"})
-    trusted_prefixes = frozenset({"ddtrace.", "_ddtrace_internal."})
-
     entry_point = _FakeEntryPoint("ep", value)
-    result = is_trusted_entry_point(entry_point, _FakeDist(dist_name), trusted_dists, trusted_prefixes)
 
-    assert result is expected
+    assert is_trusted_entry_point(entry_point, _FakeDist(dist_name)) is expected
+
+
+def test_module_prefixes_end_with_the_separator():
+    """A prefix without its trailing dot would let lookalike modules match, e.g. ddtracefoo for ddtrace."""
+
+    assert all(prefix.endswith(".") for prefix in entry_points.FIRST_PARTY_MODULE_PREFIXES)
+
+
+def test_first_party_entry_points_refuse_other_distributions(monkeypatch, caplog):
+    evil = _FakeEntryPoint("evil", "evil_module.provider")
+    trusted = _FakeEntryPoint("ddtrace", "ddtrace.provider")
+    evil_dist, trusted_dist = _FakeDist("evil"), _FakeDist("ddtrace")
+    monkeypatch.setattr(
+        entry_points,
+        "entry_points_with_distributions",
+        lambda group: [(evil, evil_dist), (trusted, trusted_dist)],
+    )
+
+    with caplog.at_level(logging.WARNING, logger="ddtrace.internal.utils.entry_points"):
+        found = first_party_entry_points(GROUP)
+
+    assert found == [(trusted, trusted_dist)]
+    assert any("untrusted distribution 'evil'" in record.getMessage() for record in caplog.records)
 
 
 def test_entry_points_come_with_their_declaring_distribution(lookup_path):

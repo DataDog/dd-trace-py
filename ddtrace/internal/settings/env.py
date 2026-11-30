@@ -24,13 +24,17 @@ lookup needs it (validation, aliases or sensitivity), in this order of precedenc
 2. The module named by the ``ddtrace_internal.supported_configurations`` entry point, which must provide
    ``SUPPORTED_CONFIGURATIONS``, ``CONFIGURATION_ALIASES``, ``DEPRECATED_CONFIGURATIONS`` and
    ``SENSITIVE_CONFIGURATIONS``. It is looked up once and cached. Providers are only loaded when they are
-   declared by a trusted ddtrace distribution and resolve into its module namespaces (the same policy as
-   :func:`ddtrace.internal.entry_points.is_trusted`, which this module cannot import without a cycle); other
-   providers are skipped. If no trusted provider is found, or it fails to load, one message is logged and the
-   registry stays unregistered.
+   declared by a first-party ddtrace distribution and resolve into its module namespaces (the policy
+   :func:`ddtrace.internal.utils.entry_points.first_party_entry_points` applies to every internal group); other
+   providers are skipped with a warning. If no trusted provider is found, or it fails to load, one message is logged
+   and the registry stays unregistered.
 
 While unregistered, no key is validated (so nothing is logged), no aliases are applied, i.e. reads look up the
 exact key in ``os.environ``, and no configuration is known to be sensitive.
+
+The provider is found through installation metadata, so an environment without it — a source tree on ``sys.path``
+with no dist-info directories, or a bundle such as PyInstaller or a zipapp — provides no entry point and never
+registers a registry: aliases, validation and sensitivity silently do not apply.
 """
 
 from _thread import allocate_lock as _allocate_lock
@@ -59,19 +63,13 @@ _SENSITIVE_CONFIGURATIONS: frozenset[str] = frozenset()
 _warned_keys: set[str] = set()
 
 ENTRY_POINT_GROUP = "ddtrace_internal.supported_configurations"
-# Only ddtrace's own distributions may provide the registry: loading an entry point executes the provider
-# module, and this resolution can happen during an ordinary `import ddtrace` (logger initialization reads
-# configuration). Mirrors ddtrace.internal.entry_points.is_trusted, which cannot be imported here because
-# it imports the logger, which imports this module.
-_TRUSTED_DISTRIBUTIONS = frozenset({"ddtrace", "ddtrace-serverless", "ddtrace-internal"})
-_TRUSTED_MODULE_PREFIXES = frozenset({"ddtrace.", "_ddtrace_internal."})
 # Set once the registry has been resolved (from an explicit registration or the entry point), even if that
 # found nothing, so that the entry point is looked up at most once.
 _resolved = False
 # Serializes resolution: a concurrent first lookup waits until the registry is fully installed instead of
 # proceeding without aliases. The raw _thread lock (the unpatched C primitive ddtrace.internal.locks also
-# uses) is taken deliberately: this module must not import ddtrace, and gevent's monkey-patched
-# threading.Lock must not be shared with ddtrace's real threads.
+# uses) is taken deliberately: gevent's monkey-patched threading.Lock must not be shared with ddtrace's real
+# threads, and this module loads before the logger, so it must not import anything that reaches the logger.
 _resolution_lock = _allocate_lock()
 # The thread currently inside _resolve, to tell re-entry (the registry module performing an env lookup while
 # it loads) from a concurrent caller: the former must proceed unregistered, the latter must wait.
@@ -92,27 +90,19 @@ def _is_registered() -> bool:
 
 
 def _load_entry_point_module(group: str) -> Any:
-    """Return the module declared by the first trusted entry point of ``group``, or None if there is none.
+    """Return the module the first first-party entry point of ``group`` declares, or None if there is none.
 
-    Providers from any other distribution, or resolving outside ddtrace's module namespaces, are skipped:
-    loading one would execute third-party code during ordinary ddtrace imports.
+    Providers from any other distribution, or resolving outside the family's module namespaces, are refused with
+    a warning: loading one would execute third-party code during ordinary ddtrace imports.
     """
-    # Imported here: the helper lives under ddtrace, which this module must not import when it is loaded.
-    from ddtrace.internal.utils.entry_points import distribution_name
-    from ddtrace.internal.utils.entry_points import entry_points_with_distributions
-    from ddtrace.internal.utils.entry_points import is_trusted_entry_point
+    # Imported here, deliberately: this module must load on its own, without the ddtrace package (it is loaded
+    # from its file before ddtrace exists, and moves to ddtrace-internal that way), and the helper lives under
+    # ddtrace, whose import would otherwise pull the whole package in. The import costs nothing on startup: it
+    # runs on the first registry lookup, which is already deferred, and imports only the standard library.
+    from ddtrace.internal.utils.entry_points import first_party_entry_points
 
-    for entry_point, dist in entry_points_with_distributions(group):
-        if not is_trusted_entry_point(entry_point, dist, _TRUSTED_DISTRIBUTIONS, _TRUSTED_MODULE_PREFIXES):
-            logger.warning(
-                "Refusing to load %s entry point '%s' from untrusted distribution '%s' (module: %s)",
-                group,
-                entry_point.name,
-                distribution_name(dist),
-                entry_point.value,
-            )
-            continue
-        return entry_point.load()
+    if trusted := first_party_entry_points(group):
+        return trusted[0][0].load()
     return None
 
 

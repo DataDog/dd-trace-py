@@ -531,6 +531,21 @@ def test_only_untrusted_providers_means_unregistered(monkeypatch, unregistered_e
     assert any("untrusted distribution 'evil'" in record.getMessage() for record in caplog.records)
 
 
+def test_split_package_provider_is_loaded(monkeypatch, unregistered_env):
+    """A split package, e.g. ddtrace-internal shipping `_ddtrace_internal` modules, may provide the registry."""
+    canonical, legacy = "DD_SERVICE_FAKE", "DD_SERVICE_FAKE_LEGACY"
+
+    provider = _FakeEntryPoint(
+        "ddtrace-internal",
+        "_ddtrace_internal.settings._supported_configurations",
+        module=_registry_module(canonical, legacy),
+    )
+    _declare_providers(monkeypatch, [(provider, _FakeDist("ddtrace-internal"))])
+
+    assert env_module.get_aliases(canonical) == [legacy]
+    assert provider.loaded == 1
+
+
 def test_concurrent_first_lookup_waits_for_the_installed_registry(monkeypatch, unregistered_env):
     """A lookup that starts while another thread is resolving must see the full registry, not defaults."""
     canonical, legacy = "DD_SERVICE_FAKE", "DD_SERVICE_FAKE_LEGACY"
