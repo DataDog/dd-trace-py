@@ -1,8 +1,11 @@
 import inspect
 import os
+from pathlib import Path
+import sys
 from typing import Optional
 from typing import Union
 import unittest
+import weakref
 
 import wrapt
 
@@ -27,6 +30,7 @@ from ddtrace.ext import test
 from ddtrace.ext.ci import RUNTIME_VERSION
 from ddtrace.ext.ci import _get_runtime_and_os_metadata
 from ddtrace.internal.ci_visibility import CIVisibility as _CIVisibility
+from ddtrace.internal.ci_visibility import line_coverage
 from ddtrace.internal.ci_visibility.constants import EVENT_TYPE as _EVENT_TYPE
 from ddtrace.internal.ci_visibility.constants import ITR_CORRELATION_ID_TAG_NAME
 from ddtrace.internal.ci_visibility.constants import ITR_UNSKIPPABLE_REASON
@@ -58,6 +62,10 @@ from ddtrace.internal.utils.wrappers import unwrap as _u
 log = get_logger(__name__)
 _global_skipped_elements = 0
 
+# The coverage context of the latest setUpClass of each test class, and of the latest setUpModule of each module.
+_class_setup_coverage: "weakref.WeakKeyDictionary[type, object]" = weakref.WeakKeyDictionary()
+_module_setup_coverage: dict[str, object] = {}
+
 # unittest default settings
 config._add(
     "unittest",
@@ -81,8 +89,9 @@ def _enable_unittest_if_not_started():
     _initialize_unittest_data()
     if _CIVisibility.enabled:
         return
+    line_coverage.prefer_test_level_skipping()
     _CIVisibility.enable(config=ddtrace.config.unittest)
-    _check_if_code_coverage_available()
+    _start_test_coverage()
 
 
 def _initialize_unittest_data():
@@ -101,13 +110,21 @@ def _set_tracer(tracer: ddtrace.tracer):
     unittest._datadog_tracer = tracer
 
 
-def _check_if_code_coverage_available():
-    if _CIVisibility._instance._collect_coverage_enabled and not is_coverage_available():
+def _start_test_coverage():
+    """Choose the per-test coverage source, and start ddtrace's collector when it is the one.
+
+    The collector instruments modules as they are imported, so this runs before the tests are loaded.
+    """
+    instance = _CIVisibility._instance
+    if instance is None or not instance._collect_coverage_enabled:
+        return
+    workspace = Path(instance.get_workspace_path() or os.getcwd())
+    if line_coverage.start(workspace, is_coverage_available()) is line_coverage.CoverageSource.NONE:
         log.warning(
             "CI Visibility code coverage tracking is enabled, but the `coverage` package is not installed. "
             "To use code coverage tracking, please install `coverage` from https://pypi.org/project/coverage/"
         )
-        _CIVisibility._instance._collect_coverage_enabled = False
+        instance._collect_coverage_enabled = False
 
 
 def _is_test_coverage_enabled(test_object) -> bool:
@@ -442,6 +459,13 @@ def patch():
     _w(unittest, "TestSuite.run", collect_text_test_runner_session)
     _w(unittest, "TextTestRunner.run", handle_text_test_runner_wrapper)
     _w(unittest, "TestProgram.runTests", handle_cli_run)
+    _w(unittest, "TestSuite._handleClassSetUp", handle_class_setup)
+    _w(unittest, "TestSuite._handleModuleFixture", handle_module_setup)
+    _w(unittest, "TestSuite._handleModuleTearDown", handle_module_teardown)
+    _w(unittest, "TestProgram.createTests", handle_test_loading)
+    _w(unittest, "TestLoader.discover", handle_test_loading)
+    _w(unittest, "TestLoader.loadTestsFromName", handle_test_loading)
+    _w(unittest, "TestLoader.loadTestsFromNames", handle_test_loading)
 
 
 def unpatch():
@@ -462,6 +486,13 @@ def unpatch():
     _u(unittest.TestCase, "run")
     _u(unittest.TextTestRunner, "run")
     _u(unittest.TestProgram, "runTests")
+    _u(unittest.TestSuite, "_handleClassSetUp")
+    _u(unittest.TestSuite, "_handleModuleFixture")
+    _u(unittest.TestSuite, "_handleModuleTearDown")
+    _u(unittest.TestProgram, "createTests")
+    _u(unittest.TestLoader, "discover")
+    _u(unittest.TestLoader, "loadTestsFromName")
+    _u(unittest.TestLoader, "loadTestsFromNames")
 
     unittest._datadog_patch = False
     _CIVisibility.disable()
@@ -606,21 +637,87 @@ def handle_test_wrapper(func, instance, args: tuple, kwargs: dict):
                     test_item=instance, skip_reason=SKIPPED_BY_ITR_REASON, status=test.Status.SKIP.value
                 )
                 result.stopTest(test=instance)
+            elif _is_test_coverage_enabled(instance):
+                result = _run_test_with_coverage(func, instance, args, kwargs, span, fqn_test, root_directory)
             else:
-                if _is_test_coverage_enabled(instance):
-                    if not _module_has_dd_coverage_enabled(unittest, silent_mode=True):
-                        unittest._dd_coverage = _start_coverage(root_directory)
-                    _switch_coverage_context(unittest._dd_coverage, fqn_test)
                 result = func(*args, **kwargs)
             _update_status_item(test_suite_span, span.get_tag(test.STATUS))
-            if _is_test_coverage_enabled(instance):
-                _report_coverage_to_span(unittest._dd_coverage, span, root_directory)
 
         _update_remaining_suites_and_modules(
             test_module_suite_path, test_module_path, test_module_span, test_suite_span
         )
         return result
     return func(*args, **kwargs)
+
+
+def _run_test_with_coverage(
+    func, instance, args: tuple, kwargs: dict, span: ddtrace.trace.Span, fqn_test: str, root_directory
+):
+    if line_coverage.uses_collector():
+        test_class = type(instance)
+        with line_coverage.collection() as coverage_data:
+            line_coverage.include_fixtures(
+                (_module_setup_coverage.get(test_class.__module__), _class_setup_coverage.get(test_class))
+            )
+            result = func(*args, **kwargs)
+        line_coverage.report_to_span(coverage_data, span)
+        return result
+    if not _module_has_dd_coverage_enabled(unittest, silent_mode=True):
+        unittest._dd_coverage = _start_coverage(root_directory)
+    _switch_coverage_context(unittest._dd_coverage, fqn_test)
+    result = func(*args, **kwargs)
+    _report_coverage_to_span(unittest._dd_coverage, span, root_directory)
+    return result
+
+
+def _coverage_of_suite_setups() -> bool:
+    return (
+        _CIVisibility.enabled and _CIVisibility._instance._collect_coverage_enabled and line_coverage.uses_collector()
+    )
+
+
+def handle_class_setup(func, instance, args: tuple, kwargs: dict):
+    """
+    Runs a test class's setUpClass in a coverage context that the class's tests include
+    """
+    if not _coverage_of_suite_setups() or not args:
+        return func(*args, **kwargs)
+    test_class = args[0].__class__
+    if test_class is getattr(args[1] if len(args) > 1 else kwargs.get("result"), "_previousTestClass", None):
+        # The class is set up already: unittest returns without running anything.
+        return func(*args, **kwargs)
+    with line_coverage.FixtureWindow() as window:
+        result = func(*args, **kwargs)
+    if window.context is not None:
+        try:
+            _class_setup_coverage[test_class] = window.context
+        except TypeError:
+            # A test that is a function has a built-in type as its class.
+            pass
+    return result
+
+
+def handle_module_setup(func, instance, args: tuple, kwargs: dict):
+    """
+    Runs a test module's setUpModule in a coverage context that the module's tests include
+    """
+    if not _coverage_of_suite_setups() or not args:
+        return func(*args, **kwargs)
+    with line_coverage.FixtureWindow() as window:
+        result = func(*args, **kwargs)
+    if window.context is not None:
+        _module_setup_coverage[args[0].__class__.__module__] = window.context
+    return result
+
+
+def handle_module_teardown(func, instance, args: tuple, kwargs: dict):
+    """
+    Runs tearDownModule, which unittest calls from inside the next module's setup, for no test
+    """
+    if not _coverage_of_suite_setups():
+        return func(*args, **kwargs)
+    with line_coverage.NoTestWindow():
+        return func(*args, **kwargs)
 
 
 def collect_text_test_runner_session(func, instance: unittest.TestSuite, args: tuple, kwargs: dict):
@@ -833,13 +930,29 @@ def _finish_test_session_span():
         _CIVisibility._unittest_data["suites"], _CIVisibility._unittest_data["modules"]
     )
     _update_test_skipping_count_span(_CIVisibility._datadog_session_span)
-    if _CIVisibility._instance._collect_coverage_enabled and _module_has_dd_coverage_enabled(unittest):
-        _stop_coverage(unittest)
+    if _CIVisibility._instance._collect_coverage_enabled:
+        if line_coverage.source() is line_coverage.CoverageSource.COVERAGE_PY and _module_has_dd_coverage_enabled(
+            unittest
+        ):
+            _stop_coverage(unittest)
+        for name, value in line_coverage.session_tags().items():
+            _CIVisibility._datadog_session_span._set_attribute(name, value)
+        line_coverage.report_shared_to_span(_CIVisibility._datadog_session_span)
     if _is_coverage_patched() and _is_coverage_invoked_by_coverage_run():
         run_coverage_report()
         _add_pct_covered_to_span(get_coverage_data(), _CIVisibility._datadog_session_span)
         unpatch_coverage()
     _finish_span(_CIVisibility._datadog_session_span)
+
+
+def handle_test_loading(func, instance, args: tuple, kwargs: dict):
+    """
+    Starts CI Visibility, and with it per-test coverage, before the tests' modules are imported
+    """
+    # Under pytest, the pytest plugin owns the session: a test that loads unittest tests is not a session.
+    if "_pytest.main" not in sys.modules:
+        _enable_unittest_if_not_started()
+    return func(*args, **kwargs)
 
 
 def handle_cli_run(func, instance: unittest.TestProgram, args: tuple, kwargs: dict):

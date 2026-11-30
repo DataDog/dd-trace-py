@@ -30,6 +30,8 @@ SUITE_TYPE = "test_suite_end"
 
 # Agentless and EVP-specific constants
 COVERAGE_TAG_NAME = "test.coverage"
+# The lines a process ran outside every test, by part ("init", "suiteSetup", "unowned"), on its session span.
+SHARED_COVERAGE_TAG_NAME = "_dd.ci.shared_coverage"
 
 AGENTLESS_ENDPOINT = "api/v2/citestcycle"
 AGENTLESS_COVERAGE_ENDPOINT = "api/v2/citestcov"

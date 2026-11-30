@@ -22,6 +22,7 @@ from ddtrace.internal.ci_visibility.constants import MODULE_ID
 from ddtrace.internal.ci_visibility.constants import MODULE_TYPE
 from ddtrace.internal.ci_visibility.constants import SESSION_ID
 from ddtrace.internal.ci_visibility.constants import SESSION_TYPE
+from ddtrace.internal.ci_visibility.constants import SHARED_COVERAGE_TAG_NAME
 from ddtrace.internal.ci_visibility.constants import SUITE_ID
 from ddtrace.internal.ci_visibility.constants import SUITE_TYPE
 from ddtrace.internal.ci_visibility.telemetry.payload import ENDPOINT
@@ -307,7 +308,7 @@ class CIVisibilityCoverageEncoderV02(CIVisibilityEncoderV01):
             for span in item
             if COVERAGE_TAG_NAME in span._get_str_attributes() or span._get_struct_tag(COVERAGE_TAG_NAME) is not None
         ]
-        # Also include session span for parent session ID lookup, even if it doesn't have coverage data
+        # Also include session span for parent session ID lookup, and for its shared coverage record
         session_span = next((span for span in item if span._get_str_attribute(EVENT_TYPE) == SESSION_TYPE), None)
         if session_span and session_span not in spans_with_coverage:
             spans_with_coverage.append(session_span)
@@ -349,6 +350,11 @@ class CIVisibilityCoverageEncoderV02(CIVisibilityEncoderV01):
             for span in trace
             if (COVERAGE_TAG_NAME in span._get_str_attributes() or span._get_struct_tag(COVERAGE_TAG_NAME) is not None)
         ]
+        for trace in traces:
+            for span in trace:
+                shared = span._get_struct_tag(SHARED_COVERAGE_TAG_NAME)
+                if shared is not None:
+                    normalized_covs.extend(self._convert_shared(span, shared, new_parent_session_span_id))
         if not normalized_covs:
             return None
         record_endpoint_payload_events_count(endpoint=ENDPOINT.CODE_COVERAGE, count=len(normalized_covs))
@@ -360,6 +366,18 @@ class CIVisibilityCoverageEncoderV02(CIVisibilityEncoderV01):
         if not data:
             return []
         return [(b"\r\n".join(self._build_body(data)), len(data))]
+
+    @staticmethod
+    def _convert_shared(
+        span: _EncodableSpanProtocol, shared: dict[str, Any], new_parent_session_span_id: int = 0
+    ) -> list[dict[str, Any]]:
+        """One record per part of a process's Shared lines; a Shared record has no span id and no suite id."""
+        test_session_id = new_parent_session_span_id or int(span._get_str_attribute(SESSION_ID) or "1")
+        return [
+            {"test_session_id": test_session_id, "shared": part, "files": files}
+            for part, files in shared.items()
+            if files
+        ]
 
     def _convert_span(
         self, span: _EncodableSpanProtocol, dd_origin: Optional[str] = None, new_parent_session_span_id: int = 0
