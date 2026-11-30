@@ -5,6 +5,7 @@ flush cycle from the scheduler.
 """
 
 import json
+from typing import Any
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.telemetry import telemetry_writer
@@ -50,7 +51,7 @@ def emit_profiler_telemetry(
     _emit_memalloc_metrics()
 
 
-def _emit_stack_sampler_metrics(stats: dict) -> None:
+def _emit_stack_sampler_metrics(stats: dict[str, Any]) -> None:
     """Emit metrics from the native stack sampler."""
     # CPU time spent by the sampler thread capturing samples (microseconds)
     cpu_time_us = stats.get("sample_capture_cpu_time_us")
@@ -82,7 +83,7 @@ def _emit_stack_sampler_metrics(stats: dict) -> None:
         telemetry_writer.add_gauge_metric(_NS, "stack.greenlet_count", greenlet_count)
 
 
-def _emit_memory_metrics(stats: dict) -> None:
+def _emit_memory_metrics(stats: dict[str, Any]) -> None:
     """Emit heap tracker metrics."""
     heap_tracker_size = stats.get("heap_tracker_count")
     if heap_tracker_size is not None:

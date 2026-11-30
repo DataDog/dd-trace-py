@@ -39,4 +39,5 @@ extern "C"
 // Returns the current ProfilerStats as a JSON string.
 // The stats are read under the profile lock but NOT reset; they will be
 // reset by the next ddup_upload() or ddup_reset() call as usual.
-std::string ddup_collect_stats_json();
+std::string
+ddup_collect_stats_json();
