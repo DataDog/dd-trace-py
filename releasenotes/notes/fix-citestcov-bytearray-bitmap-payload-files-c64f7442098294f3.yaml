@@ -1,6 +1,6 @@
 fixes:
   - |
-    CI visibility: Fixes an issue where no code coverage payload files are written when
-    test optimization runs in payload-files mode (Bazel offline mode, with
+    CI Visibility: Fixes an issue where no code coverage payload files are written when
+    Test Optimization plugin runs in payload-files mode (Bazel offline mode, with
     ``DD_TEST_OPTIMIZATION_PAYLOADS_IN_FILES=true``), leaving only temporary files
     behind and losing all coverage data.
