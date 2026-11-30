@@ -918,13 +918,44 @@ class _BaggageHeader:
     SAFE_CHARACTERS_KEY = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~"
     SAFE_CHARACTERS_VALUE = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'()*+-./:<>?@[]^_`{|}~"
 
+    # Percent-encoding an already-safe string is the identity, and quote() costs ~3x a set check,
+    # so only fall back to quote() when the string has a character outside the safe set.
+    _SAFE_KEY_SET = frozenset(SAFE_CHARACTERS_KEY)
+    _SAFE_VALUE_SET = frozenset(SAFE_CHARACTERS_VALUE)
+
+    # Applications use a small, stable set of baggage keys, so remember how each one encodes.
+    # Keys can also arrive from upstream headers and are re-injected, so the cache is bounded:
+    # it is emptied when full. A race between threads only costs a redundant recomputation,
+    # because the encoding is a pure function of the key.
+    _KEY_CACHE_MAX_SIZE = 256
+    _key_cache: dict[str, str] = {}
+
     @staticmethod
     def _encode_key(key: str) -> str:
-        return urllib.parse.quote(str(key).strip(), safe=_BaggageHeader.SAFE_CHARACTERS_KEY)
+        # Only exact str keys are cached: other types can compare equal while encoding differently
+        # (for example 1 and True).
+        cacheable = type(key) is str
+        if cacheable:
+            encoded = _BaggageHeader._key_cache.get(key)
+            if encoded is not None:
+                return encoded
+        stripped = str(key).strip()
+        if _BaggageHeader._SAFE_KEY_SET.issuperset(stripped):
+            encoded = stripped
+        else:
+            encoded = urllib.parse.quote(stripped, safe=_BaggageHeader.SAFE_CHARACTERS_KEY)
+        if cacheable:
+            if len(_BaggageHeader._key_cache) >= _BaggageHeader._KEY_CACHE_MAX_SIZE:
+                _BaggageHeader._key_cache.clear()
+            _BaggageHeader._key_cache[key] = encoded
+        return encoded
 
     @staticmethod
     def _encode_value(value: str) -> str:
-        return urllib.parse.quote(str(value).strip(), safe=_BaggageHeader.SAFE_CHARACTERS_VALUE)
+        value = str(value).strip()
+        if _BaggageHeader._SAFE_VALUE_SET.issuperset(value):
+            return value
+        return urllib.parse.quote(value, safe=_BaggageHeader.SAFE_CHARACTERS_VALUE)
 
     @staticmethod
     def _caller_members(
@@ -996,7 +1027,8 @@ class _BaggageHeader:
             encoded_items: list[str] = []
             total_size = 0
             for item in itertools.islice(encoded, DD_TRACE_BAGGAGE_MAX_ITEMS):
-                item_size = len(item.encode("utf-8")) + (1 if encoded_items else 0)  # +1 for comma if not first item
+                # +1 for comma if not first item. Encoded members are ASCII, caller members may not be.
+                item_size = (len(item) if item.isascii() else len(item.encode("utf-8"))) + (1 if encoded_items else 0)
                 if total_size + item_size > DD_TRACE_BAGGAGE_MAX_BYTES:
                     log.warning("Baggage header size exceeded, dropping excess items")
                     # Record telemetry for baggage header size exceeding limit
