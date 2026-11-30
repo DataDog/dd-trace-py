@@ -1397,8 +1397,10 @@ def test_memory_collector_reports_true_omitted_frame_count(tmp_path: Path) -> No
     expected_omitted: int = stack_depth - max_frames
     assert expected_omitted > depth - max_frames
 
+    bytearray_line: int = _allocate_at_depth.__code__.co_firstlineno + 5
     omitted_counts: set[int] = set()
     for sample in profile.sample:
+        leaf_line: int = pprof_utils.get_location_with_id(profile, sample.location_id[0]).line[0].line
         names: list[str] = [
             profile.string_table[
                 pprof_utils.get_function_with_id(
@@ -1407,9 +1409,10 @@ def test_memory_collector_reports_true_omitted_frame_count(tmp_path: Path) -> No
             ]
             for location_id in sample.location_id
         ]
-        # The leaf must be the recursion itself: a finalizer run by GC on top of it (e.g. a pytest
-        # generator) makes the stack one frame deeper than the depth measured above.
-        if names[0] != "_allocate_at_depth":
+        # Only the bytearray allocation at the bottom of the recursion has the measured depth. Python
+        # 3.9/3.10 also allocate frame objects while recursing (shallower stacks), and a GC finalizer
+        # can run on top of the leaf (one frame deeper).
+        if names[0] != "_allocate_at_depth" or leaf_line != bytearray_line:
             continue
         match: Optional[re.Match[str]] = re.fullmatch(r"<(\d+) frames? omitted>", names[-1])
         assert match is not None, f"Expected an omitted-frames marker at the root of {names}"
