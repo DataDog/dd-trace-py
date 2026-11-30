@@ -144,6 +144,18 @@ def test_flush_reports_frame_stats_to_telemetry() -> None:
     ]
 
 
+def test_flush_survives_frame_stats_failure() -> None:
+    with (
+        mock.patch.object(ddup, "upload") as upload,
+        mock.patch.object(ddup, "take_frame_stats", side_effect=RuntimeError("boom")),
+    ):
+        s: scheduler.Scheduler = scheduler.Scheduler()
+        s.flush()
+        s.flush()
+
+    assert upload.call_count == 2
+
+
 def test_rollback_start_stops_started_worker() -> None:
     s = scheduler.Scheduler()
     s.start()
