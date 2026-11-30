@@ -6,6 +6,9 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.openfeature._configuration import FlagsConfiguration as FlagsConfiguration
 from ddtrace.internal.openfeature._configuration import configuration_from_string as configuration_from_string
 from ddtrace.internal.openfeature._configuration import configuration_to_string as configuration_to_string
+from ddtrace.internal.openfeature._fetch_rules import ConfigurationFetchError as ConfigurationFetchError
+from ddtrace.internal.openfeature._fetch_rules import FlagSelection as FlagSelection
+from ddtrace.internal.openfeature._fetch_rules import fetch_rules_configuration as fetch_rules_configuration
 
 
 log = get_logger(__name__)
