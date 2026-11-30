@@ -67,8 +67,11 @@ class GCRuntimeMetricCollector(RuntimeMetricCollector):
             # Seed collections before gc.callbacks is installed so an enable-time
             # collection is not a pause without a matching collections delta.
             self._prev_collections: list[int] = _read_gc_collections(gc_mod)
-            monitor = gc_pause_monitor()
-            monitor.acquire()
+            pause_monitor: GCPauseMonitor = gc_pause_monitor()
+            # acquire() can give up on a held lock before taking a reference, and
+            # releasing then would drop another holder's, so set monitor only after.
+            pause_monitor.acquire()
+            monitor = pause_monitor
             forksafe.register(self._reset_state)
         except Exception:
             if monitor is not None:
