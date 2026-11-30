@@ -275,6 +275,26 @@ class TestEnable:
         logging.getLogger("ddtrace.internal.something").warning("not submitted either")
         writer.enqueue.assert_not_called()
 
+    def test_ships_records_below_the_root_level(self):
+        # Level filtering differs from the Test Optimization logs handler, which drops records
+        # below the root logger's level. Agentless submission takes, as a root handler would,
+        # everything that passed the emitting logger's own level check.
+        with (
+            agentless_settings(self._enable_env()),
+            mock.patch.object(ddtrace.config, "_otel_logs_enabled", False),
+            mock.patch("ddtrace.internal.logs.LogsIntakeWriter") as writer_cls,
+        ):
+            assert enable_agentless_log_submission()
+        assert logging.getLogger().level >= logging.WARNING
+        library = logging.getLogger("library.app")
+        library.setLevel(logging.DEBUG)
+        try:
+            library.debug("debug while the root logger is at warning")
+        finally:
+            library.setLevel(logging.NOTSET)
+        (event,) = writer_cls.return_value.enqueue.call_args[0]
+        assert event["message"] == "debug while the root logger is at warning"
+
     def test_disable_stops_submission_and_discards_buffer(self):
         with (
             agentless_settings(self._enable_env()),

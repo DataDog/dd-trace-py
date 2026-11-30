@@ -2,7 +2,10 @@
 
 With DD_AGENTLESS_ENABLED (or DD_AGENTLESS_LOG_SUBMISSION_ENABLED) and DD_API_KEY, records that
 propagate to the root logger are batched and POSTed to /api/v2/logs without going through the
-Datadog Agent. This is the tracer's wiring; the writer and handler base live in log_intake.
+Datadog Agent. Records are submitted once they pass the emitting logger's level check, as a root
+handler would receive them: a logger set to DEBUG has its DEBUG records submitted even while the
+root logger is at WARNING (the Test Optimization handler instead drops records below the root
+level). This is the tracer's wiring; the writer and handler base live in log_intake.
 """
 
 from __future__ import annotations
