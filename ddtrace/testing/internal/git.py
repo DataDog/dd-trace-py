@@ -27,12 +27,6 @@ from ddtrace.testing.internal.tracer_api import StopWatch
 log = logging.getLogger(__name__)
 
 
-# Matches git lock-contention and shallow-file race errors that can occur when
-# multiple processes (e.g. pytest-xdist workers) issue git fetch --update-shallow
-# concurrently against the same repository:
-#   fatal: Unable to create '/path/.git/shallow.lock': File exists.
-#   error: cannot lock ref 'refs/remotes/origin/foo': is at <sha> but expected <sha>
-#   fatal: shallow file has changed since we read it
 def _contains_in_order(text: str, *parts: str) -> bool:
     # Each part must start at least one character after the previous one ends, like ".+" between them.
     position = 0
@@ -44,6 +38,12 @@ def _contains_in_order(text: str, *parts: str) -> bool:
     return True
 
 
+# Matches git lock-contention and shallow-file race errors that can occur when
+# multiple processes (e.g. pytest-xdist workers) issue git fetch --update-shallow
+# concurrently against the same repository:
+#   fatal: Unable to create '/path/.git/shallow.lock': File exists.
+#   error: cannot lock ref 'refs/remotes/origin/foo': is at <sha> but expected <sha>
+#   fatal: shallow file has changed since we read it
 def _is_git_lock_error(stderr: str) -> bool:
     return (
         _contains_in_order(stderr, "Unable to create ", ".lock", "File exists")
