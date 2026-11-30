@@ -143,6 +143,29 @@ class TestExceptionTelemetryEndToEnd:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+class TestMemallocTelemetryEndToEnd:
+    """Start a real profiler with memory profiling, and verify snapshot timing is emitted."""
+
+    def test_flush_emits_memalloc_snapshot_time(self):
+        with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
+            p = profiler.Profiler(_memory_collector_enabled=True)
+            p.start()
+            try:
+                # Allocate some objects so the heap has content to snapshot.
+                _objects = [dict(x=i) for i in range(1000)]
+
+                p._profiler._scheduler.flush()
+
+                del _objects
+            finally:
+                p.stop(flush=False)
+
+        dist_calls = {c.args[1]: c.args[2] for c in mock_tw.add_distribution_metric.call_args_list}
+        assert "memalloc.snapshot_wall_time_ms" in dist_calls
+        assert dist_calls["memalloc.snapshot_wall_time_ms"] >= 0
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
 class TestCollectStatsJson:
     """Verify ddup.collect_stats_json() returns valid, populated stats."""
 
@@ -200,4 +223,4 @@ class TestEmitProfilerTelemetryEdgeCases:
         gauge_names = {c.args[1] for c in mock_tw.add_gauge_metric.call_args_list}
         assert "stack.sampling_interval_us" not in gauge_names
         assert "stack.string_table_count" not in gauge_names
-        assert "heap.tracker_size" not in gauge_names
+        assert "memalloc.heap.tracker_size" not in gauge_names
