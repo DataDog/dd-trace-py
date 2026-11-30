@@ -90,6 +90,10 @@ def test_entry_point_module_path_strips_the_object(value, expected):
         ("ddtrace", "evil_module._supported_configurations", False),
         ("evil", "evil_module._registry", False),
         (None, "ddtrace.internal.settings._supported_configurations", False),  # malformed metadata
+        # names the split design does not settle on: unregistered, so not trusted until a package ships them
+        ("ddtrace-internal-native", "_ddtrace_internal_native.provider", False),
+        ("ddtrace-telemetry", "_ddtrace_telemetry.provider", False),
+        ("ddtrace", "_ddtrace_telemetry.provider", False),
         # lookalike module names match no prefix: every prefix ends with the separator
         ("ddtrace", "ddtracefoo.provider", False),
         ("ddtrace", "ddtracer.provider", False),
