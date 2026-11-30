@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 from collections.abc import Callable
+from collections.abc import Iterator
 from collections.abc import Sequence
 import functools
 import importlib.util
@@ -418,6 +419,14 @@ def _patch_modules() -> tuple[list[str], set[str]]:
     return patch_modules, not_patchable
 
 
+def _python_sources(roots: Sequence[Path]) -> Iterator[Path]:
+    """Python files under roots, minus the generated registry (it would match its own entries)."""
+    for root in roots:
+        for path in root.rglob("*.py"):
+            if path != OUTPUT_FILE:
+                yield path
+
+
 def check_registry(data: dict[str, Any], scan_roots: Sequence[Path] | None = None) -> int:
     """Verify every DD_*/_DD_*/OTEL_*/DATADOG_* var referenced in the scanned sources is in the registry.
 
@@ -438,12 +447,9 @@ def check_registry(data: dict[str, Any], scan_roots: Sequence[Path] | None = Non
 
     # Single pass over the Python files of each scan root: (1) regex-scan the source text for any quoted
     # DD_*/_DD_*/OTEL_*/DATADOG_* literal, then (2) AST-scan for envier-declared vars whose
-    # full name is built from DDConfig.v/var calls. The generated registry module is skipped
-    # to avoid self-referential matches.
+    # full name is built from DDConfig.v/var calls.
     pattern = re.compile(r'["\']((DD_|_DD_|OTEL_|DATADOG_)[A-Z][A-Z0-9_]*)["\']')
-    for path in (path for root in scan_roots for path in root.rglob("*.py")):
-        if path == OUTPUT_FILE:
-            continue
+    for path in _python_sources(scan_roots):
         try:
             text = path.read_text(errors="ignore")
         except OSError:
