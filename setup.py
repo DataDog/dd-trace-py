@@ -188,7 +188,7 @@ LIBDDWAF_CHECKSUMS = {
 }
 
 # DEV: update this accordingly when src/native upgrades libdatadog dependency.
-# libdatadog v49.0.0 requires rust 1.91.1.
+# libdatadog v51.0.1 requires rust 1.91.1.
 RUST_MINIMUM_VERSION = "1.91.1"
 
 
@@ -1837,8 +1837,8 @@ else:
 if not IS_PYSTON:
     ext_modules: list[t.Union[Extension, CythonExtension, RustExtension]] = [
         Extension(
-            "ddtrace.internal._threads",
-            sources=["ddtrace/internal/_threads.cpp"],
+            "ddtrace.internal.native._threads",
+            sources=["ddtrace/internal/native/_threads.cpp"],
             extra_compile_args=(
                 ["-std=c++20", "-Wall", "-Wextra"] + fast_build_args
                 if CURRENT_OS != "Windows"
