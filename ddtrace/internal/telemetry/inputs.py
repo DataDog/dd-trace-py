@@ -27,7 +27,8 @@ for callers that know their identity better than their metadata does.
 ``configurations()``, ``dependency_metadata_enabled()``, ``endpoint_collection_enabled()`` and
 ``endpoint_collection_limit()``. The providers are loaded in entry point name order, and their hooks are resolved with
 them and called on each use, so runtime changes to the settings behind the hooks apply. A missing provider or hook
-means the documented default applies. Broken installed metadata means no provider, like the settings registry.
+means the documented default applies. Only first-party distributions and module namespaces may declare a provider,
+as for the library, and broken installed metadata means no provider, like the settings registry.
 
 Importing this module resolves nothing, and everything resolved is cached.
 """
