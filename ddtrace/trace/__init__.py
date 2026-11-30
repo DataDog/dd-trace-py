@@ -1,3 +1,4 @@
+from ddtrace._otel import register_otel_thread_context
 from ddtrace._trace.context import Context
 from ddtrace._trace.filters import TraceFilter
 from ddtrace._trace.provider import BaseContextProvider
@@ -24,6 +25,12 @@ def _on_asm_tracer_reconfigure(appsec_enabled: bool, origin: str) -> None:
 
 
 core.on("asm.tracer.reconfigure", _on_asm_tracer_reconfigure)
+
+# The OpenTelemetry thread-context wiring lives in the foundation package so that this
+# product does not import the OpenTelemetry one. Running it here on first import, when
+# the global tracer is created, replaces the module-watchdog hook that ddtrace.__init__
+# used to register for the global-tracer-opt-out path.
+register_otel_thread_context(tracer)
 
 
 __all__ = [
