@@ -42,6 +42,7 @@ def emit_profiler_telemetry(flush_wall_time_ns: int, stats_json: str) -> None:
             _emit_memory_metrics(stats)
 
     _emit_lock_metrics()
+    _emit_exception_metrics()
 
 
 def _emit_stack_sampler_metrics(stats: dict) -> None:
@@ -90,3 +91,19 @@ def _emit_lock_metrics() -> None:
     if overhead_count > 0:
         avg_overhead_ns = overhead_total_ns / overhead_count
         telemetry_writer.add_gauge_metric(_NS, "lock.avg_acquire_overhead_ns", avg_overhead_ns)
+
+
+def _emit_exception_metrics() -> None:
+    """Emit exception profiler overhead metrics."""
+    try:
+        from ddtrace.profiling.collector._exception import _get_and_reset_exception_telemetry
+    except ImportError:
+        return
+
+    events_seen, events_sampled = _get_and_reset_exception_telemetry()
+
+    if events_seen > 0:
+        telemetry_writer.add_gauge_metric(_NS, "exception.events_seen", events_seen)
+
+    if events_sampled > 0:
+        telemetry_writer.add_gauge_metric(_NS, "exception.events_sampled", events_sampled)

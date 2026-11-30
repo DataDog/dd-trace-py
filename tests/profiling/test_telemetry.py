@@ -1,4 +1,5 @@
 import json
+import sys
 import threading
 import time
 from unittest import mock
@@ -110,6 +111,35 @@ class TestLockTelemetryEndToEnd:
         assert gauge_calls["lock.events_sampled"] > 0
         assert "lock.avg_acquire_overhead_ns" in gauge_calls
         assert gauge_calls["lock.avg_acquire_overhead_ns"] >= 0
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="sys.monitoring requires Python 3.12+")
+class TestExceptionTelemetryEndToEnd:
+    """Start a real profiler, raise exceptions, and verify telemetry."""
+
+    def test_flush_emits_exception_metrics(self):
+        with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
+            p = profiler.Profiler(_exception_profiling_enabled=True)
+            p.start()
+            try:
+                # Default sampling_interval is 100, so raise enough exceptions
+                # to guarantee at least one is sampled.
+                for _ in range(300):
+                    try:
+                        raise ValueError("test")
+                    except ValueError:
+                        pass
+
+                p._profiler._scheduler.flush()
+            finally:
+                p.stop(flush=False)
+
+        gauge_calls = {c.args[1]: c.args[2] for c in mock_tw.add_gauge_metric.call_args_list}
+        assert "exception.events_seen" in gauge_calls
+        assert gauge_calls["exception.events_seen"] > 0
+        assert "exception.events_sampled" in gauge_calls
+        assert gauge_calls["exception.events_sampled"] > 0
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
