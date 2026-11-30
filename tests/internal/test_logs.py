@@ -7,7 +7,6 @@ import logging
 import os
 import signal
 import socket
-import threading
 import time
 from typing import Any
 from unittest import mock
@@ -341,23 +340,27 @@ class TestEnable:
             assert enable_agentless_log_submission()
         handler = agentless_logs._handler
         assert handler is not None
-        held, release = threading.Event(), threading.Event()
 
-        def hold_lock() -> None:
-            with handler.lock:
-                held.set()
-                release.wait(5)
+        class ForbiddenLock:
+            # handle() takes the handler lock, which dictConfig() can be waiting on too while
+            # holding the logging module lock (deadlock). acquire() covers Python <3.13 and
+            # __enter__ the `with self.lock:` of 3.13+: a lock merely held elsewhere would let
+            # handle() wait it out and false-pass once the holder releases.
+            def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+                raise AssertionError("handler lock acquired")
 
-        holder = threading.Thread(target=hold_lock)
-        holder.start()
-        held.wait(5)
-        try:
-            # handle() would wait for the lock, which dictConfig() can be waiting on too (deadlock).
+            def __enter__(self) -> ForbiddenLock:
+                raise AssertionError("handler lock acquired")
+
+            def release(self) -> None:
+                pass
+
+            def __exit__(self, *exc_info: Any) -> None:
+                pass
+
+        with mock.patch.object(handler, "lock", ForbiddenLock()):
             logging.getLogger("test.app").warning("submitted")
-            writer_cls.return_value.enqueue.assert_called_once()
-        finally:
-            release.set()
-            holder.join()
+        writer_cls.return_value.enqueue.assert_called_once()
 
     def test_enable_defaults_to_site_intake(self):
         with (
