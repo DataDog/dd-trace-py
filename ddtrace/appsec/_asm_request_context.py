@@ -260,6 +260,9 @@ def get_framework() -> str:
     return env.framework
 
 
+_QVALUE = re.compile(r"[01](?:\.\d*)?")
+
+
 def _use_html(headers: Mapping[str, str]) -> bool:
     """decide if the response should be html or json.
 
@@ -275,16 +278,23 @@ def _use_html(headers: Mapping[str, str]) -> bool:
         if len(ct) > 128:
             # ignore long (and probably malicious) headers to avoid performances issues
             continue
-        m = re.match(r"([^/;]+/[^/;]+)(?:;q=([01](?:\.\d*)?))?", ct.strip())
-        if m:
-            if m.group(1) == "text/html":
-                html_score = max(html_score, min(1.0, float(1.0 if m.group(2) is None else m.group(2))))
-            elif m.group(1) == "text/*":
-                html_score = max(html_score, min(1.0, float(0.2 if m.group(2) is None else m.group(2))))
-            elif m.group(1) == "application/json":
-                json_score = max(json_score, min(1.0, float(1.0 if m.group(2) is None else m.group(2))))
-            elif m.group(1) == "application/*":
-                json_score = max(json_score, min(1.0, float(0.2 if m.group(2) is None else m.group(2))))
+        # The weight may follow other media type parameters, with optional whitespace around ";"
+        media_range, *params = ct.split(";")
+        media_range = media_range.strip()
+        weight: Optional[float] = None
+        for param in params:
+            name, _, value = param.partition("=")
+            value = value.strip()
+            if name.strip().lower() == "q" and _QVALUE.fullmatch(value):
+                weight = min(1.0, float(value))
+        if media_range == "text/html":
+            html_score = max(html_score, 1.0 if weight is None else weight)
+        elif media_range == "text/*":
+            html_score = max(html_score, 0.2 if weight is None else weight)
+        elif media_range == "application/json":
+            json_score = max(json_score, 1.0 if weight is None else weight)
+        elif media_range == "application/*":
+            json_score = max(json_score, 0.2 if weight is None else weight)
     return html_score > json_score
 
 

@@ -126,6 +126,30 @@ def test_set_get_headers_case_sensitive():
         assert not _asm_request_context.get_headers_case_sensitive()
 
 
+@pytest.mark.parametrize(
+    "accept,expected",
+    [
+        ("", False),
+        ("text/html", True),
+        ("application/json", False),
+        ("text/*", True),
+        ("text/html;q=0.1, application/json;q=0.9", False),
+        ("text/html;q=0.9, application/json;q=0.1", True),
+        # RFC 9110 allows optional whitespace around ";" before the weight
+        ("application/json; q=0.1, text/html", True),
+        ("text/html; q=0.9, application/json; q=0.1", True),
+        ("text/html ;q=0.1, application/json", False),
+        # the weight follows any other media type parameters
+        ("text/html;level=1;q=0.1, application/json;q=0.5", False),
+        ("application/json;charset=utf-8;q=0.1, text/html", True),
+        # the weight parameter name is case-insensitive
+        ("application/json;Q=0.1, text/html", True),
+    ],
+)
+def test_use_html_accept_weights(accept, expected):
+    assert _asm_request_context._use_html({"Accept": accept}) is expected
+
+
 def test_asm_request_context_manager():
     with asm_context(
         ip_addr=_TEST_IP,

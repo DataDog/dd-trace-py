@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where blocked requests could receive a JSON block page
+    instead of an HTML one (or the reverse) when the ``Accept`` header wrote quality values with
+    spaces, such as ``application/json; q=0.1, text/html``, or after other media type parameters.
