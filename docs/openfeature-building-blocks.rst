@@ -59,3 +59,32 @@ or URL-overflow selections are not sent; the SDK logger reports the drop.
 A backend-ignored selection also produces a fixed diagnostic. Filtering is
 not an access-control boundary. Unselected flags are absent, so select every
 flag the consumer needs.
+
+Local evaluation
+----------------
+
+``DataDogCoreProvider`` owns one immutable configuration and evaluates using
+each call's context. It starts no sources, polling, or event writers and has
+no hooks unless supplied explicitly.
+
+.. code-block:: python
+
+    from openfeature import api
+    from openfeature.evaluation_context import EvaluationContext
+    from ddtrace.openfeature import DataDogCoreProvider, configuration_from_string
+
+    provider = DataDogCoreProvider(configuration_from_string(wire))
+    api.set_provider(provider)
+    enabled = api.get_client().get_boolean_value(
+        "checkout-enabled", False, EvaluationContext(targeting_key="user-42")
+    )
+
+Use ``api.set_provider_and_wait()`` on OpenFeature versions where registration
+is asynchronous. Provider initialization performs no configuration request.
+The SDK's asynchronous evaluation methods delegate to the same local resolver.
+
+Fetch refreshes separately, then call ``provider.set_configuration(next_config)``.
+An invalid replacement raises without changing the active configuration. A
+successful replacement emits the configuration-changed event after publication.
+``get_configuration()`` returns the active immutable value. Provider shutdown
+releases that reference but does not shut down caller-supplied hooks or writers.

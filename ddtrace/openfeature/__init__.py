@@ -21,6 +21,7 @@ except PackageNotFoundError:
 
 if _HAS_OPENFEATURE:
     try:
+        from ddtrace.internal.openfeature._core_provider import DataDogCoreProvider as DataDogCoreProvider
         from ddtrace.internal.openfeature._exposure_hook import ExposureEvaluation as ExposureEvaluation
         from ddtrace.internal.openfeature._exposure_hook import ExposureHook as ExposureHook
         from ddtrace.internal.openfeature._provider import DataDogProvider as DataDogProvider
