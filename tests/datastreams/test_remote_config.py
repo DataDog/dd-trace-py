@@ -194,12 +194,14 @@ def test_rc_enable_never_raises_when_hook_import_fails(monkeypatch):
         raise ImportError("incompatible messaging client")
 
     monkeypatch.setattr(datastreams, "_import_integration_modules", failing_import)
+    calls = _mock_product_activated(monkeypatch)
 
     _enable_dsm()
 
     assert config._data_streams_enabled is True
-    # The processor is still created lazily on the first hook call.
+    assert datastreams._processor is not None
     assert data_streams_processor() is not None
+    assert calls == [("data_streams", True)]
 
 
 @requires_confluent_kafka

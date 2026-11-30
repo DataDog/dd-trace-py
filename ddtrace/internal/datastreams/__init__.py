@@ -74,6 +74,9 @@ def start_data_streams_processor() -> None:
     """
     try:
         _import_integration_modules()
+    except Exception:  # noqa: BLE001 - DSM stays on; hooks of already imported modules still record
+        log.debug("failed to import data streams hook modules at runtime", exc_info=True)
+    try:
         if data_streams_processor() is not None:
             _report_product_activated(True)
     except Exception:  # noqa: BLE001 - never raise into the RC callback
