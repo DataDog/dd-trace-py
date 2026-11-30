@@ -1,0 +1,284 @@
+"""Submission of log events to the Datadog logs intake, shared by the products that send logs.
+
+LogsIntakeWriter batches events and POSTs them to /api/v2/logs with an API key, without going
+through the Datadog Agent; LogsIntakeHandler turns logging records into those events. Only
+ddtrace.internal is imported here, so products other than tracing can use it.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import time
+from types import ModuleType
+import typing as t
+from urllib.parse import urlsplit
+import weakref
+
+from ddtrace.internal import atexit
+from ddtrace.internal import forksafe
+from ddtrace.internal.constants import LOG_ATTR_SPAN_ID
+from ddtrace.internal.constants import LOG_ATTR_TRACE_ID
+from ddtrace.internal.constants import LOG_ATTR_VALUE_ZERO
+from ddtrace.internal.logger import get_logger
+from ddtrace.internal.module import ModuleWatchdog
+from ddtrace.internal.periodic import ForksafeAwakeablePeriodicService
+from ddtrace.internal.service import ServiceStatusError
+from ddtrace.internal.utils.http import get_connection
+
+
+logger = get_logger(__name__)
+
+_TRUNCATION_SUFFIX = "... [truncated]"
+
+
+class LogsIntakeWriter(ForksafeAwakeablePeriodicService):
+    """Buffers log events and periodically sends them to the logs intake.
+
+    Requests respect the intake limits of 1000 entries and 5MB each; an event too large to fit
+    in a request on its own is dropped. A batch that fails to send is dropped too: log
+    submission is best-effort.
+    """
+
+    _MAX_EVENTS_PER_REQUEST = 1000
+    _MAX_REQUEST_BYTES = 5 * 1024 * 1024
+    _MAX_BUFFER_EVENTS = 10_000
+    # One deadline for the whole exit flush, waiting for a send in progress included. A send to a
+    # reachable intake takes well under a second; without a deadline, a slow or unreachable one would
+    # hold up the exit for the 10s request timeout of every batch.
+    _EXIT_FLUSH_SECONDS = 1.0
+
+    def __init__(self, api_key: str, intake_url: str, interval: float = 5.0, timeout: float = 10.0) -> None:
+        super().__init__(interval=interval)
+        # Application threads enqueue under this lock, so it must be reset on fork: a
+        # thread holding it when another one forks would otherwise deadlock the child.
+        self._lock = forksafe.RLock()
+        self._buffer: list[dict[str, t.Any]] = []
+        self._timeout = timeout
+        self._intake_url = intake_url
+        # get_connection() keeps only scheme, host and port, so carry any path prefix in the endpoint.
+        self._endpoint = urlsplit(intake_url).path.rstrip("/") + "/api/v2/logs"
+        self._url = intake_url.rstrip("/") + "/api/v2/logs"
+        self._headers = {"DD-API-KEY": api_key, "Content-Type": "application/json", "Content-Encoding": "gzip"}
+        logger.debug("started log writer to %r", self._url)
+
+    def start(self, *args: t.Any, **kwargs: t.Any) -> None:
+        super().start(*args, **kwargs)
+        _started_writers.add(self)
+        _install_exit_flush()
+
+    def flush_and_stop(self) -> None:
+        """Send what is buffered at process exit, after any send in progress, within _EXIT_FLUSH_SECONDS."""
+        deadline = time.monotonic() + self._EXIT_FLUSH_SECONDS
+        try:
+            self.stop()
+        except ServiceStatusError:
+            pass
+        else:
+            self.join(self._EXIT_FLUSH_SECONDS)
+        self._flush(deadline)
+
+    def enqueue(self, event: dict[str, t.Any]) -> None:
+        with self._lock:
+            if len(self._buffer) >= self._MAX_BUFFER_EVENTS:
+                logger.warning("log buffer full (limit is %d), dropping log", self._MAX_BUFFER_EVENTS)
+                return
+            self._buffer.append(event)
+
+    def reset(self) -> None:
+        # The child inherits the parent's buffer; the parent submits those events.
+        with self._lock:
+            self._buffer = []
+
+    def discard(self) -> None:
+        """Stop, dropping what is buffered, and leave the exit flush."""
+        self.reset()
+        _started_writers.discard(self)
+        try:
+            self.stop()
+        except ServiceStatusError:
+            pass
+
+    def periodic(self) -> None:
+        self._flush()
+
+    def _flush(self, deadline: t.Optional[float] = None) -> None:
+        with self._lock:
+            events, self._buffer = self._buffer, []
+        # Packs are built lazily, one at a time, so an exit deadline also bounds the encoding and
+        # compression work, which can take long for a full buffer of large events.
+        packs = self._encode_packs(events)
+        sent = 0
+        try:
+            while True:
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                try:
+                    pack, count = next(packs)
+                except StopIteration:
+                    return
+                body = gzip.compress(pack)
+                timeout = self._timeout if deadline is None else min(self._timeout, deadline - time.monotonic())
+                if timeout <= 0:
+                    break
+                self._post(body, count, timeout)
+                sent += count
+        finally:
+            packs.close()
+        # Events dropped while encoding, which are reported on their own, are counted here too.
+        dropped = len(events) - sent
+        if dropped:
+            logger.warning("dropped %d log(s) not sent before the process exit deadline", dropped)
+
+    def _encode_packs(self, events: list[dict[str, t.Any]]) -> t.Generator[tuple[bytes, int], None, None]:
+        current: list[bytes] = []
+        size = 2  # the enclosing brackets
+        dropped = 0
+        try:
+            for event in events:
+                try:
+                    # Plain UTF-8 rather than \uXXXX escapes, which take 6 bytes per non-ASCII character.
+                    encoded = json.dumps(event, ensure_ascii=False).encode("utf-8", "replace")
+                except (TypeError, ValueError):
+                    # Raising would end the periodic thread, and with it every later send.
+                    logger.warning("dropping log event that cannot be serialized", exc_info=True)
+                    continue
+                if len(encoded) + 2 > self._MAX_REQUEST_BYTES:
+                    # Possible despite message truncation when JSON escapes expand it (control characters).
+                    dropped += 1
+                    continue
+                if current and (
+                    len(current) >= self._MAX_EVENTS_PER_REQUEST or size + len(encoded) + 1 > self._MAX_REQUEST_BYTES
+                ):
+                    yield b"[" + b",".join(current) + b"]", len(current)
+                    current, size = [], 2
+                current.append(encoded)
+                size += len(encoded) + 1
+            if current:
+                yield b"[" + b",".join(current) + b"]", len(current)
+        finally:
+            # Also runs when the consumer stops early, so that what was dropped so far is reported.
+            if dropped:
+                logger.warning(
+                    "dropped %d log(s) larger than the %d byte request limit", dropped, self._MAX_REQUEST_BYTES
+                )
+
+    def _post(self, body: bytes, count: int, timeout: float) -> None:
+        conn = get_connection(self._intake_url, timeout)
+        try:
+            conn.request("POST", self._endpoint, body, self._headers)
+            resp = conn.getresponse()
+            if resp.status >= 300:
+                logger.error(
+                    "failed to send %d logs to %r, got response code %r, status: %r",
+                    count,
+                    self._url,
+                    resp.status,
+                    resp.read(),
+                    extra={"send_to_telemetry": False},
+                )
+            else:
+                logger.debug("sent %d logs to %r", count, self._url)
+        except Exception:
+            logger.error(
+                "failed to send %d logs to %r", count, self._url, exc_info=True, extra={"send_to_telemetry": False}
+            )
+        finally:
+            conn.close()
+
+
+_started_writers: weakref.WeakSet[LogsIntakeWriter] = weakref.WeakSet()
+_exit_flush_installed = False
+
+
+def _flush_started_writers() -> None:
+    for writer in list(_started_writers):
+        try:
+            writer.flush_and_stop()
+        except Exception:
+            logger.debug("failed to flush logs at process exit", exc_info=True)
+
+
+def _patch_process_bootstrap(process: ModuleType) -> None:
+    bootstrap = process.BaseProcess._bootstrap
+
+    def _bootstrap(process_self: t.Any, *args: t.Any, **kwargs: t.Any) -> t.Any:
+        try:
+            return bootstrap(process_self, *args, **kwargs)
+        finally:
+            # The bootstrap has run threading's shutdown, which joins the child's non-daemon
+            # threads, so nothing is logged after this flush.
+            _flush_started_writers()
+
+    process.BaseProcess._bootstrap = _bootstrap
+
+
+def _install_exit_flush() -> None:
+    """Flush every started writer when the process exits normally.
+
+    multiprocessing children started with fork or forkserver leave through os._exit() as soon as their
+    bootstrap returns, skipping atexit; with module cloning the application imports its own copy of
+    multiprocessing, hence the import hook. Nothing is flushed when a signal ends the process: a slow
+    or unreachable intake must not delay its shutdown.
+    """
+    global _exit_flush_installed
+    if _exit_flush_installed:
+        return
+    _exit_flush_installed = True
+    ModuleWatchdog.register_module_hook("multiprocessing.process", _patch_process_bootstrap)
+    atexit.register(_flush_started_writers)
+
+
+class LogsIntakeHandler(logging.Handler):
+    """Turns log records into logs intake events; subclasses decide where _submit() sends them."""
+
+    # Larger entries are accepted and truncated by the intake, but they must still fit in a request.
+    _MAX_MESSAGE_BYTES = 1024 * 1024
+
+    # A fixed formatter keeps the message free of any layout set with setFormatter(); it
+    # only appends the traceback (or stack) when the record carries exc_info (or stack_info).
+    _FORMATTER = logging.Formatter()
+
+    def __init__(self, service: str, ddtags: str, hostname: str) -> None:
+        super().__init__()
+        self._service = service
+        self._ddtags = ddtags
+        self._hostname = hostname
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            if record.exc_info or record.stack_info:
+                # Formatting caches the traceback in `record.exc_text`, which would then be reused,
+                # instead of their own `formatException()`, by the application's handlers that run
+                # after this one (e.g. to redact it). Format a copy to leave the record untouched.
+                message = self._FORMATTER.format(logging.makeLogRecord(record.__dict__))
+            else:
+                message = record.getMessage()
+            # A character takes at most 4 bytes in UTF-8, so only longer messages can exceed the limit.
+            if len(message) > self._MAX_MESSAGE_BYTES // 4:
+                encoded = message.encode("utf-8", "replace")
+                if len(encoded) > self._MAX_MESSAGE_BYTES:
+                    kept = encoded[: self._MAX_MESSAGE_BYTES - len(_TRUNCATION_SUFFIX)]
+                    message = kept.decode("utf-8", "ignore") + _TRUNCATION_SUFFIX
+
+            self._submit(
+                {
+                    "date": int(record.created * 1000),
+                    "ddsource": "python",
+                    "ddtags": self._ddtags,
+                    "hostname": self._hostname,
+                    "message": message,
+                    "service": self._service,
+                    "status": record.levelname.lower(),
+                    # Injected by the logging integration when the record is created (DD_LOGS_INJECTION),
+                    # but an application can also pass them, as any object, through `extra`.
+                    LOG_ATTR_TRACE_ID: str(getattr(record, LOG_ATTR_TRACE_ID, LOG_ATTR_VALUE_ZERO)),
+                    LOG_ATTR_SPAN_ID: str(getattr(record, LOG_ATTR_SPAN_ID, LOG_ATTR_VALUE_ZERO)),
+                }
+            )
+        except Exception:
+            self.handleError(record)
+
+    def _submit(self, event: dict[str, t.Any]) -> None:
+        raise NotImplementedError
