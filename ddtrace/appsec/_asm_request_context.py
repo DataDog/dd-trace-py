@@ -260,7 +260,8 @@ def get_framework() -> str:
     return env.framework
 
 
-_QVALUE = re.compile(r"[01](?:\.\d*)?")
+_QVALUE = re.compile(r"[01](?:\.[0-9]*)?")
+_ACCEPT_MEDIA_RANGES = frozenset(("text/html", "text/*", "application/json", "application/*"))
 
 
 def _use_html(headers: Mapping[str, str]) -> bool:
@@ -279,14 +280,18 @@ def _use_html(headers: Mapping[str, str]) -> bool:
             # ignore long (and probably malicious) headers to avoid performances issues
             continue
         # The weight may follow other media type parameters, with optional whitespace around ";"
-        media_range, *params = ct.split(";")
+        media_range, sep, rest = ct.partition(";")
         media_range = media_range.strip()
+        if media_range not in _ACCEPT_MEDIA_RANGES:
+            continue
         weight: Optional[float] = None
-        for param in params:
-            name, _, value = param.partition("=")
-            value = value.strip()
-            if name.strip().lower() == "q" and _QVALUE.fullmatch(value):
-                weight = min(1.0, float(value))
+        if sep:
+            for param in rest.split(";"):
+                name, _, value = param.partition("=")
+                if name.strip().lower() == "q":
+                    value = value.strip()
+                    if _QVALUE.fullmatch(value):
+                        weight = min(1.0, float(value))
         if media_range == "text/html":
             html_score = max(html_score, 1.0 if weight is None else weight)
         elif media_range == "text/*":

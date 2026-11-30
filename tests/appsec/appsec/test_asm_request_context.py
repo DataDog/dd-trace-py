@@ -144,6 +144,11 @@ def test_set_get_headers_case_sensitive():
         ("application/json;charset=utf-8;q=0.1, text/html", True),
         # the weight parameter name is case-insensitive
         ("application/json;Q=0.1, text/html", True),
+        # invalid q values fall back to the default weight
+        ("application/json;q=2, text/html;q=0.5", False),
+        ("application/json;q=0.5foo, text/html;q=0.5", False),
+        # irrelevant media ranges with parameters do not interfere
+        ("image/png;a=1;q=0.9, text/html;q=0.5, application/json;q=0.1", True),
     ],
 )
 def test_use_html_accept_weights(accept, expected):
