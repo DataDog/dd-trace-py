@@ -600,7 +600,7 @@ def _normalize_llmobs_meta(
     if span_kind in ("llm", "embedding"):
         llmobs_meta[LLMOBS_STRUCT.MODEL_NAME] = model_name or UNKNOWN_MODEL_NAME
         llmobs_meta[LLMOBS_STRUCT.MODEL_PROVIDER] = (model_provider or UNKNOWN_MODEL_PROVIDER).lower()
-    if span_kind != "llm":
+    if span_kind not in ("llm", "tool"):
         llmobs_meta.pop(LLMOBS_STRUCT.TOOL_DEFINITIONS, None)
     if span_kind != "tool":
         llmobs_meta.pop(LLMOBS_STRUCT.TOOL, None)
@@ -3352,7 +3352,7 @@ class LLMObs(Service):
                           emitted based on this span. Each key must already exist on the span—via the `tags` argument
                           in this call, a prior annotation on the same span, or an integration.
         :param tool_definitions: list of tool definition dictionaries for tool calling scenarios.
-                            - This argument is only applicable to LLM spans.
+                            - This argument is only applicable to LLM and tool spans.
                             - Each tool definition is a dictionary containing a required "name" (string),
                                    and optional "description" (string), "schema" (JSON serializable dictionary),
                                    and "version" (string) keys.

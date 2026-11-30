@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    LLM Observability: MCP server tool spans now include the tool's name, description and input schema as
+    ``tool_definitions``, from the server's ``tools/list`` response.

@@ -164,8 +164,7 @@ class DatadogServerMiddleware:
 
         if method == "tools/list":
             result = await call_next(ctx)
-            if config.mcp.enrichment_enabled:
-                core.dispatch(TOOLS_LIST_RESPONSE_EVENT, (result,))
+            core.dispatch(TOOLS_LIST_RESPONSE_EVENT, (result,))
             return result
 
         # While this middleware sees all requests, we only trace these types right now

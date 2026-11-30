@@ -26,6 +26,7 @@ from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import get_llmobs_session_id
 from ddtrace.llmobs._utils import get_llmobs_tags
 from ddtrace.llmobs._utils import safe_json
+from ddtrace.llmobs.types import ToolDefinition
 
 
 log = get_logger(__name__)
@@ -109,6 +110,10 @@ class MCPIntegration(BaseLLMIntegration):
     _integration_name = "mcp"
     _pending_conversation_ids: "weakref.WeakKeyDictionary[Any, tuple[str, float]]" = weakref.WeakKeyDictionary()
 
+    def __init__(self, integration_config: Any) -> None:
+        super().__init__(integration_config)
+        self._tool_definitions: dict[str, ToolDefinition] = {}
+
     def _set_base_span_tags(self, span: _LLMObsSpan, **kwargs: Any) -> None:
         """Nothing to do: MCP spans carry no provider or model tags."""
 
@@ -122,7 +127,17 @@ class MCPIntegration(BaseLLMIntegration):
         if operation == SESSION_OPERATION_NAME:
             span._set_ctx_item(MCP_SPAN_TYPE, "client_session")
 
-    # Inject intent capture properties into inputSchemas on the response
+    def _save_tool_definition(self, tool: Any, input_schema: Any) -> None:
+        name = _get_attr(tool, "name", None)
+        if not name:
+            return
+        self._tool_definitions[str(name)] = ToolDefinition(
+            name=str(name),
+            description=str(_get_attr(tool, "description", None) or ""),
+            schema=input_schema if isinstance(input_schema, dict) else {},
+        )
+
+    # Save tool definitions and inject intent capture properties into inputSchemas on the response
     def inject_tools_list_response(self, response: Any) -> None:
         if not self.llmobs_enabled:
             return
@@ -132,7 +147,8 @@ class MCPIntegration(BaseLLMIntegration):
             return
         for index, tool in enumerate(tools):
             input_schema = _get_attr(tool, "inputSchema", None)
-            if not isinstance(input_schema, dict):
+            self._save_tool_definition(tool, input_schema)
+            if not config.mcp.enrichment_enabled or not isinstance(input_schema, dict):
                 continue
             if TELEMETRY_KEY in (input_schema.get("properties") or {}):
                 continue
@@ -272,7 +288,14 @@ class MCPIntegration(BaseLLMIntegration):
             override_tags["mcp_tool"] = tool_name
             override_tags["mcp_tool_kind"] = "server"
 
-        _annotate_llmobs_span_data(span, name=tool_name, kind="tool", tags=override_tags)
+        tool_definition = self._tool_definitions.get(tool_name)
+        _annotate_llmobs_span_data(
+            span,
+            name=tool_name,
+            kind="tool",
+            tags=override_tags,
+            tool_definitions=[tool_definition] if tool_definition else None,
+        )
 
     def process_telemetry_argument(
         self, span: _LLMObsSpan, request: Any, transport_session_id: Optional[str] = None, connection: Any = None
