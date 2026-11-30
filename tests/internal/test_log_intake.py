@@ -433,6 +433,33 @@ writer.start()
 """
 
 
+def test_starting_a_writer_does_not_install_the_module_watchdog(run_python_code_in_subprocess):
+    """Starting a writer must not install the module watchdog as a side effect.
+
+    Only the bootstrap installs it, and with it module cloning; a process that only submits
+    logs, such as one using the extracted testing package without the tracer, must not get its
+    imports reshaped by a process-wide import hook. Importing ddtrace in this repository already
+    installs the watchdog through unrelated modules (e.g. ddtrace.internal.threads registers a
+    hook on threading), so this uninstalls it first to reproduce a standalone package.
+    """
+    code = """
+import sys
+
+from ddtrace.internal.log_intake import LogsIntakeWriter
+from ddtrace.internal.module import ModuleWatchdog
+
+ModuleWatchdog.uninstall()
+assert not ModuleWatchdog.is_installed()
+
+writer = LogsIntakeWriter(api_key="test-key", intake_url=sys.argv[1], interval=1000.0)
+writer.start()
+
+assert not ModuleWatchdog.is_installed(), "starting a writer must not install the module watchdog"
+"""
+    _, err, status, _ = run_python_code_in_subprocess(code, args=(_UNREACHABLE_URL,))
+    assert status == 0, err
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires the fork start method")
 def test_flushes_at_exit_and_from_forked_children(run_python_code_in_subprocess, log_intake_receiver):
     """What is buffered is sent once at exit, by the process that buffered it: a fork child does not resend it."""

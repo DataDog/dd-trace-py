@@ -202,6 +202,9 @@ def _flush_started_writers() -> None:
 
 def _patch_process_bootstrap(process: ModuleType) -> None:
     bootstrap = process.BaseProcess._bootstrap
+    if getattr(bootstrap, "_dd_log_intake_flush", False):
+        # Never wrap the same bootstrap twice: flushing twice per worker is harmless but wasteful.
+        return
 
     def _bootstrap(process_self: t.Any, *args: t.Any, **kwargs: t.Any) -> t.Any:
         try:
@@ -211,6 +214,7 @@ def _patch_process_bootstrap(process: ModuleType) -> None:
             # threads, so nothing is logged after this flush.
             _flush_started_writers()
 
+    _bootstrap._dd_log_intake_flush = True  # type: ignore[attr-defined]
     process.BaseProcess._bootstrap = _bootstrap
 
 
@@ -218,15 +222,27 @@ def _install_exit_flush() -> None:
     """Flush every started writer when the process exits normally.
 
     multiprocessing children started with fork or forkserver leave through os._exit() as soon as their
-    bootstrap returns, skipping atexit; with module cloning the application imports its own copy of
-    multiprocessing, hence the import hook. Nothing is flushed when a signal ends the process: a slow
-    or unreachable intake must not delay its shutdown.
+    bootstrap returns, skipping atexit, so the process bootstrap flushes the writers too. With the
+    module watchdog installed, module cloning may give the application its own copy of
+    multiprocessing, and the module hook patches every copy; without it there is a single copy,
+    patched in place. Nothing is flushed when a signal ends the process: a slow or unreachable
+    intake must not delay its shutdown.
     """
     global _exit_flush_installed
     if _exit_flush_installed:
         return
     _exit_flush_installed = True
-    ModuleWatchdog.register_module_hook("multiprocessing.process", _patch_process_bootstrap)
+    if ModuleWatchdog.is_installed():
+        ModuleWatchdog.register_module_hook("multiprocessing.process", _patch_process_bootstrap)
+    else:
+        # Registering the module hook instead would install the watchdog, a process-wide import
+        # hook, in every process that only submits logs (e.g. the extracted testing package).
+        # Without the watchdog there is no module cloning, so importing multiprocessing here
+        # yields the one copy the application will use; any process that runs multiprocessing
+        # workers imports it anyway.
+        import multiprocessing.process
+
+        _patch_process_bootstrap(multiprocessing.process)
     atexit.register(_flush_started_writers)
 
 
