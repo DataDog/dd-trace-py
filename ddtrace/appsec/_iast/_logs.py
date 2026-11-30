@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from typing import Optional
+from typing import Union
 
 from ddtrace.appsec._iast._metrics import _set_iast_error_metric
 from ddtrace.internal.logger import get_logger
@@ -16,8 +18,8 @@ if TYPE_CHECKING:
     from ddtrace.internal.compat import ExcInfoType
 
     class _DebugLogOptions(TypedDict, total=False):
-        exc_info: bool | BaseException | ExcInfoType | None
-        extra: Mapping[str, object] | None
+        exc_info: Optional[Union[bool, BaseException, ExcInfoType]]
+        extra: Optional[Mapping[str, object]]
         stack_info: bool
         stacklevel: int
 
@@ -54,11 +56,11 @@ def iast_propagation_sink_point_debug_log(msg: str, *args: object, **kwargs: Unp
     log.debug("iast::propagation::sink_point::%s", msg, *args, **kwargs)
 
 
-def iast_propagation_error_log(msg: str, exc: BaseException | ExcInfoType | None = None) -> None:
+def iast_propagation_error_log(msg: str, exc: Optional[Union[BaseException, ExcInfoType]] = None) -> None:
     iast_error(msg, default_prefix="iast::propagation::error::", exc=exc)
 
 
 def iast_error(
-    msg: str, default_prefix: str | BaseException = "iast::", exc: BaseException | ExcInfoType | None = None
+    msg: str, default_prefix: str = "iast::", exc: Optional[Union[BaseException, ExcInfoType]] = None
 ) -> None:
     _set_iast_error_metric(f"{default_prefix}{msg}", exc=exc)
