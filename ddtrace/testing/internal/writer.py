@@ -541,8 +541,9 @@ class TestCoverageWriter(BaseWriter):
 class PayloadFileCoverageWriter(TestCoverageWriter):
     """TestCoverageWriter variant that writes JSON payload files instead of HTTP.
 
-    Used in payload-files mode (Bazel). Coverage bitmaps (bytes) are
-    base64-encoded so they survive JSON serialization.
+    Used in payload-files mode (Bazel). Coverage bitmaps (bytes or bytearray —
+    CoverageLines.to_bytes() returns its internal bytearray) are base64-encoded
+    so they survive JSON serialization.
     """
 
     __test__ = False
@@ -560,7 +561,7 @@ class PayloadFileCoverageWriter(TestCoverageWriter):
                     {
                         **f,
                         "bitmap": base64.b64encode(f["bitmap"]).decode("ascii")
-                        if isinstance(f.get("bitmap"), bytes)
+                        if isinstance(f.get("bitmap"), (bytes, bytearray))
                         else f.get("bitmap"),
                     }
                     for f in event_copy["files"]
