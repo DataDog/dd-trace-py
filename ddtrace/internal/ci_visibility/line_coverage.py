@@ -25,6 +25,7 @@ from ddtrace.internal.ci_visibility.telemetry.coverage import record_code_covera
 from ddtrace.internal.ci_visibility.telemetry.coverage import record_code_coverage_started
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings import env
+from ddtrace.internal.utils.time import StopWatch
 from ddtrace.testing.internal.tracer_api import coverage as tracer_coverage
 
 
@@ -37,6 +38,9 @@ log = get_logger(__name__)
 # Session tags, the same names the pytest plugin sets.
 FALLBACK_TAG = "test.code_coverage.fallback"
 NATIVE_SELF_TEST_TAG_PREFIX = "_dd.ci.code_coverage.native_lines."
+# The number of the repository's files whose module bodies ran before the collector started: their initialiser
+# lines are missing from the records.
+LOADED_BEFORE_START_TAG = "_dd.ci.code_coverage.loaded_before_start"
 
 _COVERAGE_PY_INSTEAD = "lines from coverage.py"
 
@@ -52,6 +56,8 @@ class CoverageSource(str, Enum):
 
 _source: t.Optional[CoverageSource] = None
 _workspace: t.Optional[Path] = None
+# How many of the repository's files had run before the collector started, their code armed late.
+_files_loaded_before_start = 0
 
 
 def prefer_test_level_skipping() -> None:
@@ -69,15 +75,29 @@ def start(workspace: Path, coverage_py_available: bool) -> CoverageSource:
 
     COVERAGE_PY means the caller keeps using coverage.py, and NONE that no per-test coverage can be collected.
     """
-    global _source, _workspace
+    global _source, _workspace, _files_loaded_before_start
 
     if _source is not None:
         return _source
     _workspace = workspace
     if tracer_coverage.native_line_coverage_requested():
+        # Runners such as Django's import the project before its tests load: the code of those modules is
+        # armed late, and only their initialiser lines, which already ran, are missing.
+        with StopWatch() as walk_time:
+            loaded_code = tracer_coverage.live_function_code()
         tracer_coverage.install_coverage(workspace)
         if tracer_coverage.native_line_coverage_enabled():
             _source = CoverageSource.NATIVE
+            with StopWatch() as arm_time:
+                armed, _files_loaded_before_start = tracer_coverage.instrument_live_code(loaded_code)
+            log.debug(
+                "Armed %d code trees in %d files loaded before coverage started (%d functions; %.3fs walk, %.3fs arm)",
+                armed,
+                _files_loaded_before_start,
+                len(loaded_code),
+                walk_time.elapsed(),
+                arm_time.elapsed(),
+            )
         elif coverage_py_available:
             # Native collection failed to start: coverage.py keeps lines where the collector would give files.
             tracer_coverage.uninstall_coverage()
@@ -216,4 +236,6 @@ def session_tags() -> dict[str, str]:
             # The marker ends with what is collected instead, in parentheses.
             marker = f"{marker.rsplit(' (', 1)[0]} ({_COVERAGE_PY_INSTEAD})"
         tags[FALLBACK_TAG] = marker
+    if _files_loaded_before_start:
+        tags[LOADED_BEFORE_START_TAG] = str(_files_loaded_before_start)
     return tags

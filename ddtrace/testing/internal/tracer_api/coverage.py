@@ -8,9 +8,11 @@ coverage data.
 import contextlib
 import contextvars
 import functools
+import gc
 import logging
 import os
 from pathlib import Path
+import types
 import typing as t
 
 from ddtrace.contrib.internal.coverage.patch import get_coverage_percentage as _get_coverage_percentage
@@ -332,3 +334,63 @@ def get_coverage_percentage(pytest_cov_status: bool) -> t.Optional[float]:
 
     log.debug("Code coverage: %s%%", lines_pct_value)
     return float(lines_pct_value)
+
+
+def live_function_code() -> list[types.CodeType]:
+    """The code of every Python function alive in the process, each code object once.
+
+    Taken before install_coverage(), it holds the code of modules imported before the collector started; once the
+    collector is installed, instrument_live_code() arms the code of the repository's files among it.
+    """
+    seen: set[int] = set()
+    codes = []
+    for obj in gc.get_objects():
+        if type(obj) is types.FunctionType:
+            code = obj.__code__
+            if id(code) not in seen:
+                seen.add(id(code))
+                codes.append(code)
+    return codes
+
+
+def instrument_live_code(codes: t.Iterable[types.CodeType]) -> tuple[int, int]:
+    """Arm the native line events of code that ran before install_coverage(), for the files the collector covers.
+
+    Their module and class bodies ran before the collector started, so their initialiser lines are not recorded.
+    Code nested in another one of codes is armed with it. Returns how many code trees were armed, and in how many
+    files. Native collection only.
+    """
+    collector = ModuleCodeCollector._instance
+    if not native_lines.enabled() or collector is None:
+        return 0, 0
+    decisions: dict[str, t.Optional[str]] = {}
+    candidates = []
+    for code in codes:
+        filename = code.co_filename
+        path = decisions.get(filename, "")
+        if path == "":
+            path = None
+            if filename.endswith(".py"):
+                resolved = resolved_path(filename)
+                if collector._is_instrumentable_file(resolved):
+                    path = resolved
+            decisions[filename] = path
+        if path is not None:
+            candidates.append((code, path))
+    # A nested code object is armed through its parent's constants: arm only the roots.
+    nested: set[int] = set()
+    pending = [const for code, _ in candidates for const in code.co_consts if isinstance(const, types.CodeType)]
+    while pending:
+        const = pending.pop()
+        if id(const) not in nested:
+            nested.add(id(const))
+            pending.extend(c for c in const.co_consts if isinstance(c, types.CodeType))
+    files = set()
+    armed = 0
+    for code, path in candidates:
+        if id(code) in nested:
+            continue
+        if native_lines.instrument(code, path) >= 0:
+            armed += 1
+            files.add(path)
+    return armed, len(files)
