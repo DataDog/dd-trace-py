@@ -28,17 +28,16 @@ _ENTRY_POINT_HAS_DIST: bool = sys.version_info >= (3, 10)
 # group: loading an entry point runs the provider's module, and the internal groups are read while ddtrace itself
 # imports, so an unrelated installed distribution must not run code merely because ddtrace starts. ddtrace and
 # ddtrace-serverless publish the ddtrace package (setup.py PACKAGE_NAME); the others are the packages dd-trace-py
-# is split into (the datadog-apm-python repository), existing ones and the planned ones, each shipping the import
-# namespaces listed in FIRST_PARTY_MODULE_PREFIXES.
+# is split into (the datadog-apm-python repository), each shipping the import namespaces listed in
+# FIRST_PARTY_MODULE_PREFIXES (ddtrace-native-serverless ships _ddtrace_native, like ddtrace-native). Only packages
+# the split design settles on are listed: a new package adds its name and namespace here when it is created.
 FIRST_PARTY_DISTRIBUTIONS = frozenset(
     {
         "ddtrace",
         "ddtrace-serverless",
         "ddtrace-internal",
-        "ddtrace-internal-native",
         "ddtrace-native",
         "ddtrace-native-serverless",
-        "ddtrace-telemetry",
         "ddtrace-coverage",
         "ddtrace-testing",
     }
@@ -52,9 +51,7 @@ FIRST_PARTY_MODULE_PREFIXES = frozenset(
     {
         "ddtrace.",
         "_ddtrace_internal.",
-        "_ddtrace_internal_native.",
         "_ddtrace_native.",
-        "_ddtrace_telemetry.",
         "_ddtrace_coverage.",
         "_ddtrace_testing.",
     }

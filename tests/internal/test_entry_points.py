@@ -81,7 +81,6 @@ def test_entry_point_module_path_strips_the_object(value, expected):
         ("DDTrace", "ddtrace._product", True),  # dist names are normalized
         ("ddtrace-internal", "_ddtrace_internal.settings._supported_configurations", True),
         ("ddtrace_internal", "_ddtrace_internal.provider", True),  # PEP 503 normalizes to ddtrace-internal
-        ("ddtrace-internal-native", "_ddtrace_internal_native.provider", True),
         ("ddtrace-serverless", "ddtrace._product", True),
         ("ddtrace-coverage", "ddtrace.internal.coverage.provider", True),
         ("ddtrace-testing", "_ddtrace_testing.provider", True),
