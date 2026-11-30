@@ -7,6 +7,7 @@ ddtrace.internal is imported here, so products other than tracing can use it.
 
 from __future__ import annotations
 
+import copy
 import gzip
 import json
 import logging
@@ -106,18 +107,13 @@ class LogsIntakeWriter(ForksafeAwakeablePeriodicService):
     def _flush(self, deadline: t.Optional[float] = None) -> None:
         with self._lock:
             events, self._buffer = self._buffer, []
-        # Packs are built lazily, one at a time, so an exit deadline also bounds the encoding and
-        # compression work, which can take long for a full buffer of large events.
-        packs = self._encode_packs(events)
+        # Packs are built lazily, one at a time, and the encoder checks the deadline between events, so an
+        # exit deadline also bounds the encoding and compression work, which can take long for a full
+        # buffer of large events.
+        packs = self._encode_packs(events, deadline)
         sent = 0
         try:
-            while True:
-                if deadline is not None and time.monotonic() >= deadline:
-                    break
-                try:
-                    pack, count = next(packs)
-                except StopIteration:
-                    return
+            for pack, count in packs:
                 body = gzip.compress(pack)
                 timeout = self._timeout if deadline is None else min(self._timeout, deadline - time.monotonic())
                 if timeout <= 0:
@@ -126,17 +122,21 @@ class LogsIntakeWriter(ForksafeAwakeablePeriodicService):
                 sent += count
         finally:
             packs.close()
-        # Events dropped while encoding, which are reported on their own, are counted here too.
-        dropped = len(events) - sent
-        if dropped:
-            logger.warning("dropped %d log(s) not sent before the process exit deadline", dropped)
+        if deadline is not None and sent < len(events) and time.monotonic() >= deadline:
+            # Events dropped while encoding, which are reported on their own, are counted here too.
+            logger.warning("dropped %d log(s) not sent before the process exit deadline", len(events) - sent)
 
-    def _encode_packs(self, events: list[dict[str, t.Any]]) -> t.Generator[tuple[bytes, int], None, None]:
+    def _encode_packs(
+        self, events: list[dict[str, t.Any]], deadline: t.Optional[float] = None
+    ) -> t.Generator[tuple[bytes, int], None, None]:
         current: list[bytes] = []
         size = 2  # the enclosing brackets
         dropped = 0
         try:
             for event in events:
+                if deadline is not None and time.monotonic() >= deadline:
+                    # Checked for every event, as one rejected for its size yields nothing.
+                    return
                 try:
                     # Plain UTF-8 rather than \uXXXX escapes, which take 6 bytes per non-ASCII character.
                     encoded = json.dumps(event, ensure_ascii=False).encode("utf-8", "replace")
@@ -248,11 +248,14 @@ class LogsIntakeHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            if record.exc_info or record.stack_info:
+            # Records rebuilt from another process (e.g. by SocketHandler) carry only `exc_text`.
+            if record.exc_info or record.exc_text or record.stack_info:
                 # Formatting caches the traceback in `record.exc_text`, which would then be reused,
                 # instead of their own `formatException()`, by the application's handlers that run
-                # after this one (e.g. to redact it). Format a copy to leave the record untouched.
-                message = self._FORMATTER.format(logging.makeLogRecord(record.__dict__))
+                # after this one (e.g. to redact it). Format a shallow copy to leave the record
+                # untouched; unlike `logging.makeLogRecord()`, it does not call the application's
+                # log record factory again.
+                message = self._FORMATTER.format(copy.copy(record))
             else:
                 message = record.getMessage()
             # A character takes at most 4 bytes in UTF-8, so only longer messages can exceed the limit.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 import logging
@@ -168,6 +169,29 @@ class TestLogsIntakeWriter:
         post.assert_not_called()
         mock_logger.warning.assert_called_once_with("dropped %d log(s) not sent before the process exit deadline", 2500)
         assert writer._buffer == []
+
+    def test_flush_checks_the_deadline_between_rejected_events(self):
+        writer = _make_writer()
+        for _ in range(3):
+            writer.enqueue({"message": "m"})
+        now = [0.0]
+
+        def dumps(*args: Any, **kwargs: Any) -> Any:
+            # Encoding an event too large for a request takes until the deadline, and yields no pack.
+            now[0] = 100.0
+            return "x" * writer._MAX_REQUEST_BYTES
+
+        with (
+            mock.patch("ddtrace.internal.log_intake.json") as json_module,
+            mock.patch("ddtrace.internal.log_intake.time") as mock_time,
+            mock.patch.object(writer, "_post") as post,
+            mock.patch("ddtrace.internal.log_intake.logger"),
+        ):
+            json_module.dumps.side_effect = dumps
+            mock_time.monotonic.side_effect = lambda: now[0]
+            writer._flush(50.0)
+        assert json_module.dumps.call_count == 1
+        post.assert_not_called()
 
     def test_flush_stops_building_packs_once_the_deadline_passes(self):
         writer = _make_writer()
@@ -361,6 +385,35 @@ class TestLogsIntakeHandler:
         assert event["dd.trace_id"] == str(trace_id)
         assert event["dd.span_id"] == "42"
 
+    def test_payload_includes_traceback_from_exc_text(self, handler, submitted):
+        # As rebuilt from another process, e.g. by SocketHandler: the traceback text without exc_info.
+        record = logging.makeLogRecord({"name": "test.app", "levelno": logging.ERROR, "msg": "a message"})
+        record.exc_text = "Traceback (most recent call last):\nValueError: boom"
+        handler.handle(record)
+        (event,) = submitted.call_args[0]
+        assert event["message"] == "a message\nTraceback (most recent call last):\nValueError: boom"
+
+    def test_does_not_call_the_log_record_factory_again(self, handler, submitted):
+        default_factory = logging.getLogRecordFactory()
+
+        def factory(*args: Any, **kwargs: Any) -> Any:
+            record = default_factory(*args, **kwargs)
+            # Like an application factory deriving attributes from the level, which is None when called
+            # by logging.makeLogRecord().
+            record.is_error = record.levelno >= logging.ERROR
+            return record
+
+        logging.setLogRecordFactory(factory)
+        try:
+            try:
+                raise ValueError("boom")
+            except ValueError:
+                self._log(level="exception")
+        finally:
+            logging.setLogRecordFactory(default_factory)
+        (event,) = submitted.call_args[0]
+        assert "ValueError: boom" in event["message"]
+
     def test_handle_error_does_not_raise(self, handler):
         record = logging.LogRecord("test.app", logging.WARNING, "path", 1, "m", (), None)
         with mock.patch.object(handler, "_submit", side_effect=RuntimeError("nope")):
@@ -369,37 +422,117 @@ class TestLogsIntakeHandler:
             handle_error.assert_called_once()
 
 
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires the fork start method")
-def test_flushes_at_exit_and_in_multiprocessing_workers(run_python_code_in_subprocess, log_intake_receiver):
-    """A started writer sends what is left at a normal exit, and from fork workers, which skip atexit."""
-    _, err, status, _ = run_python_code_in_subprocess(
-        """
-import multiprocessing
+# Starts a writer that submits to the intake URL given as the first argument.
+_WRITER_SCRIPT = """
 import sys
 
 from ddtrace.internal.log_intake import LogsIntakeWriter
 
 writer = LogsIntakeWriter(api_key="test-key", intake_url=sys.argv[1], interval=1000.0)
 writer.start()
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires the fork start method")
+def test_flushes_at_exit_and_from_forked_children(run_python_code_in_subprocess, log_intake_receiver):
+    """What is buffered is sent once at exit, by the process that buffered it: a fork child does not resend it."""
+    code = (
+        _WRITER_SCRIPT
+        + """
+import os
+
+writer.enqueue({"message": "before fork"})
+pid = os.fork()
+if pid == 0:
+    writer.enqueue({"message": "from child"})
+    sys.exit(0)
+os.waitpid(pid, 0)
+writer.enqueue({"message": "after fork"})
+"""
+    )
+    _, err, status, _ = run_python_code_in_subprocess(code, args=(log_intake_receiver.url,))
+    assert status == 0, err
+
+    messages = [event["message"] for event in log_intake_receiver.events()]
+    for message in ("before fork", "from child", "after fork"):
+        assert messages.count(message) == 1, messages
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires the fork start method")
+@pytest.mark.parametrize("module_cloning", [False, True])
+def test_flushes_from_multiprocessing_workers(
+    run_python_code_in_subprocess, ddtrace_run_python_code_in_subprocess, log_intake_receiver, module_cloning
+):
+    """Fork-started workers leave through os._exit(), skipping atexit, and must still flush.
+
+    That includes what their non-daemon threads log after the target returns, `Pool` workers after
+    close() and join(), and with module cloning, where the application has its own copy of
+    multiprocessing.
+    """
+    code = (
+        _WRITER_SCRIPT
+        + """
+import multiprocessing
+import threading
+import time
 
 
 def work(message):
     writer.enqueue({"message": message})
 
 
+def work_in_thread():
+    def log_late():
+        time.sleep(0.2)
+        writer.enqueue({"message": "from non-daemon thread"})
+
+    threading.Thread(target=log_late).start()
+
+
 if __name__ == "__main__":
-    process = multiprocessing.get_context("fork").Process(target=work, args=("from process",))
-    process.start()
-    process.join()
-    writer.enqueue({"message": "at exit"})
-""",
-        args=(log_intake_receiver.url,),
+    context = multiprocessing.get_context("fork")
+    for target, args in ((work, ("from process",)), (work_in_thread, ())):
+        process = context.Process(target=target, args=args)
+        process.start()
+        process.join()
+    # close() and join() let the worker exit normally; the context manager would terminate it.
+    pool = context.Pool(1)
+    pool.apply(work, ("from pool",))
+    pool.close()
+    pool.join()
+"""
     )
+    if module_cloning:
+        env = dict(os.environ, DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true", DD_TRACE_AGENT_URL=log_intake_receiver.url)
+        run = functools.partial(ddtrace_run_python_code_in_subprocess, env=env)
+    else:
+        run = run_python_code_in_subprocess
+    _, err, status, _ = run(code, args=(log_intake_receiver.url,))
     assert status == 0, err
 
     messages = [event["message"] for event in log_intake_receiver.events()]
-    assert messages.count("from process") == 1, messages
-    assert messages.count("at exit") == 1, messages
+    for message in ("from process", "from non-daemon thread", "from pool"):
+        assert messages.count(message) == 1, messages
+
+
+def test_exit_with_unresponsive_intake_is_delayed_at_most_by_the_deadline(run_python_code_in_subprocess):
+    """A normal exit waits for an intake that never responds no longer than the exit flush deadline."""
+    code = (
+        _WRITER_SCRIPT
+        + """
+for _ in range(2500):
+    writer.enqueue({"message": "pending"})
+"""
+    )
+    with unresponsive_intake() as url:
+        start = time.monotonic()
+        _, err, status, _ = run_python_code_in_subprocess("import sys", args=(url,))
+        baseline = time.monotonic() - start
+        start = time.monotonic()
+        _, err, status, _ = run_python_code_in_subprocess(code, args=(url,))
+        elapsed = time.monotonic() - start
+    assert status == 0, err
+    assert elapsed < baseline + LogsIntakeWriter._EXIT_FLUSH_SECONDS + 1.0, (elapsed, baseline)
 
 
 def test_discard_drops_buffered_events_and_leaves_the_exit_flush(log_intake_receiver):
