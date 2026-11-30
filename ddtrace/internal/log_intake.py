@@ -41,6 +41,54 @@ MAX_REQUEST_BYTES = 5 * 1024 * 1024
 MAX_BUFFER_EVENTS = 10_000
 
 
+def default_intake_url(site: str) -> str:
+    """The base URL of the logs intake for a Datadog site."""
+    return "https://http-intake.logs.%s" % site
+
+
+def encode_batches(
+    events: list[dict[str, t.Any]],
+    max_events: int = MAX_EVENTS_PER_REQUEST,
+    max_bytes: int = MAX_REQUEST_BYTES,
+    deadline: t.Optional[float] = None,
+) -> t.Generator[tuple[bytes, int], None, None]:
+    """Yield JSON request bodies for events, one at a time and within the request limits, with their event counts.
+
+    Events that cannot be serialized, or that are too large for a request on their own, are dropped with a
+    warning. With a deadline (a time.monotonic() value), encoding stops once it has passed.
+    """
+    current: list[bytes] = []
+    size = 2  # the enclosing brackets
+    dropped = 0
+    try:
+        for event in events:
+            if deadline is not None and time.monotonic() >= deadline:
+                # Checked for every event, as one rejected for its size yields nothing.
+                return
+            try:
+                # Plain UTF-8 rather than \uXXXX escapes, which take 6 bytes per non-ASCII character.
+                encoded = json.dumps(event, ensure_ascii=False).encode("utf-8", "replace")
+            except (TypeError, ValueError):
+                # Raising would end a periodic sender's thread, and with it every later send.
+                logger.warning("dropping log event that cannot be serialized", exc_info=True)
+                continue
+            if len(encoded) + 2 > max_bytes:
+                # Possible despite message truncation when JSON escapes expand it (control characters).
+                dropped += 1
+                continue
+            if current and (len(current) >= max_events or size + len(encoded) + 1 > max_bytes):
+                yield b"[" + b",".join(current) + b"]", len(current)
+                current, size = [], 2
+            current.append(encoded)
+            size += len(encoded) + 1
+        if current:
+            yield b"[" + b",".join(current) + b"]", len(current)
+    finally:
+        # Also runs when the consumer stops early, so that what was dropped so far is reported.
+        if dropped:
+            logger.warning("dropped %d log(s) larger than the %d byte request limit", dropped, max_bytes)
+
+
 class LogsIntakeWriter(ForksafeAwakeablePeriodicService):
     """Buffers log events and periodically sends them to the logs intake.
 
@@ -138,40 +186,7 @@ class LogsIntakeWriter(ForksafeAwakeablePeriodicService):
     def _encode_packs(
         self, events: list[dict[str, t.Any]], deadline: t.Optional[float] = None
     ) -> t.Generator[tuple[bytes, int], None, None]:
-        current: list[bytes] = []
-        size = 2  # the enclosing brackets
-        dropped = 0
-        try:
-            for event in events:
-                if deadline is not None and time.monotonic() >= deadline:
-                    # Checked for every event, as one rejected for its size yields nothing.
-                    return
-                try:
-                    # Plain UTF-8 rather than \uXXXX escapes, which take 6 bytes per non-ASCII character.
-                    encoded = json.dumps(event, ensure_ascii=False).encode("utf-8", "replace")
-                except (TypeError, ValueError):
-                    # Raising would end the periodic thread, and with it every later send.
-                    logger.warning("dropping log event that cannot be serialized", exc_info=True)
-                    continue
-                if len(encoded) + 2 > self._MAX_REQUEST_BYTES:
-                    # Possible despite message truncation when JSON escapes expand it (control characters).
-                    dropped += 1
-                    continue
-                if current and (
-                    len(current) >= self._MAX_EVENTS_PER_REQUEST or size + len(encoded) + 1 > self._MAX_REQUEST_BYTES
-                ):
-                    yield b"[" + b",".join(current) + b"]", len(current)
-                    current, size = [], 2
-                current.append(encoded)
-                size += len(encoded) + 1
-            if current:
-                yield b"[" + b",".join(current) + b"]", len(current)
-        finally:
-            # Also runs when the consumer stops early, so that what was dropped so far is reported.
-            if dropped:
-                logger.warning(
-                    "dropped %d log(s) larger than the %d byte request limit", dropped, self._MAX_REQUEST_BYTES
-                )
+        return encode_batches(events, self._MAX_EVENTS_PER_REQUEST, self._MAX_REQUEST_BYTES, deadline)
 
     def _post(self, body: bytes, count: int, timeout: float) -> None:
         conn = get_connection(self._intake_url, timeout)

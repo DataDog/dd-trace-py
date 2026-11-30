@@ -65,6 +65,10 @@ def _make_writer(**kwargs: Any) -> LogsIntakeWriter:
     return LogsIntakeWriter(**kwargs)
 
 
+def test_default_intake_url():
+    assert log_intake.default_intake_url("datadoghq.eu") == "https://http-intake.logs.datadoghq.eu"
+
+
 class TestLogsIntakeWriter:
     def test_intake_url(self):
         writer = _make_writer(intake_url="https://http-intake.logs.datadoghq.com")

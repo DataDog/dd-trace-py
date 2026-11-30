@@ -1,6 +1,7 @@
 from typing import TypedDict  # noqa:F401
 
 from ddtrace.internal.log_intake import LogsIntakeWriter
+from ddtrace.internal.log_intake import default_intake_url
 
 
 class V2LogEvent(TypedDict):
@@ -29,6 +30,4 @@ class V2LogWriter(LogsIntakeWriter):
     _MAX_BUFFER_EVENTS = 1000
 
     def __init__(self, site: str, api_key: str, interval: float, timeout: float) -> None:
-        super().__init__(
-            api_key=api_key, intake_url="https://http-intake.logs.%s" % site, interval=interval, timeout=timeout
-        )
+        super().__init__(api_key=api_key, intake_url=default_intake_url(site), interval=interval, timeout=timeout)

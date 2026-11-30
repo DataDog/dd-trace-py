@@ -10,13 +10,14 @@ so logs appear correlated on the Test Run page in Test Optimization.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import socket
 
 from ddtrace.internal.log_intake import MAX_BUFFER_EVENTS
-from ddtrace.internal.log_intake import MAX_EVENTS_PER_REQUEST
 from ddtrace.internal.log_intake import LogsIntakeHandler
+from ddtrace.internal.log_intake import encode_batches
 from ddtrace.testing.internal.http import BackendConnectorSetup
 from ddtrace.testing.internal.http import Subdomain
 from ddtrace.testing.internal.writer import BaseWriter
@@ -42,26 +43,23 @@ class LogsWriter(BaseWriter):
         self.hostname = socket.gethostname()
 
     def _encode_events(self, events: list[Event]) -> bytes:
+        # Required by BaseWriter; requests are built by encode_batches(), as for the other logs writers.
         return json.dumps(events).encode("utf-8")
 
     def _send_events(self, events: list[Event]) -> bool:
-        # Split into chunks of at most the intake's entries-per-request limit, then further
-        # split each chunk by byte size via _split_pack_events.
-        for offset in range(0, len(events), MAX_EVENTS_PER_REQUEST):
-            chunk = events[offset : offset + MAX_EVENTS_PER_REQUEST]
-            packs = self._split_pack_events(chunk)
-            for pack in packs:
+        with contextlib.closing(encode_batches(events, max_bytes=self.max_payload_size)) as batches:
+            for batch, count in batches:
                 result = self.connector.request(
                     "POST",
                     "/api/v2/logs",
-                    data=pack,
+                    data=batch,
                     headers={"Content-Type": "application/json"},
                     send_gzip=True,
                 )
                 if result.error_type:
                     _log.warning("Failed to submit logs to Datadog logs intake: %s", result.error_description)
                     return False
-            _log.debug("Submitted %d log event(s) to Datadog logs intake", len(chunk))
+                _log.debug("Submitted %d log event(s) to Datadog logs intake", count)
         return True
 
 

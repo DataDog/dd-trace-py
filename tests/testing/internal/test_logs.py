@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sys
 import threading
+from typing import Any
+from unittest.mock import Mock
 
 from ddtrace.testing.internal.logs import LogsHandler
+from ddtrace.testing.internal.logs import LogsWriter
 from ddtrace.testing.internal.writer import Event
 
 
@@ -78,3 +82,40 @@ class TestLogsHandlerTruncation:
         message = writer.events[0]["message"]
         assert message.startswith("failed\nTraceback")
         assert "ValueError: boom" in message
+
+
+class TestLogsWriterSendEvents:
+    """LogsWriter builds its requests with the shared encode_batches(), within its payload size cap."""
+
+    def _make_writer(self, *results: Any) -> tuple[LogsWriter, Mock]:
+        connector = Mock()
+        connector.request.side_effect = list(results) or None
+        if not results:
+            connector.request.return_value = Mock(error_type=None)
+        setup = Mock()
+        setup.get_connector_for_subdomain.return_value = connector
+        return LogsWriter(setup, service="test-service"), connector
+
+    def _sent(self, connector: Mock) -> list[list[dict[str, Any]]]:
+        return [json.loads(call.kwargs["data"]) for call in connector.request.call_args_list]
+
+    def test_splits_by_event_count(self) -> None:
+        writer, connector = self._make_writer()
+        assert writer._send_events([{"message": "m"} for _ in range(2500)])
+        assert [len(batch) for batch in self._sent(connector)] == [1000, 1000, 500]
+
+    def test_sends_non_ascii_as_utf8(self) -> None:
+        writer, connector = self._make_writer()
+        assert writer._send_events([{"message": "\u4e2d"}])
+        assert connector.request.call_args.kwargs["data"] == '[{"message": "\u4e2d"}]'.encode()
+
+    def test_drops_only_an_event_too_large_for_a_request(self) -> None:
+        writer, connector = self._make_writer()
+        oversized = {"message": "x" * writer.max_payload_size}
+        assert writer._send_events([oversized, {"message": "kept"}])
+        assert self._sent(connector) == [[{"message": "kept"}]]
+
+    def test_stops_at_the_first_failed_request(self) -> None:
+        writer, connector = self._make_writer(Mock(error_type="network", error_description="down"))
+        assert not writer._send_events([{"message": "m"} for _ in range(2500)])
+        assert connector.request.call_count == 1
