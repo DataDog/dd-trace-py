@@ -29,7 +29,7 @@ def multiply(x, y):
 amqp_celery_app = Celery(
     "add_celery",
     broker=AMQP_BROKER_URL,
-    backend="rpc://",
+    backend=BACKEND_URL,
 )
 
 
@@ -81,10 +81,10 @@ def test_amqp_task(instrument_celery, traced_amqp_celery_app, tracer):
         pool="solo",
         loglevel="info",
         perform_ping_check=False,
-        shutdown_timeout=30,
+        shutdown_timeout=15,
     ):
         t = add.delay(4, 4)
-        assert t.get(timeout=30) == 8
+        assert t.get(timeout=10) == 8
         assert_traces(tracer, "add", t, 5672)
 
 
