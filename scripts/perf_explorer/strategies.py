@@ -130,6 +130,10 @@ def run_search(
             spec, note = next(proposals)
             result = campaign.measure(spec, purpose="explore", note=note)
             if "error" in result:
+                if result["error"] != "invalid spec":
+                    # A failed experiment is already recorded and charged; it says nothing about
+                    # whether the strategy can propose valid specs.
+                    continue
                 invalid_in_a_row += 1
                 if invalid_in_a_row >= max_invalid_in_a_row:
                     raise StrategyError(f"{invalid_in_a_row} invalid proposals in a row; last: {result['problems']}")

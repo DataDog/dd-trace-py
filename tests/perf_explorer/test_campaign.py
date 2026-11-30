@@ -164,3 +164,15 @@ def test_run_search_stops_on_a_strategy_that_only_proposes_invalid_specs(tmp_pat
     with pytest.raises(strategies.StrategyError, match="invalid proposals in a row"):
         strategies.run_search(campaign, strategies.RandomStrategy("encoding", seed=1))
     assert campaign.budget.used == 0
+
+
+def test_run_search_skips_failed_experiments_without_crashing(tmp_path):
+    # A failed experiment returns an error without "problems"; it must not count as an invalid
+    # proposal (which once raised KeyError after enough failures in a row).
+    class BrokenSession(FakeSession):
+        def run(self, *args, **kwargs):
+            raise RuntimeError("container gone")
+
+    campaign = Campaign(BrokenSession(lambda s: False), "sampling", tmp_path / "c", Budget(30), strategy="test")
+    summary = strategies.run_search(campaign, strategies.RandomStrategy("sampling", seed=1), max_invalid_in_a_row=3)
+    assert summary["measurements"] == 30 and summary["findings"] == []

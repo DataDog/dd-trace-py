@@ -94,16 +94,23 @@ class Session:
             capture_output=True,
         )
         self.started = True
-        for side, venv in VENVS.items():
-            wheel = seeding.container_path(self.root, str(self.wheels[side].relative_to(self.root)))
-            result = self._exec(
-                "bash", "-c", f"python -m venv {venv} && {venv}/bin/pip install -q --retries 10 --timeout 120 {wheel}"
-            )
-            if result.returncode != 0:
-                self.close()
-                raise SessionError(f"installing the {side} wheel failed:\n{result.stderr[-2000:]}")
-        self._verify_builds()
-        (self.dir / "session.json").write_text(json.dumps(self.describe(), indent=2) + "\n")
+        try:
+            for side, venv in VENVS.items():
+                wheel = seeding.container_path(self.root, str(self.wheels[side].relative_to(self.root)))
+                result = self._exec(
+                    "bash",
+                    "-c",
+                    f"python -m venv {venv} && {venv}/bin/pip install -q --retries 10 --timeout 120 {wheel}",
+                )
+                if result.returncode != 0:
+                    raise SessionError(f"installing the {side} wheel failed:\n{result.stderr[-2000:]}")
+            self._verify_builds()
+            (self.dir / "session.json").write_text(json.dumps(self.describe(), indent=2) + "\n")
+        except BaseException:
+            # __exit__ never runs when start() fails inside __enter__, so remove the container here;
+            # otherwise it keeps running and adds load to later benchmarks.
+            self.close()
+            raise
         return self
 
     def _verify_builds(self) -> None:
