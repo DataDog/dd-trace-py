@@ -341,6 +341,84 @@ def test_injection_stop_failure_leaves_the_callback_inert(tracker: ModuleType) -
     assert tracker.drain().pause_count == (1, 0, 0)
 
 
+@pytest.mark.skipif(not _testcapi_has("set_nomemory"), reason="needs _testcapi.set_nomemory")
+@pytest.mark.subprocess()
+def test_injection_start_fails_when_the_append_fails() -> None:
+    import _testcapi
+    import functools
+    import gc
+    from unittest import mock
+
+    from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
+
+    gc.disable()
+    # Called through partial(), a C vectorcall, so a start() that returned with an exception set raises
+    # SystemError.
+    start: functools.partial[None] = functools.partial(_gc_pause.start, None)
+    outcomes: list[bool] = []
+    for failing_allocation in range(200):
+        # Empty, so the append has to allocate.
+        callbacks: list[object] = []
+        with mock.patch.object(gc, "callbacks", callbacks):
+            started: bool = True
+            _testcapi.set_nomemory(failing_allocation, failing_allocation + 1)
+            try:
+                start()
+            except MemoryError:
+                started = False
+            finally:
+                _testcapi.remove_mem_hooks()
+            installed: int = _gc_pause._state()["installed"]
+            appended: int = len(callbacks)
+            _gc_pause.stop()
+        # A failed start() leaves the tracker stopped and appends nothing.
+        assert (installed, appended) == ((1, 1) if started else (0, 0)), failing_allocation
+        outcomes.append(started)
+    # Some allocation failed, and past the last one start() succeeds.
+    assert not all(outcomes) and outcomes[-1]
+
+
+@pytest.mark.skipif(not _testcapi_has("set_nomemory"), reason="needs _testcapi.set_nomemory")
+@pytest.mark.skipif(sys.version_info >= (3, 13), reason="From 3.13, removing a list item does not allocate")
+@pytest.mark.subprocess()
+def test_injection_failed_removal_leaves_the_callback_inert() -> None:
+    import _testcapi
+    import functools
+    import gc
+    from unittest import mock
+
+    from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
+
+    gc.disable()
+    _gc_pause.start(None)
+    callback: object = next(cb for cb in gc.callbacks if getattr(cb, "__name__", None) == "_ddtrace_gc_pause_callback")
+    _gc_pause.stop()
+    # Called through partial(), a C vectorcall, so a stop() that returned with an exception set raises
+    # SystemError.
+    stop: functools.partial[None] = functools.partial(_gc_pause.stop)
+    outcomes: list[bool] = []
+    for failing_allocation in range(200):
+        # Two entries with room for eight, so removing one shrinks the list, which allocates.
+        callbacks: list[object] = [None]
+        callbacks.append(callback)
+        with mock.patch.object(gc, "callbacks", callbacks):
+            _gc_pause.start(None)
+            stopped: bool = True
+            _testcapi.set_nomemory(failing_allocation, failing_allocation + 1)
+            try:
+                stop()
+            except MemoryError:
+                stopped = False
+            finally:
+                _testcapi.remove_mem_hooks()
+        # Either way the tracker stops recording. After a failure the callback stays registered, and inert.
+        assert _gc_pause._state()["installed"] == 0, failing_allocation
+        expected: list[object] = [None] if stopped else [None, callback]
+        assert callbacks == expected, failing_allocation
+        outcomes.append(stopped)
+    assert not all(outcomes) and outcomes[-1]
+
+
 @pytest.mark.skipif(
     sys.version_info >= (3, 12),
     reason="From 3.12 a collection runs between bytecodes, so none can run inside drain()",
