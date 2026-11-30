@@ -1,0 +1,76 @@
+"""Profiler overhead telemetry.
+
+Emits internal telemetry metrics about profiler overhead, called once per
+flush cycle from the scheduler.
+"""
+
+import json
+
+from ddtrace.internal.logger import get_logger
+from ddtrace.internal.telemetry import telemetry_writer
+from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+
+
+LOG = get_logger(__name__)
+
+_NS = TELEMETRY_NAMESPACE.PROFILER
+
+
+def emit_profiler_telemetry(flush_wall_time_ns: int, stats_json: str) -> None:
+    """Parse native ProfilerStats and emit telemetry metrics.
+
+    Called from the scheduler after each flush.
+
+    :param flush_wall_time_ns: Wall-clock duration of the flush (snapshot + upload) in nanoseconds.
+    :param stats_json: JSON string from ``ddup.collect_stats_json()``, collected before the
+        upload swaps and resets the native stats.
+    """
+    # Flush wall time (measured on the Python side)
+    telemetry_writer.add_distribution_metric(
+        _NS,
+        "flush.wall_time_ms",
+        flush_wall_time_ns / 1e6,
+    )
+
+    if not stats_json:
+        return
+
+    try:
+        stats = json.loads(stats_json)
+    except (json.JSONDecodeError, TypeError):
+        LOG.debug("[profiling] Failed to parse profiler stats JSON: %s", stats_json, exc_info=True)
+        return
+
+    _emit_stack_sampler_metrics(stats)
+    _emit_memory_metrics(stats)
+
+
+def _emit_stack_sampler_metrics(stats: dict) -> None:
+    """Emit metrics from the native stack sampler."""
+    # CPU time spent by the sampler thread capturing samples (microseconds)
+    cpu_time_us = stats.get("sample_capture_cpu_time_us")
+    if cpu_time_us is not None:
+        telemetry_writer.add_gauge_metric(_NS, "stack.capture_cpu_time_us", cpu_time_us)
+
+    sample_count = stats.get("sample_count")
+    if sample_count is not None:
+        telemetry_writer.add_gauge_metric(_NS, "stack.sample_count", sample_count)
+
+    sampling_event_count = stats.get("sampling_event_count")
+    if sampling_event_count is not None:
+        telemetry_writer.add_gauge_metric(_NS, "stack.sampling_event_count", sampling_event_count)
+
+    sampling_interval_us = stats.get("sampling_interval_us")
+    if sampling_interval_us is not None:
+        telemetry_writer.add_gauge_metric(_NS, "stack.sampling_interval_us", sampling_interval_us)
+
+    string_table_count = stats.get("string_table_count")
+    if string_table_count is not None:
+        telemetry_writer.add_gauge_metric(_NS, "stack.string_table_count", string_table_count)
+
+
+def _emit_memory_metrics(stats: dict) -> None:
+    """Emit heap tracker metrics."""
+    heap_tracker_size = stats.get("heap_tracker_count")
+    if heap_tracker_size is not None:
+        telemetry_writer.add_gauge_metric(_NS, "heap.tracker_size", heap_tracker_size)

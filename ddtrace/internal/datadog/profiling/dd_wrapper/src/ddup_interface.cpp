@@ -8,6 +8,7 @@
 #include "uploader_builder.hpp"
 
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -121,6 +122,17 @@ ddup_reset() // cppcheck-suppress unusedFunction
         return false;
     }
     return true;
+}
+
+std::string
+ddup_collect_stats_json()
+{
+    if (!ddup_is_initialized()) {
+        return "{}";
+    }
+
+    auto borrowed = Datadog::ProfilerState::get().profile_state.borrow();
+    return borrowed.stats().get_internal_metadata_json();
 }
 
 // Pass by value is intentional: the map may be modified concurrently by other threads,

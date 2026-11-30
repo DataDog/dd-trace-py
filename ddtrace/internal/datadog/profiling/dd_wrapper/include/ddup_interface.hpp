@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -31,6 +32,11 @@ extern "C"
 
     // Discards the samples and stats collected so far and restarts the profile window at the current time.
     bool ddup_reset();
+
+    // Returns the current ProfilerStats as a JSON string.
+    // The stats are read under the profile lock but NOT reset; they will be
+    // reset by the next ddup_upload() or ddup_reset() call as usual.
+    std::string ddup_collect_stats_json();
 #ifdef __cplusplus
 } // extern "C"
 #endif
