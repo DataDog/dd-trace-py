@@ -4,10 +4,12 @@ import time
 import pytest
 
 from ddtrace.appsec._iast._iast_request_context import get_iast_reporter
+from ddtrace.appsec._iast.constants import HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE
 from ddtrace.appsec._iast.constants import STACKTRACE_EXCEPTION_REGEX
 from ddtrace.appsec._iast.constants import STACKTRACE_FILE_LINE
 from ddtrace.appsec._iast.constants import VULN_STACKTRACE_LEAK
 from ddtrace.appsec._iast.taint_sinks._base import VulnerabilityBase
+from ddtrace.appsec._iast.taint_sinks.stacktrace_leak import _strip_html
 from ddtrace.appsec._iast.taint_sinks.stacktrace_leak import check_and_report_stacktrace_leak
 from ddtrace.appsec._iast.taint_sinks.stacktrace_leak import get_report_stacktrace_later
 from ddtrace.appsec._iast.taint_sinks.stacktrace_leak import iast_check_stacktrace_leak
@@ -108,6 +110,29 @@ def test_check_stacktrace_leak_html_edge_cases(iast_context_defaults, body):
     vulnerabilities = list(get_iast_reporter().vulnerabilities)
     assert len(vulnerabilities) == 1
     assert vulnerabilities[0].evidence.value == 'Module: ".app.views.py"\nException: ZeroDivisionError'
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "<!-- c --><b>x</b> Traceback &#39;",
+        "<b>x</b> a <!-- c --> tail &#40;",
+        "a<!-->b",
+        "<!-- a --> x <!-- b <i>y</i> z",
+        "<p>t</p>&#62;&#x3e;",
+        "no markup",
+    ],
+    ids=[
+        "comment-before-tags",
+        "comment-is-last-close",
+        "opener-overlaps-closer",
+        "closed-then-unclosed-comment",
+        "entities-after-last-close",
+        "no-markup",
+    ],
+)
+def test_strip_html_matches_single_regex(content):
+    assert _strip_html(content) == HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE.sub("", content)
 
 
 @pytest.mark.parametrize(

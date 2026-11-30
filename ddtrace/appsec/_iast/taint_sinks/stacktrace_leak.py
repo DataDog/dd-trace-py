@@ -9,9 +9,9 @@ from ddtrace.appsec._iast._iast_request_context_base import set_iast_stacktrace_
 from ddtrace.appsec._iast._logs import iast_error
 from ddtrace.appsec._iast._metrics import _set_metric_iast_executed_sink
 from ddtrace.appsec._iast._span_metrics import increment_iast_span_metric
+from ddtrace.appsec._iast.constants import HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE
 from ddtrace.appsec._iast.constants import HTML_ENTITIES_REMOVE
 from ddtrace.appsec._iast.constants import HTML_TAGS_AND_ENTITIES_REMOVE
-from ddtrace.appsec._iast.constants import HTML_TAGS_REMOVE
 from ddtrace.appsec._iast.constants import STACKTRACE_EXCEPTION_REGEX
 from ddtrace.appsec._iast.constants import STACKTRACE_FILE_LINE
 from ddtrace.appsec._iast.constants import VULN_STACKTRACE_LEAK
@@ -65,12 +65,13 @@ def get_report_stacktrace_later() -> Optional[str]:
     return REPORT_STACKTRACE_LATER
 
 
+# Same output as HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE.sub("", content) in linear time; keep the 3 regexes in sync.
 def _strip_html(content: str) -> str:
     last_comment_close = content.rfind("-->")
     comments_end = last_comment_close + 3 if last_comment_close >= 0 else 0
-    tags_end = max(content.rfind(">") + 1, comments_end)
+    tags_end = content.rfind(">") + 1
     return (
-        HTML_TAGS_REMOVE.sub("", content[:comments_end])
+        HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE.sub("", content[:comments_end])
         + HTML_TAGS_AND_ENTITIES_REMOVE.sub("", content[comments_end:tags_end])
         + HTML_ENTITIES_REMOVE.sub("", content[tags_end:])
     )

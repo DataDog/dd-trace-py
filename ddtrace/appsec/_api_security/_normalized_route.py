@@ -681,7 +681,8 @@ def normalize_route_django(route: Optional[str], path_params: _PathParams = None
 
 # Group 1: converter spec (e.g. ``int``, ``path``, ``any(v1,v2)``), or ``None`` if absent.
 # Group 2: variable name. ``[^<>]+`` (not ``[^<>:]+``) lets converters with ``:`` in their args
-# (e.g. ``<regex("[a:b]+"):slug>``) be consumed by backtracking.
+# (e.g. ``<regex("[a:b]+"):slug>``) be consumed by backtracking; excluding ``<`` stops a failed
+# attempt at the next ``<``, so a run of unclosed ``<`` is not rescanned (quadratic).
 _FLASK_PARAM_REGEX = re.compile(r"<(?:([^<>]+):)?([a-zA-Z_][a-zA-Z0-9_]*)>")
 
 # Fast-path detector: every URL segment is either entirely RFC-safe static chars, or exactly one

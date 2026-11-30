@@ -1,4 +1,5 @@
 ---
 fixes:
   - |
-    Code Security (IAST): Fixes excessive CPU usage when checking large responses for stack trace leaks.
+    Code Security (IAST): Fixes excessive CPU usage of stack trace leak detection on large responses that contain a
+    Python traceback.
