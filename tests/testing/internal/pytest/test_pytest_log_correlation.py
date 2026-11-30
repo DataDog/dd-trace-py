@@ -355,46 +355,37 @@ class TestAgentlessLogSubmission:
         result = pytester.runpytest_subprocess("--ddtrace", "-p", "dd_log_corr_infra", "-v", "-s")
         result.assert_outcomes(passed=1)
 
-    def test_handler_installed_by_the_global_agentless_flag_alone(
-        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch, subprocess_env: None
+    @pytest.mark.parametrize(
+        "env, test_file",
+        [
+            ({}, _TEST_AGENTLESS_HANDLER_INSTALLED),
+            ({"DD_LOGS_OTEL_ENABLED": "true", "DD_LOGS_INJECTION": "false"}, _TEST_NO_HANDLER_WITHOUT_FLAG),
+            (
+                {"DD_AGENTLESS_LOG_SUBMISSION_ENABLED": "false", "DD_LOGS_INJECTION": "false"},
+                _TEST_NO_HANDLER_WITHOUT_FLAG,
+            ),
+        ],
+        ids=["submits", "left to OpenTelemetry", "opted out"],
+    )
+    def test_global_agentless_flag(
+        self,
+        pytester: Pytester,
+        monkeypatch: pytest.MonkeyPatch,
+        subprocess_env: None,
+        env: dict[str, str],
+        test_file: str,
     ) -> None:
-        """DD_AGENTLESS_ENABLED turns log submission on without DD_AGENTLESS_LOG_SUBMISSION_ENABLED."""
+        """DD_AGENTLESS_ENABLED alone turns log submission on, unless DD_LOGS_OTEL_ENABLED takes the logs or
+        DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false opts out.
+        """
         monkeypatch.delenv("DD_AGENTLESS_LOG_SUBMISSION_ENABLED", raising=False)
         monkeypatch.delenv("DD_CIVISIBILITY_AGENTLESS_ENABLED", raising=False)
         monkeypatch.setenv("DD_AGENTLESS_ENABLED", "true")
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
 
         pytester.makepyfile(dd_log_corr_infra=_INFRA_PLUGIN)
-        pytester.makepyfile(test_file=_TEST_AGENTLESS_HANDLER_INSTALLED)
-
-        result = pytester.runpytest_subprocess("--ddtrace", "-p", "dd_log_corr_infra", "-v", "-s")
-        result.assert_outcomes(passed=1)
-
-    def test_global_agentless_flag_leaves_logs_to_opentelemetry(
-        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch, subprocess_env: None
-    ) -> None:
-        """With DD_LOGS_OTEL_ENABLED, DD_AGENTLESS_ENABLED alone must not also submit logs through LogsHandler."""
-        monkeypatch.delenv("DD_AGENTLESS_LOG_SUBMISSION_ENABLED", raising=False)
-        monkeypatch.delenv("DD_CIVISIBILITY_AGENTLESS_ENABLED", raising=False)
-        monkeypatch.setenv("DD_AGENTLESS_ENABLED", "true")
-        monkeypatch.setenv("DD_LOGS_OTEL_ENABLED", "true")
-        monkeypatch.setenv("DD_LOGS_INJECTION", "false")
-
-        pytester.makepyfile(dd_log_corr_infra=_INFRA_PLUGIN)
-        pytester.makepyfile(test_file=_TEST_NO_HANDLER_WITHOUT_FLAG)
-
-        result = pytester.runpytest_subprocess("--ddtrace", "-p", "dd_log_corr_infra", "-v", "-s")
-        result.assert_outcomes(passed=1)
-
-    def test_global_agentless_flag_opted_out_of_log_submission(
-        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch, subprocess_env: None
-    ) -> None:
-        """DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false opts out of log submission under DD_AGENTLESS_ENABLED."""
-        monkeypatch.setenv("DD_AGENTLESS_LOG_SUBMISSION_ENABLED", "false")
-        monkeypatch.setenv("DD_AGENTLESS_ENABLED", "true")
-        monkeypatch.setenv("DD_LOGS_INJECTION", "false")
-
-        pytester.makepyfile(dd_log_corr_infra=_INFRA_PLUGIN)
-        pytester.makepyfile(test_file=_TEST_NO_HANDLER_WITHOUT_FLAG)
+        pytester.makepyfile(test_file=test_file)
 
         result = pytester.runpytest_subprocess("--ddtrace", "-p", "dd_log_corr_infra", "-v", "-s")
         result.assert_outcomes(passed=1)
