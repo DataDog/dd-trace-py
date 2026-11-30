@@ -56,15 +56,15 @@ def _emit_stack_sampler_metrics(stats: dict[str, Any]) -> None:
     # CPU time spent by the sampler thread capturing samples (microseconds)
     cpu_time_us = stats.get("sample_capture_cpu_time_us")
     if cpu_time_us is not None:
-        telemetry_writer.add_gauge_metric(_NS, "stack.capture_cpu_time_us", cpu_time_us)
+        telemetry_writer.add_count_metric(_NS, "stack.capture_cpu_time_us", cpu_time_us)
 
     sample_count = stats.get("sample_count")
     if sample_count is not None:
-        telemetry_writer.add_gauge_metric(_NS, "stack.sample_count", sample_count)
+        telemetry_writer.add_count_metric(_NS, "stack.sample_count", sample_count)
 
     sampling_event_count = stats.get("sampling_event_count")
     if sampling_event_count is not None:
-        telemetry_writer.add_gauge_metric(_NS, "stack.sampling_event_count", sampling_event_count)
+        telemetry_writer.add_count_metric(_NS, "stack.sampling_event_count", sampling_event_count)
 
     sampling_interval_us = stats.get("sampling_interval_us")
     if sampling_interval_us is not None:
@@ -100,7 +100,7 @@ def _emit_lock_metrics() -> None:
     events_sampled, overhead_total_ns, overhead_count = _get_and_reset_lock_telemetry()
 
     if events_sampled > 0:
-        telemetry_writer.add_gauge_metric(_NS, "lock.events_sampled", events_sampled)
+        telemetry_writer.add_count_metric(_NS, "lock.events_sampled", events_sampled)
 
     if overhead_count > 0:
         avg_overhead_ns = overhead_total_ns / overhead_count
@@ -117,10 +117,10 @@ def _emit_exception_metrics() -> None:
     events_seen, events_sampled = _get_and_reset_exception_telemetry()
 
     if events_seen > 0:
-        telemetry_writer.add_gauge_metric(_NS, "exception.events_seen", events_seen)
+        telemetry_writer.add_count_metric(_NS, "exception.events_seen", events_seen)
 
     if events_sampled > 0:
-        telemetry_writer.add_gauge_metric(_NS, "exception.events_sampled", events_sampled)
+        telemetry_writer.add_count_metric(_NS, "exception.events_sampled", events_sampled)
 
 
 def _emit_memalloc_metrics() -> None:
