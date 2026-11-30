@@ -52,7 +52,9 @@ def test_resolution_is_cached(unresolved, monkeypatch):
 
 
 def test_reading_the_identity_does_not_load_the_entry_point(unresolved, monkeypatch):
-    found = _declared_by("ddtrace-testing")
+    # A standalone ddtrace-testing declares the library with a provider in its own _ddtrace_testing
+    # namespace: the shared trust policy allows that namespace, unlike the allowlists this replaced.
+    found = _declared_by("ddtrace-testing", module="_ddtrace_testing.provider")
     monkeypatch.setattr(found[0][0], "load", lambda: pytest.fail("loaded"))
     monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: found)
 
