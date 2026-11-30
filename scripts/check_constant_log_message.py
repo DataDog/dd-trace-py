@@ -25,7 +25,7 @@ EXCEPTIONS = {
     # _report_converter_error wraps add_error_log; callers pass constant messages
     "ddtrace/aiguard/integrations/_anthropic.py:65",
     # we added a constant check for the wrapping method of iast_error
-    "ddtrace/appsec/_iast/_logs.py:41",
+    "ddtrace/appsec/_iast/_logs.py:58",
     # the non constant part is an object type
     "ddtrace/appsec/_iast/_taint_tracking/_taint_objects_base.py:75",
     # _safelog wrapper function dispatches to log methods with variable message
