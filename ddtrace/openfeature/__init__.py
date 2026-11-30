@@ -25,6 +25,10 @@ if _HAS_OPENFEATURE:
         from ddtrace.internal.openfeature._exposure_hook import ExposureEvaluation as ExposureEvaluation
         from ddtrace.internal.openfeature._exposure_hook import ExposureHook as ExposureHook
         from ddtrace.internal.openfeature._provider import DataDogProvider as DataDogProvider
+        from ddtrace.internal.openfeature._tracking import DatadogTrackingHooks as DatadogTrackingHooks
+        from ddtrace.internal.openfeature._tracking import (
+            create_datadog_tracking_hooks as create_datadog_tracking_hooks,
+        )
     except ImportError:
         # openfeature imports failed in _provider.py
         _HAS_OPENFEATURE = False
