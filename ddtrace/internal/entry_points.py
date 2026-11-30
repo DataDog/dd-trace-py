@@ -3,20 +3,20 @@ import typing as t
 
 from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.utils.entry_points import FIRST_PARTY_DISTRIBUTIONS
+from ddtrace.internal.utils.entry_points import FIRST_PARTY_MODULE_PREFIXES
+from ddtrace.internal.utils.entry_points import distribution_name
 
 
 log = get_logger(__name__)
 
 # ddtrace's entry-point groups are internal-only. We reject plugins from any
-# distribution other than ddtrace's own to prevent supply-chain attacks where a
-# malicious third-party package registers a plugin that would be automatically
-# loaded into every instrumented process.
-# Distribution names are matched exactly (case-insensitively); module paths are
-# matched as prefixes so all ddtrace.* submodules are covered.
-# Serverless builds publish the same package under the "ddtrace-serverless"
-# distribution name (see PACKAGE_NAME in setup.py).
-_TRUSTED_DISTRIBUTIONS = frozenset({"ddtrace", "ddtrace-serverless"})
-_TRUSTED_MODULE_PREFIXES = frozenset({"ddtrace."})
+# distribution outside the ddtrace product family to prevent supply-chain attacks
+# where a malicious third-party package registers a plugin that would be
+# automatically loaded into every instrumented process. The allowlists are shared
+# with the settings registry and the telemetry stack, and live in
+# ddtrace.internal.utils.entry_points; see there for what they contain and why the
+# module-path check is the stronger guard.
 
 
 if is_at_least_py(3, 10):
@@ -31,12 +31,12 @@ else:
 
 
 def is_trusted(plugin: t.Any) -> bool:
-    """Whether an entry point belongs to ddtrace itself, logging a warning if not."""
+    """Whether an entry point belongs to a first-party ddtrace distribution, logging a warning if not."""
     # Check both the distribution name and the entry point module path. The
     # distribution name check is a fast first filter, but it is self-declared
     # and can be spoofed. The module path check is the stronger guard: a
-    # plugin whose code does not live under the ddtrace namespace cannot be
-    # part of the trusted ddtrace package.
+    # plugin whose code does not live under a first-party namespace cannot be
+    # part of those distributions.
     module_path, _, _ = plugin.value.partition(":")
     # dist may be absent on Python < 3.10 with the legacy entry_points() API;
     # in that case skip the dist check and rely solely on the module path. A
@@ -52,8 +52,8 @@ def is_trusted(plugin: t.Any) -> bool:
         trusted_dist = True
     else:
         dist_name = dist.metadata["Name"]
-        trusted_dist = dist_name is not None and dist_name.lower() in _TRUSTED_DISTRIBUTIONS
-    trusted_module = any(module_path.startswith(p) for p in _TRUSTED_MODULE_PREFIXES)
+        trusted_dist = dist_name is not None and distribution_name(dist) in FIRST_PARTY_DISTRIBUTIONS
+    trusted_module = any(module_path.startswith(p) for p in FIRST_PARTY_MODULE_PREFIXES)
     if not (trusted_dist and trusted_module):
         log.warning(
             "Refusing to load %s plugin '%s' from untrusted distribution '%s' (module: %s)",

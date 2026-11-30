@@ -204,6 +204,23 @@ def test_load_products_untrusted_dist():
     assert "evil" not in manager.__products__
 
 
+def test_load_products_split_package_dist():
+    """A split package of the ddtrace family (e.g. ddtrace-internal) may register a product.
+
+    Trust is shared with the settings registry, so it covers every first-party distribution and namespace, not
+    only ddtrace and ddtrace-serverless.
+    """
+    product = BaseProduct()
+    ep = _make_entry_point("split-product", "ddtrace-internal", "_ddtrace_internal.product", product)
+
+    manager = ProductManager()
+    manager.__products__ = {}
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+        manager._load_products()
+
+    assert "split-product" in manager.__products__
+
+
 def test_load_products_untrusted_dist_with_ddtrace_prefix():
     """A package named 'ddtrace-evil' must not be treated as trusted (exact match only)."""
     product = BaseProduct()
