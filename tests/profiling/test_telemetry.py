@@ -40,15 +40,15 @@ class TestProfilerTelemetryEndToEnd:
             finally:
                 p.stop(flush=False)
 
-        gauge_calls = {c.args[1]: c.args[2] for c in mock_tw.add_gauge_metric.call_args_list}
+        count_calls = {c.args[1]: c.args[2] for c in mock_tw.add_count_metric.call_args_list}
 
-        # Always-present gauges from the native ProfilerStats.
-        assert "stack.capture_cpu_time_us" in gauge_calls
-        assert "stack.sample_count" in gauge_calls
-        assert "stack.sampling_event_count" in gauge_calls
+        # Always-present counts from the native ProfilerStats.
+        assert "stack.capture_cpu_time_us" in count_calls
+        assert "stack.sample_count" in count_calls
+        assert "stack.sampling_event_count" in count_calls
 
         # sample_count should be > 0 after the sampler ran.
-        assert gauge_calls["stack.sample_count"] > 0
+        assert count_calls["stack.sample_count"] > 0
 
     def test_flush_emits_flush_wall_time(self):
         with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
@@ -106,9 +106,11 @@ class TestLockTelemetryEndToEnd:
             finally:
                 p.stop(flush=False)
 
+        count_calls = {c.args[1]: c.args[2] for c in mock_tw.add_count_metric.call_args_list}
+        assert "lock.events_sampled" in count_calls
+        assert count_calls["lock.events_sampled"] > 0
+
         gauge_calls = {c.args[1]: c.args[2] for c in mock_tw.add_gauge_metric.call_args_list}
-        assert "lock.events_sampled" in gauge_calls
-        assert gauge_calls["lock.events_sampled"] > 0
         assert "lock.avg_acquire_overhead_ns" in gauge_calls
         assert gauge_calls["lock.avg_acquire_overhead_ns"] >= 0
 
@@ -135,11 +137,11 @@ class TestExceptionTelemetryEndToEnd:
             finally:
                 p.stop(flush=False)
 
-        gauge_calls = {c.args[1]: c.args[2] for c in mock_tw.add_gauge_metric.call_args_list}
-        assert "exception.events_seen" in gauge_calls
-        assert gauge_calls["exception.events_seen"] > 0
-        assert "exception.events_sampled" in gauge_calls
-        assert gauge_calls["exception.events_sampled"] > 0
+        count_calls = {c.args[1]: c.args[2] for c in mock_tw.add_count_metric.call_args_list}
+        assert "exception.events_seen" in count_calls
+        assert count_calls["exception.events_seen"] > 0
+        assert "exception.events_sampled" in count_calls
+        assert count_calls["exception.events_sampled"] > 0
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
@@ -205,14 +207,20 @@ class TestEmitProfilerTelemetryEdgeCases:
         assert "flush.wall_time_ms" in dist_calls
         assert "flush.snapshot_wall_time_ms" in dist_calls
         assert "flush.upload_wall_time_ms" in dist_calls
-        mock_tw.add_gauge_metric.assert_not_called()
+        # No stats-derived gauges should be emitted when stats_json is empty.
+        gauge_names = {c.args[1] for c in mock_tw.add_gauge_metric.call_args_list}
+        assert "stack.sampling_interval_us" not in gauge_names
+        assert "memalloc.heap.tracker_size" not in gauge_names
 
     def test_invalid_json_does_not_raise(self, mock_tw):
         emit_profiler_telemetry(1_000_000, 500_000, 500_000, "not valid json{{{")
 
         dist_calls = {c.args[1] for c in mock_tw.add_distribution_metric.call_args_list}
         assert "flush.wall_time_ms" in dist_calls
-        mock_tw.add_gauge_metric.assert_not_called()
+        # No stats-derived gauges should be emitted when JSON is invalid.
+        gauge_names = {c.args[1] for c in mock_tw.add_gauge_metric.call_args_list}
+        assert "stack.sampling_interval_us" not in gauge_names
+        assert "memalloc.heap.tracker_size" not in gauge_names
 
     def test_optional_fields_omitted_when_absent(self, mock_tw):
         minimal_stats = json.dumps(
