@@ -297,6 +297,7 @@ Indices and tables
     configuration
     integrations
     basic_usage
+    openfeature-building-blocks
     advanced_usage
     build_system
     debug_symbols
