@@ -29,12 +29,6 @@ def multiply(x, y):
 amqp_celery_app = Celery(
     "add_celery",
     broker=AMQP_BROKER_URL,
-    # The Redis result backend is used with the RabbitMQ broker because the
-    # rpc:// result backend consumes from AMQP with its own retry policy
-    # (max 20 retries) and result-consumer reconnects. On a slow CI broker
-    # connection those retries stack on top of the task publish retries and
-    # turn a failing run into a multi-minute one. Nothing asserted here depends
-    # on the result backend: every tag checked is derived from the broker side.
     backend=BACKEND_URL,
 )
 
@@ -87,16 +81,9 @@ def test_amqp_task(instrument_celery, traced_amqp_celery_app, tracer):
         pool="solo",
         loglevel="info",
         perform_ping_check=False,
-        # The worker exits within a few seconds when healthy; the join in
-        # celery's start_worker blocks for the full shutdown_timeout when the
-        # worker thread is wedged, so keep it low to fail fast instead of
-        # burning CI time on a stuck run.
         shutdown_timeout=15,
     ):
         t = add.delay(4, 4)
-        # start_worker yields only after the consumer is ready (ensure_started),
-        # and the solo pool runs the task in-process, so 10s is generous
-        # headroom over the 2s used by test_redis_task for slow CI machines.
         assert t.get(timeout=10) == 8
         assert_traces(tracer, "add", t, 5672)
 
