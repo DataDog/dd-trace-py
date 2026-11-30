@@ -425,6 +425,8 @@ def test_native_periodic_thread_type_is_named_after_its_module():
 
     assert _threads.PeriodicThread.__module__ == "ddtrace.internal.native._threads"
     assert _threads.PeriodicThread.__qualname__ == "PeriodicThread"
+
+
 @pytest.mark.subprocess(ddtrace_run=True, env=dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="1"), err=None)
 def test_threads_follow_the_application_copy_of_threading():
     # Module cloning gives the application a copy of threading distinct from ddtrace's.
