@@ -88,3 +88,44 @@ An invalid replacement raises without changing the active configuration. A
 successful replacement emits the configuration-changed event after publication.
 ``get_configuration()`` returns the active immutable value. Provider shutdown
 releases that reference but does not shut down caller-supplied hooks or writers.
+
+Optional tracking
+-----------------
+
+``create_datadog_tracking_hooks()`` creates a caller-owned group. It starts no
+writers and registers no hooks until the application takes those steps.
+
+.. code-block:: python
+
+    from ddtrace.openfeature import create_datadog_tracking_hooks
+
+    tracking = create_datadog_tracking_hooks()
+    tracking.initialize()
+    provider = DataDogCoreProvider(configuration, hooks=tracking.hooks)
+    api.set_provider(provider)
+    try:
+        enabled = api.get_client().get_boolean_value("checkout-enabled", False, context)
+    finally:
+        api.shutdown()
+        tracking.shutdown()
+
+Set ``exposure_logging=False`` or ``evaluation_logging=False`` to omit either
+hook. Register the group once on its core provider, not globally or again on
+the client. Use a separate group for an independent provider/domain.
+
+The group owns separate instances of the existing exposure and evaluation
+writers and sends through the configured Datadog Agent's EVP proxy. It does
+not start a configuration source or use direct-intake credentials. Exposure
+deduplication commits only after a successful evaluation; later hook errors
+do not consume the exposure. Evaluation aggregation, bounded queueing, and
+full-data/protected-mode policy reuse the existing writer and hook.
+Exposure buffer overflow drops the new event instead of flushing synchronously
+on the evaluation thread.
+
+Changed rules permit another exposure even when assignment identifiers stay the
+same. Changes only to retrieval metadata or the build timestamp preserve deduplication.
+
+Initialize tracking after a worker fork. An initialized group cannot be reused
+in a child process; create a new group there. Shutdown is idempotent and final
+for that group, performs bounded joins, and does not stop another provider's
+writers. Provider shutdown alone does not shut down tracking.

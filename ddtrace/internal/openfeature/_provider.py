@@ -5,8 +5,6 @@ This module handles Feature Flag configuration rules from Remote Configuration
 and forwards the raw bytes to the native FFE processor.
 """
 
-from collections import OrderedDict
-from collections.abc import MutableMapping
 import time
 import typing
 import weakref
@@ -42,6 +40,7 @@ from ddtrace.internal.openfeature._debug_logging_hook import log_provider_resolu
 from ddtrace.internal.openfeature._debug_logging_hook import warn_raw_evaluation_data_logged
 from ddtrace.internal.openfeature._evp_transport import reset_feature_flag_evp_route_selector
 from ddtrace.internal.openfeature._exposure import build_exposure_event
+from ddtrace.internal.openfeature._exposure_cache import LRUCache
 from ddtrace.internal.openfeature._exposure_decision import METADATA_EXPOSURE_CACHE_HIT
 from ddtrace.internal.openfeature._exposure_decision import ExposureCacheKey
 from ddtrace.internal.openfeature._exposure_decision import ExposureCacheValue
@@ -89,46 +88,7 @@ except ImportError:
 T = typing.TypeVar("T", covariant=True)
 ResolvedValue = typing.TypeVar("ResolvedValue")
 ObjectFlagValue = typing.Union[typing.Sequence[FlagValueType], typing.Mapping[str, FlagValueType]]
-K = typing.TypeVar("K")
-V = typing.TypeVar("V")
 logger = get_logger(__name__)
-
-
-class LRUCache(MutableMapping, typing.Generic[K, V]):
-    """LRU cache implementation using OrderedDict that implements the Mapping interface."""
-
-    def __init__(self, maxsize: int = 128):
-        self._cache: typing.OrderedDict[K, V] = OrderedDict()
-        self._maxsize = maxsize
-
-    def __getitem__(self, key: K) -> V:
-        """Get value from cache, moving it to end (most recently used)."""
-        self._cache.move_to_end(key)
-        return self._cache[key]
-
-    def __setitem__(self, key: K, value: V) -> None:
-        """Put value in cache, evicting least recently used if at capacity."""
-        if key in self._cache:
-            self._cache.move_to_end(key)
-        self._cache[key] = value
-        if len(self._cache) > self._maxsize:
-            self._cache.popitem(last=False)  # Remove least recently used (first item)
-
-    def __delitem__(self, key: K) -> None:
-        """Delete key from cache."""
-        del self._cache[key]
-
-    def __iter__(self) -> typing.Iterator[K]:
-        """Iterate over cache keys."""
-        return iter(self._cache)
-
-    def __len__(self) -> int:
-        """Return number of items in cache."""
-        return len(self._cache)
-
-    def clear(self) -> None:
-        # MutableMapping.clear() iterates, which fails while an unlocked reader reorders entries.
-        self._cache.clear()
 
 
 class DataDogProvider(AbstractProvider):
