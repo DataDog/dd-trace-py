@@ -1,6 +1,11 @@
 import os
+import time
+
+import pytest
 
 from ddtrace.appsec._iast._iast_request_context import get_iast_reporter
+from ddtrace.appsec._iast.constants import STACKTRACE_EXCEPTION_REGEX
+from ddtrace.appsec._iast.constants import STACKTRACE_FILE_LINE
 from ddtrace.appsec._iast.constants import VULN_STACKTRACE_LEAK
 from ddtrace.appsec._iast.taint_sinks._base import VulnerabilityBase
 from ddtrace.appsec._iast.taint_sinks.stacktrace_leak import check_and_report_stacktrace_leak
@@ -86,3 +91,45 @@ def test_check_stacktrace_leak_text_outside_context(iast_context_deduplication_e
     )
     assert get_report_stacktrace_later() is None
     _end_iast_context_and_oce()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<!-- unclosed\n<pre>Traceback (most recent call last):\n  File "/app/views.py", line 12, in index\n'
+        "    1/0\nZeroDivisionError: division by zero</pre>",
+        '<pre>Traceback (most recent call last):\n<span title="x<y">  File "/app/views.py", line 12, in index</span>\n'
+        '    1/0\n<b data-cmp="a<b">ZeroDivisionError: division by zero</b></pre>',
+    ],
+    ids=["unclosed-comment", "lt-in-attribute"],
+)
+def test_check_stacktrace_leak_html_edge_cases(iast_context_defaults, body):
+    iast_check_stacktrace_leak(body)
+    vulnerabilities = list(get_iast_reporter().vulnerabilities)
+    assert len(vulnerabilities) == 1
+    assert vulnerabilities[0].evidence.value == 'Module: ".app.views.py"\nException: ZeroDivisionError'
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["<" * 100_000, "<!--" * 25_000, "<!--x>" * 16_000, "<a" * 80_000],
+    ids=["open-brackets", "open-comments", "open-comments-closed-brackets", "unclosed-tags"],
+)
+def test_check_stacktrace_leak_takes_linear_time(iast_context_defaults, body):
+    start = time.perf_counter()
+    iast_check_stacktrace_leak("Traceback (most recent call last):\n" + body)
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize(
+    "regex,line",
+    [
+        (STACKTRACE_FILE_LINE, "File " + "File a" * 15_000),
+        (STACKTRACE_EXCEPTION_REGEX, "AError:" + " " * 30_000 + "x\n\n"),
+    ],
+    ids=["file-line", "exception-line"],
+)
+def test_stacktrace_line_regexes_take_linear_time(regex, line):
+    start = time.perf_counter()
+    regex.search(line)
+    assert time.perf_counter() - start < 1

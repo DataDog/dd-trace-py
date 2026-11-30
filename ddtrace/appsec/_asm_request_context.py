@@ -260,6 +260,9 @@ def get_framework() -> str:
     return env.framework
 
 
+_ACCEPT_MEDIA_RANGE = re.compile(r"^([^/;]+/[^/;]+)(?:;q=([01](?:\.\d*)?))?")
+
+
 def _use_html(headers: Mapping[str, str]) -> bool:
     """decide if the response should be html or json.
 
@@ -275,7 +278,7 @@ def _use_html(headers: Mapping[str, str]) -> bool:
         if len(ct) > 128:
             # ignore long (and probably malicious) headers to avoid performances issues
             continue
-        m = re.match(r"([^/;]+/[^/;]+)(?:;q=([01](?:\.\d*)?))?", ct.strip())
+        m = _ACCEPT_MEDIA_RANGE.match(ct.strip())
         if m:
             if m.group(1) == "text/html":
                 html_score = max(html_score, min(1.0, float(1.0 if m.group(2) is None else m.group(2))))

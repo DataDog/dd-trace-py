@@ -238,7 +238,7 @@ _REDACTED = "<endpoint>"
 # A URL in any shape an endpoint override reaches the transport as: absolute, scheme-relative, or
 # the bare authority left when the scheme is missing. The last character cannot be punctuation, so
 # a URL ending a sentence does not swallow what closes it.
-_URL_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:)?//[^\s'\"]*[^\s'\"(),.;]")
+_URL_RE = re.compile(r"(?:(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*:)?//[^\s'\"]*[^\s'\"(),.;]")
 
 
 def _scrub_urls(text: str) -> str:

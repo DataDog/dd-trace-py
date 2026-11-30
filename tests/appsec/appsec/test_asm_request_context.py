@@ -1,4 +1,5 @@
 import logging
+import time
 
 import pytest
 
@@ -218,3 +219,23 @@ def test_log_waf_callback_rasp_out_of_context(caplog):
     assert len(records) == 1
     assert records[0].levelname == "DEBUG"
     assert not any(r.levelname == "WARNING" for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    "accept,expected",
+    [
+        ("text/html,application/json;q=0.9", True),
+        ("application/json", False),
+        ("text/*;q=0.5,application/json;q=0.4", True),
+        ("application/*,text/html;q=0.1", False),
+        ("", False),
+    ],
+)
+def test_use_html(accept, expected):
+    assert _asm_request_context._use_html({"Accept": accept}) is expected
+
+
+def test_accept_media_range_regex_takes_linear_time():
+    start = time.perf_counter()
+    _asm_request_context._ACCEPT_MEDIA_RANGE.search("." * 100_000 + '"')
+    assert time.perf_counter() - start < 1

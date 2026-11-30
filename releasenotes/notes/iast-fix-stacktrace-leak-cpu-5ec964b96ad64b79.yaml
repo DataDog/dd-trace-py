@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    Code Security (IAST): Fixes excessive CPU usage when checking large responses for stack trace leaks.
