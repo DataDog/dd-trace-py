@@ -13,7 +13,9 @@ from ddtrace.internal.settings.env import dd_environ  # noqa: I001
 
 
 env_module = sys.modules["ddtrace.internal.settings.env"]
-ENV_LOGGER = env_module.__name__
+# Not ``env_module.__name__``: under the package-split bridge the swapped-in package module's
+# __name__ is the ``_ddtrace_internal`` path, while its logger keeps the ``ddtrace`` name.
+ENV_LOGGER = env_module.logger.name
 
 
 def _visible_environ() -> dict[str, str]:
