@@ -14,6 +14,8 @@ import json
 import logging
 import socket
 
+from ddtrace.internal.log_intake import MAX_BUFFER_EVENTS
+from ddtrace.internal.log_intake import MAX_EVENTS_PER_REQUEST
 from ddtrace.internal.log_intake import LogsIntakeHandler
 from ddtrace.testing.internal.http import BackendConnectorSetup
 from ddtrace.testing.internal.http import Subdomain
@@ -27,20 +29,12 @@ _log = logging.getLogger(__name__)
 class LogsWriter(BaseWriter):
     """Sends batches of log events to the Datadog logs intake as JSON."""
 
-    # Cap the in-memory buffer to avoid OOM when tests produce very large volumes of logs.
-    # Events beyond this limit are dropped with a warning.
-    _MAX_BUFFER_EVENTS = 10_000
-
     # Flush more aggressively than the default 60 s so that the buffer drains continuously
     # during long-running tests and the teardown flush has less work to do.
     _FLUSH_INTERVAL_SECONDS = 5
 
-    # The Datadog logs intake accepts at most 1000 entries per POST request.
-    # See https://docs.datadoghq.com/api/latest/logs/#send-logs
-    _MAX_EVENTS_PER_REQUEST = 1000
-
     def __init__(self, connector_setup: BackendConnectorSetup, service: str) -> None:
-        super().__init__(max_buffer_events=self._MAX_BUFFER_EVENTS)
+        super().__init__(max_buffer_events=MAX_BUFFER_EVENTS)
         self.flush_interval_seconds = self._FLUSH_INTERVAL_SECONDS
         self.connector = connector_setup.get_connector_for_subdomain(Subdomain.LOGS)
         self._connectors = [self.connector]
@@ -51,10 +45,10 @@ class LogsWriter(BaseWriter):
         return json.dumps(events).encode("utf-8")
 
     def _send_events(self, events: list[Event]) -> bool:
-        # Split into chunks of at most _MAX_EVENTS_PER_REQUEST, then further
+        # Split into chunks of at most the intake's entries-per-request limit, then further
         # split each chunk by byte size via _split_pack_events.
-        for offset in range(0, len(events), self._MAX_EVENTS_PER_REQUEST):
-            chunk = events[offset : offset + self._MAX_EVENTS_PER_REQUEST]
+        for offset in range(0, len(events), MAX_EVENTS_PER_REQUEST):
+            chunk = events[offset : offset + MAX_EVENTS_PER_REQUEST]
             packs = self._split_pack_events(chunk)
             for pack in packs:
                 result = self.connector.request(

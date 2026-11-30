@@ -33,6 +33,13 @@ logger = get_logger(__name__)
 
 _TRUNCATION_SUFFIX = "... [truncated]"
 
+# The limits the Datadog logs intake enforces on each request; the buffer cap is ours, so a slow
+# or unreachable intake is survived for a while instead of dropping everything immediately.
+# See https://docs.datadoghq.com/api/latest/logs/#send-logs
+MAX_EVENTS_PER_REQUEST = 1000
+MAX_REQUEST_BYTES = 5 * 1024 * 1024
+MAX_BUFFER_EVENTS = 10_000
+
 
 class LogsIntakeWriter(ForksafeAwakeablePeriodicService):
     """Buffers log events and periodically sends them to the logs intake.
@@ -42,9 +49,11 @@ class LogsIntakeWriter(ForksafeAwakeablePeriodicService):
     submission is best-effort.
     """
 
-    _MAX_EVENTS_PER_REQUEST = 1000
-    _MAX_REQUEST_BYTES = 5 * 1024 * 1024
-    _MAX_BUFFER_EVENTS = 10_000
+    # Kept as attributes so subclasses can override a limit (e.g. a tighter buffer) and callers
+    # can use it on an instance.
+    _MAX_EVENTS_PER_REQUEST = MAX_EVENTS_PER_REQUEST
+    _MAX_REQUEST_BYTES = MAX_REQUEST_BYTES
+    _MAX_BUFFER_EVENTS = MAX_BUFFER_EVENTS
     # One deadline for the whole exit flush, waiting for a send in progress included. A send to a
     # reachable intake takes well under a second; without a deadline, a slow or unreachable one would
     # hold up the exit for the 10s request timeout of every batch.
