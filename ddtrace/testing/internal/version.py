@@ -7,11 +7,12 @@ once the package is split out, without importing ddtrace or its telemetry.
 """
 
 import importlib.metadata
+import logging
 
+
+log = logging.getLogger(__name__)
 
 __all__ = ["__version__"]
-
-__version__: str
 
 
 def _shipping_distribution() -> str:
@@ -24,10 +25,17 @@ def _shipping_distribution() -> str:
     return str(distributions[0]) if distributions else "ddtrace"
 
 
-try:
-    __version__ = importlib.metadata.version("ddtrace-testing")
-except Exception:
-    try:
-        __version__ = importlib.metadata.version(_shipping_distribution())
-    except Exception:
-        __version__ = "0.0.0"
+def _find_version() -> str:
+    """Return the version of the distribution that ships this module, 0.0.0 when it can't be read."""
+    # Direct lookups first: _shipping_distribution() scans every installed distribution, which is slow when
+    # many are installed, and this module is imported at startup (pytest plugin autoload). Only a distribution
+    # that ships the package under another name (ddtrace-serverless) needs the scan.
+    for name in ("ddtrace-testing", "ddtrace", None):
+        try:
+            return importlib.metadata.version(name or _shipping_distribution())
+        except Exception:
+            log.debug("Distribution %s is not installed", name)
+    return "0.0.0"
+
+
+__version__ = _find_version()
