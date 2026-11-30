@@ -51,6 +51,7 @@ JOB_NAME_REGEX = re.compile(r"^job\:([A-Za-z0-9_\.\-]+),run:([A-Za-z0-9_\.\-]+)$
 # The entry point regex is intended to extract the name of the Python script from a Ray entrypoint,
 # for example, if the entrypoint is python3 woof.py --breed mutt
 # then the job name will be woof
+# The lookbehind starts a match only at the beginning of a token, so search() stays linear without a .py.
 ENTRY_POINT_REGEX = re.compile(r"(?<![^\s\/\\])([^\s\/\\]+)\.py")
 
 # Per-thread cache.

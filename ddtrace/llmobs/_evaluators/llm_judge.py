@@ -878,6 +878,7 @@ class LLMJudge(BaseEvaluator):
                 return json.dumps(value, indent=2)
             return str(value)
 
+        # No {{ after an unclosed {{ can close on that line: .* keeps the rest of the line and the scan linear.
         return re.sub(r"\{\{(?:(.+?)\}\}|.*)", replace, template)
 
     def _parse_response(self, response: str) -> Union[EvaluatorResult, Any]:
