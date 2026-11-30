@@ -15,9 +15,9 @@ log = get_logger(__name__)
 # distribution outside the ddtrace product family to prevent supply-chain attacks
 # where a malicious third-party package registers a plugin that would be
 # automatically loaded into every instrumented process. The allowlists are shared
-# with the settings registry and the telemetry stack, and live in
-# ddtrace.internal.utils.entry_points; see there for what they contain and why the
-# module-path check is the stronger guard.
+# by every internal entry-point group and live in ddtrace.internal.utils.entry_points;
+# see there for what they contain and why the module-path check is the stronger
+# guard.
 
 
 if is_at_least_py(3, 10):

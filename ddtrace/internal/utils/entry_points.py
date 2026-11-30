@@ -1,12 +1,11 @@
-"""Find the entry points of a group, each with the distribution that declares it.
+"""Find the entry points of a group, each with the distribution that declares it, and decide which may load.
 
 Code moving to ddtrace-internal finds what dd-trace-py provides through entry points: the declaring distribution
-names the provider without importing it. This module imports only the standard library, so it is usable from
-modules that load before the logger, such as ``settings.env``.
+names the provider without importing it. This module imports only the standard library, so modules that load before
+the ddtrace logger, such as settings.env, can use it.
 
-It also owns the trust policy for every internal entry-point group (the settings registry, the library identity,
-the products, the telemetry providers): the allowlists below and :func:`first_party_entry_points` are the single
-source of it.
+It is the single source of the trust policy for ddtrace's internal entry-point groups: the allowlists below,
+is_trusted_entry_point and first_party_entry_points.
 """
 
 import logging
@@ -46,8 +45,8 @@ FIRST_PARTY_DISTRIBUTIONS = frozenset(
 )
 
 # The module namespaces the family ships, paired with the distribution names by the split's naming scheme: each
-# package owns a `_ddtrace_<name>` namespace, and modules that keep their public path stay under `ddtrace.`
-# (ddtrace-testing, for instance, ships `ddtrace.testing`). Every prefix ends with the package separator, so a
+# package owns a _ddtrace_<name> namespace, and modules that keep their public path stay under ddtrace.
+# (ddtrace-testing, for instance, ships ddtrace.testing). Every prefix ends with the package separator, so a
 # lookalike module name (ddtracefoo, _ddtrace_testingevil) matches none of them.
 FIRST_PARTY_MODULE_PREFIXES = frozenset(
     {
@@ -75,7 +74,7 @@ def distribution_name(dist: "Distribution") -> str:
 
 
 def entry_point_module_path(entry_point: "EntryPoint") -> str:
-    """Return the module named by ``entry_point``'s value, without its object part (``mod:obj`` → ``mod``)."""
+    """Return the module named by the entry point's value, without its object part (mod:obj gives mod)."""
     return entry_point.value.partition(":")[0]
 
 
@@ -85,12 +84,12 @@ def is_first_party_module(module_path: str) -> bool:
 
 
 def is_trusted_entry_point(entry_point: "EntryPoint", dist: "Distribution") -> bool:
-    """Return whether ``entry_point`` may be loaded from ``dist``.
+    """Return whether entry_point may be loaded from dist.
 
     Both the declaring distribution (a FIRST_PARTY_DISTRIBUTIONS name, normalized) and the module the entry
     point resolves into (under a FIRST_PARTY_MODULE_PREFIXES prefix) must be trusted. The module-path check is
     the stronger guard: a distribution name is self-declared metadata and can be spoofed, while code outside
-    the family's namespaces cannot be part of its distributions. Use this before ``entry_point.load()``.
+    the family's namespaces cannot be part of its distributions. Use this before entry_point.load().
     """
     return distribution_name(dist) in FIRST_PARTY_DISTRIBUTIONS and is_first_party_module(
         entry_point_module_path(entry_point)
@@ -98,9 +97,9 @@ def is_trusted_entry_point(entry_point: "EntryPoint", dist: "Distribution") -> b
 
 
 def entry_points_with_distributions(group: str) -> list[tuple["EntryPoint", "Distribution"]]:
-    """Return the entry points of ``group`` with their distributions, in ``sys.path`` order.
+    """Return the entry points of group with their distributions, in sys.path order.
 
-    Like ``importlib.metadata.entry_points()``, a distribution installed twice counts once: the first on the path.
+    Like importlib.metadata.entry_points(), a distribution installed twice counts once: the first on the path.
     Reads only metadata; no entry point is loaded.
     """
     # Imported lazily: IAST drops importlib.metadata after boot, for gevent.
@@ -122,7 +121,7 @@ def entry_points_with_distributions(group: str) -> list[tuple["EntryPoint", "Dis
 
 
 def first_party_entry_points(group: str) -> list[tuple["EntryPoint", "Distribution"]]:
-    """Return the entry points of ``group`` that a first-party distribution declares, in ``sys.path`` order.
+    """Return the entry points of group that a first-party distribution declares, in sys.path order.
 
     Every other declaration is refused with a warning, whatever its group: loading an entry point runs its
     module, and the internal groups are read while ddtrace imports, so an unrelated installed distribution must
