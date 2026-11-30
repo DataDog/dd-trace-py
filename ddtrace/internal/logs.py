@@ -37,16 +37,19 @@ class AgentlessLogsHandler(LogsIntakeHandler):
         # Submitting ddtrace's own logs could feed back into themselves (e.g. send failures).
         if record.name == "ddtrace" or record.name.startswith("ddtrace."):
             return
+        super().emit(record)
+
+    def _service_and_tags(self, record: logging.LogRecord) -> tuple[str, str]:
         # Read for every record: the application can change them after startup (e.g. through
-        # `LLMObs.enable(service=...)`), and logs must keep matching the traces they correlate with.
+        # `LLMObs.enable(service=...)`), and logs must keep matching the traces they correlate
+        # with. Computed here rather than written to the handler in emit(): the threads that
+        # log emit records concurrently, and one record could pick up another's service.
         tags = dict(config.tags)
         if config.env:
             tags["env"] = config.env
         if config.version:
             tags["version"] = config.version
-        self._service = config.service or ""
-        self._ddtags = ",".join("%s:%s" % (key, value) for key, value in tags.items())
-        super().emit(record)
+        return config.service or "", ",".join("%s:%s" % (key, value) for key, value in tags.items())
 
     def _submit(self, event: dict[str, t.Any]) -> None:
         self._writer.enqueue(event)

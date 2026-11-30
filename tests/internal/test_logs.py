@@ -146,6 +146,18 @@ class TestAgentlessLogsHandler:
         assert event["service"] == "later-service"
         assert event["ddtags"] == "env:later-env,version:1.2.3"
 
+    def test_emit_does_not_write_the_per_record_service_to_the_handler(self, handler, mock_writer):
+        # The threads that log emit records concurrently, so emit() must not write the record's
+        # service to the handler: another record in flight could be tagged with it.
+        handler._service, handler._ddtags = "configured-service", "configured:tags"
+        with patched_config(service="per-record-service", env="per-record-env"):
+            self._log()
+        (event,) = mock_writer.enqueue.call_args[0]
+        assert event["service"] == "per-record-service"
+        assert event["ddtags"] == "env:per-record-env,version:1.2.3"
+        assert handler._service == "configured-service"
+        assert handler._ddtags == "configured:tags"
+
     def test_excludes_ddtrace_loggers(self, handler, mock_writer):
         self._log(logger_name="ddtrace")
         self._log(logger_name="ddtrace.internal.something")

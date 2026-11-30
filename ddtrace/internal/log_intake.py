@@ -305,14 +305,15 @@ class LogsIntakeHandler(logging.Handler):
                     kept = encoded[: self._MAX_MESSAGE_BYTES - len(_TRUNCATION_SUFFIX)]
                     message = kept.decode("utf-8", "ignore") + _TRUNCATION_SUFFIX
 
+            service, ddtags = self._service_and_tags(record)
             self._submit(
                 {
                     "date": int(record.created * 1000),
                     "ddsource": "python",
-                    "ddtags": self._ddtags,
+                    "ddtags": ddtags,
                     "hostname": self._hostname,
                     "message": message,
-                    "service": self._service,
+                    "service": service,
                     "status": record.levelname.lower(),
                     # Injected by the logging integration when the record is created (DD_LOGS_INJECTION),
                     # but an application can also pass them, as any object, through `extra`.
@@ -322,6 +323,15 @@ class LogsIntakeHandler(logging.Handler):
             )
         except Exception:
             self.handleError(record)
+
+    def _service_and_tags(self, record: logging.LogRecord) -> tuple[str, str]:
+        """The service and ddtags to submit the record under.
+
+        Called once per record from emit(), which threads that log run concurrently: subclasses
+        whose service or tags can change compute them here instead of writing them to the
+        handler, where one record could pick up another's.
+        """
+        return self._service, self._ddtags
 
     def _submit(self, event: dict[str, t.Any]) -> None:
         raise NotImplementedError
