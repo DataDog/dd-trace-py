@@ -289,6 +289,57 @@ def test_load_products_no_dist_attribute_untrusted_module():
     assert "evil" not in manager.__products__
 
 
+class _StrictMetadata(dict[str, str]):
+    """Package metadata as importlib_metadata 8 serves it: indexing a missing key raises KeyError."""
+
+    def __getitem__(self, key):
+        if key not in self:
+            raise KeyError(key)
+        return super().__getitem__(key)
+
+
+class _CountingDist:
+    """A distribution that counts metadata reads: the stdlib re-reads and re-parses the file on each one."""
+
+    def __init__(self, metadata):
+        self._metadata = metadata
+        self.reads = 0
+
+    @property
+    def metadata(self):
+        self.reads += 1
+        return self._metadata
+
+
+def test_load_products_reads_dist_metadata_once():
+    """Trust checks run for every product at startup, so each reads the distribution metadata only once."""
+    product = BaseProduct()
+    ep = _make_entry_point("tracer", "ddtrace", "ddtrace._trace.product", product)
+    ep.dist = _CountingDist(_StrictMetadata(Name="ddtrace"))
+
+    manager = ProductManager()
+    manager.__products__ = {}
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+        manager._load_products()
+
+    assert "tracer" in manager.__products__
+    assert ep.dist.reads == 1
+
+
+def test_load_products_dist_metadata_without_name():
+    """Malformed metadata without a Name refuses the product rather than raising, whatever the Python version."""
+    product = BaseProduct()
+    ep = _make_entry_point("tracer", "ddtrace", "ddtrace._trace.product", product)
+    ep.dist = _CountingDist(_StrictMetadata())
+
+    manager = ProductManager()
+    manager.__products__ = {}
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+        manager._load_products()
+
+    assert "tracer" not in manager.__products__
+
+
 def test_product_manager_is_enabled():
     class DisabledProduct(BaseProduct):
         def enabled(self) -> bool:

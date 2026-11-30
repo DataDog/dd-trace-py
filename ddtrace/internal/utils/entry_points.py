@@ -67,13 +67,21 @@ def _normalize(name: str) -> str:
 
 
 def distribution_name(dist: "Distribution") -> str:
-    """Return the normalized name of ``dist`` (PEP 503), e.g. ``ddtrace-testing``."""
-    return _normalize(dist.metadata["Name"] or "")
+    """Return the PEP 503 normalized name of dist, e.g. ddtrace-testing, or "" when its metadata has none."""
+    # Check before indexing: indexing a missing key warns (DeprecationWarning, Python 3.12+) and raises KeyError
+    # from importlib_metadata 8 on. Bound once, as each dist.metadata access re-reads the file.
+    metadata = dist.metadata
+    return _normalize((metadata["Name"] if "Name" in metadata else None) or "")
 
 
 def entry_point_module_path(entry_point: "EntryPoint") -> str:
     """Return the module named by ``entry_point``'s value, without its object part (``mod:obj`` → ``mod``)."""
     return entry_point.value.partition(":")[0]
+
+
+def is_first_party_module(module_path: str) -> bool:
+    """Return whether module_path lies under one of the FIRST_PARTY_MODULE_PREFIXES namespaces."""
+    return any(module_path.startswith(prefix) for prefix in FIRST_PARTY_MODULE_PREFIXES)
 
 
 def is_trusted_entry_point(entry_point: "EntryPoint", dist: "Distribution") -> bool:
@@ -84,9 +92,8 @@ def is_trusted_entry_point(entry_point: "EntryPoint", dist: "Distribution") -> b
     the stronger guard: a distribution name is self-declared metadata and can be spoofed, while code outside
     the family's namespaces cannot be part of its distributions. Use this before ``entry_point.load()``.
     """
-    module_path = entry_point_module_path(entry_point)
-    return distribution_name(dist) in FIRST_PARTY_DISTRIBUTIONS and any(
-        module_path.startswith(prefix) for prefix in FIRST_PARTY_MODULE_PREFIXES
+    return distribution_name(dist) in FIRST_PARTY_DISTRIBUTIONS and is_first_party_module(
+        entry_point_module_path(entry_point)
     )
 
 

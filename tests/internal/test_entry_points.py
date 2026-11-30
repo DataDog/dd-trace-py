@@ -9,6 +9,7 @@ from ddtrace.internal.utils.entry_points import distribution_name
 from ddtrace.internal.utils.entry_points import entry_point_module_path
 from ddtrace.internal.utils.entry_points import entry_points_with_distributions
 from ddtrace.internal.utils.entry_points import first_party_entry_points
+from ddtrace.internal.utils.entry_points import is_first_party_module
 from ddtrace.internal.utils.entry_points import is_trusted_entry_point
 
 
@@ -37,6 +38,19 @@ def test_distribution_name_is_normalized(raw, expected):
 def test_distribution_name_without_name():
     class _Dist:
         metadata = {"Name": None}
+
+    assert distribution_name(_Dist()) == ""
+
+
+def test_distribution_name_when_metadata_has_no_name_key():
+    """importlib_metadata 8 raises KeyError when indexing a missing key; a missing name is still just ""."""
+
+    class _StrictMetadata(dict[str, str]):
+        def __getitem__(self, key):
+            raise KeyError(key)
+
+    class _Dist:
+        metadata = _StrictMetadata()
 
     assert distribution_name(_Dist()) == ""
 
@@ -88,6 +102,20 @@ def test_is_trusted_entry_point(dist_name, value, expected):
     entry_point = _FakeEntryPoint("ep", value)
 
     assert is_trusted_entry_point(entry_point, _FakeDist(dist_name)) is expected
+
+
+@pytest.mark.parametrize(
+    "module_path, expected",
+    [
+        ("ddtrace.internal.product", True),
+        ("_ddtrace_testing.provider", True),
+        ("ddtrace", False),  # a prefix needs a submodule, as before the split
+        ("ddtracefoo.provider", False),
+        ("evil_module.ddtrace.provider", False),
+    ],
+)
+def test_is_first_party_module(module_path, expected):
+    assert is_first_party_module(module_path) is expected
 
 
 def test_module_prefixes_end_with_the_separator():

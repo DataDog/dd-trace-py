@@ -4,8 +4,9 @@ import typing as t
 from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils.entry_points import FIRST_PARTY_DISTRIBUTIONS
-from ddtrace.internal.utils.entry_points import FIRST_PARTY_MODULE_PREFIXES
 from ddtrace.internal.utils.entry_points import distribution_name
+from ddtrace.internal.utils.entry_points import entry_point_module_path
+from ddtrace.internal.utils.entry_points import is_first_party_module
 
 
 log = get_logger(__name__)
@@ -37,23 +38,19 @@ def is_trusted(plugin: t.Any) -> bool:
     # and can be spoofed. The module path check is the stronger guard: a
     # plugin whose code does not live under a first-party namespace cannot be
     # part of those distributions.
-    module_path, _, _ = plugin.value.partition(":")
-    # dist may be absent on Python < 3.10 with the legacy entry_points() API;
-    # in that case skip the dist check and rely solely on the module path. A
-    # dist name that is explicitly None (malformed metadata) is treated as
-    # untrusted.
+    module_path = entry_point_module_path(plugin)
+    trusted_module = is_first_party_module(module_path)
+    # The legacy entry_points() API of Python < 3.10 gives no dist (the
+    # attribute is absent or None): rely solely on the module path then.
     dist = getattr(plugin, "dist", None)
-    # Three cases:
-    #  - dist attribute absent (Python < 3.10): no dist info, skip dist check
-    #  - dist is None: no dist info available, skip dist check
-    #  - dist present and not None: check Name; None Name means malformed metadata → reject
     dist_name: t.Optional[str] = None
-    if not hasattr(plugin, "dist") or dist is None:
+    if dist is None:
         trusted_dist = True
     else:
-        dist_name = dist.metadata["Name"]
-        trusted_dist = dist_name is not None and distribution_name(dist) in FIRST_PARTY_DISTRIBUTIONS
-    trusted_module = any(module_path.startswith(p) for p in FIRST_PARTY_MODULE_PREFIXES)
+        # Read the metadata once: Distribution.metadata parses the file on
+        # every access. A missing name (malformed metadata) is untrusted.
+        dist_name = distribution_name(dist)
+        trusted_dist = dist_name in FIRST_PARTY_DISTRIBUTIONS
     if not (trusted_dist and trusted_module):
         log.warning(
             "Refusing to load %s plugin '%s' from untrusted distribution '%s' (module: %s)",
