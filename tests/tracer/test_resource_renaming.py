@@ -46,6 +46,7 @@ class TestResourceRenaming:
             ("short", "short"),
             ("xyz123", "xyz123"),
             ("with%special\nchars", "with%special\nchars"),
+            ("with\nspecial%chars", "with\nspecial%chars"),
             ("a" * 25 + "\n", "a" * 25 + "\n"),
         ],
     )
