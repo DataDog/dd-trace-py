@@ -101,7 +101,7 @@ writers and registers no hooks until the application takes those steps.
 
     tracking = create_datadog_tracking_hooks()
     tracking.initialize()
-    provider = DataDogCoreProvider(configuration, hooks=tracking.hooks)
+    provider = DatadogCoreProvider(configuration, hooks=tracking.hooks)
     api.set_provider(provider)
     try:
         enabled = api.get_client().get_boolean_value("checkout-enabled", False, context)
