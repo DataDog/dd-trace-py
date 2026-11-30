@@ -13,9 +13,25 @@ from types import SimpleNamespace
 import pytest
 
 from ddtrace.contrib.internal.openai import _realtime
-from ddtrace.contrib.internal.openai._realtime import _RealtimeState
-from ddtrace.llmobs._integrations.audio_utils import g711_to_pcm16
-from ddtrace.llmobs._integrations.audio_utils import pcm16_to_wav
+from ddtrace.llmobs._integrations import openai_realtime
+from ddtrace.llmobs._integrations.openai_realtime import _RealtimeState
+from ddtrace.llmobs._integrations.utils import g711_to_pcm16
+from ddtrace.llmobs._integrations.utils import pcm16_to_wav
+
+
+def test_realtime_transport_observes_legacy_observer_once():
+    observed = []
+
+    def receive(event):
+        observed.append(event)
+        if len(observed) > 1:
+            raise AssertionError("legacy observer was called again")
+        return False
+
+    connection = SimpleNamespace(_dd_realtime_state=SimpleNamespace(on_client_event=receive))
+    event = {"type": "response.cancel"}
+    assert _realtime.patched_send(lambda event: "sent", connection, (event,), {}) == "sent"
+    assert observed == [event]
 
 
 try:
@@ -644,7 +660,7 @@ def test_realtime_usage_named_counts(value):
                 )
             }
         )
-    assert _realtime._usage_metrics({"input_tokens": 4, "output_tokens": 6, **details}) == expected
+    assert openai_realtime._usage_metrics({"input_tokens": 4, "output_tokens": 6, **details}) == expected
 
 
 @pytest.mark.parametrize(
@@ -831,7 +847,7 @@ def test_realtime_state_user_speech_anchored_on_vad_onset(monkeypatch):
     lead-in is trimmed off the captured audio too, so the clip covers the window the span reports.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -862,7 +878,7 @@ def test_realtime_state_consecutive_turns_do_not_overlap(monkeypatch):
     user speech spanned the whole of turn N's agent response.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -902,7 +918,7 @@ def test_realtime_state_barge_in_windows_still_overlap(monkeypatch):
     hear the agent over their own speech and the reported overlap is the true one.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -931,7 +947,7 @@ def test_realtime_state_segment_keeps_the_format_its_audio_arrived_under(monkeyp
     overstate the agent-speech window six-fold.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -969,7 +985,7 @@ def test_realtime_state_truncation_caps_agent_speech_to_what_was_heard(monkeypat
     before, which is why the first interruption of a connection is still reported untruncated.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -1010,7 +1026,7 @@ def test_realtime_state_held_turn_submitted_when_playback_ends(monkeypatch):
     without waiting for the next turn or for close - and with its audio intact.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -1040,7 +1056,7 @@ def test_realtime_state_no_hold_for_clients_that_never_truncate(monkeypatch):
     response.done as before - it pays none of the holding cost.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -1062,8 +1078,8 @@ def test_realtime_state_park_deadline_is_capped(monkeypatch):
     does it early, so capping the wait costs almost no real truncations.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime, "_PARK_MAX_NS", 2 * 1_000_000_000)  # 2 s, vs a 30 s response
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime, "_PARK_MAX_NS", 2 * 1_000_000_000)  # 2 s, vs a 30 s response
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -1093,7 +1109,7 @@ def test_realtime_state_user_speech_falls_back_to_first_append_without_vad(monke
     user talks, so the first buffered chunk is the onset and nothing is trimmed.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -1135,10 +1151,10 @@ def test_realtime_state_long_lead_in_does_not_discard_the_users_speech(monkeypat
     surfaces nothing but an `[audio]` marker.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     # 300 ms of lead-in is 14400 bytes at 48 B/ms, so a 12000-byte cap trips before the onset while
     # still leaving room for the 200 ms of speech (9600 bytes) that follows.
-    monkeypatch.setattr(_realtime, "_AUDIO_ACCUM_MAX_BYTES", 12_000)
+    monkeypatch.setattr(openai_realtime, "_AUDIO_ACCUM_MAX_BYTES", 12_000)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
@@ -1169,7 +1185,7 @@ def test_realtime_decoded_b64_len_is_exact(raw_len):
     timeline and lands the cut on an odd byte, splitting a sample.
     """
     raw = b"\x01\x02" * (raw_len // 2) + b"\x03" * (raw_len % 2)
-    assert _realtime._decoded_b64_len(_b64(raw)) == raw_len
+    assert openai_realtime._decoded_b64_len(_b64(raw)) == raw_len
 
 
 def test_realtime_state_trim_leading_keeps_the_byte_cap_consistent():
@@ -1178,13 +1194,13 @@ def test_realtime_state_trim_leading_keeps_the_byte_cap_consistent():
     The trim drops whole chunks, so a cap tracked by subtraction drifts from the surviving chunks
     whenever `append` has already freed them.
     """
-    accumulator = _realtime._AudioAccumulator()
+    accumulator = openai_realtime._AudioAccumulator()
     for _ in range(10):
         accumulator.append(_b64(b"\x01\x02" * 240))  # 480 bytes each
     accumulator.trim_leading(480 * 3)
 
     assert len(accumulator.chunks) == 7
-    assert accumulator._bytes == sum(_realtime._decoded_b64_len(c) for c in accumulator.chunks)
+    assert accumulator._bytes == sum(openai_realtime._decoded_b64_len(c) for c in accumulator.chunks)
     assert not accumulator.oversize
 
 
@@ -1197,7 +1213,7 @@ def test_realtime_state_input_buffer_clock_survives_a_late_session_format(monkey
     that followed rather than just the first.
     """
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     mic = _Mic(state, clock)
 
@@ -1729,8 +1745,8 @@ def test_realtime_patch_and_unpatch(openai):
 @pytest.fixture
 def barge_state(monkeypatch):
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "monotonic_ns", clock)
     integration, state = _new_state(barge_in=True)
     session = _session_created(transcription=False)
     session.session.audio.input.turn_detection = _ns(type="server_vad", interrupt_response=True)
@@ -1920,7 +1936,7 @@ def test_realtime_barge_in_invalid_cutoff(barge_state, cutoff):
 
 def test_realtime_barge_in_retention_budget_does_not_claim_zero(barge_state, monkeypatch):
     integration, state, clock = barge_state
-    monkeypatch.setattr(_realtime, "_BARGE_IN_MAX_WAIT_NS", 100_000_000)
+    monkeypatch.setattr(openai_realtime, "_BARGE_IN_MAX_WAIT_NS", 100_000_000)
     _barge_response(state, clock)
     clock.advance_ms(1500)  # Processing resumes after both budget and estimated playback end.
     state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(b"\x00\x00")})
@@ -1929,7 +1945,7 @@ def test_realtime_barge_in_retention_budget_does_not_claim_zero(barge_state, mon
 
 def test_realtime_barge_in_turn_capacity_marks_eviction_incomplete(barge_state, monkeypatch):
     integration, state, clock = barge_state
-    monkeypatch.setattr(_realtime, "_BARGE_IN_MAX_TURNS", 1)
+    monkeypatch.setattr(openai_realtime, "_BARGE_IN_MAX_TURNS", 1)
     _barge_response(state, clock, "r1", audio_ms=6000)
     _barge_response(state, clock, "r2", audio_ms=6000)
     assert len(state._playing) == 1
@@ -1938,7 +1954,7 @@ def test_realtime_barge_in_turn_capacity_marks_eviction_incomplete(barge_state, 
 
 def test_realtime_barge_in_marker_cap_preserves_count(barge_state, monkeypatch):
     integration, state, clock = barge_state
-    monkeypatch.setattr(_realtime, "_BARGE_IN_MAX_MARKERS", 0)
+    monkeypatch.setattr(openai_realtime, "_BARGE_IN_MAX_MARKERS", 0)
     _barge_response(state, clock)
     for event_id in ("one", "two"):
         _barge_speech(state, event_id)
@@ -1974,7 +1990,7 @@ def test_realtime_barge_in_session_change_invalidates_observation(barge_state):
 
 def test_realtime_barge_in_audio_retention_independent(barge_state, monkeypatch):
     integration, state, clock = barge_state
-    monkeypatch.setattr(_realtime, "_AUDIO_ACCUM_MAX_BYTES", 2)
+    monkeypatch.setattr(openai_realtime, "_AUDIO_ACCUM_MAX_BYTES", 2)
     _barge_response(state, clock)
     _barge_speech(state)
     _truncate(state, "r1", 0)
@@ -1984,7 +2000,7 @@ def test_realtime_barge_in_audio_retention_independent(barge_state, monkeypatch)
 
 def test_realtime_barge_in_marker_byte_budget(barge_state, monkeypatch):
     integration, state, clock = barge_state
-    monkeypatch.setattr(_realtime, "_BARGE_IN_MAX_MARKER_BYTES", 200)
+    monkeypatch.setattr(openai_realtime, "_BARGE_IN_MAX_MARKER_BYTES", 200)
     _barge_response(state, clock)
     _barge_speech(state)
     clock.advance_ms(1300)
@@ -2198,8 +2214,8 @@ def test_realtime_barge_in_sync_connection(openai, openai_llmobs, test_spans, mo
 
     monkeypatch.setitem(config.openai, "_realtime_barge_in_enabled", True)
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "monotonic_ns", clock)
     socket = _FakeWebSocket(_barge_connection_messages())
     conn = RealtimeConnection(socket)
     provider, base_url, late_provider, expected_provider = realtime_provider_case
@@ -2237,8 +2253,8 @@ async def test_realtime_barge_in_async_connection(
 
     monkeypatch.setitem(config.openai, "_realtime_barge_in_enabled", True)
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "monotonic_ns", clock)
     socket = _FakeAsyncWebSocket(_barge_connection_messages())
     conn = AsyncRealtimeConnection(socket)
     provider, base_url, late_provider, expected_provider = realtime_provider_case
@@ -2475,7 +2491,7 @@ def test_realtime_barge_in_final_metadata_envelope_budget(barge_state, multipart
     state.on_server_event(_ns(type="conversation.item.truncated", item_id=item_id, content_index=0, audio_end_ms=100))
     root = _barge_roots(integration)[0]
     assert root["metrics"] == {"barge_in_count": 1}
-    assert len(json.dumps(root["metadata"]).encode("utf-8")) <= _realtime._BARGE_IN_MAX_MARKER_BYTES
+    assert len(json.dumps(root["metadata"]).encode("utf-8")) <= openai_realtime._BARGE_IN_MAX_MARKER_BYTES
     assert root["metadata"]["voice_barge_in"]["events_truncated"] is True
 
 
@@ -2509,8 +2525,8 @@ def test_realtime_blocked_finish_allows_input_observation(monkeypatch, barge_in)
     from threading import Event
 
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "monotonic_ns", clock)
     integration, state = _new_state(barge_in=barge_in)
     session = _session_created(transcription=False)
     session.session.audio.input.turn_detection = _ns(type="server_vad", interrupt_response=True)
@@ -2568,15 +2584,25 @@ def reconnect_errors(monkeypatch):
     import sys
     from types import ModuleType
 
-    class ConnectionClosedError(Exception):
-        def __init__(self, *args):
-            self.rcvd = None
+    class ConnectionClosed(Exception):
+        def __init__(self, rcvd=None, sent=None, rcvd_then_sent=None):
+            super().__init__(rcvd, sent)
+            self.rcvd = rcvd
+            self.sent = sent
+            self.rcvd_then_sent = rcvd_then_sent
 
-    class ConnectionClosedOK(Exception):
+    class ConnectionClosedError(ConnectionClosed):
         pass
+
+    class ConnectionClosedOK(ConnectionClosed):
+        def __init__(self, rcvd=None, sent=None, rcvd_then_sent=None):
+            # A clean EOF has a normal close frame; current SDKs inspect its code.
+            normal = SimpleNamespace(code=1000, reason="")
+            super().__init__(rcvd or normal, sent or normal, rcvd_then_sent)
 
     package = ModuleType("websockets")
     errors = ModuleType("websockets.exceptions")
+    errors.ConnectionClosed = ConnectionClosed
     errors.ConnectionClosedError = ConnectionClosedError
     errors.ConnectionClosedOK = ConnectionClosedOK
     package.exceptions = errors
@@ -2768,7 +2794,7 @@ def test_realtime_barge_in_send_failure_after_ack_keeps_newer_settings(barge_sta
 
 def test_realtime_barge_in_settings_capacity_does_not_fabricate_zero(barge_state, monkeypatch):
     integration, state, clock = barge_state
-    monkeypatch.setattr(_realtime, "_BARGE_IN_MAX_TURNS", 1)
+    monkeypatch.setattr(openai_realtime, "_BARGE_IN_MAX_TURNS", 1)
     state.on_client_event(_settings_update("a"))
     state.on_client_event(_settings_update("b"))
     _settings_ack(state)
@@ -3041,8 +3067,8 @@ def test_realtime_corrective_initial_sync_manager_prompt(
 
     monkeypatch.setitem(config.openai, "_realtime_barge_in_enabled", True)
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "monotonic_ns", clock)
     manager = openai.OpenAI().realtime.connect(model="gpt-realtime")
     if not hasattr(manager, "send") or not hasattr(manager, "_connect_ws"):
         pytest.skip("SDK has no manager queue-before-entry API")
@@ -3070,8 +3096,8 @@ async def test_realtime_corrective_initial_async_manager_prompt(
 
     monkeypatch.setitem(config.openai, "_realtime_barge_in_enabled", True)
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "monotonic_ns", clock)
     manager = openai.AsyncOpenAI().realtime.connect(model="gpt-realtime")
     if not hasattr(manager, "send") or not hasattr(manager, "_connect_ws"):
         pytest.skip("SDK has no manager queue-before-entry API")
@@ -3173,8 +3199,8 @@ def test_realtime_final_sync_reconnect_preserves_queued_input(
 
     ConnectionClosedError, _ = reconnect_errors
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "monotonic_ns", clock)
 
     class BrokenSocket(_FakeWebSocket):
         def recv(self, decode=False):
@@ -3236,8 +3262,8 @@ async def test_realtime_final_async_reconnect_preserves_queued_input(
 
     ConnectionClosedError, _ = reconnect_errors
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "monotonic_ns", clock)
 
     class BrokenSocket(_FakeAsyncWebSocket):
         async def recv(self, decode=False):
@@ -3304,8 +3330,8 @@ def test_realtime_final_turn_creation_restores_caller_context(
 
     monkeypatch.setitem(config.openai, "_realtime_barge_in_enabled", True)
     clock = _Clock()
-    monkeypatch.setattr(_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(_realtime.time, "monotonic_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime.time, "monotonic_ns", clock)
 
     def active_id():
         try:

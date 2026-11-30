@@ -4,6 +4,11 @@ The experimental interruption observer is opt-in through the private integration
 setting `config.openai["_realtime_barge_in_enabled"] = True`. It is disabled by
 default and introduces no new environment variable or provider calls.
 
+The state machine and this private setting are owned by
+`ddtrace.llmobs._integrations.openai_realtime`. The contrib transport hands the
+connection to a product observer through the shared Realtime session event. It
+retains only bounded transport recovery data and does not import LLMObs.
+
 With acknowledged server VAD allowing interruptions, the observer retains an
 audio-producing turn through its estimated playback window, including the first
 turn after connection. Generation end remains the model-work end. State is bounded

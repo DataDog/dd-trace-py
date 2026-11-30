@@ -20,6 +20,7 @@ from ddtrace.aiguard._streaming import _is_async_traced_stream
 from ddtrace.aiguard._streaming import _is_plain_stream
 from ddtrace.aiguard._streaming import _is_traced_stream
 from ddtrace.aiguard._streaming import _stream_analysis_enabled
+from ddtrace.aiguard._streaming import _traced_stream_request_kwargs
 from ddtrace.aiguard.integrations._anthropic import _anthropic_messages_create_after
 from ddtrace.aiguard.integrations._anthropic import _anthropic_messages_create_before
 from ddtrace.aiguard.integrations._anthropic_mcp import install_anthropic_mcp
@@ -35,6 +36,8 @@ from ddtrace.aiguard.integrations._langchain import _langchain_patch
 from ddtrace.aiguard.integrations._langchain import _langchain_stream_finally
 from ddtrace.aiguard.integrations._langchain import _langchain_stream_started
 from ddtrace.aiguard.integrations._langchain import _langchain_unpatch
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_call_tool_before
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_invoke_tool_before
 from ddtrace.aiguard.integrations._openai_chat import _openai_chat_completion_after
 from ddtrace.aiguard.integrations._openai_chat import _openai_chat_completion_before
 from ddtrace.aiguard.integrations._openai_responses import _openai_response_create_after
@@ -63,6 +66,7 @@ def ai_guard_listen() -> None:
     client = new_ai_guard_client()
     _langchain_listen(client)
     _openai_listen(client)
+    _openai_agents_listen(client)
     _anthropic_listen(client)
     core.on("set_http_meta_for_asm", _on_set_http_meta_for_ai_guard)
 
@@ -128,6 +132,15 @@ def _openai_listen(client: AIGuardClient) -> None:
     core.on("openai.responses.create.after", partial(_openai_response_create_after, client))
     core.on("openai.patch", partial(_install_openai_wrappers, client))
     core.on("openai.unpatch", _uninstall_openai_wrappers)
+
+
+def _openai_agents_listen(client: AIGuardClient) -> None:
+    # openai-agents MCP server tools run whatever the model provider, so only DD_AI_GUARD_MCP_ENABLED
+    # gates them. Without listeners the contrib dispatches nothing, so disabled MCP costs no thread hop.
+    if not aiguard_config._ai_guard_mcp_enabled:
+        return
+    core.on("openai_agents.mcp.invoke_tool.before", partial(_openai_agents_mcp_invoke_tool_before, client))
+    core.on("openai_agents.mcp.call_tool.before", partial(_openai_agents_mcp_call_tool_before, client))
 
 
 def _with_listed_tools(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -435,9 +448,11 @@ def _install_anthropic_wrappers(client: AIGuardClient) -> None:
         result = func(*args, **kwargs)
         if not _is_traced_stream(result):
             return result
+        # The contrib's kwargs, which the before-hook listed; these wrapper kwargs can hold exhausted iterators.
+        request_kwargs = _traced_stream_request_kwargs(result, kwargs)
 
         def evaluate(resp: Any) -> Any:
-            return _anthropic_messages_create_after(client, kwargs, resp)
+            return _anthropic_messages_create_after(client, request_kwargs, resp)
 
         if _is_async_traced_stream(result):
             return BufferedAIGuardAsyncStream(result, reconstruct=reconstruct_anthropic, evaluate=evaluate)
@@ -447,9 +462,11 @@ def _install_anthropic_wrappers(client: AIGuardClient) -> None:
         result = await func(*args, **kwargs)
         if not _is_traced_stream(result):
             return result
+        # The contrib's kwargs, which the before-hook listed; these wrapper kwargs can hold exhausted iterators.
+        request_kwargs = _traced_stream_request_kwargs(result, kwargs)
 
         def evaluate(resp: Any) -> Any:
-            return _anthropic_messages_create_after(client, kwargs, resp)
+            return _anthropic_messages_create_after(client, request_kwargs, resp)
 
         return BufferedAIGuardAsyncStream(result, reconstruct=reconstruct_anthropic, evaluate=evaluate)
 
