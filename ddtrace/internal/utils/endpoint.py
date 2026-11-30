@@ -26,7 +26,7 @@ class SimplifiedEndpointComputer:
         self._INT_ID_RE = re.compile(r"^(?=.*[0-9].*)[0-9._-]{3,}$")
         self._HEX_RE = re.compile(r"^(?=.*[0-9].*)[A-Fa-f0-9]{6,}$")
         self._HEX_ID_RE = re.compile(r"^(?=.*[0-9].*)[A-Fa-f0-9._-]{6,}$")
-        self._STR_RE = re.compile(r"^(.{20,}|.*[%&'()*+,:=@].*)$")
+        self._STR_RE = re.compile(r"^(?:.{20,}|[^%&'()*+,:=@\n]*[%&'()*+,:=@].*)$")
 
     def _compute_simplified_endpoint_path_element(self, elem: str) -> str:
         """Applies the parameter replacement rules to a single path element."""

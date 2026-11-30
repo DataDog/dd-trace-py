@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    tracing: Fixes excessive CPU usage when computing the endpoint of some requests with long URL path segments.
