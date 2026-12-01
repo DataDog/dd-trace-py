@@ -5,19 +5,19 @@ import aiomysql
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.events import DatabaseOperationEvent
+from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace.contrib import trace_utils
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
-from ddtrace.internal.database import DatabaseQueryAdapter
-from ddtrace.internal.database import configure_database
+from ddtrace.internal.core.database import DatabaseQueryAdapter
+from ddtrace.internal.core.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.database import DbQueryEvent
+from ddtrace.internal.core.database import configure_database
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name

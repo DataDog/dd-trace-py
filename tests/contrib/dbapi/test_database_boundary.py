@@ -6,8 +6,8 @@ import pytest
 
 from ddtrace.contrib import dbapi
 from ddtrace.internal import core
-from ddtrace.internal.database import DatabaseQueryAdapter
-from ddtrace.internal.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.database import DatabaseQueryAdapter
+from ddtrace.internal.core.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.propagation import _database_monitoring as dbm
@@ -126,7 +126,7 @@ import importlib.abc
 import sqlite3
 import sys
 from ddtrace.internal import integration_hooks
-from ddtrace.internal.database import DatabaseQueryAdapter
+from ddtrace.internal.core.database import DatabaseQueryAdapter
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace import config
 
@@ -150,17 +150,9 @@ conn.close()
     assert status == 0, (out, err)
 
 
-def test_database_contracts_keep_legacy_identity_and_dependency_direction():
-    from ddtrace._trace import events as tracing
-    from ddtrace.contrib._events import dbapi as legacy
-    from ddtrace.internal import database
-
-    for name in ("DatabaseOperationEvent", "DatabaseResultEvent"):
-        assert getattr(legacy, name) is getattr(tracing, name)
-    for name in ("DatabaseQueryPrepareEvent", "DbQueryEvent"):
-        assert getattr(legacy, name) is getattr(database, name)
+def test_database_contracts_preserve_dependency_direction():
     root = Path(__file__).resolve().parents[3] / "ddtrace"
-    paths = [root / "internal/database.py", root / "_trace/subscribers/database.py"]
+    paths = [root / "internal/core/database.py", root / "_trace/subscribers/database.py"]
     paths.extend(
         root / f"contrib/internal/{name}/patch.py"
         for name in ("aiomysql", "asyncpg", "mysql", "mysqldb", "psycopg", "pymongo", "pymysql")

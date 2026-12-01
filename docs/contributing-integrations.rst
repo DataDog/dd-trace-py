@@ -110,8 +110,8 @@ result metadata such as driver query IDs.
 
 Tracing owns ``DatabaseOperationEvent`` and ``DatabaseResultEvent`` in
 ``ddtrace._trace.events``. Shared query events and ``DatabaseQueryAdapter`` live in
-``ddtrace.internal.database``; ``ddtrace.contrib._events.dbapi`` preserves the
-existing event import paths.
+``ddtrace.internal.core.database``. Import these contracts directly from their
+owning modules.
 Integrations declare a ``_query_adapter`` with the query argument position/name
 and, when needed, a driver-specific comment application function. The adapter
 owns bytes, composable queries, and command mutation; it contains no DBM settings

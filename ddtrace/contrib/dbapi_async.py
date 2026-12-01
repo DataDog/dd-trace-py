@@ -3,8 +3,8 @@ from typing import Any
 from typing import Callable
 
 from ddtrace import config
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value

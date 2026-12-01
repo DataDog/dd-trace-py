@@ -2,8 +2,8 @@ import pymongo
 
 from ddtrace import config
 from ddtrace.internal import integration_hooks
-from ddtrace.internal.database import DatabaseQueryAdapter
-from ddtrace.internal.database import configure_database
+from ddtrace.internal.core.database import DatabaseQueryAdapter
+from ddtrace.internal.core.database import configure_database
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._config import _get_config
 from ddtrace.internal.utils.formats import asbool

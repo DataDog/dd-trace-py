@@ -13,13 +13,13 @@ from typing import cast
 import wrapt
 
 from ddtrace import config
+from ddtrace._trace.events import DatabaseOperationEvent
+from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace._trace.pin import Pin
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.internal import core
-from ddtrace.internal.database import configure_database
+from ddtrace.internal.core.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.database import DbQueryEvent
+from ddtrace.internal.core.database import configure_database
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils import ArgumentError

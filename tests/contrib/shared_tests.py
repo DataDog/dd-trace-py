@@ -1,5 +1,5 @@
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.database import DbQueryEvent
 from tests.utils import TracerSpanContainer
 
 

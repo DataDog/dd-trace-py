@@ -88,6 +88,9 @@ gets extended to add support for additional features.
 
 ## Shared tracing event contracts
 
+Shared database query events and query adapters live in `ddtrace.internal.core.database`.
+Database operation and result events remain tracing-owned in `ddtrace._trace.events`.
+
 Product-neutral HTTP event definitions live in `ddtrace.internal.core.http`, synchronous
 exception notifications in `ddtrace.internal.core.exception`, and span lifecycle listener
 contracts in `ddtrace.internal.core.span_lifecycle`. The web

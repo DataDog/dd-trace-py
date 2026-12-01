@@ -1,8 +1,8 @@
 import wrapt
 
 from ddtrace import config
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
+from ddtrace._trace.events import DatabaseOperationEvent
+from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
 from ddtrace.contrib.internal.trace_utils import unwrap

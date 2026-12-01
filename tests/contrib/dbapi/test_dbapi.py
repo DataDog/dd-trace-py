@@ -1,15 +1,15 @@
 import mock
 import pytest
 
+from ddtrace._trace.events import DatabaseOperationEvent
+from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace._trace.subscribers.database import DatabaseTracingSubscriber
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
 from ddtrace.contrib.dbapi import FetchTracedCursor
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.span_bus import find_span_on_context

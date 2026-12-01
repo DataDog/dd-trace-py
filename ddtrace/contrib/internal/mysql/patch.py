@@ -13,8 +13,8 @@ from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
-from ddtrace.internal.database import DatabaseQueryAdapter
-from ddtrace.internal.database import configure_database
+from ddtrace.internal.core.database import DatabaseQueryAdapter
+from ddtrace.internal.core.database import configure_database
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env
