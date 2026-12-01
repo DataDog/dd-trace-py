@@ -108,16 +108,15 @@ def _describe_error(error: BaseException) -> str:
 def with_evaluator_capabilities(url: str) -> str:
     """Return ``url`` with the capability query parameters the loaded evaluator supports.
 
-    Without support, the configured query is preserved, including an explicitly
-    supplied capability parameter, as Node.js does.
+    A capability parameter already in ``url`` is replaced, so a custom URL cannot
+    advertise a feature the evaluator does not support.
     """
-    if DEPENDENT_FLAG_VARIANT_KEY_V1 not in get_evaluator_capabilities():
-        return url
     parts = urlsplit(url)
     capability_param = "cap_dependent-flags-variant-key"
     items = parts.query.split("&") if parts.query else []
     items = [item for item in items if unquote_plus(item.partition("=")[0]) != capability_param]
-    items.append(capability_param + "=v1")
+    if DEPENDENT_FLAG_VARIANT_KEY_V1 in get_evaluator_capabilities():
+        items.append(capability_param + "=v1")
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "&".join(items), parts.fragment))
 
 
