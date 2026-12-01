@@ -20,6 +20,8 @@ experiments:
         scenarios:
 
           # datastreamshooks
+          # Local aarch64: off paths 0.25-0.85 us, enabled 68-83 us. CI bare-metal runners
+          # measure 2-3x local (see tracebuffer), so ceilings keep >= 3.5x local headroom.
           - name: datastreamshooks-produce_dsm_never_enabled
             thresholds:
               - execution_time < 0.01 ms
@@ -34,7 +36,7 @@ experiments:
               - execution_time < 0.01 ms
           - name: datastreamshooks-produce_dsm_enabled
             thresholds:
-              - execution_time < 0.10 ms
+              - execution_time < 0.30 ms
           - name: datastreamshooks-consume_dsm_enabled
             thresholds:
-              - execution_time < 0.08 ms
+              - execution_time < 0.25 ms
