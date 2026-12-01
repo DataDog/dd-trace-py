@@ -32,6 +32,7 @@ from ddtrace.internal.datastreams import google_cloud_pubsub as pubsub_dsm
 from ddtrace.internal.datastreams import kombu as kombu_dsm
 from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
+from ddtrace.internal.datastreams.processor import DataStreamsCtx
 from ddtrace.internal.native import RemoteConfigCapabilities
 from ddtrace.internal.service import ServiceStatus
 from ddtrace.internal.settings._config import config
@@ -391,6 +392,31 @@ def test_rc_reenable_reuses_processor_and_context_var():
     assert data_streams_processor() is processor
     assert processor._current_context is context_var
     assert processor._dormant is False
+
+
+def test_rc_reenable_starts_new_pathway_for_context_consumed_before_disable():
+    _enable_dsm()
+    processor = data_streams_processor()
+    processor._flush_stats_with_backoff = lambda payload: None
+    long_ago = time.time() - 3600
+    processor.decode_pathway(DataStreamsCtx(processor, 12345, long_ago, long_ago).encode())
+    processor.set_checkpoint(["direction:in", "topic:rc-topic", "type:kafka"])
+
+    _disable_dsm()
+    _enable_dsm()
+
+    checkpoints = []
+    processor.on_checkpoint_creation = lambda *args, **kwargs: checkpoints.append(args)
+    produce_tags = sorted(["direction:out", "topic:rc-topic", "type:kafka"])
+    before_produce = time.time()
+    ctx = processor.set_checkpoint(produce_tags, now_sec=before_produce + 1)
+
+    assert ctx.hash == DataStreamsCtx(processor, 0, 0, 0)._compute_hash(produce_tags, 0)
+    assert ctx.pathway_start_sec >= before_produce
+    [(_, parent_hash, _, _, edge_latency_sec, pathway_latency_sec)] = checkpoints
+    assert parent_hash == 0
+    assert edge_latency_sec < 60
+    assert pathway_latency_sec < 60
 
 
 def test_rc_disable_flushes_pending_buckets_once():

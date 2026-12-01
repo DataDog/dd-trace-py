@@ -116,6 +116,8 @@ class DataStreamsProcessor(PeriodicService):
         self._enabled: bool = True
         # Set while remote config disables DSM: the flush thread keeps running but skips its work (FS-9).
         self._dormant: bool = False
+        # Bumped by go_dormant(): contexts from an older epoch predate the dormant window and start a new pathway.
+        self._epoch: int = 0
         self._agent_url = agent_url or agent_config.trace_agent_url
         self._endpoint = "/v0.1/pipeline_stats"
         self._agent_endpoint = "%s%s" % (self._agent_url, self._endpoint)
@@ -294,6 +296,7 @@ class DataStreamsProcessor(PeriodicService):
     def go_dormant(self) -> None:
         """Flush pending stats once, then make periodic flushes no-ops until wake()."""
         self._dormant = True
+        self._epoch += 1
         self._flush_pending_stats()
 
     def wake(self) -> None:
@@ -395,7 +398,7 @@ class DataStreamsProcessor(PeriodicService):
         if not now_sec:
             now_sec = time.time()
         ctx = self._current_context.get()
-        if ctx is None:
+        if ctx is None or ctx.epoch != self._epoch:
             ctx = self.new_pathway()
         else:
             ctx = copy.copy(ctx)
@@ -428,6 +431,7 @@ class DataStreamsCtx:
         self, processor: DataStreamsProcessor, hash_value: int, pathway_start_sec: float, current_edge_start_sec: float
     ) -> None:
         self.processor = processor
+        self.epoch = processor._epoch
         self.pathway_start_sec = pathway_start_sec
         self.current_edge_start_sec = current_edge_start_sec
         self.hash = hash_value
