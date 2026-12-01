@@ -11,6 +11,7 @@
 # freeze: only removing the entry can.
 
 # Package split, wave 1: moving to ddtrace-internal (DataDog/datadog-apm-python#77).
+ddtrace/internal/settings/__init__.py=7b84015b74ecbb4fc3a912ba4f13fc77daa9ad1f089ef450ed1a3dbae19f1004
 ddtrace/internal/utils/time.py=18a3934cea512100873cd56e2d517126333720f74548b488b9ed866907e6c41a
 # Package split, wave 1: moving to ddtrace-coverage (DataDog/datadog-apm-python#82).
 ddtrace/internal/coverage/__init__.py=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855

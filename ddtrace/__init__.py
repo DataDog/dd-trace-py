@@ -6,7 +6,22 @@ LOADED_MODULES = frozenset(sys.modules.keys())
 
 # Ensure we capture references to unpatched modules as early as possible
 import ddtrace.internal._unpatched  # noqa
+from .internal.settings import _supported_configurations  # noqa: E402
+from .internal.settings.env import register_supported_configurations  # noqa: E402
+
+
+# Install the bundled registry before startup code (including logging) reads configuration.
+# The shared accessor must not import the package that owns the registry.
+register_supported_configurations(
+    _supported_configurations.SUPPORTED_CONFIGURATIONS,
+    _supported_configurations.CONFIGURATION_ALIASES,
+    _supported_configurations.DEPRECATED_CONFIGURATIONS,
+    _supported_configurations.SENSITIVE_CONFIGURATIONS,
+)
+del _supported_configurations, register_supported_configurations
+
 from .internal.logger.setup import configure_ddtrace_logger  # noqa: E402
+
 
 # configure ddtrace logger before other modules log
 configure_ddtrace_logger()  # noqa: E402

@@ -12,26 +12,76 @@ Reads also honor ``CONFIGURATION_ALIASES`` from the registry: a read for a
 canonical name falls back to its registered legacy aliases if the canonical
 is unset. Aliases registered here must be pure renames (same value space) —
 translations like OTEL→DD belong in ``_otel_remapper.py`` instead.
+
+dd-trace-py owns the bundled registry and registers it before SDK startup reads
+configuration. Other packages that share this accessor must not install partial
+registries. Until the owner registers it, reads use the exact key in os.environ
+and do not validate keys. This module never discovers or imports a registry.
 """
 
+from collections.abc import Iterable
 from collections.abc import Iterator
+from collections.abc import Mapping
 from collections.abc import MutableMapping
+from collections.abc import Sequence
 import logging
 import os
+from types import MappingProxyType
+from typing import NamedTuple
 from typing import Optional
-
-from ddtrace.internal.settings._supported_configurations import CONFIGURATION_ALIASES
-from ddtrace.internal.settings._supported_configurations import DEPRECATED_CONFIGURATIONS
-from ddtrace.internal.settings._supported_configurations import SUPPORTED_CONFIGURATIONS
 
 
 # Use stdlib logging here instead of ddtrace.internal.logger.get_logger.
-# ddtrace/internal/logger.py imports ddtrace.internal.settings.env, so using
-# get_logger() would create a circular import at module-load time.
+# The ddtrace logger imports this module before it is configured.
 logger = logging.getLogger(__name__)
 
-_ALIAS_TARGETS: frozenset[str] = frozenset(alias for aliases in CONFIGURATION_ALIASES.values() for alias in aliases)
+
+class _Registry(NamedTuple):
+    supported: frozenset[str]
+    aliases: Mapping[str, tuple[str, ...]]
+    alias_targets: frozenset[str]
+    deprecated: frozenset[str]
+    sensitive: frozenset[str]
+
+
+_registry: dict[None, _Registry] = {}
 _warned_keys: set[str] = set()
+
+
+def register_supported_configurations(
+    supported: Iterable[str],
+    aliases: Mapping[str, Sequence[str]],
+    deprecated: Iterable[str],
+    sensitive: Iterable[str] = (),
+) -> bool:
+    """Install the registry once and return whether this call installed it."""
+    if _registry:
+        return False
+
+    frozen_aliases = {name: tuple(names) for name, names in aliases.items()}
+    registry = _Registry(
+        supported=frozenset(supported),
+        aliases=MappingProxyType(frozen_aliases),
+        alias_targets=frozenset(alias for names in frozen_aliases.values() for alias in names),
+        deprecated=frozenset(deprecated),
+        sensitive=frozenset(sensitive),
+    )
+    # With a fixed built-in key, setdefault publishes the fully built snapshot atomically
+    # on CPython, including free-threaded builds. There is no application lock or
+    # partially installed registry for a forked child to inherit.
+    return _registry.setdefault(None, registry) is registry
+
+
+def get_aliases(name: str) -> Sequence[str]:
+    """Return the registered legacy names for name, or an empty sequence."""
+    registry = _registry.get(None)
+    return registry.aliases.get(name, ()) if registry is not None else ()
+
+
+def is_sensitive(name: str) -> bool:
+    """Return whether name is registered as sensitive; an unknown key is not classified."""
+    registry = _registry.get(None)
+    return registry is not None and name in registry.sensitive
 
 
 def _get_env_value(key: str) -> Optional[str]:
@@ -43,22 +93,15 @@ def _get_env_value(key: str) -> Optional[str]:
     return value
 
 
-def _validate_key(key: str) -> None:
-    """Warn if a DD_*/_DD_*/OTEL_*/DATADOG_* key is not in the supported-configurations registry.
-
-    Keys that are registered aliases of a supported configuration are also accepted.
-    Each unsupported key is warned about at most once per process.
-    """
-    if not (key.startswith("DD_") or key.startswith("_DD_") or key.startswith("OTEL_") or key.startswith("DATADOG_")):
+def _validate_key(key: str, registry: Optional[_Registry]) -> None:
+    """Log unsupported or deprecated configuration names when a registry is installed."""
+    if registry is None or not key.startswith(("DD_", "_DD_", "OTEL_", "DATADOG_")) or key in _warned_keys:
         return
 
-    if key in _warned_keys:
-        return
-
-    if key not in SUPPORTED_CONFIGURATIONS and key not in _ALIAS_TARGETS:
+    if key not in registry.supported and key not in registry.alias_targets:
         _warned_keys.add(key)
         logger.debug("Unsupported Datadog configuration variable accessed: %s", key)
-    elif key in DEPRECATED_CONFIGURATIONS:
+    elif key in registry.deprecated:
         _warned_keys.add(key)
         logger.debug("Deprecated Datadog configuration variable accessed: %s", key)
 
@@ -75,16 +118,18 @@ class EnvConfig(MutableMapping[str, str]):
     """
 
     def __getitem__(self, key: str) -> str:
-        _validate_key(key)
+        registry = _registry.get(None)
+        _validate_key(key, registry)
         if (value := _get_env_value(key)) is not None:
             return value
-        for alias in CONFIGURATION_ALIASES.get(key, ()):
-            if (value := _get_env_value(alias)) is not None:
-                return value
+        if registry is not None:
+            for alias in registry.aliases.get(key, ()):
+                if (value := _get_env_value(alias)) is not None:
+                    return value
         raise KeyError(key)
 
     def __setitem__(self, key: str, value: str) -> None:
-        _validate_key(key)
+        _validate_key(key, _registry.get(None))
         os.environ[key] = value
 
     def __delitem__(self, key: str) -> None:
@@ -92,10 +137,13 @@ class EnvConfig(MutableMapping[str, str]):
 
     def __contains__(self, key: object) -> bool:
         if isinstance(key, str):
-            _validate_key(key)
+            registry = _registry.get(None)
+            _validate_key(key, registry)
             if _get_env_value(key) is not None:
                 return True
-            return any(_get_env_value(alias) is not None for alias in CONFIGURATION_ALIASES.get(key, ()))
+            return registry is not None and any(
+                _get_env_value(alias) is not None for alias in registry.aliases.get(key, ())
+            )
         return key in os.environ
 
     def __iter__(self) -> Iterator[str]:
