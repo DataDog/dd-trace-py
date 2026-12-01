@@ -708,6 +708,18 @@
                 "tested": [
                     "1.24.0"
                 ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.14",
+                        "3.15"
+                    ]
+                },
+                "supportedRange": "*",
+                "tested": [
+                    "2.4.0"
+                ]
             }
         ]
     },
@@ -741,6 +753,18 @@
                 "tested": [
                     "1.2.1",
                     "1.5.0"
+                ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.14",
+                        "3.15"
+                    ]
+                },
+                "supportedRange": ">=1.2.1",
+                "tested": [
+                    "1.7.0"
                 ]
             }
         ]
@@ -835,6 +859,18 @@
                 "tested": [
                     "1.10.1",
                     "1.24.0",
+                    "2.4.0"
+                ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.14",
+                        "3.15"
+                    ]
+                },
+                "supportedRange": ">=1.10.1",
+                "tested": [
                     "2.4.0"
                 ]
             }
@@ -2478,6 +2514,19 @@
                 "tested": [
                     "0.1.53",
                     "0.3.86",
+                    "1.8.5"
+                ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.13",
+                        "3.14",
+                        "3.15"
+                    ]
+                },
+                "supportedRange": ">=0.1",
+                "tested": [
                     "1.8.5"
                 ]
             }
