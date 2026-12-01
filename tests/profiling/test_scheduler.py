@@ -132,8 +132,8 @@ def test_rollback_start_without_worker() -> None:
     assert s.status == service.ServiceStatus.STOPPED
 
 
-def test_flush_collects_stats_before_upload() -> None:
-    """Stats must be read before upload, since upload swaps and resets them."""
+def test_flush_collects_stats_after_upload() -> None:
+    """Stats are read after upload, since upload captures them at the swap boundary."""
     call_order: list[str] = []
 
     def fake_collect():
@@ -151,9 +151,8 @@ def test_flush_collects_stats_before_upload() -> None:
     ):
         s.flush()
 
-    assert call_order == ["collect", "upload"]
+    assert call_order == ["upload", "collect"]
     mock_emit.assert_called_once()
-    # stats_json kwarg is the stats JSON collected before upload.
     assert mock_emit.call_args.kwargs["stats_json"] == '{"sample_count": 1}'
 
 

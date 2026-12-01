@@ -92,6 +92,11 @@ class ProfilerState
     NativeCallRegistry native_call_registry{};
 
     // ========================================================================
+    // Telemetry: stats JSON captured at the upload swap boundary
+    // ========================================================================
+    std::string last_upload_stats_json;
+
+    // ========================================================================
     // Upload state
     // ========================================================================
     std::mutex upload_lock{};
