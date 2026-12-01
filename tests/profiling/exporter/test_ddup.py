@@ -232,16 +232,11 @@ def test_push_span_without_span_id() -> None:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
-# Known bug: UploaderBuilder::build() validates the tags and creates the exporter before it calls
-# ddog_prof_Profile_serialize(), and serializing is the only thing that resets the profile. When validation or
-# exporter creation fails, build() returns early and the profile keeps its samples. A configuration error such as
-# a bad DD_TAGS value fails every upload the same way, so the profile grows for the life of the process.
-# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() call below into an assert.
-@pytest.mark.xfail(
-    strict=True,
-    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
-    reason="a failed upload keeps the profile, so its samples pile up into the next one",
-)
+# Known bug: UploaderBuilder::build() returns early on bad tags or an exporter error, before
+# ddog_prof_Profile_serialize() resets the profile. A configuration error such as a bad DD_TAGS value fails every
+# upload the same way, so the profile grows in memory for the life of the process and nothing is ever exported.
+# When fixed, remove this comment and the marker, and make the xfail below an assert.
+@pytest.mark.xfail(strict=True, raises=(), reason="a failed upload keeps its samples for the next profile")
 @pytest.mark.subprocess(out=None, err=None)
 def test_failed_upload_discards_its_samples() -> None:
     """Samples from a failed upload must not carry over into the next profile."""
@@ -279,15 +274,11 @@ def test_failed_upload_discards_its_samples() -> None:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
-# Known bug: ddup_upload() reports every UploaderBuilder::build() failure through a single static already_warned
-# flag. After the first failure nothing is reported again, even when a later upload fails for a different reason
-# such as a bad agent URL or a profile too large to serialize, so a profiler that has stopped exporting looks healthy.
-# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() call below into an assert.
-@pytest.mark.xfail(
-    strict=True,
-    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
-    reason="upload failures are reported once per process, so later causes are never reported",
-)
+# Known bug: ddup_upload() reports every UploaderBuilder::build() failure through one static already_warned flag, so
+# only the first failure in a process is reported. Later failures, even with a different cause such as a bad agent URL
+# or a profile too large to serialize, are silent, and a profiler that has stopped exporting looks healthy.
+# When fixed, remove this comment and the marker, and make the xfail below an assert.
+@pytest.mark.xfail(strict=True, raises=(), reason="only the first upload failure in a process is reported")
 @pytest.mark.subprocess(out=None, err=None)
 def test_each_upload_failure_is_reported() -> None:
     """Every failed upload must be reported, not only the first one in the process."""
