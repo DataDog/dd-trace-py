@@ -140,7 +140,6 @@ LATEST_NOT_TESTED = {
     "algoliasearch": "only capped versions are tested",
     "botocore": "SigV4 propagation tests fail on the latest botocore (traceparent missing from SignedHeaders)",
     "claude_agent_sdk": "PyPI deletes old releases, so unpinned locks go stale",
-    "ray": "ray tests fail on the latest ray (local_mode is no longer supported)",
     "ray_serve": "ray_serve tests fail on the latest ray",
     "vertica": "only capped versions are tested",
 }

@@ -3838,11 +3838,21 @@
                 "supportedRange": ">=2.48.0",
                 "tested": [
                     "2.48.0",
-                    "2.54.1"
+                    "2.60.1"
+                ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.14"
+                    ]
+                },
+                "supportedRange": ">=2.48.0",
+                "tested": [
+                    "2.60.1"
                 ]
             }
-        ],
-        "pinned": true
+        ]
     },
     {
         "libraryName": "ray",

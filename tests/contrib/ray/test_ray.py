@@ -38,6 +38,10 @@ RAY_SNAPSHOT_IGNORES = [
     # ignore it to make the tests pass in both environments
     "meta._dd.base_service",
     "meta._dd.hostname",
+    # Tasks and actor methods run in worker processes, which carry their own process-level tags
+    "meta._dd.tags.process",
+    "meta.language",
+    "metrics._dd.top_level",
     "metrics._dd.partial_version",
     "metrics._dd.was_long_running",
     "meta.ray.version",
@@ -76,13 +80,14 @@ def test_parse_ignored_actors_returns_actor_method_mapping():
 class TestRayIntegration(TracerTestCase):
     """Test Ray integration with actual cluster setup and job submission"""
 
-    @pytest.fixture(autouse=True, scope="class")
-    def ray_cluster(self):
+    # Ray workers are separate processes: start the cluster after the snapshot fixture so they inherit
+    # the test-session headers, and shut it down first so their spans are flushed before verification.
+    @pytest.fixture(autouse=True)
+    def ray_cluster(self, snapshot):
         with override_config("ray", dict(submission_spans=True)):
             # Configure Ray with minimal resource usage for CI
             ray.init(
                 _tracing_startup_hook="ddtrace.contrib.ray:setup_tracing",
-                local_mode=True,
                 num_cpus=1,
                 num_gpus=0,
                 object_store_memory=78643200,
@@ -91,6 +96,8 @@ class TestRayIntegration(TracerTestCase):
             )
             tracing_helper._global_is_tracing_enabled = False
             yield
+            # Workers flush their traces every second: let them do it before they are killed.
+            time.sleep(3)
             ray.shutdown()
 
     @pytest.mark.snapshot(token="tests.contrib.ray.test_ray.test_simple_task", ignores=RAY_SNAPSHOT_IGNORES)
