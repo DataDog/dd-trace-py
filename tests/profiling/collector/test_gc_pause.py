@@ -68,18 +68,25 @@ def _empty(window: Optional[_gc_pause.Window]) -> bool:
     )
 
 
+def _reset_tracker() -> None:
+    _gc_pause.stop()
+    # A failed start() or stop() leaves the callback registered but inert, and stop() skips an
+    # uninstalled tracker, so remove it here or it leaks into whichever test runs next.
+    for callback in _pause_callbacks():
+        gc.callbacks.remove(callback)
+    _gc_pause.drain()
+
+
 @pytest.fixture
 def tracker() -> Iterator[ModuleType]:
     """The extension, stopped and empty, with automatic collections off so counts are exact."""
     gc_was_enabled: bool = gc.isenabled()
     gc.disable()
-    _gc_pause.stop()
-    _gc_pause.drain()
+    _reset_tracker()
     try:
         yield _gc_pause
     finally:
-        _gc_pause.stop()
-        _gc_pause.drain()
+        _reset_tracker()
         if gc_was_enabled:
             gc.enable()
 
