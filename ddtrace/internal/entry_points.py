@@ -1,12 +1,9 @@
-from importlib.metadata import entry_points
 import typing as t
 
-from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.utils.entry_points import FIRST_PARTY_DISTRIBUTIONS
 from ddtrace.internal.utils.entry_points import distribution_name
-from ddtrace.internal.utils.entry_points import entry_point_module_path
-from ddtrace.internal.utils.entry_points import is_first_party_module
+from ddtrace.internal.utils.entry_points import entry_points_with_distributions
+from ddtrace.internal.utils.entry_points import is_trusted_entry_point
 
 
 log = get_logger(__name__)
@@ -20,44 +17,29 @@ log = get_logger(__name__)
 # guard.
 
 
-if is_at_least_py(3, 10):
-
-    def get_entry_points(group: str) -> list[t.Any]:
-        return list(entry_points(group=group))
-
-else:
-
-    def get_entry_points(group: str) -> list[t.Any]:
-        return [ep for _, eps in entry_points().items() for ep in eps if ep.group == group]
+def get_entry_points(group: str) -> list[tuple[t.Any, t.Any]]:
+    """Return the entry points of group, each with the distribution that declares it."""
+    # Each entry point is paired with its declaring distribution here, not read
+    # from EntryPoint.dist: that attribute is absent from the legacy
+    # entry_points() API of Python 3.9, the minimum we support, and a plugin
+    # must never be trusted on its module path alone.
+    return entry_points_with_distributions(group)
 
 
-def is_trusted(plugin: t.Any) -> bool:
+def is_trusted(entry_point: t.Any, dist: t.Any) -> bool:
     """Whether an entry point belongs to a first-party ddtrace distribution, logging a warning if not."""
-    # Check both the distribution name and the entry point module path. The
+    # Check both the declaring distribution and the entry point module path. The
     # distribution name check is a fast first filter, but it is self-declared
     # and can be spoofed. The module path check is the stronger guard: a
     # plugin whose code does not live under a first-party namespace cannot be
-    # part of those distributions.
-    module_path = entry_point_module_path(plugin)
-    trusted_module = is_first_party_module(module_path)
-    # The legacy entry_points() API of Python < 3.10 gives no dist (the
-    # attribute is absent or None): rely solely on the module path then.
-    dist = getattr(plugin, "dist", None)
-    dist_name: t.Optional[str] = None
-    if dist is None:
-        trusted_dist = True
-    else:
-        # Read the metadata once: Distribution.metadata parses the file on
-        # every access. A missing name (malformed metadata) is untrusted.
-        dist_name = distribution_name(dist)
-        trusted_dist = dist_name in FIRST_PARTY_DISTRIBUTIONS
-    if not (trusted_dist and trusted_module):
-        log.warning(
-            "Refusing to load %s plugin '%s' from untrusted distribution '%s' (module: %s)",
-            plugin.group,
-            plugin.name,
-            dist_name,
-            module_path,
-        )
-        return False
-    return True
+    # part of those distributions. Both must pass: neither alone is enough.
+    if is_trusted_entry_point(entry_point, dist):
+        return True
+    log.warning(
+        "Refusing to load %s plugin '%s' from untrusted distribution '%s' (module: %s)",
+        entry_point.group,
+        entry_point.name,
+        distribution_name(dist),
+        entry_point.value,
+    )
+    return False

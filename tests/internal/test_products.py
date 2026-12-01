@@ -168,13 +168,30 @@ def _make_entry_point(name, dist_name, module_path, product_obj):
     return ep
 
 
+def _pairs(*eps, dists=None):
+    """What the product lookup returns: every entry point with its declaring distribution.
+
+    EntryPoint.dist is absent from the legacy entry_points() API of Python 3.9, so the
+    distribution the entry point is paired with is what the trust check reads.
+    """
+    if dists is None:
+        dists = [ep.dist for ep in eps]
+    return list(zip(eps, dists))
+
+
+def _make_dist(name):
+    dist = MagicMock()
+    dist.metadata = {"Name": name}
+    return dist
+
+
 def test_load_products_trusted():
     product = BaseProduct()
     ep = _make_entry_point("tracer", "ddtrace", "ddtrace._trace.product", product)
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=_pairs(ep)):
         manager._load_products()
 
     assert "tracer" in manager.__products__
@@ -186,7 +203,7 @@ def test_load_products_trusted_mixed_case_dist():
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=_pairs(ep)):
         manager._load_products()
 
     assert "tracer" in manager.__products__
@@ -198,7 +215,7 @@ def test_load_products_untrusted_dist():
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=_pairs(ep)):
         manager._load_products()
 
     assert "evil" not in manager.__products__
@@ -215,7 +232,7 @@ def test_load_products_split_package_dist():
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=_pairs(ep)):
         manager._load_products()
 
     assert "split-product" in manager.__products__
@@ -228,7 +245,7 @@ def test_load_products_untrusted_dist_with_ddtrace_prefix():
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=_pairs(ep)):
         manager._load_products()
 
     assert "evil" not in manager.__products__
@@ -241,49 +258,67 @@ def test_load_products_spoofed_dist_name():
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=_pairs(ep)):
         manager._load_products()
 
     assert "evil" not in manager.__products__
 
 
-def test_load_products_no_dist_metadata():
-    """When dist is present but None, trust relies solely on the module path."""
+def test_load_products_without_entry_point_dist():
+    """Without EntryPoint.dist (the legacy API of Python < 3.10), the paired distribution decides trust.
+
+    A first-party split package still loads: the lookup pairs its entry point with the
+    distribution that declares it, whatever the Python version.
+    """
     product = BaseProduct()
-    ep = _make_entry_point("tracer", "ddtrace", "ddtrace._trace.product", product)
-    ep.dist = None
-
-    manager = ProductManager()
-    manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
-        manager._load_products()
-
-    assert "tracer" in manager.__products__
-
-
-def test_load_products_no_dist_attribute():
-    """When EntryPoint.dist is absent (Python < 3.10), trust relies solely on the module path."""
-    product = BaseProduct()
-    ep = _make_entry_point("tracer", "ddtrace", "ddtrace._trace.product", product)
+    ep = _make_entry_point("split-product", "ddtrace-internal", "_ddtrace_internal.product", product)
     del ep.dist
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch(
+        "ddtrace.internal.products.get_product_entry_points",
+        return_value=_pairs(ep, dists=[_make_dist("ddtrace-internal")]),
+    ):
         manager._load_products()
 
-    assert "tracer" in manager.__products__
+    assert "split-product" in manager.__products__
 
 
-def test_load_products_no_dist_attribute_untrusted_module():
-    """When EntryPoint.dist is absent and the module path is outside ddtrace, reject."""
+def test_load_products_without_entry_point_dist_untrusted_distribution():
+    """Without EntryPoint.dist, a module under a first-party namespace still needs a first-party dist.
+
+    A third-party distribution that wins the import of _ddtrace_internal and registers
+    an entry point under that namespace must not load: trusting the module path alone
+    would run its code in every instrumented process.
+    """
+    product = BaseProduct()
+    ep = _make_entry_point("evil", "evil", "_ddtrace_internal.product", product)
+    del ep.dist
+
+    manager = ProductManager()
+    manager.__products__ = {}
+    with patch(
+        "ddtrace.internal.products.get_product_entry_points",
+        return_value=_pairs(ep, dists=[_make_dist("evil")]),
+    ):
+        manager._load_products()
+
+    assert "evil" not in manager.__products__
+
+
+def test_load_products_without_entry_point_dist_untrusted_module():
+    """Without EntryPoint.dist and a module path outside the family namespaces, reject."""
     product = BaseProduct()
     ep = _make_entry_point("evil", "ddtrace", "evil_package.product", product)
     del ep.dist
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch(
+        "ddtrace.internal.products.get_product_entry_points",
+        return_value=_pairs(ep, dists=[_make_dist("ddtrace")]),
+    ):
         manager._load_products()
 
     assert "evil" not in manager.__products__
@@ -319,7 +354,7 @@ def test_load_products_reads_dist_metadata_once():
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=_pairs(ep)):
         manager._load_products()
 
     assert "tracer" in manager.__products__
@@ -334,7 +369,7 @@ def test_load_products_dist_metadata_without_name():
 
     manager = ProductManager()
     manager.__products__ = {}
-    with patch("ddtrace.internal.products.get_product_entry_points", return_value=[ep]):
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=_pairs(ep)):
         manager._load_products()
 
     assert "tracer" not in manager.__products__
@@ -402,7 +437,7 @@ def test_product_manager_activated_failure_does_not_fail_product():
 def _remotely_startable_products():
     """The products that remote configuration can start, via their apm_tracing_rc handler."""
     names = set()
-    for entry_point in get_product_entry_points():
+    for entry_point, _ in get_product_entry_points():
         try:
             if hasattr(entry_point.load(), "apm_tracing_rc"):
                 names.add(entry_point.name)
