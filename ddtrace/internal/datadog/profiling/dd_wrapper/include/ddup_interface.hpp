@@ -36,8 +36,9 @@ extern "C"
 } // extern "C"
 #endif
 
-// Returns the current ProfilerStats as a JSON string.
-// The stats are read under the profile lock but NOT reset; they will be
-// reset by the next ddup_upload() or ddup_reset() call as usual.
+// Returns the ProfilerStats JSON captured at the last upload swap boundary.
+// ddup_upload() saves the stats after UploaderBuilder::build() swaps and resets
+// ProfilerStats, so the returned JSON reflects the exact completed period with
+// no gap between read and reset. Call this after ddup_upload().
 std::string
 ddup_collect_stats_json();

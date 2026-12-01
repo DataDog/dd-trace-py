@@ -30,8 +30,8 @@ def emit_profiler_telemetry(
     :param flush_wall_time_ns: Total wall-clock duration of the flush in nanoseconds.
     :param snapshot_wall_time_ns: Wall-clock duration of the snapshot phase in nanoseconds.
     :param upload_wall_time_ns: Wall-clock duration of the upload phase in nanoseconds.
-    :param stats_json: JSON string from ``ddup.collect_stats_json()``, collected before the
-        upload swaps and resets the native stats.
+    :param stats_json: JSON string from ``ddup.collect_stats_json()``, captured at
+        the upload swap boundary so it reflects the exact completed period.
     """
     telemetry_writer.add_distribution_metric(_NS, "flush.wall_time_ms", flush_wall_time_ns / 1e6)
     telemetry_writer.add_distribution_metric(_NS, "flush.snapshot_wall_time_ms", snapshot_wall_time_ns / 1e6)
@@ -53,7 +53,6 @@ def emit_profiler_telemetry(
 
 def _emit_stack_sampler_metrics(stats: dict[str, Any]) -> None:
     """Emit metrics from the native stack sampler."""
-    # CPU time spent by the sampler thread capturing samples (microseconds)
     cpu_time_us = stats.get("sample_capture_cpu_time_us")
     if cpu_time_us is not None:
         telemetry_writer.add_count_metric(_NS, "stack.capture_cpu_time_us", cpu_time_us)

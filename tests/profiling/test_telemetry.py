@@ -177,10 +177,12 @@ class TestCollectStatsJson:
         ddup.start()
 
     def test_returns_valid_json(self):
+        ddup.upload()
         stats = json.loads(ddup.collect_stats_json())
         assert isinstance(stats, dict)
 
     def test_contains_required_keys(self):
+        ddup.upload()
         stats = json.loads(ddup.collect_stats_json())
         assert "sample_count" in stats
         assert "sampling_event_count" in stats
@@ -191,6 +193,7 @@ class TestCollectStatsJson:
         handle.push_walltime(1, 1)
         handle.flush_sample()
 
+        ddup.upload()
         stats = json.loads(ddup.collect_stats_json())
         assert isinstance(stats["sample_count"], int)
         assert isinstance(stats["sample_capture_cpu_time_us"], int)

@@ -500,10 +500,10 @@ def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:
 
 
 def collect_stats_json() -> str:
-    """Return the current ProfilerStats as a JSON string.
+    """Return the ProfilerStats JSON captured at the last upload swap boundary.
 
-    The stats are read under the profile lock but not reset; the next
-    upload or reset call clears them as usual.
+    Call this after ``upload()``. The returned JSON reflects the exact stats
+    for the completed period with no gap between read and reset.
     """
     cdef cpp_string result = ddup_collect_stats_json()
     return result.c_str()[:result.size()].decode("utf-8")
