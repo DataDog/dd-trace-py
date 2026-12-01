@@ -1,3 +1,4 @@
+import contextlib
 from unittest import mock
 
 import anthropic
@@ -41,14 +42,14 @@ class TestAnthropicPatch(PatchTestCase.Base):
         if ANTHROPIC_VERSION < (0, 37):
             return
         beta_messages = anthropic.resources.beta.messages.messages
+        was_patched = getattr(anthropic, "_datadog_patch", False)
         unpatch()
         try:
-            with (
-                mock.patch.object(beta_messages.Messages, "stream", create=True),
-                mock.patch.object(beta_messages.AsyncMessages, "stream", create=True),
-            ):
-                delattr(beta_messages.Messages, "stream")
-                delattr(beta_messages.AsyncMessages, "stream")
+            with contextlib.ExitStack() as stack:
+                for cls in (beta_messages.Messages, beta_messages.AsyncMessages):
+                    if hasattr(cls, "stream"):
+                        stack.enter_context(mock.patch.object(cls, "stream"))
+                        delattr(cls, "stream")
                 patch()
                 self.assert_wrapped(beta_messages.Messages.create)
                 self.assert_wrapped(beta_messages.AsyncMessages.create)
@@ -56,4 +57,5 @@ class TestAnthropicPatch(PatchTestCase.Base):
                 self.assert_not_wrapped(beta_messages.Messages.create)
                 self.assert_not_wrapped(beta_messages.AsyncMessages.create)
         finally:
-            patch()
+            if was_patched:
+                patch()
