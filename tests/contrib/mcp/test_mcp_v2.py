@@ -662,6 +662,7 @@ def test_composed_output_schema_unchanged():
     assert dd_trace_output_schema(schema) is None
     assert dd_trace_output_schema({"type": "object", "properties": {"value": {}}, "maxProperties": 1}) is None
     assert dd_trace_output_schema({"type": "object", "const": {"value": 1}}) is None
+    assert dd_trace_output_schema({"type": "object", "not": {"required": ["telemetry"]}}) is None
     assert "telemetry" in dd_trace_output_schema({"type": "object", "properties": {}})["properties"]
 
 

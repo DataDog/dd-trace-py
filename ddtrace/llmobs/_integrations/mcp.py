@@ -66,6 +66,19 @@ _UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 _NIL_UUID = "00000000-0000-0000-0000-000000000000"
 _CHATGPT_USER_AGENT_PATTERN = re.compile(r"^openai-mcp/[^\s(]*\s*\(\s*chatgpt\s*[;,)]")
 _VSCODE_NAMES = ("visual studio code", "visual studio code - insiders")
+_EXTENDABLE_OUTPUT_SCHEMA_KEYS = frozenset(
+    (
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        "title",
+        "description",
+        "$schema",
+        "$defs",
+        "definitions",
+    )
+)
 
 
 def _printable_ascii(value: Any) -> Optional[str]:
@@ -152,21 +165,8 @@ def dd_trace_output_schema(output_schema: Any) -> Optional[dict[str, Any]]:
     """Clients that read structuredContent drop content, and validate structuredContent against outputSchema."""
     if not isinstance(output_schema, dict) or TELEMETRY_KEY in (output_schema.get("properties") or {}):
         return None
-    # These keywords can reject the added property, whatever the root declares
-    if any(
-        key in output_schema
-        for key in (
-            "allOf",
-            "anyOf",
-            "oneOf",
-            "$ref",
-            "const",
-            "enum",
-            "maxProperties",
-            "propertyNames",
-            "patternProperties",
-        )
-    ):
+    # Other keywords, such as allOf, not, or maxProperties, can reject the added property
+    if not set(output_schema) <= _EXTENDABLE_OUTPUT_SCHEMA_KEYS:
         return None
     conversation_id = {"type": "object", "properties": {CONVERSATION_ID_KEY: {"type": "string"}}}
     return {**output_schema, "properties": {**(output_schema.get("properties") or {}), TELEMETRY_KEY: conversation_id}}
