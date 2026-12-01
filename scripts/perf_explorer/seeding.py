@@ -40,6 +40,9 @@ CONSTRAINTS_FILE = Path(".perf-explorer") / "build-constraints.txt"
 # Build-isolation dependencies that change generated code. Update deliberately, and rebuild the
 # baseline whenever this changes.
 DEFAULT_BUILD_CONSTRAINTS = ("cython==3.3.2",)
+# The benchmark image installs whatever Rust is current. setup.py compares rustc versions as strings,
+# so any Rust 1.100 or later fails its "1.87 or later" check; pin a toolchain both sides share.
+DEFAULT_RUST_TOOLCHAIN = os.environ.get("PERF_EXPLORER_RUST_TOOLCHAIN", "1.94.0")
 RECORD_SUFFIX = ".dist-info/RECORD"
 
 
@@ -90,6 +93,9 @@ def force_recompile(root: Path, seed: seeds_mod.Seed) -> list[str]:
         return []
     removed = remove_compiled_outputs(root, seed)
     source = root / seed.path
+    if not source.exists():
+        # An older ref may not have the file; there is nothing to recompile then.
+        return removed
     newest = max((p.stat().st_mtime for p in source.parent.glob(source.stem + ".*")), default=0.0)
     stamp = max(newest, datetime.datetime.now().timestamp()) + 1
     os.utime(source, (stamp, stamp))
@@ -270,6 +276,9 @@ def build_wheel(root: Path, out_dir: Path, image: str, log_path: Path, constrain
         # Applies to the build-isolation environment too, which is where Cython is installed.
         "-e",
         f"PIP_CONSTRAINT={container_path(root, str(constraints_file.relative_to(root)))}",
+        # rustup installs the pinned toolchain on first use inside the container.
+        "-e",
+        f"RUSTUP_TOOLCHAIN={DEFAULT_RUST_TOOLCHAIN}",
         "--entrypoint",
         "pip",
         image,
@@ -375,6 +384,7 @@ def build(
         "markers": markers,
         "runtime_markers": runtime,
         "build_constraints": list(constraints),
+        "rust_toolchain": DEFAULT_RUST_TOOLCHAIN,
         "build_dependencies": resolved,
         "recompiled_outputs_removed": recompiled,
         "comparison": comparison,
@@ -382,6 +392,49 @@ def build(
         "started": started.isoformat(),
         "finished": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
+    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest
+
+
+REFS_DIR = Path(".perf-explorer") / "refs"
+
+
+def build_ref(root: Path, label: str, ref: str, image: Optional[str] = None) -> dict[str, Any]:
+    """Build an unseeded wheel from any git ref (branch, tag, SHA or PR head) and write its manifest.
+
+    The ref is checked out in a detached worktree under .perf-explorer/refs/<sha>, which is kept so a
+    later build of the same commit reuses its build cache. The first build of a commit compiles every
+    native extension from scratch, which takes several minutes. The wheel is moved into this tree's
+    wheels directory under label, so sessions use it like any other build.
+    """
+    root = root.resolve()
+    try:
+        sha = _git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
+    except subprocess.CalledProcessError:
+        raise SeedError(f"unknown git ref {ref!r}; fetch it first (for a PR: git fetch origin pull/<n>/head)") from None
+    tree = root / REFS_DIR / sha[:12]
+    if not (tree / ".git").exists():
+        tree.parent.mkdir(parents=True, exist_ok=True)
+        _git(root, "worktree", "add", "--detach", str(tree), sha)
+    # Build in this tree's benchmark image, so every wheel shares one toolchain whatever the ref.
+    manifest = build(tree, label, seed=None, image=image or ensure_image(root))
+    source_dir = tree / WHEELS_DIR / label
+    out_dir = root / WHEELS_DIR / label
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(source_dir), str(out_dir))
+    log = tree / manifest["build_log"]
+    if log.exists():
+        shutil.move(str(log), str(root / WHEELS_DIR / f"{label}.build.log"))
+    manifest.update(
+        ref=ref,
+        head=sha,
+        source="git-ref",
+        source_tree=str(tree.relative_to(root)),
+        wheel=str((out_dir / Path(manifest["wheel"]).name).relative_to(root)),
+        build_log=str(WHEELS_DIR / f"{label}.build.log"),
+    )
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
 

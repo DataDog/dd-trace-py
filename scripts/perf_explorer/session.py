@@ -210,6 +210,24 @@ class Session:
         (exp_dir / "verdict.json").write_text(json.dumps(record, indent=2, default=str) + "\n")
         return record
 
+    @classmethod
+    def attach(cls, root: Path, session_id: str) -> Session:
+        """Reconnect to a session container started by an earlier process (see perf-explore start)."""
+        root = root.resolve()
+        info = json.loads((root / SESSIONS_DIR / session_id / "session.json").read_text())
+        session = cls(
+            root, info["labels"]["baseline"], info["labels"]["candidate"], image=info["image"], session_id=session_id
+        )
+        state = subprocess.run(  # nosec B603, B607
+            ["docker", "inspect", "-f", "{{.State.Running}}", session.container], capture_output=True, text=True
+        )
+        if state.returncode != 0 or state.stdout.strip() != "true":
+            raise SessionError(f"session container {session.container} is not running; start a new campaign")
+        session.started = True
+        session.markers = info.get("installs", {})
+        session.experiments = len(list(session.dir.glob("exp-*")))
+        return session
+
     def close(self) -> None:
         if self.started:
             subprocess.run(["docker", "rm", "-f", self.container], capture_output=True)  # nosec B603, B607

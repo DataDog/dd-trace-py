@@ -13,6 +13,7 @@ from typing import Optional
 
 from . import agent
 from . import oracle
+from . import report
 from . import strategies
 from . import workloads
 from .campaign import Budget
@@ -62,6 +63,113 @@ def run_campaign(root: Path, args: argparse.Namespace) -> dict[str, Any]:
     summary.update(campaign=name, directory=str(directory), elapsed_s=round(campaign_elapsed(campaign), 1))
     (directory / "summary.json").write_text(json.dumps(summary, indent=2, default=str) + "\n")
     return summary
+
+
+# Interactive campaigns: a long-lived session container plus campaign state that each command
+# reattaches to, so an investigator (a person, or a coding assistant running one command at a time)
+# can measure, think and measure again.
+
+
+def _open(root: Path, name: str) -> tuple[Path, dict[str, Any], Session, Campaign]:
+    directory = root / CAMPAIGNS_DIR / name
+    config_path = directory / "campaign.json"
+    if not config_path.exists():
+        raise SystemExit(f"perf-explore: no campaign {name!r}; start one with perf-explore start")
+    config = json.loads(config_path.read_text())
+    if config.get("stopped"):
+        raise SystemExit(f"perf-explore: campaign {name!r} is stopped; start a new one")
+    session = Session.attach(root, config["session"]["session"])
+    campaign = Campaign(
+        session,
+        config["target"],
+        directory,
+        Budget(config["budget"]),
+        strategy=config["strategy"],
+        settings=oracle.Settings(min_effect=config.get("min_effect", 0.05)),
+        processes=config["processes"],
+        confirm_repeats=config["confirm_repeats"],
+    ).resume()
+    return directory, config, session, campaign
+
+
+def start_campaign(root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    name = args.campaign or datetime.datetime.now().strftime(f"%Y%m%d-%H%M%S-interactive-{args.target}")
+    directory = root / CAMPAIGNS_DIR / name
+    if (directory / "campaign.json").exists():
+        raise SystemExit(f"perf-explore: campaign {name!r} already exists; choose another --campaign name")
+    session = Session(root, args.baseline, args.candidate).start()
+    directory.mkdir(parents=True, exist_ok=True)
+    config = {
+        "campaign": name,
+        "target": args.target,
+        "strategy": args.strategy_label,
+        "budget": args.budget,
+        "processes": args.processes,
+        "confirm_repeats": args.confirm_repeats,
+        "min_effect": args.min_effect,
+        "interactive": True,
+        "session": session.describe(),
+    }
+    (directory / "campaign.json").write_text(json.dumps(config, indent=2) + "\n")
+    return {"campaign": name, "directory": str(directory), "budget": args.budget, "session": session.id}
+
+
+def _parse_spec(raw: str) -> dict[str, Any]:
+    try:
+        spec = json.loads(raw)
+    except ValueError as e:
+        raise SystemExit(f"perf-explore: --spec must be a JSON object: {e}") from None
+    if not isinstance(spec, dict):
+        raise SystemExit("perf-explore: --spec must be a JSON object")
+    return spec
+
+
+def interactive(root: Path, args: argparse.Namespace) -> Any:
+    if args.command == "start":
+        return start_campaign(root, args)
+    if args.command == "report":
+        directory = root / CAMPAIGNS_DIR / args.campaign
+        text = report.render(directory)
+        (directory / "report.md").write_text(text)
+        return text
+    directory, config, session, campaign = _open(root, args.campaign)
+    if args.command == "measure":
+        return campaign.measure(_parse_spec(args.spec), purpose="explore", note=args.hypothesis)
+    if args.command == "investigate":
+        return campaign.investigate(_parse_spec(args.spec), hypothesis=args.hypothesis)
+    if args.command == "status":
+        return {
+            "campaign": config["campaign"],
+            "target": config["target"],
+            "budget": {"used": campaign.budget.used, "remaining": campaign.budget.remaining},
+            "findings": [f.to_dict() for f in campaign.findings],
+            "experiments": [
+                {
+                    "index": e["index"],
+                    "purpose": e["purpose"],
+                    "spec_id": e["spec_id"],
+                    "note": e.get("note"),
+                    **{k: e["result"].get(k) for k in ("verdict", "effect", "ci_low", "ci_high")},
+                }
+                for e in campaign.history
+            ],
+        }
+    # stop
+    session.close()
+    summary = {
+        "strategy": config["strategy"],
+        "measurements": campaign.budget.used,
+        "findings": [f.to_dict() for f in campaign.findings],
+        "summary": args.summary,
+        "campaign": config["campaign"],
+        "directory": str(directory),
+    }
+    (directory / "summary.json").write_text(json.dumps(summary, indent=2, default=str) + "\n")
+    config["stopped"] = True
+    (directory / "campaign.json").write_text(json.dumps(config, indent=2) + "\n")
+    text = report.render(directory)
+    (directory / "report.md").write_text(text)
+    return {**summary, "report": str(directory / "report.md")}
 
 
 def campaign_elapsed(campaign: Campaign) -> float:
@@ -116,8 +224,42 @@ def main(argv: Optional[list[str]] = None, root: Optional[Path] = None) -> int:
         help=f"extra header on every model request, repeatable; also read from {agent.HEADERS_ENV}",
     )
 
+    p_start = sub.add_parser("start", help="start an interactive campaign and leave its session running")
+    p_start.add_argument("--target", required=True, choices=sorted(workloads.TARGETS))
+    p_start.add_argument("--baseline", required=True, help="baseline wheel label")
+    p_start.add_argument("--candidate", required=True, help="candidate wheel label")
+    p_start.add_argument("--budget", type=int, default=30, help="maximum measurements, including confirmations")
+    p_start.add_argument("--campaign", help="campaign name (default: timestamp and target)")
+    p_start.add_argument("--processes", type=int, default=20)
+    p_start.add_argument("--confirm-repeats", type=int, default=3)
+    p_start.add_argument("--min-effect", type=float, default=0.05)
+    p_start.add_argument("--strategy-label", default="interactive", help="recorded as the campaign's strategy")
+    for name, help_text in (
+        ("measure", "measure one workload spec in an interactive campaign"),
+        ("investigate", "confirm and minimize a suspected regression in an interactive campaign"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--campaign", required=True)
+        p.add_argument("--spec", required=True, help="workload spec as JSON, for example '{\"rules\": 8}'")
+        p.add_argument("--hypothesis", required=True, help="what this experiment tests, and why")
+    p_status = sub.add_parser("status", help="show an interactive campaign's budget, experiments and findings")
+    p_status.add_argument("--campaign", required=True)
+    p_stop = sub.add_parser("stop", help="end an interactive campaign, remove its container, write the report")
+    p_stop.add_argument("--campaign", required=True)
+    p_stop.add_argument("--summary", default="", help="the investigator's conclusion, included in the report")
+    p_report = sub.add_parser("report", help="write and print a Markdown report for any campaign")
+    p_report.add_argument("--campaign", required=True)
+
     args = parser.parse_args(argv)
     root = root or Path(__file__).resolve().parents[2]
+    if args.command in ("start", "measure", "investigate", "status", "stop", "report"):
+        output = interactive(root, args)
+        if isinstance(output, str):
+            sys.stdout.write(output)
+        else:
+            json.dump(output, sys.stdout, indent=2, default=str)
+            sys.stdout.write("\n")
+        return 0
     if args.command == "schema":
         json.dump(workloads.describe(args.target), sys.stdout, indent=2)
         sys.stdout.write("\n")

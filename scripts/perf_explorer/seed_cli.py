@@ -25,6 +25,7 @@ def main(argv: Optional[list[str]] = None, root: Optional[Path] = None) -> int:
     p_build = sub.add_parser("build", help="build a wheel, optionally with a seed applied")
     p_build.add_argument("--label", required=True, help="output directory name under .perf-explorer/wheels/")
     p_build.add_argument("--seed", help="seed to apply; omit for an unseeded baseline wheel")
+    p_build.add_argument("--ref", help="build an unseeded wheel from this git ref instead of the working tree")
     p_build.add_argument("--n", type=int, default=0, help="seed strength")
     p_build.add_argument("--image", help="docker image to build in (default: the benchmark image)")
     p_build.add_argument(
@@ -71,6 +72,19 @@ def main(argv: Optional[list[str]] = None, root: Optional[Path] = None) -> int:
             wheels.append(found[0])
         for member in seeding.wheel_differences(*wheels):
             print(member)
+        return 0
+
+    if args.ref:
+        if args.seed:
+            parser.error("--ref builds an unseeded wheel; it cannot be combined with --seed")
+        try:
+            manifest = seeding.build_ref(root, args.label, args.ref, image=args.image)
+        except seeding.SeedError as e:
+            print(f"perf-seed: {e}", file=sys.stderr)
+            return 1
+        manifest["benchmark_version"] = seeding.container_path(root, manifest["wheel"])
+        json.dump({k: v for k, v in manifest.items() if k != "diff"}, sys.stdout, indent=2)
+        sys.stdout.write("\n")
         return 0
 
     if args.seed is None and args.n:

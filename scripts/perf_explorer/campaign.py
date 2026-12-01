@@ -109,6 +109,28 @@ class Campaign:
         self.findings: list[Finding] = []
         self._order_seed = 1000
 
+    def resume(self) -> Campaign:
+        """Reload budget, history and findings from this campaign's files, for a new process."""
+        if self.ledger_path.exists():
+            self.history = [json.loads(line) for line in self.ledger_path.read_text().splitlines() if line.strip()]
+        self.budget.used = len(self.history)
+        self._order_seed = 1000 + len(self.history)
+        if self.findings_path.exists():
+            for line in self.findings_path.read_text().splitlines():
+                if line.strip():
+                    data = json.loads(line)
+                    self.findings.append(
+                        Finding(
+                            target=data["target"],
+                            spec=data["spec"],
+                            effect=data["median_effect"],
+                            confirmations=data.get("confirmations", []),
+                            minimized=data.get("minimized", False),
+                            hypothesis=data.get("hypothesis"),
+                        )
+                    )
+        return self
+
     def _log(self, entry: dict[str, Any]) -> None:
         with self.ledger_path.open("a") as f:
             f.write(json.dumps(entry, default=str) + "\n")

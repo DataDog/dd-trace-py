@@ -36,6 +36,27 @@ Each campaign writes `campaign.json`, `ledger.jsonl` (every measurement), `findi
 `summary.json` under `.perf-explorer/campaigns/<name>/`; agent campaigns also write
 `agent_turns.jsonl` with every model turn and its token usage.
 
+## Investigating a real change
+
+The `/investigate-perf` skill (`.agents/skills/investigate-perf/SKILL.md`) has a coding assistant
+investigate a PR or two refs. It builds both versions, reads the diff, and runs experiments through
+an interactive campaign that stays up between commands:
+
+```sh
+scripts/perf-seed build --label base-abc123 --ref <baseline-sha>    # any git ref, built in a worktree
+scripts/perf-seed build --label cand-def456 --ref <candidate-sha>
+scripts/perf-explore start --target sampling --baseline base-abc123 --candidate cand-def456 --campaign pr-1234
+scripts/perf-explore measure --campaign pr-1234 --spec '{"rules": 8}' --hypothesis "cost grows with rules"
+scripts/perf-explore investigate --campaign pr-1234 --spec '{"rules": 8}' --hypothesis "..."
+scripts/perf-explore status --campaign pr-1234
+scripts/perf-explore stop --campaign pr-1234 --summary "..."   # removes the container, writes report.md
+```
+
+`--ref` builds check the commit out under `.perf-explorer/refs/<sha>` and keep it, so rebuilding the
+same commit reuses its cache; the first build of a commit compiles every native extension. Remove
+those checkouts with `git worktree remove` when they are no longer needed.
+`scripts/perf-explore report --campaign <name>` renders `report.md` for any campaign.
+
 ## Seeded regressions
 
 `scripts/perf-seed build` patches one tracer file in place, builds a wheel inside the benchmark
