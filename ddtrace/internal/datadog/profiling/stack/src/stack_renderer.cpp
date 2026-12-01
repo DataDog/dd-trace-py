@@ -60,21 +60,14 @@ StackRenderer::render_thread_begin(PyThreadState* tstate,
     sample->push_threadinfo(static_cast<int64_t>(thread_id), static_cast<int64_t>(native_id), name);
     sample->push_walltime(thread_state.wall_time_ns, 1);
 
-    const std::optional<Span> active_span = SpanLinks::get_instance().get_active_span(SpanLinkKey::thread(thread_id));
-    if (active_span) {
-        sample->push_span_id(active_span->span_id);
-        sample->push_local_root_span_id(active_span->local_root_span_id);
-        sample->push_trace_type(std::string_view(active_span->span_type));
-    }
-
+    // Read the links once, before the stack is unwound. Every sample of this thread pass reuses them, so a span that
+    // starts or finishes while the sampler renders cannot label some of the pass's samples and not others.
+    thread_state.active_span = SpanLinks::get_instance().get_active_span(SpanLinkKey::thread(thread_id));
     // If this thread is a ThreadPoolExecutor worker running work offloaded by an
     // asyncio task, record the originating task so the sample can be correlated
     // back to it
-    const std::optional<OriginTask> origin_task = OriginTaskLinks::get_instance().get_origin_task(thread_id);
-    if (origin_task) {
-        sample->push_origin_task_id(origin_task->task_id);
-        sample->push_origin_task_name(std::string_view(origin_task->task_name));
-    }
+    thread_state.origin_task = OriginTaskLinks::get_instance().get_origin_task(thread_id);
+    push_thread_links();
 }
 
 void
@@ -139,16 +132,20 @@ StackRenderer::push_thread_context()
       static_cast<int64_t>(thread_state.id), static_cast<int64_t>(thread_state.native_id), thread_state.name);
     sample->push_monotonic_ns(thread_state.now_time_ns);
 
-    // We also want to make sure the tid -> span_id mapping is present in the sample for the task
-    const std::optional<Span> active_span =
-      SpanLinks::get_instance().get_active_span(SpanLinkKey::thread(thread_state.id));
+    push_thread_links();
+}
+
+void
+StackRenderer::push_thread_links()
+{
+    const auto& active_span = thread_state.active_span;
     if (active_span) {
         sample->push_span_id(active_span->span_id);
         sample->push_local_root_span_id(active_span->local_root_span_id);
         sample->push_trace_type(std::string_view(active_span->span_type));
     }
 
-    const std::optional<OriginTask> origin_task = OriginTaskLinks::get_instance().get_origin_task(thread_state.id);
+    const auto& origin_task = thread_state.origin_task;
     if (origin_task) {
         sample->push_origin_task_id(origin_task->task_id);
         sample->push_origin_task_name(std::string_view(origin_task->task_name));
