@@ -828,6 +828,9 @@ class Config:
 
         self._model_lab_enabled: bool = _get_config("DD_MODEL_LAB_ENABLED", False, asbool)
 
+        # Swap the model on eligible LLM calls per an Online Experiment on the ML app's model flag.
+        self._llmobs_model_ab_enabled: bool = _get_config("DD_LLMOBS_MODEL_AB_ENABLED", False, asbool)
+
         self._llmobs_payload_size_limit = _get_config(
             "DD_LLMOBS_PAYLOAD_SIZE_BYTES", DEFAULT_EVP_PAYLOAD_SIZE_LIMIT, int
         )

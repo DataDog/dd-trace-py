@@ -1,0 +1,982 @@
+"""One-click model change: a Datadog Feature Flag swaps the model on eligible LLM calls.
+
+These tests are the specification for the feature. Each pairs a flag configuration with a piece of
+instrumented code and states what the provider should actually receive, because the product has two
+properties that are easy to break and expensive to get wrong:
+
+- the application must keep working, whatever the flag says or fails to say;
+- the model on the wire and the variant the span is tagged with must agree, or the experiment is
+  measuring an arm the request never used.
+
+Flag configurations are delivered through the real Feature Flags ingestion path, so the real
+evaluator does the targeting and the bucketing. Mocks appear only for the few conditions that path
+cannot produce - an evaluation raising, a provider failing to register.
+"""
+
+import asyncio
+from contextlib import contextmanager
+import os
+import threading
+from unittest import mock
+
+import pytest
+
+import ddtrace.internal.settings.openfeature as ffe_settings
+from ddtrace.llmobs._model_ab import MODEL_AB_TAGS
+from ddtrace.llmobs._model_ab import flag_key_for_ml_app
+from ddtrace.llmobs._model_ab import resolve as resolve_module
+from ddtrace.llmobs._model_ab import resolve_subject
+from ddtrace.llmobs._model_ab.apply import TAG_ALLOCATION
+from ddtrace.llmobs._model_ab.apply import TAG_ELIGIBLE
+from ddtrace.llmobs._model_ab.apply import TAG_ERROR
+from ddtrace.llmobs._model_ab.apply import TAG_FLAG
+from ddtrace.llmobs._model_ab.apply import TAG_INELIGIBLE_REASON
+from ddtrace.llmobs._model_ab.apply import TAG_MODEL
+from ddtrace.llmobs._model_ab.apply import TAG_ORIGINAL_MODEL
+from ddtrace.llmobs._model_ab.apply import TAG_VARIANT
+from ddtrace.llmobs._model_ab.eligibility import check_eligibility
+from ddtrace.llmobs._utils import get_llmobs_tags
+from tests.llmobs._model_ab_utils import ML_APP
+from tests.llmobs._model_ab_utils import ORIGINAL
+from tests.llmobs._model_ab_utils import REPLACEMENT
+from tests.llmobs._model_ab_utils import CapturedRequests
+from tests.llmobs._model_ab_utils import ModelABCase
+from tests.llmobs._model_ab_utils import ProviderError
+from tests.llmobs._model_ab_utils import assert_model_ab_tags
+from tests.llmobs._model_ab_utils import assert_wire_and_tags_agree
+from tests.llmobs._model_ab_utils import openai_chat
+from tests.llmobs._model_ab_utils import openai_chat_async
+from tests.llmobs._model_ab_utils import openai_raw_response_stream
+from tests.llmobs._model_ab_utils import parametrize_cases
+from tests.openfeature.config_helpers import create_config
+from tests.openfeature.config_helpers import create_model_ab_flag
+from tests.utils import override_global_config
+
+
+# Written out rather than derived from flag_key_for_ml_app: the expected key format is part of the
+# contract (web-ui builds the same key independently), so deriving it from the code under test would
+# make every case below agree with whatever that function happened to return.
+FLAG_KEY = "__llmobs__.model.test-model-ab-app"
+OTHER_ML_APP = "test-model-ab-other"
+OTHER_FLAG_KEY = "__llmobs__.model.test-model-ab-other"
+ALLOCATION = "allocation-model-ab"
+VARIANT = "v-4o-mini"
+
+ASSIGNED_TAGS = {
+    TAG_FLAG: FLAG_KEY,
+    TAG_VARIANT: VARIANT,
+    TAG_ALLOCATION: ALLOCATION,
+    TAG_ORIGINAL_MODEL: ORIGINAL,
+    TAG_MODEL: REPLACEMENT,
+}
+CONTROL_TAGS = dict(ASSIGNED_TAGS, **{TAG_VARIANT: "control", TAG_MODEL: ORIGINAL})
+
+
+# ---------------------------------------------------------------------------
+# Fixtures and helpers
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session", autouse=True)
+def require_openfeature_sdk():
+    """Fail loudly if openfeature-sdk is missing, rather than testing a no-op provider.
+
+    Without the package DataDogProvider degrades to a warning-only stub, and every assertion in this
+    module about "no override happened" would pass for the wrong reason. A skip would hide that, so
+    this fails.
+    """
+    try:
+        import openfeature.api  # noqa: F401
+    except ImportError:
+        pytest.fail("openfeature-sdk is required by the model A/B tests; add it to this venv")
+
+
+@pytest.fixture
+def ddtrace_global_config():
+    # DD_ENV must be set: Feature Flags are scoped by environment, and a call without one is not
+    # patchable at all (see TestEligibility).
+    return {"_llmobs_ml_app": ML_APP, "env": "staging"}
+
+
+@pytest.fixture(autouse=True)
+def reset_feature_flag_state():
+    """Clear every piece of process-global flag state around each test.
+
+    This suite runs under pytest-xdist, and the OpenFeature provider registry, the ingested flag
+    config and the provider instance list are all process-global. Without this the suite becomes
+    order-dependent and a configuration delivered by one test leaks into the next.
+    """
+    from ddtrace.internal.openfeature._config import _set_ffe_config
+
+    _set_ffe_config(None)
+    yield
+    _set_ffe_config(None)
+    try:
+        from openfeature import api
+
+        api.clear_providers()
+    except Exception:
+        pass
+
+
+@pytest.fixture
+def model_ab_enabled():
+    with override_global_config({"_llmobs_model_ab_enabled": True}):
+        with mock.patch.object(ffe_settings.config, "experimental_flagging_provider_enabled", True):
+            yield
+
+
+@pytest.fixture
+def captured():
+    return CapturedRequests()
+
+
+def deliver(flag):
+    """Deliver a flag configuration through the real ingestion path."""
+    from ddtrace.internal.openfeature._native import process_ffe_configuration
+
+    process_ffe_configuration(create_config(flag))
+
+
+def swap_flag(original=ORIGINAL, replacement=REPLACEMENT, **kwargs):
+    """A flag whose single variant swaps ``original`` for ``replacement``."""
+    return create_model_ab_flag(FLAG_KEY, original, {VARIANT: replacement}, **kwargs)
+
+
+@contextmanager
+def flag_condition(case):
+    """Set up a case's flag, including the conditions the real evaluator cannot produce."""
+    if case.flag is not None:
+        deliver(case.flag)
+        yield
+    elif case.flag_error == "raises":
+        # A provider that blows up mid-evaluation. The feature must swallow this.
+        with mock.patch(
+            "ddtrace.llmobs._model_ab.resolve.resolve_assignment",
+            side_effect=RuntimeError("flag service exploded"),
+        ):
+            yield
+    else:
+        # "no-config" and "provider-not-ready" are the same state: nothing was ever delivered, and
+        # the autouse reset already left the config empty.
+        yield
+
+
+def llm_spans(test_spans):
+    spans = [span for trace in test_spans.pop_traces() for span in trace]
+    return [span for span in spans if span.name.startswith("openai")]
+
+
+def one_llm_span(test_spans):
+    spans = llm_spans(test_spans)
+    assert len(spans) == 1, "expected exactly one LLM span, got %s" % [span.name for span in spans]
+    return spans[0]
+
+
+# ---------------------------------------------------------------------------
+# The flag matrix
+# ---------------------------------------------------------------------------
+
+CASES = [
+    ModelABCase(
+        id="treatment_swaps_the_model",
+        flag=swap_flag(),
+        expect_models_sent=(REPLACEMENT,),
+        expect_tags=ASSIGNED_TAGS,
+    ),
+    ModelABCase(
+        # The control arm must still be tagged. Without it there is nothing to compare the treatment
+        # against, and the experiment cannot be computed at all.
+        id="control_keeps_the_model_but_is_still_tagged",
+        flag=create_model_ab_flag(FLAG_KEY, ORIGINAL, {"control": None}),
+        expect_tags=CONTROL_TAGS,
+    ),
+    ModelABCase(
+        id="allocation_targeting_another_model_is_ignored",
+        flag=swap_flag(original="gpt-4o"),
+        expect_tags={},
+    ),
+    ModelABCase(
+        id="no_flag_delivered_leaves_the_request_alone",
+        flag_error="no-config",
+        expect_tags={},
+    ),
+    ModelABCase(
+        id="disabled_flag_leaves_the_request_alone",
+        flag=swap_flag(enabled=False),
+        expect_tags={},
+    ),
+    ModelABCase(
+        id="flag_for_another_ml_app_is_ignored",
+        flag=create_model_ab_flag(OTHER_FLAG_KEY, ORIGINAL, {VARIANT: REPLACEMENT}),
+        expect_tags={},
+    ),
+    ModelABCase(
+        id="evaluation_error_leaves_the_request_alone",
+        flag_error="raises",
+        expect_tags={},
+    ),
+    ModelABCase(
+        id="provider_not_ready_leaves_the_request_alone",
+        flag_error="provider-not-ready",
+        expect_tags={},
+    ),
+]
+
+
+@parametrize_cases(CASES)
+def test_model_ab_matrix(case, captured, model_ab_enabled, llmobs, test_spans):
+    with flag_condition(case):
+        openai_chat(captured, model=case.requested_model)
+
+    assert_wire_and_tags_agree(captured, one_llm_span(test_spans), case)
+
+
+def test_disabled_feature_does_not_evaluate_flags(captured, llmobs, test_spans):
+    """With the feature off there must be no flag evaluation on the LLM hot path at all."""
+    deliver(swap_flag())
+    with mock.patch("ddtrace.llmobs._model_ab.resolve.resolve_assignment") as resolve:
+        openai_chat(captured, model=ORIGINAL)
+
+    resolve.assert_not_called()
+    assert captured.models == [ORIGINAL]
+    assert_model_ab_tags(one_llm_span(test_spans), {})
+
+
+def test_flag_key_matches_the_agreed_format():
+    """The SDK and web-ui build this key independently, so its format is a contract, not a detail."""
+    assert flag_key_for_ml_app(ML_APP) == FLAG_KEY
+
+
+def test_tag_constants_share_one_prefix():
+    """Guard against a rename quietly making every negative assertion vacuous.
+
+    The helper filters a span's tags down to MODEL_AB_TAGS, so if a tag were renamed out of that
+    tuple, "no model A/B tags" would start passing for a span that is fully tagged.
+    """
+    assert all(tag.startswith("model_ab") for tag in MODEL_AB_TAGS)
+    assert TAG_ELIGIBLE.startswith("model_ab")
+
+
+# ---------------------------------------------------------------------------
+# Does the swap actually reach the provider?
+# ---------------------------------------------------------------------------
+
+
+class TestWireProof:
+    """The assignment has to reach the request, not just the span.
+
+    Asserting the mutated arguments is not enough. An assignment applied after the provider call has
+    already been built mutates the arguments correctly and still sends the original model, which
+    tags the span with an arm the request never used - the worst failure this feature has, because
+    nothing errors and the experiment's data is quietly wrong. Only a real outbound request
+    distinguishes "applied" from "applied in time", which is why each shape below is asserted
+    against what the SDK actually put on the wire.
+    """
+
+    @pytest.mark.parametrize("stream", [False, True], ids=["unary", "streaming"])
+    def test_sync_swap_reaches_the_wire(self, captured, model_ab_enabled, llmobs, test_spans, stream):
+        deliver(swap_flag())
+        result = openai_chat(captured, model=ORIGINAL, stream=stream)
+        if stream:
+            list(result)
+
+        assert captured.models == [REPLACEMENT]
+        assert_model_ab_tags(one_llm_span(test_spans), ASSIGNED_TAGS)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stream", [False, True], ids=["unary", "streaming"])
+    async def test_async_swap_reaches_the_wire(self, captured, model_ab_enabled, llmobs, test_spans, stream):
+        """The async path is where applying the swap too late is easiest.
+
+        A coroutine built from the request arguments captures the model at construction time, so
+        mutating them afterwards changes only the tags.
+        """
+        deliver(swap_flag())
+        result = await openai_chat_async(captured, model=ORIGINAL, stream=stream)
+        if stream:
+            async for _ in result:
+                pass
+
+        span = one_llm_span(test_spans)
+        tags = get_llmobs_tags(span) or {}
+        assert captured.models == [REPLACEMENT]
+        assert tags[TAG_MODEL] == REPLACEMENT
+        assert captured.models[-1] == tags[TAG_MODEL], (
+            "the async path sent %r but tagged the span %r; the assignment was applied after the "
+            "request was built" % (captured.models[-1], tags[TAG_MODEL])
+        )
+
+    def test_streaming_tags_survive_onto_the_finished_span(self, captured, model_ab_enabled, llmobs, test_spans):
+        """Streamed spans finish when the generator is exhausted, long after the swap is applied."""
+        deliver(swap_flag())
+        stream = openai_chat(captured, model=ORIGINAL, stream=True)
+        list(stream)
+
+        assert_model_ab_tags(one_llm_span(test_spans), ASSIGNED_TAGS)
+
+    def test_raw_response_streaming_is_not_silently_excluded(self, captured, model_ab_enabled, llmobs, test_spans):
+        """This path must not drop out of the experiment without saying so.
+
+        Raw-response streaming takes a shortcut around the tracing path. A cohort that silently
+        stops being overridden unbalances the allocation, which corrupts the experiment's results
+        just as surely as a wrong model would - so the call is either overridden, or it is marked
+        ineligible where the UI can see it.
+        """
+        deliver(swap_flag())
+        response = openai_raw_response_stream(captured, model=ORIGINAL)
+        list(response.parse())
+
+        spans = llm_spans(test_spans)
+        if captured.models == [ORIGINAL]:
+            assert spans, "an un-overridden call must still produce a span marking it ineligible"
+            tags = get_llmobs_tags(spans[0]) or {}
+            assert tags.get(TAG_ELIGIBLE) == "false"
+            assert tags.get(TAG_INELIGIBLE_REASON)
+        else:
+            assert captured.models == [REPLACEMENT]
+            assert_model_ab_tags(spans[0], ASSIGNED_TAGS)
+
+
+# ---------------------------------------------------------------------------
+# Who the assignment is keyed on
+# ---------------------------------------------------------------------------
+
+
+class TestSubjectIdentity:
+    """An assignment must be stable for one end user, across calls, traces and sessions.
+
+    The order is usr.id, then the LLMObs session id, then the LLMObs trace id. Getting the order
+    wrong does not error; it splits one user across both arms, which biases the experiment.
+    """
+
+    def test_prefers_usr_id_over_session_id(self, llmobs, tracer):
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.workflow("agent", session_id="session-1"):
+            with llmobs.llm(model_name=ORIGINAL) as span:
+                set_user(tracer, "user-1")
+                subject = resolve_subject(span)
+
+        assert subject.value == "user-1"
+        assert subject.source == "usr.id"
+
+    def test_falls_back_to_session_id(self, llmobs):
+        with llmobs.workflow("agent", session_id="session-1"):
+            with llmobs.llm(model_name=ORIGINAL) as span:
+                subject = resolve_subject(span)
+
+        assert subject.value == "session-1"
+        assert subject.source == "session_id"
+
+    def test_falls_back_to_trace_id(self, llmobs):
+        from ddtrace.llmobs._utils import get_llmobs_trace_id
+
+        with llmobs.llm(model_name=ORIGINAL) as span:
+            subject = resolve_subject(span)
+
+        assert subject.value == get_llmobs_trace_id(span)
+        assert subject.source == "trace_id"
+
+    def test_one_user_gets_one_variant_across_two_sessions(self, captured, model_ab_enabled, llmobs, tracer):
+        """The point of user-level targeting: a user's variant does not change between sessions."""
+        deliver(swap_flag(replacement=REPLACEMENT, weights=None))
+        sent = []
+        for session in ("session-1", "session-2"):
+            each = CapturedRequests()
+            with llmobs.workflow("agent", session_id=session):
+                from ddtrace.contrib.internal.trace_utils_base import set_user
+
+                set_user(tracer, "user-1")
+                openai_chat(each, model=ORIGINAL)
+            sent.extend(each.models)
+
+        assert sent == [REPLACEMENT, REPLACEMENT]
+
+    def test_no_subject_means_no_override(self, captured, model_ab_enabled, llmobs, test_spans):
+        """Without a stable subject an assignment would not be reproducible, so there is none."""
+        deliver(swap_flag())
+        with mock.patch("ddtrace.llmobs._model_ab.subject.resolve_subject", return_value=None):
+            openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [ORIGINAL]
+        assert_model_ab_tags(one_llm_span(test_spans), {})
+
+
+class TestAssignmentStability:
+    """Starting or changing an experiment must not move a trace that is already running."""
+
+    def test_assignment_is_evaluated_once_per_trace(self, captured, model_ab_enabled, llmobs):
+        deliver(swap_flag())
+        with mock.patch.object(
+            resolve_module, "resolve_assignment", wraps=resolve_module.resolve_assignment
+        ) as resolve:
+            with llmobs.workflow("agent"):
+                openai_chat(captured, model=ORIGINAL)
+                openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT, REPLACEMENT]
+        assert resolve.call_count == 1
+
+    def test_delivering_a_flag_mid_trace_does_not_reassign(self, captured, model_ab_enabled, llmobs):
+        """A change made while a trace is in flight applies to the next trace, not this one."""
+        with llmobs.workflow("agent"):
+            openai_chat(captured, model=ORIGINAL)
+            deliver(swap_flag())
+            openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [ORIGINAL, ORIGINAL]
+
+    def test_deleting_a_flag_mid_trace_does_not_reassign(self, captured, model_ab_enabled, llmobs):
+        from ddtrace.internal.openfeature._config import _set_ffe_config
+
+        deliver(swap_flag())
+        with llmobs.workflow("agent"):
+            openai_chat(captured, model=ORIGINAL)
+            _set_ffe_config(None)
+            openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT, REPLACEMENT]
+
+    def test_a_session_id_appearing_mid_trace_does_not_reassign(self, captured, model_ab_enabled, llmobs):
+        deliver(swap_flag())
+        with llmobs.workflow("agent"):
+            openai_chat(captured, model=ORIGINAL)
+            with llmobs.workflow("sub-agent", session_id="session-late"):
+                openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT, REPLACEMENT]
+
+    def test_two_ml_apps_in_one_trace_consult_their_own_flags(self, captured, model_ab_enabled, llmobs):
+        """Caching on the model alone would let one ML app inherit another's assignment.
+
+        Two ML apps sharing an original model is ordinary - a sub-agent under a different ml_app -
+        and cross-assigning them puts one tenant's traffic into another's experiment.
+        """
+        from ddtrace.internal.openfeature._native import process_ffe_configuration
+
+        process_ffe_configuration(
+            create_config(
+                swap_flag(),
+                create_model_ab_flag(OTHER_FLAG_KEY, ORIGINAL, {"v-other": "gpt-4.1"}),
+            )
+        )
+        with llmobs.workflow("agent"):
+            openai_chat(captured, model=ORIGINAL)
+            with llmobs.workflow("sub-agent", ml_app=OTHER_ML_APP):
+                openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT, "gpt-4.1"]
+
+
+# ---------------------------------------------------------------------------
+# Which calls may be touched at all
+# ---------------------------------------------------------------------------
+
+
+class TestEligibility:
+    """A call is patchable only if we can reason about it.
+
+    Eligibility is evaluated and tagged whether or not an experiment exists, because the UI needs to
+    know which ML apps the one-click experience can be offered for before anyone clicks anything.
+    """
+
+    @pytest.mark.parametrize(
+        "base_url,expected",
+        [
+            ("https://api.openai.com/v1", True),
+            ("https://test.openai.azure.com/openai", True),
+            ("https://api.anthropic.com", True),
+            # An OpenAI-compatible endpoint is not enough: we cannot know which models a proxy
+            # actually serves, so substituting one could break the call outright.
+            ("http://localhost:4000", False),
+            ("https://openrouter.ai/api/v1", False),
+            ("https://my-vllm.internal/v1", False),
+            (None, False),
+        ],
+        ids=lambda value: str(value),
+    )
+    def test_provider_is_judged_by_base_url(self, llmobs, base_url, expected):
+        with llmobs.llm(model_name=ORIGINAL) as span:
+            result = check_eligibility(span, base_url, {"model": ORIGINAL})
+
+        assert result.eligible is expected
+        if not expected:
+            assert result.reason
+
+    def test_offline_experiment_runs_are_never_touched(self, llmobs):
+        """An offline experiment controls its own models; swapping them would invalidate its results."""
+        from ddtrace.llmobs._constants import EXPERIMENT_ID_KEY
+
+        with llmobs.llm(model_name=ORIGINAL) as span:
+            span._set_ctx_item(EXPERIMENT_ID_KEY, "experiment-1")
+            result = check_eligibility(span, "https://api.openai.com/v1", {"model": ORIGINAL})
+
+        assert result.eligible is False
+        assert result.reason == "offline_experiment"
+
+    def test_missing_env_makes_a_call_ineligible(self, llmobs):
+        """Feature Flags are scoped by environment; without DD_ENV there is nothing to resolve against."""
+        with override_global_config({"env": None}):
+            with llmobs.llm(model_name=ORIGINAL) as span:
+                result = check_eligibility(span, "https://api.openai.com/v1", {"model": ORIGINAL})
+
+        assert result.eligible is False
+        assert result.reason == "no_env"
+
+    def test_a_prompt_experiment_on_the_same_call_blocks_a_model_experiment(self, llmobs):
+        """Two experiments on one call confound each other: neither can hold the other constant."""
+        from ddtrace.llmobs._constants import INPUT_PROMPT
+
+        with llmobs.llm(model_name=ORIGINAL) as span:
+            span._set_ctx_item(INPUT_PROMPT, {"_dd_experiment_id": "prompt-experiment-1"})
+            result = check_eligibility(span, "https://api.openai.com/v1", {"model": ORIGINAL})
+
+        assert result.eligible is False
+        assert result.reason == "prompt_experiment"
+
+    @pytest.mark.parametrize("model", [None, 123, "", "   "], ids=["missing", "not-a-string", "empty", "blank"])
+    def test_a_call_without_a_usable_model_is_ineligible(self, llmobs, model):
+        with llmobs.llm(model_name=ORIGINAL) as span:
+            result = check_eligibility(span, "https://api.openai.com/v1", {"model": model})
+
+        assert result.eligible is False
+
+    def test_eligible_calls_are_tagged_even_with_no_experiment(self, captured, model_ab_enabled, llmobs, test_spans):
+        """Nothing is delivered here: the tag is what tells the UI this app could be experimented on."""
+        openai_chat(captured, model=ORIGINAL)
+
+        tags = get_llmobs_tags(one_llm_span(test_spans)) or {}
+        assert tags.get(TAG_ELIGIBLE) == "true"
+        assert captured.models == [ORIGINAL]
+
+    def test_ineligible_calls_are_tagged_with_a_reason_and_never_overridden(
+        self, captured, model_ab_enabled, llmobs, test_spans
+    ):
+        from ddtrace.llmobs._constants import EXPERIMENT_ID_KEY
+
+        deliver(swap_flag())
+        with llmobs.workflow("offline-run") as workflow:
+            workflow._set_ctx_item(EXPERIMENT_ID_KEY, "experiment-1")
+            openai_chat(captured, model=ORIGINAL)
+
+        span = one_llm_span(test_spans)
+        tags = get_llmobs_tags(span) or {}
+        assert captured.models == [ORIGINAL]
+        assert tags.get(TAG_ELIGIBLE) == "false"
+        assert tags.get(TAG_INELIGIBLE_REASON) == "offline_experiment"
+        assert_model_ab_tags(span, {})
+
+
+# ---------------------------------------------------------------------------
+# Recovering when the assigned model cannot be used
+# ---------------------------------------------------------------------------
+
+
+class TestRetry:
+    """A variant the account cannot use must not become an outage.
+
+    Picking a model in the UI is one click, and the account may have no access to it, or it may
+    reject a parameter the application already passes. Either way the feature has to put the
+    original model back and let the call succeed; the alternative is every request in the treatment
+    arm failing because of a misclick.
+    """
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ProviderError.model_not_found(REPLACEMENT),
+            ProviderError.no_access(REPLACEMENT),
+            ProviderError.unsupported_parameter("temperature"),
+        ],
+        ids=["model-not-found", "no-access", "unsupported-parameter"],
+    )
+    def test_an_unusable_model_falls_back_to_the_original(self, model_ab_enabled, llmobs, test_spans, error):
+        captured = CapturedRequests(fail_models={REPLACEMENT: error})
+        deliver(swap_flag())
+
+        result = openai_chat(captured, model=ORIGINAL, temperature=0.5)
+
+        assert captured.models == [REPLACEMENT, ORIGINAL], "expected one retry with the original model"
+        assert result is not None, "the application's call must still succeed"
+        tags = get_llmobs_tags(one_llm_span(test_spans)) or {}
+        assert tags.get(TAG_ERROR), "a fallback must be recorded so the experiment can exclude the call"
+        assert tags[TAG_MODEL] == ORIGINAL, "the tagged model must be the one that answered"
+
+    @pytest.mark.parametrize("error", [ProviderError.rate_limited(), ProviderError.server_error()], ids=["429", "500"])
+    def test_errors_unrelated_to_the_model_are_not_retried(self, model_ab_enabled, llmobs, error):
+        """Re-issuing these would charge the user twice for a call that failed for another reason."""
+        import openai
+
+        captured = CapturedRequests(fail_models={REPLACEMENT: error})
+        deliver(swap_flag())
+
+        with pytest.raises(openai.APIStatusError):
+            openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT]
+
+    def test_the_retry_happens_at_most_once(self, model_ab_enabled, llmobs):
+        """If the original fails too, the application sees that error - not a retry storm."""
+        import openai
+
+        captured = CapturedRequests(
+            fail_models={
+                REPLACEMENT: ProviderError.model_not_found(REPLACEMENT),
+                ORIGINAL: ProviderError.server_error(),
+            }
+        )
+        deliver(swap_flag())
+
+        with pytest.raises(openai.APIStatusError):
+            openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT, ORIGINAL]
+
+    @pytest.mark.asyncio
+    async def test_the_async_path_also_falls_back(self, model_ab_enabled, llmobs, test_spans):
+        captured = CapturedRequests(fail_models={REPLACEMENT: ProviderError.model_not_found(REPLACEMENT)})
+        deliver(swap_flag())
+
+        await openai_chat_async(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT, ORIGINAL]
+        assert (get_llmobs_tags(one_llm_span(test_spans)) or {}).get(TAG_ERROR)
+
+
+# ---------------------------------------------------------------------------
+# Which (original, replacement) pair an override is
+# ---------------------------------------------------------------------------
+
+
+class TestOverrideIdentity:
+    """An override is the pair (original model, replacement), matched exactly."""
+
+    def test_changing_the_original_model_in_code_stops_the_override(self, captured, model_ab_enabled, llmobs):
+        """The user edited their code; the experiment they configured no longer describes this call."""
+        deliver(swap_flag(original=ORIGINAL))
+        openai_chat(captured, model="gpt-4o")
+
+        assert captured.models == ["gpt-4o"]
+
+    @pytest.mark.parametrize(
+        "requested,overridden",
+        [
+            ("gpt-4o", True),
+            ("gpt-4o-2024-08-06", False),
+            ("gpt-4o-mini", False),
+            ("gpt-4", False),
+        ],
+    )
+    def test_model_names_match_exactly(self, captured, model_ab_enabled, llmobs, requested, overridden):
+        """No alias or snapshot normalisation: a pinned snapshot is a different model to the user.
+
+        Targeting is exact equality, so a near-miss like gpt-4o-mini or a pinned gpt-4o-2024-08-06
+        must fall outside an allocation written for gpt-4o rather than being swept into it.
+        """
+        deliver(swap_flag(original="gpt-4o", replacement=REPLACEMENT))
+        openai_chat(captured, model=requested)
+
+        assert captured.models == [REPLACEMENT if overridden else requested]
+
+    def test_flag_keys_do_not_collide_across_ml_apps(self):
+        """Two ML apps must never share a flag key, or one tenant lands in another's experiment.
+
+        Sanitising characters away is how that happens: "my app", "my/app" and "my_app" all become
+        the same key under a naive substitution.
+        """
+        keys = {name: flag_key_for_ml_app(name) for name in ("my app", "my/app", "my:app", "my_app")}
+        assert len(set(keys.values())) == len(keys), "flag keys collide: %s" % keys
+
+    @pytest.mark.parametrize("ml_app", ["", "   ", None], ids=["empty", "blank", "none"])
+    def test_an_ml_app_without_a_name_gets_no_override(self, captured, model_ab_enabled, llmobs, ml_app):
+        """A blank name would resolve to one shared key that every unnamed app lands in."""
+        with override_global_config({"_llmobs_ml_app": ml_app}):
+            deliver(swap_flag())
+            openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [ORIGINAL]
+
+
+# ---------------------------------------------------------------------------
+# Never break the application
+# ---------------------------------------------------------------------------
+
+
+def flag_with_variant_value(value):
+    """A targeting flag whose variant carries an arbitrary (possibly malformed) value."""
+    flag = swap_flag()
+    flag["variations"][VARIANT]["value"] = value
+    return flag
+
+
+class TestSafety:
+    """Whatever the flag says, the application's call has to go through.
+
+    These are the paths a misconfiguration takes. None of them may surface to the caller, and none
+    may leave the request in a state the provider rejects.
+    """
+
+    def test_only_the_model_changes(self, captured, model_ab_enabled, llmobs):
+        """Every other inference parameter must survive untouched.
+
+        This is the property the whole safety story rests on: an override that also dropped or
+        rewrote a parameter would change the application's behaviour in ways nobody asked for.
+        """
+        deliver(swap_flag())
+        kwargs = {"temperature": 0.5, "top_p": 0.9, "max_tokens": 32, "user": "ddtrace-test"}
+        openai_chat(captured, model=ORIGINAL, **kwargs)
+
+        _, body = captured.requests[0]
+        assert body["model"] == REPLACEMENT
+        for key, value in kwargs.items():
+            assert body[key] == value, "%s was altered" % key
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            {"model": 123},
+            {"model": ""},
+            {"model": "   "},
+            {"model": None},
+            {"model": ["gpt-4o"]},
+            {"not-a-model-key": "gpt-4o"},
+            "gpt-4o",
+            ["gpt-4o"],
+            None,
+            42,
+        ],
+        ids=[
+            "model-not-a-string",
+            "model-empty",
+            "model-blank",
+            "model-null",
+            "model-a-list",
+            "wrong-key",
+            "value-a-string",
+            "value-a-list",
+            "value-null",
+            "value-a-number",
+        ],
+    )
+    def test_malformed_flag_values_never_reach_the_provider(
+        self, captured, model_ab_enabled, llmobs, test_spans, value
+    ):
+        """A malformed variant is not an instruction. Blank is the one that bites.
+
+        A whitespace-only model passes a naive truthiness check and is sent verbatim, which is a 400
+        on every call in the treatment arm - an outage produced by one click in the UI.
+        """
+        deliver(flag_with_variant_value(value))
+
+        openai_chat(captured, model=ORIGINAL)
+
+        sent = captured.models[-1]
+        assert sent == ORIGINAL or (isinstance(sent, str) and sent.strip())
+        tags = get_llmobs_tags(one_llm_span(test_spans)) or {}
+        if sent == ORIGINAL:
+            assert tags.get(TAG_MODEL) in (None, ORIGINAL)
+
+    def test_a_flag_evaluation_that_raises_does_not_reach_the_caller(self, captured, model_ab_enabled, llmobs):
+        deliver(swap_flag())
+        with mock.patch.object(resolve_module, "resolve_assignment", side_effect=RuntimeError("boom")) as resolve:
+            result = openai_chat(captured, model=ORIGINAL)
+
+        # Without this the test passes just as happily when resolution is never reached at all.
+        resolve.assert_called()
+        assert result is not None
+        assert captured.models == [ORIGINAL]
+
+    def test_a_slow_flag_evaluation_does_not_stall_the_call(self, captured, model_ab_enabled, llmobs):
+        """Flag resolution sits on the LLM hot path, so it needs a bound, not just a happy path."""
+        import time
+
+        def slow(*args, **kwargs):
+            time.sleep(5)
+            return None
+
+        deliver(swap_flag())
+        started = time.monotonic()
+        with mock.patch.object(resolve_module, "resolve_assignment", side_effect=slow) as resolve:
+            openai_chat(captured, model=ORIGINAL)
+        elapsed = time.monotonic() - started
+
+        # The timing assertion below means nothing unless the slow resolution actually ran.
+        resolve.assert_called()
+        assert elapsed < 2, "flag resolution added %.1fs to the call with no timeout" % elapsed
+        assert captured.models == [ORIGINAL]
+
+    def test_enabling_llmobs_survives_a_provider_that_cannot_register(self, llmobs_span_writer):
+        """Turning the feature on must never break application startup."""
+        from ddtrace.llmobs import LLMObs
+
+        with override_global_config({"_llmobs_model_ab_enabled": True, "_llmobs_ml_app": ML_APP}):
+            with mock.patch(
+                "ddtrace.internal.openfeature._provider.DataDogProvider.__init__",
+                side_effect=BaseException("provider exploded"),
+            ):
+                LLMObs.enable(_tracer=None, agentless_enabled=False)
+                LLMObs.disable()
+
+    def test_a_forked_child_can_still_make_a_call(self):
+        """Under a pre-fork server, a lock held across fork() leaves children stuck forever.
+
+        This path is written never to raise, which is exactly why a deadlock in it would present as
+        every LLM call hanging rather than as an error - so the test is a timeout, not an exception.
+        """
+        import subprocess
+        import sys
+        import textwrap
+
+        program = textwrap.dedent(
+            """
+            import os, sys
+            from ddtrace.llmobs import LLMObs
+            from ddtrace.llmobs._model_ab import resolve_assignment
+
+            LLMObs.enable(ml_app="fork-test", agentless_enabled=True)
+            pid = os.fork()
+            if pid == 0:
+                # The child must not block in the registration path it inherited.
+                try:
+                    resolve_assignment(None, "gpt-3.5-turbo")
+                except NotImplementedError:
+                    pass
+                except Exception:
+                    pass
+                os._exit(0)
+            _, status = os.waitpid(pid, 0)
+            sys.exit(os.waitstatus_to_exitcode(status))
+            """
+        )
+        env = {**os.environ, "DD_LLMOBS_MODEL_AB_ENABLED": "true", "DD_ENV": "staging", "DD_API_KEY": "<not-a-key>"}
+        result = subprocess.run([sys.executable, "-c", program], timeout=60, capture_output=True, env=env)
+
+        assert result.returncode == 0, result.stderr.decode()
+
+    def test_a_chaotic_flag_service_breaks_nothing(self, model_ab_enabled, llmobs):
+        """One trace, three ways for flags to be wrong, and the application notices none of them.
+
+        This is the closest thing to a direct proof of "a misclick cannot break your application".
+        """
+        from ddtrace.internal.openfeature._native import process_ffe_configuration
+
+        process_ffe_configuration(
+            create_config(
+                create_model_ab_flag("__llmobs__.model.unused-app", ORIGINAL, {VARIANT: REPLACEMENT}),
+                flag_with_variant_value({"model": "   "}),
+            )
+        )
+        captured = CapturedRequests()
+        with llmobs.workflow("agent"):
+            openai_chat(captured, model=ORIGINAL)
+            with mock.patch.object(resolve_module, "resolve_assignment", side_effect=RuntimeError("boom")):
+                openai_chat(captured, model=ORIGINAL)
+            openai_chat(captured, model="gpt-4o")
+
+        assert all(isinstance(model, str) and model.strip() for model in captured.models)
+        assert len(captured.models) == 3
+
+
+# ---------------------------------------------------------------------------
+# Running alongside everything else
+# ---------------------------------------------------------------------------
+
+
+class TestIsolationAndConcurrency:
+    def test_the_applications_own_feature_flag_provider_is_left_alone(self, captured, model_ab_enabled, llmobs):
+        """We read from our own OpenFeature domain and must not disturb the default one.
+
+        An application using OpenFeature itself keeps its own default provider; registering ours on
+        top of it would change how the application's unrelated flags resolve.
+        """
+        from openfeature import api
+        from openfeature.provider.in_memory_provider import InMemoryFlag
+        from openfeature.provider.in_memory_provider import InMemoryProvider
+
+        app_provider = InMemoryProvider(
+            {FLAG_KEY: InMemoryFlag(default_variant="app", variants={"app": {"model": "application-choice"}})}
+        )
+        api.set_provider(app_provider)
+
+        deliver(swap_flag())
+        openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT], "we must resolve from our own domain, not the app's"
+        assert api.get_provider_metadata().name == app_provider.get_metadata().name
+
+    def test_the_provider_is_registered_once_not_per_call(self, captured, model_ab_enabled, llmobs):
+        from openfeature import api
+
+        deliver(swap_flag())
+        with mock.patch.object(api, "set_provider", wraps=api.set_provider) as set_provider:
+            for _ in range(5):
+                openai_chat(captured, model=ORIGINAL)
+
+        assert set_provider.call_count <= 1
+
+    def test_concurrent_calls_agree_with_the_serial_result(self, model_ab_enabled, llmobs):
+        """Assignments must not depend on timing or on what another thread is doing.
+
+        The oracle is the feature's own serial behaviour: resolve each subject one at a time, then
+        resolve them all at once behind a barrier and require the same answer. That avoids asserting
+        which variant any subject lands in, which is the evaluator's business, not this test's.
+        """
+        deliver(
+            create_model_ab_flag(
+                FLAG_KEY, ORIGINAL, {"control": None, VARIANT: REPLACEMENT}, weights={"control": 50, VARIANT: 50}
+            )
+        )
+        subjects = ["subject-%d" % index for index in range(16)]
+
+        oracle = {}
+        for subject in subjects:
+            captured = CapturedRequests()
+            with llmobs.workflow("agent", session_id=subject):
+                openai_chat(captured, model=ORIGINAL)
+            oracle[subject] = captured.models[0]
+
+        barrier = threading.Barrier(len(subjects))
+        observed = {}
+
+        def run(subject):
+            captured = CapturedRequests()
+            barrier.wait(timeout=30)
+            with llmobs.workflow("agent", session_id=subject):
+                openai_chat(captured, model=ORIGINAL)
+            observed[subject] = captured.models[0]
+
+        threads = [threading.Thread(target=run, args=(subject,)) for subject in subjects]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert observed == oracle
+        assert set(oracle.values()) == {ORIGINAL, REPLACEMENT}, "a 50/50 split should reach both arms"
+
+    @pytest.mark.asyncio
+    async def test_interleaved_async_calls_do_not_cross_assign(self, model_ab_enabled, llmobs):
+        """Catches an assignment cached on the wrong span or leaking between tasks."""
+        deliver(swap_flag())
+        captures = [CapturedRequests() for _ in range(8)]
+
+        async def run(captured, index):
+            with llmobs.workflow("agent", session_id="subject-%d" % index):
+                await openai_chat_async(captured, model=ORIGINAL)
+
+        await asyncio.gather(*(run(captured, index) for index, captured in enumerate(captures)))
+
+        assert [captured.models for captured in captures] == [[REPLACEMENT]] * len(captures)
+
+    def test_an_unassigned_sibling_span_carries_no_tags(self, captured, model_ab_enabled, llmobs, test_spans):
+        """Tagging the LLMObs ancestors must not spill sideways onto unrelated LLM calls."""
+        deliver(swap_flag())
+        with llmobs.workflow("agent"):
+            openai_chat(captured, model=ORIGINAL)
+            openai_chat(captured, model="gpt-4o")
+
+        spans = llm_spans(test_spans)
+        assert len(spans) == 2
+        assert_model_ab_tags(spans[0], ASSIGNED_TAGS)
+        assert_model_ab_tags(spans[1], {})
