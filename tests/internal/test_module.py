@@ -742,3 +742,14 @@ def test_module_watchdog_not_installed_when_global_tracer_init_is_disabled():
     import ddtrace.trace  # noqa:F401
 
     assert not ModuleWatchdog.is_installed()
+
+
+@pytest.mark.subprocess()
+def test_module_watchdog_installed_by_importing_ddtrace_auto():
+    # The bootstrap installs the module watchdog for module cloning. ``ddtrace.auto``
+    # runs the same bootstrap as ``ddtrace-run``, so importing it keeps the
+    # process-wide import hooks; only a plain ``import ddtrace`` goes without them.
+    import ddtrace.auto  # noqa:F401
+    from ddtrace.internal.module import ModuleWatchdog
+
+    assert ModuleWatchdog.is_installed()
