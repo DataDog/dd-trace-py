@@ -1,3 +1,7 @@
+from unittest import mock
+
+import anthropic
+
 from ddtrace.contrib.internal.anthropic.patch import ANTHROPIC_VERSION
 from ddtrace.contrib.internal.anthropic.patch import get_version
 from ddtrace.contrib.internal.anthropic.patch import patch
@@ -32,3 +36,24 @@ class TestAnthropicPatch(PatchTestCase.Base):
         if ANTHROPIC_VERSION >= (0, 37):
             self.assert_not_double_wrapped(anthropic.resources.beta.messages.messages.Messages.create)
             self.assert_not_double_wrapped(anthropic.resources.beta.messages.messages.AsyncMessages.create)
+
+    def test_patch_unpatch_without_beta_stream(self):
+        if ANTHROPIC_VERSION < (0, 37):
+            return
+        beta_messages = anthropic.resources.beta.messages.messages
+        unpatch()
+        try:
+            with (
+                mock.patch.object(beta_messages.Messages, "stream", create=True),
+                mock.patch.object(beta_messages.AsyncMessages, "stream", create=True),
+            ):
+                delattr(beta_messages.Messages, "stream")
+                delattr(beta_messages.AsyncMessages, "stream")
+                patch()
+                self.assert_wrapped(beta_messages.Messages.create)
+                self.assert_wrapped(beta_messages.AsyncMessages.create)
+                unpatch()
+                self.assert_not_wrapped(beta_messages.Messages.create)
+                self.assert_not_wrapped(beta_messages.AsyncMessages.create)
+        finally:
+            patch()
