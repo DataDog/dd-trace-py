@@ -17,7 +17,7 @@ Integrations must avoid changing the contract between the application and the in
 should be completely invisible to the application code. This means integration code should, for example,
 re-raise exceptions after catching them. A wrapper that ends its context itself (``dispatch_end_event=False``,
 for example around a stream) should catch ``BaseException``: a product can stop the call with a
-``DDBlockException`` and an ``asyncio`` task can be cancelled, both ``BaseException`` subclasses, and the
+``DDBlockException`` and an ``asyncio`` task can be canceled, both ``BaseException`` subclasses, and the
 context must still end.
 
 Integrations shouldn't include any code that references concepts that are specific to Datadog Products. Examples
