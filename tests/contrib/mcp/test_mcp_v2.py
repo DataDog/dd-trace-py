@@ -660,4 +660,5 @@ def test_composed_output_schema_unchanged():
 
     schema = {"type": "object", "allOf": [{"properties": {"value": {}}, "additionalProperties": False}]}
     assert dd_trace_output_schema(schema) is None
+    assert dd_trace_output_schema({"type": "object", "properties": {"value": {}}, "maxProperties": 1}) is None
     assert "telemetry" in dd_trace_output_schema({"type": "object", "properties": {}})["properties"]
