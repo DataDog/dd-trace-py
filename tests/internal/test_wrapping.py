@@ -16,6 +16,7 @@ import weakref
 import pytest
 
 from ddtrace.internal.compat import is_at_least_py
+from ddtrace.internal.wrapping import get_wrapped
 from ddtrace.internal.wrapping import is_wrapped
 from ddtrace.internal.wrapping import is_wrapped_with
 from ddtrace.internal.wrapping import unwrap
@@ -826,6 +827,334 @@ def test_wrapping_context_no_memory_leak():
 
     alive = sum(1 for r in dead_refs if r() is not None)
     assert alive == 0, f"{alive} wrapped ephemeral function(s) were not garbage collected"
+
+
+def _passthrough(f, args, kwargs):
+    return f(*args, **kwargs)
+
+
+def _make_cycle(kind):
+    """Wrap a closure that is part of a reference cycle: f -> closure cell -> a -> f."""
+
+    class A:
+        pass
+
+    a = A()
+
+    if kind == "generator":
+
+        def f():
+            yield a
+
+    elif kind == "coroutine":
+
+        async def f():
+            return a
+
+    elif kind == "async-generator":
+
+        async def f():
+            yield a
+
+    else:
+
+        def f():
+            return a
+
+    a.f = f
+
+    if kind == "lazy":
+        LazyWrappingContext(f).wrap()
+    elif kind == "lazy-called":
+        LazyWrappingContext(f).wrap()
+        f()
+    elif kind == "double":
+        wrap(f, _passthrough)
+        wrap(f, lambda w, args, kwargs: w(*args, **kwargs))
+    elif kind == "unwrapped":
+        wrap(f, _passthrough)
+        unwrap(f, _passthrough)
+    elif kind == "unwrapped-inner":
+        outer = lambda w, args, kwargs: w(*args, **kwargs)  # noqa: E731
+        wrap(f, _passthrough)
+        wrap(f, outer)
+        unwrap(f, _passthrough)
+        assert is_wrapped_with(f, outer) and not is_wrapped_with(f, _passthrough)
+    else:
+        wrap(f, _passthrough)
+
+    return weakref.ref(a)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "function",
+        "generator",
+        "coroutine",
+        "async-generator",
+        "double",
+        "unwrapped",
+        "unwrapped-inner",
+        "lazy",
+        "lazy-called",
+    ],
+)
+def test_wrap_reference_cycle_collected(kind):
+    """A wrapped function that is part of a reference cycle must be collectable.
+
+    Regression for: https://github.com/DataDog/dd-trace-py/issues/22164.
+
+    Code objects are not tracked by the cyclic GC, so the trampoline constants
+    must not reach the wrapped function, e.g. through the inner copy that shares
+    its closure.
+    """
+    ref = _make_cycle(kind)
+    gc.collect()
+    assert ref() is None
+
+
+def test_unwrap_keeps_removed_layer_for_inflight_trampoline():
+    """A call that entered a trampoline before its layer was removed must still work."""
+    calls = []
+
+    def wrapper(f, args, kwargs):
+        calls.append(args)
+        return f(*args, **kwargs)
+
+    def f(a, b=2):
+        return a + b
+
+    wrap(f, wrapper)
+    trampoline = f.__code__
+    unwrap(f, wrapper)
+    assert f.__code__ is not trampoline
+    assert not is_wrapped(f)
+
+    # Simulate a thread that entered the old trampoline before the code swap.
+    late = FunctionType(trampoline, f.__globals__, "late", f.__defaults__, f.__closure__)
+    gc.collect()
+    assert late(1) == 3
+    assert calls == [(1, 2)]
+
+
+def test_wrapped_generator_outlives_function():
+    """A generator created by a wrapped function must run after the function is freed.
+
+    Before Python 3.11 the trampoline of a generator function only runs on the
+    first resume, and frames do not reference their function, so the link may
+    have been released by then.
+    """
+
+    def make():
+        x = 1
+
+        def g():
+            yield x
+
+        wrap(g, _passthrough)
+        return g()
+
+    gen = make()
+    gc.collect()
+    assert list(gen) == [1]
+
+
+def test_wrapped_coroutine_outlives_function():
+    def make():
+        x = 1
+
+        async def c():
+            return x
+
+        wrap(c, _passthrough)
+        return c()
+
+    coro = make()
+    gc.collect()
+    assert asyncio.run(coro) == 1
+
+
+def test_unwrap_inner_layer_releases_it():
+    """Removing a layer below another one must release it once its trampoline is gone."""
+
+    def f(a):
+        return a
+
+    inner = lambda w, args, kwargs: w(*args, **kwargs) + 1  # noqa: E731
+    outer = lambda w, args, kwargs: w(*args, **kwargs) * 10  # noqa: E731
+    inner_ref = weakref.ref(inner)
+
+    wrap(f, inner)
+    wrap(f, outer)
+    assert f(1) == 20
+
+    unwrap(f, inner)
+    del inner
+    gc.collect()
+
+    assert f(1) == 10
+    assert inner_ref() is None
+    assert not any(fn.__dict__.get("__dd_wrapping_retired__") for fn in (f, get_wrapped(f)))
+
+    unwrap(f, outer)
+    assert f(1) == 1
+    assert not is_wrapped(f)
+
+
+def test_wrapped_copy_outlives_original_multiple_layers():
+    """With several layers, the fallback runs the original code without any wrapper."""
+
+    def make():
+        def f(a):
+            return a
+
+        wrap(f, lambda w, args, kwargs: w(*args, **kwargs) + 1)
+        wrap(f, lambda w, args, kwargs: w(*args, **kwargs) * 10)
+        assert f(1) == 20
+        return weakref.ref(f), FunctionType(f.__code__, f.__globals__, "copy", f.__defaults__, f.__closure__)
+
+    ref, copy_ = make()
+    gc.collect()
+    assert ref() is None
+    assert copy_(1) == 1
+
+
+def test_wrapped_copy_outlives_original():
+    """A copy of a wrapped function made from its code object must keep working.
+
+    The copy shares the trampoline but not the link, so once the original is
+    freed the call proceeds without the wrapper, with the closure of the copy.
+    """
+    calls = []
+
+    def wrapper(f, args, kwargs):
+        calls.append(args)
+        return f(*args, **kwargs)
+
+    def make():
+        counter = [0]
+
+        def f(a, b=2):
+            nonlocal counter
+            counter[0] += a + b
+            return counter[0]
+
+        wrap(f, wrapper)
+        copy_ = FunctionType(f.__code__, f.__globals__, "copy", f.__defaults__, f.__closure__)
+        copy_.__kwdefaults__ = f.__kwdefaults__
+        return weakref.ref(f), copy_, counter
+
+    ref, copy_, counter = make()
+    gc.collect()
+    assert ref() is None
+    assert copy_(1) == 3
+    assert copy_(1, b=0) == 4
+    assert counter == [4]
+    assert calls == []
+
+    # The trampoline code stays hashable once the link is released.
+    hash(copy_.__code__)
+    assert copy_.__code__ == copy_.__code__
+
+    # The copy can still be pickled by value, and the unpickled copy takes the
+    # same fallback, with its own copy of the closure.
+    cloudpickle = pytest.importorskip("cloudpickle")
+    unpickled = cloudpickle.loads(cloudpickle.dumps(copy_))
+    assert unpickled(1) == 7
+    assert counter == [4]
+    assert calls == []
+
+
+def test_wrap_dict_copy_is_not_wrapped():
+    """Copies of the __dict__ of a wrapped function must not carry the wrapping layer."""
+    import functools
+    import pickle
+
+    def f():
+        return 42
+
+    wrap(f, _passthrough)
+    assert is_wrapped(f)
+
+    @functools.wraps(f)
+    def decorated():
+        return f()
+
+    assert not is_wrapped(decorated)
+    assert not is_wrapped_with(decorated, _passthrough)
+    assert unwrap(decorated, _passthrough) is decorated
+    assert decorated() == 42
+
+    # functools.wraps also copies __wrapped__ (a local function, not picklable
+    # by reference), so only the copied wrapping state is checked here.
+    copied = {k: v for k, v in decorated.__dict__.items() if k != "__wrapped__"}
+    assert copied
+    assert copy.deepcopy(copied) == copied
+    assert set(pickle.loads(pickle.dumps(copied)).values()) == {None}
+
+
+def _add_one(f, args, kwargs):
+    return f(*args, **kwargs) + 1
+
+
+def _make_nested_wrapped(kind):
+    if kind == "generator":
+
+        def endpoint(a):
+            yield a
+
+        # The wrapper receives the generator, so it can only pass it through.
+        wrap(endpoint, _passthrough)
+
+    else:
+
+        def endpoint(a):
+            return a
+
+        wrap(endpoint, _add_one)
+
+    return endpoint
+
+
+def _call(kind, f, a):
+    if kind == "generator":
+        return [_ + 1 for _ in f(a)]
+    return f(a)
+
+
+@pytest.mark.parametrize("kind", ["function", "generator"])
+def test_wrap_cloudpickle_by_value_roundtrip(kind):
+    """A wrapped function that cloudpickle serializes by value must survive the round trip.
+
+    The trampoline holds a weak reference, which is not picklable; it must be
+    rebuilt on unpickling (e.g. Ray Serve shipping apps with nested endpoints).
+    """
+    cloudpickle = pytest.importorskip("cloudpickle")
+
+    f = _make_nested_wrapped(kind)
+    expected = _call(kind, f, 1)
+
+    g = cloudpickle.loads(cloudpickle.dumps(f))
+    assert _call(kind, g, 1) == expected
+    # The original is unaffected and the copy can be pickled again.
+    assert _call(kind, f, 1) == expected
+    assert _call(kind, cloudpickle.loads(cloudpickle.dumps(g)), 1) == expected
+
+
+def _module_level_target(a):
+    return a
+
+
+def test_wrap_pickle_by_reference_roundtrip():
+    import pickle
+
+    wrap(_module_level_target, _add_one)
+    try:
+        assert pickle.loads(pickle.dumps(_module_level_target)) is _module_level_target
+        assert _module_level_target(1) == 2
+    finally:
+        unwrap(_module_level_target, _add_one)
 
 
 def test_wrapping_context_exc():
