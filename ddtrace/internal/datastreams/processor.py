@@ -114,6 +114,8 @@ class DataStreamsProcessor(PeriodicService):
             interval = float(env.get("_DD_TRACE_STATS_WRITER_INTERVAL") or 10.0)
         super().__init__(interval=interval)
         self._enabled: bool = True
+        # Set while remote config disables DSM: the flush thread keeps running but skips its work (FS-9).
+        self._dormant: bool = False
         self._agent_url = agent_url or agent_config.trace_agent_url
         self._endpoint = "/v0.1/pipeline_stats"
         self._agent_endpoint = "%s%s" % (self._agent_url, self._endpoint)
@@ -285,6 +287,20 @@ class DataStreamsProcessor(PeriodicService):
                 log.debug("sent %s to %s", _human_size(len(payload)), self._agent_endpoint)
 
     def periodic(self) -> None:
+        if self._dormant:
+            return
+        self._flush_pending_stats()
+
+    def go_dormant(self) -> None:
+        """Flush pending stats once, then make periodic flushes no-ops until wake()."""
+        self._dormant = True
+        self._flush_pending_stats()
+
+    def wake(self) -> None:
+        """Resume periodic flushes after go_dormant()."""
+        self._dormant = False
+
+    def _flush_pending_stats(self) -> None:
         with self._lock:
             serialized_stats = self._serialize_buckets()
 
@@ -323,7 +339,7 @@ class DataStreamsProcessor(PeriodicService):
         # A shut-down processor must not be flushed (and warn) again at exit.
         ddtrace_atexit.unregister(self._atexit_func)
         exit_signal_callbacks.discard(self._atexit_func)
-        self.periodic()
+        self._flush_pending_stats()
         self.stop(timeout)
 
     def decode_pathway(self, data: bytes) -> DataStreamsCtx:

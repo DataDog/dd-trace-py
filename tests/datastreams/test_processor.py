@@ -479,3 +479,19 @@ def test_processor_import_while_package_initializes():
     assert processor._atexit_func in exit_signal_callbacks._callbacks
     processor.shutdown(timeout=1)
     assert processor._atexit_func not in exit_signal_callbacks._callbacks
+
+
+def test_dormant_processor_flushes_once_then_skips_periodic_and_exit_work():
+    dormant = DataStreamsProcessor("http://localhost:8126", interval=1000)
+    payloads = []
+    dormant._flush_stats_with_backoff = payloads.append
+    dormant.set_checkpoint(["direction:out", "topic:dormant-topic", "type:kafka"])
+
+    dormant.go_dormant()
+    assert len(payloads) == 1
+    dormant.periodic()
+    assert len(payloads) == 1
+
+    # Exit shutdown of a dormant processor has nothing to send.
+    dormant.shutdown(timeout=1)
+    assert len(payloads) == 1

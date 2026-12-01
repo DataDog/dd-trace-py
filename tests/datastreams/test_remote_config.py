@@ -240,49 +240,109 @@ def test_rc_enable_consume_records_stats():
 
 
 @requires_confluent_kafka
-def test_rc_disable_stops_processor_and_records_nothing():
+def test_rc_disable_makes_processor_dormant_and_records_nothing():
     _enable_dsm()
     processor = data_streams_processor()
+    processor._flush_stats_with_backoff = lambda payload: None
     _produce({"headers": {}})
     assert _stat_keys(processor), "no stats recorded while enabled"
 
     _disable_dsm()
 
     assert data_streams_processor() is None
-    assert processor.status == ServiceStatus.STOPPED
+    assert datastreams._processor is processor
+    assert processor.status == ServiceStatus.RUNNING
+    assert processor._dormant is True
     assert config._data_streams_enabled is False
 
     kwargs = _produce({"headers": {}})
     assert PROPAGATION_KEY_BASE_64 not in kwargs.get("headers", {})
     assert "callback" not in kwargs, "the no-op handler must not even wrap the delivery callback"
-    # The shutdown flushed (and cleared) the buckets; nothing was recorded after.
+    # The disable flushed (and cleared) the buckets; nothing was recorded after.
     assert _stat_keys(processor) == set()
 
 
-def test_rc_enable_disable_cycles_leave_no_flush_thread_running():
-    stopped = []
-    for _ in range(3):
-        _enable_dsm()
-        processor = data_streams_processor()
-        stopped.append((processor, processor._worker))
-        _disable_dsm()
-
-    for processor, worker in stopped:
-        assert processor.status == ServiceStatus.STOPPED
-        processor.join(5)
-        # The worker leaves periodic_threads when its OS thread exits; compare by identity
-        # since thread idents are recycled.
-        assert periodic_threads.get(worker.ident) is not worker, "a stopped processor's flush thread is still running"
+def _dsm_flush_threads():
+    return [t for t in periodic_threads.values() if t.name.endswith(":DataStreamsProcessor")]
 
 
-def test_rc_disable_never_raises_when_processor_already_stopped():
+def test_rc_enable_disable_cycles_reuse_one_processor_and_flush_thread():
     _enable_dsm()
     processor = data_streams_processor()
-    processor.stop()  # already stopped: shutdown() raises ServiceStatusError
+    worker = processor._worker
+    threads_before = len(_dsm_flush_threads())
+    _disable_dsm()
+
+    for _ in range(3):
+        _enable_dsm()
+        assert data_streams_processor() is processor
+        _disable_dsm()
+        assert datastreams._processor is processor
+        assert processor._worker is worker
+        assert processor.status == ServiceStatus.RUNNING
+
+    assert len(_dsm_flush_threads()) == threads_before
+
+
+def test_rc_reenable_reuses_processor_and_context_var():
+    _enable_dsm()
+    processor = data_streams_processor()
+    context_var = processor._current_context
+
+    _disable_dsm()
+    _enable_dsm()
+
+    assert data_streams_processor() is processor
+    assert processor._current_context is context_var
+    assert processor._dormant is False
+
+
+def test_rc_disable_flushes_pending_buckets_once():
+    _enable_dsm()
+    processor = data_streams_processor()
+    payloads = []
+    processor._flush_stats_with_backoff = payloads.append
+    processor.set_checkpoint(["direction:out", "topic:rc-topic", "type:kafka"])
 
     _disable_dsm()
 
-    assert datastreams._processor is None
+    assert len(payloads) == 1
+    assert not processor._buckets
+    processor.periodic()
+    assert len(payloads) == 1
+
+
+def test_rc_disabled_processor_periodic_does_no_flush_work():
+    _enable_dsm()
+    processor = data_streams_processor()
+    payloads = []
+    processor._flush_stats_with_backoff = payloads.append
+    _disable_dsm()
+    # Stats recorded directly on the dormant processor stay pending.
+    processor.set_checkpoint(["direction:out", "topic:rc-topic", "type:kafka"])
+
+    processor.periodic()
+
+    assert payloads == []
+    assert _stat_keys(processor)
+
+    _enable_dsm()
+    processor.periodic()
+    assert len(payloads) == 1
+
+
+def test_rc_disable_never_raises_when_flush_fails(monkeypatch):
+    _enable_dsm()
+    processor = data_streams_processor()
+
+    def failing_flush():
+        raise RuntimeError("flush failure")
+
+    monkeypatch.setattr(processor, "_flush_pending_stats", failing_flush)
+
+    _disable_dsm()
+
+    assert datastreams._processor is processor
     assert data_streams_processor() is None
 
 
@@ -328,9 +388,10 @@ def test_rc_toggle_never_raises_when_product_activated_fails(monkeypatch, toggle
     if toggle == "disable":
         _disable_dsm()
 
-        assert datastreams._processor is None
+        assert datastreams._processor is processor
         assert data_streams_processor() is None
-        assert processor.status == ServiceStatus.STOPPED
+        assert processor.status == ServiceStatus.RUNNING
+        assert processor._dormant is True
 
 
 class SignalingLock:
@@ -379,13 +440,13 @@ def test_rc_disable_while_creation_waits_on_lock_creates_no_processor(monkeypatc
 
 class FakeProcessor:
     def __init__(self):
-        self.shutdown_while_locked = None
+        self.dormant_while_locked = None
 
-    def shutdown(self, timeout):
-        self.shutdown_while_locked = datastreams._processor_lock._lock.locked()
+    def go_dormant(self):
+        self.dormant_while_locked = datastreams._processor_lock._lock.locked()
 
 
-def test_rc_stop_waits_for_a_processor_being_created_and_shuts_it_down_unlocked(monkeypatch):
+def test_rc_stop_waits_for_a_processor_being_created_and_flushes_it_unlocked(monkeypatch):
     release_and_join = _call_while_lock_is_held(monkeypatch, datastreams.stop_data_streams_processor)
     # Stands in for a processor the lock holder finishes constructing.
     processor = FakeProcessor()
@@ -393,8 +454,8 @@ def test_rc_stop_waits_for_a_processor_being_created_and_shuts_it_down_unlocked(
 
     release_and_join()
 
-    assert datastreams._processor is None
-    assert processor.shutdown_while_locked is False
+    assert datastreams._processor is processor
+    assert processor.dormant_while_locked is False
 
 
 def test_processor_lock_is_fork_safe():
@@ -658,7 +719,7 @@ def test_rc_disable_makes_hook_a_noop(case):
 
     carriers = call_hook()
     assert not _recorded_anything(processor)
-    assert datastreams._processor is None, "the disabled hook created a processor"
+    assert datastreams._processor is processor, "the disabled hook replaced the processor"
     if carriers is not None:
         before, after = carriers
         assert after == before, "the disabled hook changed its carrier"
@@ -673,25 +734,25 @@ def _exit_signal_handlers():
 
 def test_rc_reenable_keeps_one_exit_signal_handler():
     _enable_dsm()
-    first = data_streams_processor()
+    processor = data_streams_processor()
     handlers = _exit_signal_handlers()
-    assert first._atexit_func in exit_signal_callbacks._callbacks
+    callbacks = set(exit_signal_callbacks._callbacks)
+    assert processor._atexit_func in callbacks
 
+    # The dormant processor stays registered so a real exit still shuts it down.
     _disable_dsm()
-    assert first._atexit_func not in exit_signal_callbacks._callbacks
+    assert set(exit_signal_callbacks._callbacks) == callbacks
     _enable_dsm()
-    second = data_streams_processor()
-    assert second is not first
-    assert second._atexit_func in exit_signal_callbacks._callbacks
+    assert data_streams_processor() is processor
     _disable_dsm()
 
-    # No handler was chained on top of the first one.
+    # No handler was chained and no callback added.
     assert _exit_signal_handlers() == handlers
-    assert second._atexit_func not in exit_signal_callbacks._callbacks
+    assert set(exit_signal_callbacks._callbacks) == callbacks
 
 
 @pytest.mark.skipif(os.name == "nt", reason="requires POSIX SIGTERM handling")
-def test_sigterm_after_rc_reenable_shuts_down_only_the_live_processor(run_python_code_in_subprocess):
+def test_sigterm_after_rc_reenable_shuts_down_the_reused_processor_once(run_python_code_in_subprocess):
     code = """
 import os
 import signal
@@ -710,13 +771,13 @@ def shutdown(self, timeout):
 DataStreamsProcessor.shutdown = shutdown
 
 apm_tracing_rc({"data_streams_enabled": True}, config)
-data_streams_processor().label = "first"
+processor = data_streams_processor()
+processor.label = "only"
+processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
 apm_tracing_rc({"data_streams_enabled": False}, config)
 apm_tracing_rc({"data_streams_enabled": True}, config)
-second = data_streams_processor()
-second.label = "second"
-second._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
-second.set_checkpoint(["direction:out", "topic:rc-topic", "type:kafka"])
+assert data_streams_processor() is processor
+processor.set_checkpoint(["direction:out", "topic:rc-topic", "type:kafka"])
 
 os.kill(os.getpid(), signal.SIGTERM)
 """
@@ -725,7 +786,7 @@ os.kill(os.getpid(), signal.SIGTERM)
     env["_DD_TRACE_STATS_WRITER_INTERVAL"] = "1000"
     out, err, status, _ = run_python_code_in_subprocess(code, env=env, timeout=30)
     assert status == -signal.SIGTERM, (out, err)
-    assert out.decode().split("\n")[:-1] == ["shutdown first", "shutdown second", "flushed"], (out, err)
+    assert out.decode().split("\n")[:-1] == ["shutdown only", "flushed"], (out, err)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="requires POSIX SIGTERM handling")

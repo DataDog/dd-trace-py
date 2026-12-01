@@ -70,14 +70,17 @@ def _report_product_activated(status: bool) -> None:
 def start_data_streams_processor() -> None:
     """Enable classic DSM at runtime from remote config. Never raises.
 
-    Imports the hook modules skipped at startup when DSM was off, then creates the processor.
+    Imports the hook modules skipped at startup when DSM was off, then creates
+    the processor, or wakes the dormant one left by an earlier disable.
     """
     try:
         _import_integration_modules()
     except Exception:  # noqa: BLE001 - DSM stays on; hooks of already imported modules still record
         log.debug("failed to import data streams hook modules at runtime", exc_info=True)
     try:
-        if data_streams_processor() is not None:
+        processor = data_streams_processor()
+        if processor is not None:
+            processor.wake()
             _report_product_activated(True)
     except Exception:  # noqa: BLE001 - never raise into the RC callback
         log.debug("failed to enable data streams monitoring at runtime", exc_info=True)
@@ -86,20 +89,17 @@ def start_data_streams_processor() -> None:
 def stop_data_streams_processor() -> None:
     """Disable classic DSM at runtime from remote config. Never raises.
 
-    The final flush retries past the shutdown timeout, so this can block the
-    remote config worker thread for a few seconds.
+    Flushes pending stats once and leaves the processor dormant, so a re-enable
+    reuses it and its context variable. The flush retries, so this can block
+    the remote config worker thread for a few seconds.
     """
-    global _processor
     try:
-        # Swap under the lock so a processor being constructed is not missed;
-        # shut down outside it since the final flush blocks.
+        # Read under the lock so a processor being constructed is not missed;
+        # flush outside it since the flush blocks.
         with _processor_lock:
             processor = _processor
-            _processor = None
         _report_product_activated(False)
         if processor is not None:
-            from .processor import SHUTDOWN_TIMEOUT
-
-            processor.shutdown(SHUTDOWN_TIMEOUT)
+            processor.go_dormant()
     except Exception:  # noqa: BLE001 - never raise into the RC callback
         log.debug("failed to disable data streams monitoring at runtime", exc_info=True)
