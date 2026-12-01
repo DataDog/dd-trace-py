@@ -31,11 +31,18 @@ lookup needs it (validation, aliases or sensitivity), in this order of precedenc
 
 The whole registry is installed with a single assignment, so a lookup sees either no registry or a complete one.
 No lock is held while it loads: first lookups that race in different threads, or in different greenlets of one
-thread, each run their own load and install the first complete registry, so every one of them sees it. The
-duplicate load is cheap, since the provider module is imported once and then cached in sys.modules. Only the
-loader's own lookups, made while the provider module imports, proceed unregistered: a contextvars flag tells them
-apart, and it is per execution context, so greenlets are told apart from each other exactly like threads, with
-or without gevent's monkey-patching.
+thread, each run their own load, and the first complete registry installed wins. The duplicate load is cheap,
+since the provider module is imported once and then cached in sys.modules. Only the loader's own lookups, made
+while the provider module imports, proceed unregistered: a contextvars flag tells them apart, and it is per
+execution context, so greenlets are told apart from each other exactly like threads, with or without gevent's
+monkey-patching.
+
+A racing lookup sees the complete registry as long as the provider import does not switch greenlets partway
+through, the premise the load already relied on: it does only blocking file I/O, and its nested env reads do
+none. If a resolver greenlet did switch mid-import, a sibling greenlet re-entering the import would get the
+half-initialised provider module, since CPython's per-module import lock is reentrant on the OS-thread ident
+the greenlets share. Its load then fails into the warning path, logging one warning with a traceback, and that
+lookup reads unregistered; the resolver still installs the registry for the lookups that follow.
 
 While unregistered, no key is validated (so nothing is logged), no aliases are applied, i.e. reads look up the
 exact key in os.environ, and no configuration is known to be sensitive. Since that does not make them safe to
@@ -55,6 +62,7 @@ from collections.abc import Sequence
 import contextvars
 import logging
 import os
+from types import MappingProxyType
 from typing import Any
 from typing import NamedTuple
 from typing import Optional
@@ -67,7 +75,11 @@ logger = logging.getLogger(__name__)
 
 
 class _Registry(NamedTuple):
-    """The installed supported-configurations registry. Immutable, so it is only ever replaced as a whole."""
+    """The installed supported-configurations registry.
+
+    It is only ever replaced as a whole, never updated in place: the set fields are frozensets, and the alias
+    mapping is installed behind a read-only proxy.
+    """
 
     supported: frozenset[str]
     deprecated: frozenset[str]
@@ -86,14 +98,10 @@ ENTRY_POINT_GROUP = "ddtrace_internal.supported_configurations"
 # Set once the registry has been resolved (from an explicit registration or the entry point), even if that
 # found nothing, so that the entry point is looked up at most once per process in the common, uncontended case.
 _resolved = False
-# Set while this execution context loads the registry, so that the loader's own lookups (the provider module
-# reads configuration as it imports) proceed unregistered instead of recursing into the load. A contextvars
-# flag, unlike an OS-thread ident, is per greenlet as well as per thread: a sibling greenlet of the loader runs
-# its own resolution and sees the complete registry. The resolution was once serialized by a raw lock held
-# across the whole load, which forced the guard onto the OS-thread ident (a sibling greenlet waiting on that
-# lock would have deadlocked its own thread) and made sibling greenlets read unregistered; see commit
-# ab6e9d4d54 for that trade-off, which installing the registry atomically, with no lock held across the load,
-# removes.
+# Marks this execution context as mid-load, so that the loader's own lookups (the provider module reads
+# configuration as it imports) proceed unregistered instead of recursing into the load. A contextvars flag is
+# per greenlet as well as per thread: other threads and sibling greenlets of the loader do not see it, and run
+# their own load.
 _resolving: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "ddtrace_internal_settings_env_resolving", default=False
 )
@@ -134,7 +142,7 @@ if hasattr(os, "register_at_fork"):
 
 
 def _load_entry_point_module(group: str) -> Any:
-    """Return the module the first first-party entry point of ``group`` declares, or None if there is none.
+    """Return the module the first first-party entry point of group declares, or None if there is none.
 
     Providers from any other distribution, or resolving outside the family's module namespaces, are refused with
     a warning: loading one would execute third-party code during ordinary ddtrace imports.
@@ -163,7 +171,7 @@ def _install(
     registry = _Registry(
         supported=frozenset(supported),
         deprecated=frozenset(deprecated),
-        aliases=aliases,
+        aliases=MappingProxyType(dict(aliases)),
         alias_targets=frozenset(alias for names in aliases.values() for alias in names),
         sensitive=frozenset(sensitive),
     )
@@ -177,10 +185,10 @@ def _install(
 def _resolve() -> None:
     """Resolve the registry from the entry point, unless one is already registered. Never raises.
 
-    No lock is held across the load: concurrent first lookups each load and install the registry, the first
-    install wins, and all of them see a complete registry. Re-entry from the loader itself, the provider module
-    performing an env lookup while it imports, returns immediately, unregistered, instead of recursing; the outer
-    call installs the registry before it returns.
+    No lock is held across the load: concurrent first lookups each load and install the registry, and the first
+    install wins (see the module docstring for when a racing lookup reads unregistered instead). Re-entry from the
+    loader itself, the provider module performing an env lookup while it imports, returns immediately,
+    unregistered, instead of recursing; the outer call installs the registry before it returns.
     """
     global _resolved
 
@@ -220,7 +228,7 @@ def register_supported_configurations(
 ) -> bool:
     """Register the supported-configurations registry. The first registration wins.
 
-    An explicit registration takes precedence over the ``ddtrace_internal.supported_configurations`` entry point,
+    An explicit registration takes precedence over the ddtrace_internal.supported_configurations entry point,
     provided it happens before the first lookup that needs the registry, which resolves the entry point.
 
     Returns True if this call installed the registry, False if one was already registered or resolved from the
@@ -241,7 +249,7 @@ def register_supported_configurations(
 
 
 def get_aliases(name: str) -> Sequence[str]:
-    """Return the registered legacy aliases of the canonical configuration ``name``, or none."""
+    """Return the registered legacy aliases of the canonical configuration name, or none."""
     if not _resolved:
         _resolve()
     registry = _registry
@@ -249,7 +257,7 @@ def get_aliases(name: str) -> Sequence[str]:
 
 
 def is_sensitive(name: str) -> bool:
-    """Return whether the configuration ``name`` is registered as sensitive, i.e. its value must not be reported."""
+    """Return whether the configuration name is registered as sensitive, i.e. its value must not be reported."""
     if not _resolved:
         _resolve()
     registry = _registry

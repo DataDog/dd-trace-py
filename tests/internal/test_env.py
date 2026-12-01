@@ -462,6 +462,19 @@ def test_aliases_and_sensitivity_are_empty_before_registration():
     assert out == "done"
 
 
+def test_installed_aliases_are_read_only_and_detached_from_the_caller(unregistered_env):
+    """The installed alias mapping cannot be changed in place, by a reader or through the registered dict."""
+    aliases = {"DD_SERVICE": ["DD_OLD"]}
+    assert env_module.register_supported_configurations(["DD_SERVICE"], aliases, [])
+
+    with pytest.raises(TypeError):
+        env_module._registry.aliases["DD_ENV"] = ["DD_OLD_ENV"]
+    aliases["DD_ENV"] = ["DD_OLD_ENV"]
+
+    assert env_module.get_aliases("DD_ENV") == ()
+    assert env_module._registry.alias_targets == {"DD_OLD"}
+
+
 class _FakeDist:
     def __init__(self, name):
         self.metadata = {"Name": name}
