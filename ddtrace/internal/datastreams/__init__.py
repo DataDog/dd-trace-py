@@ -60,15 +60,18 @@ if config._data_streams_enabled:
 
 def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor]:
     global _processor
-    if config._data_streams_enabled and (not _processor or reset):
-        with _processor_lock:
-            # Recheck: an RC disable may have landed while waiting for the lock.
-            if config._data_streams_enabled and (not _processor or reset):
-                from . import processor
+    # Hot path: one config lookup per hook dispatch. The processor left dormant by a
+    # remote-config disable must not record: the handlers treat None as inactive.
+    if not config._data_streams_enabled:
+        return None
+    if _processor and not reset:
+        return _processor
+    with _processor_lock:
+        # Recheck: an RC disable may have landed while waiting for the lock.
+        if config._data_streams_enabled and (not _processor or reset):
+            from . import processor
 
-                _processor = processor.DataStreamsProcessor()
-    # The processor left dormant by a remote-config disable must not record:
-    # the handlers treat None as inactive.
+            _processor = processor.DataStreamsProcessor()
     return _processor if config._data_streams_enabled else None
 
 

@@ -4,6 +4,7 @@ from typing import Any
 from typing import Optional
 
 from ddtrace.internal import core
+from ddtrace.internal import datastreams as _datastreams
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
@@ -21,9 +22,7 @@ def _extract_publish_attributes(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def dsm_pubsub_send(args: tuple[Any, ...], kwargs: dict[str, Any], span: Optional[Any]) -> None:
-    from . import data_streams_processor as processor
-
-    p = processor()
+    p = _datastreams.data_streams_processor()
     if p is None:
         return
 
@@ -48,9 +47,7 @@ def dsm_pubsub_send(args: tuple[Any, ...], kwargs: dict[str, Any], span: Optiona
 
 
 def dsm_pubsub_receive(subscription: str, message: Any, span: Optional[Any]) -> None:
-    from . import data_streams_processor as processor
-
-    p = processor()
+    p = _datastreams.data_streams_processor()
     if p is None:
         return
 

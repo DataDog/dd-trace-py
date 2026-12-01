@@ -8,6 +8,7 @@ from typing import cast
 from urllib import parse
 
 from ddtrace.internal import core
+from ddtrace.internal import datastreams as _datastreams
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
@@ -80,9 +81,7 @@ def eventbridge_edge_tags(event_entry: dict[str, Any]) -> list[str]:
 
 
 def set_produce_checkpoint(trace_data: dict[str, Any], pathway_tags: list[str], payload_size: int) -> None:
-    from . import data_streams_processor as processor
-
-    if (p := processor()) is not None:
+    if (p := _datastreams.data_streams_processor()) is not None:
         ctx = p.set_checkpoint(pathway_tags, payload_size=payload_size)
         DsmPathwayCodec.encode(ctx, trace_data)
 
@@ -160,9 +159,7 @@ def calculate_eventbridge_payload_size(message: dict[str, Any], trace_data: Opti
 def handle_kinesis_produce(
     ctx: Any, stream: str, dd_ctx_json: dict[str, Any], record: dict[str, Any], *args: Any
 ) -> None:
-    from . import data_streams_processor as processor
-
-    if processor() is None:
+    if _datastreams.data_streams_processor() is None:
         return
     if "_datadog" not in dd_ctx_json:
         dd_ctx_json["_datadog"] = {}
@@ -182,9 +179,7 @@ def handle_eventbridge_produce(
     # `event_entry` is the specific event being mutated while `request_params` is the
     # full PutEvents payload. Fall back to `request_params` for any caller that only
     # passes a single message-like object.
-    from . import data_streams_processor as processor
-
-    if processor() is None:
+    if _datastreams.data_streams_processor() is None:
         return
     if not event_entry:
         event_entry = request_params
@@ -201,9 +196,7 @@ def handle_sqs_sns_produce(
     message: Optional[dict[str, Any]] = None,
 ) -> None:
     # if a message wasn't included, that means that the message is in the params object
-    from . import data_streams_processor as processor
-
-    if processor() is None:
+    if _datastreams.data_streams_processor() is None:
         return
     if not message:
         message = params
@@ -216,9 +209,7 @@ def handle_sqs_sns_produce(
 
 
 def handle_sqs_prepare(params: dict[str, Any]) -> None:
-    from . import data_streams_processor as processor
-
-    if processor() is None:
+    if _datastreams.data_streams_processor() is None:
         return
     if "MessageAttributeNames" not in params:
         params.update({"MessageAttributeNames": ["_datadog"]})
@@ -277,9 +268,7 @@ def get_datastreams_context(message: dict[str, Any]) -> Optional[dict[str, Any]]
 
 
 def handle_sqs_receive(_, params: dict[str, Any], result: dict[str, Any], *args: Any) -> None:
-    from . import data_streams_processor as processor
-
-    p = processor()
+    p = _datastreams.data_streams_processor()
     if p is None:
         return
 
@@ -303,9 +292,7 @@ class StreamMetadataNotFound(Exception):
 def record_data_streams_path_for_kinesis_stream(
     params: dict[str, Any], time_estimate: float, context_json: Any, record: dict[str, Any]
 ) -> None:
-    from . import data_streams_processor as processor
-
-    p = processor()
+    p = _datastreams.data_streams_processor()
     if p is None:
         return
 

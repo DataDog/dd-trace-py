@@ -7,6 +7,7 @@ from typing import Any
 from typing import Optional
 
 from ddtrace.internal import core
+from ddtrace.internal import datastreams as _datastreams
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
@@ -32,9 +33,7 @@ def dsm_aiokafka_send_start(
     span_ctx: core.ExecutionContext,
     _partition: Any,
 ) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor:
         return
 
@@ -67,9 +66,7 @@ def dsm_aiokafka_send_completed(
     _error: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
     record_metadata: Any,
 ) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor:
         return
 
@@ -92,9 +89,7 @@ def dsm_aiokafka_message_consume(
     message: Optional[ConsumerRecord],
     _error: Optional[BaseException],
 ) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor or not message:
         return
 
@@ -138,10 +133,8 @@ def dsm_aiokafka_many_messages_consume(
     ctx: core.ExecutionContext,
     messages: Optional[dict[TopicPartition, list[ConsumerRecord]]],
 ) -> None:
-    from . import data_streams_processor as processor
-
     # Check once per batch so a disabled DSM does not iterate the records.
-    if not processor():
+    if not _datastreams.data_streams_processor():
         return
     if messages is not None:
         for _, records in messages.items():
@@ -150,9 +143,7 @@ def dsm_aiokafka_many_messages_consume(
 
 
 def dsm_aiokafka_message_commit(instance: GroupCoordinator, args: Any, kwargs: Any) -> None:
-    from . import data_streams_processor as processor
-
-    dsm_processor = processor()
+    dsm_processor = _datastreams.data_streams_processor()
     if not dsm_processor:
         return
 

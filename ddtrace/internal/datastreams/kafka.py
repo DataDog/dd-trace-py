@@ -5,6 +5,7 @@ from typing import Optional
 from confluent_kafka import TopicPartition
 
 from ddtrace.internal import core
+from ddtrace.internal import datastreams as _datastreams
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
@@ -44,9 +45,7 @@ def _with_pathway_header(headers: Any, ctx: Any) -> list[tuple[Any, Any]]:
 def dsm_kafka_message_produce(
     instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any], is_serializing: bool, span: Any
 ) -> None:
-    from . import data_streams_processor as processor
-
-    p = processor()
+    p = _datastreams.data_streams_processor()
     if p is None:
         return
 
@@ -91,7 +90,7 @@ def dsm_kafka_message_produce(
         global disable_header_injection
         if err is None:
             reported_offset = msg.offset() if isinstance(msg.offset(), INT_TYPES) else -1
-            if (p := processor()) is not None:
+            if (p := _datastreams.data_streams_processor()) is not None:
                 p.track_kafka_produce(msg.topic(), msg.partition(), reported_offset, time.time(), cluster_id=cluster_id)
         elif err.code() == -1 and not disable_header_injection:
             disable_header_injection = True
@@ -110,9 +109,7 @@ def dsm_kafka_message_produce(
 
 
 def dsm_kafka_message_consume(instance, message, span):
-    from . import data_streams_processor as processor
-
-    p = processor()
+    p = _datastreams.data_streams_processor()
     if p is None:
         return
 
@@ -162,9 +159,7 @@ def dsm_kafka_message_consume(instance, message, span):
 
 
 def dsm_kafka_message_commit(instance, args, kwargs):
-    from . import data_streams_processor as processor
-
-    p = processor()
+    p = _datastreams.data_streams_processor()
     if p is None:
         return
 

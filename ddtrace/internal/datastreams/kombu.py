@@ -3,6 +3,7 @@ from ddtrace.contrib.internal.kombu.utils import PUBLISH_BODY_IDX
 from ddtrace.contrib.internal.kombu.utils import get_exchange_from_args
 from ddtrace.contrib.internal.kombu.utils import get_routing_key_from_args
 from ddtrace.internal import core
+from ddtrace.internal import datastreams as _datastreams
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
@@ -12,9 +13,7 @@ log = get_logger(__name__)
 
 
 def handle_kombu_produce(args, kwargs, span):
-    from . import data_streams_processor as processor
-
-    p = processor()
+    p = _datastreams.data_streams_processor()
     if p is None:
         return
 
@@ -45,9 +44,7 @@ def handle_kombu_produce(args, kwargs, span):
 
 
 def handle_kombu_consume(instance, message, span):
-    from . import data_streams_processor as processor
-
-    p = processor()
+    p = _datastreams.data_streams_processor()
     if p is None:
         return
 
