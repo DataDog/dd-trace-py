@@ -13,6 +13,7 @@ from typing import Optional
 
 from . import agent
 from . import oracle
+from . import replay
 from . import report
 from . import strategies
 from . import workloads
@@ -249,9 +250,28 @@ def main(argv: Optional[list[str]] = None, root: Optional[Path] = None) -> int:
     p_stop.add_argument("--summary", default="", help="the investigator's conclusion, included in the report")
     p_report = sub.add_parser("report", help="write and print a Markdown report for any campaign")
     p_report.add_argument("--campaign", required=True)
+    p_replay = sub.add_parser(
+        "replay", help="re-run a campaign from its recordings (no measurement, no model calls) and compare"
+    )
+    p_replay.add_argument("--campaign", required=True)
+    p_replay.add_argument("--into", help="name for the replayed campaign (default: <campaign>-replay)")
+    p_reproduce = sub.add_parser("reproduce", help="re-confirm a campaign's finding on fresh measurements")
+    p_reproduce.add_argument("--campaign", required=True)
+    p_reproduce.add_argument("--finding", type=int, default=0, help="0-based index into the campaign's findings")
+    p_reproduce.add_argument("--repeats", type=int, default=3)
 
     args = parser.parse_args(argv)
     root = root or Path(__file__).resolve().parents[2]
+    if args.command == "replay":
+        output: Any = replay.replay(root, args.campaign, into=args.into)
+        json.dump(output, sys.stdout, indent=2, default=str)
+        sys.stdout.write("\n")
+        return 0 if output["comparison"]["identical"] else 1
+    if args.command == "reproduce":
+        output = replay.reproduce(root, args.campaign, finding=args.finding, repeats=args.repeats)
+        json.dump(output, sys.stdout, indent=2, default=str)
+        sys.stdout.write("\n")
+        return 0 if output["reproduced"] else 1
     if args.command in ("start", "measure", "investigate", "status", "stop", "report"):
         output = interactive(root, args)
         if isinstance(output, str):

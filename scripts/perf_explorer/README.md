@@ -57,6 +57,25 @@ same commit reuses its cache; the first build of a commit compiles every native 
 those checkouts with `git worktree remove` when they are no longer needed.
 `scripts/perf-explore report --campaign <name>` renders `report.md` for any campaign.
 
+## Replaying and reproducing campaigns
+
+```sh
+scripts/perf-explore replay --campaign <name>       # exact re-run from recordings; exits 1 if it diverges
+scripts/perf-explore reproduce --campaign <name>    # re-confirm finding 0 on fresh measurements
+```
+
+`replay` re-runs a campaign's strategy (random, heuristic or agent) with every measurement served
+from the recorded raw result files and every agent turn from `agent_turns.jsonl`, so nothing is
+measured and no model is called. Verdicts are recomputed from the raw data, so a replay is also a
+way to re-score old campaigns after changing the oracle. It writes `<name>-replay` and compares it
+with the original step by step; interactive campaigns are re-scored step by step. The output is
+deterministic: timings and model responses are the only nondeterministic inputs, and both are
+replayed.
+
+`reproduce` checks that both wheels are still the exact builds the campaign measured (by SHA-256),
+then re-confirms the finding in a fresh session with new worker-order and layout seeds and appends
+the outcome to the campaign's `reproductions.jsonl`. Use it to re-check a finding from a report.
+
 ## Seeded regressions
 
 `scripts/perf-seed build` patches one tracer file in place, builds a wheel inside the benchmark
