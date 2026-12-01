@@ -123,6 +123,9 @@ answers, without the approval decision cache. Keep these invariants when changin
 - stdio servers send only `command` plus `safe_stdio_args`: never other arguments or the environment.
 - New MCP code inside the listeners fails open (debug log) and only lets `AIGuardAbortError`
   propagate.
+- `_authorize_mcp_approvals` lets an approval without an AI Guard verdict (no recorded decision and no replayed
+  request, or a failed evaluation) through fail-open. After its loop, it sets `ai_guard.mcp.unchecked_approval:true`
+  on the local root span and keeps the trace; the prompt evaluation that follows can still block the call.
 
 `AIGuardClient._evaluate_policies()` evaluates one target against the AI Guard policies, for example an MCP
 server connection. It is protected: no integration calls it yet, and it is not part of the public SDK.

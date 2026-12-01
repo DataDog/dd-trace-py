@@ -70,8 +70,10 @@ suites:
     paths:
       - '@bootstrap'
       - '@ai_guard'
+      - '@openai'
       - '@openai_agents'
       - ddtrace/internal/utils/http.py
+      - tests/aiguard/openai/_http_client.py
       - tests/aiguard/openai_agents/*
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
