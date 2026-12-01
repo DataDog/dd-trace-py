@@ -16,6 +16,7 @@ from hypothesis.strategies import tuples
 import pytest
 
 from ddtrace import config
+from ddtrace.contrib import trace_utils as public_trace_utils
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.contrib.internal import trace_utils_async
 from ddtrace.contrib.internal.trace_utils import _get_request_header_client_ip
@@ -420,6 +421,24 @@ def test_int_service_integration(int_config, tracer):
 
         with tracer.trace("something", service=trace_utils.int_service(None, config.myint)) as s:
             assert s.service == "global-svc"
+
+
+@pytest.mark.parametrize(
+    "is_user_provided_service,expected",
+    [
+        # DD_SERVICE was set and happens to equal the inferred base service: it must win.
+        (True, "app"),
+        # The service was only inferred: keep the integration default.
+        (False, "myint-default"),
+    ],
+)
+def test_int_service_global_service_equal_to_inferred_base_service(int_config, is_user_provided_service, expected):
+    int_config.service = "app"
+    int_config._inferred_base_service = "app"
+    int_config._is_user_provided_service = is_user_provided_service
+    int_config.myint._default_service = "myint-default"
+
+    assert trace_utils.int_service(None, int_config.myint) == expected
 
 
 @pytest.mark.parametrize(
@@ -1763,9 +1782,10 @@ def test_otel_client_semantics_disabled_by_default(int_config):
         assert span.get_tag(otel_name) is None, otel_name
 
 
+@pytest.mark.parametrize("public", [False, True])
 @pytest.mark.parametrize("is_async", [False, True])
 @pytest.mark.parametrize("enabled,standalone", [(True, False), (False, False), (False, True)])
-def test_with_traced_module(is_async, enabled, standalone, tracer):
+def test_with_traced_module(public, is_async, enabled, standalone, tracer):
     module = object()
     instance = object()
     calls = []
@@ -1783,7 +1803,10 @@ def test_with_traced_module(is_async, enabled, standalone, tracer):
     async def callback_async(*callback_args):
         return callback(*callback_args)
 
-    decorator = trace_utils_async.with_traced_module if is_async else trace_utils.with_traced_module
+    if public:
+        decorator = public_trace_utils.with_traced_module_async if is_async else public_trace_utils.with_traced_module
+    else:
+        decorator = trace_utils_async.with_traced_module if is_async else trace_utils.with_traced_module
 
     original = wrapped_async if is_async else wrapped
     wrapper = decorator(callback_async if is_async else callback)(module)
@@ -1795,7 +1818,11 @@ def test_with_traced_module(is_async, enabled, standalone, tracer):
         if is_async:
             result = asyncio.run(result)
     assert result == 5
-    expected = (module, original, instance, (2,), {"extra": 3})
+    expected = (
+        (module, None, original, instance, (2,), {"extra": 3})
+        if public
+        else (module, original, instance, (2,), {"extra": 3})
+    )
     assert calls == ([expected] if enabled or standalone else [])
 
 

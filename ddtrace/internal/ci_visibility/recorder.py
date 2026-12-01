@@ -105,12 +105,13 @@ TELEMETRY_BY_PROVIDER_NAME = {
 }
 
 
-def _extract_repository_name_from_url(repository_url: str) -> str:
-    _REPO_NAME_REGEX = r".*/(?P<repo_name>.*?)(\.git)?$"
+_REPO_NAME_REGEX = re.compile(r".*/(?P<repo_name>[^/\n]*?)(\.git)?$", re.IGNORECASE)
 
+
+def _extract_repository_name_from_url(repository_url: str) -> str:
     try:
         url_path = parse.urlparse(repository_url).path
-        matches = re.match(_REPO_NAME_REGEX, url_path, flags=re.IGNORECASE)
+        matches = _REPO_NAME_REGEX.match(url_path)
         if matches:
             return matches.group("repo_name")
         log.warning("Cannot extract repository name from unexpected URL path: %s", url_path)

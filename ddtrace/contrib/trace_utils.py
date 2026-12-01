@@ -1,6 +1,6 @@
-from typing import Any
-from typing import Awaitable
-from typing import Callable
+from typing import Any as _Any
+from typing import Awaitable as _Awaitable
+from typing import Callable as _Callable
 
 from ddtrace.contrib.internal.redis_utils import MULTI_KEY_COMMANDS  # noqa: F401
 from ddtrace.contrib.internal.redis_utils import ROW_RETURNING_COMMANDS  # noqa: F401
@@ -32,23 +32,23 @@ from ddtrace.internal.utils.deprecations import deprecate
 _DEPRECATED_MODULE_ATTRIBUTES = []
 
 
-def with_traced_module(func: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap a tracing callback, passing ``None`` in the removed pin argument's position."""
+def with_traced_module(func: _Callable[..., _Any]) -> _Callable[..., _Any]:
+    """Wrap a tracing callback, passing ``None`` as its second argument."""
 
     def wrapper(
-        mod: Any, wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-    ) -> Any:
+        mod: _Any, wrapped: _Callable[..., _Any], instance: _Any, args: tuple[_Any, ...], kwargs: dict[str, _Any]
+    ) -> _Any:
         return func(mod, None, wrapped, instance, args, kwargs)
 
     return _with_traced_module(wrapper)
 
 
-def with_traced_module_async(func: Callable[..., Awaitable[Any]]) -> Callable[..., Any]:
-    """Wrap an async tracing callback, passing ``None`` in the removed pin argument's position."""
+def with_traced_module_async(func: _Callable[..., _Awaitable[_Any]]) -> _Callable[..., _Any]:
+    """Wrap an async tracing callback, passing ``None`` as its second argument."""
 
     async def wrapper(
-        mod: Any, wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-    ) -> Any:
+        mod: _Any, wrapped: _Callable[..., _Any], instance: _Any, args: tuple[_Any, ...], kwargs: dict[str, _Any]
+    ) -> _Any:
         return await func(mod, None, wrapped, instance, args, kwargs)
 
     return _with_traced_module_async(wrapper)

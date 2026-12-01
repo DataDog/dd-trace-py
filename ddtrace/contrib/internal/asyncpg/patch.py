@@ -3,32 +3,29 @@ from __future__ import annotations
 from contextlib import nullcontext
 from types import ModuleType
 from typing import TYPE_CHECKING
+from typing import Any
+from typing import Callable
 from typing import Union
 
 import asyncpg
 
 from ddtrace import config
-from ddtrace.constants import _SPAN_MEASURED_KEY
-from ddtrace.constants import SPAN_KIND
+from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
+from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
-from ddtrace.contrib.internal.trace_utils import set_service_and_source
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.contrib.internal.trace_utils_async import with_traced_module
-from ddtrace.ext import SpanKind
-from ddtrace.ext import SpanTypes
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.propagation._database_monitoring import _DBM_Propagator
-from ddtrace.trace import tracer
 
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -75,49 +72,45 @@ def _get_connection_tags(conn: asyncpg.Connection) -> dict[str, str]:
     }
 
 
-async def _traced_connect(func, instance, args, kwargs):
-    """Traced asyncpg.connect().
-
-    Connection metadata is stored on the protocol used to execute queries.
-    """
-    with tracer.trace("postgres.connect", span_type=SpanTypes.SQL) if is_tracing_enabled() else nullcontext() as span:
-        if span is not None:
-            set_service_and_source(span, ext_service(None, config.asyncpg), config.asyncpg)
-            span._set_attribute(COMPONENT, config.asyncpg.integration_name)
-            span._set_attribute(db.SYSTEM, DBMS_NAME)
-            span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-
+async def _traced_connect(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    """Store connection metadata on the protocol used to execute queries."""
+    event = DatabaseOperationEvent(
+        component=config.asyncpg.integration_name,
+        integration_config=config.asyncpg,
+        operation_name="postgres.connect",
+        service=ext_service(None, config.asyncpg),
+        measured=False,
+        connection_tags={db.SYSTEM: DBMS_NAME},
+    )
+    with core.context_with_event(event) if is_tracing_enabled() else nullcontext():
         conn = await func(*args, **kwargs)
         tags = _get_connection_tags(conn)
         tags[db.SYSTEM] = DBMS_NAME
         conn._protocol._datadog_db_tags = tags
-        if span is not None:
-            span.set_tags(tags)
+        event.connection_tags.update(tags)
         return conn
 
 
-async def _traced_query(tags, method, query, args, kwargs):
-    with tracer.trace(
-        schematize_database_operation("postgres.query", database_provider="postgresql"),
+async def _traced_query(
+    tags: dict[str, Any], method: Callable[..., Any], query: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    event = DatabaseOperationEvent(
+        component=config.asyncpg.integration_name,
+        integration_config=config.asyncpg,
+        operation_name=schematize_database_operation("postgres.query", database_provider="postgresql"),
+        service=ext_service(None, config.asyncpg),
         resource=query,
-        span_type=SpanTypes.SQL,
-    ) as span:
-        set_service_and_source(span, ext_service(None, config.asyncpg), config.asyncpg)
-        span._set_attribute(COMPONENT, config.asyncpg.integration_name)
-        span._set_attribute(db.SYSTEM, DBMS_NAME)
-
-        # set span.kind to the type of request being performed
-        span._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-        span._set_attribute(_SPAN_MEASURED_KEY, 1)
-        span.set_tags(tags)
-
-        # dispatch DBM
-        result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-            "asyncpg.execute", (config.asyncpg, method, span, args, kwargs)
-        ).result
-        if result:
-            span, args, kwargs = result.value
-
+        connection_tags={db.SYSTEM: DBMS_NAME, **tags},
+    )
+    with core.context_with_event(event) as ctx:
+        # bind_execute_many uses prepared statements which we want to avoid injection for.
+        injection = DatabaseQueryPrepareEvent(
+            context=ctx, args=args, kwargs=kwargs, supports_query_rewriting=method.__name__ != "bind_execute_many"
+        )
+        core.dispatch_event(injection)
+        args, kwargs = injection.args, injection.kwargs
         return await method(*args, **kwargs)
 
 
