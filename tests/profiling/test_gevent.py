@@ -413,17 +413,10 @@ def test_unpatch_then_patch_with_tracer_installed_on_top() -> None:
     not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
-# Known bug: Greenlet.join, joinall and wait call link_greenlets (ddtrace/profiling/_gevent.py) without checking that
-# the joined greenlet is still tracked. A finished greenlet was already untracked, and _untrack_greenlet_by_id returns
-# early for untracked ids, so its entries in _greenlet_parent_map, _parent_greenlet_count and the native
-# greenlet_parent_map are never removed. The maps grow with every such join, and the joining greenlet counts as a
-# parent, so it is no longer sampled as a leaf.
-# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() below into an assert.
-@pytest.mark.xfail(
-    strict=True,
-    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
-    reason="joining a finished greenlet leaves its parent link behind",
-)
+# Known bug: Greenlet.join, joinall and wait call link_greenlets without checking that the greenlet is still tracked,
+# so joining a finished greenlet leaves parent links that are never removed. When fixed, remove this comment and the
+# marker, and make the xfail below an assert.
+@pytest.mark.xfail(strict=True, raises=(), reason="joining a finished greenlet leaves its parent link behind")
 @pytest.mark.subprocess(out=None, err=None)
 def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
     """Joining greenlets that have already finished must not leave parent links behind."""

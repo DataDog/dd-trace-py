@@ -397,16 +397,11 @@ def test_stack_locations(tmp_path: Path) -> None:
     pprof_utils.assert_profile_has_sample(profile, samples=samples, expected_sample=expected_sample)
 
 
-# Known bug before Python 3.14: nothing clears the sampler's frame cache (echion frame.cc, keyed by code address,
-# lasti and co_firstlineno) or its string caches, because invalidate_frame_identity_cache() runs only from the 3.14+
-# code object generation check. A code object with the same shape at a reused address is then rendered with the freed
-# one's name, filename and line, so dynamically created or reloaded code is charged to the wrong function.
-# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() below into an assert.
+# Known bug before Python 3.14: the sampler's frame and string caches are keyed by object address and never
+# invalidated, so a code object at a reused address is sampled with the freed one's name. When fixed, remove this
+# comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(
-    sys.version_info < (3, 14),
-    strict=True,
-    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
-    reason="a code object allocated at a freed code object's address is sampled with the freed one's name",
+    sys.version_info < (3, 14), strict=True, raises=(), reason="a reused code object address keeps the freed one's name"
 )
 @pytest.mark.subprocess()
 def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
@@ -775,15 +770,9 @@ def test_thread_spanning_restart_with_wrapper_is_unregistered() -> None:
     assert [c.args for c in unregister_thread.call_args_list if c.args == (t.ident,)] == [(t.ident,)]
 
 
-# Known bug: threading.init_stack (ddtrace/profiling/collector/threading.py) registers every thread in
-# threading._active, but only threads started after the hooks are installed run the patched _bootstrap_inner that
-# unregisters them. The sampler keeps an entry for each such thread after it exits, until a new thread reuses its ident.
-# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() below into an assert.
-@pytest.mark.xfail(
-    strict=True,
-    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
-    reason="a thread already running when the profiler starts is never unregistered",
-)
+# Known bug: threads already running when the profiler starts never go through the patched _bootstrap_inner, so
+# they are never unregistered. When fixed, remove this comment and the marker, and make the xfail below an assert.
+@pytest.mark.xfail(strict=True, raises=(), reason="a thread running before the profiler starts is never unregistered")
 @pytest.mark.subprocess(out=None)
 def test_thread_running_before_start_is_unregistered() -> None:
     """A thread that was already running when the profiler started must be unregistered when it exits."""
@@ -808,9 +797,8 @@ def test_thread_running_before_start_is_unregistered() -> None:
                 release.set()
                 t.join()
 
-    # The sampler's thread registry is native and not observable from Python, so this checks the calls into it.
-    # A fix that instead drops exited threads inside the native sampler should replace this check with one on
-    # the sampler's own state.
+    # The native thread registry is not observable from Python, so this checks the calls into it. A fix that prunes
+    # exited threads natively should check the sampler's state instead.
     registered = [c.args[0] for c in register_thread.call_args_list].count(t.ident)
     unregistered = [c.args for c in unregister_thread.call_args_list].count((t.ident,))
     assert registered == 1, f"registered {registered} time(s)"

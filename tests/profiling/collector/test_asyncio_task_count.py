@@ -135,18 +135,10 @@ def test_asyncio_task_count_survives_run_teardown() -> None:
     assert peak == EXPECTED_PEAK, f"Expected asyncio_task_count == {EXPECTED_PEAK}, found {peak}"
 
 
-# Known bug before Python 3.14: the sampler finds tasks by copying the table of the asyncio task WeakSet, and
-# MirrorSet::create (echion mirrors.cc) rejects tables of 65,536 slots or more. About 19.7k live tasks grow the table to
-# 131,072 slots and sets never shrink, so from then on get_all_tasks fails on every sample and ThreadInfo::unwind
-# discards the error: task profiling stays blind for the life of the process, silently. Python 3.14+ finds native
-# tasks through linked lists instead.
-# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() below into an assert.
-@pytest.mark.xfail(
-    sys.version_info < (3, 14),
-    strict=True,
-    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
-    reason="once the asyncio task WeakSet's table reaches 65,536 slots, no task is sampled for the rest of the process",
-)
+# Known bug before Python 3.14: MirrorSet::create rejects task WeakSet tables of 65,536+ slots, which about 19.7k live
+# tasks reach and never shrink from, so no task is sampled again. When fixed, remove this comment and the marker, and
+# make the xfail below an assert.
+@pytest.mark.xfail(sys.version_info < (3, 14), strict=True, raises=(), reason="no task is sampled after a task spike")
 @pytest.mark.subprocess(
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_tasks_sampled_after_task_spike",
