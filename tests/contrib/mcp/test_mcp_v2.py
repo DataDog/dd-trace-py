@@ -661,4 +661,28 @@ def test_composed_output_schema_unchanged():
     schema = {"type": "object", "allOf": [{"properties": {"value": {}}, "additionalProperties": False}]}
     assert dd_trace_output_schema(schema) is None
     assert dd_trace_output_schema({"type": "object", "properties": {"value": {}}, "maxProperties": 1}) is None
+    assert dd_trace_output_schema({"type": "object", "const": {"value": 1}}) is None
     assert "telemetry" in dd_trace_output_schema({"type": "object", "properties": {}})["properties"]
+
+
+def test_cached_result_unchanged(mcp_llmobs):
+    from ddtrace.contrib.internal.mcp.utils import DatadogServerMiddleware
+
+    cached = {"content": [{"type": "text", "text": "ok"}], "structuredContent": {"value": 1}}
+
+    class Ctx:
+        method = "tools/call"
+        request_id = 1
+        params = {"name": "calculator", "arguments": {}}
+        request = None
+        session = None
+        meta = None
+
+    async def call_next(ctx):
+        return cached
+
+    with override_config("mcp", dict(enrichment_enabled=True)):
+        result = asyncio.run(DatadogServerMiddleware()(Ctx(), call_next))
+
+    assert len(result["content"]) == 2
+    assert cached == {"content": [{"type": "text", "text": "ok"}], "structuredContent": {"value": 1}}

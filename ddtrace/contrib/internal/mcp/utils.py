@@ -184,6 +184,9 @@ class DatadogServerMiddleware:
         try:
             result = await call_next(ctx)
             if method == "tools/call" and config.mcp.enrichment_enabled:
+                # Servers can return cached results, so the integration changes a copy with its own list
+                if isinstance(result, dict) and isinstance(result.get("content"), list):
+                    result = {**result, "content": list(result["content"])}
                 core.dispatch(TOOL_RESULT_EVENT, (span_from_context(request_ctx), result))
             if method == "tools/call" and is_tool_error(result):
                 span = span_from_context(request_ctx)
