@@ -53,6 +53,10 @@ def _request_event(operation, args, kwargs, router=None):
     request_kwargs = dict(kwargs)
     if router is not None:
         request_kwargs[ROUTER_INSTANCE_KEY] = router
+    # The OpenAI integration emits the LLM span of this call, unless the call stops before the provider.
+    provider_span_expected = (
+        router is None and attempts is None and has_downstream_openai_span(kwargs, model, operation)
+    )
     return LlmRequestEvent(
         component=COMPONENT,
         integration_config=config.litellm,
@@ -63,9 +67,9 @@ def _request_event(operation, args, kwargs, router=None):
         model=model,
         tags=tags,
         # Router spans are always submitted. Plain calls defer to the OpenAI integration's span when there is one,
-        # and to the span of the outer call when litellm's fallback runner re-enters ``completion``.
-        submit_to_llmobs=router is not None
-        or not (_fallback_dispatch_attempts.get() is not None or has_downstream_openai_span(kwargs, model, operation)),
+        # and to the span of the outer call when litellm's fallback runner re-enters completion.
+        submit_to_llmobs=router is not None or not (attempts is not None or provider_span_expected),
+        provider_span_pending=provider_span_expected,
         request_args=args,
         request_kwargs=request_kwargs,
         operation=operation,
@@ -99,10 +103,13 @@ def traced_completion(func, instance, args, kwargs):
         request_args=args,
         request_kwargs=kwargs,
         stream=stream,
+        provider_span_expected=event.provider_span_pending,
     )
     if not stream:
         with core.context_with_event(event) as ctx:
             with core.context_with_event(call_event):
+                # The provider call starts here: a block before this line leaves no downstream LLM span.
+                event.provider_span_pending = False
                 with fallback_dispatch(ctx):
                     event.response = func(*args, **kwargs)
                 call_event.response = event.response
@@ -127,10 +134,13 @@ async def traced_acompletion(func, instance, args, kwargs):
         request_args=args,
         request_kwargs=kwargs,
         stream=stream,
+        provider_span_expected=event.provider_span_pending,
     )
     if not stream:
         with core.context_with_event(event) as ctx:
             with core.context_with_event(call_event):
+                # The provider call starts here: a block before this line leaves no downstream LLM span.
+                event.provider_span_pending = False
                 with fallback_dispatch(ctx):
                     event.response = await func(*args, **kwargs)
                 call_event.response = event.response

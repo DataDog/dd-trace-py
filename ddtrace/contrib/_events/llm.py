@@ -38,6 +38,9 @@ class LlmRequestEvent(TracingEvent):
     operation: str = event_field(default="")
     # Overrides the default "<component>.request" span name.
     span_name: Optional[str] = event_field(default=None)
+    # True while another integration is expected to emit the LLM span and the provider call has not started.
+    # When the request ends in that state, for example blocked, LLMObs submits this span as the LLM span.
+    provider_span_pending: bool = event_field(default=False)
 
     # Override ClassVar from TracingEvent with an instance field so products can set the
     # span_type per request (for example LLMObs, when the request is submitted to it).

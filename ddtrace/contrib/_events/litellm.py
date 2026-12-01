@@ -27,4 +27,6 @@ class LiteLLMCallEvent(Event):
     request_args: tuple[Any, ...] = event_field(default=())
     request_kwargs: dict[str, Any] = event_field(default_factory=dict)
     stream: bool = event_field(default=False)
+    # Another integration, for example OpenAI, is expected to emit the LLM span of this call.
+    provider_span_expected: bool = event_field(default=False)
     response: Optional[Any] = event_field(default=None)
