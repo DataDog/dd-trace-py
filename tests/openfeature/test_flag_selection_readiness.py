@@ -11,6 +11,7 @@ import pytest
 
 from ddtrace.internal.openfeature._agentless import build_agentless_endpoint
 from ddtrace.internal.openfeature._config import _get_ffe_snapshot
+import ddtrace.internal.openfeature._native as native_mod
 from tests.openfeature.flag_selection_helpers import EXPLODING_OPTIONS
 from tests.openfeature.flag_selection_helpers import MALFORMED_OPTIONS
 from tests.openfeature.flag_selection_helpers import PROVIDER_LOGGER
@@ -23,6 +24,12 @@ from tests.openfeature.flag_selection_helpers import _option_with_url_length
 from tests.openfeature.flag_selection_helpers import _provider
 from tests.openfeature.flag_selection_helpers import _SignalingEvent
 from tests.utils import override_global_config
+
+
+@pytest.fixture(autouse=True)
+def _evaluator_without_capabilities(monkeypatch):
+    # Expected request targets omit the evaluator capability parameter, which test_flag_selection.py covers.
+    monkeypatch.setattr(native_mod.ffe, "get_evaluator_capabilities", lambda: [], raising=False)
 
 
 def test_new_selection_after_release_waits_for_its_own_poll(cdn, api_key, caplog):

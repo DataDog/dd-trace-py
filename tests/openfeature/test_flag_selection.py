@@ -34,6 +34,12 @@ from tests.openfeature.flag_selection_helpers import _sent_selection
 from tests.utils import override_global_config
 
 
+@pytest.fixture(autouse=True)
+def _evaluator_without_capabilities(monkeypatch):
+    # Expected targets omit the capability parameter; test_request_url_limit_counts_the_capability_parameter covers it.
+    monkeypatch.setattr(native_mod.ffe, "get_evaluator_capabilities", lambda: [], raising=False)
+
+
 VECTORS_PATH = Path(__file__).parent / "ffe-system-test-data" / "flag-selection" / "selection-vectors.json"
 
 
