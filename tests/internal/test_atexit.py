@@ -106,6 +106,21 @@ def test_register_on_exit_signal_exception_swallowed() -> None:
     os.kill(os.getpid(), signal.SIGTERM)
 
 
+@pytest.mark.subprocess(status=-15, out="second\n")
+def test_register_on_exit_signal_after_app_restores_default_sigterm_terminates() -> None:
+    """A later registration after the app restored SIG_DFL still terminates the process on SIGTERM."""
+    import os
+    import signal
+
+    from ddtrace.internal import atexit
+
+    atexit.register_on_exit_signal(lambda: print("first", flush=True))
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    atexit.register_on_exit_signal(lambda: print("second", flush=True))
+    os.kill(os.getpid(), signal.SIGTERM)
+    print("survived", flush=True)
+
+
 @pytest.mark.subprocess(out="still alive\n")
 def test_register_on_exit_signal_preserves_ignored_signal() -> None:
     """A signal that the application ignores neither terminates the process nor runs the handlers."""
@@ -184,6 +199,44 @@ def test_exit_signal_callbacks_reinstalls_after_app_replaces_handler() -> None:
     callbacks.install()
     assert signal.getsignal(signal.SIGTERM) is not app_handler
     os.kill(os.getpid(), signal.SIGTERM)
+
+
+@pytest.mark.subprocess(status=-15, out="callback\n")
+def test_exit_signal_callbacks_reinstall_after_app_restores_default_sigterm_terminates() -> None:
+    """After the app restores SIGTERM to SIG_DFL, the re-installed handler still terminates the process."""
+    import os
+    import signal
+
+    from ddtrace.internal import atexit
+
+    callbacks = atexit.ExitSignalCallbacks()
+    callbacks.add(lambda: print("callback", flush=True))
+    callbacks.install()
+
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    callbacks.install()
+    os.kill(os.getpid(), signal.SIGTERM)
+    print("survived", flush=True)
+
+
+@pytest.mark.subprocess(status=-2, out="callback\n")
+def test_exit_signal_callbacks_reinstall_after_app_restores_default_sigint_terminates() -> None:
+    """After the app restores SIGINT to SIG_DFL, the re-installed handler still terminates the process."""
+    import os
+    import signal
+
+    from ddtrace.internal import atexit
+
+    # SIGINT is only handled when it is not default_int_handler.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    callbacks = atexit.ExitSignalCallbacks()
+    callbacks.add(lambda: print("callback", flush=True))
+    callbacks.install()
+
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    callbacks.install()
+    os.kill(os.getpid(), signal.SIGINT)
+    print("survived", flush=True)
 
 
 @pytest.mark.subprocess
