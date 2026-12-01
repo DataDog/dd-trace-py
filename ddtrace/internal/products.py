@@ -21,7 +21,8 @@ from ddtrace.internal.uwsgi import uWSGIMasterProcess
 log = get_logger(__name__)
 
 
-def get_product_entry_points() -> list[t.Any]:
+def get_product_entry_points() -> list[tuple[t.Any, t.Any]]:
+    """Each ddtrace.products entry point, paired with the distribution that declares it."""
     return get_entry_points("ddtrace.products")
 
 
@@ -47,11 +48,11 @@ class ProductManager:
         self._failed: set[str] = set()
 
     def _load_products(self) -> None:
-        for product_plugin in get_product_entry_points():
+        for product_plugin, plugin_dist in get_product_entry_points():
             name = product_plugin.name
             log.debug("Discovered product plugin '%s'", name)
 
-            if not is_trusted(product_plugin):
+            if not is_trusted(product_plugin, plugin_dist):
                 continue
 
             # Load the product protocol object

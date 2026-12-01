@@ -35,8 +35,8 @@ def _hooks_for(integration: str) -> list[IntegrationHooks]:
 
     if _entry_points is None:
         _entry_points = defaultdict(list)
-        for plugin in get_entry_points(GROUP):
-            if is_trusted(plugin):
+        for plugin, plugin_dist in get_entry_points(GROUP):
+            if is_trusted(plugin, plugin_dist):
                 _entry_points[plugin.name].append(plugin)
 
     # Hook modules are only imported once their integration is patched, so applications
