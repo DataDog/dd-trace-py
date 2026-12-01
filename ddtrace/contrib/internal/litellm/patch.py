@@ -22,7 +22,6 @@ from ddtrace.contrib.trace_utils import unwrap
 from ddtrace.contrib.trace_utils import wrap
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
-from ddtrace.internal._exceptions import DDBlockException
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.streaming import make_traced_stream
 
@@ -114,7 +113,7 @@ def traced_completion(func, instance, args, kwargs):
             with core.context_with_event(call_event):
                 with fallback_dispatch(ctx):
                     resp = func(*args, **kwargs)
-        except (Exception, DDBlockException):
+        except BaseException:
             ctx.dispatch_ended_event(*sys.exc_info())
             raise
         return make_traced_stream(resp, LiteLLMStreamHandler(ctx))
@@ -141,7 +140,7 @@ async def traced_acompletion(func, instance, args, kwargs):
             with core.context_with_event(call_event):
                 with fallback_dispatch(ctx):
                     resp = await func(*args, **kwargs)
-        except (Exception, DDBlockException):
+        except BaseException:
             ctx.dispatch_ended_event(*sys.exc_info())
             raise
         return make_traced_stream(resp, LiteLLMAsyncStreamHandler(ctx))
@@ -156,7 +155,7 @@ def traced_router_completion(func, instance, args, kwargs):
     with core.context_with_event(event, dispatch_end_event=False) as ctx:
         try:
             resp = func(*args, **kwargs)
-        except (Exception, DDBlockException):
+        except BaseException:
             ctx.dispatch_ended_event(*sys.exc_info())
             raise
         return _handle_router_stream_response(resp, ctx, is_async=False)
@@ -171,7 +170,7 @@ async def traced_router_acompletion(func, instance, args, kwargs):
     with core.context_with_event(event, dispatch_end_event=False) as ctx:
         try:
             resp = await func(*args, **kwargs)
-        except (Exception, DDBlockException):
+        except BaseException:
             ctx.dispatch_ended_event(*sys.exc_info())
             raise
         return _handle_router_stream_response(resp, ctx, is_async=True)

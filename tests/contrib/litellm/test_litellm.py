@@ -1,3 +1,6 @@
+import asyncio
+
+import httpx
 import pytest
 
 from ddtrace.contrib._events.litellm import LiteLLMCallEvent
@@ -322,6 +325,10 @@ class _StopCall(DDBlockException):
     pass
 
 
+class _Interrupt(BaseException):
+    pass
+
+
 @pytest.mark.parametrize("stream", [False, True])
 async def test_litellm_call_events(litellm, request_vcr, stream):
     calls = []
@@ -438,6 +445,36 @@ async def test_litellm_ended_base_exception_finishes_span(litellm, request_vcr, 
         BlockingResponseSubscriber.unregister()
 
     assert core.current is context_before
+    spans = [span for trace in test_spans.pop_traces() for span in trace]
+    assert spans, "The call should have created a span"
+    for span in spans:
+        assert span.duration is not None, f"{span.resource} span should be finished"
+        assert span.error == 1
+
+
+@pytest.mark.parametrize("error", [_StopCall, asyncio.CancelledError, _Interrupt])
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("use_router", [False, True])
+async def test_litellm_stream_provider_base_exception_finishes_span(
+    litellm, router, test_spans, monkeypatch, use_router, is_async, error
+):
+    # litellm catches only Exception, so a BaseException from the provider call reaches the wrapper.
+    def send(self, *args, **kwargs):
+        raise error()
+
+    async def asend(self, *args, **kwargs):
+        raise error()
+
+    monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr(httpx.AsyncClient, "send", asend)
+    target = router if use_router else litellm
+    messages = [{"content": "Hey, what is up?", "role": "user"}]
+    with pytest.raises(error):
+        if is_async:
+            await target.acompletion(model="gpt-3.5-turbo", messages=messages, stream=True)
+        else:
+            target.completion(model="gpt-3.5-turbo", messages=messages, stream=True)
+
     spans = [span for trace in test_spans.pop_traces() for span in trace]
     assert spans, "The call should have created a span"
     for span in spans:
