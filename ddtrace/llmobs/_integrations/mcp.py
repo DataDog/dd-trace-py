@@ -85,7 +85,7 @@ class ClientConversationKey(NamedTuple):
     sends_on_every_call: bool
 
 
-# Conversation IDs that clients send in tools/call params._meta, checked in order (same table as PostHog's MCP SDK).
+# Conversation IDs that clients send in tools/call params._meta, checked in order.
 # A key is read only from the client its row recognizes, since keys such as sessionId are generic.
 CLIENT_CONVERSATION_KEYS = (
     ClientConversationKey(
@@ -216,7 +216,7 @@ class MCPIntegration(BaseLLMIntegration):
         if not isinstance(tools, list):
             return
         row = recognize_client(user_agent, None)
-        # Clients that send their own ID on every call need no conversation_id, see ADR-0014 of PostHog's MCP SDK
+        # Clients that send their own ID on every call need no conversation_id
         use_conversation_id = config.mcp.enrichment_enabled and not (row and row.sends_on_every_call)
         telemetry_schema = dd_trace_input_schema(include_conversation_id=use_conversation_id)
         if not telemetry_schema["properties"]:
