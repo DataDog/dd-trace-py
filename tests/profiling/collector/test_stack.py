@@ -398,8 +398,9 @@ def test_stack_locations(tmp_path: Path) -> None:
 
 
 # Known bug before Python 3.14: the sampler's frame and string caches are keyed by object address and never
-# invalidated, so a code object at a reused address is sampled with the freed one's name. When fixed, remove this
-# comment and the marker, and make the xfail below an assert.
+# invalidated, so a code object at a reused address is sampled with the freed one's name, filename and line. Code
+# created or reloaded at runtime, such as exec'd templates, is then charged to the wrong function.
+# When fixed, remove this comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(
     sys.version_info < (3, 14), strict=True, raises=(), reason="a reused code object address keeps the freed one's name"
 )
@@ -771,7 +772,9 @@ def test_thread_spanning_restart_with_wrapper_is_unregistered() -> None:
 
 
 # Known bug: threads already running when the profiler starts never go through the patched _bootstrap_inner, so
-# they are never unregistered. When fixed, remove this comment and the marker, and make the xfail below an assert.
+# they are never unregistered. The sampler keeps an entry for each of them after it exits, until a new thread reuses
+# its ident and inherits it.
+# When fixed, remove this comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(strict=True, raises=(), reason="a thread running before the profiler starts is never unregistered")
 @pytest.mark.subprocess(out=None)
 def test_thread_running_before_start_is_unregistered() -> None:
