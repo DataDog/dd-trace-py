@@ -9,6 +9,8 @@ import threading
 from typing import Any
 from unittest.mock import Mock
 
+import pytest
+
 from ddtrace.testing.internal.logs import LogsHandler
 from ddtrace.testing.internal.logs import LogsWriter
 from ddtrace.testing.internal.writer import Event
@@ -82,6 +84,18 @@ class TestLogsHandlerTruncation:
         message = writer.events[0]["message"]
         assert message.startswith("failed\nTraceback")
         assert "ValueError: boom" in message
+
+
+@pytest.mark.subprocess(env=dict(DD_AGENTLESS_ENABLED=None, DD_AGENTLESS_LOG_SUBMISSION_ENABLED=None))
+def test_testing_log_modules_do_not_import_the_tracer_log_submission() -> None:
+    """Test Optimization uses the shared logs intake code only, not the tracer's log submission wiring."""
+    import sys
+
+    import ddtrace.testing.internal.pytest.plugin  # noqa: F401
+    import ddtrace.testing.logs  # noqa: F401
+
+    assert "ddtrace.internal.log_intake" in sys.modules
+    assert "ddtrace.internal.logs" not in sys.modules
 
 
 class TestLogsWriterSendEvents:

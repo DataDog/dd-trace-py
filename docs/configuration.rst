@@ -1231,20 +1231,6 @@ Test Visibility
      version_added:
         v3.15.0:
 
-   DD_AGENTLESS_LOG_SUBMISSION_ENABLED:
-     type: Boolean
-     default: False
-
-     description: |
-        When used with ``DD_CIVISIBILITY_AGENTLESS_ENABLED=true``, enables log submission from the
-        ``ddtrace.testing`` pytest plugin directly to the Datadog logs intake. Log records emitted
-        during tests are enriched with the active test span's ``dd.trace_id`` and ``dd.span_id``
-        and forwarded as structured JSON. When using the Datadog Agent instead of agentless mode,
-        set ``DD_LOGS_INJECTION=true`` to achieve the same result via the agent's intake.
-
-     version_added:
-        v4.8.0:
-
    DD_TEST_OPTIMIZATION_MANIFEST_FILE:
      type: String
      default: ""
@@ -1324,10 +1310,16 @@ Agent
          ``DD_API_KEY`` must be set; enabling agentless submission without one raises an error at
          startup. ``DD_SITE`` selects the intake to submit to.
 
-         The per-product settings ``DD_CIVISIBILITY_AGENTLESS_ENABLED`` and
-         ``DD_LLMOBS_AGENTLESS_ENABLED`` default to this value and can each be set explicitly to
-         override it for that product. An explicit ``OTEL_EXPORTER_OTLP_ENDPOINT``, or its signal-
-         specific variants, likewise keeps OpenTelemetry data going to your own collector.
+         It also turns on log submission: the Python ``logging`` records that propagate to the
+         root logger are uploaded to the Datadog logs intake, where they are ingested (and
+         billed) as Datadog Logs. ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false`` disables that;
+         see ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED``.
+
+         The per-product settings ``DD_CIVISIBILITY_AGENTLESS_ENABLED``,
+         ``DD_LLMOBS_AGENTLESS_ENABLED`` and ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED`` default to this
+         value and can each be set explicitly to override it for that product. An explicit
+         ``OTEL_EXPORTER_OTLP_ENDPOINT``, or its signal-specific variants, likewise keeps
+         OpenTelemetry data going to your own collector.
 
          Health metrics, profiling and tracer flares require an agent and thus have no effect
          in agentless mode.
@@ -1406,6 +1398,52 @@ Logs
 ----
 
 .. ddtrace-configuration-options::
+
+   DD_AGENTLESS_LOG_SUBMISSION_ENABLED:
+     type: Boolean
+     default: (the value of DD_AGENTLESS_ENABLED)
+
+     description: |
+        Submit the Python ``logging`` records that propagate to the root logger directly to the
+        Datadog logs intake (``https://http-intake.logs.<DD_SITE>/api/v2/logs``), with
+        ``DD_API_KEY``; the uploaded records are ingested (and billed) as Datadog Logs. The
+        tracer must be installed via ``ddtrace-run`` or ``import ddtrace.auto``. Set
+        ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED=false`` to disable log submission, including under
+        ``DD_AGENTLESS_ENABLED``; ``true`` submits logs without making anything else agentless.
+
+        Records that propagate to the root logger are submitted, with the usual logger levels
+        (the root logger defaults to ``WARNING``), and carry service, environment, version and,
+        with ``DD_LOGS_INJECTION`` (the default), trace correlation. The application's logging
+        configuration is not modified. Submission is best-effort: batches that fail are dropped.
+
+        Records are sent every 5 seconds and at a normal exit, including from ``multiprocessing``
+        workers that finish normally (for ``Pool``, call ``close()`` and ``join()``); the exit flush
+        gives up after 1 second. Records not sent yet are lost when the process is ended by a signal
+        such as ``SIGTERM``, by ``os._exit()``, by ``Pool.terminate()`` (which leaving a
+        ``with Pool()`` block calls) or by a crash.
+
+        With ``DD_LOGS_OTEL_ENABLED``, ``DD_AGENTLESS_ENABLED`` leaves logs to OpenTelemetry, while an
+        explicit ``true`` turns OpenTelemetry log export off, with a warning. Test Optimization
+        sessions submit logs through the pytest plugin only, as before.
+
+     version_added:
+        v4.8.0: |
+          Log submission from the Test Optimization pytest plugin.
+        v4.18.0: |
+          Log submission from any process started with the tracer installed, no longer
+          restricted to the Test Optimization pytest plugin.
+
+   DD_AGENTLESS_LOG_SUBMISSION_URL:
+     type: String
+     default: None
+
+     description: |
+        Overrides the base URL of the Datadog logs intake that records are submitted to when
+        ``DD_AGENTLESS_LOG_SUBMISSION_ENABLED=true``. The ``/api/v2/logs`` path is appended to
+        the given value. Intended mainly for testing against a local log receiver.
+
+     version_added:
+        v4.18.0:
 
    DD_LOGS_INJECTION:
      type: Boolean
