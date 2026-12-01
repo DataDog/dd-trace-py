@@ -2148,6 +2148,7 @@ def test_error_log_handler_strips_skipped_suffix(mock_time, telemetry_writer, te
         ("Error message \t [3 skipped]", "Error message"),
         ("Error message[3 skipped]\n", "Error message\n"),
         ("Error [3 skipped] later", "Error [3 skipped] later"),
+        ("[3 skipped]", ""),
     ],
 )
 def test_skipped_suffix(message, expected):

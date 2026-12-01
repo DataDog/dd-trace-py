@@ -3,6 +3,7 @@ import os
 import re
 
 
+# The lookbehind keeps sub() linear on long whitespace runs; the output is unchanged.
 _SKIPPED_SUFFIX = re.compile(r"(?<!\s)\s*\[\d+ skipped\]$")
 
 
