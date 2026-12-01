@@ -6,6 +6,7 @@ from typing import Union
 
 from ddtrace.internal import core
 from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_EVENT
+from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED
 from ddtrace.internal._context_watcher import register_context_watcher
 from ddtrace.internal.native._native import Context
 from ddtrace.internal.native._native import SpanData
@@ -49,6 +50,10 @@ if sys.platform == "linux":
         register_context_watcher()
         core.on("ddtrace.context_provider.activate", _on_context_provider_activate)
         core.on(PYTHON_CONTEXT_SWITCH_EVENT, _sync_active_otel_thread_context)
+        # uWSGI masters patch the integrations before the products start in the workers, so
+        # those skipped their context-switch fallbacks: no listener existed at patch time.
+        # Tell them publication is now needed; each one re-checks that on its own.
+        core.dispatch(PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED)
         return _on_context_provider_activate, _sync_active_otel_thread_context
 
 else:

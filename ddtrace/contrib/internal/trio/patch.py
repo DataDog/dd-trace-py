@@ -21,6 +21,7 @@ import trio.to_thread
 
 from ddtrace.internal import core
 from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_EVENT
+from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED
 from ddtrace.internal._context_watcher import context_switches_require_fallback
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils import set_argument_value
@@ -50,8 +51,17 @@ class _ContextSwitchInstrument(trio.abc.Instrument):  # type: ignore[misc]
             core.dispatch(PYTHON_CONTEXT_SWITCH_EVENT)
 
 
+# Whether patch() was called, independently of whether it wrapped anything: the OTel thread
+# context product can register its listeners only after this integration was patched (uWSGI
+# masters patch before the products start in the workers), and the retry it triggers then must
+# honor the original request even though patch() skipped.
+_patch_requested = False
+
+
 def patch() -> None:
     """Patch Trio only when the native context watcher cannot observe its switches."""
+    global _patch_requested
+    _patch_requested = True
     if getattr(trio, "_datadog_patch", False) or not context_switches_require_fallback():
         return
 
@@ -64,6 +74,8 @@ def patch() -> None:
 
 
 def unpatch() -> None:
+    global _patch_requested
+    _patch_requested = False
     """Remove Trio context-switch instrumentation for subsequently started runs."""
     if not getattr(trio, "_datadog_patch", False):
         return
@@ -129,3 +141,16 @@ def _wrapped_from_thread_run_sync(wrapped: Callable[..., Any], args: tuple[Any, 
     wrapped_fn = update_wrapper(partial(_run_with_context_switches, fn), fn)
     args, kwargs = set_argument_value(args, kwargs, 0, "fn", wrapped_fn)
     return wrapped(*args, **kwargs)
+
+
+def _patch_when_listeners_change() -> None:
+    # This integration patches only to publish context switches, so patch() skipped when
+    # no listener existed. uWSGI masters patch before the OTel thread context product
+    # starts in the workers; retry then. patch() re-checks, so this is a no-op when
+    # publication is still not needed. Gated on _patch_requested: the retry serves the
+    # patch the application was given, not a request of its own.
+    if _patch_requested:
+        patch()
+
+
+core.on(PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED, _patch_when_listeners_change)

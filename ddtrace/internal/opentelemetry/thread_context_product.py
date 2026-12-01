@@ -4,7 +4,10 @@ The listeners are registered by the product lifecycle, which runs under ddtrace-
 ddtrace.auto, rather than when ddtrace is imported, so that importing the library has no such
 side effect. They must be in place before integrations are patched: the asyncio, anyio and trio
 integrations only install their context-switch fallbacks when a listener exists at patch time.
-Products start before the post-preload patching, so this ordering holds.
+Products start before the post-preload patching, so this ordering holds, except under uWSGI:
+there the patching runs in the master while the products start in the workers. For that case,
+registering these listeners tells the integrations to install the fallbacks they skipped (the
+PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED event; each one re-checks whether it is needed).
 """
 
 from __future__ import annotations

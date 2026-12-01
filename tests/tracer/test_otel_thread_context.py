@@ -5,6 +5,7 @@ import ctypes
 import os
 import sys
 import threading
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -20,7 +21,7 @@ from ddtrace.internal.opentelemetry.thread_context import register_otel_thread_c
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="OTel thread context is only published on Linux")
 
 
-if sys.platform == "linux":
+if sys.platform == "linux" or TYPE_CHECKING:
     from ddtrace.internal.native import _native
     from ddtrace.internal.native._native import SpanData
     from ddtrace.internal.native._native import sync_otel_thread_context
@@ -366,3 +367,51 @@ def test_span_context_is_reactivated_after_fork(tracer: Tracer):
         _, status = os.waitpid(pid, 0)
 
     assert os.waitstatus_to_exitcode(status) == 0
+
+
+# The span's flush to the (absent) agent logs to stderr.
+@pytest.mark.subprocess(err=None)
+def test_fallback_installs_when_listeners_register_after_patching():
+    """uWSGI masters patch integrations while the products start only in the workers.
+
+    The asyncio integration skips its context-switch fallback when no listener exists at
+    patch time; registering the listeners later must install it.
+    """
+    import asyncio
+    import sys
+
+    import ddtrace  # noqa: F401  # plain import: the product is not started
+    from ddtrace.internal import core
+
+    assert core.has_listeners("python.context.switch") is False
+
+    from ddtrace.contrib.internal.asyncio import _context_switch
+    from ddtrace.contrib.internal.asyncio.patch import patch
+
+    # Patch as the uWSGI master does: the integration is patched, but without a listener
+    # its context-switch fallback is skipped.
+    patch()
+    assert getattr(asyncio, "_datadog_patch", False) is True
+    assert _context_switch._installed is False
+
+    from ddtrace.internal.opentelemetry.thread_context import register_otel_thread_context_listener
+    from ddtrace.trace import tracer
+
+    listeners = register_otel_thread_context_listener(tracer)
+    assert listeners is not None
+    activation_listener, context_switch_listener = listeners
+
+    if sys.implementation.name == "cpython" and sys.version_info >= (3, 14):
+        # The native context watcher observes the switches, so no fallback is installed.
+        from ddtrace.internal.native._native import is_context_watcher_registered
+
+        assert is_context_watcher_registered() is True
+        assert _context_switch._installed is False
+    else:
+        assert _context_switch._installed is True
+
+    from ddtrace.contrib.internal.asyncio.patch import unpatch
+
+    unpatch()
+    core.reset_listeners("ddtrace.context_provider.activate", activation_listener)
+    core.reset_listeners("python.context.switch", context_switch_listener)
