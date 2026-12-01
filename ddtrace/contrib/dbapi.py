@@ -26,9 +26,7 @@ from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
-from ddtrace.trace import Span
 
-from ..ext import db
 from ..ext import sql
 from .internal.trace_utils import ext_service
 from .internal.trace_utils import is_tracing_enabled
@@ -152,43 +150,23 @@ class TracedCursor(wrapt.ObjectProxy):
                 tags=extra_tags,
             )
         ) as ctx:
-            # No reason to tag the query since it is set as the resource by the agent. See:
-            # https://github.com/DataDog/datadog-trace-agent/blob/bda1ebbf170dd8c5879be993bdd4dbae70d10fda/obfuscate/sql.go#L232
-            # Security and IAST validations
+            # Security and IAST validations run against the original query.
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
             if core.has_listeners(DatabaseQueryPrepareEvent.event_name):
                 if "_dbm_propagator" not in self._self_config:
                     configure_database(self._self_config)
-                supports_query_rewriting = bool(dbm_propagator)
-                if dbm_propagator is None and getattr(self._self_config, "_dbm_propagator", None) is None:
-                    supports_query_rewriting = method in (
-                        getattr(self.__wrapped__, "execute", None),
-                        getattr(self.__wrapped__, "executemany", None),
-                    )
-                if supports_query_rewriting:
+                if dbm_propagator:
                     prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
                     core.dispatch_event(prepare)
                     args, kwargs = prepare.args, prepare.kwargs
 
-            driver_failed = True
             try:
                 yield args, kwargs
-                driver_failed = False
             finally:
                 try:
-                    legacy_hook = type(self)._set_post_execute_tags is not TracedCursor._default_post_execute_tags
-                    if legacy_hook and type(self)._get_post_execute_result is TracedCursor._default_post_execute_result:
-                        # Legacy-only overrides control whether cursor metadata can be read safely.
-                        result = DatabaseResultEvent(context=ctx)
-                    else:
-                        result = self._get_post_execute_result(ctx)
-                    if legacy_hook:
-                        result.legacy_post_execute = self._set_post_execute_tags
-                    core.dispatch_event(result, allow_raise=True)
+                    ctx.event.result = self._get_post_execute_result(ctx)
                 except Exception:
-                    if not driver_failed:
-                        raise
                     log.debug("Error publishing database result metadata", exc_info=True)
 
     def _dbapi_query_encoding(self) -> Optional[str]:
@@ -254,30 +232,7 @@ class TracedCursor(wrapt.ObjectProxy):
         return self._trace_method(self.__wrapped__.callproc, self._self_datadog_name, proc, {}, None, proc, *args)
 
     def _get_post_execute_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> DatabaseResultEvent:
-        return DatabaseResultEvent(
-            context=context, row_count=getattr(self.__wrapped__, "rowcount", None), row_count_as_tag=True
-        )
-
-    _default_post_execute_result = _get_post_execute_result
-
-    def _set_post_execute_tags(self, span: Span) -> None:
-        """Compatibility hook for existing subclasses; new subclasses should publish result metadata."""
-        # rowcount is in the dbapi specification (https://peps.python.org/pep-0249/#rowcount)
-        # but some database drivers (cassandra-driver specifically) don't implement it.
-        row_count = getattr(self.__wrapped__, "rowcount", None)
-        if row_count is None:
-            return
-        # Necessary for django integration backward compatibility. Django integration used to provide its own
-        # implementation of the TracedCursor, which used to store the row count into a tag instead of
-        # as a metric. Such custom implementation has been replaced by this generic dbapi implementation and
-        # this tag has been added since.
-        # Check row count is an integer type to avoid comparison type error
-        span._set_attribute(db.ROWCOUNT, row_count)
-        if isinstance(row_count, int) and row_count >= 0:
-            span.set_tag(db.ROWCOUNT, cast(Any, row_count))
-
-    # Preserve the original identity so monkeypatched legacy hooks still run.
-    _default_post_execute_tags = _set_post_execute_tags
+        return DatabaseResultEvent(context=context, row_count=getattr(self.__wrapped__, "rowcount", None))
 
     def __enter__(self):
         # previous versions of the dbapi didn't support context managers. let's
@@ -409,7 +364,6 @@ class TracedConnection(wrapt.ObjectProxy):
             operation_name=name,
             service=ext_service(None, self._self_config),
             measured=False,
-            metadata_before_tags=True,
             span_type=None,
             connection_tags=self._self_db_tags,
             tags=extra_tags,

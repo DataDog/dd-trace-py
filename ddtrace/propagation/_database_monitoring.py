@@ -184,13 +184,6 @@ def handle_dbm_injection(int_config, span, args, kwargs):
     return span, args, kwargs
 
 
-def handle_dbm_injection_asyncpg(int_config, method, span, args, kwargs):
-    # bind_execute_many uses prepared statements which we want to avoid injection for
-    if method.__name__ != "bind_execute_many":
-        return handle_dbm_injection(int_config, span, args, kwargs)
-    return span, args, kwargs
-
-
 def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
     if not event.supports_query_rewriting or not _is_active(event.context.event.integration_config):
         return
@@ -199,18 +192,6 @@ def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
         return
     _, args, kwargs = handle_dbm_injection(event.context.event.integration_config, span, event.args, event.kwargs)
     event.args, event.kwargs = args, kwargs
-
-
-_DBM_STANDARD_EVENTS = {
-    "aiomysql.execute",
-    "dbapi.execute",
-    "django-database.execute",
-    "mysql.execute",
-    "mysqldb.execute",
-    "psycopg.execute",
-    "pymysql.execute",
-    "pymongo.execute",
-}
 
 
 _active_integrations: set[str] = set()
@@ -250,29 +231,17 @@ def _handle_integration_injection(
     return span, args, kwargs
 
 
-def _handle_asyncpg_injection(
-    int_config: IntegrationConfig, method: Any, span: Span, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> tuple[Span, tuple[Any, ...], dict[str, Any]]:
-    if _is_active(int_config):
-        return handle_dbm_injection_asyncpg(int_config, method, span, args, kwargs)
-    return span, args, kwargs
-
-
 def _register_listeners() -> None:
     core.on(DatabaseIntegrationConfigEvent.event_name, _configure_integration)
     if dbm_config.propagation_mode in _DBM_INJECTION_MODES:
         core.on(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
-        for event in _DBM_STANDARD_EVENTS:
-            core.on(event, _handle_integration_injection, "result")
-        core.on("asyncpg.execute", _handle_asyncpg_injection, "result")
+        core.on("pymongo.execute", _handle_integration_injection, "result")
 
 
 def _unregister_listeners() -> None:
     core.reset_listeners(DatabaseIntegrationConfigEvent.event_name, _configure_integration)
     core.reset_listeners(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
-    for event in _DBM_STANDARD_EVENTS:
-        core.reset_listeners(event, _handle_integration_injection)
-    core.reset_listeners("asyncpg.execute", _handle_asyncpg_injection)
+    core.reset_listeners("pymongo.execute", _handle_integration_injection)
 
 
 def listen() -> None:

@@ -151,10 +151,13 @@ conn.close()
 
 
 def test_database_contracts_keep_legacy_identity_and_dependency_direction():
+    from ddtrace._trace import events as tracing
     from ddtrace.contrib._events import dbapi as legacy
     from ddtrace.internal import database
 
-    for name in ("DatabaseOperationEvent", "DatabaseQueryPrepareEvent", "DatabaseResultEvent", "DbQueryEvent"):
+    for name in ("DatabaseOperationEvent", "DatabaseResultEvent"):
+        assert getattr(legacy, name) is getattr(tracing, name)
+    for name in ("DatabaseQueryPrepareEvent", "DbQueryEvent"):
         assert getattr(legacy, name) is getattr(database, name)
     root = Path(__file__).resolve().parents[3] / "ddtrace"
     paths = [root / "internal/database.py", root / "_trace/subscribers/database.py"]
