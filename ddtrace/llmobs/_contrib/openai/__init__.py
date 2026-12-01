@@ -21,7 +21,10 @@ def _on_realtime_session(event: OpenAIRealtimeSessionEvent) -> None:
     # Realtime sessions are only observed for LLMObs, so leave the connection untouched while it is disabled.
     integration = _enabled_integration()
     if integration is not None:
-        event.observer = _RealtimeState(integration, client=event.client, model=event.model)
+        state = _RealtimeState(integration, client=event.client, model=event.model)
+        if event.initial_prompt_override and state._barge_in_enabled:
+            state._response_prompt_uncertain = True
+        event.observer = state
 
 
 def listen() -> None:

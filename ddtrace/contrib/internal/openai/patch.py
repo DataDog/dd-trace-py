@@ -5,7 +5,6 @@ import sys
 import openai
 from openai import version
 
-from ddtrace import config
 from ddtrace.contrib.internal.openai import _endpoint_hooks
 from ddtrace.contrib.internal.openai import _realtime
 from ddtrace.contrib.internal.openai._constants import COMPONENT
@@ -24,9 +23,6 @@ from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
-
-
-config._add("openai", {})
 
 
 def get_version() -> str:

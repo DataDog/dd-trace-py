@@ -9,7 +9,7 @@ from ddtrace.internal.core.events import Event
 
 
 class RealtimeSessionObserver(Protocol):
-    def on_client_event(self, event: Any) -> None: ...
+    def on_client_event(self, event: Any) -> Optional[bool]: ...
     def on_server_event(self, event: Any) -> None: ...
     def finish_session(self) -> None: ...
 
@@ -24,3 +24,4 @@ class OpenAIRealtimeSessionEvent(Event):
     client: Any
     model: Optional[str]
     observer: Optional[RealtimeSessionObserver] = None
+    initial_prompt_override: bool = False
