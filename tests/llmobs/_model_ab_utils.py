@@ -335,12 +335,19 @@ def assert_wire_and_tags_agree(captured: CapturedRequests, span, case: "ModelABC
     with the variant is the failure that matters most: the call is cheap to get right and the
     experiment is silently measuring the wrong arm. Neither half of this check finds it alone.
     """
+    from ddtrace.llmobs._model_ab.apply import TAG_BASE_MODEL
     from ddtrace.llmobs._model_ab.apply import TAG_MODEL
 
     assert tuple(captured.models) == tuple(case.expect_models_sent)
     assert_model_ab_tags(span, case.expect_tags)
 
-    tagged_model = (get_llmobs_tags(span) or {}).get(TAG_MODEL)
+    tags = get_llmobs_tags(span) or {}
+    if case.expect_tags:
+        # An assigned span must still say which model the application asked for; without it the
+        # experiment cannot name its own baseline.
+        assert tags.get(TAG_BASE_MODEL) == case.requested_model
+
+    tagged_model = tags.get(TAG_MODEL)
     if tagged_model is not None:
         assert captured.models[-1] == tagged_model, (
             "the model on the wire (%r) and the model the span is tagged with (%r) disagree; the "

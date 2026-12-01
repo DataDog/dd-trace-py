@@ -2518,7 +2518,7 @@
       {
         "implementation": "A",
         "type": "boolean",
-        "default": "false"
+        "default": "true"
       }
     ],
     "DD_LLMOBS_PAYLOAD_SIZE_BYTES": [

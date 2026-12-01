@@ -7,35 +7,44 @@ from ddtrace.llmobs._model_ab.resolve import Assignment
 from ddtrace.trace import Span
 
 
-TAG_FLAG = "model_ab_flag"
-TAG_VARIANT = "model_ab_variant"
-TAG_ALLOCATION = "model_ab_allocation"
-TAG_ORIGINAL_MODEL = "model_ab_original_model"
-TAG_MODEL = "model_ab_model"
-TAG_ERROR = "model_ab_error"
+# Which experiment arm produced this call. Written only when an assignment was resolved.
+TAG_FLAG = "_dd.ab_flag"
+TAG_VARIANT = "_dd.ab_variant"
+TAG_ALLOCATION = "_dd.ab_allocation"
+TAG_MODEL = "_dd.ab_model"
+TAG_ERROR = "_dd.ab_error"
 
-# Every tag this module writes. Tests assert against this tuple rather than string literals, so a
-# rename cannot leave a negative assertion silently matching nothing.
+# Every attribution tag this module writes. Tests assert against this tuple rather than string
+# literals, so a rename cannot leave a negative assertion silently matching nothing.
 MODEL_AB_TAGS = (
     TAG_FLAG,
     TAG_VARIANT,
     TAG_ALLOCATION,
-    TAG_ORIGINAL_MODEL,
     TAG_MODEL,
     TAG_ERROR,
 )
 
-# Set on every LLM span whose call could be overridden, whether or not an experiment is running.
-TAG_ELIGIBLE = "model_ab_eligible"
-TAG_INELIGIBLE_REASON = "model_ab_ineligible_reason"
+# The model the application itself asked for, written on every span whose call is eligible for model
+# A/B, whether or not an experiment is running. Its presence is the signal the UI queries to decide
+# whether the one-click experience can be offered for an ML app at all, so the name is a cross-team
+# contract: the FE reads `@_dd.ab_base_model` (agreed with Yakov, 2026-11-30).
+TAG_BASE_MODEL = "_dd.ab_base_model"
+
+# Why a call was not eligible. Our own diagnostic, so an exclusion can be explained rather than
+# merely observed as a missing base-model tag.
+TAG_INELIGIBLE_REASON = "_dd.ab_ineligible_reason"
 
 
-def tag_eligibility(span: Span, eligible: bool, reason: Optional[str] = None) -> None:
-    """Record whether this call was patchable, so the UI can offer (or explain) the feature."""
+def tag_eligibility(span: Span, eligible: bool, model: Optional[str] = None, reason: Optional[str] = None) -> None:
+    """Record whether this call is eligible for model A/B, so the UI can offer (or explain) it.
+
+    Eligible calls are tagged with ``model`` - the model the application asked for - under
+    :data:`TAG_BASE_MODEL`. Ineligible ones are tagged with the criterion that rejected them.
+    """
     raise NotImplementedError
 
 
-def apply_assignment(span: Span, kwargs: dict[str, Any], base_url: Optional[str]) -> Optional[Assignment]:
+def apply_assignment(span: Span, kwargs: dict[str, Any]) -> Optional[Assignment]:
     """Swap ``kwargs["model"]`` for the assigned variant and tag the span and its LLMObs ancestors.
 
     Mutates ``kwargs`` in place; the caller passes that same dict to the provider. Returns the

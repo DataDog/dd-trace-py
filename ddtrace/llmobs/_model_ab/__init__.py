@@ -6,7 +6,7 @@ and tags each span with the variant it was assigned so results can be grouped.
 """
 
 from ddtrace.llmobs._model_ab.apply import MODEL_AB_TAGS
-from ddtrace.llmobs._model_ab.apply import TAG_ELIGIBLE
+from ddtrace.llmobs._model_ab.apply import TAG_BASE_MODEL
 from ddtrace.llmobs._model_ab.apply import TAG_INELIGIBLE_REASON
 from ddtrace.llmobs._model_ab.apply import apply_assignment
 from ddtrace.llmobs._model_ab.apply import tag_assignment_error
@@ -32,7 +32,7 @@ __all__ = [
     "FLAG_KEY_PREFIX",
     "MODEL_AB_TAGS",
     "Subject",
-    "TAG_ELIGIBLE",
+    "TAG_BASE_MODEL",
     "TAG_INELIGIBLE_REASON",
     "acall_with_assignment",
     "apply_assignment",

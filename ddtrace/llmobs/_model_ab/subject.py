@@ -25,7 +25,7 @@ class Subject(NamedTuple):
 def resolve_subject(span: Span) -> Optional[Subject]:
     """Return the subject this span's assignment is keyed on, or None if there is no stable one.
 
-    A call with no stable subject is not patchable: without one, two calls from the same user could
+    A call with no stable subject is not eligible for model A/B: without one, two calls from the same user could
     land in different variants and the experiment's data would be meaningless.
     """
     raise NotImplementedError

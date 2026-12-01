@@ -27,12 +27,11 @@ from ddtrace.llmobs._model_ab import flag_key_for_ml_app
 from ddtrace.llmobs._model_ab import resolve as resolve_module
 from ddtrace.llmobs._model_ab import resolve_subject
 from ddtrace.llmobs._model_ab.apply import TAG_ALLOCATION
-from ddtrace.llmobs._model_ab.apply import TAG_ELIGIBLE
+from ddtrace.llmobs._model_ab.apply import TAG_BASE_MODEL
 from ddtrace.llmobs._model_ab.apply import TAG_ERROR
 from ddtrace.llmobs._model_ab.apply import TAG_FLAG
 from ddtrace.llmobs._model_ab.apply import TAG_INELIGIBLE_REASON
 from ddtrace.llmobs._model_ab.apply import TAG_MODEL
-from ddtrace.llmobs._model_ab.apply import TAG_ORIGINAL_MODEL
 from ddtrace.llmobs._model_ab.apply import TAG_VARIANT
 from ddtrace.llmobs._model_ab.eligibility import check_eligibility
 from ddtrace.llmobs._utils import get_llmobs_tags
@@ -54,7 +53,7 @@ from tests.utils import override_global_config
 
 
 # Written out rather than derived from flag_key_for_ml_app: the expected key format is part of the
-# contract (web-ui builds the same key independently), so deriving it from the code under test would
+# contract (UI builds the same key independently), so deriving it from the code under test would
 # make every case below agree with whatever that function happened to return.
 FLAG_KEY = "__llmobs__.model.test-model-ab-app"
 OTHER_ML_APP = "test-model-ab-other"
@@ -66,7 +65,6 @@ ASSIGNED_TAGS = {
     TAG_FLAG: FLAG_KEY,
     TAG_VARIANT: VARIANT,
     TAG_ALLOCATION: ALLOCATION,
-    TAG_ORIGINAL_MODEL: ORIGINAL,
     TAG_MODEL: REPLACEMENT,
 }
 CONTROL_TAGS = dict(ASSIGNED_TAGS, **{TAG_VARIANT: "control", TAG_MODEL: ORIGINAL})
@@ -94,7 +92,7 @@ def require_openfeature_sdk():
 @pytest.fixture
 def ddtrace_global_config():
     # DD_ENV must be set: Feature Flags are scoped by environment, and a call without one is not
-    # patchable at all (see TestEligibility).
+    # eligible for model A/B at all (see TestEligibility).
     return {"_llmobs_ml_app": ML_APP, "env": "staging"}
 
 
@@ -233,10 +231,15 @@ def test_model_ab_matrix(case, captured, model_ab_enabled, llmobs, test_spans):
 
 
 def test_disabled_feature_does_not_evaluate_flags(captured, llmobs, test_spans):
-    """With the feature off there must be no flag evaluation on the LLM hot path at all."""
+    """With the feature off there must be no flag evaluation on the LLM hot path at all.
+
+    DD_LLMOBS_MODEL_AB_ENABLED defaults to true, so this is the one place that has to turn it off
+    by hand.
+    """
     deliver(swap_flag())
-    with mock.patch("ddtrace.llmobs._model_ab.resolve.resolve_assignment") as resolve:
-        openai_chat(captured, model=ORIGINAL)
+    with override_global_config({"_llmobs_model_ab_enabled": False}):
+        with mock.patch("ddtrace.llmobs._model_ab.resolve.resolve_assignment") as resolve:
+            openai_chat(captured, model=ORIGINAL)
 
     resolve.assert_not_called()
     assert captured.models == [ORIGINAL]
@@ -254,8 +257,22 @@ def test_tag_constants_share_one_prefix():
     The helper filters a span's tags down to MODEL_AB_TAGS, so if a tag were renamed out of that
     tuple, "no model A/B tags" would start passing for a span that is fully tagged.
     """
-    assert all(tag.startswith("model_ab") for tag in MODEL_AB_TAGS)
-    assert TAG_ELIGIBLE.startswith("model_ab")
+    assert all(tag.startswith("_dd.ab_") for tag in MODEL_AB_TAGS)
+    assert TAG_BASE_MODEL.startswith("_dd.ab_")
+    assert TAG_INELIGIBLE_REASON.startswith("_dd.ab_")
+    assert TAG_BASE_MODEL not in MODEL_AB_TAGS, (
+        "the base model is tagged on every eligible call, not just assigned ones, so keeping it in "
+        "the attribution set would make 'this span carries no assignment' unsatisfiable"
+    )
+
+
+def test_the_base_model_tag_name_matches_the_agreed_format():
+    """The FE queries this tag by name to decide whether to offer the one-click experience.
+
+    Agreed with Yakov on 2026-11-30: `@_dd.ab_base_model`. Renaming it here silently turns that
+    query into one that matches nothing, which looks exactly like "no eligible ML apps".
+    """
+    assert TAG_BASE_MODEL == "_dd.ab_base_model"
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +348,7 @@ class TestWireProof:
         if captured.models == [ORIGINAL]:
             assert spans, "an un-overridden call must still produce a span marking it ineligible"
             tags = get_llmobs_tags(spans[0]) or {}
-            assert tags.get(TAG_ELIGIBLE) == "false"
+            assert TAG_BASE_MODEL not in tags
             assert tags.get(TAG_INELIGIBLE_REASON)
         else:
             assert captured.models == [REPLACEMENT]
@@ -475,11 +492,24 @@ class TestAssignmentStability:
 
 
 class TestEligibility:
-    """A call is patchable only if we can reason about it.
+    """A call is eligible for model A/B only if we can reason about it.
 
     Eligibility is evaluated and tagged whether or not an experiment exists, because the UI needs to
     know which ML apps the one-click experience can be offered for before anyone clicks anything.
     """
+
+    @staticmethod
+    def _eligibility(span, kwargs, base_url="https://api.openai.com/v1"):
+        """Call the predicate the way the integration does: the base URL comes off the span.
+
+        ``BaseLLMIntegration.trace`` records it under ``REQUEST_BASE_URL`` when it starts the span,
+        before the provider call is built, so nothing threads it down through the call site.
+        """
+        from ddtrace.llmobs._constants import REQUEST_BASE_URL
+
+        if base_url is not None:
+            span._set_ctx_item(REQUEST_BASE_URL, base_url)
+        return check_eligibility(span, kwargs)
 
     @pytest.mark.parametrize(
         "base_url,expected",
@@ -498,7 +528,7 @@ class TestEligibility:
     )
     def test_provider_is_judged_by_base_url(self, llmobs, base_url, expected):
         with llmobs.llm(model_name=ORIGINAL) as span:
-            result = check_eligibility(span, base_url, {"model": ORIGINAL})
+            result = self._eligibility(span, {"model": ORIGINAL}, base_url=base_url)
 
         assert result.eligible is expected
         if not expected:
@@ -510,7 +540,7 @@ class TestEligibility:
 
         with llmobs.llm(model_name=ORIGINAL) as span:
             span._set_ctx_item(EXPERIMENT_ID_KEY, "experiment-1")
-            result = check_eligibility(span, "https://api.openai.com/v1", {"model": ORIGINAL})
+            result = self._eligibility(span, {"model": ORIGINAL})
 
         assert result.eligible is False
         assert result.reason == "offline_experiment"
@@ -519,7 +549,7 @@ class TestEligibility:
         """Feature Flags are scoped by environment; without DD_ENV there is nothing to resolve against."""
         with override_global_config({"env": None}):
             with llmobs.llm(model_name=ORIGINAL) as span:
-                result = check_eligibility(span, "https://api.openai.com/v1", {"model": ORIGINAL})
+                result = self._eligibility(span, {"model": ORIGINAL})
 
         assert result.eligible is False
         assert result.reason == "no_env"
@@ -530,7 +560,7 @@ class TestEligibility:
 
         with llmobs.llm(model_name=ORIGINAL) as span:
             span._set_ctx_item(INPUT_PROMPT, {"_dd_experiment_id": "prompt-experiment-1"})
-            result = check_eligibility(span, "https://api.openai.com/v1", {"model": ORIGINAL})
+            result = self._eligibility(span, {"model": ORIGINAL})
 
         assert result.eligible is False
         assert result.reason == "prompt_experiment"
@@ -538,7 +568,7 @@ class TestEligibility:
     @pytest.mark.parametrize("model", [None, 123, "", "   "], ids=["missing", "not-a-string", "empty", "blank"])
     def test_a_call_without_a_usable_model_is_ineligible(self, llmobs, model):
         with llmobs.llm(model_name=ORIGINAL) as span:
-            result = check_eligibility(span, "https://api.openai.com/v1", {"model": model})
+            result = self._eligibility(span, {"model": model})
 
         assert result.eligible is False
 
@@ -547,7 +577,7 @@ class TestEligibility:
         openai_chat(captured, model=ORIGINAL)
 
         tags = get_llmobs_tags(one_llm_span(test_spans)) or {}
-        assert tags.get(TAG_ELIGIBLE) == "true"
+        assert tags.get(TAG_BASE_MODEL) == ORIGINAL
         assert captured.models == [ORIGINAL]
 
     def test_ineligible_calls_are_tagged_with_a_reason_and_never_overridden(
@@ -563,7 +593,7 @@ class TestEligibility:
         span = one_llm_span(test_spans)
         tags = get_llmobs_tags(span) or {}
         assert captured.models == [ORIGINAL]
-        assert tags.get(TAG_ELIGIBLE) == "false"
+        assert TAG_BASE_MODEL not in tags
         assert tags.get(TAG_INELIGIBLE_REASON) == "offline_experiment"
         assert_model_ab_tags(span, {})
 
@@ -762,7 +792,7 @@ class TestSafety:
     def test_malformed_flag_values_never_reach_the_provider(
         self, captured, model_ab_enabled, llmobs, test_spans, value
     ):
-        """A malformed variant is not an instruction. Blank is the one that bites.
+        """A malformed variant is not an instruction.
 
         A whitespace-only model passes a naive truthiness check and is sent verbatim, which is a 400
         on every call in the treatment arm - an outage produced by one click in the UI.
@@ -788,7 +818,14 @@ class TestSafety:
         assert captured.models == [ORIGINAL]
 
     def test_a_slow_flag_evaluation_does_not_stall_the_call(self, captured, model_ab_enabled, llmobs):
-        """Flag resolution sits on the LLM hot path, so it needs a bound, not just a happy path."""
+        """Flag resolution sits on the LLM hot path, so it needs a bound, not just a happy path.
+
+        The flag *configuration* is cached - remote config pushes it once and the native evaluator
+        reads it from memory - and repeat calls in one trace reuse the assignment. Neither makes
+        this test redundant: the first evaluation in a trace still runs inline, and the bound is
+        what stops a later change (a variant-metadata lookup, a provider that fetches on miss) from
+        putting a network round trip on every first call.
+        """
         import time
 
         def slow(*args, **kwargs):
