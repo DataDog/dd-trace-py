@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import importlib
+from types import ModuleType
 from typing import TYPE_CHECKING
 from typing import Optional
 
 from ddtrace.internal.forksafe import Lock
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings._config import config
-
-from ...internal.utils.importlib import require_modules
 
 
 if TYPE_CHECKING:
@@ -27,19 +27,35 @@ _processor: Optional[DataStreamsProcessor] = None
 # Serializes processor creation and RC stop, so neither orphans a running processor.
 # Fork-safe: a child must not inherit a lock held by a parent thread.
 _processor_lock = Lock()
+# Set once the import hooks are registered; startup and remote config both register.
+_integration_hooks_registered = False
 
 
-def _import_integration_modules() -> None:
-    """Import the per-system hook modules for every installed messaging client."""
-    with require_modules(list(required_module_to_integration.keys())) as missing_modules:
-        path_f = "ddtrace.internal.datastreams.%s"
-        for integrated_library, integration_module in required_module_to_integration.items():
-            if integrated_library not in missing_modules:
-                importlib.import_module(path_f % (integration_module,))
+def _on_messaging_client_imported(module: ModuleType) -> None:
+    """Load the DSM hook module of an imported messaging client. Never raises into the import."""
+    try:
+        importlib.import_module("ddtrace.internal.datastreams.%s" % required_module_to_integration[module.__name__])
+    except Exception:  # noqa: BLE001 - an incompatible client must not break the application import
+        log.debug("failed to load data streams hook module for %s", module.__name__, exc_info=True)
+
+
+def _register_integration_hooks() -> None:
+    """Load each messaging client's DSM hook module when the application imports the client.
+
+    Clients already imported get their hook module now. Never imports a client,
+    so it is safe on the remote config worker thread.
+    """
+    global _integration_hooks_registered
+    # No lock: a racing duplicate registration only repeats an idempotent module import.
+    if _integration_hooks_registered:
+        return
+    _integration_hooks_registered = True
+    for integrated_library in required_module_to_integration:
+        ModuleWatchdog.register_module_hook(integrated_library, _on_messaging_client_imported)
 
 
 if config._data_streams_enabled:
-    _import_integration_modules()
+    _register_integration_hooks()
 
 
 def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor]:
@@ -70,13 +86,13 @@ def _report_product_activated(status: bool) -> None:
 def start_data_streams_processor() -> None:
     """Enable classic DSM at runtime from remote config. Never raises.
 
-    Imports the hook modules skipped at startup when DSM was off, then creates
-    the processor, or wakes the dormant one left by an earlier disable.
+    Registers the hook-module import hooks skipped at startup when DSM was off,
+    then creates the processor, or wakes the dormant one left by an earlier disable.
     """
     try:
-        _import_integration_modules()
-    except Exception:  # noqa: BLE001 - DSM stays on; hooks of already imported modules still record
-        log.debug("failed to import data streams hook modules at runtime", exc_info=True)
+        _register_integration_hooks()
+    except Exception:  # noqa: BLE001 - DSM stays on; already loaded hook modules still record
+        log.debug("failed to register data streams hook modules at runtime", exc_info=True)
     try:
         processor = data_streams_processor()
         if processor is not None:

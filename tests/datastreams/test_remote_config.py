@@ -11,8 +11,10 @@ from collections import namedtuple
 import copy
 import os
 import signal
+import sys
 import threading
 import time
+from types import ModuleType
 
 import pytest
 
@@ -155,9 +157,11 @@ def test_rc_enable_starts_processor_and_records_stats():
 
 
 @requires_confluent_kafka
-def test_rc_enable_after_startup_off_imports_hook_modules(run_python_code_in_subprocess):
+def test_rc_enable_after_startup_off_loads_hook_module_of_imported_client(run_python_code_in_subprocess):
     code = """
 import sys
+
+import confluent_kafka  # noqa: F401
 
 from ddtrace._trace.product import apm_tracing_rc
 from ddtrace.internal import core
@@ -179,6 +183,98 @@ print("OK")
     assert b"OK" in out
 
 
+@pytest.mark.parametrize("enable_from", ["remote_config", "env_var"])
+def test_dsm_enable_does_not_import_messaging_clients(run_python_code_in_subprocess, enable_from):
+    # Importing an unused client from the RC worker would run its import hooks there (FS-13).
+    code = """
+import os
+import sys
+
+from ddtrace._trace.product import apm_tracing_rc
+from ddtrace.internal import datastreams
+from ddtrace.internal.settings._config import config
+
+clients = list(datastreams.required_module_to_integration)
+already_imported = [client for client in clients if client in sys.modules]
+assert not already_imported, already_imported
+
+if os.environ.get("DD_DATA_STREAMS_ENABLED") != "true":
+    apm_tracing_rc({"data_streams_enabled": True}, config)
+assert datastreams.data_streams_processor() is not None
+
+imported = [client for client in clients if client in sys.modules]
+assert not imported, imported
+hook_modules = ["ddtrace.internal.datastreams." + m for m in datastreams.required_module_to_integration.values()]
+loaded = [m for m in hook_modules if m in sys.modules]
+assert not loaded, loaded
+
+try:
+    import confluent_kafka  # noqa: F401
+except ImportError:
+    pass
+else:
+    from ddtrace.internal import core
+
+    # Importing the client afterwards loads its hook module.
+    assert "ddtrace.internal.datastreams.kafka" in sys.modules
+    assert core.has_listeners("kafka.produce.start")
+print("OK")
+"""
+    env = os.environ.copy()
+    env.pop("DD_DATA_STREAMS_ENABLED", None)
+    if enable_from == "env_var":
+        env["DD_DATA_STREAMS_ENABLED"] = "true"
+    out, err, status, _ = run_python_code_in_subprocess(code, env=env, timeout=30)
+    assert status == 0, (out, err)
+    assert b"OK" in out
+
+
+def test_rc_repeated_enables_register_client_hooks_once(run_python_code_in_subprocess):
+    code = """
+import sys
+
+from ddtrace._trace.product import apm_tracing_rc
+from ddtrace.internal import datastreams
+from ddtrace.internal.module import ModuleWatchdog
+from ddtrace.internal.settings._config import config
+
+for _ in range(3):
+    apm_tracing_rc({"data_streams_enabled": True}, config)
+    apm_tracing_rc({"data_streams_enabled": False}, config)
+apm_tracing_rc({"data_streams_enabled": True}, config)
+
+hook_map = ModuleWatchdog._instance._hook_map
+for client in datastreams.required_module_to_integration:
+    assert hook_map[client].count(datastreams._on_messaging_client_imported) == 1, (client, hook_map[client])
+
+try:
+    import confluent_kafka  # noqa: F401
+except ImportError:
+    pass
+else:
+    kafka_dsm = sys.modules["ddtrace.internal.datastreams.kafka"]
+    apm_tracing_rc({"data_streams_enabled": False}, config)
+    apm_tracing_rc({"data_streams_enabled": True}, config)
+    # The hook module is not re-executed, so its core.on subscriptions are not duplicated.
+    assert sys.modules["ddtrace.internal.datastreams.kafka"] is kafka_dsm
+print("OK")
+"""
+    env = os.environ.copy()
+    env.pop("DD_DATA_STREAMS_ENABLED", None)
+    out, err, status, _ = run_python_code_in_subprocess(code, env=env, timeout=30)
+    assert status == 0, (out, err)
+    assert b"OK" in out
+
+
+def test_client_import_never_raises_when_hook_module_fails(monkeypatch):
+    # A failing DSM hook module must not break the application's client import.
+    monkeypatch.setitem(datastreams.required_module_to_integration, "_dd_fake_client_", "_dd_missing_integration")
+
+    datastreams._on_messaging_client_imported(ModuleType("_dd_fake_client_"))
+
+    assert "ddtrace.internal.datastreams._dd_missing_integration" not in sys.modules
+
+
 @requires_confluent_kafka
 def test_rc_enable_injects_into_list_headers():
     _enable_dsm()
@@ -193,7 +289,7 @@ def test_rc_enable_never_raises_when_hook_import_fails(monkeypatch):
     def failing_import():
         raise ImportError("incompatible messaging client")
 
-    monkeypatch.setattr(datastreams, "_import_integration_modules", failing_import)
+    monkeypatch.setattr(datastreams, "_register_integration_hooks", failing_import)
     calls = _mock_product_activated(monkeypatch)
 
     _enable_dsm()
