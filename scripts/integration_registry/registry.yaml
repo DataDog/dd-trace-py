@@ -919,7 +919,7 @@ integrations:
   tested_versions_by_dependency:
     ray:
       min: 2.48.0
-      max: 2.54.1
+      max: 2.60.1
 
 - integration_name: ray_serve
   is_external_package: true
@@ -929,7 +929,7 @@ integrations:
   tested_versions_by_dependency:
     ray:
       min: 2.48.0
-      max: 2.54.1
+      max: 2.60.1
 
 - integration_name: redis
   is_external_package: true
