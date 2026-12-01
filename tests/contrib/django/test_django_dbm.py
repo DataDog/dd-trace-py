@@ -2,6 +2,7 @@ from django.db import connections
 import pytest
 
 from tests.contrib.config import POSTGRES_CONFIG
+from tests.utils import package_installed
 
 
 def get_cursor():
@@ -182,6 +183,7 @@ def test_cached_database_config_supports_late_dbm_attachment():
     raw.execute.assert_called_with("SELECT 1")
 
 
+@pytest.mark.skipif(not package_installed("psycopg"), reason="Psycopg3 not installed")
 @pytest.mark.subprocess(env={"DD_DBM_PROPAGATION_MODE": "full"})
 def test_dbm_stays_attached_until_both_psycopg_drivers_are_unpatched():
     from unittest.mock import Mock
