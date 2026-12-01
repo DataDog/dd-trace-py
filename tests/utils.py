@@ -427,17 +427,20 @@ def override_env_registry(registered: bool = True, **fields: Any) -> Iterator[No
 
     The registry is resolved first, so that a lazy resolution during the block cannot replace the swap. With
     registered=False no registry is installed; otherwise the resolved registry is installed with the given
-    fields (supported, deprecated, aliases, alias_targets, sensitive) replaced. When aliases is given without
-    alias_targets, alias_targets is derived from it, as env does on install. The swap is one assignment, as
-    in env itself, so concurrent readers see either registry whole.
+    fields (supported, deprecated, aliases, alias_targets, sensitive) replaced. Aliases are frozen the way env
+    installs them (a read-only mapping of tuples), and when aliases is given without alias_targets,
+    alias_targets is derived from it, as env does on install. The swap is one assignment, as in env itself, so
+    concurrent readers see either registry whole.
     """
     # Through sys.modules: ddtrace.internal.settings re-exports dd_environ as env, shadowing the submodule.
     env = sys.modules["ddtrace.internal.settings.env"]
     env.is_sensitive("")
     if registered:
         assert env._registry is not None, "no registry was resolved to replace fields of"
-        if "aliases" in fields and "alias_targets" not in fields:
-            fields["alias_targets"] = frozenset(alias for names in fields["aliases"].values() for alias in names)
+        if "aliases" in fields:
+            fields["aliases"] = env._freeze_aliases(fields["aliases"])
+            if "alias_targets" not in fields:
+                fields["alias_targets"] = frozenset(alias for names in fields["aliases"].values() for alias in names)
         swapped = env._registry._replace(**fields)
     else:
         assert not fields, "fields cannot be replaced without a registry"

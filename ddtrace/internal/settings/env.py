@@ -78,7 +78,7 @@ class _Registry(NamedTuple):
     """The installed supported-configurations registry.
 
     It is only ever replaced as a whole, never updated in place: the set fields are frozensets, and the alias
-    mapping is installed behind a read-only proxy.
+    mapping is a read-only proxy over tuple copies of the registered alias lists (see _freeze_aliases).
     """
 
     supported: frozenset[str]
@@ -158,6 +158,11 @@ def _load_entry_point_module(group: str) -> Any:
     return None
 
 
+def _freeze_aliases(aliases: Mapping[str, Sequence[str]]) -> Mapping[str, Sequence[str]]:
+    """Return a read-only copy of aliases, with tuple values, detached from the caller's mapping and lists."""
+    return MappingProxyType({name: tuple(names) for name, names in aliases.items()})
+
+
 def _install(
     supported: Iterable[str],
     aliases: Mapping[str, Sequence[str]],
@@ -168,11 +173,12 @@ def _install(
     global _registry
 
     # Built before taking the lock: iterating the inputs may run arbitrary code.
+    frozen_aliases = _freeze_aliases(aliases)
     registry = _Registry(
         supported=frozenset(supported),
         deprecated=frozenset(deprecated),
-        aliases=MappingProxyType(dict(aliases)),
-        alias_targets=frozenset(alias for names in aliases.values() for alias in names),
+        aliases=frozen_aliases,
+        alias_targets=frozenset(alias for names in frozen_aliases.values() for alias in names),
         sensitive=frozenset(sensitive),
     )
     with _install_lock:

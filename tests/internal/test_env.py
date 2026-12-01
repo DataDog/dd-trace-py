@@ -366,7 +366,7 @@ def test_explicit_registration_wins_over_the_entry_point():
         _STANDALONE_ENV
         + """
         assert mod.register_supported_configurations(["DD_API_KEY"], {"DD_SERVICE": ["DD_OLD"]}, [])
-        assert mod.get_aliases("DD_SERVICE") == ["DD_OLD"]
+        assert mod.get_aliases("DD_SERVICE") == ("DD_OLD",)
         assert mod.get_aliases("DD_ENV") == ()
         assert not mod.is_sensitive("DD_API_KEY")
         assert REGISTRY not in sys.modules  # the entry point was never consulted
@@ -453,7 +453,7 @@ def test_aliases_and_sensitivity_are_empty_before_registration():
         assert not mod.is_sensitive("DD_API_KEY")
 
         assert mod.register_supported_configurations(["DD_API_KEY"], {{"DD_SERVICE": ["DD_OLD"]}}, [], ["DD_API_KEY"])
-        assert mod.get_aliases("DD_SERVICE") == ["DD_OLD"]
+        assert mod.get_aliases("DD_SERVICE") == ("DD_OLD",)
         assert mod.is_sensitive("DD_API_KEY")
         print("done")
         """,
@@ -463,15 +463,17 @@ def test_aliases_and_sensitivity_are_empty_before_registration():
 
 
 def test_installed_aliases_are_read_only_and_detached_from_the_caller(unregistered_env):
-    """The installed alias mapping cannot be changed in place, by a reader or through the registered dict."""
+    """The installed alias mapping cannot be changed in place, by a reader or through the registered dict or lists."""
     aliases = {"DD_SERVICE": ["DD_OLD"]}
     assert env_module.register_supported_configurations(["DD_SERVICE"], aliases, [])
 
     with pytest.raises(TypeError):
         env_module._registry.aliases["DD_ENV"] = ["DD_OLD_ENV"]
     aliases["DD_ENV"] = ["DD_OLD_ENV"]
+    aliases["DD_SERVICE"].append("DD_LATER")
 
     assert env_module.get_aliases("DD_ENV") == ()
+    assert env_module.get_aliases("DD_SERVICE") == ("DD_OLD",)
     assert env_module._registry.alias_targets == {"DD_OLD"}
 
 
@@ -538,7 +540,7 @@ def test_untrusted_provider_is_skipped_and_the_next_one_loads(monkeypatch, unreg
     _declare_providers(monkeypatch, [(untrusted, _FakeDist("evil")), (trusted, _FakeDist("ddtrace"))])
 
     with caplog.at_level(logging.WARNING, logger=ENV_LOGGER):
-        assert env_module.get_aliases(canonical) == [legacy]
+        assert env_module.get_aliases(canonical) == (legacy,)
 
     assert trusted.loaded == 1
     assert any("untrusted distribution 'evil'" in record.getMessage() for record in caplog.records)
@@ -568,7 +570,7 @@ def test_split_package_provider_is_loaded(monkeypatch, unregistered_env):
     )
     _declare_providers(monkeypatch, [(provider, _FakeDist("ddtrace-internal"))])
 
-    assert env_module.get_aliases(canonical) == [legacy]
+    assert env_module.get_aliases(canonical) == (legacy,)
     assert provider.loaded == 1
 
 
@@ -608,7 +610,7 @@ def test_concurrent_first_lookups_both_see_the_complete_registry(monkeypatch, un
     assert len(loads) == 2  # a duplicate load, instead of a wait
     assert env_module._resolved
     assert env_module._registry.supported == {canonical, "DD_API_KEY"}
-    assert env_module._registry.aliases == {canonical: [legacy]}
+    assert env_module._registry.aliases == {canonical: (legacy,)}
     assert env_module._registry.alias_targets == {legacy}
     assert env_module._registry.sensitive == {"DD_API_KEY"}
 
@@ -634,7 +636,7 @@ def test_registration_during_an_entry_point_load_wins(monkeypatch, unregistered_
         release.set()
         resolver.join(timeout=10)
 
-    assert env_module.get_aliases("DD_SERVICE") == ["DD_OLD"]
+    assert env_module.get_aliases("DD_SERVICE") == ("DD_OLD",)
     assert env_module.get_aliases("DD_SERVICE_FAKE") == ()
 
 
@@ -661,7 +663,7 @@ def test_reentrant_lookup_during_the_load_does_not_deadlock(monkeypatch, unregis
     assert observed["nested_aliases"] == ()  # the nested lookup proceeded unregistered
     assert env_module._resolving.get() is False  # the flag is reset once the load returns
     assert env_module._resolved and env_module._registry is not None
-    assert env_module.get_aliases(canonical) == [legacy]
+    assert env_module.get_aliases(canonical) == (legacy,)
 
 
 class _SiblingGreenletBlockedTheThread(Exception):
@@ -720,8 +722,8 @@ def test_sibling_greenlet_resolves_independently_instead_of_reading_unregistered
         signal.signal(signal.SIGALRM, previous_handler)
 
     assert sibling_flag is False  # the resolver's flag is not visible from its sibling
-    assert sibling_aliases == [legacy]  # the sibling resolved on its own and saw the complete registry
-    assert resolver_aliases == [legacy]
+    assert sibling_aliases == (legacy,)  # the sibling resolved on its own and saw the complete registry
+    assert resolver_aliases == (legacy,)
     assert len(loads) == 2
     assert env_module._registry.sensitive == {"DD_API_KEY"}
 
@@ -796,7 +798,7 @@ def test_fork_during_resolution_does_not_deadlock_the_child():
         signal.alarm(30)  # never hang: exit 42 if resolving deadlocks
         signal.signal(signal.SIGALRM, lambda *_: os._exit(42))
         assert mod._resolving.get() is False  # cleared by the after-fork hook
-        assert mod.get_aliases("DD_SERVICE_FAKE") == ["DD_SERVICE_FAKE_LEGACY"]
+        assert mod.get_aliases("DD_SERVICE_FAKE") == ("DD_SERVICE_FAKE_LEGACY",)
         os._exit(0)
 
     _, status = os.waitpid(pid, 0)
