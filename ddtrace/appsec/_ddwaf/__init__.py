@@ -5,6 +5,14 @@ explicitly (for example with a custom library path or subprocess unpatching cont
 first use of DDWaf / version() to load the library on demand.
 """
 
+from ddtrace.appsec._ddwaf._backend import EvalResult
+from ddtrace.appsec._ddwaf._backend import encode_object
+from ddtrace.appsec._ddwaf._ctypes_backend import Builder
+from ddtrace.appsec._ddwaf._ctypes_backend import Context
+from ddtrace.appsec._ddwaf._ctypes_backend import Handle
+from ddtrace.appsec._ddwaf._ctypes_backend import WafObject
+from ddtrace.appsec._ddwaf._ctypes_backend import load
+from ddtrace.appsec._ddwaf._ctypes_backend import version
 from ddtrace.appsec._ddwaf._types import DDWAF_DEPTH_NO_LIMIT
 from ddtrace.appsec._ddwaf._types import DDWAF_MAX_CONTAINER_DEPTH
 from ddtrace.appsec._ddwaf._types import DDWAF_MAX_CONTAINER_SIZE
@@ -22,8 +30,6 @@ from ddtrace.appsec._ddwaf._types import DDWafSqlTokenizer
 from ddtrace.appsec._ddwaf._types import ErrorCallback
 from ddtrace.appsec._ddwaf._types import WafEvent
 from ddtrace.appsec._ddwaf._types import _observator
-from ddtrace.appsec._ddwaf.ddwaf_types import load
-from ddtrace.appsec._ddwaf.ddwaf_types import version
 from ddtrace.appsec._ddwaf.waf import DDWaf
 from ddtrace.appsec._ddwaf.waf import DDWafContext
 from ddtrace.appsec._ddwaf.waf import DDWafSubContext
@@ -31,6 +37,8 @@ from ddtrace.appsec._ddwaf.waf import DDWafSubContext
 
 __all__ = [
     "Binding_error",
+    "Builder",
+    "Context",
     "DDWAF_DEPTH_NO_LIMIT",
     "DDWAF_MAX_CONTAINER_DEPTH",
     "DDWAF_MAX_CONTAINER_SIZE",
@@ -48,8 +56,12 @@ __all__ = [
     "DDWaf_info",
     "DDWaf_result",
     "ErrorCallback",
+    "EvalResult",
+    "Handle",
     "WafEvent",
+    "WafObject",
     "_observator",
+    "encode_object",
     "load",
     "version",
 ]

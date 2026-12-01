@@ -217,7 +217,7 @@ def test_ddwaf_default_timeout_matches_shared_constant():
 
 def test_ddwaf_run_propagates_internal_error_code():
     from ddtrace.appsec._ddwaf import DDWaf
-    from ddtrace.appsec._ddwaf import ddwaf_types
+    from ddtrace.appsec._ddwaf import _ctypes_backend
 
     ruleset = json.dumps(
         {
@@ -242,15 +242,442 @@ def test_ddwaf_run_propagates_internal_error_code():
     ctx = waf._at_request_start()
     assert ctx is not None
 
-    original_eval = ddwaf_types.ddwaf_context_eval
+    original_eval = _ctypes_backend._ddwaf_context_eval
 
     def failing_eval(*args, **kwargs):
         original_eval(*args, **kwargs)
         return -3
 
-    with mock.patch.object(ddwaf_types, "ddwaf_context_eval", side_effect=failing_eval):
+    with mock.patch.object(_ctypes_backend, "_ddwaf_context_eval", side_effect=failing_eval):
         result = waf.run(ctx, {"test.input": "hello"})
 
     assert result.return_code == -3
     assert result.data == []
     assert result.actions == {}
+
+
+def test_backend_waf_object_ownership_and_factories():
+    from ddtrace.appsec._ddwaf import WafObject
+
+    assert WafObject.null().to_python() is None
+    assert WafObject.bool(True).to_python() is True
+    assert WafObject.signed(-42).to_python() == -42
+    assert WafObject.unsigned(1 << 63).to_python() == 1 << 63
+    assert WafObject.float(3.5).to_python() == 3.5
+    assert WafObject.bytes(b"hello\x00world").to_python() == "hello\x00world"
+
+    item_a = WafObject.signed(1)
+    item_b = WafObject.bytes(b"two")
+    arr = WafObject.array([item_a, item_b])
+    assert arr.to_python() == [1, "two"]
+    # Consumed children cannot be read or re-inserted.
+    with pytest.raises(ValueError, match="consumed"):
+        item_a.to_python()
+    with pytest.raises(ValueError, match="consumed"):
+        WafObject.array([item_a])
+
+    # Duplicate reference in a single container is rejected cleanly.
+    dup = WafObject.signed(7)
+    with pytest.raises(ValueError, match="consumed"):
+        WafObject.array([dup, dup])
+
+    val = WafObject.bool(False)
+    mapping = WafObject.map([(b"k", val)])
+    assert mapping.to_python() == {"k": False}
+    with pytest.raises(ValueError, match="consumed"):
+        val.to_python()
+
+    parsed = WafObject.from_json(b'{"a": [1, true, null, "x"]}')
+    assert parsed is not None
+    assert parsed.to_python() == {"a": [1, True, None, "x"]}
+    assert WafObject.from_json(b"{not valid json") is None
+
+
+def test_backend_builder_handle_context_lifetimes_and_subcontext():
+    import gc
+
+    from ddtrace.appsec._ddwaf import Builder
+    from ddtrace.appsec._ddwaf import WafObject
+    from ddtrace.appsec._ddwaf import encode_object
+
+    ruleset = json.dumps(
+        {
+            "version": "2.1",
+            "metadata": {"rules_version": "1.0.0"},
+            "rules": [
+                {
+                    "id": "life-rule",
+                    "name": "lifetime rule",
+                    "tags": {"type": "test", "category": "test"},
+                    "conditions": [
+                        {
+                            "operator": "match_regex",
+                            "parameters": {"inputs": [{"address": "req.a"}], "regex": "boom"},
+                        },
+                        {
+                            "operator": "match_regex",
+                            "parameters": {"inputs": [{"address": "rasp.b"}], "regex": "evil"},
+                        },
+                    ],
+                }
+            ],
+        }
+    ).encode()
+
+    builder = Builder()
+    ok, diagnostics = builder.add_or_update_config("test/rules", ruleset)
+    assert ok is True
+    assert len(diagnostics["rules"]["loaded"]) == 1
+    assert builder.config_paths_count() == 1
+    assert builder.config_paths_count("test/") == 1
+    assert builder.config_paths_count("other/") == 0
+
+    handle = builder.build()
+    assert handle is not None
+    assert set(handle.known_addresses()) == {"req.a", "rasp.b"}
+
+    ctx = handle.context()
+    assert ctx is not None
+    subctx = ctx.subcontext()
+    assert subctx is not None
+
+    # Drop builder and handle references; contexts must retain their parent Handle safely.
+    del handle
+    del builder
+    gc.collect()
+
+    # Persistent data on main context + non-persisting RASP data on subcontext.
+    payload = encode_object(WafObject, {"req.a": "boom"})
+    res1 = ctx.eval(payload, 5_000)
+    assert res1.valid is True
+    assert res1.return_code == 0
+    # Input WafObject is consumed by eval().
+    with pytest.raises(ValueError, match="consumed"):
+        payload.to_python()
+
+    # Subcontext inherits persistent req.a from parent context after creating a fresh subcontext.
+    subctx2 = ctx.subcontext()
+    assert subctx2 is not None
+    with pytest.raises(RuntimeError, match="subcontext"):
+        subctx2.subcontext()
+
+    res2 = subctx2.eval(encode_object(WafObject, {"rasp.b": "evil"}), 5_000)
+    assert res2.valid is True
+    assert res2.return_code == 1
+    assert len(res2.events) == 1
+
+    # Evaluating the earlier subctx (even after parent ctx is dropped) must remain safe.
+    del ctx
+    gc.collect()
+    res3 = subctx.eval(encode_object(WafObject, {"rasp.b": "safe"}), 5_000)
+    assert res3.valid is True
+    assert res3.return_code == 0
+
+
+def test_backend_native_owners_cannot_be_copied_or_pickled():
+    import copy
+    import pickle
+
+    from ddtrace.appsec._ddwaf import Builder
+    from ddtrace.appsec._ddwaf import WafObject
+
+    ruleset = json.dumps(
+        {
+            "version": "2.1",
+            "metadata": {"rules_version": "1.0.0"},
+            "rules": [
+                {
+                    "id": "copy-rule",
+                    "name": "copy rule",
+                    "tags": {"type": "test", "category": "test"},
+                    "conditions": [
+                        {
+                            "operator": "match_regex",
+                            "parameters": {"inputs": [{"address": "a"}], "regex": "x"},
+                        }
+                    ],
+                }
+            ],
+        }
+    ).encode()
+
+    obj = WafObject.bytes(b"hello")
+    builder = Builder()
+    builder.add_or_update_config("r", ruleset)
+    handle = builder.build()
+    assert handle is not None
+    ctx = handle.context()
+    assert ctx is not None
+
+    for owner in (obj, builder, handle, ctx):
+        with pytest.raises(TypeError):
+            copy.copy(owner)
+        with pytest.raises(TypeError):
+            copy.deepcopy(owner)
+        with pytest.raises(TypeError):
+            pickle.dumps(owner)
+
+    # Originals must remain completely usable after rejected copies.
+    assert obj.to_python() == "hello"
+    assert builder.config_paths_count() == 1
+    assert handle.known_addresses() == ["a"]
+    assert ctx.eval(WafObject.map([(b"a", obj)]), 5_000).return_code == 0
+
+
+def test_backend_waf_object_borrow_guard_and_timeout_validation():
+    from ddtrace.appsec._ddwaf import Builder
+    from ddtrace.appsec._ddwaf import WafObject
+
+    obj = WafObject.bytes(b"borrowed")
+    with obj._borrow():
+        with pytest.raises(RuntimeError, match="borrowed"):
+            obj._take()
+    # Still usable after borrow ends.
+    assert obj.to_python() == "borrowed"
+
+    # Invalid timeout_us must fail BEFORE consuming the input WafObject.
+    ruleset = json.dumps(
+        {
+            "version": "2.1",
+            "metadata": {"rules_version": "1.0.0"},
+            "rules": [
+                {
+                    "id": "t-rule",
+                    "name": "t",
+                    "tags": {"type": "test", "category": "test"},
+                    "conditions": [
+                        {
+                            "operator": "match_regex",
+                            "parameters": {"inputs": [{"address": "a"}], "regex": "x"},
+                        }
+                    ],
+                }
+            ],
+        }
+    ).encode()
+    builder = Builder()
+    builder.add_or_update_config("r", ruleset)
+    handle = builder.build()
+    assert handle is not None
+    ctx = handle.context()
+    assert ctx is not None
+
+    payload = WafObject.map([(b"a", WafObject.bytes(b"x"))])
+    with pytest.raises(TypeError):
+        ctx.eval(payload, "not-an-int")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        ctx.eval(payload, -1)
+    # Payload was NOT consumed by rejected timeout arguments.
+    assert payload.to_python() == {"a": "x"}
+    assert ctx.eval(payload, 5_000).return_code == 1
+
+
+def test_backend_bytes_validation_and_malformed_json_not_logged(caplog):
+    import logging
+
+    from ddtrace.appsec._ddwaf import Builder
+    from ddtrace.appsec._ddwaf import WafObject
+    from ddtrace.appsec._ddwaf import _ctypes_backend
+
+    class _LyingBytes(bytes):
+        def __len__(self):
+            return 10_000
+
+    lying = _LyingBytes(b"abc")
+    assert WafObject.bytes(lying).to_python() == "abc"
+    assert WafObject.map([(lying, WafObject.signed(1))]).to_python() == {"abc": 1}
+
+    # Verify uint32 upper-bound enforcement without allocating 4 GiB.
+    with mock.patch.object(_ctypes_backend, "_UINT32_MAX", 4):
+        with pytest.raises(ValueError, match="uint32"):
+            WafObject.bytes(b"12345")
+        with pytest.raises(ValueError, match="uint32"):
+            WafObject.map([(b"12345", WafObject.null())])
+
+    # Malformed JSON config must not leak sensitive payloads into DEBUG logs.
+    secret = "SECRET_BLOCKED_USER_ID_999"
+    builder = Builder()
+    with caplog.at_level(logging.DEBUG, logger="ddtrace.appsec._ddwaf"):
+        with pytest.raises(ValueError, match="Invalid JSON"):
+            builder.add_or_update_config("rc/bad", f"{{broken {secret}".encode())
+    assert secret not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "ret_code,expect_input_destroyed,expect_valid",
+    [
+        (0, False, True),
+        (1, False, True),
+        (-1, True, True),
+        (-2, False, True),
+        (-3, False, False),
+    ],
+)
+def test_backend_context_eval_ownership_across_return_codes(ret_code, expect_input_destroyed, expect_valid):
+    import ctypes
+
+    from ddtrace.appsec._ddwaf import Builder
+    from ddtrace.appsec._ddwaf import WafObject
+    from ddtrace.appsec._ddwaf import _ctypes_backend
+
+    ruleset = json.dumps(
+        {
+            "version": "2.1",
+            "metadata": {"rules_version": "1.0.0"},
+            "rules": [
+                {
+                    "id": "rc-rule",
+                    "name": "rc",
+                    "tags": {"type": "test", "category": "test"},
+                    "conditions": [
+                        {
+                            "operator": "match_regex",
+                            "parameters": {"inputs": [{"address": "a"}], "regex": "x"},
+                        }
+                    ],
+                }
+            ],
+        }
+    ).encode()
+    builder = Builder()
+    builder.add_or_update_config("r", ruleset)
+    handle = builder.build()
+    assert handle is not None
+    ctx = handle.context()
+    assert ctx is not None
+
+    payload = WafObject.map([(b"a", WafObject.bytes(b"val"))])
+    input_addr = ctypes.addressof(payload._raw)
+    result_addrs = []
+    destroyed_addrs = []
+    real_destroy = _ctypes_backend._ddwaf_object_destroy
+
+    def spy_destroy(obj, alloc):
+        destroyed_addrs.append(ctypes.addressof(obj))
+        real_destroy(obj, alloc)
+
+    def stub_eval(_ctx, _data, _alloc, result_obj, _timeout):
+        result_addrs.append(ctypes.addressof(result_obj))
+        # Populate a valid result map for non-internal codes so decoding succeeds.
+        if ret_code != -3:
+            res_json = (
+                b'{"events": [], "actions": {}, "duration": 1000, "timeout": false, "attributes": {}, "keep": false}'
+            )
+            _ctypes_backend._ddwaf_object_from_json(
+                result_obj, res_json, len(res_json), _ctypes_backend._DEFAULT_ALLOCATOR
+            )
+        return ret_code
+
+    with (
+        mock.patch.object(_ctypes_backend, "_ddwaf_context_eval", side_effect=stub_eval),
+        mock.patch.object(_ctypes_backend, "_ddwaf_object_destroy", side_effect=spy_destroy),
+    ):
+        eval_res = ctx.eval(payload, 5_000)
+
+    assert eval_res.return_code == ret_code
+    assert eval_res.valid is expect_valid
+    with pytest.raises(ValueError, match="consumed"):
+        payload.to_python()
+
+    # Output object is always destroyed exactly once.
+    assert len(result_addrs) == 1
+    assert destroyed_addrs.count(result_addrs[0]) == 1
+
+    # Input object is destroyed by Context.eval iff return code is DDWAF_ERR_INVALID_ARGUMENT (-1).
+    if expect_input_destroyed:
+        assert destroyed_addrs.count(input_addr) == 1
+    else:
+        assert destroyed_addrs.count(input_addr) == 0
+        # Since stub_eval did not actually pass raw_input to libddwaf, free it now to avoid a test leak.
+        real_destroy(payload._raw, _ctypes_backend._DEFAULT_ALLOCATOR)
+
+
+def test_ddwaf_uses_injected_backend():
+    from ddtrace.appsec._ddwaf import DDWaf
+    from ddtrace.appsec._ddwaf import DDWafContext
+    from ddtrace.appsec._ddwaf import DDWafSubContext
+    from ddtrace.appsec._ddwaf import EvalResult
+
+    events = []
+
+    class _FakeObj:
+        def __init__(self, value):
+            self.value = value
+
+        @classmethod
+        def from_json(cls, data: bytes):
+            return cls(json.loads(data))
+
+        def to_python(self):
+            return self.value
+
+    class _FakeContext:
+        def __init__(self, is_sub=False):
+            self.is_sub = is_sub
+
+        def subcontext(self):
+            return _FakeContext(is_sub=True)
+
+        def eval(self, data, timeout_us):
+            assert isinstance(data, _FakeObj)
+            events.append(("eval", self.is_sub, data.value, timeout_us))
+            return EvalResult(return_code=0, duration_ns=2000, valid=True)
+
+    class _FakeHandle:
+        def known_addresses(self):
+            return ["fake.addr"]
+
+        def context(self):
+            return _FakeContext(is_sub=False)
+
+    class _FakeBuilder:
+        def add_or_update_config(self, path, config):
+            events.append(("add", path, isinstance(config, (_FakeObj, bytes))))
+            return True, {"rules": {"loaded": ["r1"], "failed": []}, "ruleset_version": "9.9.9"}
+
+        def remove_config(self, path):
+            events.append(("remove", path))
+            return True
+
+        def config_paths_count(self, filter_str=None):
+            return 1
+
+        def build(self):
+            return _FakeHandle()
+
+    class _FakeBackend:
+        WafObject = _FakeObj
+        Builder = _FakeBuilder
+
+        @staticmethod
+        def load(library_path=None, load_context=None):
+            events.append(("load",))
+            return "2.0.0", "fake"
+
+        @staticmethod
+        def version():
+            return "2.0.0"
+
+        @staticmethod
+        def encode_object(struct=None, observator=None, **kwargs):
+            return _FakeObj(struct)
+
+    waf = DDWaf(b'{"version": "2.1", "rules": []}', b"", b"", backend=_FakeBackend())
+    assert waf.required_data == ["fake.addr"]
+    assert waf.info.version == "9.9.9"
+
+    ctx = waf._at_request_start()
+    assert isinstance(ctx, DDWafContext)
+    assert not isinstance(ctx, DDWafSubContext)
+    res = waf.run(ctx, {"fake.addr": "hello"}, timeout_ms=2.0)
+    assert res.return_code == 0
+    assert res.runtime == 2.0
+
+    subctx = waf.new_subcontext(ctx)
+    assert isinstance(subctx, DDWafSubContext)
+    waf.run(subctx, {"fake.addr": "rasp"}, timeout_ms=1.0)
+
+    assert ("load",) in events
+    assert ("add", "ASM_DD/default", True) in events
+    assert ("eval", False, {"fake.addr": "hello"}, 2000) in events
+    assert ("eval", True, {"fake.addr": "rasp"}, 1000) in events
