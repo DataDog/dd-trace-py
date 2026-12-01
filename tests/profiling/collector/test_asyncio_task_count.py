@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 
@@ -131,3 +133,65 @@ def test_asyncio_task_count_survives_run_teardown() -> None:
         peak = max(peak, metadata.get("asyncio_task_count", 0))
 
     assert peak == EXPECTED_PEAK, f"Expected asyncio_task_count == {EXPECTED_PEAK}, found {peak}"
+
+
+# Known bug before Python 3.14: the sampler finds tasks by copying the table of the asyncio task WeakSet, and
+# MirrorSet::create (echion mirrors.cc) rejects tables of 65,536 slots or more. About 19.7k live tasks grow the table to
+# 131,072 slots and sets never shrink, so from then on get_all_tasks fails on every sample and ThreadInfo::unwind
+# discards the error: task profiling stays blind for the life of the process, silently. Python 3.14+ finds native
+# tasks through linked lists instead.
+# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() below into an assert.
+@pytest.mark.xfail(
+    sys.version_info < (3, 14),
+    strict=True,
+    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
+    reason="once the asyncio task WeakSet's table reaches 65,536 slots, no task is sampled for the rest of the process",
+)
+@pytest.mark.subprocess(
+    env=dict(
+        DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_tasks_sampled_after_task_spike",
+        _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="false",
+    ),
+    out=None,
+    err=None,
+)
+def test_asyncio_tasks_sampled_after_task_spike() -> None:
+    """Tasks must still be sampled after a spike of live tasks is over."""
+    import asyncio
+    import os
+    import sys
+
+    import pytest
+
+    from ddtrace.profiling import profiler
+    from ddtrace.trace import tracer
+    from tests.profiling.collector import pprof_utils
+
+    async def wait_for(future: "asyncio.Future[None]") -> None:
+        await future
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        spike_over = loop.create_future()
+        spike = [loop.create_task(wait_for(spike_over)) for _ in range(25_000)]
+        await asyncio.sleep(0)
+        spike_over.set_result(None)
+        await asyncio.gather(*spike)
+        del spike
+
+        await asyncio.gather(*(asyncio.create_task(asyncio.sleep(1), name=f"after-spike-{i}") for i in range(50)))
+
+    p = profiler.Profiler(tracer=tracer)
+    p.start()
+    asyncio.run(main())
+    p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    task_names = pprof_utils.get_label_str_values(
+        profile, pprof_utils.get_samples_with_label_key(profile, "task name"), "task name"
+    )
+    sampled = sum(name.startswith("after-spike-") for name in task_names)
+    message = f"no sample of the 50 tasks created after the spike, {len(task_names)} samples of other tasks"
+    if sys.version_info < (3, 14) and sampled == 0:
+        pytest.xfail(message)
+    assert sampled > 0, message

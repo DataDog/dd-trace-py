@@ -397,16 +397,30 @@ def test_stack_locations(tmp_path: Path) -> None:
     pprof_utils.assert_profile_has_sample(profile, samples=samples, expected_sample=expected_sample)
 
 
-@pytest.mark.skipif(sys.version_info < (3, 14), reason="requires CPython's code object generation")
+# Known bug before Python 3.14: nothing clears the sampler's frame cache (echion frame.cc, keyed by code address,
+# lasti and co_firstlineno) or its string caches, because invalidate_frame_identity_cache() runs only from the 3.14+
+# code object generation check. A code object with the same shape at a reused address is then rendered with the freed
+# one's name, filename and line, so dynamically created or reloaded code is charged to the wrong function.
+# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() below into an assert.
+@pytest.mark.xfail(
+    sys.version_info < (3, 14),
+    strict=True,
+    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
+    reason="a code object allocated at a freed code object's address is sampled with the freed one's name",
+)
 @pytest.mark.subprocess()
 def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
+    """A function whose code object reuses a freed code object's address must be sampled under its own name."""
     import gc
     import os
     from pathlib import Path
+    import sys
     import tempfile
     import time
     from types import FunctionType
     import weakref
+
+    import pytest
 
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
@@ -428,9 +442,14 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
     exec(compile(source, code_filename, "exec"), namespace)
     template_code = namespace["template"].__code__
 
+    def make_code(name: str):
+        # Python 3.11+ samples co_qualname, older versions co_name.
+        if sys.version_info >= (3, 11):
+            return template_code.replace(co_name=name, co_qualname=name)
+        return template_code.replace(co_name=name)
+
     def make_function(name: str):
-        code = template_code.replace(co_name=name, co_qualname=name)
-        return FunctionType(code, {"time": time})
+        return FunctionType(make_code(name), {"time": time})
 
     old_name = "old_dynamic_function"
     old_function = make_function(old_name)
@@ -450,7 +469,7 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
         replacement_name = "new_dynamic_function"
         candidates = [None] * 10_000
         for i in range(len(candidates)):
-            code = template_code.replace(co_name=replacement_name, co_qualname=replacement_name)
+            code = make_code(replacement_name)
             if id(code) == old_address:
                 break
             candidates[i] = code
@@ -470,6 +489,8 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
         for location in (pprof_utils.get_location_from_id(profile, location_id) for location_id in sample.location_id)
         if location.filename == code_filename
     }
+    if sys.version_info < (3, 14) and sampled_names != {replacement_name}:
+        pytest.xfail(f"the reused code object was sampled as {sampled_names}")
     assert replacement_name in sampled_names
     assert old_name not in sampled_names
 
@@ -752,6 +773,49 @@ def test_thread_spanning_restart_with_wrapper_is_unregistered() -> None:
             t.join()
 
     assert [c.args for c in unregister_thread.call_args_list if c.args == (t.ident,)] == [(t.ident,)]
+
+
+# Known bug: threading.init_stack (ddtrace/profiling/collector/threading.py) registers every thread in
+# threading._active, but only threads started after the hooks are installed run the patched _bootstrap_inner that
+# unregisters them. The sampler keeps an entry for each such thread after it exits, until a new thread reuses its ident.
+# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() below into an assert.
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
+    reason="a thread already running when the profiler starts is never unregistered",
+)
+@pytest.mark.subprocess(out=None)
+def test_thread_running_before_start_is_unregistered() -> None:
+    """A thread that was already running when the profiler started must be unregistered when it exits."""
+    import threading
+    from unittest.mock import patch
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import stack
+
+    ddup.config(env="test", service="test_thread_running_before_start_is_unregistered", version="my_version")
+    ddup.start()
+
+    release = threading.Event()
+    t = threading.Thread(target=release.wait)
+    t.start()
+
+    with patch("ddtrace.internal.datadog.profiling.stack.register_thread") as register_thread:
+        with patch("ddtrace.internal.datadog.profiling.stack.unregister_thread") as unregister_thread:
+            with stack.StackCollector():
+                release.set()
+                t.join()
+
+    # The sampler's thread registry is native and not observable from Python, so this checks the calls into it.
+    # A fix that instead drops exited threads inside the native sampler should replace this check with one on
+    # the sampler's own state.
+    registered = [c.args[0] for c in register_thread.call_args_list].count(t.ident)
+    unregistered = [c.args for c in unregister_thread.call_args_list].count((t.ident,))
+    assert registered == 1, f"registered {registered} time(s)"
+    if unregistered != 1:
+        pytest.xfail(f"registered {registered} time(s), unregistered {unregistered} time(s)")
 
 
 def test_push_non_web_span(tmp_path: Path, tracer: Tracer) -> None:
