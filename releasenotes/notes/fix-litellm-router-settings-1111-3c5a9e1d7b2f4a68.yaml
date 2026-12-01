@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes missing router settings (``router_general_settings``, ``routing_strategy``, ``enable_tag_filtering``) in LiteLLM router span metadata with ``litellm>=1.111``.

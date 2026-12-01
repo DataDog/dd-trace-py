@@ -101,13 +101,16 @@ class LiteLLMIntegration(BaseLLMIntegration):
         elif not base_url and "router" in operation:
             llm_router = kwargs.get(ROUTER_INSTANCE_KEY)
             if llm_router:
+                # litellm>=1.111 deprecates reading these as Router attributes in favor of Router.settings().
+                settings_fn = getattr(llm_router, "settings", None)
+                settings = settings_fn() if callable(settings_fn) else llm_router
                 metadata["router_settings"] = {
-                    "router_general_settings": getattr(llm_router, "router_general_settings", None),
-                    "routing_strategy": getattr(llm_router, "routing_strategy", None),
+                    "router_general_settings": getattr(settings, "router_general_settings", None),
+                    "routing_strategy": getattr(settings, "routing_strategy", None),
                     "routing_strategy_args": getattr(llm_router, "routing_strategy_args", None),
-                    "provider_budget_config": getattr(llm_router, "provider_budget_config", None),
+                    "provider_budget_config": getattr(settings, "provider_budget_config", None),
                     "retry_policy": getattr(llm_router, "retry_policy", None),
-                    "enable_tag_filtering": getattr(llm_router, "enable_tag_filtering", None),
+                    "enable_tag_filtering": getattr(settings, "enable_tag_filtering", None),
                 }
                 if hasattr(llm_router, "get_model_list"):
                     metadata["router_settings"]["model_list"] = self._construct_litellm_model_list(
