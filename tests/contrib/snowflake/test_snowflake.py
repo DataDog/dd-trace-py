@@ -1,18 +1,86 @@
 import contextlib
+import functools
+from http.server import BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer
 import json
 import os
+import threading
 
 import pytest
 import responses
 import snowflake.connector
 
+from ddtrace.contrib.internal.snowflake.patch import get_version
 from ddtrace.contrib.internal.snowflake.patch import patch
 from ddtrace.contrib.internal.snowflake.patch import unpatch
+from ddtrace.internal.utils.version import parse_version
 from tests.utils import override_config
 from tests.utils import snapshot
 
 
-if snowflake.connector.VERSION >= (2, 3, 0):
+class _ProxyMock:
+    """Serve mocked Snowflake responses as an HTTP proxy.
+
+    snowflake-connector-python 5.x sends HTTP from its native core, so ``responses`` cannot intercept it. The
+    connection is pointed at this proxy over plain HTTP, keeping the mock account host and port in span tags.
+    """
+
+    def __init__(self):
+        self._responses = {}
+        self._server = None
+
+    @property
+    def port(self):
+        if self._server is None:
+            mock = self
+
+            class Handler(BaseHTTPRequestHandler):
+                def do_POST(self):
+                    self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                    url = self.path.split("?", 1)[0].replace("http://", "https://", 1)
+                    queued = mock._responses.get(url)
+                    if queued:
+                        body, status, content_type = queued.pop(0) if len(queued) > 1 else queued[0]
+                    else:
+                        body, status, content_type = json.dumps({"success": True, "data": {}}), 200, "application/json"
+                    payload = body.encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+
+                do_GET = do_POST
+
+                def log_message(self, *args):
+                    pass
+
+            self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            threading.Thread(target=self._server.serve_forever, daemon=True).start()
+        return self._server.server_address[1]
+
+    def add(self, method, url, body, status, content_type):
+        self._responses.setdefault(url, []).append((body, status, content_type))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._responses.clear()
+
+    def activate(self, func):
+        @functools.wraps(func)
+        def wrapper(*args, **kwargs):
+            with self:
+                return func(*args, **kwargs)
+
+        return wrapper
+
+
+SNOWFLAKE_VERSION = parse_version(get_version())
+if SNOWFLAKE_VERSION >= (5, 0, 0):
+    req_mock = _ProxyMock()
+elif SNOWFLAKE_VERSION >= (2, 3, 0):
     req_mock = responses.RequestsMock(target="snowflake.connector.vendored.requests.adapters.HTTPAdapter.send")
 else:
     req_mock = responses.RequestsMock(target="snowflake.connector.network.HTTPAdapter.send")
@@ -34,7 +102,8 @@ def add_snowflake_response(
     url, method=responses.POST, data=None, success=True, status=200, content_type="application/json"
 ):
     body = {
-        "code": status,
+        # 5.x parses ``code`` as a string error code.
+        "code": None if SNOWFLAKE_VERSION >= (5, 0, 0) else status,
         "success": success,
     }
     if data is not None:
@@ -47,10 +116,11 @@ def add_snowflake_query_response(rowtype, rows, total=None):
     if total is None:
         total = len(rows)
     data = {
-        "queryResponseFormat": "json",
+        "queryResultFormat": "json",
         "rowtype": [SNOWFLAKE_TYPES[t] for t in rowtype],
         "rowset": rows,
         "total": total,
+        "statementTypeId": 4096,  # SELECT: 5.x reports rowcount from total only for known statement types
         "queryId": "mocksfqid-29244a72-90a0-4309-9168-9dcf67721f6d",
     }
 
@@ -67,7 +137,7 @@ def _client():
                 "token": "mock-token",
                 "masterToken": "mock-master-token",
                 "id_token": "mock-id-token",
-                "sessionId": "mock-session-id",
+                "sessionId": 1234,
                 "sessionInfo": {
                     "databaseName": "mock-db-name",
                     "schemaName": "mock-schema-name",
@@ -76,7 +146,16 @@ def _client():
                 },
             },
         )
-        ctx = snowflake.connector.connect(user="mock-user", password="mock-password", account="mock-account")
+        kwargs = {}
+        if isinstance(req_mock, _ProxyMock):
+            kwargs = dict(
+                protocol="http",
+                port=443,
+                proxy_host="127.0.0.1",
+                proxy_port=req_mock.port,
+                enable_server_session_keep_alive_auto_detection=False,
+            )
+        ctx = snowflake.connector.connect(user="mock-user", password="mock-password", account="mock-account", **kwargs)
     try:
         yield ctx
     finally:
