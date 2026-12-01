@@ -1,4 +1,0 @@
----
-other:
-  - |
-    tracing: Reduces CPU time spent encoding the ``baggage`` header on outbound requests by skipping percent-encoding for keys and values that contain only safe characters, and by caching the encoded form of keys.

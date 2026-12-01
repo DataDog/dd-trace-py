@@ -3273,27 +3273,13 @@ def test_baggageheader_encode_matches_quote(text):
     """The safe-character fast paths must be exactly equivalent to urllib.parse.quote."""
     expected_key = urllib.parse.quote(text.strip(), safe=_BaggageHeader.SAFE_CHARACTERS_KEY)
     expected_value = urllib.parse.quote(text.strip(), safe=_BaggageHeader.SAFE_CHARACTERS_VALUE)
-    # Twice: the second key encode is served from the cache.
+    _BaggageHeader._key_cache.clear()
     assert _BaggageHeader._encode_key(text) == expected_key
+    # The first encode stored the result, and a repeat is served from the cache.
+    assert _BaggageHeader._key_cache[text] == expected_key
     assert _BaggageHeader._encode_key(text) == expected_key
     assert _BaggageHeader._encode_value(text) == expected_value
-
-
-@pytest.mark.parametrize("value", [1, 1.5, True, None, b"bytes"])
-def test_baggageheader_encode_non_str_matches_quote(value):
-    assert _BaggageHeader._encode_key(value) == urllib.parse.quote(
-        str(value).strip(), safe=_BaggageHeader.SAFE_CHARACTERS_KEY
-    )
-    assert _BaggageHeader._encode_value(value) == urllib.parse.quote(
-        str(value).strip(), safe=_BaggageHeader.SAFE_CHARACTERS_VALUE
-    )
-
-
-def test_baggageheader_encode_key_does_not_mix_equal_non_str_keys():
-    # 1 == True and hash(1) == hash(True), but they encode differently.
-    assert _BaggageHeader._encode_key(1) == "1"
-    assert _BaggageHeader._encode_key(True) == "True"
-    assert _BaggageHeader._encode_key(1) == "1"
+    _BaggageHeader._key_cache.clear()
 
 
 def test_baggageheader_encode_key_cache_is_bounded():

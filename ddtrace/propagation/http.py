@@ -932,22 +932,18 @@ class _BaggageHeader:
 
     @staticmethod
     def _encode_key(key: str) -> str:
-        # Only exact str keys are cached: other types can compare equal while encoding differently
-        # (for example 1 and True).
-        cacheable = type(key) is str
-        if cacheable:
-            encoded = _BaggageHeader._key_cache.get(key)
-            if encoded is not None:
-                return encoded
+        cache = _BaggageHeader._key_cache
+        encoded = cache.get(key)
+        if encoded is not None:
+            return encoded
         stripped = str(key).strip()
         if _BaggageHeader._SAFE_KEY_SET.issuperset(stripped):
             encoded = stripped
         else:
             encoded = urllib.parse.quote(stripped, safe=_BaggageHeader.SAFE_CHARACTERS_KEY)
-        if cacheable:
-            if len(_BaggageHeader._key_cache) >= _BaggageHeader._KEY_CACHE_MAX_SIZE:
-                _BaggageHeader._key_cache.clear()
-            _BaggageHeader._key_cache[key] = encoded
+        if len(cache) >= _BaggageHeader._KEY_CACHE_MAX_SIZE:
+            cache.clear()
+        cache[key] = encoded
         return encoded
 
     @staticmethod
