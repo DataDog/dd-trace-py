@@ -55,6 +55,7 @@ tests/vendor/                       @DataDog/apm-python-guild
 # Benchmark tooling defaults. Product-specific benchmark rules below take precedence.
 benchmarks/                         @DataDog/apm-core-python
 benchmarks/openfeature_flagevaluation/ @DataDog/feature-flagging-and-experimentation-sdk
+benchmarks/datastreams_hooks/       @DataDog/data-streams-monitoring
 scripts/perf-*                      @DataDog/apm-core-python
 scripts/perf_*                      @DataDog/apm-core-python
 scripts/profiles/                   @DataDog/profiling-python
@@ -471,3 +472,4 @@ scripts/integration_registry/registry.yaml      @DataDog/apm-idm-python @DataDog
 .gitlab/benchmarks/slos/debugger-python.yml              @DataDog/debugger-python
 .gitlab/benchmarks/slos/feature-flagging-and-experimentation-sdk.yml @DataDog/feature-flagging-and-experimentation-sdk
 .gitlab/benchmarks/slos/ci-app-libraries.yml             @DataDog/ci-app-libraries
+.gitlab/benchmarks/slos/data-streams-monitoring.yml      @DataDog/data-streams-monitoring

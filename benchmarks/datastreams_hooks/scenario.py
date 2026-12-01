@@ -57,8 +57,8 @@ def _stub_processor_network(processor):
 def _enable_dsm():
     config._data_streams_enabled = True
     # Loads the hook module, subscribing its handlers.
-    import ddtrace.internal.datastreams.kafka  # noqa: F401
     from ddtrace.internal.datastreams import data_streams_processor
+    import ddtrace.internal.datastreams.kafka  # noqa: F401
 
     _stub_processor_network(data_streams_processor())
 
