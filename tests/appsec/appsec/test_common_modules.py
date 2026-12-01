@@ -539,7 +539,7 @@ def test_opener_director_open_reports_the_downstream_response():
         context.__return__(HTTPResponse())
 
     call_waf.assert_called_once_with(
-        {"DOWN_RES_STATUS": "200", "DOWN_RES_HEADERS": {"Content-Type": "application/json"}},
+        {"DOWN_RES_STATUS": "200", "DOWN_RES_HEADERS": {"content-type": "application/json"}},
         rule_type=EXPLOIT_PREVENTION.TYPE.SSRF_RES,
     )
 
@@ -556,7 +556,7 @@ def test_opener_director_open_reports_a_downstream_http_error():
         context.__exit__(HTTPError, HTTPError(), None)
 
     call_waf.assert_called_once_with(
-        {"DOWN_RES_STATUS": "404", "DOWN_RES_HEADERS": {"Content-Type": "text/html"}},
+        {"DOWN_RES_STATUS": "404", "DOWN_RES_HEADERS": {"content-type": "text/html"}},
         rule_type=EXPLOIT_PREVENTION.TYPE.SSRF_RES,
     )
 
@@ -1447,3 +1447,166 @@ def test_urllib3_traceback_frames_come_only_from_the_tracing_contrib():
         with contextlib.suppress(Exception):
             urllib3_contrib.unpatch()
         unpatch_common_modules()
+
+
+@contextlib.contextmanager
+def _mixed_case_headers_server():
+    """Serve /source as a redirect to /target, both answering with mixed-case header names.
+
+    http.server writes header names exactly as given, like an HTTP/1.1 upstream would.
+    """
+    from http.server import BaseHTTPRequestHandler
+    from http.server import ThreadingHTTPServer
+    import threading
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/source":
+                self.send_response(302)
+                self.send_header("Location", "/target")
+                self.send_header("X-Redirect-Header", "redirect")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            # One header repeated in two casings: the WAF must see a single key.
+            self.send_header("Set-Cookie", "a=1")
+            self.send_header("set-cookie", "b=2")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+_MIXED_CASE_REQUEST_HEADERS = {"X-Request-Header": "request", "Content-Type": "text/plain"}
+
+
+def _mixed_case_with_urllib(base):
+    import urllib.request
+
+    request = urllib.request.Request(f"{base}/source", headers=_MIXED_CASE_REQUEST_HEADERS)
+    with urllib.request.urlopen(request, timeout=5) as response:
+        assert response.read() == b"{}"
+
+
+def _mixed_case_with_http_client(base):
+    import http.client
+    from urllib.parse import urlsplit
+
+    url = urlsplit(base)
+    connection = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+    try:
+        connection.request("GET", "/source", headers=_MIXED_CASE_REQUEST_HEADERS)
+        assert connection.getresponse().status == 302
+    finally:
+        connection.close()
+
+
+def _mixed_case_with_urllib3(base):
+    import urllib3
+
+    pool = urllib3.PoolManager(num_pools=1)
+    try:
+        response = pool.request("GET", f"{base}/source", headers=_MIXED_CASE_REQUEST_HEADERS, timeout=5)
+        assert response.status == 200
+    finally:
+        pool.clear()
+
+
+def _mixed_case_with_requests(base):
+    import requests
+
+    assert requests.get(f"{base}/source", headers=_MIXED_CASE_REQUEST_HEADERS, timeout=5).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("client", "reports_final_response"),
+    [
+        (_mixed_case_with_urllib, True),
+        # http.client does not follow redirects, and reports only the 3xx it gets.
+        (_mixed_case_with_http_client, False),
+        # urllib3's final response is analyzed by no hook of its own; requests' wrapper does it.
+        (_mixed_case_with_urllib3, False),
+        (_mixed_case_with_requests, True),
+    ],
+)
+def test_downstream_header_names_reach_the_waf_lowercased(client, reports_final_response):
+    """libddwaf matches key paths case-sensitively, so the server.io.net.* header names must not
+    depend on the casing the application or the upstream server chose. The API10 redirect rules
+    read the location response header through such a key path.
+    """
+    from ddtrace.contrib.internal.httplib.patch import patch as httplib_patch
+    from ddtrace.contrib.internal.httplib.patch import unpatch as httplib_unpatch
+
+    calls = []
+
+    def record(addresses, rule_type=None, **kwargs):
+        calls.append(dict(addresses))
+
+    unpatch_common_modules()
+    httplib_unpatch()
+    try:
+        # The httplib integration publishes the URL for a bare http.client request.
+        httplib_patch()
+        try_wrap_function_wrapper("requests", "Session.request", cmp.wrapped_request_D8CB81E472AF98A2)
+        patch_common_modules()
+        with (
+            _mixed_case_headers_server() as base,
+            mock.patch.object(asm_config, "_asm_enabled", True),
+            mock.patch.object(asm_config, "_ep_enabled", True),
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "_get_asm_context", return_value=mock.Mock()),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=mock.Mock(downstream_requests=0)),
+            mock.patch.object(cmp, "should_analyze_body_response", return_value=False),
+            mock.patch.object(cmp, "call_waf_callback", side_effect=record),
+        ):
+            client(base)
+    finally:
+        unpatch_common_modules()
+        try_unwrap("requests", "Session.request")
+        httplib_unpatch()
+
+    request_headers = [call["DOWN_REQ_HEADERS"] for call in calls if "DOWN_REQ_HEADERS" in call]
+    response_headers = {
+        call["DOWN_RES_STATUS"]: call["DOWN_RES_HEADERS"] for call in calls if "DOWN_RES_HEADERS" in call
+    }
+    assert request_headers, calls
+    assert "302" in response_headers, calls
+    for headers in [*request_headers, *response_headers.values()]:
+        assert all(name == name.lower() for name in headers), headers
+
+    assert all(headers["x-request-header"] == "request" for headers in request_headers), request_headers
+    # Clients drop Content-Type when they follow a 302, so only the first hop carries it.
+    assert request_headers[0]["content-type"] == "text/plain", request_headers
+    assert response_headers["302"]["location"] == "/target", response_headers
+    assert response_headers["302"]["x-redirect-header"] == "redirect", response_headers
+    if reports_final_response:
+        final = response_headers["200"]
+        assert final["content-type"] == "application/json", final
+        # urllib keeps each repeated header; requests folds them into one value, as it always has.
+        assert final["set-cookie"] in (["a=1", "b=2"], "a=1, b=2"), final
+    else:
+        assert "200" not in response_headers, response_headers
+
+
+def test_aiohttp_header_names_reach_the_waf_lowercased():
+    """aiohttp hands over a multi-value mapping, so each repeated header comes in on its own."""
+
+    class _MultiValueHeaders:
+        def items(self):
+            return [("Location", "/target"), ("Set-Cookie", "a=1"), ("set-cookie", "b=2")]
+
+    assert cmp._aiohttp_headers(_MultiValueHeaders()) == {"location": "/target", "set-cookie": ["a=1", "b=2"]}

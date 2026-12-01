@@ -211,3 +211,48 @@ def test_user_info_retriever_preserves_id_and_stringifies_extra_values(login_fie
             3 if login_field == "email" else 1,
             {"login": "3" if login_field == "email" else "2", "email": "3", "name": "4"},
         )
+
+
+def test_downstream_headers_lowercases_names_and_keeps_values():
+    from ddtrace.appsec._utils import downstream_headers_from_pairs
+
+    assert downstream_headers_from_pairs(
+        [("Location", "/Target?Q=1"), ("Content-Type", "Application/JSON"), (b"X-Bytes", b"Value")]
+    ) == {"location": "/Target?Q=1", "content-type": "Application/JSON", "x-bytes": b"Value"}
+
+
+def test_downstream_headers_merges_a_repeated_name_whatever_its_casing():
+    from ddtrace.appsec._utils import downstream_headers_from_pairs
+
+    assert downstream_headers_from_pairs([("Set-Cookie", "a=1"), ("set-cookie", "b=2"), ("SET-COOKIE", "c=3")]) == {
+        "set-cookie": ["a=1", "b=2", "c=3"]
+    }
+
+
+def test_downstream_headers_does_not_mutate_a_caller_list():
+    from ddtrace.appsec._utils import downstream_headers_from_pairs
+
+    values = ["a=1"]
+    assert downstream_headers_from_pairs([("Set-Cookie", values), ("set-cookie", "b=2")]) == {
+        "set-cookie": ["a=1", "b=2"]
+    }
+    assert values == ["a=1"]
+
+
+def test_downstream_headers_reads_a_mapping_through_the_mapping():
+    from ddtrace.appsec._utils import downstream_headers
+
+    class _FoldingHeaders(dict):
+        """Stands in for urllib3/requests/httpx, which fold repeated headers into one value."""
+
+        def __getitem__(self, name):
+            return ", ".join(dict.__getitem__(self, name))
+
+    assert downstream_headers(None) == {}
+    assert downstream_headers({}) == {}
+    assert downstream_headers(_FoldingHeaders({"Set-Cookie": ["a=1", "b=2"], "Location": ["/x"]})) == {
+        "set-cookie": "a=1, b=2",
+        "location": "/x",
+    }
+    # A plain dict can carry one header under two casings; they still merge.
+    assert downstream_headers({"Accept": "a", "accept": "b"}) == {"accept": ["a", "b"]}

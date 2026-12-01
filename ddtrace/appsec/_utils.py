@@ -274,6 +274,48 @@ def parse_response_body(raw_body: Any, headers: Any) -> Optional[Any]:
     return None
 
 
+# A value is the header's value, or the list of its values when the name is repeated.
+DownstreamHeaders = dict[str, Any]
+
+
+def downstream_headers_from_pairs(pairs: typing.Iterable[tuple[Any, Any]]) -> DownstreamHeaders:
+    """Headers for the server.io.net.* WAF addresses, from (name, value) pairs.
+
+    The WAF matches key paths case-sensitively, so names are lowercased the way every other
+    tracer sends them, and the rules never depend on the casing the other side chose. A name
+    repeated in any casing becomes a list of its values, in order. Values are kept as they are.
+    """
+    res: DownstreamHeaders = {}
+    for name, value in pairs:
+        if isinstance(name, bytes):
+            # http.client accepts bytes header names and sends them as latin-1.
+            name = name.decode("latin-1")
+        if isinstance(name, str):
+            name = name.lower()
+        if name in res:
+            previous = res[name]
+            if isinstance(previous, list):
+                previous.append(value)
+            else:
+                res[name] = [previous, value]
+        else:
+            # Copy caller-owned lists once; subsequent duplicates can append safely.
+            res[name] = list(value) if isinstance(value, list) else value
+    return res
+
+
+def downstream_headers(headers: Any) -> DownstreamHeaders:
+    """Headers for the server.io.net.* WAF addresses, from a mapping of a client library.
+
+    Reads each name through the mapping itself, so a library that folds repeated headers into
+    one value (urllib3, requests, httpx) keeps doing so. Multi-value mappings such as aiohttp's
+    must go through downstream_headers_from_pairs with their items() instead.
+    """
+    if not headers:
+        return {}
+    return downstream_headers_from_pairs((name, headers[name]) for name in headers)
+
+
 def _hash_user_id(user_id: str) -> str:
     import hashlib
 
