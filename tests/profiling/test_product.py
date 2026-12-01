@@ -1090,7 +1090,7 @@ def test_loading_product_does_not_import_profiler() -> None:
 
     from ddtrace.internal.products import get_product_entry_points
 
-    (entry_point,) = [ep for ep in get_product_entry_points() if ep.name == "profiler"]
+    (entry_point,) = [ep for ep, _ in get_product_entry_points() if ep.name == "profiler"]
     entry_point.load()
 
     assert "ddtrace.profiling" not in sys.modules
