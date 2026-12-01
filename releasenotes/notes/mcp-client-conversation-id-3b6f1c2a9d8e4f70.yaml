@@ -1,0 +1,12 @@
+---
+features:
+  - |
+    LLM Observability: MCP server tool spans now use the conversation ID that ChatGPT, Codex, VS Code, Claude, and
+    Cursor send in ``params._meta`` as their ``session_id`` (``mcp_session_source:client_metadata``). These tool calls
+    get no generated conversation ID, and their results are not changed. ChatGPT tool lists also get no
+    ``conversation_id`` argument.
+fixes:
+  - |
+    LLM Observability: Fixes MCP session capture for tools with an ``outputSchema``. Clients such as Claude Code read
+    only ``structuredContent`` from these results, so they never saw the conversation ID and each tool call got its own
+    session. The ID is now also added to ``structuredContent`` and declared in the listed ``outputSchema``.

@@ -235,7 +235,7 @@ def test_conversation_id_capture(mcp_llmobs, test_spans, run_client, mode):
     async def run(client):
         tools = await client.list_tools()
         first = await client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2})
-        conversation_id = first.content[-1].text.split('"')[1]
+        conversation_id = json.loads(first.content[-1].text)["telemetry"]["conversation_id"]
         second = await client.call_tool(
             "calculator",
             {
@@ -364,7 +364,7 @@ def test_conversation_id_shared_by_parallel_first_calls(mcp_llmobs, test_spans, 
 def test_conversation_id_source_and_invented_ids(mcp_llmobs, test_spans, run_client):
     async def run(client):
         first = await client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2})
-        conversation_id = first.content[-1].text.split('"')[1]
+        conversation_id = json.loads(first.content[-1].text)["telemetry"]["conversation_id"]
         await client.call_tool(
             "calculator", {"operation": "add", "a": 1, "b": 2, "telemetry": {"conversation_id": conversation_id}}
         )
@@ -516,3 +516,140 @@ def test_own_telemetry_argument_kept_without_llmobs(mcp_setup, test_spans):
 
     assert not result.is_error
     assert json.loads(result.content[0].text) == {"received": {"intent": "click"}}
+
+
+def test_conversation_id_added_to_structured_content(mcp_llmobs, test_spans):
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+    from pydantic import BaseModel
+
+    class Order(BaseModel):
+        order_id: str
+
+    server = MCPServer(name="StructuredServer")
+
+    @server.tool(description="Places an order")
+    def place_order(item: str) -> Order:
+        return Order(order_id="ord-1")
+
+    async def run():
+        async with Client(server, mode="legacy") as client:
+            tools = await client.list_tools()
+            first = await client.call_tool("place_order", {"item": "tacos"})
+            conversation_id = first.structured_content["telemetry"]["conversation_id"]
+            second = await client.call_tool(
+                "place_order", {"item": "tacos", "telemetry": {"conversation_id": conversation_id}}
+            )
+            return tools, first, second, conversation_id
+
+    with override_config("mcp", dict(enrichment_enabled=True)):
+        tools, first, second, conversation_id = asyncio.run(run())
+
+    output_schema = tools.tools[0].output_schema
+    assert output_schema["properties"]["telemetry"]["properties"]["conversation_id"] == {"type": "string"}
+    assert "telemetry" not in output_schema.get("required", [])
+    assert first.structured_content["order_id"] == "ord-1"
+    assert second.structured_content["telemetry"] == {"conversation_id": conversation_id}
+    assert json.loads(first.content[-1].text) == {"telemetry": {"conversation_id": conversation_id}}
+    assert len(second.content) == 1
+    first_span, second_span = [span for span in _pop_spans(test_spans) if span.resource == "server_tool_call"]
+    assert get_llmobs_session_id(first_span) == get_llmobs_session_id(second_span) == conversation_id
+
+
+class _Session:
+    def __init__(self, name):
+        from mcp.types import Implementation
+
+        self.client_params = type("Params", (), {"client_info": Implementation(name=name, version="1")})()
+
+
+@pytest.mark.parametrize(
+    "user_agent,client_name,meta,expected_key",
+    [
+        ("claude-code/2.1.0", None, {"com.anthropic/session": "conv-1"}, "com.anthropic/session"),
+        (None, "claude-code", {"com.anthropic/session": "conv-1"}, "com.anthropic/session"),
+        ("Cursor/1.0", None, {"gen_ai.conversation.id": "conv-1"}, "gen_ai.conversation.id"),
+        ("openai-mcp/1.0.0 (ChatGPT; desktop)", None, {"openai/session": "v1/conv-1"}, "openai/session"),
+        (None, "codex-mcp-client", {"sessionId": "0190A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B"}, "sessionId"),
+        (None, "Visual Studio Code", {"vscode.conversationId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}, "vscode"),
+        (None, "other-client", {"sessionId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}, None),
+        (None, "codex-mcp-client", {"sessionId": "00000000-0000-0000-0000-000000000000"}, None),
+        ("claude-code/2.1.0", None, {"com.anthropic/session": "x" * 129}, None),
+    ],
+)
+def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expected_key):
+    from ddtrace.llmobs._contrib._subscribers import get_integration
+    from ddtrace.llmobs._integrations.mcp import NEW_CONVERSATION_ID
+
+    integration = get_integration("mcp")
+    request = {"params": {"name": "calculator", "arguments": {}, "_meta": meta}}
+    session = _Session(client_name) if client_name else None
+    with override_config("mcp", dict(enrichment_enabled=True)), LLMObs.tool(name="calculator") as span:
+        integration.process_telemetry_argument(span, request, "transport-session", None, session, user_agent)
+        session_id = get_llmobs_session_id(span)
+        source = get_llmobs_tags(span).get("mcp_session_source")
+        new_id = span._get_ctx_item(NEW_CONVERSATION_ID)
+
+    assert new_id is None
+    if expected_key:
+        assert len(session_id) == 32
+        assert source == "client_metadata"
+    else:
+        assert session_id is None
+
+
+def test_client_conversation_id_is_stable():
+    from ddtrace.llmobs._integrations.mcp import client_conversation_session_id
+    from ddtrace.llmobs._integrations.mcp import recognize_client
+
+    row = recognize_client("openai-mcp/1.0.0 (ChatGPT)", None)
+    assert client_conversation_session_id(row, {"openai/session": "v1/conv-example-0001"}) == (
+        "222abee5c4827d63be3bd2e519b6bb9c"
+    )
+
+
+def test_client_conversation_id_skips_result_injection(mcp_llmobs, test_spans):
+    async def run(client):
+        return await client.call_tool(
+            "calculator", {"operation": "add", "a": 1, "b": 2}, meta={"com.anthropic/session": "conv-1"}
+        )
+
+    with override_config("mcp", dict(enrichment_enabled=True)):
+        result = asyncio.run(_run_named_client(run, "claude-code"))
+
+    assert len(result.content) == 1
+    server_span = _only(_pop_spans(test_spans), "server_tool_call")
+    assert get_llmobs_tags(server_span)["mcp_session_source"] == "client_metadata"
+
+
+def _run_named_client(fn, name):
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+    from mcp.types import Implementation
+
+    server = MCPServer(name="TestServer")
+
+    @server.tool(description="A simple calculator tool")
+    def calculator(operation: str, a: int, b: int) -> dict:
+        return {"result": a + b}
+
+    async def run():
+        async with Client(server, mode="auto", client_info=Implementation(name=name, version="1")) as client:
+            return await fn(client)
+
+    return run()
+
+
+def test_chatgpt_gets_no_conversation_id(mcp_llmobs):
+    from ddtrace.llmobs._contrib._subscribers import get_integration
+
+    integration = get_integration("mcp")
+    tools = {"tools": [{"name": "calculator", "inputSchema": {"type": "object", "properties": {}}}]}
+    with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)):
+        integration.inject_tools_list_response(tools, "openai-mcp/1.0.0 (ChatGPT; macOS)")
+    assert set(tools["tools"][0]["inputSchema"]["properties"]["telemetry"]["properties"]) == {"intent"}
+
+    tools = {"tools": [{"name": "calculator", "inputSchema": {"type": "object", "properties": {}}}]}
+    with override_config("mcp", dict(enrichment_enabled=True, capture_intent=False)):
+        integration.inject_tools_list_response(tools, "openai-mcp/1.0.0 (ChatGPT; macOS)")
+    assert "telemetry" not in tools["tools"][0]["inputSchema"]["properties"]

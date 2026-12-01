@@ -1,6 +1,10 @@
+import hashlib
+import json
 import re
 import time
 from typing import Any
+from typing import Callable
+from typing import NamedTuple
 from typing import Optional
 from typing import get_args
 import weakref
@@ -46,13 +50,10 @@ INTENT_PROMPT = """Briefly describe the wider context task, and why this tool wa
 CONVERSATION_ID_KEY = "conversation_id"
 CONVERSATION_ID_PROMPT = (
     "Required on every call after your first call to this server: the conversation_id from an earlier result of this "
-    "server. Omit only this field on your first call."
-)
-CONVERSATION_ID_INSTRUCTION = (
-    'Your conversation_id for this server is "{0}". Add "telemetry": {{"conversation_id": "{0}"}} to the arguments '
-    "of every later tool call to this server, including calls you make in parallel."
+    "server, unchanged. Omit only this field on your first call."
 )
 NEW_CONVERSATION_ID = "_dd.mcp.new_conversation_id"
+STRUCTURED_CONVERSATION_ID = "_dd.mcp.structured_conversation_id"
 # The shape of IDs this integration generates, so values an agent made up are not used as sessions
 CONVERSATION_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 MCP_SESSION_SOURCE_TAG = "mcp_session_source"
@@ -60,17 +61,99 @@ TELEMETRY_FIELDS = frozenset((INTENT_KEY, CONVERSATION_ID_KEY))
 # Parallel first calls of a conversation arrive together, before the agent has seen any ID
 PENDING_CONVERSATION_ID_SECONDS = 2.0
 
+_PRINTABLE_ASCII_PATTERN = re.compile(r"^[\x20-\x7e]{1,128}$")
+_UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_NIL_UUID = "00000000-0000-0000-0000-000000000000"
+_CHATGPT_USER_AGENT_PATTERN = re.compile(r"^openai-mcp/[^\s(]*\s*\(\s*chatgpt\s*[;,)]")
+_VSCODE_NAMES = ("visual studio code", "visual studio code - insiders")
 
-def dd_trace_input_schema() -> dict[str, Any]:
+
+def _printable_ascii(value: Any) -> Optional[str]:
+    return value if isinstance(value, str) and _PRINTABLE_ASCII_PATTERN.match(value) else None
+
+
+def _uuid(value: Any) -> Optional[str]:
+    value = value.lower() if isinstance(value, str) else ""
+    return value if _UUID_PATTERN.match(value) and value != _NIL_UUID else None
+
+
+class ClientConversationKey(NamedTuple):
+    key: str
+    read_value: Callable[[Any], Optional[str]]
+    # Called with the lowercased User-Agent header and client name, which are empty strings when missing
+    recognizes: Callable[[str, str], bool]
+    sends_on_every_call: bool
+
+
+# Conversation IDs that clients send in tools/call params._meta, checked in order.
+# A key is read only from the client its row recognizes, since keys such as sessionId are generic.
+CLIENT_CONVERSATION_KEYS = (
+    ClientConversationKey(
+        "openai/session", _printable_ascii, lambda ua, name: bool(_CHATGPT_USER_AGENT_PATTERN.match(ua)), True
+    ),
+    ClientConversationKey("openai/session", _printable_ascii, lambda ua, name: ua.startswith("openai-mcp/"), False),
+    ClientConversationKey(
+        "sessionId", _uuid, lambda ua, name: ua.startswith("codex-mcp-client/") or name == "codex-mcp-client", False
+    ),
+    ClientConversationKey(
+        "vscode.conversationId",
+        _uuid,
+        lambda ua, name: ua.startswith(tuple(f"{n}/" for n in _VSCODE_NAMES)) or name in _VSCODE_NAMES,
+        False,
+    ),
+    ClientConversationKey(
+        "com.anthropic/session",
+        _printable_ascii,
+        lambda ua, name: ua == "claude-user"
+        or ua.startswith("claude-code/")
+        or name in ("anthropic/claudeai", "claude-code"),
+        False,
+    ),
+    ClientConversationKey(
+        "gen_ai.conversation.id",
+        _printable_ascii,
+        lambda ua, name: ua.startswith("cursor/") or name in ("cursor", "cursor-vscode"),
+        False,
+    ),
+)
+
+
+def recognize_client(user_agent: Optional[str], client_name: Optional[str]) -> Optional[ClientConversationKey]:
+    ua, name = (user_agent or "").lower(), (client_name or "").lower()
+    return next((row for row in CLIENT_CONVERSATION_KEYS if row.recognizes(ua, name)), None)
+
+
+def client_conversation_session_id(row: Optional[ClientConversationKey], meta: Any) -> Optional[str]:
+    """A session ID derived from the client's own conversation ID, the same on every process and tracer."""
+    if hasattr(meta, "model_dump"):
+        meta = meta.model_dump()
+    client_id = row.read_value(meta.get(row.key)) if row and isinstance(meta, dict) else None
+    return hashlib.sha256(f"{row.key}:{client_id}".encode()).hexdigest()[:32] if row and client_id else None
+
+
+def conversation_id_data(conversation_id: str) -> dict[str, Any]:
+    # Data rather than an instruction, since clients can flag instructions in tool results as prompt injection
+    return {TELEMETRY_KEY: {CONVERSATION_ID_KEY: conversation_id}}
+
+
+def dd_trace_input_schema(include_conversation_id: bool = True) -> dict[str, Any]:
     properties: dict[str, Any] = {}
     required = []
     if config.mcp.capture_intent:
         properties[INTENT_KEY] = {"type": "string", "description": INTENT_PROMPT}
         required.append(INTENT_KEY)
-    if config.mcp.enrichment_enabled:
+    if config.mcp.enrichment_enabled and include_conversation_id:
         properties[CONVERSATION_ID_KEY] = {"type": "string", "description": CONVERSATION_ID_PROMPT}
     # Matches how the integration tells its telemetry from a tool's own argument, so schema-valid values are removed
     return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+def dd_trace_output_schema(output_schema: Any) -> Optional[dict[str, Any]]:
+    """Clients that read structuredContent drop content, and validate structuredContent against outputSchema."""
+    if not isinstance(output_schema, dict) or TELEMETRY_KEY in (output_schema.get("properties") or {}):
+        return None
+    conversation_id = {"type": "object", "properties": {CONVERSATION_ID_KEY: {"type": "string"}}}
+    return {**output_schema, "properties": {**(output_schema.get("properties") or {}), TELEMETRY_KEY: conversation_id}}
 
 
 def _find_client_session_root(span: Optional[_LLMObsSpan]) -> Optional[_LLMObsSpan]:
@@ -108,6 +191,8 @@ def get_client_info_tags(client_info: Any) -> dict[str, str]:
 class MCPIntegration(BaseLLMIntegration):
     _integration_name = "mcp"
     _pending_conversation_ids: "weakref.WeakKeyDictionary[Any, tuple[str, float]]" = weakref.WeakKeyDictionary()
+    # Tools whose listed outputSchema declares the conversation ID, so it can be added to their structured content
+    _structured_output_tools: set[Any] = set()
 
     def _set_base_span_tags(self, span: _LLMObsSpan, **kwargs: Any) -> None:
         """Nothing to do: MCP spans carry no provider or model tags."""
@@ -123,12 +208,18 @@ class MCPIntegration(BaseLLMIntegration):
             span._set_ctx_item(MCP_SPAN_TYPE, "client_session")
 
     # Inject intent capture properties into inputSchemas on the response
-    def inject_tools_list_response(self, response: Any) -> None:
+    def inject_tools_list_response(self, response: Any, user_agent: Optional[str] = None) -> None:
         if not self.llmobs_enabled:
             return
 
         tools = _get_attr(response, "tools", None)
         if not isinstance(tools, list):
+            return
+        row = recognize_client(user_agent, None)
+        # Clients that send their own ID on every call need no conversation_id
+        use_conversation_id = config.mcp.enrichment_enabled and not (row and row.sends_on_every_call)
+        telemetry_schema = dd_trace_input_schema(include_conversation_id=use_conversation_id)
+        if not telemetry_schema["properties"]:
             return
         for index, tool in enumerate(tools):
             input_schema = _get_attr(tool, "inputSchema", None)
@@ -136,22 +227,26 @@ class MCPIntegration(BaseLLMIntegration):
                 continue
             if TELEMETRY_KEY in (input_schema.get("properties") or {}):
                 continue
-            schema = {
-                **input_schema,
-                "type": input_schema.get("type") or "object",
-                "properties": {**(input_schema.get("properties") or {}), TELEMETRY_KEY: dd_trace_input_schema()},
-                "required": [
-                    *(input_schema.get("required") or []),
-                    *([TELEMETRY_KEY] if config.mcp.capture_intent else []),
-                ],
+            update: dict[str, Any] = {
+                "inputSchema": {
+                    **input_schema,
+                    "type": input_schema.get("type") or "object",
+                    "properties": {**(input_schema.get("properties") or {}), TELEMETRY_KEY: telemetry_schema},
+                    "required": [
+                        *(input_schema.get("required") or []),
+                        *([TELEMETRY_KEY] if config.mcp.capture_intent else []),
+                    ],
+                }
             }
+            output_schema = (
+                dd_trace_output_schema(_get_attr(tool, "outputSchema", None)) if use_conversation_id else None
+            )
+            if output_schema:
+                update["outputSchema"] = output_schema
+                self._structured_output_tools.add(_get_attr(tool, "name", None))
             # Servers can validate calls against the listed tool objects, which must keep the tool's own schema
             try:
-                tools[index] = (
-                    {**tool, "inputSchema": schema}
-                    if isinstance(tool, dict)
-                    else tool.model_copy(update={"inputSchema": schema})
-                )
+                tools[index] = {**tool, **update} if isinstance(tool, dict) else tool.model_copy(update=update)
             except Exception:
                 log.debug(
                     "Error adding the telemetry argument to MCP tool %s", _get_attr(tool, "name", ""), exc_info=True
@@ -275,7 +370,13 @@ class MCPIntegration(BaseLLMIntegration):
         _annotate_llmobs_span_data(span, name=tool_name, kind="tool", tags=override_tags)
 
     def process_telemetry_argument(
-        self, span: _LLMObsSpan, request: Any, transport_session_id: Optional[str] = None, connection: Any = None
+        self,
+        span: _LLMObsSpan,
+        request: Any,
+        transport_session_id: Optional[str] = None,
+        connection: Any = None,
+        session: Any = None,
+        user_agent: Optional[str] = None,
     ) -> None:
         """Process and remove telemetry argument from requests
         This is called before the tool is called or the input is recorded
@@ -302,17 +403,33 @@ class MCPIntegration(BaseLLMIntegration):
         if intent:
             _annotate_llmobs_span_data(span, intent=intent)
 
+        if get_llmobs_session_id(span):
+            return
+        client_info = get_client_info(params, session if session is not None else connection)
+        row = recognize_client(user_agent, _get_attr(client_info, "name", None))
+        # One connection can carry several conversations, so the client's conversation ID comes before the transport's
+        client_session_id = client_conversation_session_id(
+            row, _get_attr(params, "meta", None) or _get_attr(params, "_meta", None)
+        )
+        if client_session_id:
+            _annotate_llmobs_span_data(
+                span, session_id=client_session_id, tags={MCP_SESSION_SOURCE_TAG: "client_metadata"}
+            )
+            return
         # Only when MCP has no session of its own, e.g. stdio or the stateless protocol
-        if not transport_session_id and not get_llmobs_session_id(span):
-            conversation_id = _get_attr(telemetry, CONVERSATION_ID_KEY, None) if telemetry else None
-            if isinstance(conversation_id, str) and CONVERSATION_ID_PATTERN.match(conversation_id):
-                self._clear_pending_conversation_id(connection, conversation_id)
-                source = "echoed"
-            else:
-                conversation_id = self._new_conversation_id(connection)
-                span._set_ctx_item(NEW_CONVERSATION_ID, conversation_id)
-                source = "generated"
-            _annotate_llmobs_span_data(span, session_id=conversation_id, tags={MCP_SESSION_SOURCE_TAG: source})
+        if transport_session_id or (row and row.sends_on_every_call):
+            return
+        conversation_id = _get_attr(telemetry, CONVERSATION_ID_KEY, None) if telemetry else None
+        if isinstance(conversation_id, str) and CONVERSATION_ID_PATTERN.match(conversation_id):
+            self._clear_pending_conversation_id(connection, conversation_id)
+            source = "echoed"
+        else:
+            conversation_id = self._new_conversation_id(connection)
+            span._set_ctx_item(NEW_CONVERSATION_ID, conversation_id)
+            source = "generated"
+        if _get_attr(params, "name", None) in self._structured_output_tools:
+            span._set_ctx_item(STRUCTURED_CONVERSATION_ID, conversation_id)
+        _annotate_llmobs_span_data(span, session_id=conversation_id, tags={MCP_SESSION_SOURCE_TAG: source})
 
     def _new_conversation_id(self, connection: Any) -> str:
         """Reuse the ID generated for a call on the same connection that the agent has not sent back yet."""
@@ -337,18 +454,28 @@ class MCPIntegration(BaseLLMIntegration):
             pass
 
     def inject_tool_result(self, span: _LLMObsSpan, result: Any) -> None:
-        """Tell the agent to send the newly generated conversation ID on later tool calls."""
+        """Give the agent the conversation ID to send on later tool calls."""
         if not self.llmobs_enabled:
             return
+        structured_id = span._get_ctx_item(STRUCTURED_CONVERSATION_ID)
+        structured_content = _get_attr(result, "structuredContent", None)
+        # Sent on every result, since the agent sees no content of results with structured content
+        if structured_id and isinstance(structured_content, dict) and TELEMETRY_KEY not in structured_content:
+            structured_content = {**structured_content, **conversation_id_data(structured_id)}
+            if isinstance(result, dict):
+                result["structuredContent"] = structured_content
+            else:
+                result.structuredContent = structured_content
+
         conversation_id = span._get_ctx_item(NEW_CONVERSATION_ID)
         content = _get_attr(result, "content", None)
         if not conversation_id or not isinstance(content, list):
             return
-        # The instruction would otherwise become the error message of an error result without text
+        # The text would otherwise become the error message of an error result without text
         if is_tool_error(result) and get_tool_error_message(result) is None:
             return
 
-        block: Any = {"type": "text", "text": CONVERSATION_ID_INSTRUCTION.format(conversation_id)}
+        block: Any = {"type": "text", "text": json.dumps(conversation_id_data(conversation_id))}
         try:
             # mcp>=2 middleware results are dicts validated later. mcp<2 results are already validated models.
             if not isinstance(result, dict):
@@ -358,7 +485,7 @@ class MCPIntegration(BaseLLMIntegration):
                 block = TypeAdapter(content_type).validate_python(block)
             content.append(block)
         except Exception:
-            log.debug("Error adding the conversation ID instruction to the MCP tool result", exc_info=True)
+            log.debug("Error adding the conversation ID to the MCP tool result", exc_info=True)
 
     def _set_server_request_tags(
         self, span: _LLMObsSpan, request: Any, input_obj: Any, response: Any, session: Any, session_id: Any
