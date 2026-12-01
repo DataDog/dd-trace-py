@@ -74,9 +74,9 @@ def patch() -> None:
 
 
 def unpatch() -> None:
+    """Remove Trio context-switch instrumentation for subsequently started runs."""
     global _patch_requested
     _patch_requested = False
-    """Remove Trio context-switch instrumentation for subsequently started runs."""
     if not getattr(trio, "_datadog_patch", False):
         return
 
