@@ -446,6 +446,40 @@ TEST(GCPauseCoreTest, DrainGivesUpWhileTheBufferLockStaysBusy)
     EXPECT_EQ(state.event_count, 1U);
 }
 
+// Tries a begin while the stop that called it holds the buffer lock.
+struct BeginningContext
+{
+    Tracker* owner;
+    bool* began;
+
+    EventContext operator()() noexcept
+    {
+        *began = owner->begin(no_events);
+        return EventContext{};
+    }
+};
+
+TEST(GCPauseCoreTest, BeginGivesUpWhileTheBufferLockStaysBusy)
+{
+    auto tracker = installed_tracker(10);
+    collect(*tracker, 1, 7);
+    FakeClock clock;
+    tracker->on_start(2, clock);
+    bool began = true;
+    BeginningContext beginning{ tracker.get(), &began };
+
+    tracker->on_start(0, clock);
+    clock.now_ns += 10;
+    tracker->on_stop(0, clock, beginning);
+
+    EXPECT_FALSE(began);
+    const Tracker::State state = state_of(*tracker);
+    EXPECT_EQ(state.threshold_ns, 10);
+    EXPECT_EQ(state.pause_count[1], 1U);
+    EXPECT_EQ(state.event_count, 1U);
+    EXPECT_EQ(state.starts_in_flight, 1U);
+}
+
 TEST(GCPauseCoreTest, ResetAfterForkClearsStateAndKeepsTheInstall)
 {
     auto tracker = installed_tracker(123);
