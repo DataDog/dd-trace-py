@@ -1674,7 +1674,7 @@ suites:
         - name: jinja2
           dependencies: [pytest-randomly, jinja2]
   kafka:
-    venvs_per_job: 4
+    venvs_per_job: 5
     retry: 2
     env:
       TEST_KAFKA_HOST: kafka
@@ -2204,7 +2204,7 @@ suites:
   ray:
     # TODO(py-315): ray has no cp315 wheels yet, so this suite cannot run on
     # Python 3.15. Add 3.15 to the python lists once ray publishes 3.15 wheels.
-    venvs_per_job: 3
+    venvs_per_job: 4
     paths:
       - '@contrib'
       - '@ray'
