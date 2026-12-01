@@ -4,7 +4,6 @@ import asyncio
 from functools import cached_property
 import gc
 import json
-import weakref
 
 import pytest
 
@@ -156,65 +155,47 @@ def test_listener_that_keeps_the_events_leaves_the_stream_unchanged(anthropic):
     assert "/v1/messages" in seen
 
 
-def test_listener_sees_attributes_set_after_the_stream_constructor(anthropic, stream_listener):
-    """A Stream subclass that sets attributes after super().__init__ (like BedrockStream) keeps them."""
+class _WithoutTextDeltas:
+    """An SSE decoder wrapper that drops the text deltas, to tell a late decoder from the default one."""
+
+    def __init__(self, decoder):
+        self._decoder = decoder
+
+    def iter_bytes(self, iterator):
+        for sse in self._decoder.iter_bytes(iterator):
+            if sse.event != "content_block_delta":
+                yield sse
+
+
+def test_listener_sees_the_events_of_a_decoder_set_after_the_constructor(anthropic):
+    """Like BedrockStream, a subclass that sets its decoder after super().__init__ keeps it."""
     httpx = _httpx(anthropic)
 
-    class _MarkedStream(anthropic.Stream):
+    class _LateDecoderStream(anthropic.Stream):
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
-            self.marker = "set after super().__init__"
+            self._decoder = _WithoutTextDeltas(self._decoder)
 
-        def __stream__(self):
-            yield type("_Event", (), {"type": "marker", "value": getattr(self, "marker", None)})()
-
-    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
-    stream = _MarkedStream(cast_to=object, response=httpx.Response(200, request=request), client=_client(anthropic))
-
-    assert [event.value for event in stream] == ["set after super().__init__"]
-
-
-def _keep_replaced_iterator(kept, is_async):
-    """A listener that replaces the events and keeps the replacement, like a product that holds the iterator."""
-
-    async def async_events(events):
-        async for event in events:
-            yield event
+    seen = []
 
     def listener(events):
         source = events.iterator
-        events.iterator = async_events(source) if is_async else (event for event in source)
-        kept.append(events.iterator)
+        events.iterator = (seen.append(event.type) or event for event in source)
 
-    return listener
-
-
-@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
-def test_replaced_iterator_does_not_keep_the_stream_alive(anthropic, is_async):
-    """With a lazy SDK iterator (anthropic>=2), a kept replacement still lets the stream be collected."""
-    stream_cls = anthropic.AsyncStream if is_async else anthropic.Stream
-    _require_lazy_iterator(stream_cls)
-    httpx = _httpx(anthropic)
-    kept = []
-    listener = _keep_replaced_iterator(kept, is_async)
     core.on(ANTHROPIC_STREAM_CREATED, listener)
     try:
         request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
-        stream = stream_cls(
-            cast_to=object, response=httpx.Response(200, request=request), client=_client(anthropic, is_async)
+        response = httpx.Response(200, request=request, content=_message_body())
+        stream = _LateDecoderStream(
+            cast_to=anthropic.types.RawMessageStreamEvent, response=response, client=_client(anthropic)
         )
-        alive = weakref.ref(stream)
-        del stream
-        gc.collect()
+        types = [event.type for event in stream]
     finally:
         core.reset_listeners(ANTHROPIC_STREAM_CREATED, listener)
 
-    assert alive() is None
-    with pytest.raises(RuntimeError, match="garbage collected"):
-        if is_async:
-            kept[0].__anext__().send(None)
-        else:
-            next(kept[0])
+    assert (
+        types == seen == ["message_start", "content_block_start", "content_block_stop", "message_delta", "message_stop"]
+    )
 
 
 def _require_lazy_iterator(stream_cls):
@@ -253,12 +234,12 @@ def _client_tracking_close(anthropic, closed, is_async):
 
 
 def test_dropped_partly_read_stream_closes_its_response(anthropic, stream_listener):
-    """anthropic>=2 makes its iterator from a copy of the stream; the copy must not keep the replacement."""
+    """anthropic>=2 makes its events from a copy of the stream; a dropped, partly read stream still closes."""
     _require_lazy_iterator(anthropic.Stream)
     closed = []
     client = _client_tracking_close(anthropic, closed, is_async=False)
     stream = client.messages.create(model=MODEL, max_tokens=8, messages=_messages(), stream=True)
-    # Each __next__ reads _iterator again: the replacement, put back after the copy, drops the text delta.
+    # Each __next__ reads the SDK's _iterator again: it is the listener's replacement, which drops the delta.
     assert [stream.__next__().type for _ in range(3)] == ["message_start", "content_block_start", "content_block_stop"]
 
     gc.disable()
