@@ -1,20 +1,25 @@
 import logging
 import os
 import re
-from typing import TYPE_CHECKING
+from typing import Any
+from typing import Protocol
+from typing import Union
 
-
-if TYPE_CHECKING:
-    from ddtrace.internal.telemetry.writer import TelemetryWriter
 
 # The lookbehind keeps sub() linear on long whitespace runs; the output is unchanged.
 _SKIPPED_SUFFIX = re.compile(r"(?<!\s)\s*\[\d+ skipped\]$")
 
 
+# Structurally typed to avoid importing TelemetryWriter, which would create a
+# circular import (writer imports DDTelemetryErrorHandler from this module).
+class _TelemetryErrorWriter(Protocol):
+    def add_error_log(self, msg: str, exc: Union[BaseException, tuple[Any, ...], None]) -> None: ...
+
+
 class DDTelemetryErrorHandler(logging.Handler):
     CWD = os.getcwd()
 
-    def __init__(self, telemetry_writer: TelemetryWriter) -> None:
+    def __init__(self, telemetry_writer: _TelemetryErrorWriter) -> None:
         self.telemetry_writer = telemetry_writer
         super().__init__()
 
