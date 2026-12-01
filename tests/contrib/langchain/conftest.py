@@ -1,5 +1,6 @@
 import importlib
 import os
+import sys
 from unittest import mock
 
 import pytest
@@ -22,9 +23,10 @@ def _clear_langchain_openai_http_client_cache():
     raises "Event loop is closed".
     """
     yield
-    try:
-        from langchain_openai.chat_models import _client_utils
-    except ImportError:
+    # Never import langchain_openai here: it must first be imported after the langchain_core fixture
+    # patches Embeddings.__init_subclass__, or OpenAIEmbeddings is left unpatched.
+    _client_utils = sys.modules.get("langchain_openai.chat_models._client_utils")
+    if _client_utils is None:
         return
     for name in ("_cached_sync_httpx_client", "_cached_async_httpx_client"):
         cached = getattr(_client_utils, name, None)

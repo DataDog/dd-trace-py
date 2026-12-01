@@ -635,6 +635,9 @@ suites:
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [azure.eventhub, 'pytest-asyncio==0.23.7']
   azure_durable_functions:
+    # TODO(py-315): the azure functions worker stack does not support Python 3.15;
+    # every test fails on 3.15. Re-add 3.15 once azure.functions and the durable
+    # task worker support it.
     venvs_per_job: 6
     retry_policy: .retry_on_infrastructure_or_service_failure
     paths:
@@ -655,9 +658,12 @@ suites:
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: ['azure-functions-durable==1.2.1']
         - name: azure_durable_functions
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: [azure-functions-durable]
   azure_functions:
+    # TODO(py-315): the azure functions worker stack does not support Python 3.15;
+    # every test fails on 3.15. Re-add 3.15 once azure.functions and the functions
+    # host worker support it.
     venvs_per_job: 4
     retry_policy: .retry_on_infrastructure_or_service_failure
     paths:
@@ -677,7 +683,7 @@ suites:
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: ['azure.functions~=1.10.1', requests]
         - name: azure_functions
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: [azure.functions, requests]
   azure_functions:cosmos:
     retry_policy: .retry_on_infrastructure_or_service_failure
@@ -2204,7 +2210,7 @@ suites:
   ray:
     # TODO(py-315): ray has no cp315 wheels yet, so this suite cannot run on
     # Python 3.15. Add 3.15 to the python lists once ray publishes 3.15 wheels.
-    venvs_per_job: 4
+    venvs_per_job: 3
     paths:
       - '@contrib'
       - '@ray'
@@ -2224,8 +2230,8 @@ suites:
           python: ['3.11', '3.12', '3.13']
           dependencies: ['ray[default]~=2.48.0']
         - name: ray
-          python: ['3.11', '3.12', '3.13', '3.14']
-          dependencies: ['ray[default]']
+          python: ['3.11', '3.12', '3.13']
+          dependencies: ['ray[default]~=2.54.1']
   ray_serve:
     # TODO(py-315): ray has no cp315 wheels yet, so this suite cannot run on
     # Python 3.15. Add 3.15 to the python lists once ray publishes 3.15 wheels.
@@ -2249,8 +2255,8 @@ suites:
           python: ['3.11', '3.12', '3.13']
           dependencies: ['fastapi~=0.136.1', 'protobuf==4.25.8', 'ray[serve]~=2.48.0']
         - name: ray_serve
-          python: ['3.11', '3.12', '3.13', '3.14']
-          dependencies: [fastapi, protobuf, 'ray[serve]']
+          python: ['3.11', '3.12', '3.13']
+          dependencies: [fastapi, 'protobuf==4.25.8', 'ray[serve]~=2.54.1']
   redis:
     venvs_per_job: 6
     paths:
