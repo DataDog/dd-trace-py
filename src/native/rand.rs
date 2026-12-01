@@ -5,7 +5,6 @@ use rand::{
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::sync::Once;
 use tracing::warn;
 
@@ -65,8 +64,9 @@ thread_local! {
     static RNG: RefCell<RngState> = const { RefCell::new(RngState::new()) };
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-static REGISTER_ATFORK: Once = Once::new();
+// Runs the one-time module initialization (environment read and, on Unix, the pthread_atfork
+// registration) exactly once per process, across subinterpreter re-initializations.
+static INIT: Once = Once::new();
 
 /// pthread_atfork child handler. Without a new seed, the child would continue the RNG
 /// sequence of the parent and generate the same trace and span IDs.
@@ -86,7 +86,7 @@ static REGISTER_ATFORK: Once = Once::new();
 /// threads have their own RNG, so their borrows don't matter. Only a native signal handler that
 /// forks could interrupt a borrow; try_borrow_mut then skips the reseed instead of panicking,
 /// which would abort in this extern "C" frame.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(unix)]
 extern "C" fn discard_after_fork() {
     let _ = RNG.try_with(|rng| {
         if let Ok(mut state) = rng.try_borrow_mut() {
@@ -255,7 +255,7 @@ mod tests {
         assert!(!values.is_empty());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(unix)]
     #[test]
     fn test_discard_after_fork_reseeds_on_next_draw() {
         with_secure_random(false, || {
@@ -268,7 +268,7 @@ mod tests {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(unix)]
     #[test]
     fn test_discard_after_fork_skips_a_borrowed_rng() {
         // seed() always fills this thread's RNG; rand64bits() would skip it while another test has
@@ -335,19 +335,22 @@ mod tests {
 /// bypass os.register_at_fork, such as uWSGI's, and runs before every Python after-fork hook,
 /// some of which generate IDs.
 pub fn register_rand(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    // Release store: any thread that subsequently does an Acquire load will see this value,
-    // even if it was created before module import.
-    SECURE_RANDOM.store(is_microvm_environment(), Ordering::Release);
-
     // Once: the module can be initialized more than once in a process (subinterpreters), and
-    // each pthread_atfork call would add another handler.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    REGISTER_ATFORK.call_once(|| {
-        // SAFETY: discard_after_fork is an extern "C" fn with no arguments, and stays loaded
-        // for the life of the process: CPython never unloads an extension module.
-        let result = unsafe { libc::pthread_atfork(None, None, Some(discard_after_fork)) };
-        if result != 0 {
-            warn!("failed to register the RNG fork handler (error {result}): child processes may repeat the IDs of their parent");
+    // each initialization must not re-read the environment (std::env::var is not thread-safe
+    // against a concurrent setenv) nor register another pthread_atfork handler.
+    INIT.call_once(|| {
+        // Release store: any thread that subsequently does an Acquire load will see this value,
+        // even if it was created before module import.
+        SECURE_RANDOM.store(is_microvm_environment(), Ordering::Release);
+
+        #[cfg(unix)]
+        {
+            // SAFETY: discard_after_fork is an extern "C" fn with no arguments, and stays loaded
+            // for the life of the process: CPython never unloads an extension module.
+            let result = unsafe { libc::pthread_atfork(None, None, Some(discard_after_fork)) };
+            if result != 0 {
+                warn!("failed to register the RNG fork handler (error {result}): child processes may repeat the IDs of their parent");
+            }
         }
     });
 
