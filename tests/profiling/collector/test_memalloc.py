@@ -5,7 +5,9 @@ import gc
 import inspect
 import os
 from pathlib import Path
+import signal
 import struct
+import subprocess
 import sys
 import threading
 from tracemalloc import Statistic
@@ -23,6 +25,7 @@ from ddtrace.internal.settings.profiling import ProfilingConfig
 from ddtrace.internal.settings.profiling import _derive_default_heap_sample_size  # type: ignore[attr-defined]
 from ddtrace.profiling.collector import memalloc
 from tests.profiling.collector import pprof_utils
+from tests.subprocesstest import PythonProcess
 
 
 if TYPE_CHECKING:
@@ -1226,6 +1229,106 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
     for mem_domain_enabled in mem_domain_cycles:
         _memalloc.start(1, 1, mem_domain_enabled)
         _memalloc.stop()
+
+
+# Known bug: tracemalloc.start() saves the OBJ allocator in place, which is memalloc's hook, and tracemalloc.stop()
+# installs it again. memalloc_stop() has set g_saved_alloc_pub to NULL in between, so memalloc_alloc() and
+# memalloc_realloc() return NULL and memalloc_free() drops every free: all Python code that allocates raises
+# MemoryError for the rest of the process.
+# When fixed, delete this comment and the xfail marker, and make the os._exit(78) below fail the test instead.
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),  # only the pytest.xfail() or exit 78 below counts; any other failure is a real failure
+    reason="memalloc hooks that tracemalloc reinstalls after _memalloc.stop() fail every allocation",
+)
+@pytest.mark.subprocess(err=None)
+def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
+    """Allocations must keep working when tracemalloc stops after memalloc and restores memalloc's hooks.
+
+    The child cannot allocate when this fails, so it reports with a preallocated message and os._exit(78), which
+    the subprocess marker turns into pytest.xfail(), and which also skips interpreter finalization.
+    """
+    import os
+    import tracemalloc
+
+    from ddtrace.profiling.collector import _memalloc
+
+    failure = b"bytes(1000) raised MemoryError after _memalloc.stop() and then tracemalloc.stop()\n"
+    _memalloc.start(32, 512, False)
+    tracemalloc.start()
+    _memalloc.stop()
+    tracemalloc.stop()
+    try:
+        bytes(1000)
+    except MemoryError:
+        os.write(1, failure)
+        os._exit(78)
+
+
+# Known bug: memalloc_stop() writes the allocator that memalloc_start() saved back into the OBJ domain without
+# checking that its own hook is still the one installed. When tracemalloc started in between, this removes
+# tracemalloc's hook: tracemalloc.is_tracing() stays True, but new objects and their frees are no longer traced.
+# When fixed, delete this comment and the xfail marker, and make the exit status 78 below fail the test instead.
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),  # only the pytest.xfail() or exit 78 below counts; any other failure is a real failure
+    reason="_memalloc.stop() overwrites tracemalloc's OBJ hook, so tracemalloc stops tracing new objects",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_stop_keeps_tracemalloc_tracing() -> None:
+    """tracemalloc started after memalloc must keep tracing new objects once memalloc stops."""
+    import os
+    import tracemalloc
+
+    from ddtrace.profiling.collector import _memalloc
+
+    _memalloc.start(32, 512, False)
+    tracemalloc.start()
+    _memalloc.stop()
+
+    before = tracemalloc.get_traced_memory()[0]
+    objects = [bytes(200) for _ in range(100_000)]
+    traced = tracemalloc.get_traced_memory()[0] - before
+    print(f"tracemalloc traced {traced} bytes for {len(objects)} new bytes(200) objects", flush=True)
+    # Leave without finalizing: tracemalloc would reinstall memalloc's stopped hooks when it shuts down,
+    # which is the bug test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks covers.
+    os._exit(0 if traced >= 200 * len(objects) else 78)
+
+
+# Known bug: memalloc_start() saves whatever OBJ allocator is installed and never checks that it is not its own
+# hook. After tracemalloc restored memalloc's stopped hooks it is, so the next allocation recurses until the stack
+# overflows (SIGSEGV) and the next free loops forever with the GIL held. This is separate from the stopped hooks
+# failing allocations: tracemalloc.stop() still reinstalls memalloc's hook once those forward allocations again.
+# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() calls below into failures.
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),  # only the pytest.xfail() calls below count; any other failure is a real failure
+    reason="_memalloc.start() saves memalloc's own reinstalled hooks as the allocator to call, and recurses",
+)
+def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(python_process: PythonProcess) -> None:
+    """Restarting memalloc after tracemalloc restored memalloc's stopped hooks must leave a working process."""
+    code = (
+        "import tracemalloc\n"
+        "from ddtrace.profiling.collector import _memalloc\n"
+        "_memalloc.start(32, 512, False)\n"
+        "tracemalloc.start()\n"
+        "_memalloc.stop()\n"
+        "tracemalloc.stop()\n"
+        "_memalloc.start(32, 512, False)\n"
+        "objects = [bytes(100) for _ in range(1000)]\n"
+        "del objects\n"
+        "_memalloc.stop()\n"
+    )
+    try:
+        # A healthy child exits in well under a second.
+        result = python_process(code, timeout=5)
+    except subprocess.TimeoutExpired:
+        pytest.xfail("the process hung for 5 s after memalloc restarted, and was killed")
+    if result.returncode == -signal.SIGSEGV:
+        pytest.xfail("the process crashed with SIGSEGV after memalloc restarted")
+    assert result.returncode == 0, (
+        f"the process exited with {result.returncode} after memalloc restarted: {result.stderr[-2000:]!r}"
+    )
 
 
 def test_heap_stress() -> None:
