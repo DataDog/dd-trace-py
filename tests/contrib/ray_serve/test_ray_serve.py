@@ -28,14 +28,17 @@ RAY_SNAPSHOT_IGNORES = [
     "meta.http.useragent",
 ]
 
+# ProxyRouter.match_route_pattern, which gives templated routes such as /name/{name}, exists in
+# Ray 2.52 and later. Older versions fall back to the route prefix.
 RAY_SERVE_SNAPSHOT_VARIANTS = {
-    "ray_2_47": parse_version(ray.__version__) < (2, 48),
-    "ray_2_47_plus": parse_version(ray.__version__) >= (2, 48),
+    "ray_pre_2_52": parse_version(ray.__version__) < (2, 52),
+    "ray_2_52_plus": parse_version(ray.__version__) >= (2, 52),
 }
 
 
-@pytest.fixture(scope="module", autouse=True)
-def ray_runtime():
+# Start fresh workers inside each snapshot so they inherit its token.
+@pytest.fixture(autouse=True)
+def ray_runtime(snapshot):
     ray.init(
         ignore_reinit_error=True,
         _tracing_startup_hook="ddtrace.contrib.ray:setup_tracing",
@@ -52,7 +55,7 @@ def ray_runtime():
 
 
 class TestRawServeApp:
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def raw_serve_app(self):
         @serve.deployment
         class ClassDeployment:
@@ -119,7 +122,7 @@ class TestRawServeApp:
 
 
 class TestFastAPIServeApp:
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def fastapi_serve_app(self):
         app = FastAPI()
 
@@ -148,6 +151,7 @@ class TestFastAPIServeApp:
         serve.shutdown()
 
     @pytest.mark.snapshot(ignores=RAY_SNAPSHOT_IGNORES, variants=RAY_SERVE_SNAPSHOT_VARIANTS)
+    @pytest.mark.no_getattr_patch()
     def test_fastapi_name_path(self, fastapi_serve_app):
         """This test needs a variant because resource name for proxy_request span
         is different between ray versions
@@ -161,7 +165,7 @@ class TestFastAPIServeApp:
 
 
 class TestGrpcServeApp:
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def grpc_serve_app(self):
         @serve.deployment
         class TraceIDDeployment:
@@ -184,6 +188,7 @@ class TestGrpcServeApp:
         serve.shutdown()
 
     @pytest.mark.snapshot(ignores=RAY_SNAPSHOT_IGNORES)
+    @pytest.mark.no_getattr_patch()
     def test_grpc_context_propagation(self, grpc_serve_app):
         with tracer.trace("test.grpc_parent") as _:
             channel = grpc.insecure_channel(grpc_serve_app)

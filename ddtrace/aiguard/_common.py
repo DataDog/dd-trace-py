@@ -7,10 +7,12 @@ respective ``_openai`` / ``_anthropic`` modules.
 
 from collections.abc import Mapping
 from typing import Any
+from typing import Optional
 
 from ddtrace.aiguard._api_client import AIGuardAbortError
 from ddtrace.aiguard._api_client import AIGuardClient
 from ddtrace.aiguard._api_client import Evaluation
+from ddtrace.aiguard._api_client import MCPServer
 from ddtrace.aiguard._api_client import Message
 from ddtrace.aiguard._api_client import Options
 from ddtrace.aiguard._constants import AI_GUARD
@@ -27,6 +29,36 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
     if isinstance(obj, Mapping):
         return obj.get(key, default)
     return getattr(obj, key, default)
+
+
+def _init_sdk_abort_error(
+    error: Any,
+    action: str,
+    reason: str,
+    tags: Any,
+    sds: Any,
+    tag_probs: Any,
+) -> None:
+    error.action = action
+    error.reason = reason
+    error.tags = tags
+    error.sds = sds or []
+    error.tag_probs = tag_probs
+
+    message = f"AIGuardAbortError(action='{action}', reason='{reason}', tags='{tags}')"
+    # The SDK initializer's super() chain would reach AIGuardAbortError without
+    # a reason. Set the SDK fields directly. AI Guard blocked the request, so
+    # there are no SDK request, response, or request ID values.
+    error.message = message
+    error.request = None
+    error.body = {"action": action, "reason": reason, "source": "datadog_ai_guard"}
+    error.code = "ai_guard_block"
+    error.param = None
+    error.type = "ai_guard_abort"
+    error.response = None
+    error.status_code = 422
+    error.request_id = None
+    Exception.__init__(error, message)
 
 
 def wrap_abort_error(cause: AIGuardAbortError, compound_cls: type[AIGuardAbortError]) -> AIGuardAbortError:
@@ -49,7 +81,12 @@ def wrap_abort_error(cause: AIGuardAbortError, compound_cls: type[AIGuardAbortEr
     return wrapped
 
 
-def evaluate_auto(client: AIGuardClient, messages: list[Message], integration: str) -> Evaluation:
+def evaluate_auto(
+    client: AIGuardClient,
+    messages: list[Message],
+    integration: str,
+    mcp_servers: Optional[list[MCPServer]] = None,
+) -> Evaluation:
     """Evaluate messages on behalf of an auto-instrumented AI package.
 
     Every provider listener shares one policy -- block per DD_AI_GUARD_BLOCK, report the call
@@ -60,4 +97,5 @@ def evaluate_auto(client: AIGuardClient, messages: list[Message], integration: s
         Options(block=aiguard_config._ai_guard_block),
         source=AI_GUARD.SOURCE_AUTO,
         integration=integration,
+        mcp_servers=mcp_servers,
     )

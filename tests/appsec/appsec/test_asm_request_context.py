@@ -3,8 +3,8 @@ import logging
 import pytest
 
 from ddtrace.appsec import _asm_request_context
-from ddtrace.appsec._iast_context import _is_iast_taint_source_enabled
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.security._taint_sources import _is_iast_taint_source_enabled
 from ddtrace.internal.settings.asm import config as asm_config
 from tests.appsec.utils import asm_context
 from tests.utils import override_global_config
@@ -33,7 +33,7 @@ def test_iast_source_suppression_does_not_import_iast():
     import sys
 
     from ddtrace.appsec import _asm_request_context
-    from ddtrace.appsec._iast_context import _is_iast_taint_source_enabled
+    from ddtrace.internal.security._taint_sources import _is_iast_taint_source_enabled
     from ddtrace.internal.settings.asm import config as asm_config
 
     assert "ddtrace.appsec._iast" not in sys.modules
@@ -124,6 +124,41 @@ def test_set_get_headers_case_sensitive():
         assert _asm_request_context.get_headers_case_sensitive()
         _asm_request_context.set_headers_case_sensitive(False)
         assert not _asm_request_context.get_headers_case_sensitive()
+
+
+@pytest.mark.parametrize(
+    "accept,expected",
+    [
+        ("", False),
+        ("text/html", True),
+        ("application/json", False),
+        ("text/*", True),
+        ("text/html;q=0.1, application/json;q=0.9", False),
+        ("text/html;q=0.9, application/json;q=0.1", True),
+        # RFC 9110 allows optional whitespace around ";" before the weight
+        ("application/json; q=0.1, text/html", True),
+        ("text/html; q=0.9, application/json; q=0.1", True),
+        ("text/html ;q=0.1, application/json", False),
+        # the weight follows any other media type parameters
+        ("text/html;level=1;q=0.1, application/json;q=0.5", False),
+        ("application/json;charset=utf-8;q=0.1, text/html", True),
+        # the weight parameter name is case-insensitive
+        ("application/json;Q=0.1, text/html", True),
+        # invalid q values fall back to the default weight
+        ("application/json;q=2, text/html;q=0.5", False),
+        ("application/json;q=0.5foo, text/html;q=0.5", False),
+        # irrelevant media ranges with parameters do not interfere
+        ("image/png;a=1;q=0.9, text/html;q=0.5, application/json;q=0.1", True),
+        # semicolons, commas, and escapes inside quoted parameter values are ignored
+        ('text/html;profile="urn:example;q=0;v=1", application/json;q=0.5', True),
+        ('text/html;profile="urn:example;q=0;v=1";q=0.1, application/json;q=0.5', False),
+        ('text/html;profile="a,b;q=0";q=0.1, application/json;q=0.5', False),
+        ('text/html;profile="a\\";q=0;b";q=0.9, application/json;q=0.5', True),
+        ('text/html;profile="a\\\\";q=0.1, application/json;q=0.5', False),
+    ],
+)
+def test_use_html_accept_weights(accept, expected):
+    assert _asm_request_context._use_html({"Accept": accept}) is expected
 
 
 def test_asm_request_context_manager():

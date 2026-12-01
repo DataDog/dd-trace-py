@@ -4,6 +4,7 @@ from typing import Any
 from ddtrace.contrib.internal.asyncio import _context_switch
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.internal import core
+from ddtrace.internal._context_watcher import PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils import set_argument_value
 from ddtrace.internal.wrapping import unwrap
@@ -38,6 +39,19 @@ def unpatch():
     unwrap(asyncio.BaseEventLoop.create_task, _wrapped_create_task)
     _context_switch.uninstall()
     asyncio._datadog_patch = False
+
+
+def _install_when_listeners_change() -> None:
+    # The OTel thread context product can register its listeners after this integration
+    # was patched: uWSGI masters patch in the master process, while the products start in
+    # the workers only. install() re-checks, so this is a no-op when publication is not
+    # needed. Gated on the patch flag: the retry serves the patch the integration was
+    # asked for, not a request of its own.
+    if getattr(asyncio, "_datadog_patch", False):
+        _context_switch.install()
+
+
+core.on(PYTHON_CONTEXT_SWITCH_LISTENERS_CHANGED, _install_when_listeners_change)
 
 
 def _wrapped_create_task(wrapped, args, kwargs):
