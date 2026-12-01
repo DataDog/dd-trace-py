@@ -38,7 +38,7 @@ def ensure_config_registered() -> None:
     """
     if "google_cloud_pubsub" in config._integration_configs:
         return
-    config._add(
+    config._add(  # type: ignore[no-untyped-call]
         "google_cloud_pubsub",
         dict(
             distributed_tracing_enabled=asbool(_get_config("DD_GOOGLE_CLOUD_PUBSUB_PROPAGATION_ENABLED", default=True)),

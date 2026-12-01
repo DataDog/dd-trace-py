@@ -37,7 +37,7 @@ class PythonDetector:
         # - Match /python, /python3, /python3.7, etc.
         self.pattern = re.compile(r"(^|/)(?!.*\.py$)(" + re.escape("python") + r"(\d+(\.\d+)?)?$)")
 
-    def detect(self, args: list[str], skip_args_preceded_by_flags=True) -> Optional[ServiceMetadata]:
+    def detect(self, args: list[str], skip_args_preceded_by_flags: bool = True) -> Optional[ServiceMetadata]:
         """
         Detects and returns service metadata based on the provided list of arguments.
 

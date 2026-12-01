@@ -1,3 +1,6 @@
+from types import ModuleType
+from typing import Any
+
 from ddtrace.appsec._iast._logs import iast_compiling_debug_log
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.asm import config as asm_config
@@ -10,7 +13,7 @@ log = get_logger(__name__)
 IS_IAST_ENABLED = asm_config._iast_enabled
 
 
-def _exec_iast_patched_module(module_watchdog, module):
+def _exec_iast_patched_module(module_watchdog: Any, module: ModuleType) -> None:
     """Execute a Python module with IAST (Interactive Application Security Testing) instrumentation.
 
     This function performs dynamic code transformation using AST (Abstract Syntax Tree) patching

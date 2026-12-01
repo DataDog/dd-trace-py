@@ -1,7 +1,11 @@
 import logging
 import os
 import re
+from typing import TYPE_CHECKING
 
+
+if TYPE_CHECKING:
+    from ddtrace.internal.telemetry.writer import TelemetryWriter
 
 # The lookbehind keeps sub() linear on long whitespace runs; the output is unchanged.
 _SKIPPED_SUFFIX = re.compile(r"(?<!\s)\s*\[\d+ skipped\]$")
@@ -10,7 +14,7 @@ _SKIPPED_SUFFIX = re.compile(r"(?<!\s)\s*\[\d+ skipped\]$")
 class DDTelemetryErrorHandler(logging.Handler):
     CWD = os.getcwd()
 
-    def __init__(self, telemetry_writer):
+    def __init__(self, telemetry_writer: TelemetryWriter) -> None:
         self.telemetry_writer = telemetry_writer
         super().__init__()
 

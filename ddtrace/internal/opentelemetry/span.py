@@ -116,7 +116,7 @@ _OTelDatadogMapping = {
 }
 
 
-class Span(OtelSpan):
+class Span(OtelSpan):  # type: ignore[misc]
     """Initializes an OpenTelemetry compatible shim for a Datadog span
 
     TODO: Add mapping table from otel to datadog

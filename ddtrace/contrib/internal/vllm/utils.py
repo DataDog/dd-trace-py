@@ -5,6 +5,7 @@ from typing import Optional
 from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.trace import Context
 from ddtrace.trace import Span
+from ddtrace.trace import Tracer
 
 from ._constants import METRIC_LATENCY_DECODE
 from ._constants import METRIC_LATENCY_INFERENCE
@@ -35,7 +36,7 @@ def set_latency_metrics(span: Span, latency_metrics: Optional[LatencyMetrics]) -
             span._set_attribute(tag_name, value)
 
 
-def inject_trace_context(tracer, trace_headers: Optional[dict[str, str]]) -> dict[str, str]:
+def inject_trace_context(tracer: Tracer, trace_headers: Optional[dict[str, str]]) -> dict[str, str]:
     """Inject current trace context into headers for propagation."""
     headers = dict(trace_headers) if trace_headers else {}
 

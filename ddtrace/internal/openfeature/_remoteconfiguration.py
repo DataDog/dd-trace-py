@@ -46,7 +46,9 @@ class FeatureFlagCallback(RCCallback):
         """
         for payload in payloads:
             if payload.metadata is None:
-                log.debug("Ignoring invalid FFE payload with no metadata, path: %s", payload.path)
+                # Defensive: payload.metadata is typed non-optional, but remote
+                # config data comes from untrusted JSON.
+                log.debug("Ignoring invalid FFE payload with no metadata, path: %s", payload.path)  # type: ignore[unreachable]
                 continue
 
             log.debug("Received FFE config payload: %s", payload.metadata.id)

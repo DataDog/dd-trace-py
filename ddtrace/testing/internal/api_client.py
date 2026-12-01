@@ -201,20 +201,23 @@ class APIClient:
                         for test in tests:
                             known_test_ids.add(TestRef(suite_ref, test))
 
-                page_info = attributes.get("page_info")
-                if not page_info:
+                # Reuse a distinct name: the request-side page_info above is a
+                # dict, so shadowing it here would hide this defensive check from
+                # the type checker.
+                response_page_info = attributes.get("page_info")
+                if not response_page_info:
                     break
-                if not isinstance(page_info, dict):
+                if not isinstance(response_page_info, dict):
                     log.warning("Known tests response page_info is not a dict")
                     telemetry.record_error(ErrorType.BAD_JSON)
                     self.configuration_errors[TestTag.LIBRARY_CONFIGURATION_ERROR_KNOWN_TESTS] = "true"
                     return set()
 
-                has_next = page_info.get("has_next")
+                has_next = response_page_info.get("has_next")
                 if not has_next:
                     break
 
-                page_state = page_info.get("cursor")
+                page_state = response_page_info.get("cursor")
                 if not page_state:
                     log.warning("Known tests response missing pagination cursor on page %d", page_number + 1)
                     telemetry.record_error(ErrorType.BAD_JSON)
