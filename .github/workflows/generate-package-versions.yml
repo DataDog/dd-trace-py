@@ -9,10 +9,16 @@ on:
         default: false
   schedule:
     - cron: "0 0 * * *" # daily at midnight: lock every outdated package into the batch PR
-  status: # the batch PR's GitLab pipeline finished: drop failed packages from it
+  status: # a GitLab check of the batch PR finished: once the last one has, drop failed packages from it
 
 concurrency:
-  group: generate-package-versions
+  # Runs never overlap. Status events of other branches get their own group so that, being skipped by the
+  # job condition below, they cannot replace the queued run of a batch PR check.
+  group: >-
+    ${{ (github.event_name != 'status' || (
+          startsWith(github.event.context, 'dd-gitlab/') &&
+          contains(github.event.branches.*.name, 'upgrade-latest-all-versions')))
+        && 'generate-package-versions' || format('generate-package-versions-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
@@ -21,7 +27,7 @@ jobs:
     if: >-
       (github.event_name != 'schedule' || github.event.repository.fork == false) &&
       (github.event_name != 'status' || (
-        github.event.context == 'dd-gitlab/default-pipeline' &&
+        startsWith(github.event.context, 'dd-gitlab/') &&
         github.event.state != 'pending' &&
         contains(github.event.branches.*.name, 'upgrade-latest-all-versions')))
     runs-on: ubuntu-22.04
