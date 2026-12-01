@@ -4,6 +4,7 @@ import os
 import sys
 import sysconfig
 import threading
+import time
 from typing import Any
 from typing import Optional
 from unittest import mock
@@ -19,6 +20,7 @@ from ddtrace.internal.telemetry.constants import TELEMETRY_APM_PRODUCT
 from ddtrace.internal.telemetry.constants import TELEMETRY_LOG_LEVEL
 from ddtrace.internal.telemetry.data import get_application
 from ddtrace.internal.telemetry.data import get_host_info
+from ddtrace.internal.telemetry.logging import _SKIPPED_SUFFIX
 import ddtrace.internal.telemetry.writer as telemetry_writer_module
 from ddtrace.internal.telemetry.writer import TelemetryWriter
 from ddtrace.internal.telemetry.writer import get_runtime_id
@@ -2138,6 +2140,24 @@ def test_error_log_handler_strips_skipped_suffix(mock_time, telemetry_writer, te
     logs = log_events[0]["payload"]["logs"]
     assert len(logs) == 1
     assert logs[0]["message"] == "Normal error message [something]"
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        ("Error message \t [3 skipped]", "Error message"),
+        ("Error message[3 skipped]\n", "Error message\n"),
+        ("Error [3 skipped] later", "Error [3 skipped] later"),
+    ],
+)
+def test_skipped_suffix(message, expected):
+    assert _SKIPPED_SUFFIX.sub("", message) == expected
+
+
+def test_skipped_suffix_takes_linear_time():
+    start = time.perf_counter()
+    _SKIPPED_SUFFIX.sub("", " " * 40_000 + "x")
+    assert time.perf_counter() - start < 1
 
 
 @pytest.mark.parametrize(
