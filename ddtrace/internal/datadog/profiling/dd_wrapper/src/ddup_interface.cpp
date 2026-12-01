@@ -137,10 +137,16 @@ std::string
 ddup_collect_stats_json()
 {
     // Returns the stats JSON captured at the last upload swap boundary.
-    // This is set inside ddup_upload() after UploaderBuilder::build() swaps
-    // the ProfilerStats, so it reflects the exact stats for the completed period
-    // with no gap between read and reset.
-    return Datadog::ProfilerState::get().last_upload_stats_json;
+    // The writer (ddup_upload) holds upload_lock while modifying
+    // last_upload_stats_json, so we must synchronize. Use try_to_lock
+    // to avoid blocking the Python caller (who holds the GIL) while
+    // an upload is in progress.
+    auto& state = Datadog::ProfilerState::get();
+    std::unique_lock<std::mutex> lock(state.upload_lock, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return {};
+    }
+    return state.last_upload_stats_json;
 }
 
 // Pass by value is intentional: the map may be modified concurrently by other threads,
