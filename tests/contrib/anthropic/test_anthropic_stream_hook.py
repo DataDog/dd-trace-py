@@ -1,5 +1,6 @@
 """The anthropic.stream.created hook on the event source of the SDK streams."""
 
+import asyncio
 from functools import cached_property
 import gc
 import json
@@ -192,8 +193,7 @@ def _keep_replaced_iterator(kept, is_async):
 def test_replaced_iterator_does_not_keep_the_stream_alive(anthropic, is_async):
     """With a lazy SDK iterator (anthropic>=2), a kept replacement still lets the stream be collected."""
     stream_cls = anthropic.AsyncStream if is_async else anthropic.Stream
-    if not isinstance(getattr(stream_cls, "_iterator", None), cached_property):
-        pytest.skip("this SDK sets the stream iterator in __init__")
+    _require_lazy_iterator(stream_cls)
     httpx = _httpx(anthropic)
     kept = []
     listener = _keep_replaced_iterator(kept, is_async)
@@ -215,3 +215,75 @@ def test_replaced_iterator_does_not_keep_the_stream_alive(anthropic, is_async):
             kept[0].__anext__().send(None)
         else:
             next(kept[0])
+
+
+def _require_lazy_iterator(stream_cls):
+    if not isinstance(getattr(stream_cls, "_iterator", None), cached_property):
+        pytest.skip("this SDK sets the stream iterator in __init__")
+
+
+def _client_tracking_close(anthropic, closed, is_async):
+    """A client whose streamed response body records when it is closed, one SSE event per chunk."""
+    httpx = _httpx(anthropic)
+    chunks = [event + b"\n\n" for event in _message_body().split(b"\n\n") if event]
+
+    class Body(httpx.SyncByteStream):
+        def __iter__(self):
+            yield from chunks
+
+        def close(self):
+            closed.append("closed")
+
+    class AsyncBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for chunk in chunks:
+                yield chunk
+
+        async def aclose(self):
+            closed.append("closed")
+
+    def handler(request):
+        body = AsyncBody() if is_async else Body()
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=body)
+
+    transport = httpx.MockTransport(handler)
+    if is_async:
+        return anthropic.AsyncAnthropic(api_key="<not-a-real-key>", http_client=httpx.AsyncClient(transport=transport))
+    return anthropic.Anthropic(api_key="<not-a-real-key>", http_client=httpx.Client(transport=transport))
+
+
+def test_dropped_partly_read_stream_closes_its_response(anthropic, stream_listener):
+    """anthropic>=2 makes its iterator from a copy of the stream; the copy must not keep the replacement."""
+    _require_lazy_iterator(anthropic.Stream)
+    closed = []
+    client = _client_tracking_close(anthropic, closed, is_async=False)
+    stream = client.messages.create(model=MODEL, max_tokens=8, messages=_messages(), stream=True)
+    # Each __next__ reads _iterator again: the replacement, put back after the copy, drops the text delta.
+    assert [stream.__next__().type for _ in range(3)] == ["message_start", "content_block_start", "content_block_stop"]
+
+    gc.disable()
+    try:
+        del stream
+        assert closed == ["closed"]
+    finally:
+        gc.enable()
+
+
+@pytest.mark.asyncio
+async def test_async_dropped_partly_read_stream_closes_its_response(anthropic, stream_listener):
+    _require_lazy_iterator(anthropic.AsyncStream)
+    closed = []
+    client = _client_tracking_close(anthropic, closed, is_async=True)
+    stream = await client.messages.create(model=MODEL, max_tokens=8, messages=_messages(), stream=True)
+    events = [(await stream.__anext__()).type for _ in range(3)]
+    assert events == ["message_start", "content_block_start", "content_block_stop"]
+
+    gc.disable()
+    try:
+        del stream
+        # The event loop closes dropped async generators in tasks of its own.
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert closed == ["closed"]
+    finally:
+        gc.enable()

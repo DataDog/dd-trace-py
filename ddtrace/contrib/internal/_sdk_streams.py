@@ -14,6 +14,7 @@ from ddtrace.internal import core
 
 ANTHROPIC_STREAM_CREATED = "anthropic.stream.created"
 OPENAI_STREAM_CREATED = "openai.stream.created"
+_MISSING = object()
 
 
 class StreamEvents:
@@ -85,7 +86,15 @@ def _event_source(instance: Any) -> Any:
         resolved = stream()
         if resolved is None:
             raise RuntimeError("the SDK stream was garbage collected before it was read")
-        return descriptor.func(resolved)
+        # The SDK builds its iterator from copy(self): a replacement copied along would form a cycle
+        # with the copy's generator, and a dropped stream would keep its response open until a GC.
+        state = vars(resolved)
+        replacement = state.pop("_iterator", _MISSING)
+        try:
+            return descriptor.func(resolved)
+        finally:
+            if replacement is not _MISSING:
+                state["_iterator"] = replacement
 
     return _LazyEvents(source)
 
