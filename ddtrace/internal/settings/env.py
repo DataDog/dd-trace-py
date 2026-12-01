@@ -8,47 +8,55 @@ All DD_*/_DD_*/OTEL_*/DATADOG_* environment variable accesses are validated
 against the registry in supported-configurations.json. Unregistered variables
 produce a debug log.
 
-Reads also honor ``CONFIGURATION_ALIASES`` from the registry: a read for a
+Reads also honor the registry's CONFIGURATION_ALIASES: a read for a
 canonical name falls back to its registered legacy aliases if the canonical
 is unset. Aliases registered here must be pure renames (same value space) —
-translations like OTEL→DD belong in ``_otel_remapper.py`` instead.
+translations like OTEL→DD belong in _otel_remapper.py instead.
 
 The registry also lists the sensitive configurations, whose values must never be reported (e.g. in telemetry).
-:func:`get_aliases`, :func:`is_sensitive` and :func:`is_reportable` expose aliases and sensitivity to other shared
-code.
+get_aliases, is_sensitive and is_reportable expose aliases and sensitivity to other shared code.
 
 This module does not import the registry at import time. The registry is resolved lazily, the first time a
 lookup needs it (validation, aliases or sensitivity), in this order of precedence:
 
-1. An explicit :func:`register_supported_configurations` call made before that first lookup. The first
-   registration wins; later calls, and the entry point, are ignored.
-2. The module named by the ``ddtrace_internal.supported_configurations`` entry point, which must provide
-   ``SUPPORTED_CONFIGURATIONS``, ``CONFIGURATION_ALIASES``, ``DEPRECATED_CONFIGURATIONS`` and
-   ``SENSITIVE_CONFIGURATIONS``. It is looked up once and cached. Providers are only loaded when they are
-   declared by a first-party ddtrace distribution and resolve into its module namespaces (the policy
-   :func:`ddtrace.internal.utils.entry_points.first_party_entry_points` applies to every internal group); other
-   providers are skipped with a warning. If no trusted provider is found, or it fails to load, one message is logged
-   and the registry stays unregistered.
+1. An explicit register_supported_configurations call made before that first lookup. The first registration
+   wins; later calls, and the entry point, are ignored.
+2. The module named by the ddtrace_internal.supported_configurations entry point, which must provide
+   SUPPORTED_CONFIGURATIONS, CONFIGURATION_ALIASES, DEPRECATED_CONFIGURATIONS and SENSITIVE_CONFIGURATIONS. It
+   is looked up once and cached. Providers are only loaded when they are declared by a first-party ddtrace
+   distribution and resolve into its module namespaces (the policy
+   ddtrace.internal.utils.entry_points.first_party_entry_points applies to every internal group); other providers
+   are skipped with a warning. If no trusted provider is found, or it fails to load, one message is logged and
+   the registry stays unregistered.
+
+The whole registry is installed with a single assignment, so a lookup sees either no registry or a complete one.
+No lock is held while it loads: first lookups that race in different threads, or in different greenlets of one
+thread, each run their own load and install the first complete registry, so every one of them sees it. The
+duplicate load is cheap, since the provider module is imported once and then cached in sys.modules. Only the
+loader's own lookups, made while the provider module imports, proceed unregistered: a contextvars flag tells them
+apart, and it is per execution context, so greenlets are told apart from each other exactly like threads, with
+or without gevent's monkey-patching.
 
 While unregistered, no key is validated (so nothing is logged), no aliases are applied, i.e. reads look up the
-exact key in ``os.environ``, and no configuration is known to be sensitive. Since that does not make them safe to
-report, :func:`is_reportable` fails closed: nothing is reportable without a registry.
+exact key in os.environ, and no configuration is known to be sensitive. Since that does not make them safe to
+report, is_reportable fails closed: nothing is reportable without a registry.
 
-The provider is found through installation metadata, so an environment without it — a source tree on ``sys.path``
+The provider is found through installation metadata, so an environment without it — a source tree on sys.path
 with no dist-info directories, or a bundle such as PyInstaller or a zipapp — provides no entry point and never
 registers a registry: aliases, validation and sensitivity silently do not apply.
 """
 
 from _thread import allocate_lock as _allocate_lock
-from _thread import get_ident as _get_ident
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import MutableMapping
 from collections.abc import Sequence
+import contextvars
 import logging
 import os
 from typing import Any
+from typing import NamedTuple
 from typing import Optional
 
 
@@ -57,38 +65,72 @@ from typing import Optional
 # get_logger() would create a circular import at module-load time.
 logger = logging.getLogger(__name__)
 
-_SUPPORTED_CONFIGURATIONS: Optional[frozenset[str]] = None
-_DEPRECATED_CONFIGURATIONS: frozenset[str] = frozenset()
-_CONFIGURATION_ALIASES: Mapping[str, Sequence[str]] = {}
-_ALIAS_TARGETS: frozenset[str] = frozenset()
-_SENSITIVE_CONFIGURATIONS: frozenset[str] = frozenset()
+
+class _Registry(NamedTuple):
+    """The installed supported-configurations registry. Immutable, so it is only ever replaced as a whole."""
+
+    supported: frozenset[str]
+    deprecated: frozenset[str]
+    aliases: Mapping[str, Sequence[str]]
+    # Every registered alias, so that validation accepts the legacy names too.
+    alias_targets: frozenset[str]
+    sensitive: frozenset[str]
+
+
+# None until a registry is installed. Readers take one snapshot of it per lookup, never a field from each of
+# two different registries.
+_registry: Optional[_Registry] = None
 _warned_keys: set[str] = set()
 
 ENTRY_POINT_GROUP = "ddtrace_internal.supported_configurations"
 # Set once the registry has been resolved (from an explicit registration or the entry point), even if that
-# found nothing, so that the entry point is looked up at most once.
+# found nothing, so that the entry point is looked up at most once per process in the common, uncontended case.
 _resolved = False
-# Serializes resolution: a concurrent first lookup waits until the registry is fully installed instead of
-# proceeding without aliases. The raw _thread lock (the unpatched C primitive ddtrace.internal.locks also
-# uses) is taken deliberately: gevent's monkey-patched threading.Lock must not be shared with ddtrace's real
-# threads, and this module loads before the logger, so it must not import anything that reaches the logger.
-_resolution_lock = _allocate_lock()
-# The thread currently inside _resolve, to tell re-entry (the registry module performing an env lookup while
-# it loads) from a concurrent caller: the former must proceed unregistered, the latter must wait.
-_resolving_thread: Optional[int] = None
+# Set while this execution context loads the registry, so that the loader's own lookups (the provider module
+# reads configuration as it imports) proceed unregistered instead of recursing into the load. A contextvars
+# flag, unlike an OS-thread ident, is per greenlet as well as per thread: a sibling greenlet of the loader runs
+# its own resolution and sees the complete registry. The resolution was once serialized by a raw lock held
+# across the whole load, which forced the guard onto the OS-thread ident (a sibling greenlet waiting on that
+# lock would have deadlocked its own thread) and made sibling greenlets read unregistered; see commit
+# ab6e9d4d54 for that trade-off, which installing the registry atomically, with no lock held across the load,
+# removes.
+_resolving: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ddtrace_internal_settings_env_resolving", default=False
+)
+# Makes the check-then-assign in _install atomic, so that the first registration wins deterministically over an
+# entry-point load in flight. The raw _thread lock (the unpatched C primitive ddtrace.internal.locks also uses)
+# is taken deliberately: gevent's monkey-patched threading.Lock must not be shared with ddtrace's real threads,
+# and this module loads before the logger, so it must not import anything that reaches the logger. It cannot
+# deadlock greenlets: it is held only across pure assignments, with no I/O, import or call that could switch to
+# another greenlet, so no other greenlet of the holding thread can run, let alone wait on it, while it is held.
+_install_lock = _allocate_lock()
 
 
-def _is_resolved() -> bool:
-    """Whether the registry was resolved (registered, or the entry point was consulted and found nothing)."""
-    # Read through a function so type checkers do not narrow the module global at the under-lock re-checks
-    # below: another thread may have resolved it while we waited for the lock.
-    return _resolved
+# A fork leaves only the forking thread in the child, so two pieces of resolution state can be stranded there.
+# The install lock is held by another thread if the fork lands inside its short install window, and the child's
+# next install would wait on it forever. And the context is copied across fork: a child forked from inside the
+# load inherits the flag set, and if it never returns into the loader's frame (a fork-started multiprocessing
+# child runs its target and exits), its lookups would proceed unregistered forever. Recreating the lock and
+# clearing the flag lets the child resolve; _resolved and _registry are inherited untouched, so a registry that
+# finished installing stays installed.
+def after_fork_in_child() -> None:
+    """Reset the resolution state in a forked child; idempotent, see the comments at the registration sites."""
+    global _install_lock
+    _install_lock = _allocate_lock()
+    _resolving.set(False)
 
 
-def _is_registered() -> bool:
-    """Whether a registry is installed."""
-    # Same as above: the global is re-read under the lock after another thread may have installed one.
-    return _SUPPORTED_CONFIGURATIONS is not None
+# Registered with the stdlib hook directly, not through ddtrace.internal.forksafe: the hazard window opens
+# with the first resolution, which can happen while ddtrace itself is still importing (the registry module
+# reads configuration as it loads), so the hook must exist from this module's import. And this module
+# loads before the logger: forksafe's imports reach the native and settings packages, which would both cycle
+# here and drag the native extension into the standalone future of this module. ddtrace.internal.entry_points
+# registers this same reset with forksafe's shared child-hook registry too (see there), so fork paths that run
+# ddtrace's hooks instead of os.fork — uWSGI spawns workers with a C-level fork — reset it as well. The reset
+# is idempotent, so an ordinary os.fork child that runs both is unaffected. Like forksafe, register only
+# where fork is.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=after_fork_in_child)
 
 
 def _load_entry_point_module(group: str) -> Any:
@@ -113,57 +155,61 @@ def _install(
     aliases: Mapping[str, Sequence[str]],
     deprecated: Iterable[str],
     sensitive: Iterable[str],
-) -> None:
-    global _SUPPORTED_CONFIGURATIONS, _DEPRECATED_CONFIGURATIONS, _CONFIGURATION_ALIASES, _ALIAS_TARGETS
-    global _SENSITIVE_CONFIGURATIONS
+) -> bool:
+    """Install the registry unless one is already installed; return whether this call installed it."""
+    global _registry
 
-    _DEPRECATED_CONFIGURATIONS = frozenset(deprecated)
-    _SENSITIVE_CONFIGURATIONS = frozenset(sensitive)
-    _CONFIGURATION_ALIASES = aliases
-    _ALIAS_TARGETS = frozenset(alias for names in aliases.values() for alias in names)
-    # Assigned last: it is the "registered" marker checked by _validate_key.
-    _SUPPORTED_CONFIGURATIONS = frozenset(supported)
+    # Built before taking the lock: iterating the inputs may run arbitrary code.
+    registry = _Registry(
+        supported=frozenset(supported),
+        deprecated=frozenset(deprecated),
+        aliases=aliases,
+        alias_targets=frozenset(alias for names in aliases.values() for alias in names),
+        sensitive=frozenset(sensitive),
+    )
+    with _install_lock:
+        if _registry is not None:
+            return False
+        _registry = registry
+        return True
 
 
 def _resolve() -> None:
     """Resolve the registry from the entry point, unless one is already registered. Never raises.
 
-    Concurrent first lookups wait on the lock until the registry is fully installed, so every caller sees
-    complete registry data (aliases, sensitivity). Re-entry from the loader itself — the registry module
-    performing an env lookup while it imports — returns immediately, unregistered, instead of deadlocking;
-    the outer call installs the registry before it returns.
+    No lock is held across the load: concurrent first lookups each load and install the registry, the first
+    install wins, and all of them see a complete registry. Re-entry from the loader itself, the provider module
+    performing an env lookup while it imports, returns immediately, unregistered, instead of recursing; the outer
+    call installs the registry before it returns.
     """
-    global _resolved, _resolving_thread
+    global _resolved
 
     if _resolved:
         return
-    if _resolving_thread == _get_ident():
-        # Re-entry from the load itself (e.g. the load triggers an env lookup).
+    if _resolving.get():
+        # This execution context is already loading the registry: the one it installs serves the next lookups.
         return
-    with _resolution_lock:
-        if _is_resolved():
-            # Another thread resolved the registry while we waited for the lock.
-            return
-        _resolving_thread = _get_ident()
-        try:
-            if _SUPPORTED_CONFIGURATIONS is None:
-                try:
-                    module = _load_entry_point_module(ENTRY_POINT_GROUP)
-                    if module is not None:
-                        _install(
-                            module.SUPPORTED_CONFIGURATIONS,
-                            module.CONFIGURATION_ALIASES,
-                            module.DEPRECATED_CONFIGURATIONS,
-                            module.SENSITIVE_CONFIGURATIONS,
-                        )
-                except Exception:
-                    logger.warning(
-                        "Could not load the supported configurations registry; configurations are not validated",
-                        exc_info=True,
+    token = _resolving.set(True)
+    try:
+        if _registry is None:
+            try:
+                module = _load_entry_point_module(ENTRY_POINT_GROUP)
+                if module is not None:
+                    # Skipped if a registration, or a concurrent resolution, installed a registry meanwhile.
+                    _install(
+                        module.SUPPORTED_CONFIGURATIONS,
+                        module.CONFIGURATION_ALIASES,
+                        module.DEPRECATED_CONFIGURATIONS,
+                        module.SENSITIVE_CONFIGURATIONS,
                     )
-        finally:
-            _resolving_thread = None
-            _resolved = True
+            except Exception:
+                logger.warning(
+                    "Could not load the supported configurations registry; configurations are not validated",
+                    exc_info=True,
+                )
+    finally:
+        _resolving.reset(token)
+        _resolved = True
 
 
 def register_supported_configurations(
@@ -182,32 +228,32 @@ def register_supported_configurations(
     """
     global _resolved
 
-    if _SUPPORTED_CONFIGURATIONS is not None:
+    if _registry is not None:
         return False
-    if _resolving_thread == _get_ident():
+    if _resolving.get():
         # Called from inside the entry-point load: the registry it is installing wins.
         return False
-    with _resolution_lock:
-        if _is_registered():
-            # Another thread installed a registry while we waited for the lock.
-            return False
-        _install(supported, aliases, deprecated, sensitive)
-        _resolved = True
-        return True
+    if not _install(supported, aliases, deprecated, sensitive):
+        # A concurrent resolution or registration installed a registry first.
+        return False
+    _resolved = True
+    return True
 
 
 def get_aliases(name: str) -> Sequence[str]:
     """Return the registered legacy aliases of the canonical configuration ``name``, or none."""
     if not _resolved:
         _resolve()
-    return _CONFIGURATION_ALIASES.get(name, ())
+    registry = _registry
+    return () if registry is None else registry.aliases.get(name, ())
 
 
 def is_sensitive(name: str) -> bool:
     """Return whether the configuration ``name`` is registered as sensitive, i.e. its value must not be reported."""
     if not _resolved:
         _resolve()
-    return name in _SENSITIVE_CONFIGURATIONS
+    registry = _registry
+    return registry is not None and name in registry.sensitive
 
 
 def is_reportable(name: str) -> bool:
@@ -218,7 +264,8 @@ def is_reportable(name: str) -> bool:
     """
     if not _resolved:
         _resolve()
-    return _SUPPORTED_CONFIGURATIONS is not None and name not in _SENSITIVE_CONFIGURATIONS
+    registry = _registry
+    return registry is not None and name not in registry.sensitive
 
 
 def _get_env_value(key: str) -> Optional[str]:
@@ -238,7 +285,8 @@ def _validate_key(key: str) -> None:
     """
     if not _resolved:
         _resolve()
-    if _SUPPORTED_CONFIGURATIONS is None:
+    registry = _registry
+    if registry is None:
         return
 
     if not (key.startswith("DD_") or key.startswith("_DD_") or key.startswith("OTEL_") or key.startswith("DATADOG_")):
@@ -247,10 +295,10 @@ def _validate_key(key: str) -> None:
     if key in _warned_keys:
         return
 
-    if key not in _SUPPORTED_CONFIGURATIONS and key not in _ALIAS_TARGETS:
+    if key not in registry.supported and key not in registry.alias_targets:
         _warned_keys.add(key)
         logger.debug("Unsupported Datadog configuration variable accessed: %s", key)
-    elif key in _DEPRECATED_CONFIGURATIONS:
+    elif key in registry.deprecated:
         _warned_keys.add(key)
         logger.debug("Deprecated Datadog configuration variable accessed: %s", key)
 
@@ -270,9 +318,10 @@ class EnvConfig(MutableMapping[str, str]):
         _validate_key(key)
         if (value := _get_env_value(key)) is not None:
             return value
-        for alias in _CONFIGURATION_ALIASES.get(key, ()):
-            if (value := _get_env_value(alias)) is not None:
-                return value
+        if (registry := _registry) is not None:  # resolved by _validate_key
+            for alias in registry.aliases.get(key, ()):
+                if (value := _get_env_value(alias)) is not None:
+                    return value
         raise KeyError(key)
 
     def __setitem__(self, key: str, value: str) -> None:
@@ -287,7 +336,9 @@ class EnvConfig(MutableMapping[str, str]):
             _validate_key(key)
             if _get_env_value(key) is not None:
                 return True
-            return any(_get_env_value(alias) is not None for alias in _CONFIGURATION_ALIASES.get(key, ()))
+            if (registry := _registry) is None:  # resolved by _validate_key
+                return False
+            return any(_get_env_value(alias) is not None for alias in registry.aliases.get(key, ()))
         return key in os.environ
 
     def __iter__(self) -> Iterator[str]:

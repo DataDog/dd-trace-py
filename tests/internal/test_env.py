@@ -1,5 +1,8 @@
+import contextvars
 import logging
 import os
+from pathlib import Path
+import signal
 import subprocess
 import sys
 import textwrap
@@ -13,6 +16,7 @@ import pytest
 # ddtrace.internal.settings.__init__ re-exports dd_environ as `env`, which
 # shadows the submodule name for normal `import ... as ...` forms.
 from ddtrace.internal.settings.env import dd_environ  # noqa: I001
+from tests.utils import override_env_registry
 
 
 env_module = sys.modules["ddtrace.internal.settings.env"]
@@ -25,7 +29,7 @@ def _visible_environ() -> dict[str, str]:
 
 @pytest.fixture(autouse=True)
 def reset_warned_keys():
-    env_module.is_sensitive("")  # the registry is resolved lazily; the tests below read its globals directly
+    env_module.is_sensitive("")  # the registry is resolved lazily; the tests below read it directly
     env_module._warned_keys.clear()
     yield
     env_module._warned_keys.clear()
@@ -72,16 +76,16 @@ def test_unregistered_datadog_key_logs(caplog):
 
 def test_alias_is_accepted(caplog):
     # Pick an arbitrary registered alias from the generated registry
-    alias = next(iter(env_module._ALIAS_TARGETS))
+    alias = next(iter(env_module._registry.alias_targets))
     with caplog.at_level(logging.DEBUG, logger=ENV_LOGGER):
         env_module._validate_key(alias)
     assert caplog.text == ""
 
 
 def test_deprecated_key_logs_deprecated_message(caplog):
-    if not env_module._DEPRECATED_CONFIGURATIONS:
+    if not env_module._registry.deprecated:
         pytest.skip("no deprecated configurations registered")
-    deprecated_key = next(iter(env_module._DEPRECATED_CONFIGURATIONS))
+    deprecated_key = next(iter(env_module._registry.deprecated))
     with caplog.at_level(logging.DEBUG, logger=ENV_LOGGER):
         env_module._validate_key(deprecated_key)
     assert "Deprecated Datadog configuration variable accessed" in caplog.text
@@ -178,12 +182,12 @@ def test_copy_returns_plain_dict():
 
 def _pick_alias_pair() -> tuple[str, str]:
     """Return (canonical, legacy) for the first registered rename alias."""
-    canonical, aliases = next(iter(env_module._CONFIGURATION_ALIASES.items()))
+    canonical, aliases = next(iter(env_module._registry.aliases.items()))
     return canonical, aliases[0]
 
 
 def test_get_aliases_returns_the_registered_aliases():
-    canonical, aliases = next(iter(env_module._CONFIGURATION_ALIASES.items()))
+    canonical, aliases = next(iter(env_module._registry.aliases.items()))
     assert env_module.get_aliases(canonical) == aliases
     assert env_module.get_aliases("DD_NOT_A_CONFIGURATION") == ()
 
@@ -203,13 +207,11 @@ def test_is_reportable_excludes_the_sensitive_configurations():
     assert env_module.is_reportable("DD_SERVICE")
 
 
-def test_is_reportable_fails_closed_without_a_registry(monkeypatch):
-    monkeypatch.setattr(env_module, "_SUPPORTED_CONFIGURATIONS", None)
-    monkeypatch.setattr(env_module, "_SENSITIVE_CONFIGURATIONS", frozenset())
-
-    assert not env_module.is_sensitive("OTEL_EXPORTER_OTLP_HEADERS")
-    assert not env_module.is_reportable("OTEL_EXPORTER_OTLP_HEADERS")
-    assert not env_module.is_reportable("DD_SERVICE")
+def test_is_reportable_fails_closed_without_a_registry():
+    with override_env_registry(registered=False):
+        assert not env_module.is_sensitive("OTEL_EXPORTER_OTLP_HEADERS")
+        assert not env_module.is_reportable("OTEL_EXPORTER_OTLP_HEADERS")
+        assert not env_module.is_reportable("DD_SERVICE")
 
 
 def test_getitem_falls_back_to_alias_when_canonical_missing(monkeypatch):
@@ -322,7 +324,7 @@ spec = importlib.util.spec_from_file_location("standalone_env", {env_module.__fi
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 assert "ddtrace" not in sys.modules and REGISTRY not in sys.modules
-assert not mod._resolved and mod._SUPPORTED_CONFIGURATIONS is None
+assert not mod._resolved and mod._registry is None
 """
     ),
     "        ",
@@ -335,7 +337,7 @@ def test_registry_is_loaded_lazily_on_first_lookup():
         + """
         mod.dd_environ.get("DD_TOTALLY_BOGUS_XYZ")  # validation needs the registry
         assert REGISTRY in sys.modules
-        assert mod._resolved and mod._SUPPORTED_CONFIGURATIONS is not None
+        assert mod._resolved and mod._registry is not None
         assert mod.get_aliases("DD_SERVICE") is not None
         assert mod.is_sensitive("DD_API_KEY")
         print("ok")
@@ -377,9 +379,7 @@ def test_explicit_registration_wins_over_the_entry_point():
 
 def test_failing_entry_point_behaves_as_unregistered(monkeypatch, caplog):
     monkeypatch.setattr(env_module, "_resolved", False)
-    monkeypatch.setattr(env_module, "_SUPPORTED_CONFIGURATIONS", None)
-    monkeypatch.setattr(env_module, "_CONFIGURATION_ALIASES", {})
-    monkeypatch.setattr(env_module, "_SENSITIVE_CONFIGURATIONS", frozenset())
+    monkeypatch.setattr(env_module, "_registry", None)
 
     def boom(group):
         raise ImportError("broken registry")
@@ -390,18 +390,17 @@ def test_failing_entry_point_behaves_as_unregistered(monkeypatch, caplog):
         assert env_module.get_aliases("DD_SERVICE") == ()
         assert not env_module.is_sensitive("DD_API_KEY")
     assert env_module._resolved
-    assert env_module._SUPPORTED_CONFIGURATIONS is None
+    assert env_module._registry is None
     assert len([r for r in caplog.records if "Could not load" in r.getMessage()]) == 1
     assert "Unsupported Datadog configuration" not in caplog.text
 
 
 def test_missing_entry_point_behaves_as_unregistered(monkeypatch):
     monkeypatch.setattr(env_module, "_resolved", False)
-    monkeypatch.setattr(env_module, "_SUPPORTED_CONFIGURATIONS", None)
-    monkeypatch.setattr(env_module, "_CONFIGURATION_ALIASES", {})
+    monkeypatch.setattr(env_module, "_registry", None)
     monkeypatch.setattr(env_module, "_load_entry_point_module", lambda group: None)
     assert env_module.get_aliases("DD_SERVICE") == ()
-    assert env_module._SUPPORTED_CONFIGURATIONS is None
+    assert env_module._registry is None
 
 
 def test_env_before_registration_is_exact_lookup_without_validation():
@@ -494,14 +493,12 @@ def _registry_module(canonical, legacy):
 @pytest.fixture
 def unregistered_env(monkeypatch):
     """Reset the module state as if no registry had been resolved yet; restore it afterwards."""
-    monkeypatch.setattr(env_module, "_resolved", False)
-    monkeypatch.setattr(env_module, "_resolving_thread", None)
-    monkeypatch.setattr(env_module, "_SUPPORTED_CONFIGURATIONS", None)
-    monkeypatch.setattr(env_module, "_DEPRECATED_CONFIGURATIONS", frozenset())
-    monkeypatch.setattr(env_module, "_CONFIGURATION_ALIASES", {})
-    monkeypatch.setattr(env_module, "_ALIAS_TARGETS", frozenset())
-    monkeypatch.setattr(env_module, "_SENSITIVE_CONFIGURATIONS", frozenset())
-    yield
+    # A fresh flag and lock, so that nothing a test leaves set or held reaches the module's real ones.
+    monkeypatch.setattr(env_module, "_resolving", contextvars.ContextVar("test_resolving", default=False))
+    monkeypatch.setattr(env_module, "_install_lock", env_module._allocate_lock())
+    with override_env_registry(registered=False):
+        monkeypatch.setattr(env_module, "_resolved", False)
+        yield
 
 
 def _declare_providers(monkeypatch, providers):
@@ -543,7 +540,7 @@ def test_only_untrusted_providers_means_unregistered(monkeypatch, unregistered_e
         assert not env_module.is_sensitive("DD_API_KEY")
 
     assert env_module._resolved
-    assert env_module._SUPPORTED_CONFIGURATIONS is None
+    assert env_module._registry is None
     assert any("untrusted distribution 'evil'" in record.getMessage() for record in caplog.records)
 
 
@@ -562,43 +559,70 @@ def test_split_package_provider_is_loaded(monkeypatch, unregistered_env):
     assert provider.loaded == 1
 
 
-def test_concurrent_first_lookup_waits_for_the_installed_registry(monkeypatch, unregistered_env):
-    """A lookup that starts while another thread is resolving must see the full registry, not defaults."""
+def test_concurrent_first_lookups_both_see_the_complete_registry(monkeypatch, unregistered_env):
+    """First lookups racing in two threads each load the registry, without waiting, and both see it complete."""
     canonical, legacy = "DD_SERVICE_FAKE", "DD_SERVICE_FAKE_LEGACY"
     monkeypatch.delenv(canonical, raising=False)
     monkeypatch.setenv(legacy, "from-legacy")
 
-    resolving = threading.Event()
+    loads = []
+    # Both loads must be in flight at once: a resolution that waited for the other would break the barrier.
+    both_loading = threading.Barrier(2, timeout=10)
+
+    def slow_load(group):
+        loads.append(group)
+        both_loading.wait()
+        time.sleep(0.05)
+        return _registry_module(canonical, legacy)
+
+    monkeypatch.setattr(env_module, "_load_entry_point_module", slow_load)
+
+    results = {}
+
+    def first_lookup(name):
+        try:
+            results[name] = env_module.dd_environ[canonical]
+        except Exception as exc:  # noqa: BLE001 -- recorded and asserted below
+            results[name] = exc
+
+    lookups = [threading.Thread(target=first_lookup, args=(name,)) for name in ("first", "second")]
+    for lookup in lookups:
+        lookup.start()
+    for lookup in lookups:
+        lookup.join(timeout=10)
+
+    assert results == {"first": "from-legacy", "second": "from-legacy"}  # both saw the installed aliases
+    assert len(loads) == 2  # a duplicate load, instead of a wait
+    assert env_module._resolved
+    assert env_module._registry.supported == {canonical, "DD_API_KEY"}
+    assert env_module._registry.aliases == {canonical: [legacy]}
+    assert env_module._registry.alias_targets == {legacy}
+    assert env_module._registry.sensitive == {"DD_API_KEY"}
+
+
+def test_registration_during_an_entry_point_load_wins(monkeypatch, unregistered_env):
+    """A registration that lands while another thread loads the entry point wins; the load's install is skipped."""
+    loading = threading.Event()
     release = threading.Event()
 
     def slow_load(group):
-        resolving.set()
+        loading.set()
         assert release.wait(timeout=10), "the test never released the loader"
-        return _registry_module(canonical, legacy)
+        return _registry_module("DD_SERVICE_FAKE", "DD_SERVICE_FAKE_LEGACY")
 
     monkeypatch.setattr(env_module, "_load_entry_point_module", slow_load)
 
     resolver = threading.Thread(target=env_module._resolve)
     resolver.start()
-    assert resolving.wait(timeout=10), "the resolver never started loading"
+    assert loading.wait(timeout=10), "the resolver never started loading"
+    try:
+        assert env_module.register_supported_configurations(["DD_API_KEY"], {"DD_SERVICE": ["DD_OLD"]}, [])
+    finally:
+        release.set()
+        resolver.join(timeout=10)
 
-    results = {}
-
-    def concurrent_lookup():
-        try:
-            results["value"] = env_module.dd_environ[canonical]
-        except Exception as exc:  # noqa: BLE001 -- recorded and asserted below
-            results["error"] = exc
-
-    reader = threading.Thread(target=concurrent_lookup)
-    reader.start()
-    time.sleep(0.05)  # let the reader reach the resolution lock while the registry is still loading
-    release.set()
-    reader.join(timeout=10)
-    resolver.join(timeout=10)
-
-    assert "error" not in results
-    assert results["value"] == "from-legacy"  # the concurrent lookup saw the installed aliases
+    assert env_module.get_aliases("DD_SERVICE") == ["DD_OLD"]
+    assert env_module.get_aliases("DD_SERVICE_FAKE") == ()
 
 
 def test_reentrant_lookup_during_the_load_does_not_deadlock(monkeypatch, unregistered_env):
@@ -607,18 +631,162 @@ def test_reentrant_lookup_during_the_load_does_not_deadlock(monkeypatch, unregis
     observed = {}
 
     def load(group):
-        observed["resolving_thread"] = env_module._resolving_thread
+        observed["resolving_during_load"] = env_module._resolving.get()
         observed["resolved_during_load"] = env_module._resolved
-        # The registry module reads a configuration while it imports: re-entry, same thread.
+        # The registry module reads a configuration while it imports: re-entry, same execution context.
         observed["nested_value"] = env_module.dd_environ.get("DD_NOT_IN_THIS_FAKE_REGISTRY")
+        observed["nested_aliases"] = env_module.get_aliases(canonical)
         return _registry_module(canonical, legacy)
 
     monkeypatch.setattr(env_module, "_load_entry_point_module", load)
 
     assert env_module.is_sensitive("DD_API_KEY")  # triggers the load, which re-enters above
 
-    assert observed["resolving_thread"] == threading.get_ident()
+    assert observed["resolving_during_load"] is True
     assert observed["resolved_during_load"] is False
     assert observed["nested_value"] is None
-    assert env_module._resolved and env_module._SUPPORTED_CONFIGURATIONS is not None
+    assert observed["nested_aliases"] == ()  # the nested lookup proceeded unregistered
+    assert env_module._resolving.get() is False  # the flag is reset once the load returns
+    assert env_module._resolved and env_module._registry is not None
     assert env_module.get_aliases(canonical) == [legacy]
+
+
+class _SiblingGreenletBlockedTheThread(Exception):
+    """Raised by the watchdog when a sibling greenlet blocked the OS thread instead of resolving."""
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="the watchdog needs SIGALRM")
+def test_sibling_greenlet_resolves_independently_instead_of_reading_unregistered(monkeypatch, unregistered_env):
+    """Under gevent with the unpatched _thread, a sibling greenlet of the resolving one runs its own resolution.
+
+    The re-entry flag is per execution context, so the sibling does not mistake the resolver's load for its own:
+    it neither reads unregistered nor waits on the resolver, which only its own OS thread could resume.
+    """
+    gevent = pytest.importorskip("gevent")
+    gevent_event = pytest.importorskip("gevent.event")
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("the watchdog signal is delivered to the main thread only")
+
+    canonical, legacy = "DD_SERVICE_FAKE", "DD_SERVICE_FAKE_LEGACY"
+    loading = gevent_event.Event()
+    release = gevent_event.Event()
+    loads = []
+
+    def load(group):
+        loads.append(gevent.getcurrent())
+        if len(loads) == 1:
+            # The first resolver switches away mid-load, with its flag set, until the test releases it.
+            loading.set()
+            assert release.wait(timeout=10), "the test never released the loader"
+        return _registry_module(canonical, legacy)
+
+    monkeypatch.setattr(env_module, "_load_entry_point_module", load)
+
+    def sibling():
+        return env_module._resolving.get(), env_module.get_aliases(canonical)
+
+    def watchdog(signum, frame):
+        raise _SiblingGreenletBlockedTheThread("a sibling greenlet blocked the OS thread instead of resolving")
+
+    # A gevent timeout cannot fire while the OS thread is blocked: the hub is frozen with it. A signal interrupts
+    # the blocked call instead, so a regression fails here rather than hanging the suite.
+    previous_handler = signal.signal(signal.SIGALRM, watchdog)
+    try:
+        signal.alarm(5)
+        try:
+            resolver = gevent.spawn(env_module.get_aliases, canonical)
+            assert loading.wait(timeout=10), "the resolver never started loading"
+            sibling_flag, sibling_aliases = gevent.spawn(sibling).get(timeout=10)
+            assert not resolver.ready()  # the resolver is still mid-load
+            release.set()
+            resolver_aliases = resolver.get(timeout=10)
+        finally:
+            signal.alarm(0)
+    finally:
+        release.set()
+        signal.signal(signal.SIGALRM, previous_handler)
+
+    assert sibling_flag is False  # the resolver's flag is not visible from its sibling
+    assert sibling_aliases == [legacy]  # the sibling resolved on its own and saw the complete registry
+    assert resolver_aliases == [legacy]
+    assert len(loads) == 2
+    assert env_module._registry.sensitive == {"DD_API_KEY"}
+
+
+def test_after_fork_reset_clears_the_flag_and_replaces_a_held_lock(monkeypatch, unregistered_env):
+    """The child-side hook must leave the flag cleared and an unlocked install lock, whatever the fork interrupted."""
+    env_module._resolving.set(True)  # inherited from a fork made inside the load
+    orphaned = env_module._allocate_lock()
+    orphaned.acquire()  # held by a thread, inside its install, that does not exist in the child
+    monkeypatch.setattr(env_module, "_install_lock", orphaned)
+
+    env_module.after_fork_in_child()
+
+    assert env_module._resolving.get() is False
+    assert env_module._install_lock is not orphaned
+    with env_module._install_lock:
+        pass  # the fresh lock is unlocked
+
+
+def test_after_fork_reset_is_registered_with_the_shared_child_hooks():
+    """uWSGI-style C-level forks run ddtrace's shared child-hook registry, not the stdlib os.fork hooks."""
+    from ddtrace.internal import forksafe
+    import ddtrace.internal.entry_points  # noqa: F401 -- importing it performs the registration
+    from ddtrace.internal.settings.env import after_fork_in_child
+
+    assert after_fork_in_child in forksafe._registry
+
+
+# The subprocess marker runs the function body in a child interpreter that does not see this module's
+# globals, so the path to a standalone copy of env.py travels through the child's environment. It is the
+# file this process imported, not one derived from this test's location: CI removes the checkout's ddtrace/
+# and runs the tests against the installed wheel, so the source tree next to the tests may not have it.
+assert env_module.__file__ is not None  # imported above, so it is a file-backed module
+_ENV_PY_FILE = str(Path(env_module.__file__).resolve())
+
+
+@pytest.mark.subprocess(env={"DD_TEST_ENV_PY": _ENV_PY_FILE})
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs os.fork")
+def test_fork_during_resolution_does_not_deadlock_the_child():
+    """A fork from inside the load, or during another thread's install, must still let the child resolve."""
+    import importlib.util
+    import os
+    import signal
+    import sys
+    import types
+
+    # Load env.py on its own: the standalone module registers its own after-fork hook, and the
+    # fork happens in a plain interpreter, with no ddtrace machinery to interfere with it.
+    spec = importlib.util.spec_from_file_location("standalone_env", os.environ["DD_TEST_ENV_PY"])
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert "ddtrace" not in sys.modules
+
+    # The provider the child installs when it re-resolves.
+    mod._load_entry_point_module = lambda group: types.SimpleNamespace(
+        SUPPORTED_CONFIGURATIONS=frozenset({"DD_SERVICE_FAKE"}),
+        CONFIGURATION_ALIASES={"DD_SERVICE_FAKE": ["DD_SERVICE_FAKE_LEGACY"]},
+        DEPRECATED_CONFIGURATIONS=frozenset(),
+        SENSITIVE_CONFIGURATIONS=frozenset(),
+    )
+
+    # The fork happens inside the load: the context the child runs in has the flag set, and the child never
+    # returns into the loader's frame. And another thread was inside its install: the child inherits the held
+    # install lock, whose owner does not exist there. The registry is not installed yet.
+    mod._resolving.set(True)
+    mod._install_lock.acquire()
+    mod._resolved = False
+    mod._registry = None
+
+    pid = os.fork()
+    if pid == 0:
+        signal.alarm(30)  # never hang: exit 42 if resolving deadlocks
+        signal.signal(signal.SIGALRM, lambda *_: os._exit(42))
+        assert mod._resolving.get() is False  # cleared by the after-fork hook
+        assert mod.get_aliases("DD_SERVICE_FAKE") == ["DD_SERVICE_FAKE_LEGACY"]
+        os._exit(0)
+
+    _, status = os.waitpid(pid, 0)
+    exit_code = os.waitstatus_to_exitcode(status)
+    assert exit_code != 42, "the child deadlocked on the inherited install lock"
+    assert exit_code == 0, "the child did not resolve the registry"

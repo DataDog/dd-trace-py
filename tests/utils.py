@@ -19,6 +19,7 @@ from typing import Iterator
 from typing import Optional
 from typing import TypedDict
 from typing import cast
+from unittest import mock
 from urllib import parse
 from uuid import uuid4
 
@@ -418,6 +419,28 @@ def override_dbm_config(values):
         for key, value in originals.items():
             setattr(dbm_config, key, value)
         dbm_config_unlisten()
+
+
+@contextlib.contextmanager
+def override_env_registry(registered: bool = True, **fields: Any) -> Iterator[None]:
+    """Swap the configuration registry of ddtrace.internal.settings.env for the block, restoring it on exit.
+
+    The registry is resolved first, so that a lazy resolution during the block cannot replace the swap. With
+    registered=False no registry is installed; otherwise the resolved registry is installed with the given
+    fields (supported, deprecated, aliases, alias_targets, sensitive) replaced. The swap is one assignment, as
+    in env itself, so concurrent readers see either registry whole.
+    """
+    # Through sys.modules: ddtrace.internal.settings re-exports dd_environ as env, shadowing the submodule.
+    env = sys.modules["ddtrace.internal.settings.env"]
+    env.is_sensitive("")
+    if registered:
+        assert env._registry is not None, "no registry was resolved to replace fields of"
+        swapped = env._registry._replace(**fields)
+    else:
+        assert not fields, "fields cannot be replaced without a registry"
+        swapped = None
+    with mock.patch.object(env, "_registry", swapped):
+        yield
 
 
 @contextlib.contextmanager
