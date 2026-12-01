@@ -32,6 +32,16 @@ It serializes the ddtrace hooks under one lock from before-fork to after-fork, r
 known order relative to thread stop and restart, isolates exceptions, and also runs the child
 hooks for uWSGI workers forked at the C level, where ``os.register_at_fork`` hooks never run.
 
+The exception is self-contained native state: a native extension may reset state it owns
+entirely in native code (nothing Python code or other hooks touch) from a ``pthread_atfork``
+child handler registered directly from C/C++/Rust, following section 2 of
+``docs/native-code-review.md``. The handler must not call into Python, must be registered
+exactly once per process (``Once`` / ``std::call_once``) because subinterpreters re-initialize
+extension modules, and may rely on running before every Python after-fork hook, including on
+C-level forks that bypass ``os.register_at_fork``. Anything that needs Python code or ordered
+coordination with other ddtrace hooks still goes through ``forksafe``.
+``src/native/rand.rs`` (the RNG reseed) is the reference implementation.
+
 .. _FS-2:
 
 FS-2 Hooks are fast, and each registry has one job
