@@ -1,0 +1,21 @@
+# DSM off from startup: no DSM hook is subscribed.
+produce_dsm_never_enabled:
+  dsm_mode: never_enabled
+  event: produce
+consume_dsm_never_enabled:
+  dsm_mode: never_enabled
+  event: consume
+# DSM enabled then disabled by remote config: hooks stay subscribed and return early.
+produce_dsm_rc_disabled:
+  dsm_mode: rc_disabled
+  event: produce
+consume_dsm_rc_disabled:
+  dsm_mode: rc_disabled
+  event: consume
+# DSM enabled: hooks record checkpoints; network flushing is stubbed.
+produce_dsm_enabled:
+  dsm_mode: enabled
+  event: produce
+consume_dsm_enabled:
+  dsm_mode: enabled
+  event: consume
