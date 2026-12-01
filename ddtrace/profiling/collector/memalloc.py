@@ -21,6 +21,7 @@ except ImportError:
     logging.getLogger(__name__).debug("[profiling] failed to import memalloc", exc_info=True)
     _memalloc = None  # type: ignore[assignment]
 
+from ddtrace.internal import forksafe
 from ddtrace.internal import service
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
@@ -31,6 +32,12 @@ LOG = logging.getLogger(__name__)
 
 # Telemetry: last snapshot wall time in nanoseconds, reset on each read.
 _telemetry_snapshot_wall_time_ns: int = 0
+
+
+@forksafe.register
+def _reset_telemetry_after_fork() -> None:
+    global _telemetry_snapshot_wall_time_ns
+    _telemetry_snapshot_wall_time_ns = 0
 
 
 def _get_and_reset_memalloc_telemetry() -> int:

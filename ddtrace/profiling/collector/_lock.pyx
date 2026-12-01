@@ -21,6 +21,7 @@ from typing import Optional
 from typing import Union
 from typing import cast
 
+from ddtrace.internal import forksafe
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings.profiling import config
@@ -66,6 +67,14 @@ cdef unsigned long long _last_profiling_generation = 0
 cdef long long _telemetry_events_sampled = 0
 cdef long long _telemetry_acquire_overhead_total_ns = 0
 cdef long long _telemetry_acquire_overhead_count = 0
+
+
+@forksafe.register
+def _reset_telemetry_after_fork():
+    global _telemetry_events_sampled, _telemetry_acquire_overhead_total_ns, _telemetry_acquire_overhead_count
+    _telemetry_events_sampled = 0
+    _telemetry_acquire_overhead_total_ns = 0
+    _telemetry_acquire_overhead_count = 0
 
 
 def _get_and_reset_lock_telemetry():
