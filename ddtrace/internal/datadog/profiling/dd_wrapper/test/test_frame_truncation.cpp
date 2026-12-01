@@ -1,4 +1,5 @@
 #include "ddup_interface.hpp"
+#include "profiler_state.hpp"
 #include "profiler_stats.hpp"
 #include "sample.hpp"
 #include "sample_manager.hpp"
@@ -115,6 +116,49 @@ records_truncation_for_memory_samples()
     std::exit(ok ? 0 : 1);
 }
 
+void
+failed_indicator_intern_does_not_underflow_kept_frames()
+{
+    configure("my_test_service",
+              "my_test_env",
+              "0.0.1",
+              "https://127.0.0.1:9126",
+              "cpython",
+              "3.10.6",
+              "3.100",
+              static_cast<int>(kMaxFrames));
+
+    Datadog::Sample mem(static_cast<Datadog::SampleType>(Datadog::SampleType::Allocation | Datadog::SampleType::Heap),
+                        static_cast<unsigned int>(kMaxFrames));
+
+    // Simulate interning failure (missing dictionary) on first export while locations is empty.
+    Datadog::ProfilerState::get().release_profiles_dictionary();
+    mem.push_alloc(100, 1);
+    mem.incr_dropped_frames(kDeepStack);
+    mem.export_sample();
+
+    // Restore a fresh dictionary and profile, then re-export as live heap.
+    Datadog::ProfilerState::get().prefork();
+    Datadog::ProfilerState::get().postfork_child();
+
+    mem.reset_alloc();
+    mem.push_heap(100, 1);
+    bool ok = check(mem.export_sample(), "second export succeeds");
+
+    Datadog::FrameStats stats;
+    {
+        auto borrowed = Datadog::Sample::profile_borrow();
+        stats = borrowed.stats().get_frame_stats();
+    }
+    const auto& heap = collector_stats(stats, Datadog::FrameCollector::heap);
+    ok &= check(heap.samples == 1 && heap.samples_truncated == 1, "heap counts");
+    ok &= check(heap.frames_dropped == kDeepStack, "heap frames_dropped");
+    ok &= check(heap.max_depth == kDeepStack, "heap max_depth does not underflow");
+    ok &= check(heap.depth_buckets[1] == 1, "heap depth bucket");
+
+    std::exit(ok ? 0 : 1);
+}
+
 } // namespace
 
 TEST(FrameTruncationStats, DepthBuckets)
@@ -139,6 +183,11 @@ TEST(FrameTruncationStats, DepthBuckets)
 TEST(FrameTruncationDeathTest, RecordsTruncationForMemorySamples)
 {
     EXPECT_EXIT(records_truncation_for_memory_samples(), ::testing::ExitedWithCode(0), "");
+}
+
+TEST(FrameTruncationDeathTest, FailedIndicatorInternDoesNotUnderflowKeptFrames)
+{
+    EXPECT_EXIT(failed_indicator_intern_does_not_underflow_kept_frames(), ::testing::ExitedWithCode(0), "");
 }
 
 int

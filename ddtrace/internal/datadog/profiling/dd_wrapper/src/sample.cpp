@@ -380,14 +380,15 @@ Datadog::Sample::frame_collector() const
 bool
 Datadog::Sample::export_sample()
 {
-    const size_t kept_frames = locations.size() - (has_dropped_frames_indicator ? 1 : 0);
+    const size_t kept_frames = locations.size() - (has_dropped_frames_indicator && !locations.empty() ? 1 : 0);
 
     // Handle dropped frames by adding them to locations if needed
     if (dropped_frames > 0 && !has_dropped_frames_indicator) {
         const std::string name =
           "<" + std::to_string(dropped_frames) + " frame" + (1 == dropped_frames ? "" : "s") + " omitted>";
+        const size_t before = locations.size();
         Sample::push_frame_impl(name, "", 0, 0);
-        has_dropped_frames_indicator = true;
+        has_dropped_frames_indicator = locations.size() > before;
     }
 
     const ddog_prof_Sample2 sample = {

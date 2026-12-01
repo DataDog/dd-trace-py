@@ -144,16 +144,39 @@ def test_flush_reports_frame_stats_to_telemetry() -> None:
     ]
 
 
-def test_flush_survives_frame_stats_failure() -> None:
+@pytest.mark.parametrize("failing_target", ("take_frame_stats", "_report_frame_stats"))
+def test_flush_survives_frame_stats_failure(caplog: pytest.LogCaptureFixture, failing_target: str) -> None:
     with (
+        caplog.at_level(logging.DEBUG, logger="ddtrace.profiling.scheduler"),
         mock.patch.object(ddup, "upload") as upload,
-        mock.patch.object(ddup, "take_frame_stats", side_effect=RuntimeError("boom")),
     ):
         s: scheduler.Scheduler = scheduler.Scheduler()
-        s.flush()
-        s.flush()
+        if failing_target == "take_frame_stats":
+            with mock.patch.object(ddup, "take_frame_stats", side_effect=RuntimeError("boom")):
+                s.flush()
+                s.flush()
+        else:
+            with (
+                mock.patch.object(ddup, "take_frame_stats", return_value={"collectors": {}, "memalloc_walk_ns": 0}),
+                mock.patch.object(scheduler, "_report_frame_stats", side_effect=RuntimeError("boom")),
+            ):
+                s.flush()
+                s.flush()
 
-    assert upload.call_count == 2
+        with (
+            mock.patch.object(ddup, "take_frame_stats", return_value={"collectors": {}, "memalloc_walk_ns": 0}),
+            mock.patch.object(scheduler, "_report_frame_stats") as report,
+        ):
+            s.flush()
+
+    assert upload.call_count == 3
+    assert report.call_count == 1
+    debug_records: list[tuple[str, int, str]] = [
+        record
+        for record in caplog.record_tuples
+        if record == ("ddtrace.profiling.scheduler", logging.DEBUG, "[profiling] Failed to report frame stats")
+    ]
+    assert len(debug_records) == 2
 
 
 def test_rollback_start_stops_started_worker() -> None:
