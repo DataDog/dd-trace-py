@@ -107,7 +107,7 @@ jobs:
   serverless-system-tests:
     needs: [serverless-system-tests-build-layer]
     # Automatically managed, use scripts/update-system-tests-version to update
-    uses: DataDog/system-tests/.github/workflows/system-tests.yml@e2559c87cb522f86653a5bafb384e0bb6d302d73
+    uses: DataDog/system-tests/.github/workflows/system-tests.yml@7beb580eafaab6d2f388a109d4c7ebb7b3f95ca3
     secrets: inherit
     with:
       library: python_lambda
@@ -144,7 +144,7 @@ jobs:
     if: github.event_name != 'schedule' || github.event.repository.fork == false
     needs: [integration-frameworks-combine-wheels]
     # Automatically managed, use scripts/update-system-tests-version to update
-    uses: DataDog/system-tests/.github/workflows/system-tests.yml@e2559c87cb522f86653a5bafb384e0bb6d302d73
+    uses: DataDog/system-tests/.github/workflows/system-tests.yml@7beb580eafaab6d2f388a109d4c7ebb7b3f95ca3
     secrets: inherit
     with:
       library: python
@@ -156,7 +156,7 @@ jobs:
   tracer-release:
     needs:
       - download-s3-wheels
-    uses: DataDog/system-tests/.github/workflows/system-tests.yml@e2559c87cb522f86653a5bafb384e0bb6d302d73
+    uses: DataDog/system-tests/.github/workflows/system-tests.yml@7beb580eafaab6d2f388a109d4c7ebb7b3f95ca3
     secrets: inherit
     with:
       library: python

@@ -26,6 +26,10 @@ updates:
       # Bump commit-headless manually; its action is pinned to an
       # `action/vX.Y.Z` tag that Dependabot should not try to update.
       - dependency-name: "DataDog/commit-headless"
+      # Bump system-tests with scripts/update-system-tests-version.py. Each
+      # job pins it twice (the `uses:` ref and the `ref:` input) and
+      # .gitlab-ci.yml pins it again; Dependabot only updates the `uses:`.
+      - dependency-name: "DataDog/system-tests"
     # Only `default-days` is supported for non-semver ecosystems such as
     # github-actions; the `semver-*-days` keys are rejected by Dependabot here.
     cooldown:
