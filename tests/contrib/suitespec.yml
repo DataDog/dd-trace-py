@@ -2233,7 +2233,7 @@ suites:
           python: ['3.11', '3.12', '3.13']
           dependencies: ['ray[default]~=2.48.0']
         - name: ray
-          python: ['3.11', '3.12', '3.13']
+          python: ['3.11', '3.12', '3.13', '3.14']
           dependencies: ['ray[default]~=2.60.1']
   ray_serve:
     # TODO(py-315): ray has no cp315 wheels yet, so this suite cannot run on
@@ -2260,6 +2260,11 @@ suites:
         - name: ray_serve
           python: ['3.11', '3.12', '3.13']
           dependencies: [fastapi, 'protobuf==4.25.8', 'ray[serve]~=2.60.1']
+        # protobuf 4.x has no Python 3.14 support: its upb extension fails at import
+        # with "Metaclasses with custom tp_new are not supported".
+        - name: ray_serve
+          python: ['3.14']
+          dependencies: [fastapi, protobuf, 'ray[serve]~=2.60.1']
   redis:
     venvs_per_job: 6
     paths:
