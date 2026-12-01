@@ -42,7 +42,7 @@ Implement only the extraction helpers needed by the provider. Register exported 
 
 ## Patch lifecycle (`LlmRequestEvent`)
 
-Standard LLM integrations should use `LlmRequestEvent` from `ddtrace/contrib/_events/llm.py` with `core.context_with_event()`. Read `ddtrace/contrib/internal/anthropic/patch.py` for the event-based pattern. The patch layer stores the response on `event.response` and calls `ctx.dispatch_ended_event()`. `LlmTracingSubscriber` in `ddtrace/_trace/subscribers/llm.py` handles span creation, errors, and finishing, dispatching `SpanLifecycleEvents` (`ddtrace/contrib/_events/span_lifecycle.py`) so product subscribers can add tags and extract LLMObs data.
+Standard LLM integrations should use `LlmRequestEvent` from `ddtrace/contrib/_events/llm.py` with `core.context_with_event()`. Read `ddtrace/contrib/internal/anthropic/patch.py` for the event-based pattern. The patch layer stores the response on `event.response` and calls `ctx.dispatch_ended_event()`. `LlmTracingSubscriber` in `ddtrace/_trace/subscribers/llm.py` handles span creation, errors, and finishing, dispatching `SpanLifecycleEvents` (`ddtrace/internal/core/span_lifecycle.py`) so product subscribers can add tags and extract LLMObs data.
 
 Key points:
 - Construct `LlmRequestEvent(..., submit_to_llmobs=True, request_kwargs=kwargs, ...)`; the registered LLMObs integration tags the span through product subscribers, so contrib does not import LLMObs
@@ -229,6 +229,8 @@ Some providers run tools themselves and bill per call on top of token costs. Rec
 - Omit the metric when the count is absent or 0; never write 0.
 - Skip server tools with no per-call price (for example Anthropic `web_fetch_requests`).
 - For streams, read the count from the final usage event (Anthropic `message_delta`, OpenAI `response.completed`), not from content block events.
+
+Besides the count, record each server tool step as a message with one tool call and its tool result on the LLM span, on output and when the item is passed back as input. The call carries what the model asked for (search queries, code). The result carries `status` plus a compact summary (source URLs and titles, file matches, code outputs), never provider-encrypted content or full result text. Use the tool name (`web_search`), not the item type, as the tool name. Do not add these calls to the span-link tool call list: no client-side tool span runs them. See `_openai_hosted_tool_message()` in `_integrations/utils.py` and Anthropic `server_tool_use` / `web_search_tool_result` blocks.
 
 ## Agent Integrations: Stamp Kind and Name at Span Start
 

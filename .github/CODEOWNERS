@@ -55,6 +55,7 @@ tests/vendor/                       @DataDog/apm-python-guild
 # Benchmark tooling defaults. Product-specific benchmark rules below take precedence.
 benchmarks/                         @DataDog/apm-core-python
 benchmarks/openfeature_flagevaluation/ @DataDog/feature-flagging-and-experimentation-sdk
+benchmarks/openfeature_resolution/ @DataDog/feature-flagging-and-experimentation-sdk
 scripts/perf-*                      @DataDog/apm-core-python
 scripts/perf_*                      @DataDog/apm-core-python
 scripts/profiles/                   @DataDog/profiling-python
@@ -69,6 +70,7 @@ docker-compose.yml                  @DataDog/apm-python-guild
 repository.datadog.yml              @DataDog/apm-python-guild
 sgconfig.yml                        @DataDog/apm-python-guild
 static-analysis.datadog.yml         @DataDog/apm-python-guild
+staging.datadog.yml                 @DataDog/apm-python-guild
 .gitlab-ci.yml                      @DataDog/apm-python-guild  @DataDog/apm-core-python
 .github/                            @DataDog/apm-python-guild  @DataDog/apm-core-python
 .gitlab/                            @DataDog/apm-python-guild  @DataDog/apm-core-python
@@ -95,7 +97,7 @@ setup.py                            @DataDog/apm-python-guild
 /requirements.csv                   @DataDog/apm-python-guild
 /SECURITY.md                        @DataDog/apm-python-guild
 # ddtrace files
-ddtrace/_logger.py                  @DataDog/apm-python-guild  @DataDog/apm-core-python
+ddtrace/internal/logger/setup.py    @DataDog/apm-python-guild  @DataDog/apm-core-python
 ddtrace/auto.py                     @DataDog/apm-python-guild  @DataDog/apm-core-python
 ddtrace/bootstrap/                  @DataDog/apm-python-guild  @DataDog/apm-core-python
 ddtrace/commands/                   @DataDog/apm-python-guild  @DataDog/apm-core-python
@@ -157,6 +159,7 @@ ddtrace/testing/                                      @DataDog/ci-app-libraries
 tests/ci_visibility                                   @DataDog/ci-app-libraries
 tests/contrib/asynctest                               @DataDog/ci-app-libraries
 tests/contrib/freezegun                               @DataDog/ci-app-libraries
+tests/contrib/internal/coverage                       @DataDog/ci-app-libraries
 tests/contrib/selenium                                @DataDog/ci-app-libraries
 tests/contrib/unittest                                @DataDog/ci-app-libraries
 tests/coverage                                        @DataDog/ci-app-libraries
@@ -219,6 +222,7 @@ tests/appsec/                       @DataDog/asm-python
 tests/contrib/subprocess            @DataDog/asm-python
 tests/contrib/trio                  @DataDog/apm-core-python @DataDog/asm-python
 tests/internal/test_libddwaf_platform.py @DataDog/apm-core-python @DataDog/asm-python
+tests/internal/test_security_patch_utils.py @DataDog/apm-core-python @DataDog/asm-python
 tests/snapshots/tests*appsec*.json  @DataDog/asm-python
 # scripts
 scripts/iast/*                      @DataDog/asm-python
