@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    anthropic: Fixed an issue where patching ``anthropic`` versions 0.37 through 0.42 failed
+    because ``beta.messages.messages.Messages.stream`` and ``AsyncMessages.stream`` are not
+    defined in those versions.
