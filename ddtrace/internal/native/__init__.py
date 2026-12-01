@@ -1,60 +1,60 @@
 from ddtrace.internal import forksafe as _forksafe
 
-from ._native import AgentError  # noqa: F401
-from ._native import AgentResponse  # noqa: F401
-from ._native import BuilderError  # noqa: F401
-from ._native import ConfigurationOrigin  # noqa: F401
-from ._native import ConnectionFailedError  # noqa: F401
-from ._native import DebuggerResponse  # noqa: F401
-from ._native import DebuggerSender  # noqa: F401
-from ._native import DebuggerSenderError  # noqa: F401
-from ._native import DebuggerTrackType  # noqa: F401
-from ._native import DeserializationError  # noqa: F401
-from ._native import HTTPClient  # noqa: F401
-from ._native import HttpClientError  # noqa: F401
-from ._native import HttpIoError  # noqa: F401
-from ._native import HttpResponse  # noqa: F401
-from ._native import InvalidConfigError  # noqa: F401
-from ._native import IoError  # noqa: F401
-from ._native import LogLevel  # noqa: F401
-from ._native import MetricContext  # noqa: F401
-from ._native import MetricNamespace  # noqa: F401
-from ._native import MetricType  # noqa: F401
-from ._native import NetworkError  # noqa: F401
-from ._native import PyConfigurator  # noqa: F401
-from ._native import PyTracerMetadata  # noqa: F401
-from ._native import RemoteConfigCapabilities  # noqa: F401
-from ._native import RemoteConfigChange  # noqa: F401
-from ._native import RemoteConfigClient  # noqa: F401
-from ._native import RemoteConfigProduct  # noqa: F401
-from ._native import RemoteConfigReader  # noqa: F401
-from ._native import RequestError  # noqa: F401
-from ._native import RequestFailedError  # noqa: F401
-from ._native import SerializationError  # noqa: F401
-from ._native import SharedRuntime  # noqa: F401
-from ._native import SymDBSender  # noqa: F401
-from ._native import TelemetryWorker  # noqa: F401
-from ._native import TimedOutError  # noqa: F401
-from ._native import TraceBuffer  # noqa: F401
-from ._native import TraceExporter  # noqa: F401
-from ._native import TraceExporterBuilder  # noqa: F401
-from ._native import config  # noqa: F401
-from ._native import generate_128bit_trace_id  # noqa: F401
-from ._native import list_distributions  # noqa: F401
-from ._native import logger  # noqa: F401
-from ._native import process_metrics  # noqa: F401
-from ._native import rand64bits  # noqa: F401
-from ._native import read_distribution  # noqa: F401
-from ._native import scan_distributions  # noqa: F401
-from ._native import seed  # noqa: F401
-from ._native import store_metadata  # noqa: F401
-from ._native import total_memory_bytes  # noqa: F401
-from ._native import uuid4  # noqa: F401
+from ._native import AgentError as AgentError
+from ._native import AgentResponse as AgentResponse
+from ._native import BuilderError as BuilderError
+from ._native import ConfigurationOrigin as ConfigurationOrigin
+from ._native import ConnectionFailedError as ConnectionFailedError
+from ._native import DebuggerResponse as DebuggerResponse
+from ._native import DebuggerSender as DebuggerSender
+from ._native import DebuggerSenderError as DebuggerSenderError
+from ._native import DebuggerTrackType as DebuggerTrackType
+from ._native import DeserializationError as DeserializationError
+from ._native import HTTPClient as HTTPClient
+from ._native import HttpClientError as HttpClientError
+from ._native import HttpIoError as HttpIoError
+from ._native import HttpResponse as HttpResponse
+from ._native import InvalidConfigError as InvalidConfigError
+from ._native import IoError as IoError
+from ._native import LogLevel as LogLevel
+from ._native import MetricContext as MetricContext
+from ._native import MetricNamespace as MetricNamespace
+from ._native import MetricType as MetricType
+from ._native import NetworkError as NetworkError
+from ._native import PyConfigurator as PyConfigurator
+from ._native import PyTracerMetadata as PyTracerMetadata
+from ._native import RemoteConfigCapabilities as RemoteConfigCapabilities
+from ._native import RemoteConfigChange as RemoteConfigChange
+from ._native import RemoteConfigClient as RemoteConfigClient
+from ._native import RemoteConfigProduct as RemoteConfigProduct
+from ._native import RemoteConfigReader as RemoteConfigReader
+from ._native import RequestError as RequestError
+from ._native import RequestFailedError as RequestFailedError
+from ._native import SerializationError as SerializationError
+from ._native import SharedRuntime as SharedRuntime
+from ._native import SymDBSender as SymDBSender
+from ._native import TelemetryWorker as TelemetryWorker
+from ._native import TimedOutError as TimedOutError
+from ._native import TraceBuffer as TraceBuffer
+from ._native import TraceExporter as TraceExporter
+from ._native import TraceExporterBuilder as TraceExporterBuilder
+from ._native import config as config
+from ._native import generate_128bit_trace_id as generate_128bit_trace_id
+from ._native import list_distributions as list_distributions
+from ._native import logger as logger
+from ._native import process_metrics as process_metrics
+from ._native import rand64bits as rand64bits
+from ._native import read_distribution as read_distribution
+from ._native import scan_distributions as scan_distributions
+from ._native import seed as seed
+from ._native import store_metadata as store_metadata
+from ._native import total_memory_bytes as total_memory_bytes
+from ._native import uuid4 as uuid4
 
 
 try:
-    from ._native import DDSketch  # noqa: F401
-    from ._native import ffe  # noqa: F401
+    from ._native import DDSketch as DDSketch
+    from ._native import ffe as ffe
 except ImportError:
     pass
 
