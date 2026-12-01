@@ -1163,7 +1163,7 @@ class SessionManager:
 
 def _get_service_name_from_git_repo(env_tags: dict[str, str]) -> t.Optional[str]:
     repo_name = env_tags.get(GitTag.REPOSITORY_URL)
-    if repo_name and (m := re.match(r".*/([^/]+)(?:.git)/?", repo_name)):
+    if repo_name and (m := re.match(r"^.*/([^/]+)(?:.git)/?", repo_name)):
         return m.group(1).lower()
     else:
         return None
