@@ -3,6 +3,10 @@ import os
 import re
 
 
+# The lookbehind keeps sub() linear on long whitespace runs; the output is unchanged.
+_SKIPPED_SUFFIX = re.compile(r"(?<!\s)\s*\[\d+ skipped\]$")
+
+
 class DDTelemetryErrorHandler(logging.Handler):
     CWD = os.getcwd()
 
@@ -17,5 +21,5 @@ class DDTelemetryErrorHandler(logging.Handler):
         if record.levelno >= logging.ERROR:
             if getattr(record, "send_to_telemetry", None) in (None, True):
                 # we do not want to send the [x skipped] part to telemetry
-                msg = re.sub(r"\s*\[\d+ skipped\]$", "", record.msg)
+                msg = _SKIPPED_SUFFIX.sub("", record.msg)
                 self.telemetry_writer.add_error_log(msg, record.exc_info)

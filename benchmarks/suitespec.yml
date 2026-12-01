@@ -68,7 +68,6 @@ components:
   core:
     - ddtrace/internal/__init__.py
     - ddtrace/internal/_exceptions.py
-    - ddtrace/internal/_threads.*
     - ddtrace/internal/_unpatched.py
     - ddtrace/internal/agent.py
     - ddtrace/internal/assembly.py
@@ -78,6 +77,7 @@ components:
     - ddtrace/internal/datadog/__init__.py
     - ddtrace/internal/debug.py
     - ddtrace/internal/dogstatsd.py
+    - ddtrace/internal/entry_points.py
     - ddtrace/internal/forksafe.py
     - ddtrace/internal/gitmetadata.py
     - ddtrace/internal/glob_matching.py
@@ -146,6 +146,19 @@ suites:
       - '@core'
       - '@tracing'
       - benchmarks/encoder_v05/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
+  trace_buffer:
+    # The opt-in native trace buffer: construction and the write path, including the
+    # meta_struct packing that goes through the sibling _msgpack extension.
+    paths:
+      - '@tracing'
+      - ddtrace/internal/native/*
+      - src/native/lib.rs
+      - src/native/data_pipeline/*
+      - src/native/span/*
+      - benchmarks/trace_buffer/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
@@ -453,6 +466,17 @@ suites:
       - '@tracing'
       - '@ci_visibility_benchmark'
       - benchmarks/pytest_plugin/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
+  openfeature_resolution:
+    paths:
+      - ddtrace/internal/native/*
+      - ddtrace/internal/openfeature/*
+      - ddtrace/openfeature/*
+      - src/native/*
+      - setup.py
+      - benchmarks/openfeature_resolution/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
