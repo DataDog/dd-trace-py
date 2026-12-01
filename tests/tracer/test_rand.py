@@ -463,9 +463,32 @@ assert all(len(values) == 16 for values in children), children
 assert not children[0] & children[1]
 assert not (children[0] | children[1]) & parent_values
 """,
+    # A C-level fork, as uWSGI makes: only pthread_atfork handlers run, no Python hook can.
+    # PyDLL keeps the GIL across the call, so the forking thread still holds it in the child
+    # and the child can keep executing Python, like a uWSGI worker does.
+    "c-fork": """
+import ctypes
+
+libc = ctypes.PyDLL(None)
+libc.fork.restype = ctypes.c_int
+
+rand64bits()
+r, w = os.pipe()
+pid = libc.fork()
+if pid == 0:
+    os.write(w, " ".join(str(rand64bits()) for _ in range(16)).encode())
+    os._exit(0)
+os.close(w)
+os.waitpid(pid, 0)
+child_values = set(map(int, os.read(r, 4096).decode().split()))
+parent_values = {rand64bits() for _ in range(16)}
+assert len(child_values) == 16, child_values
+assert not child_values & parent_values
+""",
 }
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork()")
 @pytest.mark.parametrize("scenario", sorted(_FORK_SCENARIOS))
 @pytest.mark.parametrize(
     "imports,ddtrace_run",
@@ -478,7 +501,9 @@ assert not (children[0] | children[1]) & parent_values
     ids=["ddtrace", "ddtrace.auto", "ddtrace.internal.native", "ddtrace-run"],
 )
 def test_child_is_reseeded_after_fork(imports, ddtrace_run, scenario):
-    """The child is reseeded however ddtrace is loaded and whichever thread forks, without a forksafe hook."""
+    """The child is reseeded however ddtrace is loaded, whichever thread forks, and on a
+    C-level fork that bypasses os.register_at_fork, without a forksafe hook.
+    """
     code = _FORK_PRELUDE.format(imports=imports) + _FORK_SCENARIOS[scenario] + 'print("OK")\n'
     command = [sys.executable, "-c", code]
     if ddtrace_run:
@@ -488,6 +513,9 @@ def test_child_is_reseeded_after_fork(imports, ddtrace_run, scenario):
         command = [executable] + command
 
     env = dict(os.environ, PYTHONWARNINGS="ignore::DeprecationWarning")
+    # The reseed must come from the native handler, not from the OsRng path the MicroVM
+    # environment variable would switch rand64bits() to.
+    env.pop("AWS_LAMBDA_MICROVM_IMAGE_ARN", None)
     result = subprocess.run(command, capture_output=True, text=True, timeout=60, env=env)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip().endswith("OK"), result.stdout
