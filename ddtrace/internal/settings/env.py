@@ -13,10 +13,11 @@ canonical name falls back to its registered legacy aliases if the canonical
 is unset. Aliases registered here must be pure renames (same value space) —
 translations like OTEL→DD belong in ``_otel_remapper.py`` instead.
 
-dd-trace-py owns the bundled registry and registers it before SDK startup reads
-configuration. Other packages that share this accessor must not install partial
-registries. Until the owner registers it, reads use the exact key in os.environ
-and do not validate keys. This module never discovers or imports a registry.
+dd-trace-py owns the bundled registry and registers it in ddtrace.internal's
+package initializer, before SDK startup reads configuration. Other packages
+that share this accessor must not install partial registries. Until the owner
+registers it, reads use the exact key in os.environ and do not validate keys.
+This module never discovers or imports a registry.
 """
 
 from collections.abc import Iterable

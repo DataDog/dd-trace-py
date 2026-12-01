@@ -257,7 +257,7 @@ def test_unregistered_env_reads_exact_keys_without_validation(standalone_env, mo
     assert standalone_env.get_aliases("DD_CANONICAL") == ()
     assert not standalone_env.is_sensitive("DD_LEGACY")
 
-    # Standalone access must not prevent the owner from registering once it starts.
+    # Standalone access must not prevent ddtrace.internal from registering at SDK startup.
     assert standalone_env.register_supported_configurations(["DD_CANONICAL"], {"DD_CANONICAL": ["DD_LEGACY"]}, [])
     assert standalone_env.dd_environ["DD_CANONICAL"] == "legacy"
 
@@ -342,7 +342,10 @@ def test_owner_registers_aliases_at_startup_without_a_registry_entry_point():
         checked = False
 
         def find_spec(self, fullname, path=None, target=None):
+            if fullname == env_name:
+                assert "ddtrace.internal._unpatched" in sys.modules
             if fullname == "ddtrace.internal.logger":
+                # The ddtrace.internal initializer must register before the logger reads env.
                 env = sys.modules[env_name]
                 assert env.dd_environ["DD_PSYCOPG_TRACE_CONNECT"] == "true"
                 assert env.is_sensitive("DD_API_KEY")
