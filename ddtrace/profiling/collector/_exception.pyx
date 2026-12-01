@@ -5,6 +5,7 @@ import threading
 import time
 from typing import Optional
 
+from ddtrace.internal import forksafe
 from ddtrace.internal import uwsgi as _uwsgi
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
@@ -72,6 +73,13 @@ cdef bint _collecting = False
 # Telemetry counters for exception profiler overhead, reset on each read.
 cdef long long _telemetry_events_seen = 0
 cdef long long _telemetry_events_sampled = 0
+
+
+@forksafe.register
+def _reset_telemetry_after_fork():
+    global _telemetry_events_seen, _telemetry_events_sampled
+    _telemetry_events_seen = 0
+    _telemetry_events_sampled = 0
 
 
 def _get_and_reset_exception_telemetry():
