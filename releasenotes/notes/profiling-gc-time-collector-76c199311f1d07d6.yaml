@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    profiling: Opt-in CPython GC pause samples. Off by default; enable with
+    ``DD_PROFILING_GC_TIME_ENABLED=true``.
