@@ -245,8 +245,9 @@ for _ in range(3):
 apm_tracing_rc({"data_streams_enabled": True}, config)
 
 hook_map = ModuleWatchdog._instance._hook_map
-for client in datastreams.required_module_to_integration:
-    assert hook_map[client].count(datastreams._on_messaging_client_imported) == 1, (client, hook_map[client])
+for client, integration in datastreams.required_module_to_integration.items():
+    dsm_hooks = [h for h in hook_map[client] if getattr(h, "func", None) is datastreams._on_messaging_client_imported]
+    assert [h.args for h in dsm_hooks] == [(integration,)], (client, hook_map[client])
 
 try:
     import confluent_kafka  # noqa: F401
@@ -267,11 +268,42 @@ print("OK")
     assert b"OK" in out
 
 
-def test_client_import_never_raises_when_hook_module_fails(monkeypatch):
-    # A failing DSM hook module must not break the application's client import.
-    monkeypatch.setitem(datastreams.required_module_to_integration, "_dd_fake_client_", "_dd_missing_integration")
+@requires_confluent_kafka
+def test_client_imported_before_ddtrace_loads_hook_module_at_startup(run_python_code_in_subprocess):
+    code = """
+import confluent_kafka  # noqa: F401
 
-    datastreams._on_messaging_client_imported(ModuleType("_dd_fake_client_"))
+import ddtrace  # noqa: F401
+from ddtrace.internal import core
+from ddtrace.internal.datastreams import data_streams_processor
+
+assert core.has_listeners("kafka.produce.start")
+processor = data_streams_processor()
+processor._flush_stats_with_backoff = lambda payload: None
+
+
+class FakeProducer:
+    pass
+
+
+kwargs = {}
+core.set_item("kafka_topic", "rc-topic")
+core.dispatch("kafka.produce.start", (FakeProducer(), (), kwargs, False, None))
+with processor._lock:
+    keys = [key for bucket in processor._buckets.values() for key in bucket.pathway_stats]
+assert any("direction:out" in key[0] for key in keys), keys
+print("OK")
+"""
+    env = os.environ.copy()
+    env["DD_DATA_STREAMS_ENABLED"] = "true"
+    out, err, status, _ = run_python_code_in_subprocess(code, env=env, timeout=30)
+    assert status == 0, (out, err)
+    assert b"OK" in out
+
+
+def test_client_import_never_raises_when_hook_module_fails():
+    # A failing DSM hook module must not break the application's client import.
+    datastreams._on_messaging_client_imported("_dd_missing_integration", ModuleType("_dd_fake_client_"))
 
     assert "ddtrace.internal.datastreams._dd_missing_integration" not in sys.modules
 

@@ -469,8 +469,8 @@ def test_dsm_pathway_codec_decode_no_context():
 
 
 @pytest.mark.subprocess(env={"DD_DATA_STREAMS_ENABLED": "true"}, err=_ignore_dsm_flush_err)
-def test_processor_import_while_package_initializes():
-    """Hook modules import the processor while the package initializes; its exit callback still registers."""
+def test_processor_registers_exit_callback_after_package_import():
+    """A processor created after the package and processor module load registers, then discards, its exit callback."""
     from ddtrace.internal import datastreams
     from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
     import ddtrace.internal.datastreams.processor  # noqa: F401

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 import importlib
 from types import ModuleType
 from typing import TYPE_CHECKING
@@ -31,10 +32,10 @@ _processor_lock = Lock()
 _integration_hooks_registered = False
 
 
-def _on_messaging_client_imported(module: ModuleType) -> None:
+def _on_messaging_client_imported(integration: str, module: ModuleType) -> None:
     """Load the DSM hook module of an imported messaging client. Never raises into the import."""
     try:
-        importlib.import_module("ddtrace.internal.datastreams.%s" % required_module_to_integration[module.__name__])
+        importlib.import_module("ddtrace.internal.datastreams.%s" % integration)
     except Exception:  # noqa: BLE001 - an incompatible client must not break the application import
         log.debug("failed to load data streams hook module for %s", module.__name__, exc_info=True)
 
@@ -50,12 +51,8 @@ def _register_integration_hooks() -> None:
     if _integration_hooks_registered:
         return
     _integration_hooks_registered = True
-    for integrated_library in required_module_to_integration:
-        ModuleWatchdog.register_module_hook(integrated_library, _on_messaging_client_imported)
-
-
-if config._data_streams_enabled:
-    _register_integration_hooks()
+    for integrated_library, integration in required_module_to_integration.items():
+        ModuleWatchdog.register_module_hook(integrated_library, partial(_on_messaging_client_imported, integration))
 
 
 def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor]:
@@ -122,3 +119,8 @@ def stop_data_streams_processor() -> None:
             processor.go_dormant()
     except Exception:  # noqa: BLE001 - never raise into the RC callback
         log.debug("failed to disable data streams monitoring at runtime", exc_info=True)
+
+
+# Last: a client imported before ddtrace runs its hook immediately, against this fully initialized package.
+if config._data_streams_enabled:
+    _register_integration_hooks()
