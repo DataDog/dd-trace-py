@@ -440,17 +440,28 @@ def test_rc_disabled_processor_periodic_does_no_flush_work():
     payloads = []
     processor._flush_stats_with_backoff = payloads.append
     _disable_dsm()
-    # Stats recorded directly on the dormant processor stay pending.
-    processor.set_checkpoint(["direction:out", "topic:rc-topic", "type:kafka"])
-
     processor.periodic()
-
     assert payloads == []
-    assert _stat_keys(processor)
 
     _enable_dsm()
+    processor.set_checkpoint(["direction:out", "topic:rc-topic", "type:kafka"])
     processor.periodic()
     assert len(payloads) == 1
+
+
+def test_rc_disabled_processor_drops_recordings():
+    _enable_dsm()
+    processor = data_streams_processor()
+    processor._flush_stats_with_backoff = lambda payload: None
+    _disable_dsm()
+
+    now_sec = time.time()
+    processor.set_checkpoint(["direction:out", "topic:rc-topic", "type:kafka"], now_sec=now_sec)
+    processor.on_checkpoint_creation(1, 0, ["type:kafka"], now_sec, 0.0, 0.0)
+    processor.track_kafka_produce("rc-topic", 0, 5, now_sec)
+    processor.track_kafka_commit("rc-group", "rc-topic", 0, 5, now_sec)
+
+    assert not processor._buckets
 
 
 def test_rc_disable_never_raises_when_flush_fails(monkeypatch):

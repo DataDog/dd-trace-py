@@ -114,7 +114,7 @@ class DataStreamsProcessor(PeriodicService):
             interval = float(env.get("_DD_TRACE_STATS_WRITER_INTERVAL") or 10.0)
         super().__init__(interval=interval)
         self._enabled: bool = True
-        # Set while remote config disables DSM: the flush thread keeps running but skips its work (FS-9).
+        # Set while remote config disables DSM: recordings are dropped and the flush thread skips its work (FS-9).
         self._dormant: bool = False
         # Bumped by go_dormant(): contexts from an older epoch predate the dormant window and start a new pathway.
         self._epoch: int = 0
@@ -178,7 +178,7 @@ class DataStreamsProcessor(PeriodicService):
         :param full_pathway_latency_sec: latency from the very start of the pathway.
         :return: Nothing
         """
-        if not self._enabled:
+        if not self._enabled or self._dormant:
             return
 
         now_ns = int(now_sec * 1e9)
@@ -194,6 +194,8 @@ class DataStreamsProcessor(PeriodicService):
             self._buckets[bucket_time_ns].pathway_stats[aggr_key] = stats
 
     def track_kafka_produce(self, topic, partition, offset, now_sec, cluster_id=""):
+        if self._dormant:
+            return
         now_ns = int(now_sec * 1e9)
         key = PartitionKey(topic, partition, cluster_id)
         with self._lock:
@@ -203,6 +205,8 @@ class DataStreamsProcessor(PeriodicService):
             )
 
     def track_kafka_commit(self, group, topic, partition, offset, now_sec, cluster_id=""):
+        if self._dormant:
+            return
         now_ns = int(now_sec * 1e9)
         key = ConsumerPartitionKey(group, topic, partition, cluster_id)
         with self._lock:
