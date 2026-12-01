@@ -31,6 +31,7 @@ from ddtrace.internal.sampling import get_span_sampling_rules
 from ddtrace.internal.serverless import in_aws_lambda_microvm
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
+from ddtrace.internal.settings.budget import config as budget_config
 from ddtrace.internal.settings.standalone import standalone_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 from ddtrace.internal.telemetry.metrics import MetricRecorder
@@ -373,6 +374,14 @@ class SpanAggregator(SpanProcessor):
         self.user_processors = user_processors or []
         self.service_name_processor = ServiceNameProcessor()
         self.llmobs_processor: TraceProcessor = _NoopTraceProcessor()
+        self.budget_processor: TraceProcessor = _NoopTraceProcessor()
+        if budget_config.enabled:
+            from ddtrace.internal.budget.processor import get_processor as get_budget_processor
+
+            # Spans it removes still count in client-side stats: they are written as a priority 0 chunk,
+            # which the native exporter drops after counting.
+            self.budget_processor = get_budget_processor()
+            self.budget_processor.stats_sink = self._write_removed_spans
         self.writer = create_trace_writer(
             response_callback=self._agent_response_callback,
             agentless=_resolve_apm_trace_agentless(),
@@ -541,6 +550,7 @@ class SpanAggregator(SpanProcessor):
                 [
                     self.sampling_processor,
                     self.llmobs_processor,
+                    self.budget_processor,
                     self.tags_processor,
                     self.service_name_processor,
                 ],
@@ -595,6 +605,9 @@ class SpanAggregator(SpanProcessor):
                 self.writer.write(spans)
             else:
                 self._write_if_identity_generation_is_current(identity_generation, spans)
+
+    def _write_removed_spans(self, spans: list[Span]) -> None:
+        self.writer.write(spans)
 
     def _agent_response_callback(self, resp: AgentResponse) -> None:
         """Handle the response from the agent.

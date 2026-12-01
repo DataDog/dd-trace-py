@@ -129,6 +129,7 @@ class APMTracingCallback(RCCallback):
         """
         chain = self._process_payloads(payloads)
         dispatch("apm-tracing.rc", (dict(chain), config))
+        dispatch("apm-tracing.rc.applied", (payloads,))
 
 
 def post_preload():

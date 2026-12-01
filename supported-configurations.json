@@ -4136,6 +4136,20 @@
         "default": "true"
       }
     ],
+    "DD_TRACE_BUDGET_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
+    "DD_TRACE_BUDGET_REPORT_INTERVAL": [
+      {
+        "implementation": "A",
+        "type": "decimal",
+        "default": "10.0"
+      }
+    ],
     "DD_TRACE_CELERY_ENABLED": [
       {
         "implementation": "A",

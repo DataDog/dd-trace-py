@@ -1,0 +1,149 @@
+"""Delivery and reporting of the tracing budget.
+
+Policy: the ``tracing_budget`` key of the ``lib_config`` of an APM_TRACING remote config, so the existing
+service/env targeting, precedence and removal handling apply. Removing the config reverts to full detail.
+Libdatadog has no product or capability bit of its own for this key yet, so none is advertised.
+
+Reporting: per-integration counters as ``tracers`` telemetry metrics named ``budget.*``, and the policy
+version and apply state as the ``budget.policy`` gauge.
+"""
+import typing as t
+
+from ddtrace.internal import core
+from ddtrace.internal.budget.policy import Policy
+from ddtrace.internal.budget.processor import SLOT_NAMES
+from ddtrace.internal.budget.processor import get_processor
+from ddtrace.internal.logger import get_logger
+from ddtrace.internal.periodic import PeriodicService
+from ddtrace.internal.settings.budget import config as budget_config
+from ddtrace.internal.telemetry import telemetry_writer
+from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+
+
+log = get_logger(__name__)
+
+requires = ["tracer", "remote-configuration"]
+APMCapabilities: tuple = ()
+
+_state: dict[str, t.Any] = {"state": "none", "version": "", "error": ""}
+_reporter: t.Optional["BudgetReporter"] = None
+_RC_KEY = "tracing_budget"
+
+
+def apply_policy(doc: t.Any) -> bool:
+    """Apply a ``tracing_budget`` document, or revert to full detail when ``doc`` is None. Returns success."""
+    processor = get_processor()
+    if doc is None:
+        processor.set_policy(None)
+        _state.update(state="none", version="", error="")
+        return True
+    try:
+        policy = Policy.from_dict(doc)
+    except ValueError as e:
+        # keep what is in force; the error is reported, not applied
+        _state.update(state="error", error=str(e)[:200])
+        log.warning("ignoring invalid tracing_budget policy: %s", e)
+        return False
+    processor.set_policy(policy)
+    _state.update(state="applied", version=policy.version, error="")
+    return True
+
+
+def apm_tracing_rc(lib_config: t.Any, _config: t.Any) -> None:
+    if not budget_config.enabled:
+        return
+    apply_policy(lib_config.get(_RC_KEY))
+
+
+def report_rc_state(payloads: t.Sequence[t.Any]) -> None:
+    """Tell the Remote Configuration client whether a config carrying a policy was applied."""
+    from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
+
+    native = getattr(getattr(remoteconfig_poller, "_client", None), "_native", None)
+    if native is None:  # forked child: the master process reports
+        return
+    for p in payloads:
+        if p.content is not None and _RC_KEY in (p.content.get("lib_config") or {}):
+            native.set_config_state(p.path, _state["error"] or None)
+
+
+class BudgetReporter(PeriodicService):
+    def __init__(self, interval: float) -> None:
+        super().__init__(interval=interval)
+        self._last: dict[t.Any, list[int]] = {}
+        self._last_req: dict[t.Any, list[int]] = {}
+
+    def periodic(self) -> None:
+        try:
+            self.report()
+        except Exception:
+            log.debug("budget report failed", exc_info=True)
+
+    def report(self) -> None:
+        counters, req = get_processor().snapshot()
+        tw = telemetry_writer
+        ns = TELEMETRY_NAMESPACE.TRACERS
+        for (comp, name), vals in counters.items():
+            prev = self._last.get((comp, name)) or [0] * len(vals)
+            tags = (("integration", comp), ("operation", name))
+            for i, slot in enumerate(SLOT_NAMES):
+                if vals[i] != prev[i]:
+                    tw.add_count_metric(ns, "budget." + slot, vals[i] - prev[i], tags)
+            self._last[(comp, name)] = vals
+        for (service, name), vals in req.items():
+            prev = self._last_req.get((service, name)) or [0, 0, 0]
+            tags = (("span_service", service), ("operation", name))
+            for i, metric in enumerate(("budget.request_hits", "budget.request_errors", "budget.request_duration_ns")):
+                if vals[i] != prev[i]:
+                    tw.add_count_metric(ns, metric, vals[i] - prev[i], tags)
+            self._last_req[(service, name)] = vals
+        tw.add_gauge_metric(
+            ns, "budget.policy", 1, (("version", _state["version"]), ("state", _state["state"]), ("error", _state["error"]))
+        )
+
+
+def post_preload() -> None:
+    pass
+
+
+def enabled() -> bool:
+    return budget_config.enabled
+
+
+def start() -> None:
+    global _reporter
+    from ddtrace.internal.settings._config import config
+
+    processor = get_processor()
+    processor.observe = True
+    processor.client_side_stats = bool(config._trace_compute_stats)
+    if not processor.client_side_stats:
+        log.warning(
+            "tracing budget is observe-only: client-side stats are off (DD_TRACE_STATS_COMPUTATION_ENABLED), so "
+            "removing spans would change request metrics"
+        )
+    _reporter = BudgetReporter(budget_config.report_interval)
+    _reporter.start()
+
+
+def restart(join: bool = False) -> None:
+    pass
+
+
+def stop(join: bool = False) -> None:
+    global _reporter
+    if _reporter is not None:
+        _reporter.stop()
+        if join:
+            _reporter.join()
+        _reporter = None
+
+
+def _on_applied(payloads: t.Sequence[t.Any]) -> None:
+    try:
+        report_rc_state(payloads)
+    except Exception:
+        log.debug("could not report the apply state of the tracing budget", exc_info=True)
+
+
+core.on("apm-tracing.rc.applied", _on_applied, "budget")
