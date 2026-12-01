@@ -29,8 +29,7 @@ _GEN_NAMES: tuple[str, ...] = (
 _GEN_COUNT: int = len(_GEN_NAMES)
 _GC_CONFIG_FRAME: str = "gc.config"
 _GC_FILE: str = "gc"
-# String "gc event" label value: this sample is one pause (not a window total).
-# Backend Timeline filter keys on getStringLabel("gc event") == "pause".
+# The string "gc event" label value that marks a sample as one pause, not a window total.
 _GC_EVENT_PAUSE: str = "pause"
 
 
@@ -52,8 +51,8 @@ class GCCollector(collector.Collector):
       backend can tell a single pause from a window total. Their time is
       not also added to the window totals. The last slots before the
       per-interval cap only take pauses of 10 ms or more, and pauses past
-      the cap fall back to the totals. The tracker reads the clock and
-      thread ids only for the pauses it keeps, and records the native
+      the cap fall back to the totals. The tracker reads the end timestamp
+      and thread ids only for the pauses it keeps, and records the native
       thread id then, since the thread may exit before snapshot(); the
       thread name is resolved at snapshot() time.
     - A gc.config snapshot sample per flush carrying the interval's explicit
