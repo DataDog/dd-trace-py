@@ -262,103 +262,141 @@ def _revive(code: CodeType, globals_: dict[str, Any], closure: Optional[tuple[An
     return _StrongLinkRef(_call_unwrapped, FunctionType(code, globals_, "<wrapped>", None, closure))
 
 
-def _generate_head(link: "_LinkRef", code: CodeType, lineno: int) -> list[Any]:
-    """Generate the opcodes that push the wrapper and the inner copy.
+# Push the wrapper and the inner copy. The link is dereferenced from its weak
+# reference (see _LINK_ATTR for why the constant is weak); if it has been
+# released, _revive provides a replacement. {closure} is the closure of the
+# frame, which _load_closure fills in for functions that have free variables.
+HEAD = Assembly()
+if is_at_least_py(3, 13):
+    HEAD.parse(
+        r"""
+            resume                          0
+            load_const                      {link}
+            push_null
+            call                            0
+            copy                            1
+            pop_jump_if_not_none            @alive
+            pop_top
+            load_const                      {revive}
+            push_null
+            load_const                      {code}
+            load_const                      globals
+            push_null
+            call                            0
+            load_const                      {closure}
+            call                            3
 
-    The link is dereferenced from its weak reference (see _LINK_ATTR for why the
-    constant is weak). If it has been released, _revive provides a replacement.
+        alive:
+            copy                            1
+            load_attr                       $wrapper
+            swap                            2
+            push_null
+            swap                            2
+            load_attr                       $wrapped
+        """
+    )
+
+elif is_at_least_py(3, 12):
+    HEAD.parse(
+        r"""
+            resume                          0
+            push_null
+            push_null
+            load_const                      {link}
+            call                            0
+            copy                            1
+            pop_jump_if_not_none            @alive
+            pop_top
+            push_null
+            load_const                      {revive}
+            load_const                      {code}
+            push_null
+            load_const                      globals
+            call                            0
+            load_const                      {closure}
+            call                            3
+
+        alive:
+            copy                            1
+            load_attr                       $wrapper
+            swap                            2
+            load_attr                       $wrapped
+        """
+    )
+
+elif is_at_least_py(3, 11):
+    HEAD.parse(
+        r"""
+            resume                          0
+            push_null
+            push_null
+            load_const                      {link}
+            precall                         0
+            call                            0
+            copy                            1
+            pop_jump_forward_if_not_none    @alive
+            pop_top
+            push_null
+            load_const                      {revive}
+            load_const                      {code}
+            push_null
+            load_const                      globals
+            precall                         0
+            call                            0
+            load_const                      {closure}
+            precall                         3
+            call                            3
+
+        alive:
+            copy                            1
+            load_attr                       $wrapper
+            swap                            2
+            load_attr                       $wrapped
+        """
+    )
+
+else:
+    HEAD.parse(
+        r"""
+            load_const                      {link}
+            call_function                   0
+            dup_top
+            load_const                      None
+            is_op                           1
+            pop_jump_if_true                @alive
+            pop_top
+            load_const                      {revive}
+            load_const                      {code}
+            load_const                      globals
+            call_function                   0
+            load_const                      {closure}
+            call_function                   3
+
+        alive:
+            dup_top
+            load_attr                       $wrapper
+            rot_two
+            load_attr                       $wrapped
+        """
+    )
+
+
+# Stands for the closure of the frame in HEAD until _load_closure replaces it.
+_CLOSURE = object()
+
+
+def _load_closure(instrs: bc.Bytecode, code: CodeType, lineno: int) -> None:
+    """Replace the closure placeholder of HEAD with the opcodes that build the frame's closure.
+
+    The cells themselves are loaded, not their contents, so a function rebuilt by
+    _revive shares the state of the function the trampoline belongs to.
     """
-
-    def i(name: str, *arg: Any) -> bc.Instr:
-        return bc.Instr(name, *arg, lineno=lineno)
-
-    def closure() -> list[bc.Instr]:
-        if not code.co_freevars:
-            return [i("LOAD_CONST", None)]
-        load = "LOAD_FAST" if is_at_least_py(3, 13) else "LOAD_CLOSURE"
-        cells = [i(load, bc.FreeVar(name)) for name in code.co_freevars]  # type: ignore[attr-defined]
-        return cells + [i("BUILD_TUPLE", len(code.co_freevars))]
-
-    alive = bc.Label()
-
-    if is_at_least_py(3, 13):
-        # [link] -> [wrapper, NULL, wrapped]
-        return [
-            i("RESUME", 0),
-            i("LOAD_CONST", link),
-            i("PUSH_NULL"),
-            i("CALL", 0),
-            i("COPY", 1),
-            i("POP_JUMP_IF_NOT_NONE", alive),
-            i("POP_TOP"),
-            i("LOAD_CONST", _revive),
-            i("PUSH_NULL"),
-            i("LOAD_CONST", code),
-            i("LOAD_CONST", globals),
-            i("PUSH_NULL"),
-            i("CALL", 0),
-            *closure(),
-            i("CALL", 3),
-            alive,
-            i("COPY", 1),
-            i("LOAD_ATTR", (False, "wrapper")),
-            i("SWAP", 2),
-            i("PUSH_NULL"),
-            i("SWAP", 2),
-            i("LOAD_ATTR", (False, "wrapped")),
-        ]
-
-    if is_at_least_py(3, 11):
-        # [NULL, link] -> [NULL, wrapper, wrapped]
-        def call(n: int) -> list[bc.Instr]:
-            return [i("CALL", n)] if is_at_least_py(3, 12) else [i("PRECALL", n), i("CALL", n)]
-
-        jump = "POP_JUMP_IF_NOT_NONE" if is_at_least_py(3, 12) else "POP_JUMP_FORWARD_IF_NOT_NONE"
-        load_attr: Any = (lambda name: (False, name)) if is_at_least_py(3, 12) else (lambda name: name)
-        return [
-            i("RESUME", 0),
-            i("PUSH_NULL"),
-            i("PUSH_NULL"),
-            i("LOAD_CONST", link),
-            *call(0),
-            i("COPY", 1),
-            i(jump, alive),
-            i("POP_TOP"),
-            i("PUSH_NULL"),
-            i("LOAD_CONST", _revive),
-            i("LOAD_CONST", code),
-            i("PUSH_NULL"),
-            i("LOAD_CONST", globals),
-            *call(0),
-            *closure(),
-            *call(3),
-            alive,
-            i("COPY", 1),
-            i("LOAD_ATTR", load_attr("wrapper")),
-            i("SWAP", 2),
-            i("LOAD_ATTR", load_attr("wrapped")),
-        ]
-
-    # [link] -> [wrapper, wrapped]
-    return [
-        i("LOAD_CONST", link),
-        i("CALL_FUNCTION", 0),
-        i("DUP_TOP"),
-        i("LOAD_CONST", None),
-        i("IS_OP", 1),
-        i("POP_JUMP_IF_TRUE", alive),
-        i("POP_TOP"),
-        i("LOAD_CONST", _revive),
-        i("LOAD_CONST", code),
-        i("LOAD_CONST", globals),
-        i("CALL_FUNCTION", 0),
-        *closure(),
-        i("CALL_FUNCTION", 3),
-        alive,
-        i("DUP_TOP"),
-        i("LOAD_ATTR", "wrapper"),
-        i("ROT_TWO"),
-        i("LOAD_ATTR", "wrapped"),
+    index = next(n for n, instr in enumerate(instrs) if isinstance(instr, Instr) and instr.arg is _CLOSURE)
+    # LOAD_CLOSURE is a pseudo-instruction for LOAD_FAST from 3.13.
+    load = "LOAD_FAST" if is_at_least_py(3, 13) else "LOAD_CLOSURE"
+    instrs[index : index + 1] = [
+        *(Instr(load, bc.FreeVar(name), lineno=lineno) for name in code.co_freevars),  # type: ignore[attr-defined]
+        Instr("BUILD_TUPLE", len(code.co_freevars), lineno=lineno),
     ]
 
 
@@ -545,7 +583,12 @@ def wrap_bytecode(link: _LinkRef, wrapped: FunctionType, revive_code: CodeType) 
 
     # Push the wrapper function that is to be called and the wrapped function to
     # be passed as first argument.
-    instrs = bc.Bytecode(_generate_head(link, revive_code, lineno))
+    instrs = HEAD.bind(
+        {"link": link, "revive": _revive, "code": revive_code, "closure": _CLOSURE if code.co_freevars else None},
+        lineno=lineno,
+    )
+    if code.co_freevars:
+        _load_closure(instrs, code, lineno)
 
     # Add positional arguments
     instrs.extend(generate_posargs(code))
