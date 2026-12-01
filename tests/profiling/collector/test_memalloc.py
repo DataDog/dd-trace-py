@@ -1303,24 +1303,27 @@ def _count_sampled_allocations(tmp_path: Path, test_name: str, heap_sample_size:
     return sum(sample.value[alloc_samples_idx] for sample in profile.sample)
 
 
+# Known bug: DD_PROFILING_HEAP_ENABLED=false and DD_PROFILING_HEAP_SAMPLE_SIZE=0 both give heap_sample_size=0, which
+# _memalloc.start() documents as "disabled entirely". The memory collector still installs its allocator hooks, though,
+# and heap_tracker_t::next_sample_size_no_cpython() draws each sampling threshold from an exponential distribution with
+# mean sample_size + 1, which is 1 byte. So nearly every allocation is sampled: it walks the stack, interns frames,
+# locks the profile and fills the heap tracker up to its 65,535-entry cap, making allocation-heavy code hundreds of
+# times slower.
+# When fixed, delete this comment and the xfail marker.
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
     reason="heap_sample_size=0 is documented as disabled, but samples almost every allocation",
 )
 def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
-    """A heap sample size of 0 must not sample any allocation.
-
-    DD_PROFILING_HEAP_ENABLED=false and DD_PROFILING_HEAP_SAMPLE_SIZE=0 both give heap_sample_size=0, which
-    _memalloc.start() documents as "disabled entirely". The memory collector still installs its allocator
-    hooks, though, and heap_tracker_t::next_sample_size_no_cpython() draws each sampling threshold from an
-    exponential distribution with mean sample_size + 1, which is 1 byte. So nearly every allocation is
-    sampled: it walks the stack, interns frames, locks the profile and fills the heap tracker up to its
-    65,535-entry cap. Turning heap profiling "off" makes allocation-heavy code hundreds of times slower.
-    """
+    """A heap sample size of 0 must not sample any allocation."""
     assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
 
 
+# Known bug: _memalloc.start() accepts sample sizes up to UINT32_MAX, but heap_tracker_t::next_sample_size_no_cpython()
+# computes the rate as 1.0 / (sample_size + 1) in uint32_t arithmetic, so UINT32_MAX + 1 wraps to 0, the rate becomes
+# infinite and every allocation is sampled.
+# When fixed, delete this comment and the xfail marker.
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
@@ -1329,10 +1332,7 @@ def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
 def test_heap_sample_size_max_samples_rarely(tmp_path: Path) -> None:
     """The largest accepted heap sample size must sample about once per 4 GiB, not on every allocation.
 
-    _memalloc.start() accepts sample sizes up to UINT32_MAX. heap_tracker_t::next_sample_size_no_cpython()
-    computes the rate as 1.0 / (sample_size + 1) in uint32_t arithmetic, so UINT32_MAX + 1 wraps to 0, the
-    rate becomes infinite and every allocation is sampled. The workload allocates a few hundred KB, so a
-    correct sampler takes a sample here with probability below 1e-4.
+    The workload allocates a few hundred KB, so a correct sampler takes a sample here with probability below 1e-4.
     """
     assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_max_samples_rarely", 2**32 - 1) == 0
 
