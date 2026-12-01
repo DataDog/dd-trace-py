@@ -51,8 +51,8 @@ def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor
                 from . import processor
 
                 _processor = processor.DataStreamsProcessor()
-    # A stale processor with the setting off (e.g. a fork racing a remote-config
-    # disable) must not keep reporting: the handlers treat None as inactive.
+    # The processor left dormant by a remote-config disable must not record:
+    # the handlers treat None as inactive.
     return _processor if config._data_streams_enabled else None
 
 
