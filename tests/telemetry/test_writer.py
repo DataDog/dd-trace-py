@@ -1,10 +1,12 @@
 from collections import deque
+from contextlib import contextmanager
 import io
 import os
 import sys
 import sysconfig
 import threading
 import time
+from types import MappingProxyType
 from typing import Any
 from typing import Optional
 from unittest import mock
@@ -32,6 +34,14 @@ from tests.utils import override_global_config
 
 # Acquire the env submodule via sys.modules because ddtrace.internal.settings re-exports dd_environ as `env`.
 env_module = sys.modules["ddtrace.internal.settings.env"]
+
+
+@contextmanager
+def _patched_env_registry(**fields):
+    """Install a copy of the env registry snapshot with fields replaced for the duration of the block."""
+    registry = env_module._registry[None]
+    with mock.patch.object(env_module, "_registry", {None: registry._replace(**fields)}):
+        yield
 
 
 class _SyntheticDDConfig(DDConfig):
@@ -2267,13 +2277,7 @@ def test_report_configuration_walks_ddconfig(telemetry_writer, test_agent_sessio
     ):
         synthetic_config = _SyntheticDDConfig()
 
-    # The registry is resolved lazily: resolve it before patching, so the resolution doesn't replace the patch.
-    env_module.is_sensitive("")
-    with mock.patch.object(
-        env_module,
-        "_SENSITIVE_CONFIGURATIONS",
-        frozenset({"DD_TEST_SYNTHETIC_SENSITIVE_SETTING"}),
-    ):
+    with _patched_env_registry(sensitive=frozenset({"DD_TEST_SYNTHETIC_SENSITIVE_SETTING"})):
         ddtrace.internal.telemetry.report_configuration(synthetic_config)
 
     telemetry_writer.periodic(force_flush=True)
@@ -2336,9 +2340,11 @@ def test_get_config_respects_aliases_and_sensitive_configurations(telemetry_writ
     alias = "DD_TEST_SYNTHETIC_LEGACY_ALIAS"
     monkeypatch.setenv(alias, "aliased_value")
 
-    # The registry is resolved lazily: resolve it before patching, so the resolution doesn't replace the patch.
-    env_module.is_sensitive("")
-    with mock.patch.dict(env_module._CONFIGURATION_ALIASES, {canonical: [alias]}):
+    registry = env_module._registry[None]
+    with _patched_env_registry(
+        aliases=MappingProxyType({**registry.aliases, canonical: (alias,)}),
+        alias_targets=registry.alias_targets | {alias},
+    ):
         assert ddtrace.internal.telemetry.get_config(canonical, "default_value") == "aliased_value"
 
     telemetry_writer.periodic(force_flush=True)
@@ -2348,11 +2354,7 @@ def test_get_config_respects_aliases_and_sensitive_configurations(telemetry_writ
 
     sensitive_name = "DD_TEST_SYNTHETIC_SENSITIVE_GET_CONFIG_SETTING"
     monkeypatch.setenv(sensitive_name, "leaked_value")
-    with mock.patch.object(
-        env_module,
-        "_SENSITIVE_CONFIGURATIONS",
-        frozenset({sensitive_name}),
-    ):
+    with _patched_env_registry(sensitive=frozenset({sensitive_name})):
         assert ddtrace.internal.telemetry.get_config(sensitive_name, "default_value") == "leaked_value"
 
     telemetry_writer.periodic(force_flush=True)
@@ -2369,12 +2371,7 @@ def test_nothing_is_reported_without_a_registry(telemetry_writer, test_agent_ses
     monkeypatch.setenv("DD_TEST_SYNTHETIC_PUBLIC_SETTING", "from_env")
     synthetic_config = _SyntheticDDConfig()
 
-    # The registry is resolved lazily: resolve it before patching, so the resolution doesn't replace the patch.
-    env_module.is_sensitive("")
-    with (
-        mock.patch.object(env_module, "_SUPPORTED_CONFIGURATIONS", None),
-        mock.patch.object(env_module, "_SENSITIVE_CONFIGURATIONS", frozenset()),
-    ):
+    with mock.patch.object(env_module, "_registry", {}):
         # The value is still returned to the caller; it just isn't reported.
         assert ddtrace.internal.telemetry.get_config(headers_name, "default_value") == "authorization=secret-token"
         ddtrace.internal.telemetry.report_configuration(synthetic_config)
