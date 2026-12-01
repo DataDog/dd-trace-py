@@ -87,7 +87,7 @@ def _join_chunks(chunks: list[Any]) -> Optional[dict[str, Any]]:
 
     try:
         for chunk in chunks:
-            candidates = _get_attr(chunk, "candidates", [])
+            candidates = _get_attr(chunk, "candidates", None) or []
             for candidate in candidates:
                 content = _get_attr(candidate, "content", None)
                 if not content:
@@ -96,7 +96,7 @@ def _join_chunks(chunks: list[Any]) -> Optional[dict[str, Any]]:
                 if role is None:
                     role = _get_attr(content, "role", GOOGLE_GENAI_DEFAULT_MODEL_ROLE)
 
-                parts = _get_attr(content, "parts", [])
+                parts = _get_attr(content, "parts", None) or []
                 for part in parts:
                     text = _get_attr(part, "text", None)
                     if not text:

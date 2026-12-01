@@ -266,6 +266,28 @@ class TestLLMObsGoogleGenAI:
         )
 
     @pytest.mark.parametrize("consume_stream", [iterate_stream, next_stream])
+    def test_generate_content_stream_final_chunk_without_parts(
+        self,
+        genai_client,
+        genai_llmobs,
+        test_spans,
+        mock_generate_content_stream_final_chunk_without_parts,
+        consume_stream,
+    ):
+        response = genai_client.models.generate_content_stream(
+            model="gemini-2.0-flash-001",
+            contents="Why is the sky blue? Explain in 2-3 sentences.",
+            config=FULL_GENERATE_CONTENT_CONFIG,
+        )
+        consume_stream(response)
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        assert_llmobs_span_data(
+            _get_llmobs_data_metastruct(spans[0]),
+            **_expected_generate_content_span_data(spans[0]),
+        )
+
+    @pytest.mark.parametrize("consume_stream", [iterate_stream, next_stream])
     def test_generate_content_stream_with_reasoning(
         self, genai_client, genai_llmobs, test_spans, mock_generate_content_stream_with_reasoning, consume_stream
     ):
