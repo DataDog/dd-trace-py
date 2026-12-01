@@ -29,7 +29,7 @@ updates:
       # Bump system-tests with scripts/update-system-tests-version.py. Each
       # job pins it twice (the `uses:` ref and the `ref:` input) and
       # .gitlab-ci.yml pins it again; Dependabot only updates the `uses:`.
-      - dependency-name: "DataDog/system-tests"
+      - dependency-name: "DataDog/system-tests/.github/workflows/system-tests.yml"
     # Only `default-days` is supported for non-semver ecosystems such as
     # github-actions; the `semver-*-days` keys are rejected by Dependabot here.
     cooldown:
