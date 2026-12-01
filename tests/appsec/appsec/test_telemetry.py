@@ -9,12 +9,11 @@ import pytest
 import ddtrace.appsec._asm_request_context as asm_request_context
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
-import ddtrace.appsec._ddwaf.ddwaf_types
-import ddtrace.appsec._ddwaf.waf
+from ddtrace.appsec._ddwaf import DDWaf
+from ddtrace.appsec._ddwaf import DDWaf_result
+from ddtrace.appsec._ddwaf import _observator
 from ddtrace.appsec._processor import AppSecSpanProcessor
 from ddtrace.appsec._remoteconfiguration import AppSecCallback
-from ddtrace.appsec._utils import DDWaf_result
-from ddtrace.appsec._utils import _observator
 from ddtrace.constants import APPSEC_ENV
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.ext import SpanTypes
@@ -381,16 +380,12 @@ def test_log_metric_error_ddwaf_update(telemetry_writer, test_agent_session):
     assert f"waf_version:{asm_config._ddwaf_version}" in update_logs[0]["tags"]
 
 
-unpatched_run = ddtrace.appsec._ddwaf.ddwaf_types.ddwaf_context_eval
-
-
-def _wrapped_run(*args, **kwargs):
-    unpatched_run(*args, **kwargs)
-    return -3
-
-
-@mock.patch.object(ddtrace.appsec._ddwaf.waf, "ddwaf_context_eval", new=_wrapped_run)
-def test_log_metric_error_ddwaf_internal_error(telemetry_writer, test_agent_session):
+@mock.patch.object(
+    DDWaf,
+    "run",
+    return_value=DDWaf_result(-3, [], {}, 0.0, 0.0, False, _observator(), {}),
+)
+def test_log_metric_error_ddwaf_internal_error(mock_run, telemetry_writer, test_agent_session):
     """Test that an internal error is logged when the WAF returns an internal error."""
 
     with override_global_config(dict(_asm_enabled=True, _asm_deduplication_enabled=False)):

@@ -16,15 +16,18 @@ from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._constants import STACK_TRACE
 from ddtrace.appsec._constants import WAF_ACTIONS
 from ddtrace.appsec._constants import WAF_DATA_NAMES
+from ddtrace.appsec._ddwaf import Binding_error
 from ddtrace.appsec._ddwaf import DDWaf
+from ddtrace.appsec._ddwaf import DDWaf_result
 from ddtrace.appsec._ddwaf import DDWafContext
+from ddtrace.appsec._ddwaf import load as load_ddwaf
 from ddtrace.appsec._metrics import log_waf_error
+from ddtrace.appsec._metrics import report_error
 from ddtrace.appsec._metrics import set_waf_init_metric
 from ddtrace.appsec._metrics import set_waf_updates_metric
 from ddtrace.appsec._trace_utils import _asm_manual_keep
-from ddtrace.appsec._utils import Binding_error
 from ddtrace.appsec._utils import Block_config
-from ddtrace.appsec._utils import DDWaf_result
+from ddtrace.appsec._utils import unpatching_popen
 from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _RUNTIME_FAMILY
 from ddtrace.ext import SpanTypes
@@ -42,6 +45,14 @@ from ddtrace.internal.span_processor import SpanProcessor
 
 
 log = get_logger(__name__)
+
+# Apply ddtrace's per-product log level (_DD_APPSEC_LOG_LEVEL) to the isolated _ddwaf logger hierarchy.
+get_logger("ddtrace.appsec._ddwaf")
+
+asm_config._ddwaf_version, asm_config._asm_libddwaf = load_ddwaf(
+    library_path=asm_config._asm_libddwaf,
+    load_context=unpatching_popen,
+)
 
 
 class _DDWafNotInitialized:
@@ -143,7 +154,10 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         try:
             if self._rules is not None and isinstance(self._ddwaf, _DDWafNotInitialized):
                 ddwaf = DDWaf(
-                    self._rules, self.obfuscation_parameter_key_regexp, self.obfuscation_parameter_value_regexp
+                    self._rules,
+                    self.obfuscation_parameter_key_regexp,
+                    self.obfuscation_parameter_value_regexp,
+                    on_error=report_error,
                 )
                 self._ddwaf = ddwaf
         except Exception:

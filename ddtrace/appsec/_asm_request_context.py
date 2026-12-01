@@ -41,9 +41,9 @@ from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 
 
 if TYPE_CHECKING:
-    from ddtrace.appsec._utils import DDWaf_info
-    from ddtrace.appsec._utils import DDWaf_result
-    from ddtrace.appsec._utils import WafEvent
+    from ddtrace.appsec._ddwaf import DDWaf_info
+    from ddtrace.appsec._ddwaf import DDWaf_result
+    from ddtrace.appsec._ddwaf import WafEvent
 
 logger = ddlogger.get_logger(__name__)
 

@@ -1,13 +1,12 @@
 import functools
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
 from typing import Literal
 from typing import Optional
 
 from ddtrace.appsec import _constants
-from ddtrace.appsec._utils import DDWaf_info
 from ddtrace.appsec._utils import Telemetry_result
-from ddtrace.appsec._utils import _observator
 from ddtrace.internal import telemetry
 from ddtrace.internal.constants import Constant_Class
 import ddtrace.internal.logger as ddlogger
@@ -15,6 +14,11 @@ from ddtrace.internal.security._deduplications import deduplication
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_LOG_LEVEL
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+
+
+if TYPE_CHECKING:
+    from ddtrace.appsec._ddwaf import DDWaf_info
+    from ddtrace.appsec._ddwaf import _observator
 
 
 UNKNOWN_VERSION: str = "unknown"
@@ -93,7 +97,7 @@ def report_error(msg: str, version: str, action: str, error_level: bool = True) 
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:updates")
-def set_waf_updates_metric(info: DDWaf_info, success: bool) -> None:
+def set_waf_updates_metric(info: "DDWaf_info", success: bool) -> None:
     tags: tuple[tuple[str, str], ...] = (
         ("event_rules_version", info.version or UNKNOWN_VERSION),
         ("waf_version", asm_config._ddwaf_version),
@@ -105,7 +109,7 @@ def set_waf_updates_metric(info: DDWaf_info, success: bool) -> None:
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:init")
-def set_waf_init_metric(info: DDWaf_info, success: bool) -> None:
+def set_waf_init_metric(info: "DDWaf_info", success: bool) -> None:
     tags: tuple[tuple[str, str], ...] = (
         ("event_rules_version", info.version or UNKNOWN_VERSION),
         ("waf_version", asm_config._ddwaf_version),
@@ -136,7 +140,7 @@ TAGS_CONTAINER_DEPTH: tuple[tuple[str, str], ...] = (("truncation_reason", "4"),
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:truncations")
-def report_waf_truncation(observator: _observator) -> None:
+def report_waf_truncation(observator: "_observator") -> None:
     bitfield = 0
     if observator.string_length is not None:
         bitfield |= 1

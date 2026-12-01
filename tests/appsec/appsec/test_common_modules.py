@@ -21,8 +21,8 @@ from ddtrace.appsec._common_module_patches import patch_common_modules
 from ddtrace.appsec._common_module_patches import unpatch_common_modules
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import WAF_ACTIONS
-from ddtrace.appsec._utils import DDWaf_result
-from ddtrace.appsec._utils import _observator
+from ddtrace.appsec._ddwaf import DDWaf_result
+from ddtrace.appsec._ddwaf import _observator
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.compat import is_at_least_py

@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
 from typing import TypeVar
@@ -11,7 +12,6 @@ from ddtrace.appsec._asm_request_context import in_asm_context
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import LOGIN_EVENTS_MODE
 from ddtrace.appsec._constants import WAF_ACTIONS
-from ddtrace.appsec._utils import DDWaf_result
 from ddtrace.appsec._utils import _hash_user_id
 from ddtrace.contrib.internal.trace_utils_base import set_user
 from ddtrace.ext import user
@@ -22,6 +22,10 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.security._trace_utils import _asm_manual_keep as _asm_manual_keep
 from ddtrace.internal.settings.asm import config as asm_config
+
+
+if TYPE_CHECKING:
+    from ddtrace.appsec._ddwaf import DDWaf_result
 
 
 log = get_logger(__name__)
@@ -36,7 +40,7 @@ _BLOCKING_ACTIONS = frozenset({WAF_ACTIONS.BLOCK_ACTION, WAF_ACTIONS.REDIRECT_AC
 _T = TypeVar("_T")
 
 
-def _is_blocking(res: Optional[DDWaf_result]) -> bool:
+def _is_blocking(res: Optional["DDWaf_result"]) -> bool:
     return res is not None and not _BLOCKING_ACTIONS.isdisjoint(res.actions)
 
 

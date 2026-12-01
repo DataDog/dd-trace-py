@@ -50,7 +50,9 @@ def build_libddwaf_filename() -> str:
     This is the path of the library bundled in the package, or, when the build
     did not bundle one, the SONAME for the dynamic linker to resolve.
     """
-    libddwaf_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "..", "appsec", "_ddwaf", "libddwaf")
+    libddwaf_dir = os.path.normpath(
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), "..", "appsec", "_ddwaf", "libddwaf")
+    )
     return _libddwaf_platform.resolve_library(libddwaf_dir, system(), machine(), sys.maxsize > (1 << 32))
 
 
