@@ -64,7 +64,7 @@ def test_check_registry_accepts_registered_var_in_extra_root(tmp_path, capsys, i
 def test_check_registry_default_roots_are_ddtrace_and_installed_packages(
     tmp_path, capsys, monkeypatch, isolated_package_roots
 ):
-    monkeypatch.setattr(_MODULE, "_package_source_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(_MODULE, "_package_source_roots", lambda: (("_ddtrace_internal", tmp_path),))
     (tmp_path / "mod.py").write_text('X = "DD_INSTALLED_PACKAGE_VAR"\n')
 
     assert _MODULE.check_registry(_registry()) == 1
@@ -96,7 +96,7 @@ def test_package_source_roots_finds_installed_packages(tmp_path, monkeypatch):
     importlib.invalidate_caches()
     _MODULE._package_source_roots.cache_clear()
     try:
-        assert _MODULE._package_source_roots() == tuple(packages[name] for name in _MODULE.SPLIT_PACKAGES)
+        assert _MODULE._package_source_roots() == tuple((name, packages[name]) for name in _MODULE.SPLIT_PACKAGES)
     finally:
         _MODULE._package_source_roots.cache_clear()
         for name in packages:
@@ -117,7 +117,7 @@ def test_envier_constants_imported_from_installed_package_are_resolved(tmp_path,
     package = tmp_path / "_ddtrace_internal"
     package.mkdir()
     (package / "names.py").write_text('SETTING = "log_rate"\n')
-    monkeypatch.setattr(_MODULE, "_package_source_roots", lambda: (package,))
+    monkeypatch.setattr(_MODULE, "_package_source_roots", lambda: (("_ddtrace_internal", package),))
 
     module = _MODULE.ast.parse(
         textwrap.dedent(
@@ -134,3 +134,64 @@ def test_envier_constants_imported_from_installed_package_are_resolved(tmp_path,
     _MODULE._scan_envier_module(module, found, {})
 
     assert found == {"DD_TRACE_LOG_RATE"}
+
+
+def test_module_path_keeps_non_split_imports_on_repo_root(tmp_path, monkeypatch, isolated_package_roots):
+    # Only split-package names resolve inside their installed location; nothing else may leak into
+    # the parent directory (typically site-packages).
+    site_packages = tmp_path / "site-packages"
+    (site_packages / "_ddtrace_internal").mkdir(parents=True)
+    (site_packages / "third_party").mkdir()
+    (site_packages / "third_party" / "consts.py").write_text('SETTING = "from_site_packages"\n')
+    (site_packages / "ddtrace").mkdir()
+    (site_packages / "ddtrace" / "stale.py").write_text('SETTING = "from_site_packages"\n')
+    monkeypatch.setattr(
+        _MODULE, "_package_source_roots", lambda: (("_ddtrace_internal", site_packages / "_ddtrace_internal"),)
+    )
+
+    real = _MODULE.REPO_ROOT / "ddtrace" / "real.py"
+    real.parent.mkdir(parents=True, exist_ok=True)
+    real.write_text('SETTING = "from_repo"\n')
+
+    assert _MODULE._module_path("third_party.consts") is None
+    assert _MODULE._module_path("ddtrace.stale") is None
+    assert _MODULE._module_path("ddtrace.real") == real
+
+
+def test_module_path_ignores_stale_copy_in_other_packages_parent(tmp_path, monkeypatch, isolated_package_roots):
+    # A split package's location is its own directory; a stale copy sitting in another split
+    # package's parent must not shadow the real installed location.
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    (dir_a / "_ddtrace_internal").mkdir(parents=True)
+    (dir_a / "_ddtrace_coverage").mkdir()
+    (dir_a / "_ddtrace_coverage" / "names.py").write_text('SETTING = "stale"\n')
+    (dir_b / "_ddtrace_coverage").mkdir(parents=True)
+    (dir_b / "_ddtrace_coverage" / "names.py").write_text('SETTING = "real"\n')
+    monkeypatch.setattr(
+        _MODULE,
+        "_package_source_roots",
+        lambda: (
+            ("_ddtrace_internal", dir_a / "_ddtrace_internal"),
+            ("_ddtrace_coverage", dir_b / "_ddtrace_coverage"),
+        ),
+    )
+
+    assert _MODULE._module_path("_ddtrace_coverage.names") == dir_b / "_ddtrace_coverage" / "names.py"
+    assert _MODULE._string_constants_for_module("_ddtrace_coverage.names") == {"SETTING": "real"}
+
+
+def test_module_path_top_level_split_package_import_resolves_package_init(
+    tmp_path, monkeypatch, isolated_package_roots
+):
+    # from _ddtrace_internal import SETTING reads the package's __init__.py, not a decoy
+    # _ddtrace_internal.py module next to it.
+    site_packages = tmp_path / "site-packages"
+    package = site_packages / "_ddtrace_internal"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text('SETTING = "top"\n')
+    (site_packages / "_ddtrace_internal.py").write_text('SETTING = "decoy"\n')
+    monkeypatch.setattr(_MODULE, "_package_source_roots", lambda: (("_ddtrace_internal", package),))
+
+    assert _MODULE._module_path("_ddtrace_internal") == package / "__init__.py"
+    assert _MODULE._string_constants_for_module("_ddtrace_internal") == {"SETTING": "top"}

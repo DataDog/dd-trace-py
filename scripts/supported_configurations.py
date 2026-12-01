@@ -163,9 +163,9 @@ def _collect_string_constants(module: ast.Module) -> dict[str, str]:
 
 
 @functools.cache
-def _package_source_roots() -> tuple[Path, ...]:
-    """Directories of the installed split packages; packages that are not installed are skipped."""
-    roots: list[Path] = []
+def _package_source_roots() -> tuple[tuple[str, Path], ...]:
+    """(package_name, location) pairs for installed split packages; uninstalled ones are skipped."""
+    roots: list[tuple[str, Path]] = []
     for name in SPLIT_PACKAGES:
         try:
             spec = importlib.util.find_spec(name)
@@ -173,21 +173,35 @@ def _package_source_roots() -> tuple[Path, ...]:
             continue
         if spec is None or spec.submodule_search_locations is None:
             continue
-        roots.extend(Path(location) for location in spec.submodule_search_locations)
+        roots.extend((name, Path(location)) for location in spec.submodule_search_locations)
     return tuple(roots)
+
+
+def _resolve_in_dir(base: Path, parts: Sequence[str]) -> Path | None:
+    if not parts:
+        package_file = base / "__init__.py"
+        return package_file if package_file.exists() else None
+    module = base.joinpath(*parts)
+    module_file = module.with_suffix(".py")
+    if module_file.exists():
+        return module_file
+    package_file = module / "__init__.py"
+    return package_file if package_file.exists() else None
 
 
 def _module_path(module_name: str) -> Path | None:
     # Constants imported from a split package (``from _ddtrace_internal.x import Y``) live outside REPO_ROOT.
-    for base in (REPO_ROOT, *(root.parent for root in _package_source_roots())):
-        module = base.joinpath(*module_name.split("."))
-        module_file = module.with_suffix(".py")
-        if module_file.exists():
-            return module_file
-        package_file = module / "__init__.py"
-        if package_file.exists():
-            return package_file
-    return None
+    # Absolute imports resolve only inside the matching installed package's own location, never in its
+    # parent (typically site-packages); every other import stays inside REPO_ROOT.
+    parts = module_name.split(".")
+    top, rest = parts[0], parts[1:]
+    if top in SPLIT_PACKAGES:
+        for pkg_name, location in _package_source_roots():
+            if pkg_name == top:
+                if path := _resolve_in_dir(location, rest):
+                    return path
+        return None
+    return _resolve_in_dir(REPO_ROOT, parts)
 
 
 def _string_constants_for_module(module_name: str) -> dict[str, str]:
@@ -442,7 +456,7 @@ def check_registry(data: dict[str, Any], scan_roots: Sequence[Path] | None = Non
     private_registry_mismatches: dict[str, str] = {}
 
     if scan_roots is None:
-        scan_roots = [REPO_ROOT / "ddtrace", *_package_source_roots()]
+        scan_roots = [REPO_ROOT / "ddtrace", *(root for _, root in _package_source_roots())]
     print("Scanning for env vars in: " + ", ".join(str(root) for root in scan_roots))
 
     # Single pass over the Python files of each scan root: (1) regex-scan the source text for any quoted
