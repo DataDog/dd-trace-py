@@ -52,13 +52,10 @@ def test_check_registry_reports_unregistered_var_in_extra_root(tmp_path, capsys,
     assert str(tmp_path) in out
 
 
-def test_check_registry_accepts_registered_var_in_extra_root(tmp_path, capsys, isolated_package_roots):
+def test_check_registry_accepts_registered_var_in_extra_root(tmp_path, isolated_package_roots):
     (tmp_path / "mod.py").write_text('import os\nos.environ.get("DD_PACKAGE_ONLY_VAR")\n')
 
-    # The dynamically derived integration vars are absent from this tiny registry, so only look for our var.
-    _MODULE.check_registry(_registry("DD_PACKAGE_ONLY_VAR"), scan_roots=[tmp_path])
-
-    assert "DD_PACKAGE_ONLY_VAR" not in capsys.readouterr().out.split("Unregistered vars:")[-1]
+    assert _MODULE.check_registry(_registry("DD_PACKAGE_ONLY_VAR"), scan_roots=[tmp_path]) == 0
 
 
 def test_check_registry_default_roots_are_ddtrace_and_installed_packages(
