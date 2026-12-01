@@ -229,3 +229,104 @@ def test_push_span_without_span_id() -> None:
     handle.push_span(None)
 
     ddup.upload()
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+# Known bug: UploaderBuilder::build() validates the tags and creates the exporter before it calls
+# ddog_prof_Profile_serialize(), and serializing is the only thing that resets the profile. When validation or
+# exporter creation fails, build() returns early and the profile keeps its samples. A configuration error such as
+# a bad DD_TAGS value fails every upload the same way, so the profile grows for the life of the process.
+# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() call below into an assert.
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
+    reason="a failed upload keeps the profile, so its samples pile up into the next one",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_failed_upload_discards_its_samples() -> None:
+    """Samples from a failed upload must not carry over into the next profile."""
+    import os
+    import tempfile
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from tests.profiling.collector import pprof_utils
+
+    def push_samples(count: int) -> None:
+        for _ in range(count):
+            handle = ddup.SampleHandle()
+            handle.push_walltime(1, 1)
+            handle.push_frame("f", "f.py", 0, 1)
+            handle.flush_sample()
+
+    prefix = os.path.join(tempfile.mkdtemp(), "profile")
+    ddup.config(service="test", tags={"key": "bad:"}, output_filename=prefix)  # libdatadog rejects a trailing ":"
+    ddup.start()
+    for _ in range(3):
+        push_samples(10)
+        ddup.upload()
+
+    ddup.config(service="test", tags={"key": "good"}, output_filename=prefix)
+    push_samples(10)
+    ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(prefix + "." + str(os.getpid()))
+    wall_samples_idx = pprof_utils.get_sample_type_index(profile, "wall-samples")
+    uploaded = sum(sample.value[wall_samples_idx] for sample in profile.sample)
+    if uploaded != 10:
+        pytest.xfail(f"the uploaded profile has {uploaded} samples, expected only the last upload's 10")
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+# Known bug: ddup_upload() reports every UploaderBuilder::build() failure through a single static already_warned
+# flag. After the first failure nothing is reported again, even when a later upload fails for a different reason
+# such as a bad agent URL or a profile too large to serialize, so a profiler that has stopped exporting looks healthy.
+# When fixed, delete this comment and the xfail marker, and turn the pytest.xfail() call below into an assert.
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),  # only the pytest.xfail() below counts; any other failure is a real failure
+    reason="upload failures are reported once per process, so later causes are never reported",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_each_upload_failure_is_reported() -> None:
+    """Every failed upload must be reported, not only the first one in the process."""
+    import os
+    import tempfile
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+
+    class _Processor:
+        def reset(self) -> tuple[dict[str, int], dict[str, list[int]]]:
+            return {}, {}
+
+    class _Tracer:
+        """The tracer attributes ddup.upload() reads. The real tracer rejects a malformed agent URL itself."""
+
+        def __init__(self, agent_trace_url: str) -> None:
+            self.context_provider = None
+            self.agent_trace_url = agent_trace_url
+            self._endpoint_call_counter_span_processor = _Processor()
+
+    ddup.config(service="test", tags={"key": "bad:"})  # libdatadog rejects a trailing ":"
+    ddup.start()
+
+    with tempfile.TemporaryFile() as stderr:
+        # The failures are written to the C++ std::cerr, so capture file descriptor 2 rather than sys.stderr.
+        saved_fd = os.dup(2)
+        os.dup2(stderr.fileno(), 2)
+        try:
+            ddup.upload(tracer=_Tracer("http://localhost:8126"))  # fails: bad tag
+            ddup.config(service="test", tags={"key": "good"})
+            ddup.upload(tracer=_Tracer("http://[::1"))  # fails: the exporter rejects the URL
+        finally:
+            os.dup2(saved_fd, 2)
+            os.close(saved_fd)
+        stderr.seek(0)
+        reported = stderr.read().decode()
+
+    failures = reported.count("Failed to create uploader")
+    if failures != 2:
+        pytest.xfail(f"2 failed uploads, {failures} reported:\n{reported}")
