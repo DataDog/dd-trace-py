@@ -69,7 +69,7 @@ then
   fi
 fi
 
-if [[ -n "$BASELINE_COMMIT_DATE" ]];
+if [[ -n "$BASELINE_COMMIT_DATE" ]] && [[ -f "${ARTIFACTS_DIR}/baseline/results.json" ]];
 then
   BASELINE_RESULTS_DIR="$ARTIFACTS_DIR/baseline"
   benchmark_analyzer convert \
@@ -102,4 +102,8 @@ then
     --format=md-nodejs \
     --outpath="$REPORTS_DIR/comparison-baseline-vs-candidate.md" \
    "$REPORTS_DIR/baseline.converted.json" "$REPORTS_DIR/candidate.converted.json"
+else
+  # A scenario that skips itself when its subject is missing from the baseline
+  # ddtrace leaves no baseline results.json (see combine-results.sh).
+  echo "No baseline results for ${SCENARIO}: baseline produced no results to compare"
 fi

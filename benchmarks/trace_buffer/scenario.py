@@ -18,10 +18,31 @@ os.environ["DD_INSTRUMENTATION_TELEMETRY_ENABLED"] = "false"
 os.environ["DD_TRACE_WRITER_BUFFER_SIZE_BYTES"] = str(512 << 20)
 os.environ["DD_TRACE_WRITER_MAX_PAYLOAD_SIZE_BYTES"] = str(512 << 20)
 
-import bm
+try:
+    from ddtrace._trace.span import Span
+    from ddtrace.internal.writer import NativeTraceBuffer
+except ImportError:
+    # The baseline of a main or release-branch pipeline is the last released ddtrace, which
+    # predates the opt-in native trace buffer and has no equivalent to measure in its place.
+    # This side of the comparison then contributes no results: leave a SKIPPED marker beside
+    # the pyperf output and exit cleanly. combine-results.sh treats the marker as a deliberate
+    # skip; without it an empty results directory still fails the job, so a genuinely crashed
+    # run stays loud.
+    from pathlib import Path
+    import sys
 
-from ddtrace._trace.span import Span
-from ddtrace.internal.writer import NativeTraceBuffer
+    for _i, _arg in enumerate(sys.argv):
+        if _arg == "--output" and _i + 1 < len(sys.argv):
+            _skip_dir = Path(sys.argv[_i + 1]).parent
+            _skip_dir.mkdir(parents=True, exist_ok=True)
+            (_skip_dir / "SKIPPED").write_text(
+                "NativeTraceBuffer is not available in this ddtrace\n",
+            )
+            break
+    print("trace_buffer: NativeTraceBuffer is not available in this ddtrace, skipping", flush=True)
+    raise SystemExit(0)
+
+import bm
 
 
 class _OkHandler(BaseHTTPRequestHandler):
