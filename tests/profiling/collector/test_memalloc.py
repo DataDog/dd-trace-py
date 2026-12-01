@@ -1289,6 +1289,54 @@ def test_memalloc_sample_size(
         assert predicate(_derive_default_heap_sample_size(config.heap, default))
 
 
+def _count_sampled_allocations(tmp_path: Path, test_name: str, heap_sample_size: int) -> int:
+    """Run the memory collector over about 10,000 small allocations and count how many it sampled."""
+    output_filename = _setup_profiling_prelude(tmp_path, test_name)
+
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size) as mc:
+        live_objects = [_allocate_1k() for _ in range(10)]  # noqa: F841
+        mc.snapshot()
+    ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(output_filename, assert_samples=False)
+    alloc_samples_idx = pprof_utils.get_sample_type_index(profile, "alloc-samples")
+    return sum(sample.value[alloc_samples_idx] for sample in profile.sample)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="heap_sample_size=0 is documented as disabled, but samples almost every allocation",
+)
+def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
+    """A heap sample size of 0 must not sample any allocation.
+
+    DD_PROFILING_HEAP_ENABLED=false and DD_PROFILING_HEAP_SAMPLE_SIZE=0 both give heap_sample_size=0, which
+    _memalloc.start() documents as "disabled entirely". The memory collector still installs its allocator
+    hooks, though, and heap_tracker_t::next_sample_size_no_cpython() draws each sampling threshold from an
+    exponential distribution with mean sample_size + 1, which is 1 byte. So nearly every allocation is
+    sampled: it walks the stack, interns frames, locks the profile and fills the heap tracker up to its
+    65,535-entry cap. Turning heap profiling "off" makes allocation-heavy code hundreds of times slower.
+    """
+    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="heap_sample_size=UINT32_MAX overflows to a zero mean and samples every allocation",
+)
+def test_heap_sample_size_max_samples_rarely(tmp_path: Path) -> None:
+    """The largest accepted heap sample size must sample about once per 4 GiB, not on every allocation.
+
+    _memalloc.start() accepts sample sizes up to UINT32_MAX. heap_tracker_t::next_sample_size_no_cpython()
+    computes the rate as 1.0 / (sample_size + 1) in uint32_t arithmetic, so UINT32_MAX + 1 wraps to 0, the
+    rate becomes infinite and every allocation is sampled. The workload allocates a few hundred KB, so a
+    correct sampler takes a sample here with probability below 1e-4.
+    """
+    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_max_samples_rarely", 2**32 - 1) == 0
+
+
 def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:
     """Regression test for duplicate dropped frames indicator bug.
 
