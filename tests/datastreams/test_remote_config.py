@@ -982,6 +982,17 @@ def test_dsm_off_handler_is_a_cheap_noop():
     assert result == {"headers": {}}
 
 
+def test_dsm_off_aiokafka_batch_handler_does_not_iterate_records():
+    class UniterableBatch:
+        def items(self):
+            raise AssertionError("the disabled batch handler iterated the records")
+
+    _enable_dsm()
+    _disable_dsm()
+
+    aiokafka_dsm.dsm_aiokafka_many_messages_consume(FakeAIOKafkaConsumer(), _span_context(), UniterableBatch())
+
+
 # -- end-to-end poller chain -------------------------------------------------
 
 

@@ -138,6 +138,11 @@ def dsm_aiokafka_many_messages_consume(
     ctx: core.ExecutionContext,
     messages: Optional[dict[TopicPartition, list[ConsumerRecord]]],
 ) -> None:
+    from . import data_streams_processor as processor
+
+    # Check once per batch so a disabled DSM does not iterate the records.
+    if not processor():
+        return
     if messages is not None:
         for _, records in messages.items():
             for record in records:
