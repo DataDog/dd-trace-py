@@ -4,6 +4,8 @@ Calls core.dispatch directly with fake client objects: no broker, and network
 flushing is stubbed so the measured work stays CPU-only.
 """
 
+import os
+
 import bm
 
 from ddtrace.internal import core
@@ -55,6 +57,8 @@ def _stub_processor_network(processor):
 
 
 def _enable_dsm():
+    # Read at processor creation: keeps the periodic flush thread idle during measurement.
+    os.environ["_DD_TRACE_STATS_WRITER_INTERVAL"] = "3600"
     config._data_streams_enabled = True
     # Loads the hook module, subscribing its handlers.
     from ddtrace.internal.datastreams import data_streams_processor

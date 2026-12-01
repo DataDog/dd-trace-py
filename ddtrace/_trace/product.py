@@ -196,8 +196,8 @@ def _apply_config_change(config_name, config_value, dd_config):
     elif config_name == "_logs_injection":
         log.debug("Updated logs injection configuration via remote_config: %s", config_value)
     elif config_name == "_data_streams_enabled":
-        # Lazy, like the tracer import above: the datastreams package imports
-        # hook modules that pull in messaging client libraries.
+        # Lazy, like the tracer import above: resolved only when remote
+        # config changes the DSM setting.
         from ddtrace.internal.datastreams import start_data_streams_processor
         from ddtrace.internal.datastreams import stop_data_streams_processor
 
