@@ -6,6 +6,7 @@ Any `sampled = False` trace won't be written, and can be ignored by the instrume
 from collections.abc import Mapping
 import json
 from json.decoder import JSONDecodeError
+import logging
 from typing import Optional
 
 from ddtrace._trace.span import Span
@@ -184,17 +185,18 @@ class DatadogSampler:
             sampling_mechanism,
             probabilistic_decision,
         )
-        log.debug(
-            self.SAMPLE_DEBUG_MESSAGE,
-            span,
-            sampled,
-            sample_rate,
-            sampling_mechanism,
-            matched_rule,
-            str(agent_sampler) if agent_sampler is not None else "None",
-            str(self.rules) if self.rules is not None else "None",
-            id(self),
-        )
+        if log.isEnabledFor(logging.DEBUG):
+            log.debug(
+                self.SAMPLE_DEBUG_MESSAGE,
+                span,
+                sampled,
+                sample_rate,
+                sampling_mechanism,
+                matched_rule,
+                str(agent_sampler) if agent_sampler is not None else "None",
+                str(self.rules) if self.rules is not None else "None",
+                id(self),
+            )
         discarded = bool(matched_rule is not None and matched_rule.discard and not sampled)
         return sampled, discarded
 
