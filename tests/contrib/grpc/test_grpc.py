@@ -338,8 +338,8 @@ class GrpcTestCase(GrpcBaseTestCase):
             del responses_iterator
             gc.collect()
 
-        # The server span finishes asynchronously on the server pool thread, and the trace is only written
-        # once both spans finish. Stop the server so its handler has exited before reading spans.
+        # The server span finishes on the pool thread. _stop_server() joins the pool, so the span
+        # is finished before we read spans (server.stop() alone doesn't wait for the handler).
         self._stop_server()
         spans = self.get_spans_with_sync_and_assert(size=2)
         client_span, server_span = spans
