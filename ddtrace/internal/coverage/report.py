@@ -20,6 +20,7 @@ NOCOVER_PRAGMA_RE = re.compile(r"\spragma\s*:\s*no\s?cover")
 
 def _nocover_command(text: str) -> t.Optional[str]:
     pragma_start = -1
+    # Matches cannot overlap, so the last one is the last pragma; the command ends at the last "#" before it.
     for pragma in NOCOVER_PRAGMA_RE.finditer(text):
         pragma_start = pragma.start()
     if pragma_start < 0:
