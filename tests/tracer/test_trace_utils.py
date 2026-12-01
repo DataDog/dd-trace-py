@@ -1832,3 +1832,10 @@ def test_service_name_and_integration_default(helper, int_config):
     assert helper(None, int_config.myint, "fallback") == "integration-default"
     int_config.myint.service_name = "configured-service"
     assert helper(None, int_config.myint, "fallback") == "configured-service"
+
+
+@pytest.mark.parametrize("helper", [trace_utils.int_service, trace_utils.ext_service])
+@pytest.mark.parametrize("service,expected", [("override", "override"), ("", "configured"), (None, "configured")])
+def test_service_override_compatibility(helper, int_config, service, expected):
+    int_config.myint.service = "configured"
+    assert helper(pin=SimpleNamespace(service=service), int_config=int_config.myint, default="fallback") == expected

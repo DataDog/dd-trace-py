@@ -37,12 +37,15 @@ def patch_app(app, pin=None):
         return
     app.__datadog_patch = True
 
+    config.celery["service_name"] = config.celery["worker_service_name"]
+
     trace_utils.wrap(
         "celery.beat",
         "Scheduler.apply_entry",
         _traced_beat_function(config.celery, "apply_entry", lambda args: args[0].name),
     )
     trace_utils.wrap("celery.beat", "Scheduler.tick", _traced_beat_function(config.celery, "tick"))
+    celery.beat.Scheduler._datadog_service_config = config.celery
 
     # Patch apply_async
     trace_utils.wrap("celery.app.task", "Task.apply_async", _traced_apply_async_function(config.celery, "apply_async"))
@@ -82,6 +85,10 @@ def unpatch_app(app):
 
 def _traced_beat_function(integration_config, fn_name, resource_fn=None):
     def _traced_beat_inner(func, instance, args, kwargs):
+        # Used schedulers retain their service when repatching changes the class default.
+        if "_datadog_service" not in instance.__dict__:
+            instance._datadog_service = instance._datadog_service_config["service_name"]
+        service = instance._datadog_service
         if not is_tracing_enabled():
             return func(*args, **kwargs)
 
@@ -91,7 +98,7 @@ def _traced_beat_function(integration_config, fn_name, resource_fn=None):
         ) as span:
             set_service_and_source(
                 span,
-                integration_config.worker_service_name or trace_utils.ext_service(None, integration_config),
+                service or trace_utils.ext_service(None, integration_config),
                 integration_config,
             )
             if resource_fn:

@@ -1,3 +1,5 @@
+import sys
+from types import ModuleType
 from unittest import mock
 
 import pytest
@@ -9,6 +11,7 @@ from ddtrace.constants import ERROR_TYPE
 from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.vertica.patch import _dispatch_query_event
 from ddtrace.contrib.internal.vertica.patch import _find_routine_config
+from ddtrace.contrib.internal.vertica.patch import _install
 from ddtrace.contrib.internal.vertica.patch import cursor_span_end
 from ddtrace.contrib.internal.vertica.patch import patch
 from ddtrace.contrib.internal.vertica.patch import unpatch
@@ -17,6 +20,7 @@ from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.compat import is_wrapted
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from ddtrace.internal.settings._config import _deepmerge
+from ddtrace.internal.settings.integration import IntegrationConfig
 from tests.contrib.config import VERTICA_CONFIG
 from tests.utils import TracerSpanContainer
 from tests.utils import TracerTestCase
@@ -581,3 +585,43 @@ def test_cursor_metadata_isolation():
         cursors.append(cursor)
     assert cursors[0]._datadog_db_tags["out.host"] == "primary"
     assert cursors[1]._datadog_db_tags["out.host"] == "replica"
+
+
+@pytest.mark.parametrize("trace_enabled", [False, True])
+def test_cursor_creation_preserves_driver_error(monkeypatch, tracer, trace_enabled):
+    error = RuntimeError("cursor creation failed")
+    module = ModuleType("vertica_cursor_error_test")
+
+    class Connection:
+        options = {"host": "localhost", "port": 5433}
+
+        def cursor(self):
+            raise error
+
+    Connection.__module__ = module.__name__
+    module.Connection = Connection
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    cfg = IntegrationConfig(
+        config,
+        "vertica",
+        {
+            "_default_service": "vertica",
+            "patch": {
+                f"{module.__name__}.Connection": {
+                    "routines": {
+                        "cursor": {
+                            "trace_enabled": trace_enabled,
+                            "operation_name": "vertica.cursor",
+                            "span_end": cursor_span_end,
+                        }
+                    }
+                }
+            },
+        },
+    )
+    _install(cfg)
+
+    with pytest.raises(RuntimeError) as caught:
+        module.Connection().cursor()
+
+    assert caught.value is error

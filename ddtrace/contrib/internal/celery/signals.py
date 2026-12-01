@@ -42,7 +42,10 @@ def trace_prerun(*args, **kwargs):
         log.debug("unable to extract the Task and the task_id. This version of Celery may not be supported.")
         return
 
-    if not getattr(task.app, "__datadog_patch", False):
+    # App or subclass markers can shadow a patched base class.
+    if not getattr(task.app, "__datadog_patch", False) and not any(
+        base.__dict__.get("__datadog_patch", False) for base in type(task.app).__mro__
+    ):
         return
 
     request_headers = task.request.get("headers", {})

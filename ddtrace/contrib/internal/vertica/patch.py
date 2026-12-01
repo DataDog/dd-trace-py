@@ -70,7 +70,8 @@ def cursor_span_end(instance, cursor, _, conf, *args, **kwargs):
     if "database" in instance.options:
         tags[dbx.NAME] = instance.options["database"]
 
-    cursor._datadog_db_tags = tags
+    if cursor is not None:
+        cursor._datadog_db_tags = tags
 
 
 # tracing configuration

@@ -99,7 +99,11 @@ def patched_connect_factory(psycopg_module):
     def patched_connect(connect_func, _, args, kwargs):
         traced_conn_cls = Psycopg3TracedConnection if psycopg_module.__name__ == "psycopg" else Psycopg2TracedConnection
 
-        if not is_tracing_enabled() or not config.psycopg.trace_connect:
+        if (
+            not getattr(psycopg_module, "_datadog_patch", False)
+            or not is_tracing_enabled()
+            or not config.psycopg.trace_connect
+        ):
             conn = connect_func(*args, **kwargs)
         else:
             with core.context_with_data(

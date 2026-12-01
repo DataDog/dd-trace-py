@@ -43,7 +43,11 @@ def patched_connect_async_factory(psycopg_module):
     async def patched_connect_async(connect_func, _, args, kwargs):
         traced_conn_cls = Psycopg3TracedAsyncConnection
 
-        if not is_tracing_enabled() or not config.psycopg.trace_connect:
+        if (
+            not getattr(psycopg_module, "_datadog_patch", False)
+            or not is_tracing_enabled()
+            or not config.psycopg.trace_connect
+        ):
             conn = await connect_func(*args, **kwargs)
         else:
             with core.context_with_data(

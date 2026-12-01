@@ -1,5 +1,6 @@
 import contextlib
 import http.client as httplib
+import io
 import socket
 import sys
 from unittest import mock
@@ -76,7 +77,7 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         When patching httplib
             we patch the correct module/methods
         """
-        self.assertNotIsInstance(httplib.HTTPConnection.__init__, wrapt.BoundFunctionWrapper)
+        self.assertIsInstance(httplib.HTTPConnection.__init__, wrapt.BoundFunctionWrapper)
         self.assertIsInstance(httplib.HTTPConnection.request, wrapt.BoundFunctionWrapper)
         self.assertIsInstance(httplib.HTTPConnection.getresponse, wrapt.BoundFunctionWrapper)
 
@@ -85,7 +86,7 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         When unpatching httplib
             we restore the correct module/methods
         """
-        original_init = httplib.HTTPConnection.__init__
+        original_init = httplib.HTTPConnection.__init__.__wrapped__
         original_request = httplib.HTTPConnection.request.__wrapped__
         original_getresponse = httplib.HTTPConnection.getresponse.__wrapped__
         unpatch()
@@ -93,6 +94,105 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         self.assertEqual(httplib.HTTPConnection.__init__, original_init)
         self.assertEqual(httplib.HTTPConnection.request, original_request)
         self.assertEqual(httplib.HTTPConnection.getresponse, original_getresponse)
+
+    def _request_without_network(self, conn: httplib.HTTPConnection, direct: bool = False) -> bytes:
+        sock = mock.Mock()
+        sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        conn.sock = sock
+        if direct:
+            conn.putrequest("GET", "/")
+            conn.endheaders()
+        else:
+            conn.request("GET", "/")
+        response = conn.getresponse()
+        assert response.status == 200
+        assert response.read() == b""
+        return b"".join(call.args[0] for call in sock.sendall.call_args_list)
+
+    def test_connection_creation_controls_tracing_eligibility(self) -> None:
+        class HTTPSubclass(httplib.HTTPConnection):
+            pass
+
+        class HTTPSSubclass(httplib.HTTPSConnection):
+            pass
+
+        for connection_class in (httplib.HTTPConnection, httplib.HTTPSConnection, HTTPSubclass, HTTPSSubclass):
+            for direct in (False, True):
+                with self.subTest(connection_class=connection_class, direct=direct):
+                    unpatch()
+                    raw = connection_class("example.com")
+                    patch()
+                    traced = connection_class("example.com")
+                    with contextlib.closing(raw), contextlib.closing(traced):
+                        raw_request = self._request_without_network(raw, direct=direct)
+                        assert self.pop_spans() == []
+                        assert b"x-datadog-trace-id:" not in raw_request.lower()
+                        traced_request = self._request_without_network(traced, direct=direct)
+                        spans = self.pop_spans()
+                        assert len(spans) == 1
+                        assert spans[0].name == self.SPAN_NAME
+                        assert spans[0].duration is not None
+                        assert_span_http_status_code(spans[0], 200)
+                        if not direct:
+                            assert b"x-datadog-trace-id:" in traced_request.lower()
+
+    def test_connection_created_while_disabled_traces_after_enabling(self) -> None:
+        self.tracer.enabled = False
+        with contextlib.closing(self.get_http_connection("example.com")) as conn:
+            raw_request = self._request_without_network(conn)
+            assert self.pop_spans() == []
+            assert b"x-datadog-trace-id:" not in raw_request.lower()
+            self.tracer.enabled = True
+            traced_request = self._request_without_network(conn)
+            spans = self.pop_spans()
+            assert len(spans) == 1
+            assert spans[0].duration is not None
+            assert b"x-datadog-trace-id:" in traced_request.lower()
+
+    def test_connection_construction_resets_only_the_existing_service_name(self) -> None:
+        for direct in (False, True):
+            with self.subTest(direct=direct), self.override_config("httplib", dict(service_name="before-construction")):
+                with contextlib.closing(self.get_http_connection("example.com")) as conn:
+                    assert config.httplib.service_name is None
+                    self._request_without_network(conn, direct=direct)
+                    before = self.pop_spans()
+                    assert len(before) == 1
+                    assert before[0].service != "before-construction"
+                    config.httplib.service_name = "after-construction"
+                    self._request_without_network(conn, direct=direct)
+                    after = self.pop_spans()
+                    assert len(after) == 1
+                    assert config.httplib.service_name == "after-construction"
+                    assert after[0].service == before[0].service
+                    assert after[0].service != "after-construction"
+
+    def test_connection_eligibility_survives_unpatch_and_repatch(self) -> None:
+        with contextlib.closing(self.get_http_connection("example.com")) as traced:
+            self._request_without_network(traced)
+            assert len(self.pop_spans()) == 1
+            unpatch()
+            self._request_without_network(traced)
+            assert self.pop_spans() == []
+            with contextlib.closing(self.get_http_connection("example.com")) as raw:
+                patch()
+                patch()
+                self._request_without_network(raw)
+                assert self.pop_spans() == []
+                self._request_without_network(traced)
+                assert len(self.pop_spans()) == 1
+
+    def test_eligible_connection_still_honors_request_suppression(self) -> None:
+        for suppress_agent in (False, True):
+            with self.subTest(suppress_agent=suppress_agent):
+                with contextlib.closing(self.get_http_connection("example.com")) as conn:
+                    if not suppress_agent:
+                        setattr(conn, _HTTPLIB_NO_TRACE_REQUEST, True)
+                    agent_url = "http://example.com:80" if suppress_agent else "http://other.example.com:80"
+                    with mock.patch.object(type(self.tracer), "agent_trace_url", new_callable=mock.PropertyMock) as url:
+                        url.return_value = agent_url
+                        request = self._request_without_network(conn)
+                    assert self.pop_spans() == []
+                    assert b"x-datadog-trace-id:" not in request.lower()
 
     def test_httplib_request_get_request_no_ddtrace(self):
         """

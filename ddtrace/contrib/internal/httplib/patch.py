@@ -1,6 +1,8 @@
 import functools
 import http.client as httplib
 import sys
+from typing import Any
+from typing import Callable
 from urllib import parse
 
 import wrapt
@@ -50,8 +52,19 @@ def _supported_versions() -> dict[str, str]:
     return {"http.client": "*"}
 
 
+def _wrap_init(
+    func: Callable[..., Any], instance: httplib.HTTPConnection, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    config.httplib["service_name"] = None
+    try:
+        setattr(instance, "_datadog_trace_eligible", True)
+    except AttributeError:
+        log.debug("can't mark connection for tracing. skipping", exc_info=True)
+    return func(*args, **kwargs)
+
+
 def _wrap_getresponse(func, instance, args, kwargs):
-    if not is_tracing_enabled():
+    if not getattr(instance, "_datadog_trace_eligible", False) or not is_tracing_enabled():
         return func(*args, **kwargs)
 
     resp = None
@@ -207,7 +220,7 @@ def should_skip_request(request):
     if getattr(request, _HTTPLIB_NO_TRACE_REQUEST, False):
         return True
 
-    if not is_tracing_enabled():
+    if not getattr(request, "_datadog_trace_eligible", False) or not is_tracing_enabled():
         return True
 
     # httplib is used to send apm events (profiling,di, tracing, etc.) to the datadog agent
@@ -227,6 +240,7 @@ def patch():
     httplib.__datadog_patch = True
 
     # Patch the desired methods
+    httplib.HTTPConnection.__init__ = wrapt.FunctionWrapper(httplib.HTTPConnection.__init__, _wrap_init)
     httplib.HTTPConnection.getresponse = wrapt.FunctionWrapper(httplib.HTTPConnection.getresponse, _wrap_getresponse)
     httplib.HTTPConnection.request = wrapt.FunctionWrapper(httplib.HTTPConnection.request, _wrap_request)
     httplib.HTTPConnection.putrequest = wrapt.FunctionWrapper(httplib.HTTPConnection.putrequest, _wrap_putrequest)
@@ -239,6 +253,7 @@ def unpatch():
         return
     httplib.__datadog_patch = False
 
+    _u(httplib.HTTPConnection, "__init__")
     _u(httplib.HTTPConnection, "getresponse")
     _u(httplib.HTTPConnection, "request")
     _u(httplib.HTTPConnection, "putrequest")

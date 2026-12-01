@@ -90,8 +90,11 @@ def cursor(func: FunctionType, args: tuple[Any], kwargs: dict[str, Any]) -> Any:
     #   This allows us to get Database spans for any query executed where we don't
     #   have an integration for the database library in use, or in the case that
     #   the user has disabled the integration for the database library in use.
-    service = get_conn_service_name(alias)
-    cfg = get_conn_config(vendor, service)
+    metadata = getattr(instance, "_datadog_django_db_metadata", None)
+    if metadata is None:
+        metadata = _snapshot_conn_metadata(instance)
+    service, conn_tags = metadata
+    cfg = get_conn_config(vendor, service or get_conn_service_name(alias))
 
     # The MySQL backend adds its own cursor wrapper to translate driver errors.
     backend_cursor = getattr(cursor.cursor, "cursor", cursor.cursor)
@@ -100,7 +103,7 @@ def cursor(func: FunctionType, args: tuple[Any], kwargs: dict[str, Any]) -> Any:
         cursor,
         cfg=cfg,
         db_tags={
-            **get_conn_tags(instance),
+            **conn_tags,
             "django.db.vendor": vendor,
             "django.db.alias": alias,
         },
@@ -170,10 +173,23 @@ def get_conn_tags(conn: Any) -> dict[str, str]:
     return tags
 
 
+def _snapshot_conn_metadata(conn: Any) -> tuple[Optional[str], dict[str, str]]:
+    tags = get_conn_tags(conn)
+    service = get_conn_service_name(getattr(conn, "alias", "default"))
+    metadata = (service, tags)
+    try:
+        conn._datadog_django_db_metadata = metadata
+    except AttributeError:
+        log.debug("Cannot store Django database metadata on connection", exc_info=True)
+    return metadata
+
+
 def patch_conn(conn: Any) -> Any:
     if not hasattr(conn.__class__, "cursor"):
         log.debug("Connection class %r does not have a cursor method, skipping instrumentation", conn.__class__)
         return conn
+
+    _snapshot_conn_metadata(conn)
 
     # DEV: `conn` is an instance, and so `conn.cursor` is a bound method
     #      we want to wrap the unbound method on the class once

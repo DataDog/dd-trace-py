@@ -1,3 +1,6 @@
+from typing import Any
+from typing import Optional
+
 # 3p
 import kombu
 import wrapt
@@ -63,6 +66,13 @@ def patch():
     _w("kombu", "Producer._publish", traced_publish)
     _w("kombu", "Consumer.receive", traced_receive)
 
+    kombu.messaging.Producer._datadog_service = schematize_service_name(
+        None if config.service else config.kombu.service or DEFAULT_SERVICE
+    )
+    kombu.messaging.Consumer._datadog_service = schematize_service_name(
+        config.kombu.service or config.kombu["service_name"]
+    )
+
 
 def unpatch():
     if getattr(kombu, "_datadog_patch", False):
@@ -76,7 +86,14 @@ def unpatch():
 #
 
 
+def _get_service(instance: Any) -> Optional[str]:
+    # Used instances retain their service when unpatching and repatching changes the class default.
+    service: Optional[str] = instance.__dict__.setdefault("_datadog_service", instance._datadog_service)
+    return service
+
+
 def traced_receive(func, instance, args, kwargs):
+    service = _get_service(instance)
     if not is_tracing_enabled():
         return func(*args, **kwargs)
 
@@ -92,7 +109,7 @@ def traced_receive(func, instance, args, kwargs):
         activate_distributed_headers=True,
         component=config.kombu.integration_name,
         integration_config=config.kombu,
-        service=schematize_service_name(config.kombu.service or config.kombu["service_name"]),
+        service=service,
         resource=exchange,
         tags={
             kombux.EXCHANGE: exchange,
@@ -109,6 +126,7 @@ def traced_receive(func, instance, args, kwargs):
 
 
 def traced_publish(func, instance, args, kwargs):
+    service = _get_service(instance)
     if not is_tracing_enabled():
         return func(*args, **kwargs)
 
@@ -119,7 +137,7 @@ def traced_publish(func, instance, args, kwargs):
         distributed_headers=args[HEADER_POS],
         component=config.kombu.integration_name,
         integration_config=config.kombu,
-        service=schematize_service_name(None if config.service else config.kombu.service or DEFAULT_SERVICE),
+        service=service,
         resource=exchange_name,
         tags={
             kombux.EXCHANGE: exchange_name,
