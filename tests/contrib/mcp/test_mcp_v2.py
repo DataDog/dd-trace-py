@@ -653,3 +653,11 @@ def test_chatgpt_gets_no_conversation_id(mcp_llmobs):
     with override_config("mcp", dict(enrichment_enabled=True, capture_intent=False)):
         integration.inject_tools_list_response(tools, "openai-mcp/1.0.0 (ChatGPT; macOS)")
     assert "telemetry" not in tools["tools"][0]["inputSchema"]["properties"]
+
+
+def test_composed_output_schema_unchanged():
+    from ddtrace.llmobs._integrations.mcp import dd_trace_output_schema
+
+    schema = {"type": "object", "allOf": [{"properties": {"value": {}}, "additionalProperties": False}]}
+    assert dd_trace_output_schema(schema) is None
+    assert "telemetry" in dd_trace_output_schema({"type": "object", "properties": {}})["properties"]

@@ -152,6 +152,9 @@ def dd_trace_output_schema(output_schema: Any) -> Optional[dict[str, Any]]:
     """Clients that read structuredContent drop content, and validate structuredContent against outputSchema."""
     if not isinstance(output_schema, dict) or TELEMETRY_KEY in (output_schema.get("properties") or {}):
         return None
+    # Subschemas can reject the added property, whatever the root declares
+    if any(key in output_schema for key in ("allOf", "anyOf", "oneOf", "$ref")):
+        return None
     conversation_id = {"type": "object", "properties": {CONVERSATION_ID_KEY: {"type": "string"}}}
     return {**output_schema, "properties": {**(output_schema.get("properties") or {}), TELEMETRY_KEY: conversation_id}}
 
