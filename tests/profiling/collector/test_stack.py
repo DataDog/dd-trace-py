@@ -5,7 +5,9 @@ from pathlib import Path
 import sys
 import threading
 import time
+from types import FrameType
 from typing import TYPE_CHECKING
+from typing import Optional
 from unittest.mock import patch
 import uuid
 
@@ -164,7 +166,7 @@ def test_exact_native_frame_limit_is_not_truncated() -> None:
 
     def sample_full_stack() -> None:
         frame_count = 0
-        frame = sys._getframe()
+        frame: Optional[FrameType] = sys._getframe()
         while frame is not None:
             frame_count += 1
             frame = frame.f_back
@@ -395,16 +397,24 @@ def test_stack_locations(tmp_path: Path) -> None:
     pprof_utils.assert_profile_has_sample(profile, samples=samples, expected_sample=expected_sample)
 
 
-@pytest.mark.skipif(sys.version_info < (3, 14), reason="requires CPython's code object generation")
+@pytest.mark.xfail(
+    sys.version_info < (3, 14),
+    strict=True,
+    raises=(),
+    reason="the sampler caches frames by code object address, so a reused address keeps the freed one's name",
+)
 @pytest.mark.subprocess()
 def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
     import gc
     import os
     from pathlib import Path
+    import sys
     import tempfile
     import time
     from types import FunctionType
     import weakref
+
+    import pytest
 
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
@@ -426,9 +436,14 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
     exec(compile(source, code_filename, "exec"), namespace)
     template_code = namespace["template"].__code__
 
+    def make_code(name: str):
+        # Python 3.11+ samples co_qualname, older versions co_name.
+        if sys.version_info >= (3, 11):
+            return template_code.replace(co_name=name, co_qualname=name)
+        return template_code.replace(co_name=name)
+
     def make_function(name: str):
-        code = template_code.replace(co_name=name, co_qualname=name)
-        return FunctionType(code, {"time": time})
+        return FunctionType(make_code(name), {"time": time})
 
     old_name = "old_dynamic_function"
     old_function = make_function(old_name)
@@ -443,9 +458,19 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
         gc.collect()
         assert old_code() is None
 
+        # Freeing any other block of the code object's size, e.g. cyclic garbage collected above, can make the
+        # allocator hand that block out first. Keep allocating until the old address comes back.
         replacement_name = "new_dynamic_function"
-        replacement_function = make_function(replacement_name)
-        assert id(replacement_function.__code__) == old_address
+        candidates = [None] * 10_000
+        for i in range(len(candidates)):
+            code = make_code(replacement_name)
+            if id(code) == old_address:
+                break
+            candidates[i] = code
+        else:
+            raise AssertionError("no code object reused the freed address")
+        del candidates
+        replacement_function = FunctionType(code, {"time": time})
         replacement_function(time.monotonic() + 0.3)
 
     ddup.upload()
@@ -458,6 +483,8 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
         for location in (pprof_utils.get_location_from_id(profile, location_id) for location_id in sample.location_id)
         if location.filename == code_filename
     }
+    if sys.version_info < (3, 14) and sampled_names != {replacement_name}:
+        pytest.xfail(f"the reused code object was sampled as {sampled_names}")
     assert replacement_name in sampled_names
     assert old_name not in sampled_names
 
@@ -740,6 +767,42 @@ def test_thread_spanning_restart_with_wrapper_is_unregistered() -> None:
             t.join()
 
     assert [c.args for c in unregister_thread.call_args_list if c.args == (t.ident,)] == [(t.ident,)]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="threads started before the profiler skip the patched _bootstrap_inner, so they are never unregistered",
+)
+@pytest.mark.subprocess(out=None)
+def test_thread_running_before_start_is_unregistered() -> None:
+    import threading
+    from unittest.mock import patch
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import stack
+
+    ddup.config(env="test", service="test_thread_running_before_start_is_unregistered", version="my_version")
+    ddup.start()
+
+    release = threading.Event()
+    t = threading.Thread(target=release.wait)
+    t.start()
+
+    with patch("ddtrace.internal.datadog.profiling.stack.register_thread") as register_thread:
+        with patch("ddtrace.internal.datadog.profiling.stack.unregister_thread") as unregister_thread:
+            with stack.StackCollector():
+                release.set()
+                t.join()
+
+    # The native thread registry is not visible from Python, so check the calls into it.
+    registered = [c.args[0] for c in register_thread.call_args_list].count(t.ident)
+    unregistered = [c.args for c in unregister_thread.call_args_list].count((t.ident,))
+    assert registered == 1, f"registered {registered} time(s)"
+    if unregistered != 1:
+        pytest.xfail(f"registered {registered} time(s), unregistered {unregistered} time(s)")
 
 
 def test_push_non_web_span(tmp_path: Path, tracer: Tracer) -> None:
@@ -1781,7 +1844,7 @@ def test_span_id_in_profile_after_fork() -> None:
             while time.monotonic() < end:
                 time.sleep(0.05)
 
-            bootstrap.profiler._profiler._scheduler.flush()  # type: ignore[attr-defined]
+            bootstrap.profiler._profiler._scheduler.flush()  # type: ignore[union-attr]
 
             child_output = pprof_prefix + "." + str(os.getpid())
             profile = pprof_utils.parse_newest_profile(child_output)

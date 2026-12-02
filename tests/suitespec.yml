@@ -48,7 +48,6 @@ components:
     - ddtrace/internal/__init__.py
     - ddtrace/internal/_exceptions.py
     - ddtrace/internal/_service_state.py
-    - ddtrace/internal/_threads.*
     - ddtrace/internal/_unpatched.py
     - ddtrace/internal/agent.py
     - ddtrace/internal/assembly.py
@@ -63,12 +62,10 @@ components:
     - ddtrace/internal/gitmetadata.py
     - ddtrace/internal/glob_matching.py
     - ddtrace/internal/ipc.py
-    - ddtrace/internal/logger.py
-    - ddtrace/_logger.py
+    - ddtrace/internal/logger/*
     - ddtrace/internal/hostname.py
     - ddtrace/internal/http.py
     - ddtrace/internal/bytecode_injection/*
-    - ddtrace/internal/logger.py
     - ddtrace/internal/lazy.py
     - ddtrace/internal/metrics.py
     - ddtrace/internal/module.py
@@ -129,7 +126,7 @@ components:
   telemetry:
     - ddtrace/internal/telemetry/*
   tracing:
-    - ddtrace/_logger.py
+    - ddtrace/internal/logger/setup.py
     - ddtrace/_monkey.py
     - ddtrace/_trace/*
     - ddtrace/trace/*
@@ -329,6 +326,7 @@ suites:
       - scripts/ddtest_jobs.py
       - scripts/gen_gitlab_config.py
       - scripts/run-tests
+      - scripts/supported_configurations.py
       - scripts/update-libddwaf-checksums.py
       - tests/internal/*
       - tests/wait-for-services.py
@@ -418,6 +416,7 @@ suites:
         - name: runtime
           dependencies: [msgpack, pytest-randomly]
   openfeature:
+    venvs_per_job: 7
     paths:
       - '@openfeature'
       - '@core'
@@ -472,7 +471,7 @@ suites:
       - tests/snapshots/test_*
     retry: 2
     matrix:
-      command: pytest -v -n auto --dist=worksteal {cmdargs} --ignore=tests/tracer/test_uwsgi_shutdown.py --ignore=tests/tracer/test_uwsgi_fork_hooks.py tests/tracer/
+      command: pytest -v -n auto --dist=worksteal {cmdargs} --ignore=tests/tracer/test_uwsgi_shutdown.py --ignore=tests/tracer/test_uwsgi_fork_hooks.py --ignore=tests/tracer/test_uwsgi_preload_otel_context.py tests/tracer/
       env:
         DD_CIVISIBILITY_LOG_LEVEL: none
         DD_INSTRUMENTATION_TELEMETRY_ENABLED: '0'
@@ -502,12 +501,14 @@ suites:
       - '@tracing'
       - tests/tracer/test_uwsgi_shutdown.py
       - tests/tracer/test_uwsgi_fork_hooks.py
+      - tests/tracer/test_uwsgi_preload_otel_context.py
       - tests/tracer/uwsgi-app.py
       - tests/tracer/uwsgi-fork-smoke-app.py
+      - tests/tracer/uwsgi-preload-otel-app.py
       - tests/contrib/uwsgi/__init__.py
     pattern: tracer-uwsgi
     matrix:
-      command: pytest -v {cmdargs} tests/tracer/test_uwsgi_shutdown.py tests/tracer/test_uwsgi_fork_hooks.py
+      command: pytest -v {cmdargs} tests/tracer/test_uwsgi_shutdown.py tests/tracer/test_uwsgi_fork_hooks.py tests/tracer/test_uwsgi_preload_otel_context.py
       env:
         DD_TEST_OPTIMIZATION_RUNNER_TESTS_EXCLUDE_PATTERN: tests/tracer/test_uwsgi_*.py
         _DD_PYTEST_XDIST_INFERRED_SERVICE: tests.tracer

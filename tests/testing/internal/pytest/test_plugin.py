@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import time
 import typing as t
 from unittest.mock import MagicMock
 from unittest.mock import Mock
@@ -1027,6 +1028,14 @@ class TestNodeIdToTestRef:
         assert module == "unknown_module"  # Fallback for invalid nodeids (matches old plugin)
         assert suite == "unknown_suite"  # Fallback for invalid nodeids (matches old plugin)
         assert test == "some_weird_format"
+
+    def test_nodeid_with_newline_in_name(self) -> None:
+        assert nodeid_to_names("a/b.py::t\nx") == ("a", "b.py", "t\nx")
+
+    def test_nodeid_parsing_takes_linear_time(self) -> None:
+        start = time.perf_counter()
+        nodeid_to_names("::" + "::." * 20_000 + "x\n\n")
+        assert time.perf_counter() - start < 1
 
 
 class TestItemToTestRef:
