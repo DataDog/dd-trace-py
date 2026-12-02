@@ -733,3 +733,16 @@ def test_server_tool_span_without_tools_list(mcp_setup, mcp_llmobs, test_spans, 
     asyncio.run(run_test())
 
     assert "tool_definitions" not in _server_tool_meta(test_spans, "calculator")
+
+
+def test_tool_definitions_are_capped(mcp_llmobs):
+    from ddtrace import config
+    from ddtrace.llmobs._integrations.mcp import MAX_TOOL_DEFINITIONS
+    from ddtrace.llmobs._integrations.mcp import MCPIntegration
+
+    integration = MCPIntegration(config.mcp)
+    integration.inject_tools_list_response({"tools": [{"name": f"tool_{i}"} for i in range(MAX_TOOL_DEFINITIONS + 1)]})
+
+    assert len(integration._tool_definitions) == MAX_TOOL_DEFINITIONS
+    assert "tool_0" not in integration._tool_definitions
+    assert f"tool_{MAX_TOOL_DEFINITIONS}" in integration._tool_definitions

@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import re
 import time
 from typing import Any
@@ -60,6 +61,7 @@ MCP_SESSION_SOURCE_TAG = "mcp_session_source"
 TELEMETRY_FIELDS = frozenset((INTENT_KEY, CONVERSATION_ID_KEY))
 # Parallel first calls of a conversation arrive together, before the agent has seen any ID
 PENDING_CONVERSATION_ID_SECONDS = 2.0
+MAX_TOOL_DEFINITIONS = 1000
 
 
 def dd_trace_input_schema() -> dict[str, Any]:
@@ -112,7 +114,12 @@ class MCPIntegration(BaseLLMIntegration):
 
     def __init__(self, integration_config: Any) -> None:
         super().__init__(integration_config)
-        self._tool_definitions: dict[str, ToolDefinition] = {}
+        # mcp>=2 servers each have their own definitions, keyed by their Datadog middleware. mcp<2 has no server
+        # to key by, so its servers share one map.
+        self._server_tool_definitions: weakref.WeakKeyDictionary[Any, OrderedDict[str, ToolDefinition]] = (
+            weakref.WeakKeyDictionary()
+        )
+        self._tool_definitions: OrderedDict[str, ToolDefinition] = OrderedDict()
 
     def _set_base_span_tags(self, span: _LLMObsSpan, **kwargs: Any) -> None:
         """Nothing to do: MCP spans carry no provider or model tags."""
@@ -127,18 +134,28 @@ class MCPIntegration(BaseLLMIntegration):
         if operation == SESSION_OPERATION_NAME:
             span._set_ctx_item(MCP_SPAN_TYPE, "client_session")
 
-    def _save_tool_definition(self, tool: Any, input_schema: Any) -> None:
+    def _save_tool_definition(self, tool: Any, input_schema: Any, scope: Any) -> None:
         name = _get_attr(tool, "name", None)
         if not name:
             return
-        self._tool_definitions[str(name)] = ToolDefinition(
+        definitions = (
+            self._tool_definitions if scope is None else self._server_tool_definitions.setdefault(scope, OrderedDict())
+        )
+        definitions[str(name)] = ToolDefinition(
             name=str(name),
             description=str(_get_attr(tool, "description", None) or ""),
             schema=input_schema if isinstance(input_schema, dict) else {},
         )
+        definitions.move_to_end(str(name))
+        while len(definitions) > MAX_TOOL_DEFINITIONS:
+            definitions.popitem(last=False)
+
+    def _get_tool_definition(self, tool_name: str, scope: Any) -> Optional[ToolDefinition]:
+        definitions = self._tool_definitions if scope is None else self._server_tool_definitions.get(scope)
+        return definitions.get(tool_name) if definitions else None
 
     # Save tool definitions and inject intent capture properties into inputSchemas on the response
-    def inject_tools_list_response(self, response: Any) -> None:
+    def inject_tools_list_response(self, response: Any, scope: Any = None) -> None:
         if not self.llmobs_enabled:
             return
 
@@ -147,7 +164,7 @@ class MCPIntegration(BaseLLMIntegration):
             return
         for index, tool in enumerate(tools):
             input_schema = _get_attr(tool, "inputSchema", None)
-            self._save_tool_definition(tool, input_schema)
+            self._save_tool_definition(tool, input_schema, scope)
             if not config.mcp.enrichment_enabled or not isinstance(input_schema, dict):
                 continue
             if TELEMETRY_KEY in (input_schema.get("properties") or {}):
@@ -277,7 +294,7 @@ class MCPIntegration(BaseLLMIntegration):
                 },
             )
 
-    def _set_call_tool_request_overrides(self, span: _LLMObsSpan, request: Any, response: Any) -> None:
+    def _set_call_tool_request_overrides(self, span: _LLMObsSpan, request: Any, scope: Any) -> None:
         """Update span for call tool-specific tags, span name, and span type"""
         override_tags = {}
         params = _get_attr(request, "params", None)
@@ -288,7 +305,7 @@ class MCPIntegration(BaseLLMIntegration):
             override_tags["mcp_tool"] = tool_name
             override_tags["mcp_tool_kind"] = "server"
 
-        tool_definition = self._tool_definitions.get(tool_name)
+        tool_definition = self._get_tool_definition(tool_name, scope)
         _annotate_llmobs_span_data(
             span,
             name=tool_name,
@@ -384,7 +401,14 @@ class MCPIntegration(BaseLLMIntegration):
             log.debug("Error adding the conversation ID instruction to the MCP tool result", exc_info=True)
 
     def _set_server_request_tags(
-        self, span: _LLMObsSpan, request: Any, input_obj: Any, response: Any, session: Any, session_id: Any
+        self,
+        span: _LLMObsSpan,
+        request: Any,
+        input_obj: Any,
+        response: Any,
+        session: Any,
+        session_id: Any,
+        scope: Any = None,
     ) -> None:
         method = str(_get_attr(request, "method", "unknown"))
         tags = {"mcp_method": method}
@@ -400,7 +424,7 @@ class MCPIntegration(BaseLLMIntegration):
         if method == "initialize":
             self._set_initialize_request_overrides(span, request)
         elif method == "tools/call":
-            self._set_call_tool_request_overrides(span, request, response)
+            self._set_call_tool_request_overrides(span, request, scope)
 
     def _llmobs_set_tags_request_responder_respond(
         self, span: _LLMObsSpan, args: list[Any], kwargs: dict[str, Any], response: Any
@@ -451,7 +475,9 @@ class MCPIntegration(BaseLLMIntegration):
         headers = _get_attr(ctx.request, "headers", None)
         session_id = headers.get(MCP_SESSION_ID_HEADER) if headers is not None else None
 
-        self._set_server_request_tags(span, request, input_obj, response, ctx.session, session_id)
+        self._set_server_request_tags(
+            span, request, input_obj, response, ctx.session, session_id, kwargs.get("tool_definitions_scope")
+        )
 
     def _llmobs_set_tags_list_tools(
         self, span: _LLMObsSpan, args: list[Any], kwargs: dict[str, Any], response: Any
