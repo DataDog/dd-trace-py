@@ -26,6 +26,7 @@ NUMERIC_LITERAL = rf"[-+]?(?:{HEX_NUMBER}|{BIN_NUMBER}|{DECIMAL_NUMBER}{EXPONENT
 
 MYSQL_TOKENS_WITHOUT_BLOCK_COMMENTS = f"({NUMERIC_LITERAL})|({MYSQL_STRING_LITERAL})|({LINE_COMMENT})"
 POSTGRESQL_TOKENS_WITHOUT_BLOCK_COMMENTS = f"({NUMERIC_LITERAL})|({STRING_LITERAL})|({LINE_COMMENT})"
+# The unclosed alternative takes the rest of the query to stay linear on its own; the analyzer resumes after "/*".
 BLOCK_COMMENTS = rf"|({BLOCK_COMMENT})|(?P<unclosed>/\*[\s\S]*)"
 
 patterns = {

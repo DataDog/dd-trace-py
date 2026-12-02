@@ -2,6 +2,7 @@ import time
 
 import pytest
 
+from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import patterns
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import sql_sensitive_analyzer
 from ddtrace.appsec._iast._report_types import Evidence
 from ddtrace.appsec._iast._taint_tracking import OriginType
@@ -105,6 +106,13 @@ def test_sql_sensitive_analyzer_redacts_literals_after_an_unclosed_block_comment
 def test_sql_sensitive_analyzer_takes_linear_time(dialect, value):
     start = time.perf_counter()
     sql_sensitive_analyzer(Evidence(value=value, dialect=dialect), None, None)
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
+def test_sql_patterns_take_linear_time_on_their_own(dialect):
+    start = time.perf_counter()
+    patterns[dialect][0].sub("", "x/*" * 20_000)
     assert time.perf_counter() - start < 1
 
 
