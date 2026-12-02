@@ -148,7 +148,6 @@ def test_asyncio_task_count_survives_run_teardown() -> None:
     err=None,
 )
 def test_asyncio_tasks_sampled_after_task_spike() -> None:
-    """Tasks must still be sampled after a spike of live tasks is over."""
     import asyncio
     import os
     import sys
