@@ -3,7 +3,7 @@ import sys
 import litellm
 
 from ddtrace import config
-from ddtrace.contrib._events.litellm import LiteLLMCallEvent
+from ddtrace.contrib._events.llm import LlmCallEvent
 from ddtrace.contrib._events.llm import LlmRequestEvent
 from ddtrace.contrib.internal.litellm._constants import COMPONENT
 from ddtrace.contrib.internal.litellm._constants import ROUTER_INSTANCE_KEY
@@ -95,10 +95,11 @@ def _handle_router_stream_response(resp, ctx, is_async=False):
 
 def traced_completion(func, instance, args, kwargs):
     event = _request_event(func.__name__, args, kwargs)
-    # Products subscribe to LiteLLMCallEvent to act on the call. A subscriber can stop the call
+    # Products subscribe to LlmCallEvent to act on the call. A subscriber can stop the call
     # with a DDBlockException, which dispatch always propagates.
     stream = bool(kwargs.get("stream", False))
-    call_event = LiteLLMCallEvent(
+    call_event = LlmCallEvent(
+        component=COMPONENT,
         operation=event.operation,
         request_args=args,
         request_kwargs=kwargs,
@@ -129,7 +130,8 @@ def traced_completion(func, instance, args, kwargs):
 async def traced_acompletion(func, instance, args, kwargs):
     event = _request_event(func.__name__, args, kwargs)
     stream = bool(kwargs.get("stream", False))
-    call_event = LiteLLMCallEvent(
+    call_event = LlmCallEvent(
+        component=COMPONENT,
         operation=event.operation,
         request_args=args,
         request_kwargs=kwargs,

@@ -3,7 +3,7 @@ import asyncio
 import httpx
 import pytest
 
-from ddtrace.contrib._events.litellm import LiteLLMCallEvent
+from ddtrace.contrib._events.llm import LlmCallEvent
 from ddtrace.contrib.internal.litellm.patch import get_version
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import DDBlockException
@@ -333,18 +333,19 @@ class _Interrupt(BaseException):
 async def test_litellm_call_events(litellm, request_vcr, stream):
     calls = []
 
-    class CallSubscriber(ContextSubscriber[LiteLLMCallEvent]):
-        event_names = (LiteLLMCallEvent.event_name,)
+    class CallSubscriber(ContextSubscriber[LlmCallEvent]):
+        event_names = (LlmCallEvent.event_name,)
 
         @classmethod
         def on_started(cls, ctx):
-            assert isinstance(ctx.event, LiteLLMCallEvent)
+            assert isinstance(ctx.event, LlmCallEvent)
+            assert ctx.event.component == "litellm"
             ctx.set_item("seen", True)
             calls.append(("started", ctx.event.operation, ctx.event.request_kwargs.get("model"), ctx.event.stream))
 
         @classmethod
         def on_ended(cls, ctx, exc_info):
-            assert isinstance(ctx.event, LiteLLMCallEvent)
+            assert isinstance(ctx.event, LlmCallEvent)
             assert exc_info == (None, None, None)
             calls.append(
                 (
@@ -388,8 +389,8 @@ async def test_litellm_call_events(litellm, request_vcr, stream):
 async def test_litellm_stream_base_exception_finishes_span(
     litellm, request_vcr, router, test_spans, use_router, is_async, step
 ):
-    class BlockingSubscriber(ContextSubscriber[LiteLLMCallEvent]):
-        event_names = (LiteLLMCallEvent.event_name,)
+    class BlockingSubscriber(ContextSubscriber[LlmCallEvent]):
+        event_names = (LlmCallEvent.event_name,)
 
         @classmethod
         def on_started(cls, ctx):
@@ -423,8 +424,8 @@ async def test_litellm_stream_base_exception_finishes_span(
 
 @pytest.mark.parametrize("is_async", [False, True])
 async def test_litellm_ended_base_exception_finishes_span(litellm, request_vcr, test_spans, is_async):
-    class BlockingResponseSubscriber(ContextSubscriber[LiteLLMCallEvent]):
-        event_names = (LiteLLMCallEvent.event_name,)
+    class BlockingResponseSubscriber(ContextSubscriber[LlmCallEvent]):
+        event_names = (LlmCallEvent.event_name,)
 
         @classmethod
         def on_ended(cls, ctx, exc_info):

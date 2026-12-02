@@ -4,7 +4,7 @@ from unittest import mock
 import pytest
 
 from ddtrace._monkey import patch
-from ddtrace.contrib._events.litellm import LiteLLMCallEvent
+from ddtrace.contrib._events.llm import LlmCallEvent
 from ddtrace.contrib.internal.litellm.patch import get_version
 from ddtrace.internal._exceptions import DDBlockException
 from ddtrace.internal.core.subscriber import ContextSubscriber
@@ -1704,8 +1704,8 @@ def blocking_call_subscriber():
     """Stops every LiteLLM call before it reaches the provider, as a product block does."""
     seen = []
 
-    class BlockingSubscriber(ContextSubscriber[LiteLLMCallEvent]):
-        event_names = (LiteLLMCallEvent.event_name,)
+    class BlockingSubscriber(ContextSubscriber[LlmCallEvent]):
+        event_names = (LlmCallEvent.event_name,)
 
         @classmethod
         def on_started(cls, ctx):

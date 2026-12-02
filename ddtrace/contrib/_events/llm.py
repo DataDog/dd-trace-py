@@ -8,11 +8,13 @@ from typing import Optional
 
 from ddtrace._trace.events import TracingEvent
 from ddtrace.ext import SpanKind
+from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
 
 
 class LlmEvents(Enum):
     LLM_REQUEST = "llm.request"
+    LLM_CALL = "llm.call"
 
 
 @dataclass
@@ -49,3 +51,22 @@ class LlmRequestEvent(TracingEvent):
     def __post_init__(self) -> None:
         self.operation_name = self.span_name or f"{self.component}.request"
         self.span_type = None
+
+
+@dataclass
+class LlmCallEvent(Event):
+    """One LLM call, for products that act on it with ContextSubscriber, for example to stop it before the provider.
+    on_ended does not run when on_started raises, and must not block a stream: block in on_started.
+    """
+
+    event_name = LlmEvents.LLM_CALL.value
+
+    # The integration making the call, so subscribers can read its request format.
+    component: str = event_field()
+    operation: str = event_field()
+    request_args: tuple[Any, ...] = event_field(default=())
+    request_kwargs: dict[str, Any] = event_field(default_factory=dict)
+    stream: bool = event_field(default=False)
+    # Another integration, for example OpenAI, is expected to emit the LLM span of this call.
+    provider_span_expected: bool = event_field(default=False)
+    response: Optional[Any] = event_field(default=None)
