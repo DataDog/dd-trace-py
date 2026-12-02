@@ -42,12 +42,12 @@ REPLACEMENT = "gpt-4o-mini"
 # ---------------------------------------------------------------------------
 
 
-def body_model(url: str, body: dict) -> Optional[str]:
+def body_model(url: str, body: dict[str, Any]) -> Optional[str]:
     """Read the model from the request body (OpenAI, Anthropic, OpenAI-compatible endpoints)."""
     return body.get("model")
 
 
-def path_model(url: str, body: dict) -> Optional[str]:
+def path_model(url: str, body: dict[str, Any]) -> Optional[str]:
     """Read the model from the request path (Azure deployments, Bedrock model ids).
 
     Azure is the reason this exists: the same SDK puts the deployment name in the URL instead of the
@@ -65,7 +65,7 @@ class CapturedRequests:
     """Records outbound provider requests and answers them with a canned response."""
 
     def __init__(self, fail_models: Optional[dict[str, "ProviderError"]] = None) -> None:
-        self.requests: list[tuple[str, dict]] = []
+        self.requests: list[tuple[str, dict[str, Any]]] = []
         # Models the fake provider rejects, so retry behaviour can be exercised.
         self.fail_models = fail_models or {}
 
@@ -92,7 +92,7 @@ class ProviderError:
     """A failure the fake provider returns for a given model."""
 
     status: int
-    payload: dict
+    payload: dict[str, Any]
 
     @staticmethod
     def model_not_found(model: str) -> "ProviderError":
@@ -130,7 +130,7 @@ class ProviderError:
         return ProviderError(500, {"error": {"message": "The server had an error", "code": "server_error"}})
 
 
-def _canned_response(httpx_mod, request, url: str, body: dict, model: Optional[str]):
+def _canned_response(httpx_mod, request, url: str, body: dict[str, Any], model: Optional[str]):
     """Answer a provider request, echoing back the model that was asked for.
 
     Echoing matters: the integrations read ``model_name`` off the response, so a response naming a
@@ -180,7 +180,7 @@ def _canned_response(httpx_mod, request, url: str, body: dict, model: Optional[s
 
 def _sse(path: str, model: Optional[str]) -> bytes:
     if "/chat/completions" in path:
-        chunks: list[dict] = [
+        chunks: list[dict[str, Any]] = [
             {
                 "id": "chatcmpl-test",
                 "object": "chat.completion.chunk",
@@ -252,40 +252,44 @@ class Integration:
     name: str
     original: str
     replacement: str
-    extract_model: Callable[[str, dict], Optional[str]]
+    extract_model: Callable[[str, dict[str, Any]], Optional[str]]
     call: Callable[..., Any]
     acall: Optional[Callable[..., Any]] = None
 
 
-def _openai_client(captured: CapturedRequests, **kwargs):
+# The SDK's own retries are off by default, so a test sees exactly the requests our layer issues.
+# Tests about how the two retry layers compose pass the SDK's default (2) explicitly.
+def _openai_client(captured: CapturedRequests, max_retries: int = 0, **kwargs):
     import openai
 
     httpx_mod = openai_httpx()
     return openai.OpenAI(
         api_key="<not-a-real-key>",
         http_client=httpx_mod.Client(transport=recording_transport(httpx_mod, captured)),
+        max_retries=max_retries,
         **kwargs,
     )
 
 
-def _openai_async_client(captured: CapturedRequests, **kwargs):
+def _openai_async_client(captured: CapturedRequests, max_retries: int = 0, **kwargs):
     import openai
 
     httpx_mod = openai_httpx()
     return openai.AsyncOpenAI(
         api_key="<not-a-real-key>",
         http_client=httpx_mod.AsyncClient(transport=recording_transport(httpx_mod, captured)),
+        max_retries=max_retries,
         **kwargs,
     )
 
 
-def openai_chat(captured, model, **kwargs):
-    client = _openai_client(captured)
+def openai_chat(captured, model, max_retries=0, **kwargs):
+    client = _openai_client(captured, max_retries=max_retries)
     return client.chat.completions.create(model=model, messages=[{"role": "user", "content": "Hello"}], **kwargs)
 
 
-async def openai_chat_async(captured, model, **kwargs):
-    client = _openai_async_client(captured)
+async def openai_chat_async(captured, model, max_retries=0, **kwargs):
+    client = _openai_async_client(captured, max_retries=max_retries)
     return await client.chat.completions.create(model=model, messages=[{"role": "user", "content": "Hello"}], **kwargs)
 
 
@@ -314,7 +318,7 @@ INTEGRATIONS = [OPENAI]
 # ---------------------------------------------------------------------------
 
 
-def assert_model_ab_tags(span, expected: dict) -> None:
+def assert_model_ab_tags(span, expected: dict[str, Any]) -> None:
     """Assert exactly which model A/B tags are on ``span``.
 
     ``expected={}`` asserts that none of them are present. The tag names come from the product
@@ -365,13 +369,13 @@ class ModelABCase:
     """One model A/B scenario: a flag setup, a call, and what should reach the provider."""
 
     id: str
-    flag: Optional[dict] = None
+    flag: Optional[dict[str, Any]] = None
     # A condition the real evaluator cannot produce, injected instead:
     # "no-allocation" | "raises" | "provider-not-ready"
     flag_error: Optional[str] = None
     requested_model: str = ORIGINAL
-    expect_models_sent: tuple = (ORIGINAL,)
-    expect_tags: dict = field(default_factory=dict)
+    expect_models_sent: tuple[Optional[str], ...] = (ORIGINAL,)
+    expect_tags: dict[str, Any] = field(default_factory=dict)
     expect_eval_calls: Optional[int] = None
 
     def __post_init__(self) -> None:

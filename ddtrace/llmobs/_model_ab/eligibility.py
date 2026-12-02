@@ -11,12 +11,13 @@ from typing import Optional
 from urllib.parse import urlparse
 
 from ddtrace import config
+from ddtrace.contrib.internal.openai._constants import BASE_URL as OPENAI_BASE_URL
 from ddtrace.llmobs._constants import EXPERIMENT_ID_KEY
 from ddtrace.llmobs._constants import REQUEST_BASE_URL
 from ddtrace.llmobs._model_ab import resolve
 from ddtrace.llmobs._model_ab import subject
+from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _get_nearest_llmobs_ancestor
-from ddtrace.trace import Span
 
 
 # Reasons a call is not eligible for model A/B. Tagged on the span so the UI can explain the exclusion.
@@ -39,16 +40,18 @@ class Eligibility(NamedTuple):
     reason: Optional[str] = None
 
 
-def check_eligibility(span: Span, kwargs: dict[str, Any]) -> Eligibility:
+def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Eligibility:
     """Return whether this call may be overridden, and if not, which criterion rejected it.
 
     The provider is judged by the client's base URL, which the integration already recorded on the
-    span under ``REQUEST_BASE_URL`` when it started it - so nothing needs to thread it down here.
+    span when it started it - so nothing needs to thread it down here.
     """
     model = kwargs.get("model")
     if not isinstance(model, str) or not model.strip():
         return Eligibility(False, NO_MODEL)
-    base_url = span._get_ctx_item(REQUEST_BASE_URL)
+    # The openai integration records the base URL of the requests it traces under its own key; spans
+    # LLMObs starts itself carry REQUEST_BASE_URL.
+    base_url = span._get_ctx_item(OPENAI_BASE_URL) or span._get_ctx_item(REQUEST_BASE_URL)
     if not base_url or urlparse(str(base_url)).hostname not in KNOWN_PROVIDER_HOSTS:
         return Eligibility(False, UNKNOWN_PROVIDER)
     if _in_offline_experiment(span):
@@ -63,11 +66,11 @@ def check_eligibility(span: Span, kwargs: dict[str, Any]) -> Eligibility:
     return Eligibility(True)
 
 
-def _in_offline_experiment(span: Span) -> bool:
+def _in_offline_experiment(span: _LLMObsSpan) -> bool:
     # Offline experiments propagate their id as baggage; it can also sit on the span or an ancestor.
     if span.context.get_baggage_item(EXPERIMENT_ID_KEY):
         return True
-    current: Optional[Span] = span
+    current: Optional[_LLMObsSpan] = span
     while current is not None:
         if current._get_ctx_item(EXPERIMENT_ID_KEY):
             return True

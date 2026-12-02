@@ -185,7 +185,8 @@ def test_enable_agentless_when_agent_does_not_have_proxy(tracer, agent_missing_p
         llmobs_service.disable()
 
 
-@pytest.mark.subprocess(env={"DD_API_KEY": "<not-a-real-key>"})
+# Feature Flags off: with a fake key, model A/B's provider would get a real HTTP 401 and warn on stderr.
+@pytest.mark.subprocess(env={"DD_API_KEY": "<not-a-real-key>", "DD_FEATURE_FLAGS_ENABLED": "false"})
 def test_configure_agentless_writer_swaps_writer():
     import ddtrace
     from ddtrace.llmobs import LLMObs as llmobs_service
@@ -1776,6 +1777,8 @@ def test_llmobs_fork_recreates_and_restarts_eval_metric_writer():
         # cache for the rescue chain, leaving the buffer empty and defeating the assertions.
         "DD_APM_TRACING_ENABLED": "false",
         "DD_API_KEY": "<not-a-real-key>",
+        # With a fake key, model A/B's Feature Flags provider would get a real HTTP 401 and warn on stderr.
+        "DD_FEATURE_FLAGS_ENABLED": "false",
     }
 )
 def test_llmobs_fork_create_span():

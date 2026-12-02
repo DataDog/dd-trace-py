@@ -12,7 +12,14 @@ from typing import Any
 from typing import Awaitable
 from typing import Callable
 
-from ddtrace.trace import Span
+from ddtrace.llmobs._model_ab.apply import apply_assignment
+from ddtrace.llmobs._model_ab.apply import tag_assignment_error
+from ddtrace.llmobs._model_ab.resolve import Assignment
+from ddtrace.llmobs._span import _LLMObsSpan
+
+
+# 400s that name the model or a parameter the model rejects. Any other 400 is the request's own fault.
+_MODEL_REJECTION_CODES = frozenset({"model_not_found", "unsupported_parameter", "unsupported_value"})
 
 
 def is_model_attributable_error(exc: BaseException) -> bool:
@@ -21,11 +28,14 @@ def is_model_attributable_error(exc: BaseException) -> bool:
     Must stay narrow. Retrying a rate limit, a server error or a connection failure would re-issue a
     call the application already paid for, so those propagate untouched.
     """
-    raise NotImplementedError
+    status = getattr(exc, "status_code", None)
+    if status in (403, 404):  # no access to the model, or it does not exist
+        return True
+    return status == 400 and getattr(exc, "code", None) in _MODEL_REJECTION_CODES
 
 
 def call_with_assignment(
-    span: Span,
+    span: _LLMObsSpan,
     kwargs: dict[str, Any],
     invoke: Callable[[], Any],
 ) -> Any:
@@ -36,11 +46,20 @@ def call_with_assignment(
     restored, the span is tagged, and ``invoke()`` runs exactly once more; any other error, and any
     error from the retry itself, propagates to the caller unchanged.
     """
-    raise NotImplementedError
+    assignment = apply_assignment(span, kwargs)
+    if assignment is None or assignment.is_control:
+        return invoke()
+    try:
+        return invoke()
+    except Exception as exc:
+        if not is_model_attributable_error(exc):
+            raise
+        _fall_back(span, kwargs, assignment, exc)
+    return invoke()
 
 
 async def acall_with_assignment(
-    span: Span,
+    span: _LLMObsSpan,
     kwargs: dict[str, Any],
     invoke: Callable[[], Awaitable[Any]],
 ) -> Any:
@@ -50,4 +69,18 @@ async def acall_with_assignment(
     a coroutine built from ``kwargs`` captures the model at construction time, so mutating the dict
     afterwards changes the span's tags while leaving the request on the wire untouched.
     """
-    raise NotImplementedError
+    assignment = apply_assignment(span, kwargs)
+    if assignment is None or assignment.is_control:
+        return await invoke()
+    try:
+        return await invoke()
+    except Exception as exc:
+        if not is_model_attributable_error(exc):
+            raise
+        _fall_back(span, kwargs, assignment, exc)
+    return await invoke()
+
+
+def _fall_back(span: _LLMObsSpan, kwargs: dict[str, Any], assignment: Assignment, exc: Exception) -> None:
+    kwargs["model"] = assignment.original_model
+    tag_assignment_error(span, getattr(exc, "code", None) or type(exc).__name__, assignment.original_model)

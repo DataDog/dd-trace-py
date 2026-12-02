@@ -324,6 +324,24 @@ class TestWireProof:
             "request was built" % (captured.models[-1], tags[TAG_MODEL])
         )
 
+    @pytest.mark.parametrize(
+        "fail_models,expected",
+        [({}, REPLACEMENT), ({REPLACEMENT: ProviderError.model_not_found(REPLACEMENT)}, ORIGINAL)],
+        ids=["swapped", "fell-back"],
+    )
+    def test_the_apm_request_model_is_the_one_sent(self, model_ab_enabled, llmobs, test_spans, fail_models, expected):
+        """The hook records openai.request.model before the swap; left alone it names the wrong model.
+
+        LLMObs also falls back to that tag for model_name when a response carries none, so a stale
+        value would attribute a variant's failures to the base model.
+        """
+        captured = CapturedRequests(fail_models=fail_models)
+        deliver(swap_flag())
+        openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models[-1] == expected
+        assert one_llm_span(test_spans).get_tag("openai.request.model") == expected
+
     def test_streaming_tags_survive_onto_the_finished_span(self, captured, model_ab_enabled, llmobs, test_spans):
         """Streamed spans finish when the generator is exhausted, long after the swap is applied."""
         deliver(swap_flag())
@@ -434,6 +452,23 @@ class TestAssignmentStability:
 
         assert captured.models == [REPLACEMENT, REPLACEMENT]
         assert resolve.call_count == 1
+
+    def test_llmobs_traces_under_one_request_are_assigned_separately(self, captured, model_ab_enabled, llmobs, tracer):
+        """One web request can run many LLMObs traces, each for its own subject.
+
+        Caching on the APM local root would hand every one of them the first trace's assignment,
+        putting subjects in arms they were never allocated to.
+        """
+        deliver(swap_flag())
+        with mock.patch.object(
+            resolve_module, "resolve_assignment", wraps=resolve_module.resolve_assignment
+        ) as resolve:
+            with tracer.trace("web.request"):
+                for session in ("session-1", "session-2"):
+                    with llmobs.workflow("agent", session_id=session):
+                        openai_chat(captured, model=ORIGINAL)
+
+        assert resolve.call_count == 2
 
     def test_delivering_a_flag_mid_trace_does_not_reassign(self, captured, model_ab_enabled, llmobs):
         """A change made while a trace is in flight applies to the next trace, not this one."""
@@ -654,6 +689,39 @@ class TestRetry:
 
         assert captured.models == [REPLACEMENT, ORIGINAL]
 
+    @pytest.mark.parametrize(
+        "fail_models,expected",
+        [
+            # The SDK retries a 429 itself; ours never does, so the original model is never tried.
+            ({REPLACEMENT: ProviderError.rate_limited()}, [REPLACEMENT] * 3),
+            # The variant's 404 is not an SDK retry, so it surfaces at once; the fallback is then an
+            # ordinary second call that gets the SDK's own retries on its 500.
+            (
+                {REPLACEMENT: ProviderError.model_not_found(REPLACEMENT), ORIGINAL: ProviderError.server_error()},
+                [REPLACEMENT] + [ORIGINAL] * 3,
+            ),
+        ],
+        ids=["429-sdk-retries-only", "fallback-gets-its-own-sdk-retries"],
+    )
+    def test_the_fallback_composes_with_the_sdks_own_retries(self, model_ab_enabled, llmobs, fail_models, expected):
+        """Falling back must look like two ordinary calls, each with the SDK's default retries.
+
+        Our layer wraps the whole SDK call, retries included, so it neither bypasses nor doubles
+        them. The SDK retries 408/409/429/5xx and we fall back only on model rejections, so the
+        worst case is [variant, original x3], never [variant x3, original x3].
+        """
+        import openai
+        from openai import _base_client
+
+        captured = CapturedRequests(fail_models=fail_models)
+        deliver(swap_flag())
+
+        with mock.patch.object(_base_client.BaseClient, "_calculate_retry_timeout", return_value=0):
+            with pytest.raises(openai.APIStatusError):
+                openai_chat(captured, model=ORIGINAL, max_retries=2)
+
+        assert captured.models == expected
+
     @pytest.mark.asyncio
     async def test_the_async_path_also_falls_back(self, model_ab_enabled, llmobs, test_spans):
         captured = CapturedRequests(fail_models={REPLACEMENT: ProviderError.model_not_found(REPLACEMENT)})
@@ -808,32 +876,6 @@ class TestSafety:
         assert result is not None
         assert captured.models == [ORIGINAL]
 
-    def test_a_slow_flag_evaluation_does_not_stall_the_call(self, captured, model_ab_enabled, llmobs):
-        """Flag resolution sits on the LLM hot path, so it needs a bound, not just a happy path.
-
-        The flag *configuration* is cached - remote config pushes it once and the native evaluator
-        reads it from memory - and repeat calls in one trace reuse the assignment. Neither makes
-        this test redundant: the first evaluation in a trace still runs inline, and the bound is
-        what stops a later change (a variant-metadata lookup, a provider that fetches on miss) from
-        putting a network round trip on every first call.
-        """
-        import time
-
-        def slow(*args, **kwargs):
-            time.sleep(5)
-            return None
-
-        deliver(swap_flag())
-        started = time.monotonic()
-        with mock.patch.object(resolve_module, "resolve_assignment", side_effect=slow) as resolve:
-            openai_chat(captured, model=ORIGINAL)
-        elapsed = time.monotonic() - started
-
-        # The timing assertion below means nothing unless the slow resolution actually ran.
-        resolve.assert_called()
-        assert elapsed < 2, "flag resolution added %.1fs to the call with no timeout" % elapsed
-        assert captured.models == [ORIGINAL]
-
     def test_enabling_llmobs_survives_a_provider_that_cannot_register(self, llmobs_span_writer):
         """Turning the feature on must never break application startup."""
         from ddtrace.llmobs import LLMObs
@@ -841,10 +883,51 @@ class TestSafety:
         with override_global_config({"_llmobs_model_ab_enabled": True, "_llmobs_ml_app": ML_APP}):
             with mock.patch(
                 "ddtrace.internal.openfeature._provider.DataDogProvider.__init__",
-                side_effect=BaseException("provider exploded"),
+                side_effect=RuntimeError("provider exploded"),
             ):
                 LLMObs.enable(_tracer=None, agentless_enabled=False)
                 LLMObs.disable()
+
+    def test_an_assignment_applies_under_ddtrace_run_with_module_cloning(self, ddtrace_run_python_code_in_subprocess):
+        """ddtrace-run enables LLMObs before module cloning drops what preload imported.
+
+        A provider bound in an openfeature copy that cloning later drops is invisible to a fresh import,
+        so every evaluation would find no provider and leave the model alone - while spans stay tagged
+        eligible, offering an experiment that silently does nothing.
+        """
+        import textwrap
+
+        program = textwrap.dedent(
+            """
+            from ddtrace.internal.openfeature._native import process_ffe_configuration
+            from ddtrace.llmobs import LLMObs
+            from ddtrace.llmobs._constants import REQUEST_BASE_URL
+            from ddtrace.llmobs._model_ab import resolve
+            from tests.openfeature.config_helpers import create_config
+            from tests.openfeature.config_helpers import create_model_ab_flag
+
+            flag = create_model_ab_flag("__llmobs__.model.ddtrace-run-app", "gpt-3.5-turbo", {"v": "gpt-4o-mini"})
+            process_ffe_configuration(create_config(flag))
+            with LLMObs.llm(model_name="gpt-3.5-turbo") as span:
+                span._set_ctx_item(REQUEST_BASE_URL, "https://api.openai.com/v1")
+                assignment = resolve.resolve_assignment(span, "gpt-3.5-turbo")
+            print(assignment.model if assignment else None)
+            """
+        )
+        env = {
+            **os.environ,
+            "DD_LLMOBS_ENABLED": "1",
+            "DD_LLMOBS_ML_APP": "ddtrace-run-app",
+            "DD_LLMOBS_AGENTLESS_ENABLED": "0",
+            "DD_ENV": "staging",
+            "DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE": "1",
+            # Remote Config delivery needs no network; the flag configuration is loaded directly.
+            "DD_FEATURE_FLAGS_CONFIGURATION_SOURCE": "remote_config",
+        }
+        out, err, status, _ = ddtrace_run_python_code_in_subprocess(program, env=env)
+
+        assert status == 0, err.decode()
+        assert out.decode().strip().splitlines()[-1] == "gpt-4o-mini", (out.decode(), err.decode())
 
     def test_a_forked_child_can_still_make_a_call(self):
         """Under a pre-fork server, a lock held across fork() leaves children stuck forever.

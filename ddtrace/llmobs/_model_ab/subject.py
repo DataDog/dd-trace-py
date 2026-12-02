@@ -10,9 +10,9 @@ from typing import NamedTuple
 from typing import Optional
 
 from ddtrace.ext import user
+from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import get_llmobs_session_id
 from ddtrace.llmobs._utils import get_llmobs_trace_id
-from ddtrace.trace import Span
 
 
 USR_ID = "usr.id"
@@ -25,7 +25,7 @@ class Subject(NamedTuple):
     source: str  # one of USR_ID, SESSION_ID, TRACE_ID
 
 
-def resolve_subject(span: Span) -> Optional[Subject]:
+def resolve_subject(span: _LLMObsSpan) -> Optional[Subject]:
     """Return the subject this span's assignment is keyed on, or None if there is no stable one.
 
     A call with no stable subject is not eligible for model A/B: without one, two calls from the same user could

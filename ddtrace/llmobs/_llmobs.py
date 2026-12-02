@@ -169,6 +169,7 @@ from ddtrace.llmobs._integration_api import register_llmobs_service
 from ddtrace.llmobs._integrations.agent_manifest import build_manual_agent_manifest
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime import on_bidirectional_stream
 from ddtrace.llmobs._integrations.elevenlabs import create_conversation_state
+from ddtrace.llmobs._model_ab import resolve as model_ab_resolve
 from ddtrace.llmobs._processor import LLMObsProcessor
 from ddtrace.llmobs._prompt_optimization import PromptOptimization
 from ddtrace.llmobs._prompt_optimization import validate_dataset
@@ -251,6 +252,14 @@ from ddtrace.version import __version__
 
 
 log = get_logger(__name__)
+
+
+def start_model_ab() -> None:
+    try:
+        model_ab_resolve.start()
+    except Exception:
+        log.debug("model A/B: failed to start the Feature Flags provider", exc_info=True)
+
 
 _F = TypeVar("_F", bound=Callable[..., None])
 
@@ -1274,6 +1283,10 @@ class LLMObs(Service):
                 sampling_resolver=cls._instance._sampling_resolver,
             )
             cls._instance.start()
+            # Automatic enables run in ddtrace-run's preload, before module cloning, or on the Remote Config
+            # thread; neither may import openfeature. The product's post_preload starts it under ddtrace-run.
+            if not _auto:
+                start_model_ab()
             LLM_SUBSCRIBERS.register()
 
             core.on("aws_sdk_bedrock_runtime.bidirectional_stream", cls._instance._on_bidirectional_stream)
@@ -2127,6 +2140,12 @@ class LLMObs(Service):
         telemetry_writer.product_activated(TELEMETRY_APM_PRODUCT.LLMOBS, False)
 
         log.debug("%s disabled", cls.__name__)
+
+    @classmethod
+    def _start_model_ab(cls) -> None:
+        """Start model A/B's Feature Flags provider if LLMObs is enabled. Called from the product's post_preload."""
+        if cls.enabled:
+            start_model_ab()
 
     @classmethod
     @_serialized
