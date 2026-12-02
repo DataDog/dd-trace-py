@@ -17,6 +17,7 @@ concurrency:
   group: >-
     ${{ (github.event_name != 'status' || (
           startsWith(github.event.context, 'dd-gitlab/') &&
+          github.event.state != 'pending' &&
           contains(github.event.branches.*.name, 'upgrade-latest-all-versions')))
         && 'generate-package-versions' || format('generate-package-versions-{0}', github.run_id) }}
   cancel-in-progress: false
@@ -110,7 +111,6 @@ jobs:
           sudo apt-get install -y libmariadb-dev
 
       - uses: ./.github/actions/setup-ci-deps
-        if: env.DROP_FAILED != 'true'
 
       - name: Install ddtrace from pre-built wheel
         if: env.DROP_FAILED != 'true'
@@ -123,25 +123,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BATCH_BRANCH: upgrade-latest-all-versions
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.event.sha }}
         run: |
           if [[ "$DROP_FAILED" == "true" ]]; then
             # Restore the batch PR's files, then revert the locks of packages whose CI suites failed.
-            pr=$(gh pr view "$BATCH_BRANCH" --json number,state,statusCheckRollup) || exit 0
+            pr=$(gh pr view "$BATCH_BRANCH" --json number,state,headRefOid,statusCheckRollup) || exit 0
             [[ "$(jq -r .state <<<"$pr")" == "OPEN" ]] || exit 0
+            # A status event of a superseded push must not drop packages from the newer head.
+            [[ "$EVENT_NAME" != "status" || "$(jq -r .headRefOid <<<"$pr")" == "$EVENT_SHA" ]] || exit 0
             # One "STATE<TAB>name" line per GitLab check. The script waits (status 75) only for pending suite
             # jobs, so manual or allow_failure jobs that never finish cannot stall the drop.
             checks=$(jq -r '.statusCheckRollup[] | (.name // .context) as $name | select($name | startswith("dd-gitlab/")) | [(if .context then .state elif .status == "COMPLETED" then .conclusion else "PENDING" end), $name] | @tsv' <<<"$pr")
             [[ -n "$checks" ]] || exit 0
-            # The batch PR must still be based on the current main, or restoring its files would revert main's changes.
-            [[ "$(gh api "repos/$GH_REPO/compare/main...$BATCH_BRANCH" --jq .merge_base_commit.sha)" == "$(git rev-parse HEAD)" ]] || exit 0
-            git fetch --depth=1 origin "$BATCH_BRANCH"
-            gh api --paginate "repos/$GH_REPO/pulls/$(jq .number <<<"$pr")/files" --jq '.[] | [.status, .filename] | @tsv' |
+            # Restore only the batch PR's lock files. Skip a lock that main changed since the PR branched, so
+            # main keeps its change; the next nightly batch bumps it again. Registry files are regenerated below.
+            base=$(gh api "repos/$GH_REPO/compare/main...$BATCH_BRANCH" --jq .merge_base_commit.sha)
+            head=$(jq -r .headRefOid <<<"$pr")
+            git fetch --depth=1 origin "$head" "$base"
+            gh api --paginate "repos/$GH_REPO/pulls/$(jq .number <<<"$pr")/files" --jq '.[] | select(.filename | test("^tests/requirements_locks/[^/]+\\.txt$")) | [.status, .filename] | @tsv' |
               while IFS=$'\t' read -r status path; do
-                if [[ "$status" == "removed" ]]; then git rm -q -- "$path"; else git restore --source=FETCH_HEAD --staged --worktree -- "$path"; fi
+                [[ "$(git rev-parse -q --verify "$base:$path")" == "$(git rev-parse -q --verify "HEAD:$path")" ]] || continue
+                if [[ "$status" == "removed" ]]; then git rm -q -- "$path"; else git restore --source="$head" --staged --worktree -- "$path"; fi
               done
-            dropped=$(scripts/drop_failed_bumps.py --base HEAD <<<"$checks") || exit 0
+            rc=0
+            dropped=$(scripts/drop_failed_bumps.py --base HEAD <<<"$checks") || rc=$?
+            [[ "$rc" -eq 75 ]] && exit 0
+            [[ "$rc" -eq 0 ]] || exit "$rc"
             [[ -n "$dropped" ]] || exit 0
             echo "dropped=$(tr '\n' ' ' <<<"$dropped")" >> "$GITHUB_OUTPUT"
+            # With no bumped lock left, skip the registry update: the empty result closes the batch PR.
+            git diff --quiet HEAD -- tests/requirements_locks && exit 0
           else
             # Skip packages that already have their own open bump PR.
             names=
@@ -232,7 +244,7 @@ jobs:
     name: Open per-package PRs for dropped packages
     needs: [update-test-locks, create-pull-request]
     if: >-
-      !cancelled() && needs.update-test-locks.outputs.dropped != '' &&
+      !cancelled() && needs.update-test-locks.result == 'success' && needs.update-test-locks.outputs.dropped != '' &&
       needs.create-pull-request.result != 'failure'
     runs-on: ubuntu-22.04
     permissions:

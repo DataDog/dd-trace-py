@@ -14,8 +14,8 @@ usage: <"STATE<TAB>check name" lines> | scripts/drop_failed_bumps.py [--base ori
 A check name like "dd-gitlab/contrib/fastapi 1/2" is the suite "contrib::fastapi". Every integration with a bumped
 environment (lock changed relative to --base) in a failed suite is a failed bump; the locks of every environment of
 that integration, in any suite, are restored to --base. Prints the dropped integration names.
-Exits with status 75, changing nothing, while a suite check is still pending. Other checks (manual or allow_failure
-jobs, the merge gate) are ignored, so they cannot hold the drop back forever.
+Exits with status 75 while a suite check or a suite-generating job is pending. Other checks (manual or
+allow_failure jobs, the merge gate) are ignored, so they cannot hold the drop back forever.
 Run scripts/integration_registry/update_and_format_registry.py afterwards to regenerate the registry files.
 """
 
@@ -29,6 +29,8 @@ import sys
 FAILED = {"FAILURE", "ERROR", "TIMED_OUT"}
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS"}
 EXIT_PENDING = 75
+# Jobs that generate the suite jobs: until they finish, absent suite checks do not mean "passed".
+GENERATORS = {"dd-gitlab/tests-gen", "dd-gitlab/run-tests-trigger"}
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -52,7 +54,7 @@ def main() -> None:
     for line in sys.stdin:
         state, _, name = line.rstrip("\n").partition("\t")
         suite = suite_by_job.get(re.sub(r"^dd-gitlab/| \d+/\d+$", "", name))
-        if state in PENDING and suite:
+        if state in PENDING and (suite or name in GENERATORS):
             sys.exit(EXIT_PENDING)
         if state in FAILED and suite:
             failed_suites.add(suite)
