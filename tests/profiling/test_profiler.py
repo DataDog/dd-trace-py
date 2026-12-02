@@ -1376,13 +1376,8 @@ def test_sigterm_terminates_while_main_thread_holds_service_lock(python_process:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
-# Known bug: the SIGTERM handler's stop() calls EndpointCallCounterProcessor.reset(), which blocks on the non-reentrant
-# _endpoint_counts_lock that on_span_finish() holds for every web root span. A SIGTERM while a single-threaded server
-# finishes a request hangs it until it is killed, and the final profile is never flushed.
-# When fixed, remove this comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the endpoint counter lock")
 def test_sigterm_terminates_while_main_thread_holds_endpoint_counts_lock(python_process: PythonProcess) -> None:
-    """SIGTERM must terminate the process while the main thread holds the endpoint counter lock."""
     returncode = _returncode_after_sigterm_while_holding(
         python_process, "prof._profiler.tracer._endpoint_call_counter_span_processor._endpoint_counts_lock"
     )
