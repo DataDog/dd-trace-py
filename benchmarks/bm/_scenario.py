@@ -3,8 +3,24 @@ import cProfile
 import dataclasses
 import gc
 from pathlib import Path
+import sys
 import time
 import typing
+
+
+# Exit status of a scenario that cannot run against the installed ddtrace. run.py records it so the
+# CI steps can tell a deliberate skip from a crash. 77 is the automake convention for a skipped test.
+SKIP_EXIT_CODE = 77
+
+
+def skip(reason: str) -> typing.NoReturn:
+    """Exit without results because the installed ddtrace cannot run this scenario.
+
+    Call it at import time, before the Scenario subclass is defined: defining the subclass starts
+    the benchmark. The typical case is a release baseline that predates the API being measured.
+    """
+    print(f"Skipping scenario: {reason}", file=sys.stderr)
+    sys.exit(SKIP_EXIT_CODE)
 
 
 def str_to_bool(_input):

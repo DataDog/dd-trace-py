@@ -101,6 +101,8 @@ The scenario class inherits from ``bm.Scenario`` and includes the configurable v
 
 Remember that the ``name: str`` attribute is inherited from ``bm.Scenario``, and keep in mind we use ``dataclasses`` underneath now instead of ``attrs``.
 
+The scenario runs against both the baseline and the candidate ``ddtrace``, and the baseline can be a release that predates the API the scenario measures. Fall back to an equivalent older API when there is one. Otherwise, call ``bm.skip(reason)`` at import time, before the scenario class is defined. A skipped baseline produces no results, and CI reports the candidate without a comparison. A skipped candidate still fails the job.
+
 Example
 ~~~~~~~
 

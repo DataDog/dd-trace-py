@@ -21,6 +21,12 @@ KERNEL_VERSION=$(uname -a || echo "Unknown")
 # -- Analyze candidate branch results
 CANDIDATE_RESULTS_DIR="$ARTIFACTS_DIR/candidate"
 
+# A candidate that skipped every config cannot run the scenario it is meant to measure.
+if [ ! -f "$CANDIDATE_RESULTS_DIR/results.json" ]; then
+  echo "FAIL! No candidate results for $SCENARIO in $CANDIDATE_RESULTS_DIR"
+  exit 1
+fi
+
 # Get commit SHA for candidate branch
 if [ -z "$CANDIDATE_COMMIT_SHA" ];
 then
@@ -69,9 +75,15 @@ then
   fi
 fi
 
-if [[ -n "$BASELINE_COMMIT_DATE" ]];
+BASELINE_RESULTS_DIR="$ARTIFACTS_DIR/baseline"
+
+# No baseline results.json means every baseline config skipped (see combine-results.sh). The
+# upload, SLO and comment steps handle a missing baseline.
+if [[ -n "$BASELINE_COMMIT_DATE" && ! -f "$BASELINE_RESULTS_DIR/results.json" ]];
 then
-  BASELINE_RESULTS_DIR="$ARTIFACTS_DIR/baseline"
+  echo "No baseline results for $SCENARIO; reporting the candidate without a comparison"
+elif [[ -n "$BASELINE_COMMIT_DATE" ]];
+then
   benchmark_analyzer convert \
     --extra-params="{\
     \"baseline_or_candidate\":\"baseline\", \

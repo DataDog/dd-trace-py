@@ -3,6 +3,13 @@ set -exo pipefail
 
 ARTIFACTS_DIR="${1}"
 
+# Configs that called bm.skip() leave skipped.<config> markers from run.py instead of results; with
+# no results there is nothing to combine. A directory with neither still fails below: the runs crashed.
+if ! compgen -G "${ARTIFACTS_DIR}/results.*.json" > /dev/null && compgen -G "${ARTIFACTS_DIR}/skipped.*" > /dev/null; then
+  echo "Every config in ${ARTIFACTS_DIR} was skipped; nothing to combine"
+  exit 0
+fi
+
 # Combine all the individual results into a single results fule.
 # We need:
 #   - to merge all the benchmarks into a single list

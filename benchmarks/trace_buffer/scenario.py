@@ -21,7 +21,15 @@ os.environ["DD_TRACE_WRITER_MAX_PAYLOAD_SIZE_BYTES"] = str(512 << 20)
 import bm
 
 from ddtrace._trace.span import Span
-from ddtrace.internal.writer import NativeTraceBuffer
+
+
+try:
+    from ddtrace.internal.writer import NativeTraceBuffer
+except ImportError:
+    # On main the baseline is the latest final release, which can predate the native trace buffer,
+    # and there is no equivalent path to measure there.
+    # TODO: Drop this guard once every baseline is v4.18.0 or later (the first release line with it).
+    bm.skip("ddtrace.internal.writer has no NativeTraceBuffer")
 
 
 class _OkHandler(BaseHTTPRequestHandler):

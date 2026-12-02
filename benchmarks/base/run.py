@@ -10,6 +10,7 @@ import threading
 from typing import Any
 from typing import Optional
 
+from bm import SKIP_EXIT_CODE
 import yaml
 
 
@@ -86,6 +87,9 @@ def run(scenario_py: str, cname: str, cvars: dict[str, Any], output_dir: str, cp
 
     proc = subprocess.Popen(cmd)
     proc.wait()
+    if proc.returncode == SKIP_EXIT_CODE:
+        # The marker lets combine-results.sh tell a config that skipped itself from one that crashed.
+        (Path(output_dir) / f"skipped.{cname}").touch()
 
 
 if __name__ == "__main__":
