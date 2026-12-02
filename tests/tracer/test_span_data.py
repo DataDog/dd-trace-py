@@ -1406,7 +1406,7 @@ def test_span_event_string_attribute_value_cycle_is_collectable():
         for _ in range(N):
             span = SpanData(name="cycle.via.event_value")
             value = CycleStr("v")
-            value.span = span  # type: ignore[attr-defined]
+            value.span = span
             span._add_event("evt", attributes={"k": value})
             del span
             del value
@@ -1439,7 +1439,7 @@ def test_span_event_string_attribute_value_in_array_cycle_is_collectable():
         for _ in range(N):
             span = SpanData(name="cycle.via.event_value_array")
             value = CycleStr("v")
-            value.span = span  # type: ignore[attr-defined]
+            value.span = span
             span._add_event("evt", attributes={"k": [value, value]})
             del span
             del value
