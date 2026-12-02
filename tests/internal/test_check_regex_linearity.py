@@ -52,17 +52,17 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
     )
 
     assert _collect(tmp_path) == {
-        r"[a-z]+\d": (re.I | re.M, "search"),
-        "^[a-z]+$": (0, "search"),
-        "x|y": (0, "search"),
-        r"a\.b|c": (0, "search"),
-        b"[0-9]+": (re.ASCII, "search"),
-        "u+": (0, "search"),
-        "v+": (0, "search"),
+        r"[a-z]+\d": (re.I | re.M, "finditer"),
+        "^[a-z]+$": (0, "finditer"),
+        "x|y": (0, "finditer"),
+        r"a\.b|c": (0, "finditer"),
+        b"[0-9]+": (re.ASCII, "finditer"),
+        "u+": (0, "finditer"),
+        "v+": (0, "finditer"),
     }
 
 
-def test_times_a_compiled_regex_with_the_anchored_methods_it_is_called_with(tmp_path: pathlib.Path) -> None:
+def test_times_a_regex_with_the_costliest_method_it_is_called_with(tmp_path: pathlib.Path) -> None:
     _write(
         tmp_path,
         "pkg/modes.py",
@@ -87,9 +87,9 @@ def test_times_a_compiled_regex_with_the_anchored_methods_it_is_called_with(tmp_
     assert _collect(tmp_path) == {
         "m+": (0, "match"),
         "s+": (0, "search"),
-        "p+": (0, "search"),
+        "p+": (0, "finditer"),
         "f+": (0, "fullmatch"),
-        "r+": (0, "search"),
+        "r+": (0, "finditer"),
     }
 
 
@@ -114,6 +114,15 @@ def test_reports_a_regex_only_when_its_method_makes_it_superlinear() -> None:
 
     assert _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "match")) is None
     finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "search"))
+    assert finding is not None
+    assert finding.growth.startswith("quadratic")
+
+
+def test_reports_a_regex_that_is_superlinear_only_over_every_match() -> None:
+    pattern = r"<!--[\s\S]*?-->|<[^>]*(?:>|\Z)"
+
+    assert _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "search")) is None
+    finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "finditer"))
     assert finding is not None
     assert finding.growth.startswith("quadratic")
 

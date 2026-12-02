@@ -12,8 +12,10 @@ Nothing is reported on a guess: a regex fails the check only when its run time i
 growing at least as n**1.5 with the input length, twice, or when doubling the input turns a fast
 run into a timeout. Each report gives the input that reproduces it and a command to run it.
 
-A compiled regex is timed with the method its module calls on it when that is only match or
-fullmatch, and with search otherwise, since a compiled pattern can be passed anywhere. Regexes
+Each regex is timed the way the code calls it: match, fullmatch or a single search, or every
+match of finditer for sub, findall, finditer and split. A compiled regex is timed with the
+costliest method its module calls on it, and with finditer when it is used in a way the check
+cannot follow, since a compiled pattern can be passed anywhere. Regexes
 under a vendor or _vendor directory are third-party code and are skipped.
 
 Run: scripts/lint regex-linearity [paths...]
@@ -66,6 +68,7 @@ RE_FUNCTIONS = {
 }
 PATTERN_METHODS = frozenset(RE_FUNCTIONS) - {"compile"}
 ANCHORED_MODES = frozenset({"match", "fullmatch"})
+MODE_COST = {"match": 0, "fullmatch": 0, "search": 1, "finditer": 2}
 
 ALPHABET = "".join(
     dict.fromkeys(
@@ -79,6 +82,7 @@ UNBOUNDED = 64
 WITNESSES = 3
 WITNESS_LENGTH = 48
 SEGMENTS = 24
+OPENERS = 6
 
 SCREEN_LENGTH = 8192
 SCREEN_MIN_SECONDS = 0.002
@@ -287,7 +291,7 @@ class _Module:
         return _UNKNOWN
 
     def modes_of_compiled(self, call: ast.Call) -> set[str]:
-        """The methods called on a compiled regex, or search when they are not all anchored."""
+        """The costliest method called on a compiled regex, or every anchored one; finditer when unknown."""
         parent = self.parents.get(call)
         if isinstance(parent, ast.Attribute) and isinstance(self.parents.get(parent), ast.Call):
             if parent.attr in PATTERN_METHODS:
@@ -298,18 +302,22 @@ class _Module:
         elif isinstance(parent, ast.AnnAssign):
             name = _name_of(parent.target)
         if name is None:
-            return {"search"}
+            return {"finditer"}
         methods = set()
         for node in ast.walk(self.tree):
             if _name_of(node) != name or not isinstance(getattr(node, "ctx", None), ast.Load):
                 continue
             method = self.parents.get(node)
             if not isinstance(method, ast.Attribute) or method.attr not in PATTERN_METHODS:
-                return {"search"}
+                return {"finditer"}
             if not isinstance(self.parents.get(method), ast.Call):
-                return {"search"}
+                return {"finditer"}
             methods.add(_mode(method.attr))
-        return methods if methods and methods <= ANCHORED_MODES else {"search"}
+        if not methods:
+            return {"finditer"}
+        if methods <= ANCHORED_MODES:
+            return methods
+        return {max(methods, key=MODE_COST.__getitem__)}
 
 
 def _name_of(node: ast.AST) -> Optional[str]:
@@ -325,7 +333,7 @@ def _hashable(value: Any) -> Any:
 
 
 def _mode(function: str) -> str:
-    return function if function in ANCHORED_MODES else "search"
+    return function if function in ("match", "fullmatch", "search") else "finditer"
 
 
 def _re_flag(name: str) -> Any:
@@ -410,8 +418,9 @@ class _Analysis:
     that reaches that part and before a suffix that makes the match fail. Pumps are the texts a
     repeated subpattern matches, the same with its last character replaced by one of the
     pattern's literal characters (an escaped quote, for instance), the literal that follows a
-    repeat, the text matched between two repeats, the pattern's characters alone and in pairs,
-    and its leading literal next to a character. Characters are represented by one per class of
+    repeat, the text matched between two repeats alone or followed by a literal from elsewhere in
+    the pattern, the pattern's characters alone and in pairs, and its leading literal next to a
+    character. Characters are represented by one per class of
     characters that every character set of the pattern treats alike.
     """
 
@@ -423,6 +432,7 @@ class _Analysis:
         self.literals: list[str] = []
         self.repeats: list[tuple[Any, int, str, str]] = []
         self.segments: list[str] = []
+        self.openers: list[str] = []
         flags = self.tree.state.flags
         self._collect_single(self.tree, flags)
         signatures: dict[tuple[bool, ...], str] = {}
@@ -461,23 +471,28 @@ class _Analysis:
     def _collect_repeats(self, pattern: Any, flags: int, before: str) -> None:
         items = list(pattern)
         segment: list[Any] = []
+        lead = before
         for index, (op, av) in enumerate(items):
             prefix = before + (self._witnesses(items[:index], flags) or [""])[0]
             if op in REPEAT_OPS and av[1] >= UNBOUNDED:
                 self.repeats.append((av[2], flags, prefix, _leading_literal(items[index + 1 :])))
             if has_unbounded_repeat([(op, av)]):
-                self._add_segment(segment, flags)
+                self._add_segment(segment, flags, lead)
                 segment = []
+                lead = before + (self._witnesses(items[: index + 1], flags) or [""])[0]
             else:
                 segment.append((op, av))
             for child, child_flags in _children(op, av, flags):
                 self._collect_repeats(child, child_flags, prefix)
-        self._add_segment(segment, flags)
+        self._add_segment(segment, flags, lead)
 
-    def _add_segment(self, segment: list[Any], flags: int) -> None:
+    def _add_segment(self, segment: list[Any], flags: int, lead: str) -> None:
         witness = (self._witnesses(segment, flags) or [""])[0]
         if len(witness) > 1 and witness not in self.segments and len(self.segments) < SEGMENTS:
             self.segments.append(witness)
+        opener = lead[-WITNESS_LENGTH:] + witness
+        if witness and lead and len(opener) > 1 and opener not in self.openers and len(self.openers) < OPENERS:
+            self.openers.append(opener)
 
     def _witnesses(self, items: Iterable[Any], flags: int) -> list[str]:
         results = [""]
@@ -526,6 +541,8 @@ class _Analysis:
         if leading:
             pumps += [c + leading for c in chars[:3]] + [leading + c for c in chars[:3]]
         pumps += self.segments + [chars[0] + s for s in self.segments if chars]
+        openers = list(dict.fromkeys(self.openers + self.segments))[:OPENERS]
+        pumps += [a + "x" + b for a in openers for b in literal_chars + openers if not b.startswith(a)]
         for pump in pumps:
             for start in dict.fromkeys(("", leading)):
                 pairs.append((start, pump))
@@ -599,7 +616,13 @@ _SETUP = r"""
 import gc, json, re, sys, time
 spec = json.loads(sys.stdin.readline())
 pattern = spec["pattern"].encode("latin-1") if spec["bytes"] else spec["pattern"]
-call = getattr(re.compile(pattern, spec["flags"]), spec["mode"])
+rx = re.compile(pattern, spec["flags"])
+if spec["mode"] == "finditer":
+    def call(value):
+        for _ in rx.finditer(value):
+            pass
+else:
+    call = getattr(rx, spec["mode"])
 def text(prefix, pump, suffix, count):
     value = prefix + pump * count + suffix
     return value.encode("latin-1") if spec["bytes"] else value
@@ -794,13 +817,15 @@ def format_finding(finding: Finding) -> str:
     text = f"({attack.prefix!r} + {attack.pump!r} * {count} + {attack.suffix!r})"
     if isinstance(regex.pattern, bytes):
         text += ".encode('latin-1')"
+    call = "list(rx.finditer(s))" if regex.mode == "finditer" else f"rx.{regex.mode}(s)"
+    method = "every match of re.finditer, as sub, findall and split do" if regex.mode == "finditer" else regex.mode
     repro = (
         f"import re, time; rx = re.compile({regex.pattern!r}, {regex.flags}); s = {text}; "
-        f"t = time.perf_counter(); rx.{regex.mode}(s); print(time.perf_counter() - t)"
+        f"t = time.perf_counter(); {call}; print(time.perf_counter() - t)"
     )
     return "\n".join(
         [
-            f"{regex.path}:{regex.line}: {finding.growth}, with re.{regex.mode}",
+            f"{regex.path}:{regex.line}: {finding.growth}, with {method}",
             f"    pattern: {regex.pattern!r}",
             f"    flags:   {flags}",
             f"    input:   {attack.describe()}",
