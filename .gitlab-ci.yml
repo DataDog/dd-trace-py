@@ -55,8 +55,7 @@ variables:
   UV_INDEX_STRATEGY: "unsafe-best-match"
 
   # Speedlab checkout ref — must match the include ref below.
-  # TODO: pin to a commit SHA once the speedlab branch is merged.
-  SPEEDLAB_REF: 'gyuheon0h/PROF-16476-simple-synthetic-python-ci-config'
+  SPEEDLAB_REF: 'main'
 
 default:
   interruptible: true
@@ -115,7 +114,7 @@ include:
   # ref and SPEEDLAB_REF must name the same speedlab ref.
   - project: 'DataDog/apm-reliability/speedlab'
     file: '.gitlab/ci-sdk-python-synthetic-profiling.yml'
-    ref: 'gyuheon0h/PROF-16476-simple-synthetic-python-ci-config'
+    ref: 'main'
 
 "pipeline variables":
   stage: .pre
