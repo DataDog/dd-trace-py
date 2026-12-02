@@ -19,10 +19,10 @@ only to a deterministic lint subset.
 
 - **Not a repository-wide scan.** The skill reviews a diff, a branch, a PR,
   or code that the user names. It does not search the whole tree for
-  anti-patterns. Finding existing instances repo-wide is future work. It
-  needs retrieval research first: how to find the hot anchors and their
-  callees at scale without the false-positive rate that makes a scan
-  useless.
+  anti-patterns. To hunt existing instances across the tree, use the
+  `perf-find` skill ([../../perf-find/SKILL.md](../../perf-find/SKILL.md)).
+  It applies these same check files repo-wide, and its findings log is
+  where proposed updates to the check files come from.
 - **Not a measurement.** It reads code. It never runs benchmarks or
   profiles. Each finding names what to run.
 - **Not a correctness review.** Fork safety, thread rules, and layering
