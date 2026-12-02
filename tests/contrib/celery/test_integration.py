@@ -4,6 +4,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from time import sleep
 from unittest import mock
@@ -20,6 +21,7 @@ from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.trace import Context
 
 from ...utils import override_global_config
+from ...utils import terminate_process_group
 from .base import BACKEND_URL
 from .base import BROKER_URL
 from .base import CeleryBaseTestCase
@@ -791,24 +793,28 @@ class CeleryDistributedTracingIntegrationTask(CeleryBaseTestCase):
         """
         assert forksafe._soft
 
-        with self.override_env(
-            dict(
-                DD_RUNTIME_METRICS_INTERVAL="2",
-                DD_RUNTIME_METRICS_ENABLED="true",
-            )
+        with (
+            self.override_env(
+                dict(
+                    DD_RUNTIME_METRICS_INTERVAL="2",
+                    DD_RUNTIME_METRICS_ENABLED="true",
+                )
+            ),
+            tempfile.TemporaryFile() as worker_output,
         ):
             celery = subprocess.Popen(
                 ["ddtrace-run", "celery", "worker"],
-                stdout=subprocess.PIPE,
+                stdout=worker_output,
                 stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
-            sleep(5)
-            celery.terminate()
-            while True:
-                err = celery.stdout.readline().strip()
-                if not err:
-                    break
-                assert b"SIGSEGV" not in err
+            try:
+                sleep(5)
+            finally:
+                # Reap all workers before another test uses the default AMQP queue.
+                terminate_process_group(celery)
+            worker_output.seek(0)
+            assert b"SIGSEGV" not in worker_output.read()
 
     def test_celery_beat_no_panic(self):
         """Test that celery worker with --beat option doesn't cause panics.

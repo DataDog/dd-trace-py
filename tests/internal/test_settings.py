@@ -829,7 +829,6 @@ apm_configuration_default:
         managed_config.flush()
 
         env = os.environ.copy()
-        env["DD_TRACE_DEBUG"] = "true"
         env["_DD_SC_MANAGED_FILE_OVERRIDE"] = managed_config.name
 
         _, err, status, _ = call_program(sys.executable, "-c", "import ddtrace", env=env)
@@ -840,7 +839,7 @@ apm_configuration_default:
 
 
 @pytest.mark.subprocess(parametrize={"DD_VERSION": ["b", None]})
-def test_get_configuration_from_disk_local_config_priority(tmp_path):
+def test_get_configuration_from_disk_local_config_priority():
     """
     Verify the order:
     local stable config < environment variables
@@ -870,7 +869,7 @@ apm_configuration_default:
 
 
 @pytest.mark.subprocess()
-def test_get_configuration_from_disk__host_selector(tmp_path):
+def test_get_configuration_from_disk__host_selector():
     """
     Verify local configurations can be read from a file
     """
@@ -890,7 +889,9 @@ apm_configuration_default:
         # Ensure runtime metrics is enabled (default value is False)
         from ddtrace import config
 
-        config._runtime_metrics_enabled = True
+        assert config._runtime_metrics_enabled is True, (
+            f"Expected _runtime_metrics_enabled to be True but got {config._runtime_metrics_enabled}"
+        )
 
 
 @pytest.mark.subprocess()
