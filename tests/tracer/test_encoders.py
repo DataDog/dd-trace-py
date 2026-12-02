@@ -3,6 +3,7 @@ import json
 import random
 import string
 import threading
+from typing import Any
 from unittest import TestCase
 
 from hypothesis import given
@@ -36,7 +37,7 @@ from ddtrace.trace import Span
 _ORIGIN_KEY = ORIGIN_KEY.encode()
 
 
-def span_to_tuple(span: Span) -> tuple:
+def span_to_tuple(span: Span) -> tuple[Any, ...]:
     return (
         span.service,
         span.name,
