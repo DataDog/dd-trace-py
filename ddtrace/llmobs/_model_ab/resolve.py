@@ -11,7 +11,14 @@ model in its own code, the override no longer matches and stops applying.
 from typing import NamedTuple
 from typing import Optional
 
+from ddtrace.internal.settings import openfeature as ffe_settings
 from ddtrace.trace import Span
+
+
+try:
+    from openfeature.evaluation_context import EvaluationContext
+except ImportError:  # openfeature-sdk is optional; without it no flag can be evaluated.
+    EvaluationContext = None  # type: ignore[assignment,misc]
 
 
 FLAG_KEY_PREFIX = "__llmobs__.model."
@@ -31,13 +38,24 @@ class Assignment(NamedTuple):
         return self.model == self.original_model
 
 
-def flag_key_for_ml_app(ml_app: str) -> str:
-    """Return the flag key for an ML app.
+def flag_key_for_ml_app(ml_app: Optional[str]) -> Optional[str]:
+    """Return the flag key for an ML app, or None when the app has no usable name.
 
     Must agree exactly with the key the web-ui toolkit builds, and must not map two distinct ML apps
-    onto the same key - that would cross-assign two tenants' experiments.
+    onto the same key - that would cross-assign two tenants' experiments. The name is used verbatim,
+    as managed prompts does for its own key; any sanitising would make distinct names collide.
     """
-    raise NotImplementedError
+    if not isinstance(ml_app, str) or not ml_app.strip():
+        return None
+    return FLAG_KEY_PREFIX + ml_app
+
+
+def flags_available() -> bool:
+    """True when Feature Flags can be evaluated in this process at all."""
+    return (
+        EvaluationContext is not None
+        and ffe_settings.resolve_configuration_source(ffe_settings.config) != ffe_settings.DISABLED
+    )
 
 
 def resolve_assignment(span: Span, model: str) -> Optional[Assignment]:

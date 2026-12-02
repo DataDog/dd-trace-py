@@ -9,6 +9,9 @@ session id, then the LLMObs trace id.
 from typing import NamedTuple
 from typing import Optional
 
+from ddtrace.ext import user
+from ddtrace.llmobs._utils import get_llmobs_session_id
+from ddtrace.llmobs._utils import get_llmobs_trace_id
 from ddtrace.trace import Span
 
 
@@ -28,4 +31,14 @@ def resolve_subject(span: Span) -> Optional[Subject]:
     A call with no stable subject is not eligible for model A/B: without one, two calls from the same user could
     land in different variants and the experiment's data would be meaningless.
     """
-    raise NotImplementedError
+    # set_user writes usr.id on the local root, which may be set after this span started.
+    user_id = (span._local_root or span).get_tag(user.ID)
+    if user_id:
+        return Subject(str(user_id), USR_ID)
+    session_id = get_llmobs_session_id(span)
+    if session_id:
+        return Subject(str(session_id), SESSION_ID)
+    trace_id = get_llmobs_trace_id(span)
+    if trace_id:
+        return Subject(str(trace_id), TRACE_ID)
+    return None

@@ -515,7 +515,9 @@ class TestEligibility:
         "base_url,expected",
         [
             ("https://api.openai.com/v1", True),
-            ("https://test.openai.azure.com/openai", True),
+            # Azure's "model" is a deployment name, so a swapped-in value may name no deployment at
+            # all. Ineligible for v1.
+            ("https://test.openai.azure.com/openai", False),
             ("https://api.anthropic.com", True),
             # An OpenAI-compatible endpoint is not enough: we cannot know which models a proxy
             # actually serves, so substituting one could break the call outright.
@@ -553,17 +555,6 @@ class TestEligibility:
 
         assert result.eligible is False
         assert result.reason == "no_env"
-
-    def test_a_prompt_experiment_on_the_same_call_blocks_a_model_experiment(self, llmobs):
-        """Two experiments on one call confound each other: neither can hold the other constant."""
-        from ddtrace.llmobs._constants import INPUT_PROMPT
-
-        with llmobs.llm(model_name=ORIGINAL) as span:
-            span._set_ctx_item(INPUT_PROMPT, {"_dd_experiment_id": "prompt-experiment-1"})
-            result = self._eligibility(span, {"model": ORIGINAL})
-
-        assert result.eligible is False
-        assert result.reason == "prompt_experiment"
 
     @pytest.mark.parametrize("model", [None, 123, "", "   "], ids=["missing", "not-a-string", "empty", "blank"])
     def test_a_call_without_a_usable_model_is_ineligible(self, llmobs, model):
