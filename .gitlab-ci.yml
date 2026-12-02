@@ -341,6 +341,25 @@ apm-sdks-benchmarks:
 # rules so it auto-runs on main and releases.
 speedlab-python-synthetic-profiling:
   needs: ["upload all"]
+  before_script:
+    - |
+      # Compute the merge base so the baseline build matches the branch point,
+      # not the target branch's tip. Uses resolve-base-branch.sh to find the
+      # correct target (main, a release branch, etc.) instead of hardcoding main.
+      if [ "$CI_PROJECT_NAME" = "dd-trace-py" ] && [ -n "${CI_COMMIT_BRANCH:-}" ]; then
+        BASE_BRANCH=$(.gitlab/scripts/resolve-base-branch.sh)
+        if [ "$CI_COMMIT_BRANCH" != "$BASE_BRANCH" ]; then
+          git fetch origin "$BASE_BRANCH" --depth=200 2>/dev/null || true
+          MERGE_BASE=$(git merge-base "origin/${BASE_BRANCH}" HEAD 2>/dev/null || true)
+          if [ -n "$MERGE_BASE" ]; then
+            export SPEEDLAB_BASELINE="commit:${MERGE_BASE}"
+            echo "Baseline set to merge base with ${BASE_BRANCH}: ${MERGE_BASE}"
+          else
+            echo "Could not determine merge base; using suite default"
+          fi
+        fi
+      fi
+    - !reference [.speedlab-sdk-benchmark, before_script]
   rules:
     # Always run on main to track baseline profiling overhead.
     - if: !reference [.is_main]
