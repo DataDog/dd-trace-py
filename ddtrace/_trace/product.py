@@ -41,15 +41,25 @@ def enabled():
     return _config.enabled
 
 
-def start():
+_trace_methods_installed = False
+
+
+def instrument():
+    global _trace_methods_installed
     from ddtrace.internal.settings._config import config
 
-    if config._trace_methods:
+    # register_subscribers() is idempotent, the trace method wrappers are not.
+    if config._trace_methods and not _trace_methods_installed:
         from ddtrace.internal.tracemethods import _install_trace_methods
 
         _install_trace_methods(config._trace_methods)
+    _trace_methods_installed = True
 
     register_subscribers()
+
+
+def start():
+    instrument()
 
 
 def restart(join=False):

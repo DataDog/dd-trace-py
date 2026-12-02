@@ -14,9 +14,11 @@ from ddtrace.internal import excepthook
 from ddtrace.internal import forksafe
 from ddtrace.internal import process_tags
 from ddtrace.internal._runtime_id import get_runtime_id
+from ddtrace.internal._runtime_id import on_runtime_identity_refresh
 from ddtrace.internal.compat import ensure_text
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native_exceptions import is_panic_exception
+from ddtrace.internal.serverless import in_aws_lambda_microvm
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.crashtracker import config as crashtracker_config
@@ -297,6 +299,10 @@ def start(additional_tags: Optional[dict[str, str]] = None) -> bool:
             crashtracker_on_fork(config, receiver_config, metadata)
 
         forksafe.register(crashtracker_fork_handler)
+        if in_aws_lambda_microvm():
+            # The fork handler only replaces the metadata and configuration, which hold the
+            # runtime ID that a MicroVM replaces on /run.
+            on_runtime_identity_refresh(lambda _runtime_id: crashtracker_fork_handler())
     except BaseException as e:
         # A Rust panic in the native bindings raises PanicException, which is not an Exception.
         if not (isinstance(e, Exception) or is_panic_exception(e)):

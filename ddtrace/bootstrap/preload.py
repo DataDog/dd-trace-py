@@ -11,6 +11,7 @@ from ddtrace.internal.module import ModuleWatchdog  # noqa:F401
 from ddtrace.internal.packages import prefetch_distributions
 from ddtrace.internal.products import manager  # noqa:F401
 from ddtrace.internal.runtime.runtime_metrics import RuntimeWorker  # noqa:F401
+from ddtrace.internal.serverless import _deferred_start
 from ddtrace.internal.settings.crashtracker import config as crashtracker_config
 from ddtrace.internal.settings.profiling import config as profiling_config  # noqa:F401
 from ddtrace.trace import tracer
@@ -71,15 +72,16 @@ def _otel_signals(_):
 
         set_tracer_provider(TracerProvider())
 
+    # The OTLP log and metric exporters run threads, so a MicroVM sets these providers on /run.
     if config._otel_logs_enabled:
         from ddtrace.internal.opentelemetry.logs import set_otel_logs_provider
 
-        set_otel_logs_provider()
+        _deferred_start.defer_until_run(set_otel_logs_provider)
 
     if config._otel_metrics_enabled:
         from ddtrace.internal.opentelemetry.metrics import set_otel_meter_provider
 
-        set_otel_meter_provider()
+        _deferred_start.defer_until_run(set_otel_meter_provider)
 
 
 @ModuleWatchdog.after_module_imported("gevent.monkey")
@@ -118,4 +120,5 @@ def _(_):
 
 @register_post_preload
 def _():
-    tracer._generate_diagnostic_logs()
+    # The startup log queries the agent, so a MicroVM writes it on /run.
+    _deferred_start.defer_until_run(tracer._generate_diagnostic_logs)

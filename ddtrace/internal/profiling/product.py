@@ -3,6 +3,7 @@
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import RemoteConfigProduct
 from ddtrace.internal.profiling import remoteconfig
+from ddtrace.internal.serverless import _deferred_start
 from ddtrace.internal.settings._config import config as global_config
 from ddtrace.internal.settings.profiling import _should_arm
 from ddtrace.internal.settings.profiling import config as profiling_config
@@ -45,10 +46,15 @@ def post_preload() -> None:
 
     if profiling_config.enabled:
         log.debug("profiler enabled via environment variable")
-        try:
-            import ddtrace.profiling.auto  # noqa: F401
-        except Exception:
-            log.error("[profiling] failed to enable profiling", exc_info=True)
+        # A MicroVM starts the profiler on /run. The hooks above stay at boot.
+        _deferred_start.defer_until_run(_start_profiler)
+
+
+def _start_profiler() -> None:
+    try:
+        import ddtrace.profiling.auto  # noqa: F401
+    except Exception:
+        log.error("[profiling] failed to enable profiling", exc_info=True)
 
 
 def enabled() -> bool:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import partial
 import itertools
 import sys
 from types import ModuleType
@@ -25,6 +26,7 @@ from ddtrace.vendor.dogstatsd.base import ENTITY_ID_TAG_NAME
 from .. import periodic
 from ..dogstatsd import get_dogstatsd_client
 from ..logger import get_logger
+from ..serverless import _deferred_start
 from ..serverless import in_aws_lambda_microvm
 from . import gc_at_fork
 from .collector import ValueCollector
@@ -247,6 +249,10 @@ class RuntimeWorker(periodic.PeriodicService):
         cls,
         dogstatsd_url: Optional[str] = None,
     ) -> None:
+        if _deferred_start.is_deferred():
+            # A MicroVM starts the worker on /run.
+            _deferred_start.defer_until_run(partial(cls.enable, dogstatsd_url))
+            return
         with cls._lock:
             if cls._instance is not None or cls._otlp:
                 return

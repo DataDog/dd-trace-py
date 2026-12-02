@@ -18,12 +18,16 @@ def activated() -> bool:
     return bool(config._asm_enabled)
 
 
-def start() -> None:
+def instrument() -> None:
     if config._asm_enabled or config._asm_can_be_enabled:
         # The product owns common-patch setup for both static and remote activation.
         from ddtrace.appsec._listeners import load_common_appsec_modules
 
         load_common_appsec_modules()
+
+
+def start() -> None:
+    instrument()
 
     if config._asm_rc_enabled:
         from ddtrace.appsec._remoteconfiguration import AppSecCallback

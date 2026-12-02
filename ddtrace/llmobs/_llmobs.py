@@ -43,6 +43,7 @@ from ddtrace.internal.native import rand64bits
 from ddtrace.internal.native._native import Context
 from ddtrace.internal.otel_semantics import http as otel_http
 from ddtrace.internal.remoteconfig.worker import remoteconfig_poller
+from ddtrace.internal.serverless import _deferred_start
 from ddtrace.internal.service import Service
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings import env as _env
@@ -1169,6 +1170,30 @@ class LLMObs(Service):
         """
         if cls.enabled:
             log.debug("%s already enabled", cls.__name__)
+            return
+
+        if _deferred_start.is_deferred():
+            # A MicroVM enables LLM Observability on /run: enabling queries the agent and starts writers.
+            _deferred_start.defer_until_run(
+                functools.partial(
+                    cls.enable,
+                    ml_app=ml_app,
+                    integrations_enabled=integrations_enabled,
+                    agentless_enabled=agentless_enabled,
+                    instrumented_proxy_urls=instrumented_proxy_urls,
+                    site=site,
+                    api_key=api_key,
+                    app_key=app_key,
+                    project_name=project_name,
+                    env=env,
+                    service=service,
+                    span_processor=span_processor,
+                    sample_rate=sample_rate,
+                    agent_service=agent_service,
+                    _tracer=_tracer,
+                    _auto=_auto,
+                )
+            )
             return
 
         cls._warn_if_litellm_was_imported()
