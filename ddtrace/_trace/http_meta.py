@@ -108,6 +108,32 @@ def _get_header_value_case_insensitive(headers: Mapping[str, str], keyname: str)
     return None
 
 
+def _normalize_lookup_headers(
+    headers: Mapping[str, str],
+) -> tuple[Mapping[str, str], bool]:
+    """Return a mapping that supports direct O(1) lowercase-hyphenated .get() lookups."""
+    for key in headers:
+        if type(key) is not str or not key.islower() or "_" in key:
+            break
+    else:
+        # All keys are already lowercase strings without underscores:
+        # for every str k, k.islower() implies k.lower() == k, so direct .get() is exact.
+        return headers, False
+
+    # Mixed-case or underscore keys: normalize once instead of scanning on every lookup.
+    # Preserve exact-key shortcut precedence and first-match order of _get_header_value_case_insensitive.
+    normalized: dict[str, str] = {}
+    is_dict = type(headers) is dict
+    for key, value in headers.items():
+        if isinstance(key, str):
+            norm_key = key.lower().replace("_", "-")
+            if norm_key not in normalized:
+                normalized[norm_key] = value
+            elif key == norm_key and value is not None:
+                normalized[norm_key] = value if is_dict else headers.get(norm_key, value)
+    return normalized, False
+
+
 def _get_request_header_user_agent(headers: Mapping[str, str], headers_are_case_sensitive: bool = False) -> str:
     """Get user agent from request headers
     :param headers: A dict of http headers to be stored in the span
@@ -403,6 +429,11 @@ def set_http_meta(
         ``view_args``, ...), or a positional sequence of values for regex routes with only unnamed captures (Django
         ``resolver_match.args``, Tornado ``path_args``).
     """
+    lookup_headers: Optional[Mapping[str, str]] = request_headers
+    lookup_case_sensitive = headers_are_case_sensitive
+    if request_headers and headers_are_case_sensitive:
+        lookup_headers, lookup_case_sensitive = _normalize_lookup_headers(request_headers)
+
     otel_http = OTelHTTPSpanAttributes(span, integration_config) if config._otel_trace_semantics_enabled else None
     if otel_http is not None:
         _set_http_meta_otel(
@@ -416,8 +447,8 @@ def set_http_meta(
             query=query,
             query_tagged_separately=query_tagged_separately,
             trace_query_string=trace_query_string,
-            request_headers=request_headers,
-            headers_are_case_sensitive=headers_are_case_sensitive,
+            request_headers=lookup_headers,
+            headers_are_case_sensitive=lookup_case_sensitive,
             route=route,
         )
     else:
@@ -431,27 +462,27 @@ def set_http_meta(
             status_code=status_code,
             query=query,
             trace_query_string=trace_query_string,
-            request_headers=request_headers,
-            headers_are_case_sensitive=headers_are_case_sensitive,
+            request_headers=lookup_headers,
+            headers_are_case_sensitive=lookup_case_sensitive,
         )
 
     if status_msg is not None:
         span._set_attribute(http.STATUS_MSG, status_msg)
 
     request_ip = peer_ip
-    if request_headers:
+    if lookup_headers:
         # Extract referrer host if referer header is present
-        referrer_host = _get_request_header_referrer_host(request_headers, headers_are_case_sensitive)
+        referrer_host = _get_request_header_referrer_host(lookup_headers, lookup_case_sensitive)
         if referrer_host:
             span._set_attribute(http.REFERRER_HOSTNAME, referrer_host)
 
-        _store_security_testing_headers(request_headers, span, headers_are_case_sensitive)
+        _store_security_testing_headers(lookup_headers, span, lookup_case_sensitive)
 
-        if integration_config.is_header_tracing_configured:
-            """We should store both http.<request_or_response>.headers.<header_name> and
-            http.<key>. The last one
-            is the DD standardized tag for user-agent"""
-            _store_request_headers(dict(request_headers), span, integration_config)
+    if request_headers and integration_config.is_header_tracing_configured:
+        """We should store both http.<request_or_response>.headers.<header_name> and
+        http.<key>. The last one
+        is the DD standardized tag for user-agent"""
+        _store_request_headers(dict(request_headers), span, integration_config)
 
     # We always collect the IP if appsec is enabled to report it on potential vulnerabilities.
     # https://datadoghq.atlassian.net/wiki/spaces/APS/pages/2118779066/Client+IP+addresses+resolution

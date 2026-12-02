@@ -224,6 +224,12 @@ def redact_url(
     *,
     preserve_delimiter: bool = False,
 ) -> Union[str, bytes]:
+    if not query_string:
+        if isinstance(url, str):
+            if "?" not in url:
+                return url
+        elif b"?" not in url:
+            return url
     parts = parse.urlparse(url)
     redacted_query = None
 

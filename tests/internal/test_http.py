@@ -1,5 +1,6 @@
 import os
 import re
+from unittest import mock
 from urllib import parse
 
 import pytest
@@ -98,3 +99,36 @@ def test_redact_url_does_redact(url, regex, query_string, expected):
     preserve_delimiter = regex is None
     regex = regex or re.compile(DD_TRACE_OBFUSCATION_QUERY_STRING_REGEXP_DEFAULT.encode("ascii"))
     assert redact_url(url, regex, query_string, preserve_delimiter=preserve_delimiter) == expected
+
+
+@pytest.mark.parametrize(
+    "url,query_string",
+    [
+        ("http://127.0.0.1:8000/items/42", None),
+        ("http://127.0.0.1:8000/items/42", ""),
+        ("http://127.0.0.1:8000/items/42#section", None),
+        (b"http://127.0.0.1:8000/items/42", None),
+        (b"http://127.0.0.1:8000/items/42", ""),
+    ],
+)
+def test_redact_url_skips_urlparse_for_queryless_urls(url, query_string):
+    pattern = re.compile(rb"password=[^&]+")
+    with mock.patch("ddtrace.internal.utils.http.parse.urlparse") as mock_urlparse:
+        assert redact_url(url, pattern, query_string) is url
+    mock_urlparse.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "url,query_string,expected",
+    [
+        ("http://127.0.0.1:8000/items?", None, "http://127.0.0.1:8000/items?"),
+        (b"http://127.0.0.1:8000/items?", None, b"http://127.0.0.1:8000/items?"),
+        ("http://127.0.0.1:8000/items?password=secret", None, b"http://127.0.0.1:8000/items?<redacted>"),
+        (b"http://127.0.0.1:8000/items?password=secret", None, b"http://127.0.0.1:8000/items?<redacted>"),
+        ("http://127.0.0.1:8000/items", "password=secret", b"http://127.0.0.1:8000/items?<redacted>"),
+        (b"http://127.0.0.1:8000/items", "password=secret", b"http://127.0.0.1:8000/items?<redacted>"),
+    ],
+)
+def test_redact_url_handles_queries_and_bytes_urls(url, query_string, expected):
+    pattern = re.compile(rb"password=[^&]+")
+    assert redact_url(url, pattern, query_string) == expected
