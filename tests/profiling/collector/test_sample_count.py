@@ -51,12 +51,12 @@ def test_sample_count() -> None:
     output_filename = os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid())
     files = pprof_utils.get_internal_metadata_files(output_filename)
 
-    # The sampler counts each thread sample as it is taken, and the sampling event only once
-    # every thread has been sampled. When an upload happens in between, the samples land in one
-    # file and their sampling event in the next, so a file where only the main thread runs can
-    # report one more sampling event than samples. A cycle can also fail to sample its only thread.
-    # Compare the totals instead: splits cancel out there, and the executor threads add enough
-    # extra samples to cover the occasional failed one.
+    # Check sampling_event_count <= sample_count on the totals, not per file. Each sampling cycle
+    # adds 1 to sample_count per thread it samples, then adds 1 to sampling_event_count at the end.
+    # An upload between the two puts the cycle's samples in one file and its event in the next. If
+    # only the main thread was running, that next file has one more event than samples. Summing
+    # the files undoes this split. A cycle can also fail to sample a thread, and the executor
+    # threads add enough extra samples to make up for that.
     total_sample_count = 0
     total_sampling_event_count = 0
     found_at_least_one_with_more_samples_than_sampling_events = False
