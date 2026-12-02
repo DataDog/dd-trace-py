@@ -15,23 +15,14 @@ from tests.utils import override_global_config
 
 @pytest.fixture(autouse=True)
 def _clear_langchain_openai_http_client_cache():
-    """Drop the HTTP clients that langchain-openai caches by base URL after each test.
-
-    Every test uses the same test agent URL, so without this the async client created
-    in one test's event loop is reused in the next one. With httpx2 (openai>=3), the
-    pool then closes the stale connections on the previous, already closed loop and
-    raises "Event loop is closed".
-    """
+    # langchain-openai caches HTTP clients by base URL. With httpx2 (openai>=3), a client reused in the next
+    # test's event loop fails with "Event loop is closed".
     yield
-    # Never import langchain_openai here: it must first be imported after the langchain_core fixture
-    # patches Embeddings.__init_subclass__, or OpenAIEmbeddings is left unpatched.
-    _client_utils = sys.modules.get("langchain_openai.chat_models._client_utils")
-    if _client_utils is None:
-        return
+    # Never import langchain_openai here: it must first be imported after the langchain_core fixture patches it.
+    client_utils = sys.modules.get("langchain_openai.chat_models._client_utils")
     for name in ("_cached_sync_httpx_client", "_cached_async_httpx_client"):
-        cached = getattr(_client_utils, name, None)
-        if cached is not None:
-            cached.cache_clear()
+        if hasattr(client_utils, name):
+            getattr(client_utils, name).cache_clear()
 
 
 @pytest.fixture

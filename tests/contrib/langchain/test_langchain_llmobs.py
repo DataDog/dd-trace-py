@@ -25,6 +25,8 @@ from ddtrace.llmobs._utils import get_llmobs_span_kind
 from ddtrace.llmobs._utils import get_llmobs_span_name
 from ddtrace.llmobs._utils import get_llmobs_tags
 from ddtrace.trace import Span
+from tests.contrib.langchain.utils import ADD_TOOL_DESCRIPTION_NO_BLANK
+from tests.contrib.langchain.utils import add_tool
 from tests.contrib.langchain.utils import mock_langchain_chat_generate_response
 from tests.contrib.langchain.utils import mock_langchain_llm_generate_response
 from tests.llmobs._utils import assert_llmobs_span_data
@@ -752,13 +754,7 @@ def test_llmobs_vectorstore_similarity_search(langchain_in_memory_vectorstore, l
 
 
 def test_llmobs_chat_model_tool_calls(langchain_core, langchain_openai, langchain_llmobs, test_spans, openai_url):
-    def add(a: int, b: int) -> int:
-        return a + b
-
-    # Python 3.13+ strips docstring indentation at compile time, which changes the tool description
-    # in the request body and misses the recorded cassettes. Set the docstring explicitly.
-    add.__doc__ = "Adds a and b.\n        Args:\n            a: first int\n            b: second int\n        "
-    add = langchain_core.tools.tool(add)
+    add = add_tool(ADD_TOOL_DESCRIPTION_NO_BLANK)
 
     llm = langchain_openai.ChatOpenAI(model="gpt-3.5-turbo-0125", temperature=0.7, base_url=openai_url)
     llm_with_tools = llm.bind_tools([add])
