@@ -669,7 +669,6 @@ print("OK")
     assert b"OK" in out
 
 
-@requires_confluent_kafka
 def test_rc_key_removed_falls_back_to_startup_value():
     # A later payload without the key (or the record deleted) drops the RC
     # override: the env var/default governs again.
