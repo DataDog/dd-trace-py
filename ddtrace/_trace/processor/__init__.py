@@ -560,10 +560,6 @@ class SpanAggregator(SpanProcessor):
                     sampling_mechanism,
                     should_partial_flush,
                 )
-            # The processors above are the last code that may edit a struct tag, so encode now. Every
-            # write below hands the spans to a writer that reads only the encoded form.
-            for finished_span in spans:
-                finished_span._encode_struct_tags()
             if identity_generation is None:
                 self.writer.write(spans)
             else:

@@ -1895,16 +1895,17 @@ def _struct_tag_span():
     for key, value in _STRUCT_TAGS.items():
         span._set_struct_tag(key, value)
     span.finish()
-    span._encode_struct_tags()
     return span
 
 
-def test_meta_struct_is_written_as_the_stored_bytes():
+def test_write_encodes_the_struct_tags():
+    # write() encodes, so a caller that skips the aggregator, like the Ray partial-span emitter,
+    # still ships meta_struct.
     span = _struct_tag_span()
 
     with capture_server() as handler:
         with buffer_writer(handler.port, api_version="v0.4") as writer:
-            assert writer._buffer.write([span], None) is None
+            writer.write([span])
             writer.flush_queue()
             body = _wait_for_payload(handler)
 
@@ -1924,8 +1925,8 @@ def test_meta_struct_wire_matches_the_cython_encoder():
 
 
 def test_meta_struct_not_encoded_is_not_sent():
-    # The native span carries only what the aggregator encoded. A live struct tag that was never
-    # encoded is not on the wire, which is why every writer sits behind the aggregator.
+    # The native span carries only encoded struct tags. A live one that was never encoded is not on
+    # the wire, which is why NativeTraceBuffer.write() encodes before it hands spans to the buffer.
     span = Span(name="op", trace_id=1, span_id=1)
     span._set_struct_tag("k", {"v": 1})
     span.set_tag("kept", "yes")

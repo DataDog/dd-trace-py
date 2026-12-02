@@ -160,8 +160,9 @@ class Span(SpanData):
         return self._store.get(key)
 
     # meta_struct holds live, mutable dicts that products read and edit in place until the trace
-    # processors have run. The native span stores only their msgpack encoding, which
-    # SpanAggregator writes once, after the last mutation, through _encode_struct_tags().
+    # processors have run. The writers encode them when they take the span: the Python encoders pack
+    # _packed_struct_tags() straight into the payload, and the native trace buffer stores it in the
+    # native span through _encode_struct_tags(), because that span is all the Rust encoder reads.
     def _set_struct_tag(self, key: str, value: dict[str, Any]) -> None:
         if self._meta_struct is None:
             self._meta_struct = {}
@@ -183,20 +184,26 @@ class Span(SpanData):
     def _get_meta_structs(self) -> dict[str, dict[str, Any]]:
         return self._meta_struct if self._meta_struct is not None else {}
 
-    def _encode_struct_tags(self) -> None:
-        """Store the msgpack encoding of every struct tag in the native span.
+    def _packed_struct_tags(self) -> dict[str, bytes]:
+        """Return the msgpack encoding of every struct tag.
 
-        Call this once, after the last trace processor ran. A value that cannot be encoded is
-        dropped with a single warning, so the rest of the span still ships and the caller never sees
-        an exception.
+        A value that cannot be encoded is left out with a single warning, so the rest of the span
+        still ships and the writer never sees an exception.
         """
+        packed: dict[str, bytes] = {}
         if not self._meta_struct:
-            return
+            return packed
         for key, value in list(self._meta_struct.items()):
             try:
-                self._set_encoded_struct_tag(key, packb(value))
+                packed[key] = packb(value)
             except Exception as e:
                 _log_dropped_struct_tag(key, e)
+        return packed
+
+    def _encode_struct_tags(self) -> None:
+        """Store the msgpack encoding of every struct tag in the native span."""
+        for key, value in self._packed_struct_tags().items():
+            self._set_encoded_struct_tag(key, value)
 
     def finish(self, finish_time: Optional[float] = None) -> None:
         """Mark the end time of the span and submit it to the tracer.

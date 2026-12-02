@@ -802,7 +802,10 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
             span_events_list = span._get_events()
         has_metrics = <bint> (len(span_metrics) > 0)
         has_parent_id = <bint> (span.parent_id is not None)
-        has_meta_struct = <bint> span._has_encoded_struct_tags()
+        # Packed here, when the writer takes the span, so that what ships is the state after the last
+        # trace processor and no span keeps a second, encoded copy of its struct tags.
+        _meta_struct = span._packed_struct_tags()
+        has_meta_struct = <bint> (len(_meta_struct) > 0)
         has_links = <bint> span._has_links()
         if has_links:
             span_links_list = span._get_links()
@@ -926,7 +929,6 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
                 if ret != 0:
                     return ret
 
-                _meta_struct = span._get_encoded_struct_tags()
                 ret = msgpack_pack_map(&self.pk, len(_meta_struct))
                 if ret != 0:
                     return ret
