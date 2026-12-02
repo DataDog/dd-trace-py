@@ -1,4 +1,5 @@
 import os
+import sys
 import typing as t
 
 from ddtrace.internal._runtime_id import get_ancestor_runtime_id
@@ -23,6 +24,24 @@ shared_pid_file = SharedStringFile(f"{os.getppid()}-symdb-pids")
 MAX_CHILD_UPLOADERS = 1  # max one child
 
 
+def _is_alive(pid: str) -> bool:
+    if sys.platform == "win32":
+        # os.kill is not a liveness probe on Windows: signal 0 is CTRL_C_EVENT
+        # and any other value terminates the process. Keep every PID.
+        return True
+
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # The process exists but belongs to another user.
+        return True
+    except (ValueError, OSError):
+        return False
+    return True
+
+
 class SymbolDatabaseCallback(RCCallback):
     """Remote config callback for symbol database management."""
 
@@ -34,11 +53,22 @@ class SymbolDatabaseCallback(RCCallback):
         """
         with shared_pid_file.lock_exclusive() as f:
             pid = str(os.getpid())
-            pids = set(shared_pid_file.peekall_unlocked(f))
+            # Nothing removes the PIDs of processes that have exited, such as
+            # recycled workers or the processes of a previous run of the
+            # application, so they would hold on to the uploader slots. Drop them.
+            recorded = shared_pid_file.peekall_unlocked(f)
+            pids = {p for p in recorded if _is_alive(p)}
+            if len(pids) < len(recorded):
+                shared_pid_file.clear_unlocked(f)
+                for p in pids:
+                    shared_pid_file.put_unlocked(f, p)
             if (
                 get_generation() > 1
                 or (get_ancestor_runtime_id() is not None and has_forked())
-                or len(pids - {pid, str(os.getppid())}) >= MAX_CHILD_UPLOADERS
+                # A process that already claimed a slot keeps it. Otherwise the
+                # parent would give up its own slot to its first child on the
+                # next delivery.
+                or (pid not in pids and len(pids - {pid, str(os.getppid())}) >= MAX_CHILD_UPLOADERS)
             ):
                 log.debug("[PID %d] SymDB: Disabling Symbol DB in child process", os.getpid())
                 # We assume that forking is being used for spawning child worker
