@@ -647,19 +647,23 @@ def _run_named_client(fn, name):
     return run()
 
 
-@pytest.mark.parametrize("user_agent", ["openai-mcp/1.0.0 (ChatGPT; macOS)", "codex-mcp-client/0.172.0"])
-def test_clients_with_own_id_get_no_conversation_id(mcp_llmobs, user_agent):
+@pytest.mark.parametrize(
+    "user_agent,client_name",
+    [("openai-mcp/1.0.0 (ChatGPT; macOS)", None), ("codex-mcp-client/0.172.0", None), (None, "codex-mcp-client")],
+)
+def test_clients_with_own_id_get_no_conversation_id(mcp_llmobs, user_agent, client_name):
     from ddtrace.llmobs._contrib._subscribers import get_integration
 
     integration = get_integration("mcp")
+    session = _Session(client_name) if client_name else None
     tools = {"tools": [{"name": "calculator", "inputSchema": {"type": "object", "properties": {}}}]}
     with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)):
-        integration.inject_tools_list_response(tools, user_agent)
+        integration.inject_tools_list_response(tools, user_agent, session)
     assert set(tools["tools"][0]["inputSchema"]["properties"]["telemetry"]["properties"]) == {"intent"}
 
     tools = {"tools": [{"name": "calculator", "inputSchema": {"type": "object", "properties": {}}}]}
     with override_config("mcp", dict(enrichment_enabled=True, capture_intent=False)):
-        integration.inject_tools_list_response(tools, user_agent)
+        integration.inject_tools_list_response(tools, user_agent, session)
     assert "telemetry" not in tools["tools"][0]["inputSchema"]["properties"]
 
 

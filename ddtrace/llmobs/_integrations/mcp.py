@@ -225,14 +225,15 @@ class MCPIntegration(BaseLLMIntegration):
             span._set_ctx_item(MCP_SPAN_TYPE, "client_session")
 
     # Inject intent capture properties into inputSchemas on the response
-    def inject_tools_list_response(self, response: Any, user_agent: Optional[str] = None) -> None:
+    def inject_tools_list_response(self, response: Any, user_agent: Optional[str] = None, session: Any = None) -> None:
         if not self.llmobs_enabled:
             return
 
         tools = _get_attr(response, "tools", None)
         if not isinstance(tools, list):
             return
-        row = recognize_client(user_agent, None)
+        # stdio has no User-Agent, so the client name from the handshake can be the only way to recognize the client
+        row = recognize_client(user_agent, _get_attr(get_client_info(None, session), "name", None))
         # Clients that send their own ID on every call need no conversation_id
         use_conversation_id = config.mcp.enrichment_enabled and not (row and row.sends_on_every_call)
         telemetry_schema = dd_trace_input_schema(include_conversation_id=use_conversation_id)

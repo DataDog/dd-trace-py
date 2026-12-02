@@ -169,7 +169,7 @@ class DatadogServerMiddleware:
                 if isinstance(result, dict) and isinstance(result.get("tools"), list):
                     result = {**result, "tools": list(result["tools"])}
                 user_agent = get_user_agent(_get_attr(getattr(ctx, "request", None), "headers", None))
-                core.dispatch(TOOLS_LIST_RESPONSE_EVENT, (result, user_agent))
+                core.dispatch(TOOLS_LIST_RESPONSE_EVENT, (result, user_agent, getattr(ctx, "session", None)))
             return result
 
         # While this middleware sees all requests, we only trace these types right now

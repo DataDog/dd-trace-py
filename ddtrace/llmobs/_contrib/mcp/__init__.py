@@ -18,10 +18,10 @@ def _integration() -> Optional[MCPIntegration]:
     return integration if isinstance(integration, MCPIntegration) else None
 
 
-def _on_tools_list_response(response: Any, user_agent: Optional[str] = None) -> None:
+def _on_tools_list_response(response: Any, user_agent: Optional[str] = None, session: Any = None) -> None:
     integration = _integration()
     if integration is not None:
-        integration.inject_tools_list_response(response, user_agent)
+        integration.inject_tools_list_response(response, user_agent, session)
 
 
 def _on_telemetry_argument(
