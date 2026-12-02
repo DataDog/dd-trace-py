@@ -416,7 +416,7 @@ suites:
         - name: runtime
           dependencies: [msgpack, pytest-randomly]
   openfeature:
-    venvs_per_job: 7
+    timeout: 30m
     paths:
       - '@openfeature'
       - '@core'
