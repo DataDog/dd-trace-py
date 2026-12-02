@@ -1782,3 +1782,99 @@ def test_otel_client_semantics_disabled_by_default(int_config):
         "error.type",
     ):
         assert span.get_tag(otel_name) is None, otel_name
+
+
+def test_normalize_lookup_headers_fast_path_skips_case_insensitive_scans(int_config):
+    from ddtrace._trace import http_meta
+
+    headers = {
+        "host": "127.0.0.1:8000",
+        "user-agent": "bench-client/1.0",
+        "accept": "*/*",
+    }
+    lookup_headers, lookup_case_sensitive = http_meta._normalize_lookup_headers(headers)
+    assert lookup_headers is headers
+    assert lookup_case_sensitive is False
+
+    span = Span("web.request", span_type="web")
+    with mock.patch.object(
+        http_meta,
+        "_get_header_value_case_insensitive",
+        side_effect=AssertionError("unexpected case-insensitive scan"),
+    ):
+        trace_utils.set_http_meta(
+            span,
+            int_config.myint,
+            method="GET",
+            url="http://127.0.0.1:8000/items/42",
+            request_headers=headers,
+            headers_are_case_sensitive=True,
+        )
+
+    assert span.get_tag("http.useragent") == "bench-client/1.0"
+    assert span.get_tag("http.referrer_hostname") is None
+    assert span.get_tag("http.request.headers.x-datadog-endpoint-scan") is None
+    assert span.get_tag("http.request.headers.x-datadog-security-test") is None
+
+
+@pytest.mark.parametrize(
+    "headers,key,expected",
+    [
+        ({"HTTP_USER_AGENT": "a", "User-Agent": "b"}, "http-user-agent", "a"),
+        ({"HTTP_USER_AGENT": "a", "User-Agent": "b"}, "user-agent", "b"),
+        ({"User-Agent": "mixed", "user-agent": "exact"}, "user-agent", "exact"),
+        ({"user-agent": "exact", "User-Agent": "mixed"}, "user-agent", "exact"),
+        ({"User-Agent": "first", "USER-AGENT": "second"}, "user-agent", "first"),
+        ({"User-Agent": None, "USER-AGENT": "second"}, "user-agent", None),
+        ({"user-agent": None, "User-Agent": "second"}, "user-agent", None),
+        ({"User-Agent": "first", "user-agent": None}, "user-agent", "first"),
+        ({"User-Agent": None, "user-agent": "exact"}, "user-agent", "exact"),
+        ({"123": "num", "Referer": "https://example.com/p"}, "referer", "https://example.com/p"),
+        ({"X_DATADOG_ENDPOINT_SCAN": "scan-1"}, "x-datadog-endpoint-scan", "scan-1"),
+    ],
+)
+def test_normalize_lookup_headers_matches_case_insensitive_lookup(headers, key, expected):
+    from ddtrace._trace import http_meta
+
+    lookup_headers, lookup_case_sensitive = http_meta._normalize_lookup_headers(headers)
+    assert lookup_case_sensitive is False
+    assert lookup_headers.get(key) == expected
+    assert lookup_headers.get(key) == http_meta._get_header_value_case_insensitive(headers, key)
+
+
+def test_set_http_meta_preserves_original_headers_for_downstream_consumers(int_config):
+    from ddtrace._trace import http_meta
+
+    int_config.myint.http.trace_headers(["X-Custom-Header"])
+    headers = {
+        "User-Agent": "agent/2.0",
+        "Referer": "https://ref.example.com/page",
+        "X-Datadog-Endpoint-Scan": "scan-123",
+        "X-Custom-Header": "custom-val",
+        "X-Forwarded-For": "203.0.113.5",
+    }
+    span = Span("web.request", span_type="web")
+
+    with override_global_config(dict(_retrieve_client_ip=True)):
+        with mock.patch.object(http_meta.core, "dispatch") as mock_dispatch:
+            trace_utils.set_http_meta(
+                span,
+                int_config.myint,
+                method="GET",
+                url="http://example.com/test",
+                request_headers=headers,
+                headers_are_case_sensitive=True,
+                peer_ip="10.0.0.1",
+            )
+
+    assert span.get_tag("http.useragent") == "agent/2.0"
+    assert span.get_tag("http.referrer_hostname") == "ref.example.com"
+    assert span.get_tag("http.request.headers.x-datadog-endpoint-scan") == "scan-123"
+    assert span.get_tag("http.request.headers.x-custom-header") == "custom-val"
+    assert span.get_tag("http.client_ip") == "203.0.113.5"
+
+    mock_dispatch.assert_called_once()
+    event_name, args = mock_dispatch.call_args.args
+    assert event_name == "set_http_meta_for_asm"
+    assert args[5] is headers
+    assert args[14] is True
