@@ -444,7 +444,7 @@ dependencies = [
  "libdd-ffe",
  "libdd-http-client",
  "libdd-ipc",
- "libdd-library-config",
+ "libdd-library-config 5.0.0",
  "libdd-live-debugger",
  "libdd-log",
  "libdd-otel-thread-ctx",
@@ -1460,10 +1460,12 @@ dependencies = [
 [[package]]
 name = "libdd-config-core"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=bf8cf0111b5b44a0b360c3be1ff2217b293328c9#bf8cf0111b5b44a0b360c3be1ff2217b293328c9"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=047d03405ad7243e27b68302d241c4ddd3327837#047d03405ad7243e27b68302d241c4ddd3327837"
 dependencies = [
  "indexmap",
- "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog.git?rev=bf8cf0111b5b44a0b360c3be1ff2217b293328c9)",
+ "libdd-library-config 5.0.1",
+ "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog.git?rev=047d03405ad7243e27b68302d241c4ddd3327837)",
+ "regex-syntax",
  "ryu",
  "serde",
  "serde_json",
@@ -1541,7 +1543,7 @@ dependencies = [
  "libdd-telemetry",
  "libdd-tinybytes",
  "libdd-trace-obfuscation",
- "libdd-trace-protobuf",
+ "libdd-trace-protobuf 5.1.1 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
  "libdd-trace-stats",
  "libdd-trace-utils",
  "prost",
@@ -1701,7 +1703,7 @@ dependencies = [
  "libdd-common",
  "libdd-ddsketch",
  "libdd-ipc-macros",
- "libdd-trace-protobuf",
+ "libdd-trace-protobuf 5.1.1 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
  "libdd-trace-stats",
  "memfd",
  "nix 0.29.0",
@@ -1733,7 +1735,23 @@ source = "git+https://github.com/DataDog/libdatadog?rev=v51.0.1#9fc5398f1b25810e
 dependencies = [
  "anyhow",
  "libc",
- "libdd-trace-protobuf",
+ "libdd-trace-protobuf 5.1.1 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
+ "memfd",
+ "prost",
+ "rand 0.8.6",
+ "rmp-serde",
+ "serde",
+ "yaml_serde",
+]
+
+[[package]]
+name = "libdd-library-config"
+version = "5.0.1"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=047d03405ad7243e27b68302d241c4ddd3327837#047d03405ad7243e27b68302d241c4ddd3327837"
+dependencies = [
+ "anyhow",
+ "libc",
+ "libdd-trace-protobuf 5.1.1 (git+https://github.com/DataDog/libdatadog.git?rev=047d03405ad7243e27b68302d241c4ddd3327837)",
  "memfd",
  "prost",
  "rand 0.8.6",
@@ -1751,7 +1769,7 @@ dependencies = [
  "constcat",
  "function_name",
  "libdd-common-ffi",
- "libdd-library-config",
+ "libdd-library-config 5.0.0",
  "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
 ]
 
@@ -1931,7 +1949,7 @@ dependencies = [
 [[package]]
 name = "libdd-regex"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=bf8cf0111b5b44a0b360c3be1ff2217b293328c9#bf8cf0111b5b44a0b360c3be1ff2217b293328c9"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=047d03405ad7243e27b68302d241c4ddd3327837#047d03405ad7243e27b68302d241c4ddd3327837"
 dependencies = [
  "regex",
 ]
@@ -1965,7 +1983,7 @@ dependencies = [
  "libdd-host-identity",
  "libdd-networking",
  "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
- "libdd-trace-protobuf",
+ "libdd-trace-protobuf 5.1.1 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
  "libdd-tuf",
  "manual_future",
  "prost",
@@ -2066,7 +2084,7 @@ source = "git+https://github.com/DataDog/libdatadog?rev=v51.0.1#9fc5398f1b25810e
 dependencies = [
  "anyhow",
  "libdd-trace-model",
- "libdd-trace-protobuf",
+ "libdd-trace-protobuf 5.1.1 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
 ]
 
 [[package]]
@@ -2079,13 +2097,23 @@ dependencies = [
  "libdd-env",
  "libdd-regex 0.1.0 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
  "libdd-trace-model",
- "libdd-trace-protobuf",
+ "libdd-trace-protobuf 5.1.1 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
  "libdd-trace-utils",
  "log",
  "percent-encoding",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "libdd-trace-protobuf"
+version = "5.1.1"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=047d03405ad7243e27b68302d241c4ddd3327837#047d03405ad7243e27b68302d241c4ddd3327837"
+dependencies = [
+ "prost",
+ "serde",
+ "serde_bytes",
 ]
 
 [[package]]
@@ -2119,7 +2147,7 @@ dependencies = [
  "libdd-telemetry",
  "libdd-trace-model",
  "libdd-trace-obfuscation",
- "libdd-trace-protobuf",
+ "libdd-trace-protobuf 5.1.1 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
  "libdd-trace-utils",
  "rmp-serde",
  "serde",
@@ -2156,7 +2184,7 @@ dependencies = [
  "libdd-tinybytes",
  "libdd-trace-model",
  "libdd-trace-normalization",
- "libdd-trace-protobuf",
+ "libdd-trace-protobuf 5.1.1 (git+https://github.com/DataDog/libdatadog?rev=v51.0.1)",
  "prost",
  "rand 0.8.6",
  "rmp",
