@@ -1256,14 +1256,9 @@ def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
         os._exit(78)  # reported as xfail by the subprocess marker
 
 
-# Known bug: memalloc_stop() restores its saved allocator without checking that its own hook is still installed, which
-# removes a tracemalloc hook installed after it. tracemalloc.is_tracing() stays True but stops seeing new objects and
-# frees, so its snapshots silently miss allocations and report freed objects as live.
-# When fixed, remove this comment and the marker, and make exit 78 fail the test.
-@pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.stop() removes tracemalloc's hook")
+@pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.stop() restores its saved allocator over tracemalloc's hook, so tracemalloc stops tracing")
 @pytest.mark.subprocess(out=None, err=None)
 def test_stop_keeps_tracemalloc_tracing() -> None:
-    """tracemalloc started after memalloc must keep tracing new objects once memalloc stops."""
     import os
     import tracemalloc
 
