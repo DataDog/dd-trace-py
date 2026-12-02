@@ -1,9 +1,11 @@
 from threading import Thread
 from unittest import mock
 
+import msgpack
 import pytest
 
 import ddtrace
+from ddtrace._trace import span as span_module
 from ddtrace._trace.processor import SpanAggregator
 from ddtrace._trace.processor import SpanProcessor
 from ddtrace._trace.processor import TraceProcessor
@@ -104,6 +106,71 @@ def test_aggregator_user_processors():
     assert span.get_tag("dd_processor")
     assert span.get_tag("user_processor")
     assert span.get_tag("final_processor") == "user"
+
+
+def test_aggregator_encodes_struct_tags_after_the_trace_processors():
+    """What ships is the state after the last processor, edited in place, added or removed."""
+
+    class Proc(TraceProcessor):
+        def process_trace(self, trace):
+            trace[0]._get_struct_tag("edited")["late"] = True
+            trace[0]._set_struct_tag("added", {"v": 1})
+            trace[0]._remove_struct_tag("removed")
+            return trace
+
+    writer = DummyWriter()
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=0, user_processors=[Proc()])
+    aggr.writer = writer
+
+    span = Span("span", on_finish=[aggr.on_span_finish])
+    aggr.on_span_start(span)
+    span._set_struct_tag("edited", {"early": True})
+    span._set_struct_tag("removed", {"v": 0})
+    span.finish()
+
+    [written] = writer.pop()
+    assert written._get_encoded_struct_tags().keys() == {"edited", "added"}
+    assert msgpack.unpackb(written._get_encoded_struct_tag("edited"), raw=False) == {"early": True, "late": True}
+    assert msgpack.unpackb(written._get_encoded_struct_tag("added"), raw=False) == {"v": 1}
+    # The live dicts stay readable after the span was written.
+    assert written._get_struct_tag("added") == {"v": 1}
+
+
+def test_aggregator_drops_a_struct_tag_that_fails_to_encode(monkeypatch):
+    real_packb = span_module.packb
+
+    def packb(value):
+        if value.get("poison"):
+            raise ValueError("cannot encode")
+        return real_packb(value)
+
+    monkeypatch.setattr(span_module, "packb", packb)
+    monkeypatch.setattr(span_module, "_struct_tag_drop_logged", False)
+    writer = DummyWriter()
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=0)
+    aggr.writer = writer
+
+    spans = []
+    for _ in range(2):
+        span = Span("span", on_finish=[aggr.on_span_finish])
+        aggr.on_span_start(span)
+        span._set_struct_tag("bad", {"poison": True})
+        span._set_struct_tag("good", {"v": 1})
+        span.set_tag("kept", "yes")
+        spans.append(span)
+
+    with mock.patch.object(span_module.log, "warning") as warning:
+        # finish() runs on the application thread, so an encoding error must not reach it.
+        for span in spans:
+            span.finish()
+
+    written = writer.pop()
+    assert len(written) == 2
+    for span in written:
+        assert span._get_encoded_struct_tags().keys() == {"good"}
+        assert span.get_tag("kept") == "yes"
+    # One warning for the process, not one per span.
+    assert warning.call_count == 1
 
 
 def _dropped_points(mock_add):
