@@ -8,13 +8,13 @@ import typing as t
 
 from ddtrace.internal import _threads
 from ddtrace.internal import forksafe
-from ddtrace.internal._threads import PERIODIC_STOP
-from ddtrace.internal._threads import PeriodicThread as _PeriodicThread
-from ddtrace.internal._threads import periodic_threads
 from ddtrace.internal.locks import Lock
 from ddtrace.internal.locks import RLock
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
+from ddtrace.internal.native._threads import PERIODIC_STOP
+from ddtrace.internal.native._threads import PeriodicThread as _PeriodicThread
+from ddtrace.internal.native._threads import periodic_threads
 
 
 log = get_logger(__name__)
@@ -60,12 +60,29 @@ get_ident = _get_ident
 _main_thread_ident = _threading.main_thread().ident
 
 
-@ModuleWatchdog.after_module_imported("threading")
-def _(threading: ModuleType) -> None:
+def _on_threading_imported(threading: ModuleType) -> None:
     global _app_threading
 
     # Same module, as far as typing is concerned.
     _app_threading = t.cast(t.Any, threading)
+
+
+def register_threading_hook() -> None:
+    """Register the import hook that follows the application's copy of threading.
+
+    Only the bootstrap enables module cloning, which is what gives the application a copy of
+    threading distinct from ours, and it registers this hook when it does. Registering it here
+    unconditionally would install the module watchdog, a process-wide import hook, in every
+    process that imports this module without the tracer (e.g. the extracted testing package).
+    """
+    ModuleWatchdog.register_module_hook("threading", _on_threading_imported)
+
+
+if ModuleWatchdog.is_installed():
+    # With the watchdog installed, cloning may give the application its own copy of threading
+    # at any time: follow it. Without it there is no cloning, so the copy imported above is the
+    # application's and no hook is needed.
+    register_threading_hook()
 
 
 def current_thread() -> _threading.Thread:

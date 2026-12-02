@@ -1,4 +1,6 @@
 import errno
+import subprocess
+import sys
 from threading import Event
 from threading import Thread as StdThread
 from time import sleep
@@ -383,3 +385,68 @@ def test_after_threads_stopped_functions_run_after_the_threads_are_joined():
 
     threads.exit_hooks.register_after_threads_stopped(lambda: print("after threads"))
     threads.PeriodicThread(60, lambda: None, name="after-threads-test", on_shutdown=lambda: print("stopped")).start()
+
+
+# Loads the _threads binary under a bare name (as ddtrace-native will, with another package prefix)
+# in a fresh interpreter that never imports ddtrace, then runs a periodic thread from it.
+_RELOCATED_THREADS = """
+import importlib.util
+import sys
+import threading
+
+spec = importlib.util.spec_from_file_location("_threads", sys.argv[1])
+_threads = importlib.util.module_from_spec(spec)
+sys.modules["_threads"] = _threads
+spec.loader.exec_module(_threads)
+
+assert _threads.PeriodicThread.__module__ == "_threads", _threads.PeriodicThread.__module__
+
+ran = threading.Event()
+def target():
+    ran.set()
+    return _threads.PERIODIC_STOP
+
+thread = _threads.PeriodicThread(0.01, target, name="relocated")
+thread.start()
+assert ran.wait(5)
+thread.join(5)
+assert not _threads.periodic_threads
+
+leaked = sorted(m for m in sys.modules if m.split(".")[0] == "ddtrace")
+assert not leaked, leaked
+"""
+
+
+def test_native_threads_work_relocated_without_ddtrace():
+    from ddtrace.internal.native import _threads
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", _RELOCATED_THREADS, _threads.__file__],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_native_periodic_thread_type_is_named_after_its_module():
+    from ddtrace.internal.native import _threads
+
+    assert _threads.PeriodicThread.__module__ == "ddtrace.internal.native._threads"
+    assert _threads.PeriodicThread.__qualname__ == "PeriodicThread"
+
+
+@pytest.mark.subprocess(ddtrace_run=True, env=dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="1"), err=None)
+def test_threads_follow_the_application_copy_of_threading():
+    # Module cloning gives the application a copy of threading distinct from ddtrace's.
+    # ddtrace.internal.threads no longer registers its import hook at import time, to
+    # avoid installing the module watchdog in processes that never run the bootstrap;
+    # the bootstrap registers it when it enables cloning, so the helpers must keep
+    # following the application's copy.
+    import threading
+
+    import ddtrace.internal.threads
+
+    assert threading is not ddtrace.internal.threads._threading
+    assert ddtrace.internal.threads._app_threading is threading
+    assert ddtrace.internal.threads.current_thread() is threading.current_thread()
