@@ -1244,7 +1244,6 @@ def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
 
     from ddtrace.profiling.collector import _memalloc
 
-    failure = b"bytes(1000) raised MemoryError after _memalloc.stop() and then tracemalloc.stop()\n"
     _memalloc.start(32, 512, False)
     tracemalloc.start()
     _memalloc.stop()
@@ -1252,7 +1251,8 @@ def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
     try:
         bytes(1000)
     except MemoryError:
-        os.write(1, failure)  # preallocated: nothing can be allocated here
+        # Nothing can allocate now, so write a constant and exit 78, which the subprocess marker reports as xfail.
+        os.write(1, b"bytes(1000) raised MemoryError\n")
         os._exit(78)  # reported as xfail by the subprocess marker
 
 
