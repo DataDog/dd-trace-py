@@ -361,19 +361,6 @@ speedlab-python-synthetic-profiling:
       fi
     - !reference [.speedlab-sdk-benchmark, before_script]
   rules:
-    # Always run on main to track baseline profiling overhead.
-    - if: !reference [.is_main]
-      when: on_success
-      allow_failure: true
-    # Always run on tagged releases and release branches.
-    - if: !reference [.is_release]
-      when: on_success
-      allow_failure: true
-    - if: !reference [.is_release_branch]
-      when: on_success
-      allow_failure: true
-    # Otherwise, run manually. The perf/speedlab GitHub label triggers this
-    # job via the GitLab API (see .github/workflows/speedlab.yml).
     - when: manual
       allow_failure: true
 
