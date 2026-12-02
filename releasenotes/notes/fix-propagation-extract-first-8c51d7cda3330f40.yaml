@@ -1,8 +1,6 @@
 ---
 fixes:
   - |
-    tracing: Fixes an issue where enabling ``DD_TRACE_PROPAGATION_EXTRACT_FIRST`` stopped
-    distributed trace header extraction after the first configured propagation style even when
-    no trace headers were found for that style. Configured fallback styles are now checked in
-    order until a valid trace context is extracted, while baggage extraction continues to be
-    handled independently.
+    tracing: Fixes a distributed tracing issue when ``DD_TRACE_PROPAGATION_EXTRACT_FIRST=true``.
+    Incoming HTTP requests now continue the caller’s trace instead of starting a new one when valid trace
+    headers match a later configured format.
