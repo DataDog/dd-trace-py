@@ -232,14 +232,13 @@ def test_push_span_without_span_id() -> None:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
-# Known bug: UploaderBuilder::build() returns early on bad tags or an exporter error, before
-# ddog_prof_Profile_serialize() resets the profile. A configuration error such as a bad DD_TAGS value fails every
-# upload the same way, so the profile grows in memory for the life of the process and nothing is ever exported.
-# When fixed, remove this comment and the marker, and make the xfail below an assert.
-@pytest.mark.xfail(strict=True, raises=(), reason="a failed upload keeps its samples for the next profile")
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="UploaderBuilder::build() returns before the profile is reset, so a failed upload's samples carry over",
+)
 @pytest.mark.subprocess(out=None, err=None)
 def test_failed_upload_discards_its_samples() -> None:
-    """Samples from a failed upload must not carry over into the next profile."""
     import os
     import tempfile
 
