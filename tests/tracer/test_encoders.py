@@ -251,6 +251,7 @@ def test_encode_meta_struct():
     }
 
     super_span._set_struct_tag("payload", payload)
+    super_span._encode_struct_tags()
     super_span.set_tag("payload", "meta_payload")
     encoder.put(
         [

@@ -7,11 +7,6 @@ import threading
 
 from ._utils cimport PyBytesLike_Check
 
-# The generic msgpack packer lives in native._msgpack, which imports nothing from ddtrace. The v0.4
-# encoder uses it for meta_struct values.
-from .native._msgpack import packb
-
-
 # Do not use an absolute import here Cython<3.0.0 will
 #   import `ddtrace.internal.constants` instead when this
 #   package is installed in editable mode
@@ -807,7 +802,7 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
             span_events_list = span._get_events()
         has_metrics = <bint> (len(span_metrics) > 0)
         has_parent_id = <bint> (span.parent_id is not None)
-        has_meta_struct = <bint> span._has_meta_structs()
+        has_meta_struct = <bint> span._has_encoded_struct_tags()
         has_links = <bint> span._has_links()
         if has_links:
             span_links_list = span._get_links()
@@ -931,7 +926,7 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
                 if ret != 0:
                     return ret
 
-                _meta_struct = span._get_meta_structs()
+                _meta_struct = span._get_encoded_struct_tags()
                 ret = msgpack_pack_map(&self.pk, len(_meta_struct))
                 if ret != 0:
                     return ret
@@ -939,10 +934,9 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
                     ret = pack_text(&self.pk, k)
                     if ret != 0:
                         return ret
-                    value_packed = packb(v)
-                    ret = msgpack_pack_bin(&self.pk, len(value_packed))
+                    ret = msgpack_pack_bin(&self.pk, len(v))
                     if ret == 0:
-                        ret = msgpack_pack_raw_body(&self.pk, <char *> value_packed, len(value_packed))
+                        ret = msgpack_pack_raw_body(&self.pk, <char *> v, len(v))
                     if ret != 0:
                         return ret
 
