@@ -506,42 +506,56 @@ def _recorded_parent_hashes(proc, topic):
     ]
 
 
+def _quiet_processor():
+    # Never sends stats, so shutdown() cannot stall on the agent.
+    proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
+    proc._flush_stats_with_backoff = lambda payload: None
+    return proc
+
+
 def _upstream_pathway_bytes():
-    upstream = DataStreamsProcessor("http://localhost:8126", interval=1000)
-    ctx = upstream.new_pathway()
-    ctx.set_checkpoint(["direction:out", "topic:upstream-topic", "type:kafka"])
-    return ctx.hash, ctx.encode()
+    upstream = _quiet_processor()
+    try:
+        ctx = upstream.new_pathway()
+        ctx.set_checkpoint(["direction:out", "topic:upstream-topic", "type:kafka"])
+        return ctx.hash, ctx.encode()
+    finally:
+        upstream.shutdown(timeout=1)
 
 
 def test_wake_discards_contexts_created_while_dormant():
     def run():
-        proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
-        proc._flush_stats_with_backoff = lambda payload: None
-        _, encoded = _upstream_pathway_bytes()
-        proc.go_dormant()
-        proc.decode_pathway(encoded)
-        proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
-        proc.wake()
+        proc = _quiet_processor()
+        try:
+            _, encoded = _upstream_pathway_bytes()
+            proc.go_dormant()
+            proc.decode_pathway(encoded)
+            proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
+            proc.wake()
 
-        proc.set_checkpoint(["direction:out", "topic:after-wake", "type:kafka"])
-        assert _recorded_parent_hashes(proc, "upstream-topic") == []
-        assert _recorded_parent_hashes(proc, "after-wake") == [0]
+            proc.set_checkpoint(["direction:out", "topic:after-wake", "type:kafka"])
+            assert _recorded_parent_hashes(proc, "upstream-topic") == []
+            assert _recorded_parent_hashes(proc, "after-wake") == [0]
+        finally:
+            proc.shutdown(timeout=1)
 
     contextvars.copy_context().run(run)
 
 
 def test_context_decoded_after_wake_continues_upstream_pathway():
     def run():
-        proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
-        proc._flush_stats_with_backoff = lambda payload: None
-        upstream_hash, encoded = _upstream_pathway_bytes()
-        proc.go_dormant()
-        proc.wake()
+        proc = _quiet_processor()
+        try:
+            upstream_hash, encoded = _upstream_pathway_bytes()
+            proc.go_dormant()
+            proc.wake()
 
-        decoded = proc.decode_pathway(encoded)
-        assert decoded.hash == upstream_hash
-        proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
-        assert _recorded_parent_hashes(proc, "upstream-topic") == [upstream_hash]
+            decoded = proc.decode_pathway(encoded)
+            assert decoded.hash == upstream_hash
+            proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
+            assert _recorded_parent_hashes(proc, "upstream-topic") == [upstream_hash]
+        finally:
+            proc.shutdown(timeout=1)
 
     contextvars.copy_context().run(run)
 
@@ -568,12 +582,15 @@ def test_dormant_check_runs_under_the_lock():
 
 def test_wake_on_active_processor_keeps_live_pathways():
     def run():
-        proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
-        upstream_hash, encoded = _upstream_pathway_bytes()
-        proc.decode_pathway(encoded)
-        proc.wake()
+        proc = _quiet_processor()
+        try:
+            upstream_hash, encoded = _upstream_pathway_bytes()
+            proc.decode_pathway(encoded)
+            proc.wake()
 
-        proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
-        assert _recorded_parent_hashes(proc, "upstream-topic") == [upstream_hash]
+            proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
+            assert _recorded_parent_hashes(proc, "upstream-topic") == [upstream_hash]
+        finally:
+            proc.shutdown(timeout=1)
 
     contextvars.copy_context().run(run)
