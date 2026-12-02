@@ -45,7 +45,10 @@ IGNORED_ENVIRONMENT_VARIABLES = [
 ]
 # Top-level packages that hold code (and therefore env var reads) moved out of ddtrace/. They are
 # scanned from wherever they are installed so that the registry stays complete after a move.
-SPLIT_PACKAGES = ("_ddtrace_internal", "_ddtrace_coverage", "_ddtrace_native")
+# Keep this a superset of ddtrace/_error_attribution.py's _SPLIT_PACKAGES (the drift test enforces
+# it): every package whose env var reads belong in the registry also has its errors attributed to
+# the tracer, but not necessarily the other way around.
+SPLIT_PACKAGES = ("_ddtrace_internal", "_ddtrace_coverage", "_ddtrace_native", "_ddtrace_testing")
 INTEGRATIONS_WITHOUT_SERVICE_CONFIG = {"anyio", "trio"}
 HEADER = """\
 # AUTO-GENERATED from supported-configurations.json — do not edit manually.
