@@ -4,6 +4,7 @@ from unittest import mock
 
 import pytest
 
+import ddtrace
 from ddtrace.contrib import dbapi
 from ddtrace.internal import core
 from ddtrace.internal.core.database import DatabaseQueryAdapter
@@ -151,7 +152,7 @@ conn.close()
 
 
 def test_database_contracts_preserve_dependency_direction():
-    root = Path(__file__).resolve().parents[3] / "ddtrace"
+    root = Path(ddtrace.__file__).resolve().parent
     paths = [root / "internal/core/database.py", root / "_trace/subscribers/database.py"]
     paths.extend(
         root / f"contrib/internal/{name}/patch.py"
