@@ -1,7 +1,9 @@
+import re
 import time
 
 import pytest
 
+from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import _postgresql_dollar_ranges
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import patterns
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import sql_sensitive_analyzer
 from ddtrace.appsec._iast._report_types import Evidence
@@ -138,6 +140,56 @@ def test_sql_patterns_take_linear_time_on_their_own(dialect):
     start = time.perf_counter()
     patterns[dialect][0].sub("", "x/*" * 20_000)
     assert time.perf_counter() - start < 1
+
+
+def _sql_ranges(query: str, dialect: str = DBAPI_PSYCOPG) -> list[dict[str, int]]:
+    unused_pattern = re.compile("")
+    return sql_sensitive_analyzer(Evidence(value=query, dialect=dialect), unused_pattern, unused_pattern)
+
+
+@pytest.mark.parametrize(
+    ("tag", "body"),
+    [("$$", ""), ("$$", "first\nsecond"), ("$Tag_1$", "first$tag_1$\n$other$second$"), ("$é$", "sample")],
+)
+def test_postgresql_dollar_quoted_literal(tag: str, body: str) -> None:
+    prefix = "SELECT " + tag
+    query = prefix + body + tag + ", 7"
+    assert _sql_ranges(query) == [
+        {"start": len(prefix), "end": len(prefix) + len(body)},
+        {"start": len(query) - 1, "end": len(query)},
+    ]
+
+
+def test_postgresql_unmatched_dollar_tag_preserves_later_ranges() -> None:
+    query = "SELECT $open$, column$item$, \"column 7 $item$\", $item$sample$item$, 'last'"
+    assert _sql_ranges(query) == [
+        {"start": query.index(word), "end": query.index(word) + len(word)} for word in ("7", "sample", "last")
+    ]
+
+
+def test_postgresql_reused_tag_preserves_ordinary_ranges() -> None:
+    query = "SELECT $q$first 42$q$, 'middle', $q$last$q$"
+    assert _sql_ranges(query) == [
+        {"start": query.index(word), "end": query.index(word) + len(word)} for word in ("first 42", "middle", "last")
+    ]
+
+
+@pytest.mark.parametrize(
+    "fragment",
+    [r"E'April\'s $q$label$q$'", "E'April'\n" + r"'May\'s $q$label$q$'", "/* outer /* inner */ $q$label$q$ */"],
+)
+def test_postgresql_labels_in_strings_and_comments_are_not_dollar_literals(fragment: str) -> None:
+    assert _postgresql_dollar_ranges(fragment) == []
+
+
+@pytest.mark.parametrize("newline", ["\r", "\n", "\r\n"])
+def test_postgresql_dollar_literal_after_line_comment(newline: str) -> None:
+    prefix = "-- heading" + newline + "SELECT $$"
+    assert _postgresql_dollar_ranges(prefix + "label$$") == [{"start": len(prefix), "end": len(prefix) + len("label")}]
+
+
+def test_dollar_quoted_literals_are_postgresql_only() -> None:
+    assert _sql_ranges("SELECT $$sample$$", DBAPI_SQLITE) == []
 
 
 def test_redacted_report_no_match(iast_context_defaults):

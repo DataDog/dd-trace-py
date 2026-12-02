@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where Code Security does not redact the contents
+    of PostgreSQL dollar-quoted literals in SQL injection evidence.
