@@ -5,27 +5,11 @@ import json
 import httpx
 import pytest
 
-from ddtrace.aiguard._context import reset_aiguard_context_active
-from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard._initialization import load_ai_guard
 from ddtrace.contrib.internal.anthropic.patch import patch
 from ddtrace.contrib.internal.anthropic.patch import unpatch
 from tests.aiguard.utils import override_ai_guard_config
 from tests.utils import override_env
-
-
-@pytest.fixture
-def aiguard_active_context():
-    """Mark the current task as under active AI Guard evaluation for the test.
-
-    Always resets on teardown — even if the test raises — so subsequent tests
-    do not observe a leaked active counter.
-    """
-    token = set_aiguard_context_active()
-    try:
-        yield
-    finally:
-        reset_aiguard_context_active(token)
 
 
 @pytest.fixture(scope="session", autouse=True)

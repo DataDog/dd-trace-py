@@ -1212,23 +1212,6 @@ async def test_responses_async_block_emits_ai_guard_and_openai_spans(
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def aiguard_active_context():
-    """Mark the current task as under active AI Guard evaluation for the test.
-
-    Always resets on teardown — even if the test raises — so subsequent tests
-    do not observe a leaked active counter.
-    """
-    from ddtrace.aiguard._context import reset_aiguard_context_active
-    from ddtrace.aiguard._context import set_aiguard_context_active
-
-    token = set_aiguard_context_active()
-    try:
-        yield
-    finally:
-        reset_aiguard_context_active(token)
-
-
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_collision_avoidance_skips_evaluation(
     mock_execute_request, openai_responses_client_mock, aiguard_active_context
