@@ -44,17 +44,19 @@ def find_query_string_matches(
     Find sensitive data in query string using the query string obfuscation pattern.
     This ensures synchronization with span-level query string redaction.
     """
-    if query_string_pattern is None or evidence.value is None:
+    if query_string_pattern is None or query_string_pattern.pattern == b"" or evidence.value is None:
         return
 
     try:
-        # Extract query string portion from URL
-        if "?" not in evidence.value:
+        # Extract query string portion from URL (ignore '?' occurring after '#')
+        query_start = evidence.value.find("?")
+        if query_start == -1:
             return
 
-        # Find the query string part
-        query_start = evidence.value.find("?")
-        query_end = evidence.value.find("#") if "#" in evidence.value else len(evidence.value)
+        fragment_start = evidence.value.find("#")
+        if fragment_start != -1 and fragment_start < query_start:
+            return
+        query_end = fragment_start if fragment_start != -1 else len(evidence.value)
         query_string = evidence.value[query_start:query_end]
 
         # Convert to bytes for pattern matching (query string pattern is in bytes)
@@ -73,14 +75,32 @@ def find_query_string_matches(
         for match in query_string_pattern.finditer(query_bytes):
             start = match.end(1) if preserve_delimiter and match.start(1) != -1 else match.start()
             end = match.end()
+            if end <= start:
+                continue
             ranges.append(
                 {
                     "start": query_start + byte_to_char[start],
-                    "end": query_start + (byte_to_char[end - 1] + 1 if end > start else byte_to_char[end]),
+                    "end": query_start + byte_to_char[end - 1] + 1,
                 }
             )
     except Exception:
         log.debug("Error applying query string pattern to URL evidence", exc_info=True)
+
+
+def _merge_ranges(ranges: list[dict[str, int]]) -> list[dict[str, int]]:
+    if len(ranges) <= 1:
+        return ranges
+    sorted_ranges = sorted(ranges, key=lambda r: (r["start"], r["end"]))
+    first = sorted_ranges[0]
+    merged: list[dict[str, int]] = [{"start": first["start"], "end": first["end"]}]
+    for current in sorted_ranges[1:]:
+        last = merged[-1]
+        if current["start"] <= last["end"]:
+            if current["end"] > last["end"]:
+                last["end"] = current["end"]
+        else:
+            merged.append({"start": current["start"], "end": current["end"]})
+    return merged
 
 
 def url_sensitive_analyzer(
@@ -106,4 +126,4 @@ def url_sensitive_analyzer(
     find_query_fragment(ranges, evidence)
     # Apply query string pattern for synchronization with span-level redaction
     find_query_string_matches(ranges, evidence, query_string_pattern)
-    return ranges
+    return _merge_ranges(ranges)

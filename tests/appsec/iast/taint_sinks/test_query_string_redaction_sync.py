@@ -280,15 +280,91 @@ class TestURLSensitiveAnalyzerQueryString:
                 "".join(part.get("value", "<redacted>") for part in redacted["redacted_value_parts"]) == expected_value
             )
 
-        # Should have ranges for both query fragment matching and query string pattern matching
+        # Should have sorted, non-overlapping ranges covering all sensitive parts
         assert len(ranges) > 0
+        for prev, curr in zip(ranges, ranges[1:]):
+            assert prev["end"] < curr["start"]
 
-        # Verify ranges cover sensitive parts
-        assert any(
-            evidence.value[r["start"] : r["end"]] in expected
-            for r in ranges
-            if r["start"] < len(evidence.value) and r["end"] <= len(evidence.value)
+        for secret in expected:
+            assert any(
+                secret in evidence.value[r["start"] : r["end"]]
+                for r in ranges
+                if r["start"] < len(evidence.value) and r["end"] <= len(evidence.value)
+            )
+
+        redacted_full = SensitiveHandler().to_redacted_json(evidence.value, ranges.copy(), [], [])
+        plain_full = "".join(part["value"] for part in redacted_full["redacted_value_parts"] if "value" in part)
+        for secret in expected:
+            assert secret not in plain_full
+
+    def test_url_analyzer_merges_and_sorts_query_string_ranges(self, iast_context_defaults):
+        """Query string obfuscation matches must be sorted and merged with query fragment ranges."""
+        from ddtrace.appsec._iast._evidence_redaction.url_sensitive_analyzer import url_sensitive_analyzer
+
+        handler = SensitiveHandler()
+        url = "http://example.com?token=s3cr3t"
+        ranges = url_sensitive_analyzer(
+            Evidence(value=url),
+            handler._name_pattern,
+            handler._value_pattern,
+            handler._query_string_pattern,
         )
+
+        assert ranges == [{"start": 19, "end": 31}]
+        redacted = handler.to_redacted_json(url, ranges, [], [])
+        assert redacted["redacted_value_parts"] == [{"value": "http://example.com?"}, {"redacted": True}]
+
+    @pytest.mark.parametrize(
+        "pattern",
+        [re.compile(b""), re.compile(rb"(?:nomatch)?")],
+    )
+    def test_url_analyzer_ignores_empty_and_zero_width_query_string_matches(self, iast_context_defaults, pattern):
+        """Empty or zero-width query string regexes must not emit spurious empty ranges."""
+        from ddtrace.appsec._iast._evidence_redaction.url_sensitive_analyzer import find_query_string_matches
+        from ddtrace.appsec._iast._evidence_redaction.url_sensitive_analyzer import url_sensitive_analyzer
+
+        handler = SensitiveHandler()
+        url = "http://example.com?a=1&b=2"
+        query_ranges = []
+        find_query_string_matches(query_ranges, Evidence(value=url), pattern)
+        assert query_ranges == []
+
+        ranges = url_sensitive_analyzer(
+            Evidence(value=url),
+            handler._name_pattern,
+            handler._value_pattern,
+            pattern,
+        )
+        assert [url[r["start"] : r["end"]] for r in ranges] == ["1", "2"]
+
+    def test_url_analyzer_fragment_before_question_mark_and_embedded_authority(self, iast_context_defaults):
+        """Query string regex ignores '?' inside fragments and merges embedded authority + query overlaps."""
+        from ddtrace.appsec._iast._evidence_redaction.url_sensitive_analyzer import find_query_string_matches
+        from ddtrace.appsec._iast._evidence_redaction.url_sensitive_analyzer import url_sensitive_analyzer
+
+        handler = SensitiveHandler()
+        frag_url = "https://example.com/#frag?token=secret"
+        query_ranges = []
+        find_query_string_matches(query_ranges, Evidence(value=frag_url), handler._query_string_pattern)
+        assert query_ranges == []
+
+        nested_url = "https://example.com/r?next=https://user:pass@evil.com?token=secret"
+        ranges = url_sensitive_analyzer(
+            Evidence(value=nested_url),
+            handler._name_pattern,
+            handler._value_pattern,
+            handler._query_string_pattern,
+        )
+        assert len(ranges) > 0
+        for prev, curr in zip(ranges, ranges[1:]):
+            assert prev["end"] < curr["start"]
+        slices = [nested_url[r["start"] : r["end"]] for r in ranges]
+        assert any("user:pass" in s for s in slices)
+        assert any("secret" in s for s in slices)
+        redacted = handler.to_redacted_json(nested_url, ranges, [], [])
+        plain = "".join(part["value"] for part in redacted["redacted_value_parts"] if "value" in part)
+        assert "user:pass" not in plain
+        assert "secret" not in plain
 
     def test_url_analyzer_without_query_string(self, iast_context_defaults):
         """Test URL analyzer with URL that has no query string."""

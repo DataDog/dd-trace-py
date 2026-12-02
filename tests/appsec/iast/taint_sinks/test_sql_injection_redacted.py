@@ -1,5 +1,8 @@
+import time
+
 import pytest
 
+from ddtrace.appsec._iast._evidence_redaction._sensitive_handler import SensitiveHandler
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import sql_sensitive_analyzer
 from ddtrace.appsec._iast._report_types import Evidence
 from ddtrace.appsec._iast._taint_tracking import OriginType
@@ -8,6 +11,7 @@ from ddtrace.appsec._iast._taint_tracking import str_to_origin
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import is_pyobject_tainted
 from ddtrace.appsec._iast._taint_tracking.aspects import add_aspect
+from ddtrace.appsec._iast.constants import DBAPI_MYSQL
 from ddtrace.appsec._iast.constants import DBAPI_PSYCOPG
 from ddtrace.appsec._iast.constants import DBAPI_SQLITE
 from ddtrace.appsec._iast.constants import VULN_SQL_INJECTION
@@ -306,3 +310,110 @@ def test_regression_ci_failure(iast_context_defaults):
 
     for v in result["sources"]:
         assert v == {"name": "SomeName", "origin": OriginType.PARAMETER, "value": "master"}
+
+
+@pytest.mark.parametrize(
+    "query,expected_redacted",
+    [
+        ("SELECT $$secret$$", ["secret"]),
+        ("SELECT $tag$secret$tag$", ["secret"]),
+        ("SELECT $$line1\nsecret$$", ["line1\nsecret"]),
+        ("SELECT $$$$", [""]),
+        ("SELECT $t$one$T$sample$t$", ["one$T$sample"]),
+        ("SELECT $é$secret$é$", ["secret"]),
+        ("SELECT $€$secret$€$", ["secret"]),
+        ("SELECT $e\u0301$secret$e\u0301$", ["secret"]),
+        ("SELECT $$a$$$$b$$", ["a", "b"]),
+        ("SELECT $a$foo$$a$", ["foo$"]),
+        ("SELECT $a$foo$b$a$", ["foo$b"]),
+        ("SELECT $a$x$a$b$y$b$", ["x"]),
+        ("SELECT col$t$, 'label $t$sample' FROM tab", ["label $t$sample"]),
+        ("SELECT col$1$a$, $a$secret$a$ FROM tab", ["secret"]),
+        ("SELECT 0 AS a0x1$t$, $t$secret$t$", ["0", "secret"]),
+        ('SELECT "$$", $$secret$$ FROM tab', ["secret"]),
+        ("SELECT 1 AS \"$t$\", '$t$hidden'", ["1", "$t$hidden"]),
+        ("SELECT \"it's\" FROM tab WHERE p = 'secret'", ["secret"]),
+        (r"SELECT E'it\'s $t$', $t$secret$t$", [r"it\'s $t$", "secret"]),
+        (r"SELECT E'it\'", [r"it\'"]),
+        ("SELECT E'it\\'s blue\\", ["it\\'s blue\\"]),
+        ("SELECT E'can\\'t'\n'it\\'s blue'", [r"can\'t", r"it\'s blue"]),
+        ("SELECT E'can\\'t' -- note\n'it\\'s blue'", [r"can\'t", " note", r"it\'s blue"]),
+        ("SELECT E'can\\'t' -- note\r'it\\'s blue'", [r"can\'t", " note", r"it\'s blue"]),
+        ("SELECT E'a'\n'b\\'c\\", ["a", "b\\'c\\"]),
+        ("-- note\rSELECT $$first line\n\"'blue'\"$$", [" note", "first line\n\"'blue'\""]),
+        ("SELECT /* outer /* inner */ $t$ */ $t$secret$t$", [" outer /* inner */ $t$ ", "secret"]),
+        ("SELECT /*/", ["/"]),
+        ("SELECT /**/", [""]),
+        ("SELECT $unclosed$ $b$secret$b$", [" $b$secret$b$"]),
+        ("SELECT $t$violet$T$", ["violet$T$"]),
+        ("SELECT $a$", []),
+        ("SELECT 'unclosed secret", ["unclosed secret"]),
+        ("SELECT /* unclosed secret", [" unclosed secret"]),
+        ("SELECT $1 + $2 + $1 + $2", ["1", "2", "1", "2"]),
+        ("SELECT $1$a$secret$a$", ["1", "secret"]),
+        (
+            "SELECT * FROM users WHERE username = $escape$I'm an escaped string$escape$ "
+            "AND last_name = $TEST$another$$$TEST$",
+            ["I'm an escaped string", "another$$"],
+        ),
+    ],
+)
+def test_psycopg_dollar_quoted_literals_redacted(query, expected_redacted):
+    handler = SensitiveHandler()
+    ranges = sql_sensitive_analyzer(
+        Evidence(value=query, dialect=DBAPI_PSYCOPG), handler._name_pattern, handler._value_pattern
+    )
+    assert [query[r["start"] : r["end"]] for r in ranges] == expected_redacted
+
+
+def test_psycopg_dollar_quoted_tainted_end_to_end(iast_context_defaults):
+    secret = taint_pyobject(pyobject="s3cr3t", source_name="user_input", source_value="s3cr3t")
+    query = add_aspect("SELECT $t$", add_aspect(secret, "$t$"))
+    ev = Evidence(value=query, dialect=DBAPI_PSYCOPG)
+    loc = Location(path="foobar.py", line=10, spanId=123)
+    v = Vulnerability(type=VULN_SQL_INJECTION, evidence=ev, location=loc)
+    report = IastSpanReporter(vulnerabilities={v})
+    report.add_ranges_to_evidence_and_extract_sources(v)
+    result = report.build_and_scrub_value_parts()
+
+    assert result["sources"] == [
+        {"name": "user_input", "origin": OriginType.PARAMETER, "pattern": "abcdef", "redacted": True}
+    ]
+    assert result["vulnerabilities"][0]["evidence"] == {
+        "valueParts": [
+            {"value": "SELECT $t$"},
+            {"redacted": True, "source": 0, "pattern": "abcdef"},
+            {"value": "$t$"},
+        ]
+    }
+
+
+def test_psycopg_empty_dollar_literal_serialization():
+    handler = SensitiveHandler()
+    query = "SELECT $$$$"
+    ranges = sql_sensitive_analyzer(
+        Evidence(value=query, dialect=DBAPI_PSYCOPG), handler._name_pattern, handler._value_pattern
+    )
+    redacted = handler.to_redacted_json(query, ranges, [], [])
+    assert redacted["redacted_value_parts"] == [{"value": "SELECT $$"}, {"redacted": True}, {"value": "$$"}]
+
+
+@pytest.mark.parametrize(
+    "dialect,query,expected_count",
+    [
+        (DBAPI_PSYCOPG, "\n".join(f"$t{i}$" for i in range(5000)), 1),
+        (DBAPI_PSYCOPG, "\n".join(f"col$t{i}$" for i in range(5000)), 0),
+        (DBAPI_PSYCOPG, " ".join("$$x$$" for _ in range(5000)), 5000),
+        (DBAPI_PSYCOPG, "SELECT E'a'" + " -- c\n'b\\'d'" * 5000, 10001),
+        (DBAPI_PSYCOPG, "/* " * 20000, 1),
+        (DBAPI_MYSQL, "/* " * 20000, 1),
+    ],
+)
+def test_sql_analyzer_linear_time_on_pathological_inputs(dialect, query, expected_count):
+    handler = SensitiveHandler()
+    start = time.perf_counter()
+    ranges = sql_sensitive_analyzer(
+        Evidence(value=query, dialect=dialect), handler._name_pattern, handler._value_pattern
+    )
+    assert len(ranges) == expected_count
+    assert time.perf_counter() - start < 2.0
