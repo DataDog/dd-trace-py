@@ -836,3 +836,186 @@ class TestTrackerNameNormalization:
         key = _normalize_dep_name("PyYAML")
         assert key in tracker._imported_dependencies
         assert tracker._imported_dependencies[key]._initial_report_sent is True
+
+
+class TestDependencyTrackingFastPaths:
+    """Tests for fast-path and caching optimizations in module and dependency tracking."""
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "",
+            "123",
+            "123-456",
+            "requests",
+            "my-package",
+            "a-b-c",
+            "pkg123",
+            "foo-1-bar",
+            "my--package",
+            "---",
+            "a---b",
+            "my_pkg",
+            "my.pkg",
+            "my_.pkg",
+            "_leading",
+            "trailing.",
+            "PyYAML",
+            "Jinja2",
+            "Flask-CORS",
+            "A_B.C--D",
+        ],
+    )
+    def test_normalize_dep_name_matches_regex_reference(self, raw):
+        import re
+
+        from ddtrace.internal.telemetry.dependency_tracker import _normalize_dep_name
+
+        expected = re.sub(r"[-_.]+", "-", raw).lower()
+        assert _normalize_dep_name(raw) == expected
+
+    def test_normalize_dep_name_caches_results(self):
+        from ddtrace.internal.telemetry.dependency_tracker import _normalize_dep_name
+
+        _normalize_dep_name.cache_clear()
+        assert _normalize_dep_name("PyYAML") == "pyyaml"
+        assert _normalize_dep_name("PyYAML") == "pyyaml"
+        info = _normalize_dep_name.cache_info()
+        assert info.misses == 1
+        assert info.hits == 1
+
+    def test_get_newly_imported_modules_steady_state_and_mutations(self):
+        from unittest.mock import patch
+
+        from ddtrace.internal.telemetry import modules
+
+        fake_sys_modules: dict = {"mod_a": object(), "mod_b": object()}
+        already_imported: set[str] = set()
+
+        with patch.object(modules.sys, "modules", fake_sys_modules):
+            # Initial discovery
+            assert modules.get_newly_imported_modules(already_imported) == {"mod_a", "mod_b"}
+            assert already_imported == {"mod_a", "mod_b"}
+
+            # Steady state: no new modules
+            assert modules.get_newly_imported_modules(already_imported) == set()
+            assert already_imported == {"mod_a", "mod_b"}
+
+            # New module imported
+            fake_sys_modules["mod_c"] = object()
+            assert modules.get_newly_imported_modules(already_imported) == {"mod_c"}
+            assert already_imported == {"mod_a", "mod_b", "mod_c"}
+
+            # Module deleted (len(already_imported) > len(sys.modules)) -> still steady state
+            del fake_sys_modules["mod_b"]
+            assert modules.get_newly_imported_modules(already_imported) == set()
+
+            # Same-length swap (delete one, add one) -> must still detect the new module
+            del fake_sys_modules["mod_a"]
+            fake_sys_modules["mod_d"] = object()
+            assert modules.get_newly_imported_modules(already_imported) == {"mod_d"}
+            assert already_imported == {"mod_a", "mod_b", "mod_c", "mod_d"}
+
+            # Re-importing a previously deleted module is not re-reported
+            fake_sys_modules["mod_a"] = object()
+            assert modules.get_newly_imported_modules(already_imported) == set()
+
+    def test_update_imported_dependencies_empty_fast_path(self):
+        from unittest.mock import patch
+
+        from ddtrace.internal.telemetry.dependency_tracker import update_imported_dependencies
+
+        with patch("ddtrace.internal.telemetry.dependency_tracker.get_module_distribution_versions") as mock_lookup:
+            assert update_imported_dependencies({}, []) == []
+            assert update_imported_dependencies({}, set()) == []
+            assert update_imported_dependencies({}, (m for m in ())) == []
+            mock_lookup.assert_not_called()
+
+    def test_update_imported_dependencies_generator_input(self):
+        from unittest.mock import patch
+
+        from ddtrace.internal.telemetry.dependency_tracker import update_imported_dependencies
+
+        already_imported: dict = {}
+        with patch(
+            "ddtrace.internal.telemetry.dependency_tracker.get_module_distribution_versions",
+            return_value=("requests", "2.31.0"),
+        ):
+            result = update_imported_dependencies(already_imported, (m for m in ["requests", "requests.api"]))
+
+        assert result == [{"name": "requests", "version": "2.31.0"}]
+        assert list(already_imported.keys()) == ["requests"]
+
+    def test_update_imported_dependencies_deduplicates_submodules_per_distribution(self):
+        from unittest.mock import patch
+
+        from ddtrace.internal.telemetry import dependency_tracker
+        from ddtrace.internal.telemetry.dependency_tracker import update_imported_dependencies
+
+        dist_map = {
+            "yaml": ("PyYAML", "6.0"),
+            "yaml.loader": ("PyYAML", "6.0"),
+            "yaml.dumper": ("PyYAML", "6.0"),
+            "ddtrace": ("ddtrace", "2.0.0"),
+            "ddtrace.trace": ("ddtrace", "2.0.0"),
+            "requests": ("requests", "2.31.0"),
+            "requests.sessions": ("requests", "2.31.0"),
+        }
+        already_imported: dict = {}
+        with (
+            patch.object(dependency_tracker, "get_module_distribution_versions", side_effect=dist_map.get),
+            patch.object(
+                dependency_tracker,
+                "_normalize_dep_name",
+                wraps=dependency_tracker._normalize_dep_name,
+            ) as mock_norm,
+        ):
+            result = update_imported_dependencies(already_imported, list(dist_map.keys()))
+
+        assert [d["name"] for d in result] == ["PyYAML", "requests"]
+        assert set(already_imported.keys()) == {"pyyaml", "requests"}
+        # Each distinct raw distribution name should be normalized only once per batch.
+        assert mock_norm.call_count == 3
+
+    def test_collect_report_steady_state_skips_update_when_no_new_modules(self):
+        from unittest.mock import patch
+
+        from ddtrace.internal.telemetry import dependency_tracker
+
+        _, tracker = _make_writer_and_tracker(sca_enabled=False)
+
+        with (
+            patch.object(dependency_tracker.modules, "get_newly_imported_modules", return_value=set()),
+            patch.object(dependency_tracker.telemetry_config, "DEPENDENCY_COLLECTION", True),
+            patch.object(dependency_tracker, "update_imported_dependencies") as mock_update,
+        ):
+            assert tracker.collect_report() is None
+            mock_update.assert_not_called()
+
+    def test_collect_report_combines_new_deps_and_sca_rereports(self):
+        from unittest.mock import patch
+
+        writer, tracker = _make_writer_and_tracker(sca_enabled=True)
+
+        existing = DependencyEntry(name="requests", version="2.28.0", metadata=[])
+        existing.mark_initial_sent()
+        tracker._imported_dependencies["requests"] = existing
+        writer.attach_dependency_metadata("requests", "CVE-1", "requests.sessions", "send", 10)
+
+        with (
+            patch("ddtrace.internal.telemetry.dependency_tracker.modules") as mock_modules,
+            patch("ddtrace.internal.telemetry.dependency_tracker.telemetry_config") as mock_config,
+            patch(
+                "ddtrace.internal.telemetry.dependency_tracker.get_module_distribution_versions",
+                return_value=("PyYAML", "6.0"),
+            ),
+        ):
+            mock_config.DEPENDENCY_COLLECTION = True
+            mock_modules.get_newly_imported_modules.return_value = {"yaml"}
+
+            result = tracker.collect_report()
+
+        assert result is not None
+        assert [d["name"] for d in result] == ["PyYAML", "requests"]
+        assert tracker._imported_dependencies["pyyaml"]._initial_report_sent is True
+        assert existing.has_unsent_metadata() is False
