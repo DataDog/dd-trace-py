@@ -1231,7 +1231,11 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
         _memalloc.stop()
 
 
-@pytest.mark.xfail(strict=True, raises=(), reason="memalloc_stop() nulls g_saved_alloc_pub, so the hooks tracemalloc.stop() reinstalls fail every allocation")
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="memalloc_stop() nulls g_saved_alloc_pub, so the hooks tracemalloc.stop() reinstalls fail every allocation",
+)
 @pytest.mark.subprocess(err=None)
 def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
     import os
@@ -1248,10 +1252,14 @@ def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
     except MemoryError:
         # Nothing can allocate now, so write a constant and exit 78, which the subprocess marker reports as xfail.
         os.write(1, b"bytes(1000) raised MemoryError\n")
-        os._exit(78)  # reported as xfail by the subprocess marker
+        os._exit(78)
 
 
-@pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.stop() restores its saved allocator over tracemalloc's hook, so tracemalloc stops tracing")
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="_memalloc.stop() restores its saved allocator over tracemalloc's hook, so tracemalloc stops tracing",
+)
 @pytest.mark.subprocess(out=None, err=None)
 def test_stop_keeps_tracemalloc_tracing() -> None:
     import os
