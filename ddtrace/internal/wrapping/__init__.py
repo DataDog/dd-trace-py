@@ -127,6 +127,9 @@ class _StrongLinkRef:
 
 
 def _get_link(f: Any) -> Optional[_WrappingLink]:
+    # Callers hold _wrapped_lock: wrap() moves a link to the inner copy (changing
+    # its owner) before it installs the new link of f, so an unlocked read could
+    # find f transiently unwrapped.
     try:
         link = f.__dict__.get(_LINK_ATTR)
     except AttributeError:
@@ -653,10 +656,11 @@ def wrap(f: FunctionType, wrapper: Wrapper) -> WrappedFunction:
     # instead would keep it alive, and with it the link of that layer once it
     # is unwrapped (see _retire).
     innermost = f
-    inner_link = _get_link(innermost)
-    while inner_link is not None:
-        innermost = inner_link.wrapped
+    with _wrapped_lock:
         inner_link = _get_link(innermost)
+        while inner_link is not None:
+            innermost = inner_link.wrapped
+            inner_link = _get_link(innermost)
 
     flags = code.co_flags
     nargs = (
@@ -712,17 +716,19 @@ def _unwrap_method(f: Any) -> Any:
 
 def is_wrapped(f: FunctionType) -> bool:
     """Check if a function is wrapped with any wrapper."""
-    return _get_link(_unwrap_method(f)) is not None
+    with _wrapped_lock:
+        return _get_link(_unwrap_method(f)) is not None
 
 
 def is_wrapped_with(f: FunctionType, wrapper: Wrapper) -> bool:
     """Check if a function is wrapped with a specific wrapper."""
-    link = _get_link(_unwrap_method(f))
-    while link is not None:
-        if link.wrapper is wrapper or link.wrapper == wrapper:
-            return True
-        # This is not the correct wrapping layer. Try with the next one.
-        link = _get_link(link.wrapped)
+    with _wrapped_lock:
+        link = _get_link(_unwrap_method(f))
+        while link is not None:
+            if link.wrapper is wrapper or link.wrapper == wrapper:
+                return True
+            # This is not the correct wrapping layer. Try with the next one.
+            link = _get_link(link.wrapped)
     return False
 
 
@@ -759,16 +765,19 @@ def unwrap(wf: WrappedFunction, wrapper: Wrapper) -> FunctionType:
 
 
 def get_function_code(f: FunctionType) -> CodeType:
-    link = _get_link(f)
-    return (link.wrapped if link is not None else f).__code__
+    with _wrapped_lock:
+        link = _get_link(f)
+        return (link.wrapped if link is not None else f).__code__
 
 
 def set_function_code(f: FunctionType, code: CodeType) -> None:
-    link = _get_link(f)
-    (link.wrapped if link is not None else f).__code__ = code
+    with _wrapped_lock:
+        link = _get_link(f)
+        (link.wrapped if link is not None else f).__code__ = code
 
 
 def get_wrapped(f: FunctionType) -> Optional[FunctionType]:
     """Return the inner bytecode copy of *f* if it is wrapped, else None."""
-    link = _get_link(_unwrap_method(f))
-    return link.wrapped if link is not None else None
+    with _wrapped_lock:
+        link = _get_link(_unwrap_method(f))
+        return link.wrapped if link is not None else None
