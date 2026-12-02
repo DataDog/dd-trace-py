@@ -397,9 +397,6 @@ def test_stack_locations(tmp_path: Path) -> None:
     pprof_utils.assert_profile_has_sample(profile, samples=samples, expected_sample=expected_sample)
 
 
-# Known bug before Python 3.14: the sampler's frame and string caches are keyed by object address and never
-# invalidated, so a code object at a reused address is sampled with the freed one's name, filename and line. Code
-# created or reloaded at runtime, such as exec'd templates, is then charged to the wrong function.
 # When fixed, remove this comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(
     sys.version_info < (3, 14), strict=True, raises=(), reason="a reused code object address keeps the freed one's name"
