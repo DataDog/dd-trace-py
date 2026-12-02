@@ -1303,14 +1303,12 @@ def _count_sampled_allocations(tmp_path: Path, test_name: str, heap_sample_size:
     return sum(sample.value[alloc_samples_idx] for sample in profile.sample)
 
 
-# Known bug: heap_sample_size=0, which DD_PROFILING_HEAP_ENABLED=false gives and _memalloc.start() documents as
-# disabled, makes heap_tracker_t::next_sample_size_no_cpython() sample with a mean of 1 byte. Nearly every allocation
-# then walks the stack and locks the profile, so turning heap profiling off makes allocation-heavy code hundreds of
-# times slower.
-# When fixed, remove this comment and the marker.
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="heap_sample_size=0 samples almost every allocation")
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="next_sample_size_no_cpython() samples heap_sample_size=0 (disabled) with a 1-byte mean",
+)
 def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
-    """A heap sample size of 0 must not sample any allocation."""
     assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
 
 
