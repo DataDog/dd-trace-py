@@ -19,6 +19,7 @@ import traceback
 from typing import Any
 from typing import Callable
 from typing import Optional
+import weakref
 
 from ddtrace.internal import forksafe
 from ddtrace.internal import threads
@@ -38,6 +39,7 @@ class MainHubLogging:
     def __init__(self) -> None:
         self._threading_patched = False
         self._installed = False
+        self._patched: weakref.WeakSet[logging.Logger] = weakref.WeakSet()  # The loggers this install replaced.
         self._get_logger: Optional[Callable[..., logging.Logger]] = None
         self._hub_init: Optional[Callable[..., None]] = None
         self._gevent_hub: Any = None
@@ -147,7 +149,10 @@ class MainHubLogging:
         def _(mp_util: Any) -> None:
             # A multiprocessing child exits with os._exit once these finalizers have run, and skips atexit.
             if self._installed:
-                mp_util.register_after_fork(self, lambda m: mp_util.Finalize(m, m.flush_at_exit, exitpriority=0))
+                # Also now, for a process that is already a multiprocessing child, e.g. one patching in its initializer.
+                register = lambda m: mp_util.Finalize(m, m.flush_at_exit, exitpriority=0)  # noqa: E731
+                register(self)
+                mp_util.register_after_fork(self, register)
 
         # The single entry point that creates loggers, which also covers modules that call logging.getLogger directly.
         self._get_logger = get_logger = logging.Manager.getLogger
@@ -185,8 +190,9 @@ class MainHubLogging:
         self._get_logger = self._hub_init = self._gevent_hub = None
         forksafe.unregister(self._reset_after_fork)
         threads.exit_hooks.unregister_after_threads_stopped(self.flush_at_exit)
-        for logger in _loggers():
+        for logger in list(self._patched):
             _unpatch_logger(logger)
+        self._patched.clear()
         self.flush_at_exit()
 
     def _reset_after_fork(self) -> None:
@@ -221,6 +227,7 @@ class MainHubLogging:
 
         logger.handle = handle  # type: ignore[method-assign]
         logger.isEnabledFor = is_enabled_for  # type: ignore[method-assign]
+        self._patched.add(logger)
 
 
 def _is_ddtrace(name: str) -> bool:
