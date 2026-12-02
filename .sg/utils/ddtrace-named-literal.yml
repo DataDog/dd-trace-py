@@ -1,0 +1,13 @@
+id: ddtrace-named-literal
+language: rust
+rule:
+  any:
+    - kind: string_literal
+    - kind: raw_string_literal
+  # Match on the literal's own text (prefix, hashes and quotes included) rather
+  # than the string_content child: escape sequences split string_content into
+  # fragments, so a literal like "ddtrace\nx" would match its first fragment
+  # "ddtrace" as a false positive. Matching the node text keeps the intended
+  # semantics: the content is "ddtrace" (closing quote right after the name) or
+  # starts with "ddtrace.".
+  regex: '^(br|rb|b|r)?#*"ddtrace(\.|"|$)'

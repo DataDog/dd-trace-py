@@ -1,0 +1,84 @@
+id: native-no-ddtrace-literals
+snapshots:
+  ? |
+    #[mycrate(module = "ddtrace.internal")]
+    pub struct Bar;
+  : labels:
+    - source: '"ddtrace.internal"'
+      style: primary
+      start: 19
+      end: 37
+  ? |
+    #[pyclass(module = "ddtrace.internal.native._native", name = "ddtrace.a")]
+    pub struct Foo;
+  : labels:
+    - source: '"ddtrace.a"'
+      style: primary
+      start: 61
+      end: 72
+  ? |
+    intern!(py, "ddtrace.internal.core");
+  : labels:
+    - source: '"ddtrace.internal.core"'
+      style: primary
+      start: 12
+      end: 35
+  ? |
+    let name = "ddtrace";
+  : labels:
+    - source: '"ddtrace"'
+      style: primary
+      start: 11
+      end: 20
+  ? |
+    let name = "ddtrace.internal
+        .context_provider";
+  : labels:
+    - source: |-
+        "ddtrace.internal
+            .context_provider"
+      style: primary
+      start: 11
+      end: 51
+  ? |
+    let name = "ddtrace.internal.core";
+  : labels:
+    - source: '"ddtrace.internal.core"'
+      style: primary
+      start: 11
+      end: 34
+  ? |
+    let name = b"ddtrace.internal.core";
+  : labels:
+    - source: b"ddtrace.internal.core"
+      style: primary
+      start: 11
+      end: 35
+  ? |
+    let name = br#"ddtrace.internal._encoding"#;
+  : labels:
+    - source: br#"ddtrace.internal._encoding"#
+      style: primary
+      start: 11
+      end: 43
+  ? |
+    let name = r"ddtrace.context_provider.activate";
+  : labels:
+    - source: r"ddtrace.context_provider.activate"
+      style: primary
+      start: 11
+      end: 47
+  ? |
+    let name = r#"ddtrace.internal._encoding"#;
+  : labels:
+    - source: r#"ddtrace.internal._encoding"#
+      style: primary
+      start: 11
+      end: 42
+  ? |
+    let s = concat!("ddtrace.internal.", "core");
+  : labels:
+    - source: '"ddtrace.internal."'
+      style: primary
+      start: 16
+      end: 35

@@ -70,7 +70,10 @@ fn get_packb(py: Python<'_>) -> Option<&'static Py<PyAny>> {
     if let Some(f) = PACKB.get() {
         return Some(f);
     }
+    // grandfathered: the stacked packer-split PR #22136 replaces this with the sibling
+    // _msgpack import.
     let f = py
+        // ast-grep-ignore: native-no-ddtrace-literals
         .import("ddtrace.internal._encoding")
         .and_then(|m| m.getattr("packb"))
         .map(|a| a.unbind())
@@ -97,7 +100,8 @@ fn log_meta_struct_drop(reason: &str) {
 /// `span.finish()` on an application thread, so an error raised from here escapes into user code.
 fn pack_meta_struct_value(py: Python<'_>, obj: &Bound<'_, PyAny>) -> Option<Bytes> {
     let Some(packb) = get_packb(py) else {
-        log_meta_struct_drop("ddtrace.internal._encoding.packb is unavailable");
+        // grandfathered: names the packer that was unavailable; #22136 removes this site
+        log_meta_struct_drop("ddtrace.internal._encoding.packb is unavailable"); // ast-grep-ignore: native-no-ddtrace-literals
         return None;
     };
     let packed = match packb.call1(py, (obj,)) {

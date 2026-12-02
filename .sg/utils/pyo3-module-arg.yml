@@ -1,0 +1,23 @@
+id: pyo3-module-arg
+language: rust
+rule:
+  any:
+    - kind: string_literal
+    - kind: raw_string_literal
+  # The `module =` argument of a pyo3 attribute, e.g.
+  # #[pyclass(module = "ddtrace.internal.native._native")]. It declares the
+  # module a class is exposed in rather than a dependency, so its literal is
+  # exempt from native-no-ddtrace-literals.
+  # stopBy: end is load-bearing: the default (stopBy: neighbor) only inspects the
+  # immediate parent (the token_tree), so every module = literal would match.
+  # The follows chain (literal after `=` after `module`) also covers attributes
+  # split across lines.
+  inside:
+    kind: attribute
+    stopBy: end
+    regex: '^(pyo3::)?(pyclass|pymodule|pyo3)\b'
+  follows:
+    regex: '^=$'
+    follows:
+      kind: identifier
+      regex: '^module$'

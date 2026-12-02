@@ -1,0 +1,88 @@
+id: native-no-ddtrace-literals
+# Suppression directives are not applied to test snippets by `ast-grep test`,
+# so the inline `// ast-grep-ignore` behavior is not covered here: it is
+# exercised by `scripts/lint sg` against the grandfathered sites in
+# src/native (wire.rs, context_provider.rs).
+valid:
+  # A sibling module of the native package's own module — not a ddtrace path.
+  - |
+    let name = "_msgpack";
+  # Not a dotted ddtrace path, not a ddtrace module name.
+  - |
+    let pkg = "ddtrace-pkg";
+    let other = "notddtrace";
+    let middle = "other.ddtrace.internal";
+  # Escape sequences are not the start of a real ddtrace path: the content is
+  # "ddtrace<newline>x", not something starting with "ddtrace.".
+  - |
+    let s = "ddtrace\nx";
+  # format! builds a name from pieces; its first literal does not name a module.
+  - |
+    let s = format!("ddtrace-pkg-{}", name);
+  # Comments quote ddtrace paths freely — tree-sitter lexes them as comments,
+  # never as string literals.
+  - |
+    /// Native port of `ddtrace._trace.provider`, see
+    /// `ddtrace/internal/core/event_hub.py`.
+  # pyo3 `module =` declares the module a class is exposed in, not a
+  # dependency — exempt. Single-line attribute form.
+  - |
+    #[pyclass(module = "ddtrace.internal.native._native")]
+    pub struct Foo;
+  # Fully-qualified pyo3 attribute form.
+  - |
+    #[pyo3::pyclass(module = "ddtrace.internal.native._native")]
+    pub struct Foo;
+  # Multiline attribute form, including `module =` split from its literal.
+  - |
+    #[pyclass(
+        module =
+            "ddtrace.internal.native._native",
+        name = "Span",
+    )]
+    pub struct Foo;
+  # Raw module argument is equally exempt.
+  - |
+    #[pyclass(module = r#"ddtrace.internal.native._native"#)]
+    pub struct Foo;
+  - |
+    #[pymodule(module = "ddtrace.internal.native._native")]
+    pub struct M;
+invalid:
+  # Plain literal, exact module name "ddtrace".
+  - |
+    let name = "ddtrace";
+  # Plain dotted path.
+  - |
+    let name = "ddtrace.internal.core";
+  # Byte string.
+  - |
+    let name = b"ddtrace.internal.core";
+  # Raw string.
+  - |
+    let name = r"ddtrace.context_provider.activate";
+  # Hashed raw string.
+  - |
+    let name = r#"ddtrace.internal._encoding"#;
+  # Byte raw hashed string.
+  - |
+    let name = br#"ddtrace.internal._encoding"#;
+  # Multiline literal: content spans lines but still starts with "ddtrace.".
+  - |
+    let name = "ddtrace.internal
+        .context_provider";
+  # The literal is flagged wherever it appears — macro arguments included.
+  - |
+    intern!(py, "ddtrace.internal.core");
+  # concat! flags only the literal that names ddtrace (the first one).
+  - |
+    let s = concat!("ddtrace.internal.", "core");
+  # A ddtrace-named argument that is not the pyo3 module = declaration:
+  # name = after module = is still a flag, and so is a module = inside a
+  # non-pyo3 attribute.
+  - |
+    #[pyclass(module = "ddtrace.internal.native._native", name = "ddtrace.a")]
+    pub struct Foo;
+  - |
+    #[mycrate(module = "ddtrace.internal")]
+    pub struct Bar;
