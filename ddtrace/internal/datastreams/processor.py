@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import base64
 from collections import defaultdict
-from contextvars import ContextVar
 import copy
 from functools import partial
 import gzip
@@ -19,6 +18,7 @@ from ddtrace.internal import process_tags
 from ddtrace.internal.atexit import register_on_exit_signal
 from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
 from ddtrace.internal.native import DDSketch
+from ddtrace.internal.native._native import ExecutionContextVar
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._config import config
@@ -133,7 +133,7 @@ class DataStreamsProcessor(PeriodicService):
         self._hostname = compat.ensure_text(get_hostname())
         self._service = compat.ensure_text(config._get_service(DEFAULT_SERVICE_NAME))
         self._lock = Lock()
-        self._current_context: ContextVar[Optional[DataStreamsCtx]] = ContextVar(
+        self._current_context: ExecutionContextVar[Optional[DataStreamsCtx]] = ExecutionContextVar(
             "datastreams_current_context", default=None
         )
         self._schema_samplers: dict[str, SchemaSampler] = {}

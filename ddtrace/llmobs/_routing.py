@@ -11,11 +11,12 @@ This lives in its own leaf module so that _writer.py can resolve a destination w
 importing _llmobs.py, which would close an import cycle.
 """
 
-import contextvars
 import re
 from typing import Any
 from typing import NamedTuple
 from typing import Optional
+
+from ddtrace.internal.native._native import ExecutionContextVar
 
 
 # Keys of a normalized routing context. Defined here rather than in _constants so this stays a
@@ -49,7 +50,7 @@ class RoutingTarget(NamedTuple):
     site: Optional[str] = None
 
 
-_ROUTING_CONTEXTVAR: contextvars.ContextVar[Optional[RoutingContextType]] = contextvars.ContextVar(
+_ROUTING_CONTEXTVAR: "ExecutionContextVar[Optional[RoutingContextType]]" = ExecutionContextVar(
     "dd_llmobs_routing_context", default=None
 )
 

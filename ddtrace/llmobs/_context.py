@@ -1,19 +1,19 @@
-import contextvars
 from typing import Any
 from typing import Optional
 from typing import Union
 from typing import cast
 
-from ddtrace._trace.provider import DefaultContextProvider
 from ddtrace.ext import SpanTypes
 from ddtrace.internal.native._native import Context
+from ddtrace.internal.native._native import DefaultContextProvider
+from ddtrace.internal.native._native import ExecutionContextVar
 from ddtrace.internal.native._native import SpanData
 
 
 ContextTypeValue = Optional[Union[Context, SpanData]]
 
 
-_DD_LLMOBS_CONTEXTVAR: contextvars.ContextVar[ContextTypeValue] = contextvars.ContextVar(
+_DD_LLMOBS_CONTEXTVAR: "ExecutionContextVar[ContextTypeValue]" = ExecutionContextVar(
     "datadog_llmobs_contextvar",
     default=None,
 )

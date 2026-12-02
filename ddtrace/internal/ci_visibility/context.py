@@ -1,15 +1,15 @@
-import contextvars
 import typing as t
 
-from ddtrace._trace.provider import DefaultContextProvider
 from ddtrace.internal.native._native import Context
+from ddtrace.internal.native._native import DefaultContextProvider
+from ddtrace.internal.native._native import ExecutionContextVar
 from ddtrace.internal.native._native import SpanData
 
 
 ContextTypeValue = t.Optional[t.Union[Context, SpanData]]
 
 
-_DD_CI_CONTEXTVAR: contextvars.ContextVar[ContextTypeValue] = contextvars.ContextVar(
+_DD_CI_CONTEXTVAR: "ExecutionContextVar[ContextTypeValue]" = ExecutionContextVar(
     "datadog_civisibility_contextvar",
     default=None,
 )

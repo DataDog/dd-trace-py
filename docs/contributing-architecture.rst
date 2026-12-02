@@ -364,8 +364,15 @@ the independence of Core operation exit and native span activation. Explicit
 Both operations retain CPython token ownership and single-use checks.
 
 A copied Python execution context shares an immutable binding until a write.
-Mutable operation records remain shared under the same conditions as before;
-this refactor does not make their data dictionaries immutable. Baggage and span
-events remain owned by their existing tracing objects. Thread and greenlet
-handoffs continue to select the same product propagation values as before;
-consolidating storage does not implicitly transfer request objects or live spans.
+Mutable operation records can be shared between copied contexts; their data
+dictionaries are not immutable. Baggage and span events are owned by tracing
+objects. Thread and greenlet handoffs select product propagation values
+explicitly; capturing trace identity does not implicitly transfer request objects
+or live spans.
+
+The built-in APM, CI Visibility, LLM Observability, LLM routing, and Data Streams
+context providers use independent projections of the shared execution binding.
+Projection objects support get, set, and reset.
+Custom context providers retain ownership of their storage and activation hooks.
+Auxiliary coverage, suppression, and security flags are separate controls rather
+than active context providers and are outside this storage migration.
