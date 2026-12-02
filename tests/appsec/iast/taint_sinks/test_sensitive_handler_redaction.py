@@ -230,7 +230,7 @@ class TestRangeRedactionEdgeCases:
                     {"value": "ret"},
                 ],
             ),
-            # Transformed taint whose sensitive slice appears past len(part_value) in source.value.
+            # The pattern uses the matching chunk's offset in the source, not its offset in the evidence.
             (
                 "xy!",
                 [{"start": 0, "end": 1}, {"start": 1, "end": 2}],
@@ -266,7 +266,7 @@ class TestRangeRedactionEdgeCases:
         src = _make_source(name="q", value=source_value)
         sensitive_copy = copy.deepcopy(sensitive)
         tainted_ranges = [{"start": s, "end": e, "source": src} for s, e in tainted]
-        tainted_copy = list(tainted_ranges)
+        tainted_copy = [r.copy() for r in tainted_ranges]
         result = handler.to_redacted_json(evidence, sensitive, tainted_ranges, [src] if tainted else [])
 
         assert sensitive == sensitive_copy
@@ -323,6 +323,19 @@ class TestRangeRedactionEdgeCases:
 
         assert all(p.get("source") != -1 for p in result["redacted_value_parts"])
         assert "abc" not in "".join(p["value"] for p in result["redacted_value_parts"] if "value" in p)
+
+    def test_unresolved_range_takes_precedence_over_known_range(self) -> None:
+        known = _make_source(name="first", value="abc")
+        unknown = _make_source(name="second", value="b")
+        ranges = [{"start": 0, "end": 3, "source": known}, {"start": 1, "end": 2, "source": unknown}]
+
+        result = SensitiveHandler().to_redacted_json("abc", [], ranges, [known])
+
+        assert result["redacted_value_parts"] == [
+            {"value": "a", "source": 0},
+            {"redacted": True},
+            {"value": "c", "source": 0},
+        ]
 
     def test_same_name_conflicting_value_does_not_misresolve(self):
         handler = SensitiveHandler()
