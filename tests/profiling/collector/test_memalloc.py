@@ -1231,11 +1231,7 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
         _memalloc.stop()
 
 
-# Known bug: memalloc_stop() sets g_saved_alloc_pub to NULL, and tracemalloc.stop() then reinstalls memalloc's hook,
-# which tracemalloc.start() had saved. From then on every allocation returns NULL and every free is dropped: all Python
-# code raises MemoryError and the process cannot recover.
-# When fixed, remove this comment and the marker, and make exit 78 fail the test.
-@pytest.mark.xfail(strict=True, raises=(), reason="hooks reinstalled after _memalloc.stop() fail every allocation")
+@pytest.mark.xfail(strict=True, raises=(), reason="memalloc_stop() nulls g_saved_alloc_pub, so the hooks tracemalloc.stop() reinstalls fail every allocation")
 @pytest.mark.subprocess(err=None)
 def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
     import os
