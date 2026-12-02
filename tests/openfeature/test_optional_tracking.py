@@ -294,6 +294,11 @@ def test_configuration_identity_controls_exposure_deduplication(writers):
         value.set_configuration(refreshed)
         assert client.get_boolean_value("test-flag", False, context) is True
         exposure.return_value.enqueue.assert_called_once()
+        with pytest.raises(ValueError):
+            value.set_configuration(configuration_from_string("private-invalid"))
+        assert value.get_configuration() is refreshed
+        assert client.get_boolean_value("test-flag", False, context) is True
+        exposure.return_value.enqueue.assert_called_once()
         changed = replace(original, rules=replace(original.rules, _identity="different-semantic-rules"))
         value.set_configuration(changed)
         assert client.get_boolean_value("test-flag", False, context) is True
