@@ -413,14 +413,13 @@ def test_unpatch_then_patch_with_tracer_installed_on_top() -> None:
     not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
-# Known bug: Greenlet.join, joinall and wait call link_greenlets without checking that the greenlet is still tracked,
-# so joining a finished greenlet leaves parent links that are never removed. The maps grow with every such join, and
-# the joining greenlet counts as a parent, so its own stacks are no longer sampled.
-# When fixed, remove this comment and the marker, and make the xfail below an assert.
-@pytest.mark.xfail(strict=True, raises=(), reason="joining a finished greenlet leaves its parent link behind")
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="join, joinall and wait link finished greenlets, and those parent links are never removed",
+)
 @pytest.mark.subprocess(out=None, err=None)
 def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
-    """Joining greenlets that have already finished must not leave parent links behind."""
     import gevent.monkey
 
     gevent.monkey.patch_all()
