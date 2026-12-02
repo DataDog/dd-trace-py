@@ -549,6 +549,17 @@ def test_forward_remote_last_dd_parent_id(last_parent_id: str, expected_p: str) 
     assert headers["tracestate"] == f"dd={expected_p}s:2,vendor=ok"
 
 
+@pytest.mark.parametrize("metadata", [{}, {LAST_DD_PARENT_ID_KEY: "unknown"}])
+def test_forward_remote_parent_preserves_passthrough_tracestate(metadata: dict[str, str]) -> None:
+    tracestate = "dd=p:0a;o:test,vendor=ok"
+    context = Context(trace_id=1, span_id=2, meta={W3C_TRACESTATE_KEY: tracestate, **metadata})
+
+    headers = {}
+    _TraceContext._inject(context, headers)
+
+    assert headers["tracestate"] == tracestate
+
+
 def test_extract_unicode(tracer):  # noqa: F811
     """
     When input data is unicode

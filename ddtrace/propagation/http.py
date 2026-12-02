@@ -902,7 +902,7 @@ class _TraceContext:
                 # Datadog Span is active, so the current span_id is the last datadog span_id
                 tracestate = w3c_tracestate_add_p(tracestate, span_context.span_id or 0)
             else:
-                # Keep the raw last-parent tag on extraction, but only forward a valid span ID.
+                # Validate the stored ID before adding it; leave passthrough tracestate intact otherwise.
                 last_parent_id = span_context._meta.get(LAST_DD_PARENT_ID_KEY)
                 if isinstance(last_parent_id, str) and _LAST_DD_PARENT_ID_HEX_REGEX.fullmatch(last_parent_id):
                     tracestate = w3c_tracestate_add_p(tracestate, int(last_parent_id, 16))
