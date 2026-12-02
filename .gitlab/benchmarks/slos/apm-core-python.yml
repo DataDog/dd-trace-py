@@ -304,14 +304,14 @@ experiments:
             thresholds:
               - execution_time < 10000 ms
           # Milliseconds per completed 10-span trace: root finish, trace processing and enqueue.
-          # These limits carry over from direct writer timings to keep the gate in place.
-          # Recalibrate using bare-metal CI measurements for the new timed operation, not local timings.
+          # Calibrated from the first bare-metal CI run of this operation (~63/78/101 µs observed
+          # per config): ~50% headroom over the observed ceilings to absorb run-to-run variance.
           - name: tracebuffer-finish
             thresholds:
-              - execution_time < 0.02 ms
+              - execution_time < 0.10 ms
           - name: tracebuffer-finish-meta-struct
             thresholds:
-              - execution_time < 0.03 ms
+              - execution_time < 0.12 ms
           - name: tracebuffer-finish-many-meta-structs
             thresholds:
-              - execution_time < 0.07 ms
+              - execution_time < 0.15 ms
