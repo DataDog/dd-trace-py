@@ -9,11 +9,13 @@
 # ///
 """Revert the bumped test locks of packages whose CI suites failed.
 
-usage: <failed CI job names, one per line> | scripts/drop_failed_bumps.py [--base origin/main]
+usage: <"STATE<TAB>check name" lines> | scripts/drop_failed_bumps.py [--base origin/main]
 
-A job name like "dd-gitlab/contrib/fastapi 1/2" is the suite "contrib::fastapi". Every integration with a bumped
+A check name like "dd-gitlab/contrib/fastapi 1/2" is the suite "contrib::fastapi". Every integration with a bumped
 environment (lock changed relative to --base) in a failed suite is a failed bump; the locks of every environment of
 that integration, in any suite, are restored to --base. Prints the dropped integration names.
+Exits with status 75, changing nothing, while a suite check is still pending. Other checks (manual or allow_failure
+jobs, the merge gate) are ignored, so they cannot hold the drop back forever.
 Run scripts/integration_registry/update_and_format_registry.py afterwards to regenerate the registry files.
 """
 
@@ -24,6 +26,9 @@ import subprocess
 import sys
 
 
+FAILED = {"FAILURE", "ERROR", "TIMED_OUT"}
+PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS"}
+EXIT_PENDING = 75
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -45,14 +50,14 @@ def main() -> None:
     suite_by_job = {"/".join(suite_job(suite)): suite for suite in suites}
     failed_suites = set()
     for line in sys.stdin:
-        job = re.sub(r"^dd-gitlab/| \d+/\d+$", "", line.strip())
-        if job in suite_by_job:
-            failed_suites.add(suite_by_job[job])
-        elif line.startswith("dd-gitlab/") and job != "default-pipeline":
-            print(
-                f"::warning::failed check {line.strip()!r} matches no suite; its package is not dropped",
-                file=sys.stderr,
-            )
+        state, _, name = line.rstrip("\n").partition("\t")
+        suite = suite_by_job.get(re.sub(r"^dd-gitlab/| \d+/\d+$", "", name))
+        if state in PENDING and suite:
+            sys.exit(EXIT_PENDING)
+        if state in FAILED and suite:
+            failed_suites.add(suite)
+        elif state in FAILED and name.startswith("dd-gitlab/") and name != "dd-gitlab/default-pipeline":
+            print(f"::warning::failed check {name!r} matches no suite; its package is not dropped", file=sys.stderr)
 
     changed = set(git("diff", "--name-only", base, "--", str(LOCK_ROOT)).split())
     environments = [environment for matrix in suites.values() for environment in matrix]

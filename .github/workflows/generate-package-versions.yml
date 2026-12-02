@@ -128,10 +128,10 @@ jobs:
             # Restore the batch PR's files, then revert the locks of packages whose CI suites failed.
             pr=$(gh pr view "$BATCH_BRANCH" --json number,state,statusCheckRollup) || exit 0
             [[ "$(jq -r .state <<<"$pr")" == "OPEN" ]] || exit 0
-            # Wait until every GitLab check has finished (other checks, like the merge gate, can stay pending).
-            jq -e '.statusCheckRollup | any(.[]; ((.name // .context) | startswith("dd-gitlab/")) and ((.status // "COMPLETED") != "COMPLETED" or ((.state // "") | IN("PENDING", "EXPECTED"))))' <<<"$pr" >/dev/null && exit 0
-            failed=$(jq -r '.statusCheckRollup[] | select((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT")) | (.name // .context)' <<<"$pr")
-            [[ -z "$failed" ]] && exit 0
+            # One "STATE<TAB>name" line per GitLab check. The script waits (status 75) only for pending suite
+            # jobs, so manual or allow_failure jobs that never finish cannot stall the drop.
+            checks=$(jq -r '.statusCheckRollup[] | (.name // .context) as $name | select($name | startswith("dd-gitlab/")) | [(if .context then .state elif .status == "COMPLETED" then .conclusion else "PENDING" end), $name] | @tsv' <<<"$pr")
+            [[ -n "$checks" ]] || exit 0
             # The batch PR must still be based on the current main, or restoring its files would revert main's changes.
             [[ "$(gh api "repos/$GH_REPO/compare/main...$BATCH_BRANCH" --jq .merge_base_commit.sha)" == "$(git rev-parse HEAD)" ]] || exit 0
             git fetch --depth=1 origin "$BATCH_BRANCH"
@@ -139,8 +139,9 @@ jobs:
               while IFS=$'\t' read -r status path; do
                 if [[ "$status" == "removed" ]]; then git rm -q -- "$path"; else git restore --source=FETCH_HEAD --staged --worktree -- "$path"; fi
               done
-            dropped=$(scripts/drop_failed_bumps.py --base HEAD <<<"$failed" | tr '\n' ' ')
-            echo "dropped=$dropped" >> "$GITHUB_OUTPUT"
+            dropped=$(scripts/drop_failed_bumps.py --base HEAD <<<"$checks") || exit 0
+            [[ -n "$dropped" ]] || exit 0
+            echo "dropped=$(tr '\n' ' ' <<<"$dropped")" >> "$GITHUB_OUTPUT"
           else
             # Skip packages that already have their own open bump PR.
             names=
@@ -236,7 +237,16 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       actions: write
+      pull-requests: write
     steps:
+      - name: Close the batch PR when every package was dropped
+        if: needs.update-test-locks.outputs.changed != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh pr close upgrade-latest-all-versions --comment "Every package in this batch failed CI and was split into its own PR."
+
       - name: Dispatch update-package-version
         env:
           GH_TOKEN: ${{ github.token }}
