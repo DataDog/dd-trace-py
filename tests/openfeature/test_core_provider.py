@@ -1,11 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 from openfeature import api
 from openfeature.evaluation_context import EvaluationContext
+from openfeature.event import ProviderEvent
 from openfeature.exception import ErrorCode
 from openfeature.provider import ProviderStatus
 import pytest
@@ -86,13 +88,46 @@ def test_async_resolution_uses_the_same_local_snapshot():
 @pytest.mark.parametrize(
     "wire", ["private-invalid", '{"version":999}', '{"version":1}', '{"version":1,"rules":{"response":"Cg=="}}']
 )
-def test_invalid_replacement_keeps_last_configuration(wire):
+def test_invalid_replacement_keeps_last_configuration(wire, monkeypatch):
     value = provider()
     before = value.get_configuration()
-    with pytest.raises(ValueError):
-        value.set_configuration(configuration_from_string(wire))
-    assert value.get_configuration() is before
-    assert value.resolve_boolean_details("test-flag", False, US).value is True
+    register = getattr(api, "set_provider_and_wait", api.set_provider)
+    register(value, domain="portable-rejected-replacement")
+    client = api.get_client("portable-rejected-replacement")
+    errors = Mock()
+    observed = []
+    published = Event()
+    emitted_errors = Mock(wraps=value.emit_provider_error)
+    emitted_changes = Mock(wraps=value.emit_provider_configuration_changed)
+    monkeypatch.setattr(value, "emit_provider_error", emitted_errors)
+    monkeypatch.setattr(value, "emit_provider_configuration_changed", emitted_changes)
+
+    def on_change(_):
+        observed.append(client.get_boolean_value("test-flag", True, US))
+        published.set()
+
+    client.add_handler(ProviderEvent.PROVIDER_ERROR, errors)
+    client.add_handler(ProviderEvent.PROVIDER_CONFIGURATION_CHANGED, on_change)
+    try:
+        with pytest.raises(ValueError):
+            value.set_configuration(configuration_from_string(wire))
+        assert value.get_configuration() is before
+        assert client.get_provider_status() == ProviderStatus.READY
+        assert client.get_boolean_value("test-flag", False, US) is True
+        errors.assert_not_called()
+        emitted_errors.assert_not_called()
+        emitted_changes.assert_not_called()
+        assert observed == []
+
+        value.set_configuration(provider("replacement").get_configuration())
+        assert published.wait(2), "Configuration-changed handler was not called"
+        assert client.get_provider_status() == ProviderStatus.READY
+        assert observed == [False]
+        errors.assert_not_called()
+        emitted_errors.assert_not_called()
+        emitted_changes.assert_called_once()
+    finally:
+        api.shutdown()
 
 
 def test_evaluation_errors_are_typed_and_sanitized():
