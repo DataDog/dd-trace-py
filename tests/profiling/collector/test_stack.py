@@ -769,7 +769,6 @@ def test_thread_spanning_restart_with_wrapper_is_unregistered() -> None:
     assert [c.args for c in unregister_thread.call_args_list if c.args == (t.ident,)] == [(t.ident,)]
 
 
-# When fixed, remove this comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(
     strict=True,
     raises=(),
