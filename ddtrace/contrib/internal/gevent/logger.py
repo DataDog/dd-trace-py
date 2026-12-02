@@ -22,7 +22,7 @@ from typing import Optional
 
 from ddtrace.internal import forksafe
 from ddtrace.internal import threads
-from ddtrace.internal.locks import Lock
+from ddtrace.internal.locks import RLock
 from ddtrace.internal.module import ModuleWatchdog
 
 
@@ -49,7 +49,8 @@ class MainHubLogging:
         """
         self._pid = os.getpid()
         self._main_thread_ident = get_ident()
-        self._lock = Lock()
+        # Reentrant, since a finalizer that logs can run while the lock is held, e.g. when allocating the queue entry.
+        self._lock = RLock()
         self._records: SimpleQueue[tuple[logging.Logger, logging.LogRecord]] = SimpleQueue()
         self._draining = False
         self._hub: Any = None
@@ -79,7 +80,10 @@ class MainHubLogging:
         if os.getpid() != self._pid:
             return False  # In a fork child before reset: the lock and the hub belong to the parent.
         # Keep the arguments as logged, since the caller might change them before the record is handled.
-        record.args = copy.copy(record.args)
+        try:
+            record.args = copy.copy(record.args)
+        except TypeError:
+            pass  # Not copyable, e.g. a mappingproxy: keep the original.
         with self._lock:
             hub, spawn_raw = self._hub, self._spawn_raw
             if hub is None or self._records.qsize() >= self.max_records:

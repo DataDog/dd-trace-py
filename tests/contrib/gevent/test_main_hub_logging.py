@@ -950,3 +950,86 @@ def test_fork_while_restart_timer_logs_and_greenlet_holds_handler_lock():
     worker.stop()
     worker.join()
     faulthandler.cancel_dump_traceback_later()
+
+
+@pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
+def test_logging_while_holding_the_queue_lock_does_not_deadlock():
+    import gevent.monkey
+
+    import ddtrace.auto  # noqa:F401
+
+    gevent.monkey.patch_all()
+
+    import logging
+
+    import gevent
+    import gevent.event
+
+    from ddtrace.internal import threads
+
+    records = []
+    drained = gevent.event.Event()
+
+    class ListHandler(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+            drained.set()
+
+    threads.log.addHandler(ListHandler())
+    gevent.sleep(0)
+
+    def target():
+        # As a finalizer that logs, run by the garbage collector while the lock is held.
+        lock = gevent.__datadog_main_hub_logging._lock
+        with lock:
+            threads.log.warning("logged by a finalizer")
+
+    thread = threads.Thread(target=target, name="test-logger")
+    thread.start()
+    thread.join()
+
+    assert drained.wait(timeout=10), records
+    assert records == ["logged by a finalizer"], records
+
+
+@pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
+def test_arguments_that_cannot_be_copied_are_kept():
+    import gevent.monkey
+
+    import ddtrace.auto  # noqa:F401
+
+    gevent.monkey.patch_all()
+
+    import logging
+    from types import MappingProxyType
+
+    import gevent
+    import gevent.event
+
+    from ddtrace.internal import threads
+
+    records = []
+    drained = gevent.event.Event()
+
+    class ListHandler(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+            drained.set()
+
+    threads.log.addHandler(ListHandler())
+    gevent.sleep(0)
+    failure = []
+
+    def target():
+        try:
+            threads.log.warning("value=%(value)s", MappingProxyType({"value": 42}))
+        except Exception as e:
+            failure.append(e)
+
+    thread = threads.Thread(target=target, name="test-logger")
+    thread.start()
+    thread.join()
+
+    assert not failure, failure
+    assert drained.wait(timeout=10), records
+    assert records == ["value=42"], records
