@@ -799,8 +799,7 @@ def test_thread_running_before_start_is_unregistered() -> None:
                 release.set()
                 t.join()
 
-    # The native thread registry is not observable from Python, so this checks the calls into it. A fix that prunes
-    # exited threads natively should check the sampler's state instead.
+    # The native thread registry is not visible from Python, so check the calls into it.
     registered = [c.args[0] for c in register_thread.call_args_list].count(t.ident)
     unregistered = [c.args for c in unregister_thread.call_args_list].count((t.ident,))
     assert registered == 1, f"registered {registered} time(s)"
