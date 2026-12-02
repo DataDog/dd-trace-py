@@ -720,16 +720,31 @@ def is_wrapped(f: FunctionType) -> bool:
         return _get_link(_unwrap_method(f)) is not None
 
 
+def _layers(f: Any) -> list[tuple[FunctionType, _WrappingLink]]:
+    """Return the wrapping layers of f, outermost first, as (holder, link) pairs.
+
+    The caller holds _wrapped_lock.
+    """
+    layers = []
+    link = _get_link(f)
+    while link is not None:
+        layers.append((f, link))
+        f = link.wrapped
+        link = _get_link(f)
+    return layers
+
+
+def _is_wrapper(candidate: Wrapper, wrapper: Wrapper) -> bool:
+    # Wrappers are compared outside _wrapped_lock: a callable object may define
+    # __eq__ in terms of wrapping functions, which would deadlock on the lock.
+    return candidate is wrapper or candidate == wrapper
+
+
 def is_wrapped_with(f: FunctionType, wrapper: Wrapper) -> bool:
     """Check if a function is wrapped with a specific wrapper."""
     with _wrapped_lock:
-        link = _get_link(_unwrap_method(f))
-        while link is not None:
-            if link.wrapper is wrapper or link.wrapper == wrapper:
-                return True
-            # This is not the correct wrapping layer. Try with the next one.
-            link = _get_link(link.wrapped)
-    return False
+        layers = _layers(_unwrap_method(f))
+    return any(_is_wrapper(link.wrapper, wrapper) for _, link in layers)
 
 
 def unwrap(wf: WrappedFunction, wrapper: Wrapper) -> FunctionType:
@@ -745,29 +760,34 @@ def unwrap(wf: WrappedFunction, wrapper: Wrapper) -> FunctionType:
     # find the layer that needs to be removed we move the next one over it, so
     # that the function at the deletion site takes over the tail.
     f = cast(FunctionType, wf)
-    holder = f
-    with _wrapped_lock:
-        link = _get_link(holder)
-        while link is not None and not (link.wrapper is wrapper or link.wrapper == wrapper):
-            holder = link.wrapped
-            link = _get_link(holder)
+    while True:
+        with _wrapped_lock:
+            layers = _layers(f)
 
-        if link is None:
+        for holder, link in layers:
+            if _is_wrapper(link.wrapper, wrapper):
+                break
+        else:
             # The function is not wrapped with wrapper so we return it as is.
             return f
 
         # The code swap and link update must be atomic: two concurrent unwrap
-        # calls on the same function and wrapper must not both succeed.
-        inner = link.wrapped
-        _retire(holder, holder.__code__, link)
-        holder.__code__ = inner.__code__
-        _set_link(holder, _get_link(inner))
+        # calls on the same function and wrapper must not both succeed. The
+        # layer was matched outside the lock, so check that it is still in
+        # place, and look again if the layers changed in the meantime.
+        with _wrapped_lock:
+            if _get_link(holder) is not link:
+                continue
+            inner = link.wrapped
+            _retire(holder, holder.__code__, link)
+            holder.__code__ = inner.__code__
+            _set_link(holder, _get_link(inner))
 
-    # The function the layer was removed from: f for the outermost layer, the
-    # inner copy of the layer above it otherwise. Calling it runs only the
-    # layers that were below the removed one (e.g. the lazy context trampoline
-    # calls it to proceed with the call it is serving).
-    return holder
+        # The function the layer was removed from: f for the outermost layer,
+        # the inner copy of the layer above it otherwise. Calling it runs only
+        # the layers that were below the removed one (e.g. the lazy context
+        # trampoline calls it to proceed with the call it is serving).
+        return holder
 
 
 def get_function_code(f: FunctionType) -> CodeType:

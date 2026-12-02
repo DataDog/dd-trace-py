@@ -1042,6 +1042,38 @@ def test_lazy_wrapping_context_under_outer_layer_runs_outer_once():
     assert calls == [(1,), (2,)]
 
 
+def test_wrapper_equality_may_use_wrapping():
+    """Wrappers are compared without holding the wrapping lock."""
+
+    def g():
+        return 1
+
+    class Wrapper:
+        def __call__(self, w, args, kwargs):
+            return w(*args, **kwargs)
+
+        def __eq__(self, other):
+            # Re-entering the wrapping API would deadlock if the lock was held.
+            is_wrapped(g)
+            return self is other
+
+        __hash__ = object.__hash__
+
+    def f():
+        return 42
+
+    first, second = Wrapper(), Wrapper()
+    wrap(f, first)
+    wrap(f, second)
+
+    assert is_wrapped_with(f, first)
+    assert unwrap(f, first) is get_wrapped(f)
+    assert not is_wrapped_with(f, first)
+    assert unwrap(f, second) is f
+    assert f() == 42
+    assert not is_wrapped(f)
+
+
 def test_wrapped_copy_outlives_original_multiple_layers():
     """With several layers, the fallback runs the original code without any wrapper."""
 
