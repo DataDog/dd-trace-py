@@ -14,7 +14,7 @@ import sys
 # Format: "filepath:line" to exclude a specific line in a file
 EXCEPTIONS = {
     # only constant message can be log.error()
-    "ddtrace/internal/telemetry/logging.py:21",
+    "ddtrace/internal/telemetry/logging.py:25",
     # log.exception calls use constant messages
     "ddtrace/contrib/internal/aws_lambda/patch.py:34",
     # log.error in _probe/registry.py ends up with a log.debug()
