@@ -17,8 +17,7 @@ rule:
 note: |
   Package split: the native extension is built as a standalone package and
   must not import Python modules. Python registers the callables native needs
-  (e.g. `Context._register_tracestate_helpers`), or native imports a sibling
-  module of its own package (e.g. `_msgpack`) -- never a ddtrace path.
+  instead (e.g. `Context._register_tracestate_helpers`).
 
   The ban is on the import call itself, not on the module name, so names
   computed at runtime are caught too, and no pyo3 `module = "..."` exemption
@@ -30,6 +29,10 @@ note: |
 
       // justification: why this import stays
       // ast-grep-ignore: native-no-python-imports
+      py.import("ddtrace.x")?;
+
+  or, trailing the code it exempts:
+
       py.import("ddtrace.x")?; // ast-grep-ignore: native-no-python-imports
 
   A standalone directive suppresses the line directly below it; a directive
