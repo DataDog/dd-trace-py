@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    profiling: When ``DD_PROFILING_GC_TIME_ENABLED=true``, profiles also count
+    explicit ``gc.collect()`` calls.
