@@ -1,3 +1,4 @@
+import logging
 from typing import Optional
 from unittest import mock
 
@@ -975,3 +976,100 @@ def test_sampling_assertions_skip_unspecified_metrics() -> None:
         span._set_attribute(key, 1)
     assert_sampling_decision_tags(span)
     assert_sampling_decision_tags(span, agent=None, limit=None, rule=None, sampling_priority=None)
+
+
+@pytest.mark.parametrize(
+    "rule_service,expect_agent_sampler",
+    [
+        ("other-service", True),
+        ("my-service", False),
+    ],
+)
+def test_datadog_sampler_debug_logging_guarded(
+    caplog: pytest.LogCaptureFixture,
+    rule_service: str,
+    expect_agent_sampler: bool,
+) -> None:
+    class _SpySamplingRule(SamplingRule):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.format_calls = 0
+
+        def __repr__(self) -> str:
+            self.format_calls += 1
+            return super().__repr__()
+
+        def __str__(self) -> str:
+            self.format_calls += 1
+            return super().__repr__()
+
+    class _SpyRateSampler(RateSampler):
+        def __init__(self, *args, **kwargs) -> None:
+            super().__init__(*args, **kwargs)
+            self.format_calls = 0
+
+        def __repr__(self) -> str:
+            self.format_calls += 1
+            return super().__repr__()
+
+        def __str__(self) -> str:
+            self.format_calls += 1
+            return super().__repr__()
+
+    rule = _SpySamplingRule(sample_rate=1.0, service=rule_service)
+    agent_sampler = _SpyRateSampler(sample_rate=1.0)
+    sampler = DatadogSampler(rules=[rule], rate_limit=-1)
+    sampler._agent_based_samplers[DatadogSampler._default_key] = agent_sampler
+    rule.format_calls = 0
+    agent_sampler.format_calls = 0
+
+    span_disabled = Span(name="test.span", service="my-service", trace_id=12345)
+    span_enabled = Span(name="test.span", service="my-service", trace_id=12345)
+
+    logger_name = "ddtrace._trace.sampler"
+    with caplog.at_level(logging.INFO, logger=logger_name):
+        caplog.clear()
+        decision_disabled = sampler.sample_or_discard(span_disabled)
+
+    assert rule.format_calls == 0
+    assert agent_sampler.format_calls == 0
+    assert not [r for r in caplog.records if r.name == logger_name]
+
+    with caplog.at_level(logging.DEBUG, logger=logger_name):
+        caplog.clear()
+        decision_enabled = sampler.sample_or_discard(span_enabled)
+
+    assert rule.format_calls > 0
+    if expect_agent_sampler:
+        assert agent_sampler.format_calls > 0
+    else:
+        assert agent_sampler.format_calls == 0
+
+    sampler_records = [r for r in caplog.records if r.name == logger_name]
+    assert len(sampler_records) == 1
+    assert "Sampling decision applied to" in sampler_records[0].message
+    assert "SamplingRule(" in sampler_records[0].message
+    if expect_agent_sampler:
+        assert "RateSampler(" in sampler_records[0].message
+
+    assert decision_disabled == decision_enabled == (True, False)
+    assert span_disabled.context.sampling_priority == span_enabled.context.sampling_priority
+    assert span_disabled.get_tags() == span_enabled.get_tags()
+    assert span_disabled.get_metrics() == span_enabled.get_metrics()
+    assert span_disabled.context._meta == span_enabled.context._meta
+
+    if expect_agent_sampler:
+        assert span_disabled.context.sampling_priority == AUTO_KEEP
+        assert_sampling_decision_tags(
+            span_disabled,
+            agent=1.0,
+            trace_tag=f"-{SamplingMechanism.AGENT_RATE_BY_SERVICE}",
+        )
+    else:
+        assert span_disabled.context.sampling_priority == USER_KEEP
+        assert_sampling_decision_tags(
+            span_disabled,
+            rule=1.0,
+            limit=1.0,
+            trace_tag=f"-{SamplingMechanism.LOCAL_USER_TRACE_SAMPLING_RULE}",
+        )
