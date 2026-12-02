@@ -1238,7 +1238,6 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
 @pytest.mark.xfail(strict=True, raises=(), reason="hooks reinstalled after _memalloc.stop() fail every allocation")
 @pytest.mark.subprocess(err=None)
 def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
-    """Allocations must keep working after tracemalloc reinstalls memalloc's stopped hooks."""
     import os
     import tracemalloc
 
