@@ -28,9 +28,9 @@ def _write(root: pathlib.Path, name: str, source: str) -> None:
     path.write_text(textwrap.dedent(source), encoding="utf-8")
 
 
-def _collect(root: pathlib.Path) -> dict[object, tuple[int, str]]:
+def _collect(root: pathlib.Path) -> list[tuple[object, int, str]]:
     regexes, _ = _MODULE.collect_regexes(root, ["pkg"])
-    return {regex.pattern: (regex.flags, regex.mode) for regex in regexes}
+    return sorted((regex.pattern, regex.flags, regex.mode) for regex in regexes if isinstance(regex.pattern, str))
 
 
 def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
@@ -39,30 +39,56 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         "pkg/patterns.py",
         """
         import re
+        import re as regex
+        from re import compile as build
+        from re import IGNORECASE
 
         WORD = r"[a-z]+"
         NAMES = ("a.b", "c")
+        PAIRS = (("&", "&amp;"), ("<", "&lt;"))
         CONCATENATED = re.compile(WORD + r"\\d", re.I | re.M)
         FORMATTED = re.compile(f"^{WORD}$")
         JOINED = re.compile("|".join(["x", "y"]))
         ESCAPED = re.compile("|".join(map(re.escape, NAMES)))
-        BYTES = re.compile(b"[0-9]+", flags=re.ASCII)
+        UNPACKED = re.compile("|".join(re.escape(old) for old, _ in PAIRS))
+        METHOD = re.compile("{}+".format("f"))
+        PERCENT = re.compile("%s+" % "g")
+        ALIASED = regex.compile("h+")
+        IMPORTED = build("i+", IGNORECASE)
         COMPILED = [re.compile(p) for p in ("u+", "v+")]
+        for loop_pattern in ("w+", "z+"):
+            re.compile(loop_pattern)
         """,
     )
 
-    assert _collect(tmp_path) == {
-        r"[a-z]+\d": (re.I | re.M, "finditer"),
-        "^[a-z]+$": (0, "finditer"),
-        "x|y": (0, "finditer"),
-        r"a\.b|c": (0, "finditer"),
-        b"[0-9]+": (re.ASCII, "finditer"),
-        "u+": (0, "finditer"),
-        "v+": (0, "finditer"),
-    }
+    assert _collect(tmp_path) == sorted(
+        [
+            (r"[a-z]+\d", re.I | re.M, "finditer"),
+            ("^[a-z]+$", 0, "finditer"),
+            ("x|y", 0, "finditer"),
+            (r"a\.b|c", 0, "finditer"),
+            (r"\&|<", 0, "finditer"),
+            ("f+", 0, "finditer"),
+            ("g+", 0, "finditer"),
+            ("h+", 0, "finditer"),
+            ("i+", re.I, "finditer"),
+            ("u+", 0, "finditer"),
+            ("v+", 0, "finditer"),
+            ("w+", 0, "finditer"),
+            ("z+", 0, "finditer"),
+        ]
+    )
 
 
-def test_times_a_regex_with_the_costliest_method_it_is_called_with(tmp_path: pathlib.Path) -> None:
+def test_resolves_bytes_patterns(tmp_path: pathlib.Path) -> None:
+    _write(tmp_path, "pkg/raw.py", 'import re\n\nRAW = re.compile(b"[0-9]+", flags=re.ASCII)\n')
+
+    regexes, _ = _MODULE.collect_regexes(tmp_path, ["pkg"])
+
+    assert [(r.pattern, r.flags, r.mode) for r in regexes] == [(b"[0-9]+", re.ASCII, "finditer")]
+
+
+def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path) -> None:
     _write(
         tmp_path,
         "pkg/modes.py",
@@ -70,43 +96,83 @@ def test_times_a_regex_with_the_costliest_method_it_is_called_with(tmp_path: pat
         import re
 
         MATCHED = re.compile("m+")
+        ANCHORED = re.compile("a+")
         SEARCHED = re.compile("s+")
+        BOTH = re.compile("b+")
         PASSED = re.compile("p+")
 
 
         def use(value, other):
             MATCHED.match(value)
+            ANCHORED.match(value)
+            ANCHORED.fullmatch(value)
             SEARCHED.match(value)
             SEARCHED.search(value)
+            BOTH.fullmatch(value)
+            BOTH.search(value)
             other(PASSED)
+            re.compile("c+").search(value)
             re.fullmatch("f+", value)
             re.sub("r+", "", value)
         """,
     )
 
-    assert _collect(tmp_path) == {
-        "m+": (0, "match"),
-        "s+": (0, "search"),
-        "p+": (0, "finditer"),
-        "f+": (0, "fullmatch"),
-        "r+": (0, "finditer"),
-    }
+    assert _collect(tmp_path) == sorted(
+        [
+            ("m+", 0, "match"),
+            ("a+", 0, "fullmatch"),
+            ("a+", 0, "match"),
+            ("s+", 0, "search"),
+            ("b+", 0, "fullmatch"),
+            ("b+", 0, "search"),
+            ("p+", 0, "finditer"),
+            ("c+", 0, "search"),
+            ("f+", 0, "fullmatch"),
+            ("r+", 0, "finditer"),
+        ]
+    )
 
 
 def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.Path) -> None:
-    _write(tmp_path, "pkg/dynamic.py", "import re\n\ndef build(pattern):\n    return re.compile(pattern)\n")
+    _write(
+        tmp_path,
+        "pkg/dynamic.py",
+        """
+        import re
+
+        PATTERN = r"^[a-z]+"
+        PATTERN += r"(\\w+\\s?)+$"
+        AUGMENTED = re.compile(PATTERN)
+        pattern = r"  A  "
+        pattern = pattern.strip()
+        pattern = pattern.lower()
+        pattern = pattern.replace("a", "b")
+        CYCLIC = re.compile(pattern)
+        SHADOWED = r"x+"
+
+
+        def build(SHADOWED):
+            return re.compile(SHADOWED)
+        """,
+    )
     _write(tmp_path, "pkg/vendor/lib.py", 'import re\nre.compile("(a+)+$")\n')
     _write(tmp_path, "pkg/sub/_vendor/lib.py", 'import re\nre.compile("(a+)+$")\n')
 
     regexes, unresolved = _MODULE.collect_regexes(tmp_path, ["pkg"])
 
     assert regexes == []
-    assert unresolved == ["pkg/dynamic.py:4"]
+    assert unresolved == ["pkg/dynamic.py:6", "pkg/dynamic.py:11", "pkg/dynamic.py:16"]
 
 
-@pytest.mark.parametrize("pattern", [r"^[a-z]+\d*$", r"\bfoo\b", r",[^,]*"])
+def test_builds_attacks_from_unusual_literals() -> None:
+    attacks = _MODULE._Analysis(_MODULE.Regex("x.py", 1, "«(x+)+y", 0, "search")).attacks()
+
+    assert any(attack.prefix == "«" for attack in attacks)
+
+
+@pytest.mark.parametrize("pattern", [r"^[a-z]+\d*$", r"\bfoo\b", r",[^,]*", r"[\w']+|[.,!?;~@#$%^&*()+/-]"])
 def test_does_not_report_a_linear_regex(pattern: str) -> None:
-    assert _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "search")) is None
+    assert _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "finditer")) is None
 
 
 def test_reports_a_regex_only_when_its_method_makes_it_superlinear() -> None:
@@ -127,14 +193,69 @@ def test_reports_a_regex_that_is_superlinear_only_over_every_match() -> None:
     assert finding.growth.startswith("quadratic")
 
 
+def test_reports_a_bytes_regex() -> None:
+    finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, rb"\s*\[\d+ skipped\]$", 0, "search"))
+
+    assert finding is not None
+    assert finding.growth.startswith("quadratic")
+
+
+def test_reports_a_regex_whose_first_input_is_already_slow(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_MODULE, "PROBE_TIMEOUT", 1.0)
+    monkeypatch.setattr(_MODULE, "CONFIRM_TARGET_SECONDS", 0.1)
+    monkeypatch.setattr(_MODULE, "CONFIRM_START_SECONDS", 0.1 / 16)
+
+    finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, r"\s*\s*\s*x", 0, "search"))
+
+    assert finding is not None
+    assert finding.growth.startswith(("cubic", "polynomial"))
+
+
 def test_reports_an_exponential_regex(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_MODULE, "PROBE_TIMEOUT", 1.0)
+    monkeypatch.setattr(_MODULE, "QUICK_TIMEOUT", 0.5)
     monkeypatch.setattr(_MODULE, "CONFIRM_TIMEOUT", 1.0)
 
     finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, r"^(a+)+$", 0, "match"))
 
     assert finding is not None
     assert finding.growth.startswith("exponential")
+
+
+def test_reports_a_timeout_only_when_it_happens_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    regex = _MODULE.Regex("x.py", 1, "a+", 0, "search")
+    attack = _MODULE.Attack("", "a", "")
+    monkeypatch.setattr(_MODULE, "_series", lambda regex, attack: ([(100, 0.1)], 141))
+
+    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=0: None if count == 141 else 0.1)
+    finding = _MODULE.confirm(regex, attack)
+    assert finding is not None
+    assert finding.growth.startswith("superlinear")
+    assert finding.repro_count == 141
+
+    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=0: 0.1)
+    assert _MODULE.confirm(regex, attack) is None
+
+
+def test_keeps_screening_after_a_candidate_is_not_confirmed(monkeypatch: pytest.MonkeyPatch) -> None:
+    regex = _MODULE.Regex("x.py", 1, r"(a+)+b", 0, "search")
+    starts: list[int] = []
+    confirmed: list[object] = []
+
+    def screen(regex, attacks, start=0):
+        starts.append(start)
+        return start + 2
+
+    def confirm(regex, attack):
+        confirmed.append(attack)
+        return None if len(confirmed) == 1 else "finding"
+
+    monkeypatch.setattr(_MODULE, "screen", screen)
+    monkeypatch.setattr(_MODULE, "confirm", confirm)
+
+    assert _MODULE.analyze(regex) == "finding"
+    assert starts == [0, 3]
+    assert confirmed[0] != confirmed[1]
 
 
 def test_report_reproduces_the_finding(tmp_path: pathlib.Path) -> None:

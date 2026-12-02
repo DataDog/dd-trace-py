@@ -8,9 +8,12 @@ and flags it can resolve from the source (literals, concatenations, f-strings, m
 constants, joins, comprehensions and flags), builds attack inputs from the pattern's own parse
 tree, and times them in subprocesses.
 
-Nothing is reported on a guess: a regex fails the check only when its run time is measured
-growing at least as n**1.5 with the input length, twice, or when doubling the input turns a fast
-run into a timeout. Each report gives the input that reproduces it and a command to run it.
+Nothing is reported on a guess. Times are CPU times of fresh subprocesses, and a regex fails the
+check only when, over at least three consecutive input sizes ending at a quarter of a second,
+the time grows at least as n**1.5 and superlinearly at every step, again when those sizes are
+timed a second time; or when it grows exponentially with each repetition; or when growing the
+input turns a fast run into a timeout twice. An input that reaches the maximum length without
+getting slow is linear. Each report gives the input that reproduces it and a command to run it.
 
 Each regex is timed the way the code calls it: match, fullmatch or a single search, or every
 match of finditer for sub, findall, finditer and split. A compiled regex is timed with the
@@ -70,12 +73,10 @@ PATTERN_METHODS = frozenset(RE_FUNCTIONS) - {"compile"}
 ANCHORED_MODES = frozenset({"match", "fullmatch"})
 MODE_COST = {"match": 0, "fullmatch": 0, "search": 1, "finditer": 2}
 
-ALPHABET = "".join(
-    dict.fromkeys(
-        "ax0A _-./:;,=#\"'\\|*+?()[]{}<>@&%$!~^`\n\t\r\x0b\x0c\x00"
-        "bcdefghijklmnopqrstuvwyzBCDEFGHIJKLMNOPQRSTUVWXYZ123456789"
-        "\x1c\x85\xa0\xe9\xdf\u0130\u0663\u2028\u212a\u3000"
-    )
+ALPHABET = (
+    "ax0A _-./:;,=#\"'\\|*+?()[]{}<>@&%$!~^`\n\t\r\x0b\x0c\x00"
+    "bcdefghijklmnopqrstuvwyzBCDEFGHIJKLMNOPQRSTUVWXYZ123456789"
+    "\x1c\x85\xa0\xe9\xdf\u0130\u0663\u2028\u212a\u3000"
 )
 SUFFIXES = ("", "\x00", "!", "x", " ", "\n", "\nx", "x\n", "x\n\n", "\n\n")
 UNBOUNDED = 64
@@ -85,17 +86,27 @@ SEGMENTS = 24
 OPENERS = 6
 
 SCREEN_LENGTH = 8192
-SCREEN_MIN_SECONDS = 0.002
-SCREEN_MIN_RATIO = 2.8
+SCREEN_MIN_SECONDS = 0.001
+SCREEN_MIN_RATIO = 2.5
 PROBE_TIMEOUT = 5.0
 CONFIRM_START_LENGTH = 512
 CONFIRM_MAX_LENGTH = 1 << 21
 CONFIRM_TARGET_SECONDS = 0.25
-CONFIRM_MIN_SECONDS = 0.01
+CONFIRM_START_SECONDS = CONFIRM_TARGET_SECONDS / 16
+CONFIRM_MIN_SECONDS = 0.002
 CONFIRM_TIMEOUT = 10.0
+CONFIRM_STEP = 2**0.5
+QUICK_TIMEOUT = 2.0
+SMALL_COUNT = 64
+MIN_POINTS = 3
+FIT_POINTS = 4
 MIN_EXPONENT = 1.5
+MIN_STEP_EXPONENT = 1.2
+LINEAR_POINTS = 4
+LINEAR_STEP_EXPONENT = 1.15
 MIN_RATIO_PER_PUMP = 1.3
-MAX_CANDIDATES = 5
+MIN_STEP_RATIO_PER_PUMP = 1.15
+MAX_CANDIDATES = 8
 
 _UNKNOWN: Any = object()
 
@@ -141,6 +152,7 @@ class Finding:
     attack: Attack
     growth: str
     points: tuple[tuple[int, float], ...]
+    repro_count: int
 
 
 class _Module:
@@ -151,25 +163,47 @@ class _Module:
         self.parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         self.re_names = {"re"}
         self.from_re: dict[str, str] = {}
-        self.assignments: dict[str, list[ast.expr]] = {}
+        self.assignments: dict[str, list[Optional[ast.expr]]] = {}
+        self._resolved: dict[str, Any] = {}
+        self._resolving: set[str] = set()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == "re":
                         self.re_names.add(alias.asname or "re")
-            elif isinstance(node, ast.ImportFrom) and node.module == "re":
+                    else:
+                        self._assign(alias.asname or alias.name.split(".")[0], None)
+            elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:
-                    self.from_re[alias.asname or alias.name] = alias.name
+                    if node.module == "re":
+                        self.from_re[alias.asname or alias.name] = alias.name
+                    else:
+                        self._assign(alias.asname or alias.name, None)
             elif isinstance(node, ast.Assign):
                 for target in node.targets:
-                    self._assign(target, node.value)
-            elif isinstance(node, ast.AnnAssign) and node.value is not None:
-                self._assign(node.target, node.value)
+                    self._assign_target(target, node.value)
+            elif isinstance(node, ast.AnnAssign):
+                self._assign_target(node.target, node.value)
+            elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor, ast.NamedExpr, ast.comprehension)):
+                self._assign_target(node.target, None)
+            elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+                self._assign_target(node.optional_vars, None)
+            elif isinstance(node, ast.arg):
+                self._assign(node.arg, None)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                self._assign(node.name, None)
 
-    def _assign(self, target: ast.expr, value: ast.expr) -> None:
+    def _assign_target(self, target: ast.expr, value: Optional[ast.expr]) -> None:
+        if isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                self._assign_target(item, None)
+            return
         name = _name_of(target)
         if name is not None:
-            self.assignments.setdefault(name, []).append(value)
+            self._assign(name, value)
+
+    def _assign(self, name: str, value: Optional[ast.expr]) -> None:
+        self.assignments.setdefault(name, []).append(value)
 
     def re_function(self, func: ast.expr) -> Optional[str]:
         name = self._re_name(func)
@@ -246,20 +280,36 @@ class _Module:
         return "".join(parts)
 
     def _lookup(self, name: str, depth: int) -> Any:
-        values = {_hashable(self.value(expr, depth + 1)) for expr in self.assignments.get(name, [])}
-        if len(values) != 1:
+        if name in self._resolved:
+            return self._resolved[name]
+        if name in self._resolving:
             return _UNKNOWN
-        value = values.pop()
-        return list(value) if isinstance(value, tuple) else value
+        self._resolving.add(name)
+        values: list[Any] = []
+        for expr in self.assignments.get(name, [None]):
+            value = self.value(expr, depth + 1)
+            if value is _UNKNOWN:
+                values = []
+                break
+            if value not in values:
+                values.append(value)
+        self._resolving.discard(name)
+        self._resolved[name] = values[0] if len(values) == 1 else _UNKNOWN
+        return self._resolved[name]
 
     def _comprehension(self, node: Union[ast.ListComp, ast.GeneratorExp], depth: int, env: dict[str, Any]) -> Any:
         if len(node.generators) != 1:
             return _UNKNOWN
         generator = node.generators[0]
         items = self.value(generator.iter, depth + 1, env)
-        if generator.ifs or not isinstance(generator.target, ast.Name) or not isinstance(items, list):
+        if generator.ifs or not isinstance(items, list):
             return _UNKNOWN
-        result = [self.value(node.elt, depth + 1, {**env, generator.target.id: item}) for item in items]
+        result = []
+        for item in items:
+            bound = _bind(generator.target, item)
+            if bound is None:
+                return _UNKNOWN
+            result.append(self.value(node.elt, depth + 1, {**env, **bound}))
         return _UNKNOWN if any(item is _UNKNOWN for item in result) else result
 
     def _call(self, node: ast.Call, depth: int, env: dict[str, Any]) -> Any:
@@ -291,7 +341,7 @@ class _Module:
         return _UNKNOWN
 
     def modes_of_compiled(self, call: ast.Call) -> set[str]:
-        """The costliest method called on a compiled regex, or every anchored one; finditer when unknown."""
+        """The methods to time a compiled regex with: fullmatch when called, and the costliest other one."""
         parent = self.parents.get(call)
         if isinstance(parent, ast.Attribute) and isinstance(self.parents.get(parent), ast.Call):
             if parent.attr in PATTERN_METHODS:
@@ -317,7 +367,8 @@ class _Module:
             return {"finditer"}
         if methods <= ANCHORED_MODES:
             return methods
-        return {max(methods, key=MODE_COST.__getitem__)}
+        unanchored = max(methods - {"fullmatch"}, key=MODE_COST.__getitem__)
+        return {unanchored} | (methods & {"fullmatch"})
 
 
 def _name_of(node: ast.AST) -> Optional[str]:
@@ -328,8 +379,18 @@ def _name_of(node: ast.AST) -> Optional[str]:
     return None
 
 
-def _hashable(value: Any) -> Any:
-    return tuple(value) if isinstance(value, list) else value
+def _bind(target: ast.expr, value: Any) -> Optional[dict[str, Any]]:
+    if isinstance(target, ast.Name):
+        return {target.id: value}
+    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, list) and len(value) == len(target.elts):
+        bound: dict[str, Any] = {}
+        for item, item_value in zip(target.elts, value):
+            inner = _bind(item, item_value)
+            if inner is None:
+                return None
+            bound.update(inner)
+        return bound
+    return None
 
 
 def _mode(function: str) -> str:
@@ -399,8 +460,11 @@ def _collect_module(tree: ast.Module, path: str) -> tuple[list[Regex], list[str]
         pattern_node = node.args[0] if node.args else keywords.get("pattern")
         position = RE_FUNCTIONS[function]
         flags_node = node.args[position] if len(node.args) > position else keywords.get("flags")
-        patterns = module.values(pattern_node) if pattern_node is not None else []
-        flags = module.value(flags_node) if flags_node is not None else 0
+        try:
+            patterns = module.values(pattern_node) if pattern_node is not None else []
+            flags = module.value(flags_node) if flags_node is not None else 0
+        except (RecursionError, TypeError, ValueError):
+            patterns, flags = [], _UNKNOWN
         if not patterns or not isinstance(flags, int) or not all(isinstance(p, (str, bytes)) for p in patterns):
             unresolved.append(f"{path}:{node.lineno}")
             continue
@@ -434,6 +498,7 @@ class _Analysis:
         self.segments: list[str] = []
         self.openers: list[str] = []
         flags = self.tree.state.flags
+        self._collect_literals(self.tree)
         self._collect_single(self.tree, flags)
         signatures: dict[tuple[bool, ...], str] = {}
         sets = list(self._members.values())
@@ -445,12 +510,17 @@ class _Analysis:
     def _alphabet(self) -> list[str]:
         return [c for c in dict.fromkeys(self.literals + list(ALPHABET)) if not self.is_bytes or ord(c) < 256]
 
+    def _collect_literals(self, pattern: Any) -> None:
+        for op, av in pattern:
+            if op is _c.LITERAL:
+                self.literals.append(chr(av))
+            for child, _ in _children(op, av, 0):
+                self._collect_literals(child)
+
     def _collect_single(self, pattern: Any, flags: int) -> None:
         for op, av in pattern:
             if op in SINGLE_CHAR_OPS:
                 self._member(op, av, flags)
-                if op is _c.LITERAL:
-                    self.literals.append(chr(av))
             for child, child_flags in _children(op, av, flags):
                 self._collect_single(child, child_flags)
 
@@ -632,19 +702,24 @@ gc.disable()
 _SCREEN = (
     _SETUP
     + r"""
-def best(value, clock=time.perf_counter):
-    started = clock(); call(value); elapsed = clock() - started
-    if elapsed < 0.05:
-        started = clock(); call(value); elapsed = min(elapsed, clock() - started)
+def best(value, runs):
+    elapsed = None
+    for _ in range(runs):
+        started = time.process_time(); call(value); took = time.process_time() - started
+        elapsed = took if elapsed is None else min(elapsed, took)
+        if took >= 0.05:
+            break
     return elapsed
+def grows(prefix, pump, suffix, count, runs):
+    full = best(text(prefix, pump, suffix, count), runs)
+    if full < spec["min_seconds"]:
+        return False
+    return full >= spec["min_ratio"] * best(text(prefix, pump, suffix, max(1, count // 2)), runs)
 for index, (prefix, pump, suffix, count) in enumerate(spec["attacks"]):
     print("start", index, flush=True)
-    full = best(text(prefix, pump, suffix, count))
-    if full >= spec["min_seconds"]:
-        half = best(text(prefix, pump, suffix, max(1, count // 2)))
-        if full >= spec["min_ratio"] * half:
-            print("hit", index, flush=True)
-            break
+    if grows(prefix, pump, suffix, count, 1) and grows(prefix, pump, suffix, count, 3):
+        print("hit", index, flush=True)
+        break
 print("done", flush=True)
 """
 )
@@ -653,10 +728,12 @@ _TIME = (
     _SETUP
     + r"""
 value = text(spec["prefix"], spec["pump"], spec["suffix"], spec["count"])
-started = time.process_time(); call(value); elapsed = time.process_time() - started
-if elapsed < 0.05:
-    for _ in range(2):
-        started = time.process_time(); call(value); elapsed = min(elapsed, time.process_time() - started)
+elapsed = None
+for _ in range(3):
+    started = time.process_time(); call(value); took = time.process_time() - started
+    elapsed = took if elapsed is None else min(elapsed, took)
+    if took >= 0.5:
+        break
 print(elapsed)
 """
 )
@@ -671,7 +748,7 @@ def _spec(regex: Regex, **extra: Any) -> str:
 
 
 def screen(regex: Regex, attacks: list[Attack], start: int = 0) -> Optional[int]:
-    """Return the index of the first attack from start whose time grows superlinearly at a small size."""
+    """Return the index of the first attack from start whose CPU time grows superlinearly at a small size."""
     payload = [[a.prefix, a.pump, a.suffix, a.count(SCREEN_LENGTH)] for a in attacks[start:]]
     spec = _spec(regex, attacks=payload, min_seconds=SCREEN_MIN_SECONDS, min_ratio=SCREEN_MIN_RATIO)
     process = subprocess.Popen(
@@ -714,7 +791,8 @@ def _read_screen(fd: int) -> Optional[int]:
                 started = int(rest[0])
 
 
-def _time(regex: Regex, attack: Attack, count: int) -> Optional[float]:
+def _time(regex: Regex, attack: Attack, count: int, timeout: float = CONFIRM_TIMEOUT) -> Optional[float]:
+    """The smallest CPU time of up to three runs on count repetitions, or None on timeout."""
     spec = _spec(regex, prefix=attack.prefix, pump=attack.pump, suffix=attack.suffix, count=count)
     try:
         result = subprocess.run(
@@ -722,70 +800,99 @@ def _time(regex: Regex, attack: Attack, count: int) -> Optional[float]:
             input=spec + "\n",
             capture_output=True,
             text=True,
-            timeout=CONFIRM_TIMEOUT,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         return None
     return float(result.stdout) if result.returncode == 0 else None
 
 
-def confirm(regex: Regex, attack: Attack) -> Optional[Finding]:
-    """Measure how the time grows with the input length, and return a finding if superlinear."""
-    points: list[tuple[int, float]] = []
-    length = CONFIRM_START_LENGTH
-    while length <= CONFIRM_MAX_LENGTH:
-        elapsed = _time(regex, attack, attack.count(length))
-        if elapsed is None:
-            if not points:
-                return _confirm_exponential(regex, attack)
-            again = _time(regex, attack, attack.count(points[-1][0]))
-            if again is None or again >= CONFIRM_TARGET_SECONDS:
-                return None
-            growth = f"superlinear (doubling the input to {length:,} chars exceeded {CONFIRM_TIMEOUT:.0f} s)"
-            return Finding(regex, attack, growth, tuple(points))
-        points.append((length, elapsed))
-        if elapsed >= CONFIRM_TARGET_SECONDS:
+def _length(attack: Attack, count: int) -> int:
+    return len(attack.prefix) + len(attack.pump) * count + len(attack.suffix)
+
+
+def _series(regex: Regex, attack: Attack) -> tuple[list[tuple[int, float]], Optional[int]]:
+    """CPU times for growing repetition counts, and the count that timed out, if any.
+
+    The series starts from a count whose time is well below the target, halving the starting
+    count when it is too slow, then grows by about sqrt(2) per step, or by one repetition while the
+    count is small, until the target time is reached. It stops without a timeout and without
+    reaching the target when the input would exceed the maximum length, or as soon as the last
+    few steps grew linearly.
+    """
+    count = attack.count(CONFIRM_START_LENGTH)
+    elapsed = _time(regex, attack, count, QUICK_TIMEOUT)
+    while (elapsed is None or elapsed >= CONFIRM_START_SECONDS) and count > 1:
+        count = max(1, count // 2)
+        elapsed = _time(regex, attack, count, QUICK_TIMEOUT)
+    if elapsed is None or elapsed >= CONFIRM_START_SECONDS:
+        return [], None
+    points = [(count, elapsed)]
+    while elapsed < CONFIRM_TARGET_SECONDS:
+        count = count + 1 if count < SMALL_COUNT else int(count * CONFIRM_STEP)
+        if _length(attack, count) > CONFIRM_MAX_LENGTH:
             break
-        length *= 2
-    usable = [(n, t) for n, t in points if t >= CONFIRM_MIN_SECONDS]
-    if len(usable) < 2:
+        timed = _time(regex, attack, count)
+        if timed is None:
+            return points, count
+        elapsed = timed
+        points.append((count, elapsed))
+        usable = [(n, t) for n, t in points if t >= CONFIRM_MIN_SECONDS][-LINEAR_POINTS:]
+        if len(usable) == LINEAR_POINTS and max(_step_exponents(usable)) < LINEAR_STEP_EXPONENT:
+            break
+    return points, None
+
+
+def confirm(regex: Regex, attack: Attack) -> Optional[Finding]:
+    """Measure how the CPU time grows with the number of repetitions, and return a finding if superlinear."""
+    points, timed_out = _series(regex, attack)
+    if timed_out is not None:
+        last_count, last_time = points[-1]
+        again = _time(regex, attack, last_count)
+        if again is None or again >= CONFIRM_TARGET_SECONDS or _time(regex, attack, timed_out) is not None:
+            return None
+        growth = (
+            f"superlinear (going from {_length(attack, last_count):,} to {_length(attack, timed_out):,} chars "
+            f"took the time from {last_time:.3f} s to over {CONFIRM_TIMEOUT:.0f} s)"
+        )
+        return Finding(regex, attack, growth, tuple((_length(attack, n), t) for n, t in points), timed_out)
+    if not points or points[-1][1] < CONFIRM_TARGET_SECONDS:
         return None
-    (short, short_time), (long, long_time) = usable[-2:]
-    exponent = _exponent(short, short_time, long, long_time)
-    if exponent < MIN_EXPONENT:
+    usable = [(n, t) for n, t in points if t >= CONFIRM_MIN_SECONDS][-FIT_POINTS:]
+    if len(usable) < MIN_POINTS:
         return None
-    short_again, long_again = _time(regex, attack, attack.count(short)), _time(regex, attack, attack.count(long))
-    if short_again is None or long_again is None or short_again <= 0:
+    growth = _growth(usable)
+    if growth is None:
         return None
-    exponent = min(exponent, _exponent(short, short_again, long, long_again))
-    if exponent < MIN_EXPONENT:
+    retimed = [(n, t) for n, t in ((n, _time(regex, attack, n)) for n, _ in usable) if t is not None and t > 0]
+    if len(retimed) != len(usable) or _growth(retimed) is None:
+        return None
+    return Finding(regex, attack, growth, tuple((_length(attack, n), t) for n, t in points), points[-1][0])
+
+
+def _growth(points: list[tuple[int, float]]) -> Optional[str]:
+    """Describe the growth over consecutive points, or None unless every step is superlinear."""
+    counts = [n for n, _ in points]
+    logs = [math.log(t) for _, t in points]
+    if counts[-1] - counts[0] == len(counts) - 1:
+        ratio = math.exp((logs[-1] - logs[0]) / (counts[-1] - counts[0]))
+        steps = [math.exp(b - a) for a, b in zip(logs, logs[1:])]
+        if ratio >= MIN_RATIO_PER_PUMP and min(steps) >= MIN_STEP_RATIO_PER_PUMP:
+            return f"exponential (time grows {ratio:.1f}x per repetition)"
+    sizes = [math.log(n) for n in counts]
+    step_exponents = _step_exponents(points)
+    mean_size, mean_log = sum(sizes) / len(sizes), sum(logs) / len(logs)
+    exponent = sum((s - mean_size) * (lg - mean_log) for s, lg in zip(sizes, logs)) / sum(
+        (s - mean_size) ** 2 for s in sizes
+    )
+    if exponent < MIN_EXPONENT or min(step_exponents) < MIN_STEP_EXPONENT:
         return None
     name = "quadratic" if exponent < 2.5 else "cubic" if exponent < 3.5 else "polynomial"
-    return Finding(regex, attack, f"{name} (time grows as n**{exponent:.1f})", tuple(points))
+    return f"{name} (time grows as n**{exponent:.1f})"
 
 
-def _confirm_exponential(regex: Regex, attack: Attack) -> Optional[Finding]:
-    points: list[tuple[int, float]] = []
-    for count in range(2, 64, 2):
-        elapsed = _time(regex, attack, count)
-        if elapsed is None:
-            break
-        points.append((count, elapsed))
-        if elapsed >= CONFIRM_TARGET_SECONDS:
-            break
-    usable = [(n, t) for n, t in points if t >= CONFIRM_MIN_SECONDS]
-    if len(usable) < 2:
-        return None
-    (short, short_time), (long, long_time) = usable[-2:]
-    ratio = (long_time / short_time) ** (1 / (long - short))
-    if ratio < MIN_RATIO_PER_PUMP:
-        return None
-    lengths = tuple((len(attack.prefix) + len(attack.pump) * n + len(attack.suffix), t) for n, t in points)
-    return Finding(regex, attack, f"exponential (time grows {ratio:.1f}x per repetition)", lengths)
-
-
-def _exponent(short: int, short_time: float, long: int, long_time: float) -> float:
-    return math.log(long_time / short_time) / math.log(long / short)
+def _step_exponents(points: list[tuple[int, float]]) -> list[float]:
+    return [math.log(tb / ta) / math.log(nb / na) for (na, ta), (nb, tb) in zip(points, points[1:])]
 
 
 def analyze(regex: Regex) -> Optional[Finding]:
@@ -813,15 +920,14 @@ def format_finding(finding: Finding) -> str:
     names = ("IGNORECASE", "MULTILINE", "DOTALL", "VERBOSE", "ASCII")
     flags = " | ".join(f"re.{name}" for name in names if regex.flags & getattr(re, name)) or "none"
     timings = ", ".join(f"{length:,} chars {seconds:.3f} s" for length, seconds in finding.points)
-    count = attack.count(finding.points[-1][0])
-    text = f"({attack.prefix!r} + {attack.pump!r} * {count} + {attack.suffix!r})"
+    text = f"({attack.prefix!r} + {attack.pump!r} * {finding.repro_count} + {attack.suffix!r})"
     if isinstance(regex.pattern, bytes):
         text += ".encode('latin-1')"
     call = "list(rx.finditer(s))" if regex.mode == "finditer" else f"rx.{regex.mode}(s)"
     method = "every match of re.finditer, as sub, findall and split do" if regex.mode == "finditer" else regex.mode
     repro = (
         f"import re, time; rx = re.compile({regex.pattern!r}, {regex.flags}); s = {text}; "
-        f"t = time.perf_counter(); {call}; print(time.perf_counter() - t)"
+        f"t = time.process_time(); {call}; print(time.process_time() - t)"
     )
     return "\n".join(
         [
@@ -829,7 +935,7 @@ def format_finding(finding: Finding) -> str:
             f"    pattern: {regex.pattern!r}",
             f"    flags:   {flags}",
             f"    input:   {attack.describe()}",
-            f"    timings: {timings}",
+            f"    timings: {timings} (CPU time)",
             f"    repro:   python3 -c {shlex.quote(repro)}",
         ]
     )
