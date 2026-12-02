@@ -290,15 +290,13 @@ def test_lcel_chain_non_dict_input(langchain_core):
 
 @pytest.mark.snapshot(ignores=IGNORE_FIELDS)
 def test_lcel_with_tools_openai(langchain_core, langchain_openai, openai_url):
-    @langchain_core.tools.tool
     def add(a: int, b: int) -> int:
-        """Adds a and b.
-
-        Args:
-            a: first int
-            b: second int
-        """
         return a + b
+
+    # Python 3.13+ strips docstring indentation at compile time, which changes the tool description
+    # in the request body and misses the recorded cassettes. Set the docstring explicitly.
+    add.__doc__ = "Adds a and b.\n\n        Args:\n            a: first int\n            b: second int\n        "
+    add = langchain_core.tools.tool(add)
 
     llm = langchain_openai.ChatOpenAI(model="gpt-3.5-turbo-0125", temperature=0.7, n=1, base_url=openai_url)
     llm_with_tools = llm.bind_tools([add])
@@ -310,15 +308,13 @@ def test_lcel_with_tools_anthropic(langchain_core, langchain_anthropic, anthropi
     if parse_version(importlib.metadata.version("langchain_anthropic")) < (0, 2, 0):
         pytest.skip("langchain-anthropic <0.2.0 does not support tools outside of a beta function")
 
-    @langchain_core.tools.tool
     def add(a: int, b: int) -> int:
-        """Adds a and b.
-
-        Args:
-            a: first int
-            b: second int
-        """
         return a + b
+
+    # Python 3.13+ strips docstring indentation at compile time, which changes the tool description
+    # in the request body and misses the recorded cassettes. Set the docstring explicitly.
+    add.__doc__ = "Adds a and b.\n\n        Args:\n            a: first int\n            b: second int\n        "
+    add = langchain_core.tools.tool(add)
 
     kwargs = dict(
         temperature=1,

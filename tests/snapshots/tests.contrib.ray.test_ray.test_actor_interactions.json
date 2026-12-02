@@ -67,64 +67,6 @@
        "start": 1776094391814421211
      },
         {
-          "name": "actor_method.execute",
-          "service": "unnamed.ray.job",
-          "resource": "Sender.__init__",
-          "trace_id": 0,
-          "span_id": 3,
-          "parent_id": 2,
-          "type": "ray",
-          "error": 0,
-          "meta": {
-            "_dd.base_service": "tests.contrib.ray",
-            "_dd.svc_src": "m",
-            "component": "ray",
-            "ray.hostname": "docker-desktop",
-            "ray.job_id": "01000000",
-            "ray.node_id": "afe062d75c8c70d40fe8ce7cb5fa3e06edb007423da68ba95078a224",
-            "ray.worker_id": "01000000ffffffffffffffffffffffffffffffffffffffffffffffff",
-            "span.kind": "consumer"
-          },
-          "metrics": {
-            "_dd.ai_obs.enabled": 1.0,
-            "_dd.djm.enabled": 1.0,
-            "_dd.filter.kept": 1.0,
-            "_dd.measured": 1.0,
-            "_sampling_priority_v1": 2.0
-          },
-          "duration": 169584,
-          "start": 1776094391825722002
-        },
-        {
-          "name": "actor_method.execute",
-          "service": "unnamed.ray.job",
-          "resource": "Receiver.__init__",
-          "trace_id": 0,
-          "span_id": 4,
-          "parent_id": 2,
-          "type": "ray",
-          "error": 0,
-          "meta": {
-            "_dd.base_service": "tests.contrib.ray",
-            "_dd.svc_src": "m",
-            "component": "ray",
-            "ray.hostname": "docker-desktop",
-            "ray.job_id": "01000000",
-            "ray.node_id": "afe062d75c8c70d40fe8ce7cb5fa3e06edb007423da68ba95078a224",
-            "ray.worker_id": "01000000ffffffffffffffffffffffffffffffffffffffffffffffff",
-            "span.kind": "consumer"
-          },
-          "metrics": {
-            "_dd.ai_obs.enabled": 1.0,
-            "_dd.djm.enabled": 1.0,
-            "_dd.filter.kept": 1.0,
-            "_dd.measured": 1.0,
-            "_sampling_priority_v1": 2.0
-          },
-          "duration": 134541,
-          "start": 1776094391837224836
-        },
-        {
           "name": "actor_method.submit",
           "service": "unnamed.ray.job",
           "resource": "TestRayIntegration.test_actor_interactions.<locals>.Sender.send_message.remote",

@@ -77,17 +77,32 @@ def test_parse_ignored_actors_returns_actor_method_mapping():
     }
 
 
+# Ray 2.60 removed local_mode. Older versions keep running tasks and actors in-process, which also skips the
+# actor __init__ spans that a real cluster does not produce, so they have their own snapshot.
+LOCAL_MODE = {"local_mode": True} if tuple(int(v) for v in ray.__version__.split(".")[:2]) < (2, 60) else {}
+ACTOR_INTERACTIONS_TOKEN = "tests.contrib.ray.test_ray.test_actor_interactions" + ("_local_mode" if LOCAL_MODE else "")
+
+
 class TestRayIntegration(TracerTestCase):
     """Test Ray integration with actual cluster setup and job submission"""
+
+    # Settings the worker processes read from their own environment (real clusters only). Tasks and actors submit
+    # work too, so they need the submission spans, and flushing quickly keeps spans from being lost when Ray
+    # kills a worker.
+    WORKER_ENV = {"DD_TRACE_RAY_SUBMISSION_SPANS_ENABLED": "true", "DD_TRACE_WRITER_INTERVAL_SECONDS": "0.1"}
+    WORKER_ENV_BY_TEST = {"test_args_kwargs": {"DD_TRACE_RAY_ARGS_KWARGS": "true"}}
 
     # Ray workers are separate processes: start the cluster after the snapshot fixture so they inherit
     # the test-session headers, and shut it down first so their spans are flushed before verification.
     @pytest.fixture(autouse=True)
-    def ray_cluster(self, snapshot):
+    def ray_cluster(self, snapshot, request, monkeypatch):
+        for name, value in {**self.WORKER_ENV, **self.WORKER_ENV_BY_TEST.get(request.node.originalname, {})}.items():
+            monkeypatch.setenv(name, value)
         with override_config("ray", dict(submission_spans=True)):
             # Configure Ray with minimal resource usage for CI
             ray.init(
                 _tracing_startup_hook="ddtrace.contrib.ray:setup_tracing",
+                **LOCAL_MODE,
                 num_cpus=1,
                 num_gpus=0,
                 object_store_memory=78643200,
@@ -294,7 +309,7 @@ class TestRayIntegration(TracerTestCase):
             "total_stored": 3,
         }, f"Unexpected results: {result['results']}"
 
-    @pytest.mark.snapshot(token="tests.contrib.ray.test_ray.test_actor_interactions", ignores=RAY_SNAPSHOT_IGNORES)
+    @pytest.mark.snapshot(token=ACTOR_INTERACTIONS_TOKEN, ignores=RAY_SNAPSHOT_IGNORES)
     def test_actor_interactions(self):
         @ray.remote
         class Sender:
