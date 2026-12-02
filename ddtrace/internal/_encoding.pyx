@@ -21,7 +21,6 @@ from ._utils cimport PyBytesLike_Check
 from ..constants import _ORIGIN_KEY as ORIGIN_KEY
 from .constants import SPAN_LINKS_KEY
 from .constants import SPAN_EVENTS_KEY
-from .logger import get_logger
 from ._limits import MAX_SPAN_META_VALUE_LEN
 from ._limits import TRUNCATED_SPAN_ATTRIBUTE_LEN
 from .settings._agent import config as agent_config
@@ -29,8 +28,6 @@ from .settings._agent import config as agent_config
 
 DEF MSGPACK_ARRAY_LENGTH_PREFIX_SIZE = 5
 DEF MSGPACK_STRING_TABLE_LENGTH_PREFIX_SIZE = 6
-
-cdef object log = get_logger(__name__)
 
 
 cdef extern from "Python.h":
@@ -708,33 +705,18 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
         return ret
 
     cdef inline int _pack_meta(
-        self, object meta, char *dd_origin, str span_events, uint64_t span_id,
+        self, dict meta, char *dd_origin, str span_events,
     ) except? -1:
         cdef Py_ssize_t L
         cdef int ret
-        cdef dict d
-        cdef list m
 
-        if not PyDict_CheckExact(meta):
-            raise TypeError("Unhandled meta type: %r" % type(meta))
-
-        d = <dict> meta
-
-        # Filter meta to only str/bytes values
-        m = []
-        for k, v in d.items():
-            if PyUnicode_Check(v) or PyBytesLike_Check(v):
-                m.append((k, v))
-            else:
-                log.warning("[span ID %d] Meta key %r has non-string value %r, skipping", span_id, k, v)
-
-        L = len(m) + (dd_origin is not NULL) + (len(span_events) > 0)
+        L = len(meta) + (dd_origin is not NULL) + (len(span_events) > 0)
         if L > ITEM_LIMIT:
             raise ValueError("dict is too large")
 
         ret = msgpack_pack_map(&self.pk, L)
         if ret == 0:
-            for k, v in m:
+            for k, v in meta.items():
                 ret = pack_text(&self.pk, k)
                 if ret != 0:
                     break
@@ -753,32 +735,17 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
                     ret = pack_text(&self.pk, span_events)
         return ret
 
-    cdef inline int _pack_metrics(self, object metrics, uint64_t span_id) except? -1:
+    cdef inline int _pack_metrics(self, dict metrics) except? -1:
         cdef Py_ssize_t L
         cdef int ret
-        cdef dict d
-        cdef list m
 
-        if not PyDict_CheckExact(metrics):
-            raise TypeError("Unhandled metrics type: %r" % type(metrics))
-
-        d = <dict> metrics
-        m = []
-
-        # Filter metrics to only number values
-        for k, v in d.items():
-            if PyLong_Check(v) or PyFloat_Check(v):
-                m.append((k, v))
-            else:
-                log.warning("[span ID %d] Metric key %r has non-numeric value %r, skipping", span_id, k, v)
-
-        L = len(m)
+        L = len(metrics)
         if L > ITEM_LIMIT:
             raise ValueError("dict is too large")
 
         ret = msgpack_pack_map(&self.pk, L)
         if ret == 0:
-            for k, v in m:
+            for k, v in metrics.items():
                 ret = pack_text(&self.pk, k)
                 if ret != 0:
                     break
@@ -798,6 +765,8 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
         cdef list span_links_list
         cdef list span_events_list
 
+        # SpanData stores attributes by type, so these snapshots contain only
+        # string values and numeric values, respectively.
         cdef dict span_meta = span._get_str_attributes()
         cdef dict span_metrics = span._get_numeric_attributes()
 
@@ -923,7 +892,7 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
                 span_events = ""
                 if has_span_events and not self.top_level_span_event_encoding:
                     span_events = json_dumps([dict(event) for event in span_events_list])
-                ret = self._pack_meta(span_meta, <char *> dd_origin, span_events, span_id)
+                ret = self._pack_meta(span_meta, <char *> dd_origin, span_events)
                 if ret != 0:
                     return ret
 
@@ -952,7 +921,7 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
                 if ret != 0:
                     return ret
 
-                ret = self._pack_metrics(span_metrics, span_id)
+                ret = self._pack_metrics(span_metrics)
                 if ret != 0:
                     return ret
 
