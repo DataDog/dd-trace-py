@@ -4,18 +4,27 @@ rule:
   any:
     - kind: string_literal
     - kind: raw_string_literal
-  # The `module =` argument of a pyo3 attribute, e.g.
+  # The top-level `module =` argument of a pyo3 attribute, e.g.
   # #[pyclass(module = "ddtrace.internal.native._native")]. It declares the
   # module a class is exposed in rather than a dependency, so its literal is
   # exempt from native-no-ddtrace-literals.
-  # stopBy: end is load-bearing: the default (stopBy: neighbor) only inspects the
-  # immediate parent (the token_tree), so every module = literal would match.
-  # The follows chain (literal after `=` after `module`) also covers attributes
-  # split across lines.
+  # Only a direct argument of the attribute counts. In tree-sitter-rust,
+  # attribute arguments are `attribute > token_tree`, and nested parens -- a
+  # signature default like #[pyo3(signature = (module = "..."))] -- form a
+  # nested token_tree whose parent is a token_tree, not the attribute. A
+  # default like that supplies a runtime function argument (a #[pyo3] fn
+  # taking `module: &str` could feed it to py.import), not module metadata, so
+  # it is not exempt. Both inside levels use stopBy: neighbor so only the
+  # immediate parent is inspected: the literal's parent must be the token_tree
+  # whose own parent is the attribute. The follows chain (literal after `=`
+  # after `module`) also covers attributes split across lines.
   inside:
-    kind: attribute
-    stopBy: end
-    regex: '^(pyo3::)?(pyclass|pymodule|pyo3)\b'
+    kind: token_tree
+    stopBy: neighbor
+    inside:
+      kind: attribute
+      stopBy: neighbor
+      regex: '^(pyo3::)?(pyclass|pymodule|pyo3)\b'
   follows:
     regex: '^=$'
     follows:

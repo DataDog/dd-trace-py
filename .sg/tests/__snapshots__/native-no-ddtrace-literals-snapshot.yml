@@ -17,6 +17,14 @@ snapshots:
       start: 61
       end: 72
   ? |
+    #[pyo3(signature = (module = "ddtrace.internal.core"))]
+    fn f(module: &str) {}
+  : labels:
+    - source: '"ddtrace.internal.core"'
+      style: primary
+      start: 29
+      end: 52
+  ? |
     intern!(py, "ddtrace.internal.core");
   : labels:
     - source: '"ddtrace.internal.core"'

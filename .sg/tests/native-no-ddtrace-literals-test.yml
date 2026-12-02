@@ -77,6 +77,12 @@ invalid:
   # concat! flags only the literal that names ddtrace (the first one).
   - |
     let s = concat!("ddtrace.internal.", "core");
+  # A pyo3 signature default is NOT module metadata: it supplies a runtime
+  # function argument (a #[pyo3] fn taking `module: &str` could feed it to
+  # py.import), so the exemption must not cover it.
+  - |
+    #[pyo3(signature = (module = "ddtrace.internal.core"))]
+    fn f(module: &str) {}
   # A ddtrace-named argument that is not the pyo3 module = declaration:
   # name = after module = is still a flag, and so is a module = inside a
   # non-pyo3 attribute.
