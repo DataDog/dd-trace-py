@@ -149,11 +149,14 @@ class MainHubLogging:
         def _(mp_util: Any) -> None:
             # A multiprocessing child exits with os._exit once these finalizers have run, and skips atexit.
             if self._installed:
-                # Also now, for a process that is already a multiprocessing child, e.g. one patching in its initializer.
+
                 def register(m: "MainHubLogging") -> None:
                     mp_util.Finalize(m, m.flush_at_exit, exitpriority=0)
 
-                register(self)
+                # Also now, for a process that is already a multiprocessing child, e.g. one patching in its
+                # initializer. Not in the main process: its exit hook could run before the native threads stop.
+                if mp_util.process.parent_process() is not None:
+                    register(self)
                 mp_util.register_after_fork(self, register)
 
         # The single entry point that creates loggers, which also covers modules that call logging.getLogger directly.
@@ -207,8 +210,8 @@ class MainHubLogging:
 
     def _patch_logger(self, logger: logging.Logger) -> None:
         """Hand the records of a ddtrace logger to the main hub when they are logged off the main thread."""
-        if "handle" in vars(logger):
-            return
+        if "handle" in vars(logger) or "isEnabledFor" in vars(logger):
+            return  # The application has its own override.
         cls = type(logger)
 
         def handle(record: logging.LogRecord) -> None:

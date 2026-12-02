@@ -794,6 +794,8 @@ def test_ddtrace_loggers_are_patched_per_instance_and_unpatch_restores_them():
     early = logging.getLogger("ddtrace.test.early")
     own_handle = early.manager.getLogger("ddtrace.test.own_handle")
     own_handle.handle = handle = lambda record: None  # Not ours: the patch skips it, and unpatch leaves it.
+    own_enabled = early.manager.getLogger("ddtrace.test.own_enabled")
+    own_enabled.isEnabledFor = enabled = lambda level: True
     get_logger = logging.Manager.getLogger
 
     import gevent.monkey
@@ -831,7 +833,8 @@ def test_ddtrace_loggers_are_patched_per_instance_and_unpatch_restores_them():
 
     assert logging.Manager.getLogger is get_logger
     assert not any(name in vars(logger) for logger in loggers + [early] for name in ("handle", "isEnabledFor"))
-    assert vars(own_handle) == {"handle": handle}, vars(own_handle)
+    assert own_handle.handle is handle, vars(own_handle)
+    assert own_enabled.isEnabledFor is enabled and "handle" not in vars(own_enabled), vars(own_enabled)
 
 
 @pytest.mark.subprocess(env=dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true"), err=None, timeout=30)
@@ -1039,7 +1042,7 @@ def test_arguments_that_cannot_be_copied_are_kept():
 
 
 @pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
-def test_finalizer_is_registered_when_patching_inside_a_multiprocessing_child():
+def test_finalizer_is_not_registered_in_the_main_process_but_for_its_children():
     import gevent.monkey
 
     import ddtrace.auto  # noqa:F401
@@ -1051,4 +1054,8 @@ def test_finalizer_is_registered_when_patching_inside_a_multiprocessing_child():
     import gevent
 
     flush = gevent.__datadog_main_hub_logging.flush_at_exit
+    # The parent flushes after its native threads stop, not from the multiprocessing exit hook.
+    assert not any(f._callback == flush for f in mp_util._finalizer_registry.values()), mp_util._finalizer_registry
+    # A child registers its own, after the fork.
+    mp_util._run_after_forkers()
     assert any(f._callback == flush for f in mp_util._finalizer_registry.values()), mp_util._finalizer_registry
