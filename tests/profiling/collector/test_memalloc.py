@@ -1312,13 +1312,12 @@ def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
     assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
 
 
-# Known bug: heap_tracker_t::next_sample_size_no_cpython() computes 1.0 / (sample_size + 1) in uint32_t arithmetic, so
-# UINT32_MAX, the largest accepted value, wraps to a zero mean: every allocation is sampled, the opposite of what a huge
-# sampling interval asks for.
-# When fixed, remove this comment and the marker.
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="heap_sample_size=UINT32_MAX samples every allocation")
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="next_sample_size_no_cpython() computes sample_size + 1 in uint32_t, which wraps to 0 for UINT32_MAX",
+)
 def test_heap_sample_size_max_samples_rarely(tmp_path: Path) -> None:
-    """The largest accepted heap sample size must sample about once per 4 GiB, not on every allocation."""
     # The workload allocates a few hundred KB, so a correct sampler samples here with probability below 1e-4.
     assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_max_samples_rarely", 2**32 - 1) == 0
 
