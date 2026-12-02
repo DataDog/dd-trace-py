@@ -261,6 +261,7 @@ suites:
       - '@vendor'
       - ddtrace/appsec/_ddwaf/*
       - ddtrace/appsec/rules.json
+      - src/native/appsec/*
       - benchmarks/appsec_waf/*
       - benchmarks/suitespec.yml
     cpus_per_run: 1

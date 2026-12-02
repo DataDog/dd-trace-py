@@ -1,5 +1,4 @@
 from collections.abc import Sequence
-import ctypes
 import json
 import time
 from typing import Any
@@ -73,18 +72,16 @@ def py_ddwaf_init(ruleset_map: ddwaf_object, info: ddwaf_object) -> DDWafHandle:
 
 
 def py_ddwaf_known_addresses(handle: DDWafHandle) -> list[str]:
-    size = ctypes.c_uint32()
-    obj = ddwaf_known_addresses(handle.handle, size)
-    return [obj[i].decode("UTF-8") for i in range(size.value)]
+    return ddwaf_known_addresses(handle.handle)
 
 
 class DDWafContext:
     def __init__(self, ctx: ddwaf_context) -> None:
         self.ctx: ddwaf_context = ctx
         self.rc_products: str = ""
-        # Serializes concurrent ddwaf_context_eval calls on the same context: ctypes releases the
-        # GIL, so thread-pool workers and the event loop can hit a shared context at once, which
-        # libddwaf does not allow.
+        # Serializes concurrent ddwaf_context_eval calls on the same context: the native binding
+        # detaches from the GIL, so thread-pool workers and the event loop can hit a shared context
+        # at once, which libddwaf does not allow.
         self._lock: threading_Lock = threading_Lock()
 
     def __del__(self) -> None:
@@ -160,7 +157,8 @@ def py_ddwaf_builder_build_instance(builder: DDWafBuilder) -> DDWafHandle:
 
 
 def py_ddwaf_builder_get_config_paths(builder: DDWafBuilder, filter_str: str) -> int:
-    return ddwaf_builder_get_config_paths(builder.builder, None, filter_str.encode(), len(filter_str))
+    bin_filter = filter_str.encode()
+    return ddwaf_builder_get_config_paths(builder.builder, None, bin_filter, len(bin_filter))
 
 
 class DDWaf:
@@ -250,8 +248,8 @@ class DDWaf:
         self, removals: Sequence[tuple[str, str]], updates: Sequence[tuple[str, str, PayloadType]]
     ) -> bool:
         """update the rules of the WAF instance. return False if an error occurs."""
-        # ctypes releases the GIL, and libddwaf requires external synchronization for builder access.
-        # Keep native operations and their Python-side bookkeeping in the same critical section.
+        # Native builder calls run detached from the GIL, and libddwaf requires external synchronization
+        # for builder access. Keep native operations and Python bookkeeping in the same critical section.
         with self._builder_lock:
             ok = True
             for product, path in removals:

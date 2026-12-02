@@ -1,19 +1,15 @@
 from collections.abc import Mapping
 from collections.abc import Sequence
 import ctypes
-import ctypes.util
 from enum import Enum
 from enum import IntEnum
-from platform import system
 from typing import Any
-from typing import Callable
 from typing import Optional
 from typing import Union
 
 from ddtrace.appsec._utils import _observator
-from ddtrace.appsec._utils import unpatching_popen
-from ddtrace.internal import _libddwaf_platform
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._native import ddwaf as _native_ddwaf
 from ddtrace.internal.settings.asm import config as asm_config
 
 
@@ -32,37 +28,8 @@ class DDWafSqlTokenizer(str, Enum):
 
 log = get_logger(__name__)
 
-#
-# Dynamic loading of libddwaf: either the library bundled in the package, or, when the build
-# bundled none, the names the dynamic linker may resolve (see ddtrace.internal._libddwaf_platform).
-#
+ABI_MAJOR = 2
 
-if system() == "Linux":
-    try:
-        with unpatching_popen():
-            ctypes.CDLL(ctypes.util.find_library("rt"), mode=ctypes.RTLD_GLOBAL)
-    except Exception:  # nosec
-        pass
-
-
-def _load_libddwaf() -> ctypes.CDLL:
-    candidates = _libddwaf_platform.load_candidates(asm_config._asm_libddwaf, system())
-    failures = []
-    for candidate in candidates:
-        try:
-            with unpatching_popen():
-                library = ctypes.CDLL(candidate)
-        except OSError as e:
-            if len(candidates) == 1:
-                raise
-            failures.append("%s: %s" % (candidate, e))
-            continue
-        asm_config._asm_libddwaf = candidate
-        return library
-    raise OSError("could not load libddwaf (%s)" % ", ".join(failures) or "no candidate")
-
-
-ddwaf = _load_libddwaf()
 #
 # Constants
 #
@@ -129,12 +96,12 @@ class DDWAF_LOG_LEVEL(IntEnum):
     DDWAF_LOG_OFF = 5
 
 
-# An allocator is an opaque pointer (`typedef struct _ddwaf_allocator *ddwaf_allocator;`)
-ddwaf_allocator = ctypes.c_void_p
-ddwaf_handle = ctypes.c_void_p  # mainly an abstract type in the interface
-ddwaf_context = ctypes.c_void_p  # mainly an abstract type in the interface
-ddwaf_subcontext = ctypes.c_void_p  # mainly an abstract type in the interface
-ddwaf_builder = ctypes.c_void_p  # mainly an abstract type in the interface
+# Opaque native handle addresses (int / usize from libddwaf-sys).
+ddwaf_allocator = int
+ddwaf_handle = int
+ddwaf_context = int
+ddwaf_subcontext = int
+ddwaf_builder = int
 
 
 #
@@ -160,8 +127,8 @@ class ddwaf_object(ctypes.Union):
     ) -> None:
         if observator is None:
             observator = _observator()
-        # Build through a pointer (uniform with the slots returned by insert/insert_key).
-        _build_ddwaf_object(ctypes.pointer(self), struct, observator, max_objects, max_depth, max_string_length)
+        # Build through an address (uniform with the slot addresses returned by insert/insert_key).
+        _build_ddwaf_object(ctypes.addressof(self), struct, observator, max_objects, max_depth, max_string_length)
 
     @classmethod
     def create_without_limits(cls, struct: DDWafInputType) -> "ddwaf_object":
@@ -325,15 +292,14 @@ ddwaf_object_kv._fields_ = [
 #
 # Recursive builder for ddwaf_object (serialization of python structures).
 #
-# Each ``self`` is either a freshly allocated ``ddwaf_object`` (top level) or a pointer to a
-# slot inside a parent container (returned by ddwaf_object_insert / ddwaf_object_insert_key).
-# ``self`` is always a pointer to the ddwaf_object being filled (ctypes.pointer(top_level) or a
-# slot from ddwaf_object_insert/insert_key); it is only forwarded to the set_*/insert C functions.
+# Each `self` is a raw integer address of a `ddwaf_object` (top level via `ctypes.addressof`, or a
+# slot inside a parent container returned by `ddwaf_object_insert` / `ddwaf_object_insert_key`),
+# forwarded directly to the native `set_*` / `insert` functions.
 #
 
 
 def _build_sequence(
-    self: "ctypes._Pointer[ddwaf_object]",
+    self: int,
     struct: Any,
     observator: _observator,
     max_objects: int,
@@ -357,7 +323,7 @@ def _build_sequence(
 
 
 def _build_mapping(
-    self: "ctypes._Pointer[ddwaf_object]",
+    self: int,
     struct: Any,
     observator: _observator,
     max_objects: int,
@@ -388,13 +354,13 @@ def _build_mapping(
         if len(res_key) > max_string_length:
             observator.set_string_length(len(res_key))
             res_key = res_key[:max_string_length]
-        slot = ddwaf_object_insert_key(self, res_key, len(res_key), DEFAULT_ALLOCATOR)
+        slot = ddwaf_object_insert_key(self, res_key, DEFAULT_ALLOCATOR)
         _build_ddwaf_object(slot, val, observator, max_objects, max_depth - 1, max_string_length)
         counter_object += 1
 
 
 def _build_ddwaf_object(
-    self: "ctypes._Pointer[ddwaf_object]",
+    self: int,
     struct: Any,
     observator: _observator,
     max_objects: int,
@@ -416,7 +382,7 @@ def _build_ddwaf_object(
         if len(encoded) > max_string_length:
             observator.set_string_length(len(encoded))
             encoded = encoded[:max_string_length]
-        ddwaf_object_set_string(self, encoded, len(encoded), DEFAULT_ALLOCATOR)
+        ddwaf_object_set_string(self, encoded, DEFAULT_ALLOCATOR)
     elif t is list:
         _build_sequence(self, struct, observator, max_objects, max_depth, max_string_length)
     elif t is int:
@@ -429,7 +395,7 @@ def _build_ddwaf_object(
         if len(struct) > max_string_length:
             observator.set_string_length(len(struct))
             struct = struct[:max_string_length]
-        ddwaf_object_set_string(self, struct, len(struct), DEFAULT_ALLOCATOR)
+        ddwaf_object_set_string(self, struct, DEFAULT_ALLOCATOR)
     elif struct is None:
         ddwaf_object_set_null(self)
     elif isinstance(struct, Sequence):
@@ -441,39 +407,38 @@ def _build_ddwaf_object(
         if len(encoded) > max_string_length:
             observator.set_string_length(len(encoded))
             encoded = encoded[:max_string_length]
-        ddwaf_object_set_string(self, encoded, len(encoded), DEFAULT_ALLOCATOR)
-
-
-ddwaf_log_cb = ctypes.POINTER(
-    ctypes.CFUNCTYPE(
-        None, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint64
-    )
-)
+        ddwaf_object_set_string(self, encoded, DEFAULT_ALLOCATOR)
 
 
 #
-# Allocators
+# 1:1 native bindings backed by libddwaf-sys (`ddtrace.internal.native._native.ddwaf`)
 #
 
+ddwaf_get_version = _native_ddwaf.ddwaf_get_version
+ddwaf_get_default_allocator = _native_ddwaf.ddwaf_get_default_allocator
+ddwaf_destroy = _native_ddwaf.ddwaf_destroy
+ddwaf_known_addresses = _native_ddwaf.ddwaf_known_addresses
+ddwaf_context_init = _native_ddwaf.ddwaf_context_init
+ddwaf_context_destroy = _native_ddwaf.ddwaf_context_destroy
+ddwaf_subcontext_init = _native_ddwaf.ddwaf_subcontext_init
+ddwaf_subcontext_destroy = _native_ddwaf.ddwaf_subcontext_destroy
+ddwaf_builder_init = _native_ddwaf.ddwaf_builder_init
+ddwaf_builder_build_instance = _native_ddwaf.ddwaf_builder_build_instance
+ddwaf_builder_destroy = _native_ddwaf.ddwaf_builder_destroy
+ddwaf_object_set_string = _native_ddwaf.ddwaf_object_set_string
+ddwaf_object_set_signed = _native_ddwaf.ddwaf_object_set_signed
+ddwaf_object_set_unsigned = _native_ddwaf.ddwaf_object_set_unsigned
+ddwaf_object_set_bool = _native_ddwaf.ddwaf_object_set_bool
+ddwaf_object_set_float = _native_ddwaf.ddwaf_object_set_float
+ddwaf_object_set_null = _native_ddwaf.ddwaf_object_set_null
+ddwaf_object_set_array = _native_ddwaf.ddwaf_object_set_array
+ddwaf_object_set_map = _native_ddwaf.ddwaf_object_set_map
+ddwaf_object_insert = _native_ddwaf.ddwaf_object_insert
+ddwaf_object_insert_key = _native_ddwaf.ddwaf_object_insert_key
 
-ddwaf_get_default_allocator: Callable[[], ddwaf_allocator] = ctypes.CFUNCTYPE(ddwaf_allocator)(
-    ("ddwaf_get_default_allocator", ddwaf),
-    (),
-)
 
-# The default allocator is a process-wide singleton, always valid and never destroyed.
-DEFAULT_ALLOCATOR = ddwaf_get_default_allocator()
-
-
-ddwaf_object_destroy: Callable[[ddwaf_object, ddwaf_allocator], None] = ctypes.CFUNCTYPE(
-    None, ddwaf_object_p, ddwaf_allocator
-)(
-    ("ddwaf_object_destroy", ddwaf),
-    (
-        (1, "object"),
-        (1, "alloc"),
-    ),
-)
+def ddwaf_object_destroy(obj: ddwaf_object, alloc: ddwaf_allocator) -> None:
+    _native_ddwaf.ddwaf_object_destroy(ctypes.addressof(obj), alloc)
 
 
 def ddwaf_object_free(obj: ddwaf_object) -> None:
@@ -481,295 +446,67 @@ def ddwaf_object_free(obj: ddwaf_object) -> None:
     ddwaf_object_destroy(obj, DEFAULT_ALLOCATOR)
 
 
-#
-# Functions Prototypes (creating python counterpart function from C function)
-#
-
-ddwaf_init: Callable[[ddwaf_object, ddwaf_object], ddwaf_handle] = ctypes.CFUNCTYPE(
-    ddwaf_handle, ddwaf_object_p, ddwaf_object_p
-)(
-    ("ddwaf_init", ddwaf),
-    (
-        (1, "ruleset_map"),
-        (1, "diagnostics", None),
-    ),
-)
+def ddwaf_object_from_json(output: ddwaf_object, json_str: bytes, length: int, alloc: ddwaf_allocator) -> bool:
+    return _native_ddwaf.ddwaf_object_from_json(ctypes.addressof(output), json_str[:length], alloc)
 
 
-ddwaf_destroy: Callable[[ddwaf_handle], None] = ctypes.CFUNCTYPE(None, ddwaf_handle)(
-    ("ddwaf_destroy", ddwaf),
-    ((1, "handle"),),
-)
-
-ddwaf_known_addresses: Callable[[ddwaf_handle, ctypes.c_uint32], "ctypes._Pointer[ctypes.c_char_p]"] = ctypes.CFUNCTYPE(
-    ctypes.POINTER(ctypes.c_char_p), ddwaf_handle, ctypes.POINTER(ctypes.c_uint32)
-)(
-    ("ddwaf_known_addresses", ddwaf),
-    (
-        (1, "handle"),
-        (1, "size"),
-    ),
-)
+def ddwaf_init(ruleset_map: ddwaf_object, diagnostics: Optional[ddwaf_object] = None) -> ddwaf_handle:
+    diag_addr = ctypes.addressof(diagnostics) if diagnostics is not None else 0
+    return _native_ddwaf.ddwaf_init(ctypes.addressof(ruleset_map), diag_addr)
 
 
-ddwaf_context_init: Callable[[ddwaf_handle, ddwaf_allocator], ddwaf_context] = ctypes.CFUNCTYPE(
-    ddwaf_context, ddwaf_handle, ddwaf_allocator
-)(
-    ("ddwaf_context_init", ddwaf),
-    (
-        (1, "handle"),
-        (1, "output_alloc"),
-    ),
-)
-
-
-ddwaf_context_eval: Callable[[ddwaf_context, ddwaf_object, ddwaf_allocator, ddwaf_object, int], int] = ctypes.CFUNCTYPE(
-    ctypes.c_int, ddwaf_context, ddwaf_object_p, ddwaf_allocator, ddwaf_object_p, ctypes.c_uint64
-)(
-    ("ddwaf_context_eval", ddwaf),
-    (
-        (1, "context"),
-        (1, "data"),
-        (1, "alloc"),
-        (1, "result"),
-        (1, "timeout"),
-    ),
-)
-
-ddwaf_context_destroy: Callable[[ddwaf_context], None] = ctypes.CFUNCTYPE(None, ddwaf_context)(
-    ("ddwaf_context_destroy", ddwaf),
-    ((1, "context"),),
-)
-
-
-# ddwaf_subcontext (libddwaf 2.0 replacement for ephemeral data)
-
-
-ddwaf_subcontext_init: Callable[[ddwaf_context], ddwaf_subcontext] = ctypes.CFUNCTYPE(ddwaf_subcontext, ddwaf_context)(
-    ("ddwaf_subcontext_init", ddwaf),
-    ((1, "context"),),
-)
-
-
-ddwaf_subcontext_eval: Callable[[ddwaf_subcontext, ddwaf_object, ddwaf_allocator, ddwaf_object, int], int] = (
-    ctypes.CFUNCTYPE(ctypes.c_int, ddwaf_subcontext, ddwaf_object_p, ddwaf_allocator, ddwaf_object_p, ctypes.c_uint64)(
-        ("ddwaf_subcontext_eval", ddwaf),
-        (
-            (1, "subcontext"),
-            (1, "data"),
-            (1, "alloc"),
-            (1, "result"),
-            (1, "timeout"),
-        ),
+def ddwaf_context_eval(
+    context: ddwaf_context,
+    data: ddwaf_object,
+    alloc: ddwaf_allocator,
+    result: ddwaf_object,
+    timeout: int,
+) -> int:
+    # Wrap modulo 2**64 identically to ctypes.c_uint64 so out-of-range timeouts never raise before C takes ownership.
+    return _native_ddwaf.ddwaf_context_eval(
+        context, ctypes.addressof(data), alloc, ctypes.addressof(result), timeout & 0xFFFFFFFFFFFFFFFF
     )
-)
-
-ddwaf_subcontext_destroy: Callable[[ddwaf_subcontext], None] = ctypes.CFUNCTYPE(None, ddwaf_subcontext)(
-    ("ddwaf_subcontext_destroy", ddwaf),
-    ((1, "subcontext"),),
-)
 
 
-# ddwaf_builder
-
-
-ddwaf_builder_init: Callable[[], ddwaf_builder] = ctypes.CFUNCTYPE(ddwaf_builder)(
-    ("ddwaf_builder_init", ddwaf),
-    (),
-)
-
-
-ddwaf_builder_add_or_update_config: Callable[[ddwaf_builder, bytes, int, ddwaf_object, ddwaf_object], bool] = (
-    ctypes.CFUNCTYPE(ctypes.c_bool, ddwaf_builder, ctypes.c_char_p, ctypes.c_uint32, ddwaf_object_p, ddwaf_object_p)(
-        ("ddwaf_builder_add_or_update_config", ddwaf),
-        (
-            (1, "builder"),
-            (1, "path"),
-            (1, "path_len"),
-            (1, "config"),
-            (1, "diagnostics"),
-        ),
+def ddwaf_subcontext_eval(
+    context: ddwaf_subcontext,
+    data: ddwaf_object,
+    alloc: ddwaf_allocator,
+    result: ddwaf_object,
+    timeout: int,
+) -> int:
+    return _native_ddwaf.ddwaf_subcontext_eval(
+        context, ctypes.addressof(data), alloc, ctypes.addressof(result), timeout & 0xFFFFFFFFFFFFFFFF
     )
-)
 
 
-ddwaf_builder_remove_config: Callable[[ddwaf_builder, bytes, int], bool] = ctypes.CFUNCTYPE(
-    ctypes.c_bool, ddwaf_builder, ctypes.c_char_p, ctypes.c_uint32
-)(
-    ("ddwaf_builder_remove_config", ddwaf),
-    (
-        (1, "builder"),
-        (1, "path"),
-        (1, "path_len"),
-    ),
-)
-
-
-ddwaf_builder_build_instance: Callable[[ddwaf_builder], ddwaf_handle] = ctypes.CFUNCTYPE(ddwaf_handle, ddwaf_builder)(
-    ("ddwaf_builder_build_instance", ddwaf),
-    ((1, "builder"),),
-)
-
-
-ddwaf_builder_get_config_paths: Callable[[ddwaf_builder, None, bytes, int], int] = ctypes.CFUNCTYPE(
-    ctypes.c_uint32, ddwaf_builder, ddwaf_object_p, ctypes.c_char_p, ctypes.c_uint32
-)(
-    ("ddwaf_builder_get_config_paths", ddwaf),
-    (
-        (1, "builder"),
-        (1, "paths"),
-        (1, "filter"),
-        (1, "filter_len"),
-    ),
-)
-
-
-ddwaf_builder_destroy: Callable[[ddwaf_builder], None] = ctypes.CFUNCTYPE(None, ddwaf_builder)(
-    ("ddwaf_builder_destroy", ddwaf),
-    ((1, "builder"),),
-)
-
-
-# ddwaf_object creation / serialization (libddwaf 2.0 set_* and insert API)
-
-
-ddwaf_object_set_string: Callable[
-    ["ctypes._Pointer[ddwaf_object]", bytes, int, ddwaf_allocator], "ctypes._Pointer[ddwaf_object]"
-] = ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_char_p, ctypes.c_uint32, ddwaf_allocator)(
-    ("ddwaf_object_set_string", ddwaf),
-    (
-        (1, "object"),
-        (1, "string"),
-        (1, "length"),
-        (1, "alloc"),
-    ),
-)
-
-ddwaf_object_set_signed: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctypes._Pointer[ddwaf_object]"] = (
-    ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_int64)(
-        ("ddwaf_object_set_signed", ddwaf),
-        (
-            (1, "object"),
-            (1, "value"),
-        ),
+def ddwaf_builder_add_or_update_config(
+    builder: ddwaf_builder,
+    path: bytes,
+    path_len: int,
+    config: ddwaf_object,
+    diagnostics: ddwaf_object,
+) -> bool:
+    return _native_ddwaf.ddwaf_builder_add_or_update_config(
+        builder, path[:path_len], ctypes.addressof(config), ctypes.addressof(diagnostics)
     )
-)
-
-ddwaf_object_set_unsigned: Callable[["ctypes._Pointer[ddwaf_object]", int], "ctypes._Pointer[ddwaf_object]"] = (
-    ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_uint64)(
-        ("ddwaf_object_set_unsigned", ddwaf),
-        (
-            (1, "object"),
-            (1, "value"),
-        ),
-    )
-)
-
-ddwaf_object_set_bool: Callable[["ctypes._Pointer[ddwaf_object]", bool], "ctypes._Pointer[ddwaf_object]"] = (
-    ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_bool)(
-        ("ddwaf_object_set_bool", ddwaf),
-        (
-            (1, "object"),
-            (1, "value"),
-        ),
-    )
-)
-
-ddwaf_object_set_float: Callable[["ctypes._Pointer[ddwaf_object]", float], "ctypes._Pointer[ddwaf_object]"] = (
-    ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_double)(
-        ("ddwaf_object_set_float", ddwaf),
-        (
-            (1, "object"),
-            (1, "value"),
-        ),
-    )
-)
-
-ddwaf_object_set_null: Callable[["ctypes._Pointer[ddwaf_object]"], "ctypes._Pointer[ddwaf_object]"] = ctypes.CFUNCTYPE(
-    ddwaf_object_p, ddwaf_object_p
-)(
-    ("ddwaf_object_set_null", ddwaf),
-    ((1, "object"),),
-)
-
-ddwaf_object_set_array: Callable[
-    ["ctypes._Pointer[ddwaf_object]", int, ddwaf_allocator], "ctypes._Pointer[ddwaf_object]"
-] = ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_uint16, ddwaf_allocator)(
-    ("ddwaf_object_set_array", ddwaf),
-    (
-        (1, "object"),
-        (1, "capacity"),
-        (1, "alloc"),
-    ),
-)
-
-ddwaf_object_set_map: Callable[
-    ["ctypes._Pointer[ddwaf_object]", int, ddwaf_allocator], "ctypes._Pointer[ddwaf_object]"
-] = ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_uint16, ddwaf_allocator)(
-    ("ddwaf_object_set_map", ddwaf),
-    (
-        (1, "object"),
-        (1, "capacity"),
-        (1, "alloc"),
-    ),
-)
-
-# Returns a pointer to the newly inserted (uninitialized) element to be built into.
-ddwaf_object_insert: Callable[["ctypes._Pointer[ddwaf_object]", ddwaf_allocator], "ctypes._Pointer[ddwaf_object]"] = (
-    ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ddwaf_allocator)(
-        ("ddwaf_object_insert", ddwaf),
-        (
-            (1, "array"),
-            (1, "alloc"),
-        ),
-    )
-)
-
-ddwaf_object_insert_key: Callable[
-    ["ctypes._Pointer[ddwaf_object]", bytes, int, ddwaf_allocator], "ctypes._Pointer[ddwaf_object]"
-] = ctypes.CFUNCTYPE(ddwaf_object_p, ddwaf_object_p, ctypes.c_char_p, ctypes.c_uint32, ddwaf_allocator)(
-    ("ddwaf_object_insert_key", ddwaf),
-    (
-        (1, "map"),
-        (1, "key"),
-        (1, "length"),
-        (1, "alloc"),
-    ),
-)
-
-ddwaf_object_from_json: Callable[[ddwaf_object, bytes, int, ddwaf_allocator], bool] = ctypes.CFUNCTYPE(
-    ctypes.c_bool, ddwaf_object_p, ctypes.c_char_p, ctypes.c_uint32, ddwaf_allocator
-)(
-    ("ddwaf_object_from_json", ddwaf),
-    (
-        (1, "output"),
-        (1, "json_str"),
-        (1, "length"),
-        (1, "alloc"),
-    ),
-)
 
 
-ddwaf_get_version: Callable[[], bytes] = ctypes.CFUNCTYPE(ctypes.c_char_p)(
-    ("ddwaf_get_version", ddwaf),
-    (),
-)
+def ddwaf_builder_remove_config(builder: ddwaf_builder, path: bytes, path_len: int) -> bool:
+    return _native_ddwaf.ddwaf_builder_remove_config(builder, path[:path_len])
 
+
+def ddwaf_builder_get_config_paths(builder: ddwaf_builder, _paths: None, filter_bytes: bytes, filter_len: int) -> int:
+    return _native_ddwaf.ddwaf_builder_get_config_paths(builder, filter_bytes[:filter_len])
+
+
+# Validate the linked or system-loaded library on first import.
 asm_config._ddwaf_version = ddwaf_get_version().decode()
 
 # A system libddwaf is whatever the linker resolved, and libddwaf sets no SOVERSION upstream,
 # so the major version is only known here.
-if not asm_config._ddwaf_version.startswith("%d." % _libddwaf_platform.ABI_MAJOR):
-    raise RuntimeError(
-        "libddwaf %s loaded from %s is not supported, ddtrace requires %d.x"
-        % (asm_config._ddwaf_version, asm_config._asm_libddwaf, _libddwaf_platform.ABI_MAJOR)
-    )
+if not asm_config._ddwaf_version.startswith("%d." % ABI_MAJOR):
+    raise RuntimeError("libddwaf %s is not supported, ddtrace requires %d.x" % (asm_config._ddwaf_version, ABI_MAJOR))
 
-
-ddwaf_set_log_cb: Callable[[Any, int], bool] = ctypes.CFUNCTYPE(ctypes.c_bool, ddwaf_log_cb, ctypes.c_int)(
-    ("ddwaf_set_log_cb", ddwaf),
-    (
-        (1, "cb"),
-        (1, "min_level"),
-    ),
-)
+# The default allocator is a process-wide singleton, always valid and never destroyed.
+DEFAULT_ALLOCATOR = ddwaf_get_default_allocator()
