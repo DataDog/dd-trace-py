@@ -280,3 +280,42 @@ def test_concurrent_formatting() -> None:
     for t in threads:
         t.join()
     assert errors == []
+
+
+def test_traceback_proxy_falls_back_to_stdlib() -> None:
+    """Celery (billiard) passes a pure Python proxy that claims ``__class__ is TracebackType``."""
+
+    class _Code:
+        def __init__(self, code: Any) -> None:
+            self.co_filename = code.co_filename
+            self.co_name = code.co_name
+            self.co_firstlineno = code.co_firstlineno
+            self._code = code
+
+        def __getattr__(self, name: str) -> Any:
+            # e.g. ``co_positions`` and ``co_qualname``, which newer Pythons read
+            return getattr(self._code, name)
+
+    class _Frame:
+        def __init__(self, frame: Any) -> None:
+            self.f_code = _Code(frame.f_code)
+            self.f_globals = frame.f_globals
+            self.f_locals: dict[str, Any] = {}
+
+    class _Traceback:
+        def __init__(self, tb: Any) -> None:
+            self.tb_frame = _Frame(tb.tb_frame)
+            self.tb_lineno = tb.tb_lineno
+            self.tb_lasti = tb.tb_lasti
+            self.tb_next = _Traceback(tb.tb_next) if tb.tb_next is not None else None
+
+        @property  # type: ignore[misc]
+        def __class__(self) -> type:
+            return TracebackType
+
+    exc = _catch(_recurse, 3)
+    proxy: Any = _Traceback(exc.__traceback__)
+    assert isinstance(proxy, TracebackType)
+    expected = "".join(traceback.format_exception(type(exc), exc, proxy, limit=-30))
+    assert format_exception(type(exc), exc, proxy, -30) == expected
+    assert "_recurse" in expected

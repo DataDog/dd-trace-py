@@ -64,7 +64,9 @@ def format_exception(
 ) -> str:
     """Return the same text as ``traceback.print_exception(exc_type, exc_val, exc_tb, limit=limit)``."""
     if (
-        not isinstance(exc_tb, TracebackType)
+        # ``type()`` and not ``isinstance()``: proxies such as billiard's ``Traceback`` (used by Celery) report
+        # ``TracebackType`` as their ``__class__`` but are not real tracebacks and cannot be handled below
+        type(exc_tb) is not TracebackType
         or exc_val.__cause__ is not None
         or (exc_val.__context__ is not None and not exc_val.__suppress_context__)
         or isinstance(exc_val, _BASE_EXCEPTION_GROUP)
