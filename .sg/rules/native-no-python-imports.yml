@@ -1,0 +1,40 @@
+id: native-no-python-imports
+message: native code must not import Python modules
+severity: error
+language: rust
+files:
+  - "src/native/**/*.rs"
+rule:
+  any:
+    # Method form: Python::import, PyOnceLock::import (and the deprecated
+    # GILOnceCell alias), or any other pyo3 receiver importing a Python
+    # module -- including names built at runtime.
+    - pattern: $X.import($$$)
+    # Associated-function form, short and fully-qualified paths. pyo3 0.30
+    # has no other import entry point (import_bound was removed in 0.23).
+    - pattern: PyModule::import($$$)
+    - pattern: pyo3::types::PyModule::import($$$)
+note: |
+  Package split: the native extension is built as a standalone package and
+  must not import Python modules. Python registers the callables native needs
+  (e.g. `Context._register_tracestate_helpers`), or native imports a sibling
+  module of its own package (e.g. `_msgpack`) -- never a ddtrace path.
+
+  The ban is on the import call itself, not on the module name, so names
+  computed at runtime are caught too, and no pyo3 `module = "..."` exemption
+  is needed: that argument declares where a class is exposed, not a
+  dependency.
+
+  To exempt a site, add an inline suppression -- nothing but the rule id may
+  follow the colon, and the justification goes on its own comment line:
+
+      // justification: why this import stays
+      // ast-grep-ignore: native-no-python-imports
+      py.import("ddtrace.x")?; // ast-grep-ignore: native-no-python-imports
+
+  A standalone directive suppresses the line directly below it; a directive
+  trailing code suppresses its own line. In a multiline method chain the
+  match starts at the head of the chain (the `py` in `py.import(...)`), on an
+  earlier line than the `.import` segment, so neither a trailing directive
+  on the segment nor a standalone directive above it matches the reported
+  line: put the standalone directive above the head of the chain.
