@@ -81,9 +81,25 @@ def _drain_failure(error: BaseException) -> BaseException:
 
 
 def _raise_failure(failure: Optional[BaseException]) -> None:
-    """Raise a remembered failure again; the traceback is reset so repeated reads do not grow it."""
-    if failure is not None:
-        raise failure.with_traceback(None)
+    """Raise a remembered block or interrupt as a new exception, so the stored one keeps no reader's frames.
+
+    A provider error is raised as is, with its traceback reset: callers may match on the SDK's own exception.
+    """
+    if failure is None:
+        return
+    if isinstance(failure, AIGuardAbortError):
+        block = type(failure)(
+            action=failure.action,
+            reason=failure.reason,
+            tags=failure.tags,
+            sds=failure.sds,
+            tag_probs=failure.tag_probs,
+        )
+        block.__cause__ = failure.__cause__
+        raise block
+    if isinstance(failure, InterruptedStreamError):
+        raise InterruptedStreamError(*failure.args)
+    raise failure.with_traceback(None)
 
 
 class _BufferedEventsBase:

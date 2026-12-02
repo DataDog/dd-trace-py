@@ -371,7 +371,10 @@ def test_buffered_events_read_after_block(read, later):
     with pytest.raises(AIGuardAbortError) as again:
         _SYNC_READS[read](stream)
 
-    assert again.value is blocked.value
+    # The same verdict as a new exception, so the remembered block keeps no reader's frames.
+    assert type(again.value) is type(blocked.value) and again.value is not blocked.value
+    assert (again.value.action, again.value.reason) == (blocked.value.action, blocked.value.reason)
+    assert stream._failure.__traceback__ is None
     assert evaluated == [["a", "b"]]
 
 
@@ -392,7 +395,10 @@ async def test_async_buffered_events_read_after_block(read, later):
     with pytest.raises(AIGuardAbortError) as again:
         await _ASYNC_READS[read](stream)
 
-    assert again.value is blocked.value
+    # The same verdict as a new exception, so the remembered block keeps no reader's frames.
+    assert type(again.value) is type(blocked.value) and again.value is not blocked.value
+    assert (again.value.action, again.value.reason) == (blocked.value.action, blocked.value.reason)
+    assert stream._failure.__traceback__ is None
     assert evaluated == [["a", "b"]]
 
 
@@ -485,8 +491,12 @@ def test_buffered_events_interrupted_drain_is_terminal():
 
     with pytest.raises(_NoVerdict):
         list(stream)
-    with pytest.raises(InterruptedStreamError):
+    with pytest.raises(InterruptedStreamError) as first:
         list(stream)
+    with pytest.raises(InterruptedStreamError) as again:
+        list(stream)
+    # Each read gets a new exception, so the remembered failure keeps no reader's frames.
+    assert again.value is not first.value and stream._failure.__traceback__ is None
     assert evaluated == []
 
 
@@ -897,3 +907,59 @@ def test_stream_listener_leaves_other_streams_unbuffered(path, analysis):
         _openai_stream_created(object(), events)
 
     assert events.iterator is original
+
+
+class _CountingRequest(_Request):
+    """A sent request that counts the reads of its body."""
+
+    def __init__(self, path, content):
+        self.url = type("_URL", (), {"path": path})()
+        self._content = content
+        self.reads = 0
+
+    @property
+    def content(self):
+        self.reads += 1
+        return self._content
+
+
+def _drain_buffered_chat(request, monkeypatch):
+    """Buffer a chat stream for request, drain it, and return the evaluated requests and the replayed events."""
+    evaluated = []
+    monkeypatch.setattr(
+        "ddtrace.aiguard.integrations._openai_chat_streaming.reconstruct_openai_chat", lambda chunks: "response"
+    )
+    monkeypatch.setattr(
+        "ddtrace.aiguard._listener._openai_chat_completion_after",
+        lambda client, kwargs, resp: evaluated.append(kwargs),
+    )
+    response = type("_SentResponse", (), {"request": request})()
+    events = StreamEvents(response, iter(["chunk"]), is_async=False)
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=True)):
+        _openai_stream_created(object(), events)
+        replayed = list(events.iterator)
+    return evaluated, replayed
+
+
+def test_stream_listener_does_not_read_the_body_of_a_framework_call(aiguard_active_context, monkeypatch):
+    """A call that a framework owns is not evaluated here, so its sent body is never decoded."""
+    request = _CountingRequest("/v1/chat/completions", json.dumps({"messages": _user_messages()}).encode())
+    evaluated, replayed = _drain_buffered_chat(request, monkeypatch)
+
+    assert (evaluated, replayed, request.reads) == ([], ["chunk"], 0)
+
+
+@pytest.mark.parametrize("content", [b"not json", b"[1, 2]"], ids=["not_json", "not_an_object"])
+def test_stream_listener_skips_evaluation_of_an_unreadable_body(content, monkeypatch):
+    """A body that is not a JSON object fails open: the buffered events are replayed unevaluated."""
+    evaluated, replayed = _drain_buffered_chat(_CountingRequest("/v1/chat/completions", content), monkeypatch)
+
+    assert (evaluated, replayed) == ([], ["chunk"])
+
+
+def test_stream_listener_evaluates_the_decoded_sent_body(monkeypatch):
+    """Control: with no framework, the decoded sent body is evaluated once, after the drain."""
+    request = _CountingRequest("/v1/chat/completions", json.dumps({"messages": _user_messages()}).encode())
+    evaluated, replayed = _drain_buffered_chat(request, monkeypatch)
+
+    assert (evaluated, replayed, request.reads) == ([{"messages": _user_messages()}], ["chunk"], 1)

@@ -460,7 +460,7 @@ async def test_post_call_only_lets_the_openai_integration_evaluate_the_prompt(li
             True,
             marks=pytest.mark.xfail(
                 strict=True,
-                reason="APPSEC-72050: without a pre-call claim, the OpenAI listener also evaluates the answer",
+                reason="without a pre-call claim, the OpenAI listener also evaluates the answer",
             ),
         ),
     ],

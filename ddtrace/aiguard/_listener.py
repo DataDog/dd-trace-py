@@ -12,6 +12,7 @@ from typing import Union
 from ddtrace.aiguard import AIGuardClient
 from ddtrace.aiguard import new_ai_guard_client
 from ddtrace.aiguard._constants import AI_GUARD
+from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard._streaming import EnabledFn
 from ddtrace.aiguard._streaming import EvaluateFn
 from ddtrace.aiguard._streaming import ReconstructFn
@@ -218,19 +219,39 @@ _ANTHROPIC_STREAM_PATHS = {
 }
 
 
-def _stream_request(events: StreamEvents, operations_by_path: dict[str, str]) -> Optional[tuple[str, dict[str, Any]]]:
+def _stream_request(events: StreamEvents, operations_by_path: dict[str, str]) -> Optional[tuple[str, Any]]:
     """Return the operation and the request the SDK sent for a new stream, or None when AI Guard skips it."""
     try:
         request = events.response.request
         path = request.url.path
-        operation = next((op for suffix, op in operations_by_path.items() if path.endswith(suffix)), None)
-        if operation is None:
-            return None
+    except Exception:
+        logger.debug("AI Guard: could not read the request of a stream", exc_info=True)
+        return None
+    operation = next((op for suffix, op in operations_by_path.items() if path.endswith(suffix)), None)
+    return None if operation is None else (operation, request)
+
+
+def _request_body(request: Any) -> Optional[dict[str, Any]]:
+    """The JSON body the SDK sent, or None when it cannot be read."""
+    try:
         body = json.loads(request.content)
     except Exception:
         logger.debug("AI Guard: could not read the request of a stream", exc_info=True)
         return None
-    return (operation, body) if isinstance(body, dict) else None
+    return body if isinstance(body, dict) else None
+
+
+def _evaluate_sent_request(after: Callable[..., Any], client: AIGuardClient, request: Any) -> EvaluateFn:
+    """Evaluate a stream with the body the SDK sent, decoded only when no framework owns the call."""
+
+    def evaluate(response: Any) -> None:
+        if is_aiguard_context_active():
+            return
+        body = _request_body(request)
+        if body is not None:
+            after(client, body, response)
+
+    return evaluate
 
 
 def _may_request_approval(kwargs: dict[str, Any]) -> bool:
@@ -258,25 +279,29 @@ def _openai_stream_created(client: AIGuardClient, events: StreamEvents) -> None:
         operations_by_path["/chat/completions"] = _OPENAI_CHAT
     if not operations_by_path:
         return
-    request = _stream_request(events, operations_by_path)
-    if request is None:
+    stream_request = _stream_request(events, operations_by_path)
+    if stream_request is None:
         return
-    operation, kwargs = request
+    operation, request = stream_request
     enabled: EnabledFn = _stream_analysis_enabled
     if operation == _OPENAI_CHAT and analyze_streams:
         from ddtrace.aiguard.integrations._openai_chat_streaming import reconstruct_openai_chat
 
         reconstruct: ReconstructFn = reconstruct_openai_chat
-        evaluate: EvaluateFn = partial(_openai_chat_completion_after, client, kwargs)
-    elif operation == _OPENAI_RESPONSES and (analyze_streams or (_mcp_enabled() and _may_request_approval(kwargs))):
+        evaluate: EvaluateFn = _evaluate_sent_request(_openai_chat_completion_after, client, request)
+    elif operation == _OPENAI_RESPONSES and (analyze_streams or _mcp_enabled()):
+        if analyze_streams:
+            evaluate = _evaluate_sent_request(_openai_response_create_after, client, request)
+        else:
+            # Buffering depends on the tools of the request, so this body is read when the stream is created.
+            kwargs = _request_body(request)
+            if kwargs is None or not _may_request_approval(kwargs):
+                return
+            evaluate = partial(_openai_response_create_after, client, kwargs, approvals_only=True)
+            enabled = _mcp_enabled
         from ddtrace.aiguard.integrations._openai_responses_streaming import reconstruct_openai_responses
 
         reconstruct = reconstruct_openai_responses
-        if analyze_streams:
-            evaluate = partial(_openai_response_create_after, client, kwargs)
-        else:
-            evaluate = partial(_openai_response_create_after, client, kwargs, approvals_only=True)
-            enabled = _mcp_enabled
     else:
         return
     events.iterator = buffered_events(
@@ -303,8 +328,8 @@ def _anthropic_stream_created(client: AIGuardClient, events: StreamEvents) -> No
     """Buffer a Messages stream until AI Guard evaluates it, when stream analysis is on."""
     if not _stream_analysis_enabled():
         return
-    request = _stream_request(events, _ANTHROPIC_STREAM_PATHS)
-    if request is None:
+    stream_request = _stream_request(events, _ANTHROPIC_STREAM_PATHS)
+    if stream_request is None:
         return
     from ddtrace.aiguard.integrations._anthropic_streaming import reconstruct_anthropic
 
@@ -312,7 +337,7 @@ def _anthropic_stream_created(client: AIGuardClient, events: StreamEvents) -> No
         events.iterator,
         events.is_async,
         reconstruct=reconstruct_anthropic,
-        evaluate=partial(_anthropic_messages_create_after, client, request[1]),
+        evaluate=_evaluate_sent_request(_anthropic_messages_create_after, client, stream_request[1]),
     )
 
 
