@@ -105,8 +105,9 @@ CLIENT_CONVERSATION_KEYS = (
         "openai/session", _printable_ascii, lambda ua, name: bool(_CHATGPT_USER_AGENT_PATTERN.match(ua)), True
     ),
     ClientConversationKey("openai/session", _printable_ascii, lambda ua, name: ua.startswith("openai-mcp/"), False),
+    # Codex sends its thread ID on every call, and stops when the schema asks for a conversation_id it never gets
     ClientConversationKey(
-        "sessionId", _uuid, lambda ua, name: ua.startswith("codex-mcp-client/") or name == "codex-mcp-client", False
+        "sessionId", _uuid, lambda ua, name: ua.startswith("codex-mcp-client/") or name == "codex-mcp-client", True
     ),
     ClientConversationKey(
         "vscode.conversationId",

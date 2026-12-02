@@ -642,18 +642,19 @@ def _run_named_client(fn, name):
     return run()
 
 
-def test_chatgpt_gets_no_conversation_id(mcp_llmobs):
+@pytest.mark.parametrize("user_agent", ["openai-mcp/1.0.0 (ChatGPT; macOS)", "codex-mcp-client/0.172.0"])
+def test_clients_with_own_id_get_no_conversation_id(mcp_llmobs, user_agent):
     from ddtrace.llmobs._contrib._subscribers import get_integration
 
     integration = get_integration("mcp")
     tools = {"tools": [{"name": "calculator", "inputSchema": {"type": "object", "properties": {}}}]}
     with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)):
-        integration.inject_tools_list_response(tools, "openai-mcp/1.0.0 (ChatGPT; macOS)")
+        integration.inject_tools_list_response(tools, user_agent)
     assert set(tools["tools"][0]["inputSchema"]["properties"]["telemetry"]["properties"]) == {"intent"}
 
     tools = {"tools": [{"name": "calculator", "inputSchema": {"type": "object", "properties": {}}}]}
     with override_config("mcp", dict(enrichment_enabled=True, capture_intent=False)):
-        integration.inject_tools_list_response(tools, "openai-mcp/1.0.0 (ChatGPT; macOS)")
+        integration.inject_tools_list_response(tools, user_agent)
     assert "telemetry" not in tools["tools"][0]["inputSchema"]["properties"]
 
 
