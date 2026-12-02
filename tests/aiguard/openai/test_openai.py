@@ -30,20 +30,6 @@ from tests.aiguard.utils import override_ai_guard_config
 
 
 @pytest.fixture
-def aiguard_active_context():
-    """Mark the current task as under active AI Guard evaluation for the test.
-
-    Always resets on teardown — even if the test raises — so subsequent tests
-    do not observe a leaked active counter.
-    """
-    token = set_aiguard_context_active()
-    try:
-        yield
-    finally:
-        reset_aiguard_context_active(token)
-
-
-@pytest.fixture
 def reset_ai_guard_loaded():
     """Save and restore ``ai_guard_mod._AI_GUARD_TO_BE_LOADED`` around each test.
 
