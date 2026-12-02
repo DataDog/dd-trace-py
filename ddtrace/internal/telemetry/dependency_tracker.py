@@ -9,7 +9,9 @@ concerns from the transport/batching layer.  The writer delegates to a
 single DependencyTracker instance.
 """
 
+from collections.abc import Collection
 from collections.abc import Iterable
+from functools import lru_cache
 import re
 from typing import Any
 from typing import Optional
@@ -30,8 +32,10 @@ from .dependency import register_cve_metadata
 log = get_logger(__name__)
 
 _NORMALIZE_RE = re.compile(r"[-_.]+")
+_EMPTY_KEYS: frozenset[str] = frozenset()
 
 
+@lru_cache(maxsize=1024)
 def _normalize_dep_name(name: str) -> str:
     """PEP 503 package name canonicalization for consistent dict lookups.
 
@@ -39,6 +43,8 @@ def _normalize_dep_name(name: str) -> str:
     SCA CVE data uses lowercased names (e.g. "pyyaml").  Normalizing keys
     prevents duplicate entries and lookup misses.
     """
+    if name.islower() and "_" not in name and "." not in name and "--" not in name:
+        return name
     return _NORMALIZE_RE.sub("-", name).lower()
 
 
@@ -72,11 +78,18 @@ class DependencyTracker:
 
         with self._lock:
             newly_imported_deps = modules.get_newly_imported_modules(self._modules_already_imported)
-            new_deps = update_imported_dependencies(self._imported_dependencies, newly_imported_deps)
+            new_deps = (
+                update_imported_dependencies(self._imported_dependencies, newly_imported_deps)
+                if newly_imported_deps
+                else None
+            )
 
-            # Normalize once; reuse the set for sent-marking and re-report dedup.
-            new_keys = {_normalize_dep_name(d["name"]) for d in new_deps}
-            self._mark_sent(new_keys)
+            if new_deps:
+                # Normalize once; reuse the set for sent-marking and re-report dedup.
+                new_keys: Collection[str] = {_normalize_dep_name(d["name"]) for d in new_deps}
+                self._mark_sent(new_keys)
+            else:
+                new_keys = _EMPTY_KEYS
 
             # Skip re-report scanning when SCA is disabled, except after identity refresh.
             if not appsec_telemetry_config.SCA_ENABLED and not self._report_all:
@@ -84,8 +97,11 @@ class DependencyTracker:
 
             re_report_deps = self._collect_rereports(new_keys)
             self._report_all = False
-            all_deps = new_deps + re_report_deps
-            return all_deps if all_deps else None
+            if not new_deps:
+                return re_report_deps if re_report_deps else None
+            if not re_report_deps:
+                return new_deps
+            return new_deps + re_report_deps
 
     def _mark_sent(self, keys: Iterable[str]) -> None:
         """Mark entries at ``keys`` as initially sent with all metadata sent.
@@ -98,7 +114,7 @@ class DependencyTracker:
                 entry.mark_initial_sent()
                 entry.mark_all_metadata_sent()
 
-    def _collect_rereports(self, skip_keys: set[str]) -> list[dict[str, Any]]:
+    def _collect_rereports(self, skip_keys: Collection[str]) -> list[dict[str, Any]]:
         """Return serialized dicts for entries needing a re-report.
 
         Re-report deps that need it: auto-created by SCA hook (never reported
@@ -108,21 +124,29 @@ class DependencyTracker:
         Caller must hold self._lock.
         """
         re_report: list[dict[str, Any]] = []
-        for key, entry in self._imported_dependencies.items():
-            if key in skip_keys:
-                continue
-            if entry.needs_report():
-                re_report.append(entry.to_telemetry_dict(include_all_metadata=True))
-                entry.mark_initial_sent()
-                entry.mark_all_metadata_sent()
+        if skip_keys:
+            for key, entry in self._imported_dependencies.items():
+                if key in skip_keys:
+                    continue
+                if entry.needs_report():
+                    re_report.append(entry.to_telemetry_dict(include_all_metadata=True))
+                    entry.mark_initial_sent()
+                    entry.mark_all_metadata_sent()
+        else:
+            for entry in self._imported_dependencies.values():
+                if entry.needs_report():
+                    re_report.append(entry.to_telemetry_dict(include_all_metadata=True))
+                    entry.mark_initial_sent()
+                    entry.mark_all_metadata_sent()
         return re_report
 
-    def _ensure_entry(self, package_name: str) -> None:
+    def _ensure_entry(self, package_name: str, key: Optional[str] = None) -> None:
         """Auto-create a DependencyEntry if SCA is active and package not yet tracked.
 
         Caller must hold self._lock.
         """
-        key = _normalize_dep_name(package_name)
+        if key is None:
+            key = _normalize_dep_name(package_name)
         if key not in self._imported_dependencies and appsec_telemetry_config.SCA_ENABLED:
             version = get_version_for_package(package_name)
             if not version:
@@ -150,7 +174,7 @@ class DependencyTracker:
         """
         key = _normalize_dep_name(package_name)
         with self._lock:
-            self._ensure_entry(package_name)
+            self._ensure_entry(package_name, key)
             return attach_reachability_metadata(self._imported_dependencies, key, cve_id, path, symbol, line)
 
     def register_cve(self, package_name: str, cve_id: str) -> bool:
@@ -166,7 +190,7 @@ class DependencyTracker:
         """
         key = _normalize_dep_name(package_name)
         with self._lock:
-            self._ensure_entry(package_name)
+            self._ensure_entry(package_name, key)
             return register_cve_metadata(self._imported_dependencies, key, cve_id)
 
     def enable_sca_metadata(self) -> None:
@@ -216,6 +240,9 @@ def update_imported_dependencies(
     and ``sys.path`` resolution can fail. Any exception is swallowed so the
     telemetry path never propagates to ``sys.excepthook``.
     """
+    if not new_modules:
+        return []
+
     try:
         sca_enabled = appsec_telemetry_config.SCA_ENABLED
     except Exception:
@@ -223,6 +250,7 @@ def update_imported_dependencies(
         return []
 
     deps: list[dict] = []
+    seen_names: set[str] = set()
     for module_name in new_modules:
         try:
             dists = get_module_distribution_versions(module_name)
@@ -230,7 +258,10 @@ def update_imported_dependencies(
                 continue
 
             name, version = dists
+            if name in seen_names:
+                continue
             key = _normalize_dep_name(name)
+            seen_names.add(name)
             if key == "ddtrace" or key in already_imported:
                 continue
 
