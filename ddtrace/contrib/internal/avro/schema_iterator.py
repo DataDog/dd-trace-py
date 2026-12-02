@@ -1,20 +1,11 @@
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
-
 import avro
 from avro.schema import Schema as AvroSchema
 
 from ddtrace.ext import schema as SCHEMA_TAGS
 from ddtrace.internal.datastreams import data_streams_processor
-from ddtrace.internal.datastreams.schemas.schema import Schema
 from ddtrace.internal.datastreams.schemas.schema_builder import SchemaBuilder
 from ddtrace.internal.datastreams.schemas.schema_builder import SchemaIterator
 from ddtrace.trace import Span
-
-
-if TYPE_CHECKING:
-    from ddtrace.internal.datastreams.processor import DataStreamsProcessor
 
 
 class SchemaExtractor(SchemaIterator):
@@ -84,7 +75,7 @@ class SchemaExtractor(SchemaIterator):
         return True
 
     @staticmethod
-    def extract_schemas(schema: AvroSchema, processor: DataStreamsProcessor) -> Schema:
+    def extract_schemas(schema: AvroSchema, processor):
         return processor.get_schema(schema.fullname, SchemaExtractor(schema))
 
     def iterate_over_schema(self, builder: SchemaBuilder):

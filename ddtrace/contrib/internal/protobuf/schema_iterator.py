@@ -1,21 +1,12 @@
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
-
 from google.protobuf.descriptor import FieldDescriptor
 
 from ddtrace.ext import schema as SCHEMA_TAGS
 from ddtrace.internal.datastreams import data_streams_processor
-from ddtrace.internal.datastreams.schemas.schema import Schema
 from ddtrace.internal.datastreams.schemas.schema_builder import SchemaBuilder
 from ddtrace.internal.datastreams.schemas.schema_builder import SchemaIterator
 
 # from google._upb._message import Descriptor
 from ddtrace.trace import Span
-
-
-if TYPE_CHECKING:
-    from ddtrace.internal.datastreams.processor import DataStreamsProcessor
 
 
 class SchemaExtractor(SchemaIterator):
@@ -65,7 +56,7 @@ class SchemaExtractor(SchemaIterator):
         return True
 
     @staticmethod
-    def extract_schemas(descriptor, processor: DataStreamsProcessor) -> Schema:
+    def extract_schemas(descriptor, processor):
         return processor.get_schema(descriptor.name, SchemaExtractor(descriptor))
 
     def iterate_over_schema(self, builder: SchemaBuilder):
