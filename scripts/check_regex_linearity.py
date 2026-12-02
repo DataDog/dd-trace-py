@@ -8,17 +8,18 @@ and flags it can resolve from the source (literals, concatenations, f-strings, m
 constants, joins, comprehensions and flags), builds attack inputs from the pattern's own parse
 tree, and times them in subprocesses.
 
-Nothing is reported on a guess. Times are CPU times of fresh subprocesses, and a regex fails the
-check only when, over at least three consecutive input sizes ending at a quarter of a second,
-the time grows at least as n**1.5 and superlinearly at every step, again when those sizes are
-timed a second time; or when it grows exponentially with each repetition; or when growing the
-input turns a fast run into a timeout twice. An input that reaches the maximum length without
-getting slow is linear. Each report gives the input that reproduces it and a command to run it.
+Nothing is reported on a guess. Times are CPU times of fresh subprocesses, and noise only ever
+adds time, so each size keeps its smallest time over repeated timings. A regex fails the check
+only when, over at least three input sizes ending at a quarter of a second, the time grows at
+least as n**1.5 and superlinearly at every step, after timing them again at least once; or when
+it grows exponentially with each repetition; or when growing the input turns a fast run into a
+timeout twice. An input that reaches the maximum length without getting slow is linear. Each
+report gives the input that reproduces it and a command to run it.
 
 Each regex is timed the way the code calls it: match, fullmatch or a single search, or every
-match of finditer for sub, findall, finditer and split. A compiled regex is timed with the
-costliest method its module calls on it, and with finditer when it is used in a way the check
-cannot follow, since a compiled pattern can be passed anywhere. Regexes
+match of finditer for sub, findall, finditer and split. A compiled regex is timed with fullmatch
+when its module calls it, plus the costliest other method it calls, and with finditer when it is
+used in a way the check cannot follow, since a compiled pattern can be passed anywhere. Regexes
 under a vendor or _vendor directory are third-party code and are skipped.
 
 Run: scripts/lint regex-linearity [paths...]
@@ -100,13 +101,17 @@ QUICK_TIMEOUT = 2.0
 SMALL_COUNT = 64
 MIN_POINTS = 3
 FIT_POINTS = 4
+SPACING = 1.3
+PLAUSIBLE_EXPONENT = 1.3
 MIN_EXPONENT = 1.5
 MIN_STEP_EXPONENT = 1.2
+RETIME_ROUNDS = 3
 LINEAR_POINTS = 4
 LINEAR_STEP_EXPONENT = 1.15
 MIN_RATIO_PER_PUMP = 1.3
-MIN_STEP_RATIO_PER_PUMP = 1.15
+MIN_STEP_RATIO = 1.15
 MAX_CANDIDATES = 8
+FAILED = -1.0
 
 _UNKNOWN: Any = object()
 
@@ -696,28 +701,31 @@ else:
 def text(prefix, pump, suffix, count):
     value = prefix + pump * count + suffix
     return value.encode("latin-1") if spec["bytes"] else value
+def best(value, runs, enough):
+    elapsed = None
+    for _ in range(runs):
+        started = time.process_time(); call(value); took = time.process_time() - started
+        elapsed = took if elapsed is None else min(elapsed, took)
+        if took >= enough:
+            break
+    return elapsed
 gc.disable()
 """
 
 _SCREEN = (
     _SETUP
     + r"""
-def best(value, runs):
-    elapsed = None
-    for _ in range(runs):
-        started = time.process_time(); call(value); took = time.process_time() - started
-        elapsed = took if elapsed is None else min(elapsed, took)
-        if took >= 0.05:
-            break
-    return elapsed
-def grows(prefix, pump, suffix, count, runs):
-    full = best(text(prefix, pump, suffix, count), runs)
+def quick(prefix, pump, suffix, count):
+    full = best(text(prefix, pump, suffix, count), 1, 0)
     if full < spec["min_seconds"]:
         return False
-    return full >= spec["min_ratio"] * best(text(prefix, pump, suffix, max(1, count // 2)), runs)
+    return full >= spec["min_ratio"] * best(text(prefix, pump, suffix, max(1, count // 2)), 1, 0)
+def careful(prefix, pump, suffix, count):
+    half, full, double = (best(text(prefix, pump, suffix, max(1, n)), 5, 0.05) for n in (count // 2, count, 2 * count))
+    return full >= spec["min_seconds"] and full >= spec["min_ratio"] * half and double >= spec["min_ratio"] * full
 for index, (prefix, pump, suffix, count) in enumerate(spec["attacks"]):
     print("start", index, flush=True)
-    if grows(prefix, pump, suffix, count, 1) and grows(prefix, pump, suffix, count, 3):
+    if quick(prefix, pump, suffix, count) and careful(prefix, pump, suffix, count):
         print("hit", index, flush=True)
         break
 print("done", flush=True)
@@ -727,14 +735,7 @@ print("done", flush=True)
 _TIME = (
     _SETUP
     + r"""
-value = text(spec["prefix"], spec["pump"], spec["suffix"], spec["count"])
-elapsed = None
-for _ in range(3):
-    started = time.process_time(); call(value); took = time.process_time() - started
-    elapsed = took if elapsed is None else min(elapsed, took)
-    if took >= 0.5:
-        break
-print(elapsed)
+print(best(text(spec["prefix"], spec["pump"], spec["suffix"], spec["count"]), 3, 0.5))
 """
 )
 
@@ -748,7 +749,11 @@ def _spec(regex: Regex, **extra: Any) -> str:
 
 
 def screen(regex: Regex, attacks: list[Attack], start: int = 0) -> Optional[int]:
-    """Return the index of the first attack from start whose CPU time grows superlinearly at a small size."""
+    """Return the index of the first attack from start whose CPU time grows superlinearly at a small size.
+
+    A quick doubling check selects suspects; a suspect is a hit only when the time also grows by the
+    same ratio over two doublings, each size timed five times.
+    """
     payload = [[a.prefix, a.pump, a.suffix, a.count(SCREEN_LENGTH)] for a in attacks[start:]]
     spec = _spec(regex, attacks=payload, min_seconds=SCREEN_MIN_SECONDS, min_ratio=SCREEN_MIN_RATIO)
     process = subprocess.Popen(
@@ -791,8 +796,11 @@ def _read_screen(fd: int) -> Optional[int]:
                 started = int(rest[0])
 
 
-def _time(regex: Regex, attack: Attack, count: int, timeout: float = CONFIRM_TIMEOUT) -> Optional[float]:
-    """The smallest CPU time of up to three runs on count repetitions, or None on timeout."""
+def _time(regex: Regex, attack: Attack, count: int, timeout: Optional[float] = None) -> Optional[float]:
+    """The smallest CPU time of up to three runs on count repetitions.
+
+    None means the subprocess timed out, FAILED that it exited with an error.
+    """
     spec = _spec(regex, prefix=attack.prefix, pump=attack.pump, suffix=attack.suffix, count=count)
     try:
         result = subprocess.run(
@@ -800,11 +808,11 @@ def _time(regex: Regex, attack: Attack, count: int, timeout: float = CONFIRM_TIM
             input=spec + "\n",
             capture_output=True,
             text=True,
-            timeout=timeout,
+            timeout=CONFIRM_TIMEOUT if timeout is None else timeout,
         )
     except subprocess.TimeoutExpired:
         return None
-    return float(result.stdout) if result.returncode == 0 else None
+    return float(result.stdout) if result.returncode == 0 else FAILED
 
 
 def _length(attack: Attack, count: int) -> int:
@@ -817,15 +825,15 @@ def _series(regex: Regex, attack: Attack) -> tuple[list[tuple[int, float]], Opti
     The series starts from a count whose time is well below the target, halving the starting
     count when it is too slow, then grows by about sqrt(2) per step, or by one repetition while the
     count is small, until the target time is reached. It stops without a timeout and without
-    reaching the target when the input would exceed the maximum length, or as soon as the last
-    few steps grew linearly.
+    reaching the target when the input would exceed the maximum length, when a run fails, or as
+    soon as the last few steps grew linearly.
     """
     count = attack.count(CONFIRM_START_LENGTH)
     elapsed = _time(regex, attack, count, QUICK_TIMEOUT)
     while (elapsed is None or elapsed >= CONFIRM_START_SECONDS) and count > 1:
         count = max(1, count // 2)
         elapsed = _time(regex, attack, count, QUICK_TIMEOUT)
-    if elapsed is None or elapsed >= CONFIRM_START_SECONDS:
+    if elapsed is None or elapsed == FAILED or elapsed >= CONFIRM_START_SECONDS:
         return [], None
     points = [(count, elapsed)]
     while elapsed < CONFIRM_TARGET_SECONDS:
@@ -835,21 +843,29 @@ def _series(regex: Regex, attack: Attack) -> tuple[list[tuple[int, float]], Opti
         timed = _time(regex, attack, count)
         if timed is None:
             return points, count
+        if timed == FAILED:
+            break
         elapsed = timed
         points.append((count, elapsed))
-        usable = [(n, t) for n, t in points if t >= CONFIRM_MIN_SECONDS][-LINEAR_POINTS:]
-        if len(usable) == LINEAR_POINTS and max(_step_exponents(usable)) < LINEAR_STEP_EXPONENT:
+        spaced = _spaced([(n, t) for n, t in points if t >= CONFIRM_MIN_SECONDS])[-LINEAR_POINTS:]
+        if len(spaced) == LINEAR_POINTS and max(_step_exponents(spaced)) < LINEAR_STEP_EXPONENT:
             break
     return points, None
 
 
 def confirm(regex: Regex, attack: Attack) -> Optional[Finding]:
-    """Measure how the CPU time grows with the number of repetitions, and return a finding if superlinear."""
+    """Measure how the CPU time grows with the number of repetitions, and return a finding if superlinear.
+
+    Noise only ever adds time, so points that do not show a clear growth yet are timed again, keeping
+    the smallest time of each, for a few rounds; a finding needs at least one such round.
+    """
     points, timed_out = _series(regex, attack)
     if timed_out is not None:
         last_count, last_time = points[-1]
         again = _time(regex, attack, last_count)
-        if again is None or again >= CONFIRM_TARGET_SECONDS or _time(regex, attack, timed_out) is not None:
+        if again is None or again == FAILED or again >= CONFIRM_TARGET_SECONDS:
+            return None
+        if _time(regex, attack, timed_out) is not None:
             return None
         growth = (
             f"superlinear (going from {_length(attack, last_count):,} to {_length(attack, timed_out):,} chars "
@@ -858,37 +874,75 @@ def confirm(regex: Regex, attack: Attack) -> Optional[Finding]:
         return Finding(regex, attack, growth, tuple((_length(attack, n), t) for n, t in points), timed_out)
     if not points or points[-1][1] < CONFIRM_TARGET_SECONDS:
         return None
-    usable = [(n, t) for n, t in points if t >= CONFIRM_MIN_SECONDS][-FIT_POINTS:]
-    if len(usable) < MIN_POINTS:
+    best = {n: t for n, t in points if t >= CONFIRM_MIN_SECONDS}
+    if len(best) < MIN_POINTS or not _plausible(sorted(best.items())):
         return None
-    growth = _growth(usable)
-    if growth is None:
-        return None
-    retimed = [(n, t) for n, t in ((n, _time(regex, attack, n)) for n, _ in usable) if t is not None and t > 0]
-    if len(retimed) != len(usable) or _growth(retimed) is None:
-        return None
-    return Finding(regex, attack, growth, tuple((_length(attack, n), t) for n, t in points), points[-1][0])
+    for _ in range(RETIME_ROUNDS):
+        for count in best:
+            timed = _time(regex, attack, count)
+            if timed is not None and timed > 0:
+                best[count] = min(best[count], timed)
+        growth = _growth(sorted(best.items()))
+        if growth is not None:
+            timings = tuple((_length(attack, n), best.get(n, t)) for n, t in points)
+            return Finding(regex, attack, growth, timings, points[-1][0])
+    return None
 
 
 def _growth(points: list[tuple[int, float]]) -> Optional[str]:
-    """Describe the growth over consecutive points, or None unless every step is superlinear."""
-    counts = [n for n, _ in points]
-    logs = [math.log(t) for _, t in points]
-    if counts[-1] - counts[0] == len(counts) - 1:
-        ratio = math.exp((logs[-1] - logs[0]) / (counts[-1] - counts[0]))
-        steps = [math.exp(b - a) for a, b in zip(logs, logs[1:])]
-        if ratio >= MIN_RATIO_PER_PUMP and min(steps) >= MIN_STEP_RATIO_PER_PUMP:
+    """Describe the growth over consecutive points, or None unless it is superlinear at every step."""
+    run = _consecutive(points)[-FIT_POINTS - 2 :]
+    if len(run) >= MIN_POINTS:
+        logs = [math.log(t) for _, t in run]
+        ratio = math.exp((logs[-1] - logs[0]) / (run[-1][0] - run[0][0]))
+        if ratio >= MIN_RATIO_PER_PUMP and min(math.exp(b - a) for a, b in zip(logs, logs[1:])) >= MIN_STEP_RATIO:
             return f"exponential (time grows {ratio:.1f}x per repetition)"
-    sizes = [math.log(n) for n in counts]
-    step_exponents = _step_exponents(points)
-    mean_size, mean_log = sum(sizes) / len(sizes), sum(logs) / len(logs)
-    exponent = sum((s - mean_size) * (lg - mean_log) for s, lg in zip(sizes, logs)) / sum(
-        (s - mean_size) ** 2 for s in sizes
-    )
-    if exponent < MIN_EXPONENT or min(step_exponents) < MIN_STEP_EXPONENT:
+    spaced = _spaced(points)[-FIT_POINTS:]
+    if len(spaced) < MIN_POINTS:
+        return None
+    exponent = _fitted_exponent(spaced)
+    if exponent < MIN_EXPONENT or min(_step_exponents(spaced)) < MIN_STEP_EXPONENT:
         return None
     name = "quadratic" if exponent < 2.5 else "cubic" if exponent < 3.5 else "polynomial"
     return f"{name} (time grows as n**{exponent:.1f})"
+
+
+def _plausible(points: list[tuple[int, float]]) -> bool:
+    """Whether the points suggest a superlinear growth worth timing again."""
+    run = _consecutive(points)
+    if len(run) >= MIN_POINTS and (run[-1][1] / run[0][1]) ** (1 / (run[-1][0] - run[0][0])) >= MIN_STEP_RATIO:
+        return True
+    spaced = _spaced(points)
+    return len(spaced) >= 2 and _fitted_exponent(spaced) >= PLAUSIBLE_EXPONENT
+
+
+def _consecutive(points: list[tuple[int, float]]) -> list[tuple[int, float]]:
+    """The last run of points whose counts follow each other one by one."""
+    run = points[-1:]
+    for point in reversed(points[:-1]):
+        if point[0] != run[0][0] - 1:
+            break
+        run.insert(0, point)
+    return run
+
+
+def _spaced(points: list[tuple[int, float]]) -> list[tuple[int, float]]:
+    """The points, from the last one back, whose counts grow by at least SPACING from one to the next."""
+    kept = points[-1:]
+    for point in reversed(points[:-1]):
+        if point[0] * SPACING <= kept[0][0]:
+            kept.insert(0, point)
+    return kept
+
+
+def _fitted_exponent(points: list[tuple[int, float]]) -> float:
+    if len(points) < 2:
+        return 0.0
+    sizes = [math.log(n) for n, _ in points]
+    logs = [math.log(t) for _, t in points]
+    mean_size, mean_log = sum(sizes) / len(sizes), sum(logs) / len(logs)
+    spread = sum((s - mean_size) ** 2 for s in sizes)
+    return sum((s - mean_size) * (lg - mean_log) for s, lg in zip(sizes, logs)) / spread
 
 
 def _step_exponents(points: list[tuple[int, float]]) -> list[float]:

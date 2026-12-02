@@ -134,11 +134,10 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
 
 
 def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.Path) -> None:
-    _write(
-        tmp_path,
-        "pkg/dynamic.py",
+    source = textwrap.dedent(
         """
         import re
+        from os import sep as SEP
 
         PATTERN = r"^[a-z]+"
         PATTERN += r"(\\w+\\s?)+$"
@@ -146,28 +145,46 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         pattern = r"  A  "
         pattern = pattern.strip()
         pattern = pattern.lower()
-        pattern = pattern.replace("a", "b")
         CYCLIC = re.compile(pattern)
         SHADOWED = r"x+"
+        SEP = "/"
+        IMPORTED = re.compile(SEP + "+")
+        HANDLE = "a+"
+        with open(__file__) as HANDLE:
+            pass
+        WITH = re.compile(HANDLE)
+        ERROR = "b+"
+        try:
+            pass
+        except Exception as ERROR:
+            pass
+        EXCEPT = re.compile(ERROR)
+        LOOPED = "c+"
+        for LOOPED in ("d+",):
+            pass
+        LOOP = re.compile(LOOPED)
 
 
         def build(SHADOWED):
             return re.compile(SHADOWED)
-        """,
+        """
     )
+    _write(tmp_path, "pkg/dynamic.py", source)
     _write(tmp_path, "pkg/vendor/lib.py", 'import re\nre.compile("(a+)+$")\n')
     _write(tmp_path, "pkg/sub/_vendor/lib.py", 'import re\nre.compile("(a+)+$")\n')
 
     regexes, unresolved = _MODULE.collect_regexes(tmp_path, ["pkg"])
 
     assert regexes == []
-    assert unresolved == ["pkg/dynamic.py:6", "pkg/dynamic.py:11", "pkg/dynamic.py:16"]
+    lines = [number for number, line in enumerate(source.splitlines(), 1) if "re.compile(" in line]
+    assert unresolved == [f"pkg/dynamic.py:{number}" for number in lines]
+    assert len(lines) == 7
 
 
 def test_builds_attacks_from_unusual_literals() -> None:
-    attacks = _MODULE._Analysis(_MODULE.Regex("x.py", 1, "«(x+)+y", 0, "search")).attacks()
+    analysis = _MODULE._Analysis(_MODULE.Regex("x.py", 1, "«(x+)+y", 0, "search"))
 
-    assert any(attack.prefix == "«" for attack in attacks)
+    assert analysis.repeats[0][2] == "«"
 
 
 @pytest.mark.parametrize("pattern", [r"^[a-z]+\d*$", r"\bfoo\b", r",[^,]*", r"[\w']+|[.,!?;~@#$%^&*()+/-]"])
@@ -214,7 +231,6 @@ def test_reports_a_regex_whose_first_input_is_already_slow(monkeypatch: pytest.M
 def test_reports_an_exponential_regex(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_MODULE, "PROBE_TIMEOUT", 1.0)
     monkeypatch.setattr(_MODULE, "QUICK_TIMEOUT", 0.5)
-    monkeypatch.setattr(_MODULE, "CONFIRM_TIMEOUT", 1.0)
 
     finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, r"^(a+)+$", 0, "match"))
 
@@ -222,18 +238,62 @@ def test_reports_an_exponential_regex(monkeypatch: pytest.MonkeyPatch) -> None:
     assert finding.growth.startswith("exponential")
 
 
+@pytest.mark.parametrize(
+    "points,growth",
+    [
+        ([(100, 0.01), (141, 0.02), (200, 0.04), (283, 0.08)], "quadratic"),
+        ([(100, 0.01), (141, 0.02), (200, 0.021), (283, 0.08)], None),
+        ([(100, 0.01), (200, 0.02), (400, 0.04)], None),
+        ([(10, 0.01), (11, 0.02), (12, 0.04), (13, 0.08)], "exponential"),
+    ],
+    ids=["quadratic", "one-flat-step", "linear", "exponential"],
+)
+def test_growth_needs_every_step_to_be_superlinear(points: list[tuple[int, float]], growth: object) -> None:
+    result = _MODULE._growth(points)
+
+    assert (result.split()[0] if result else None) == growth
+
+
+def test_series_stops_early_when_the_time_grows_linearly() -> None:
+    regex = _MODULE.Regex("x.py", 1, r"[\w']+|[.,!?;~@#$%^&*()+/-]", 0, "finditer")
+    attack = _MODULE.Attack("", "a.", "")
+
+    points, timed_out = _MODULE._series(regex, attack)
+
+    assert timed_out is None
+    assert _MODULE._length(attack, points[-1][0]) < _MODULE.CONFIRM_MAX_LENGTH
+    assert points[-1][1] < _MODULE.CONFIRM_TARGET_SECONDS
+
+
+@pytest.mark.parametrize("retimed_growth", ["quadratic", "linear"])
+def test_confirm_keeps_the_smallest_of_repeated_times(monkeypatch: pytest.MonkeyPatch, retimed_growth: str) -> None:
+    regex = _MODULE.Regex("x.py", 1, "a+", 0, "search")
+    series = [(256, 0.032), (362, 0.064), (512, 0.128), (724, 0.256)]
+    retimed = dict(series) if retimed_growth == "quadratic" else {n: n * 0.0001 for n, _ in series}
+    monkeypatch.setattr(_MODULE, "_series", lambda regex, attack: (series, None))
+    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=None: retimed[count])
+
+    finding = _MODULE.confirm(regex, _MODULE.Attack("", "a", ""))
+
+    if retimed_growth == "quadratic":
+        assert finding is not None
+        assert finding.growth.startswith("quadratic")
+    else:
+        assert finding is None
+
+
 def test_reports_a_timeout_only_when_it_happens_again(monkeypatch: pytest.MonkeyPatch) -> None:
     regex = _MODULE.Regex("x.py", 1, "a+", 0, "search")
     attack = _MODULE.Attack("", "a", "")
     monkeypatch.setattr(_MODULE, "_series", lambda regex, attack: ([(100, 0.1)], 141))
 
-    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=0: None if count == 141 else 0.1)
+    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=None: None if count == 141 else 0.1)
     finding = _MODULE.confirm(regex, attack)
     assert finding is not None
     assert finding.growth.startswith("superlinear")
     assert finding.repro_count == 141
 
-    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=0: 0.1)
+    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=None: 0.1)
     assert _MODULE.confirm(regex, attack) is None
 
 
