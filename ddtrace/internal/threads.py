@@ -6,12 +6,12 @@ from time import monotonic_ns
 from types import ModuleType
 import typing as t
 
-from ddtrace.internal import _threads
 from ddtrace.internal import forksafe
 from ddtrace.internal.locks import Lock
 from ddtrace.internal.locks import RLock
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
+from ddtrace.internal.native import _threads
 from ddtrace.internal.native._threads import PERIODIC_STOP
 from ddtrace.internal.native._threads import PeriodicThread as _PeriodicThread
 from ddtrace.internal.native._threads import periodic_threads
