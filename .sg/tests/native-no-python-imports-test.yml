@@ -19,6 +19,8 @@ valid:
   - |
     use crate::encoding::import;
     import::pack(value);
+  # Neither is a method or function named import.
+  - 'let x = crate::encoding::pack(import);'
   # A field of the same name is not a Python import either.
   - |
     self.import.dispatch("ddtrace.internal._encoding");
@@ -27,6 +29,16 @@ invalid:
   - 'let m = PyModule::import(py, "json")?;'
   - |
     let m = pyo3::types::PyModule::import(py, "json")?;
+  # Associated-function spellings of the method form.
+  - 'let m = Python::import(py, "ddtrace.internal.core")?;'
+  - 'let m = pyo3::Python::import(py, "ddtrace.internal.core")?;'
+  - 'let m = <Python>::import(py, "json")?;'
+  - |
+    use pyo3::Python as P;
+    let m = P::import(py, "json")?;
+  # Turbofish on either form.
+  - 'let m = py.import::<&str>("json")?;'
+  - 'let m = Python::import::<&str>(py, "json")?;'
   # A name computed at runtime still imports a Python module.
   - |
     let name = String::from("ddtrace.internal._encoding");

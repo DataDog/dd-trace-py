@@ -11,12 +11,108 @@ snapshots:
       style: primary
       start: 8
       end: 52
+    - source: import
+      style: secondary
+      start: 16
+      end: 22
+    - source: |-
+        py
+            .import
+      style: secondary
+      start: 8
+      end: 22
+  let m = <Python>::import(py, "json")?;:
+    labels:
+    - source: <Python>::import(py, "json")
+      style: primary
+      start: 8
+      end: 36
+    - source: import
+      style: secondary
+      start: 18
+      end: 24
+    - source: <Python>::import
+      style: secondary
+      start: 8
+      end: 24
   let m = PyModule::import(py, "json")?;:
     labels:
     - source: PyModule::import(py, "json")
       style: primary
       start: 8
       end: 36
+    - source: import
+      style: secondary
+      start: 18
+      end: 24
+    - source: PyModule::import
+      style: secondary
+      start: 8
+      end: 24
+  let m = Python::import(py, "ddtrace.internal.core")?;:
+    labels:
+    - source: Python::import(py, "ddtrace.internal.core")
+      style: primary
+      start: 8
+      end: 51
+    - source: import
+      style: secondary
+      start: 16
+      end: 22
+    - source: Python::import
+      style: secondary
+      start: 8
+      end: 22
+  let m = Python::import::<&str>(py, "json")?;:
+    labels:
+    - source: Python::import::<&str>(py, "json")
+      style: primary
+      start: 8
+      end: 42
+    - source: import
+      style: secondary
+      start: 16
+      end: 22
+    - source: Python::import
+      style: secondary
+      start: 8
+      end: 22
+    - source: Python::import::<&str>
+      style: secondary
+      start: 8
+      end: 30
+  let m = py.import::<&str>("json")?;:
+    labels:
+    - source: py.import::<&str>("json")
+      style: primary
+      start: 8
+      end: 33
+    - source: import
+      style: secondary
+      start: 11
+      end: 17
+    - source: py.import
+      style: secondary
+      start: 8
+      end: 17
+    - source: py.import::<&str>
+      style: secondary
+      start: 8
+      end: 25
+  let m = pyo3::Python::import(py, "ddtrace.internal.core")?;:
+    labels:
+    - source: pyo3::Python::import(py, "ddtrace.internal.core")
+      style: primary
+      start: 8
+      end: 57
+    - source: import
+      style: secondary
+      start: 22
+      end: 28
+    - source: pyo3::Python::import
+      style: secondary
+      start: 8
+      end: 28
   ? |
     let m = pyo3::types::PyModule::import(py, "json")?;
   : labels:
@@ -24,6 +120,14 @@ snapshots:
       style: primary
       start: 8
       end: 49
+    - source: import
+      style: secondary
+      start: 31
+      end: 37
+    - source: pyo3::types::PyModule::import
+      style: secondary
+      start: 8
+      end: 37
   ? |
     let name = String::from("ddtrace.internal._encoding");
     let m = py.import(name.as_str())?;
@@ -32,9 +136,41 @@ snapshots:
       style: primary
       start: 63
       end: 87
+    - source: import
+      style: secondary
+      start: 66
+      end: 72
+    - source: py.import
+      style: secondary
+      start: 63
+      end: 72
   py.import("ddtrace.internal._encoding")?;:
     labels:
     - source: py.import("ddtrace.internal._encoding")
       style: primary
       start: 0
       end: 39
+    - source: import
+      style: secondary
+      start: 3
+      end: 9
+    - source: py.import
+      style: secondary
+      start: 0
+      end: 9
+  ? |
+    use pyo3::Python as P;
+    let m = P::import(py, "json")?;
+  : labels:
+    - source: P::import(py, "json")
+      style: primary
+      start: 31
+      end: 52
+    - source: import
+      style: secondary
+      start: 34
+      end: 40
+    - source: P::import
+      style: secondary
+      start: 31
+      end: 40

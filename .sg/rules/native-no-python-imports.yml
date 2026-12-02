@@ -4,16 +4,27 @@ severity: error
 language: rust
 files:
   - "src/native/**/*.rs"
+utils:
+  import-callee:
+    any:
+      - kind: field_expression
+        has: { field: field, regex: '^import$' }
+      - kind: scoped_identifier
+        has: { field: name, regex: '^import$' }
 rule:
-  any:
-    # Method form: Python::import, PyOnceLock::import (and the deprecated
-    # GILOnceCell alias), or any other pyo3 receiver importing a Python
-    # module -- including names built at runtime.
-    - pattern: $X.import($$$)
-    # Associated-function form, short and fully-qualified paths. pyo3 0.30
-    # has no other import entry point (import_bound was removed in 0.23).
-    - pattern: PyModule::import($$$)
-    - pattern: pyo3::types::PyModule::import($$$)
+  # Any call whose callee ends in `import`, with or without a turbofish:
+  # the method form (`py.import(...)`, `PyOnceLock::import` receivers) and
+  # every associated-function spelling (`Python::import(py, ...)`,
+  # `PyModule::import`, fully-qualified, `<Python>::import` or aliased paths).
+  # Matching the callee shape rather than listing paths keeps new spellings
+  # from slipping through; pyo3 0.30 has no other import entry point.
+  kind: call_expression
+  has:
+    field: function
+    any:
+      - matches: import-callee
+      - kind: generic_function
+        has: { field: function, matches: import-callee }
 note: |
   Package split: the native extension is built as a standalone package and
   must not import Python modules. Python registers the callables native needs
