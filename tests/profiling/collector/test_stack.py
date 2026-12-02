@@ -399,7 +399,10 @@ def test_stack_locations(tmp_path: Path) -> None:
 
 # When fixed, remove this comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(
-    sys.version_info < (3, 14), strict=True, raises=(), reason="a reused code object address keeps the freed one's name"
+    sys.version_info < (3, 14),
+    strict=True,
+    raises=(),
+    reason="the sampler caches frames by code object address, so a reused address keeps the freed one's name",
 )
 @pytest.mark.subprocess()
 def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
