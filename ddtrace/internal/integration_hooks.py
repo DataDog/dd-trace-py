@@ -37,8 +37,8 @@ def _hooks_for(integration: str) -> list[IntegrationHooks]:
         # Publish the registry only once it is complete: a concurrent patch reading a partial one
         # would cache an empty hook list for its integration.
         entry_points: dict[str, list[t.Any]] = defaultdict(list)
-        for plugin in get_entry_points(GROUP):
-            if is_trusted(plugin):
+        for plugin, dist in get_entry_points(GROUP):
+            if is_trusted(plugin, dist):
                 entry_points[plugin.name].append(plugin)
         _entry_points = entry_points
 

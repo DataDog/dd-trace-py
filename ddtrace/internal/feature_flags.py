@@ -36,7 +36,7 @@ def _get_implementation() -> FeatureFlagProvider:
     # import is retried on the next call.
     if _implementation is None:
         if _plugins is None:
-            _plugins = [plugin for plugin in get_entry_points(GROUP) if is_trusted(plugin)]
+            _plugins = [plugin for plugin, dist in get_entry_points(GROUP) if is_trusted(plugin, dist)]
         for plugin in _plugins:
             try:
                 _implementation = plugin.load()
