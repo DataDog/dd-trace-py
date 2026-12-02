@@ -564,3 +564,16 @@ def test_dormant_check_runs_under_the_lock():
     proc.track_kafka_produce("late", 0, 5, time.time())
     proc.track_kafka_commit("group", "late", 0, 5, time.time())
     assert not proc._buckets
+
+
+def test_wake_on_active_processor_keeps_live_pathways():
+    def run():
+        proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
+        upstream_hash, encoded = _upstream_pathway_bytes()
+        proc.decode_pathway(encoded)
+        proc.wake()
+
+        proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
+        assert _recorded_parent_hashes(proc, "upstream-topic") == [upstream_hash]
+
+    contextvars.copy_context().run(run)

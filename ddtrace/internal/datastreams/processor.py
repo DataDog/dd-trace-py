@@ -308,6 +308,9 @@ class DataStreamsProcessor(PeriodicService):
 
     def wake(self) -> None:
         """Resume periodic flushes after go_dormant()."""
+        # A no-op when active, so an RC enable on an env-enabled processor keeps live pathways.
+        if not self._dormant:
+            return
         # Contexts created while dormant, or racing the toggle, must not carry into the enabled period.
         self._epoch += 1
         self._dormant = False
