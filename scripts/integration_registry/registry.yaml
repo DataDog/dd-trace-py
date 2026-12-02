@@ -541,7 +541,7 @@ integrations:
   tested_versions_by_dependency:
     httpx:
       min: 0.25.2
-      max: 0.28.1
+      max: 0.29.0
 
 - integration_name: httpx2
   is_external_package: true
