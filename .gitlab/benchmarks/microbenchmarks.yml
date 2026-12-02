@@ -51,10 +51,6 @@ build-benchmark-ci-images:
   timeout: 30m
   dependencies: [ "baseline:build", "candidate" ]
   script: |
-    if [[ -n "$CI_JOB_TOKEN" ]];
-    then
-      git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
-    fi
     export PATH="$PATH:${CI_PROJECT_DIR}/.gitlab/benchmarks/steps"
 
     for SCENARIO in $(echo "$SCENARIOS" | tr -s '[:space:]' ' ');
@@ -221,10 +217,6 @@ benchmarks-pr-comment:
   allow_failure: true
   script: |
     export REPORTS_DIR="$(pwd)/reports/" && (mkdir "${REPORTS_DIR}" || :)
-    if [[ -n "$CI_JOB_TOKEN" ]];
-    then
-      git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
-    fi
     export PATH="$PATH:${CI_PROJECT_DIR}/.gitlab/benchmarks/steps"
 
     (for i in {1..2}; do upload-results-to-benchmarking-api.sh && break; done) || :
