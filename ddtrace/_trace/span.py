@@ -1,5 +1,4 @@
 from collections.abc import Mapping
-from io import StringIO
 import math
 import sys
 import traceback
@@ -12,6 +11,7 @@ from typing import cast
 
 from ddtrace._trace._span_link import SpanLink
 from ddtrace._trace._span_pointer import _SpanPointerDirection
+from ddtrace._trace._traceback import format_exception as _format_exception
 from ddtrace._trace.context import Context
 from ddtrace._trace.types import _AttributeValueType
 from ddtrace.constants import _SPAN_MEASURED_KEY
@@ -318,19 +318,13 @@ class Span(SpanData):
         # Ensure the limit is negative for traceback.print_exception (to keep most recent frames)
         limit: int = -abs(limit)  # type: ignore[no-redef]
 
-        # Create a buffer to hold the traceback
-        buff = StringIO()
-        # Print the exception traceback to the buffer with the specified limit
-        traceback.print_exception(exc_type, exc_val, exc_tb, file=buff, limit=limit)
-        tb = buff.getvalue()
+        tb = _format_exception(exc_type, exc_val, exc_tb, limit)
 
         # Check if the traceback exceeds the maximum allowed length
         while len(tb) > MAX_SPAN_META_VALUE_LEN and abs(limit) > 1:
-            # Reduce the limit by half and print the traceback again
+            # Reduce the limit by half and format the traceback again
             limit //= 2
-            buff = StringIO()
-            traceback.print_exception(exc_type, exc_val, exc_tb, file=buff, limit=limit)
-            tb = buff.getvalue()
+            tb = _format_exception(exc_type, exc_val, exc_tb, limit)
 
         return tb
 
