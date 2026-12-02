@@ -154,3 +154,41 @@ def test_remap_still_happens_when_defaults_disabled(test_trace):
 
         assert span.get_tag(peer_service_config.tag_name) == "remapped_service"
         assert span.get_tag(peer_service_config.remap_tag_name) == "fake_peer_service"
+
+
+@pytest.mark.parametrize("defaults_enabled", [False, True])
+def test_peer_service_reads_tag_once_per_span(defaults_enabled):
+    peer_service_config = PeerServiceConfig(set_defaults_enabled=defaults_enabled)
+    processor = PeerServiceProcessor(peer_service_config)
+
+    calls: list[str] = []
+
+    class _StubSpan:
+        def __init__(self, tags):
+            self._tags = dict(tags)
+
+        def get_tag(self, key: str):
+            calls.append(key)
+            return self._tags.get(key)
+
+        def _set_attribute(self, key: str, value: str) -> None:
+            self._tags[key] = value
+
+    span_with_peer = _StubSpan({peer_service_config.tag_name: "svc-a"})
+    span_client_default = _StubSpan({SPAN_KIND: SpanKind.CLIENT, "out.host": "db.local"})
+    assert processor.process_trace([]) is None
+    assert processor.process_trace([span_with_peer, span_client_default]) == [span_with_peer, span_client_default]
+
+    assert calls.count(peer_service_config.tag_name) == 2
+    assert span_with_peer._tags[peer_service_config.source_tag_name] == peer_service_config.tag_name
+    if defaults_enabled:
+        assert span_client_default._tags[peer_service_config.tag_name] == "db.local"
+        assert span_client_default._tags[peer_service_config.source_tag_name] == "out.host"
+    else:
+        assert peer_service_config.tag_name not in span_client_default._tags
+
+
+def test_update_peer_service_tags_direct_call(processor, test_span, peer_service_config):
+    test_span.set_tag(peer_service_config.tag_name, "direct_peer")
+    processor._update_peer_service_tags(test_span)
+    assert test_span.get_tag(peer_service_config.source_tag_name) == peer_service_config.tag_name

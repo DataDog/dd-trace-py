@@ -22,16 +22,25 @@ _ServiceSpanT = TypeVar("_ServiceSpanT", bound=_ServiceSpan)
 class BaseServiceProcessor(TraceProcessor):
     def __init__(self) -> None:
         self._global_service = schematize_service_name((config.service or "").lower())
+        self._global_service_is_lower = (
+            self._global_service is None or self._global_service == self._global_service.lower()
+        )
 
     def process_trace(self, trace: list[_ServiceSpanT]) -> list[_ServiceSpanT]:
         if not trace:
             return trace
 
-        traces_to_process = filter(
-            lambda x: x.service and x.service.lower() != self._global_service,
-            trace,
-        )
-        any(map(lambda x: self._update_dd_base_service(x), traces_to_process))
+        global_service = self._global_service
+        if self._global_service_is_lower:
+            for span in trace:
+                service = span.service
+                if service and service != global_service and service.lower() != global_service:
+                    span._set_attribute(key=_BASE_SERVICE_KEY, value=cast(str, global_service))
+        else:
+            for span in trace:
+                service = span.service
+                if service and service.lower() != global_service:
+                    span._set_attribute(key=_BASE_SERVICE_KEY, value=cast(str, global_service))
 
         return trace
 
