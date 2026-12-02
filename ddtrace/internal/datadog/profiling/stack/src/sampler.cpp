@@ -274,10 +274,11 @@ Sampler::adapt_sampling_interval()
     sampler_thread_count = new_sampler_thread_count;
 }
 
-void
+size_t
 Sampler::capture_samples(const microsecond_t wall_time_us)
 {
     auto* const runtime = &_PyRuntime;
+    size_t sampled_thread_count = 0;
 
     interpreter_candidates.clear();
     const bool all_interpreter_data_captured =
@@ -286,7 +287,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
     // This lock-free snapshot can race with code destruction during the sampling cycle. In that case, the current
     // cycle may use stale frame metadata; the next cycle observes the generation change and clears the cache.
     if (!echion->validate_code_object_generations(interpreter_candidates, all_interpreter_data_captured)) {
-        return;
+        return sampled_thread_count;
     }
 #else
     (void)all_interpreter_data_captured;
@@ -302,7 +303,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
                 auto gc_frame_scope = echion->use_gc_frame(gc_frame);
                 auto success = thread.sample(*echion, tstate, wall_time_us);
                 if (success) {
-                    Sample::profile_borrow().stats().increment_sample_count();
+                    sampled_thread_count++;
                 }
             });
         }
@@ -382,10 +383,12 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
             auto gc_frame_scope = echion->use_gc_frame(thread_candidates[i].gc_frame);
             auto success = it->second->sample(*echion, &thread_candidates[i].tstate, effective_wall_time_us);
             if (success) {
-                Sample::profile_borrow().stats().increment_sample_count();
+                sampled_thread_count++;
             }
         }
     }
+
+    return sampled_thread_count;
 }
 
 void
@@ -502,11 +505,11 @@ Sampler::sampling_thread(const uint64_t seq_num)
             }
         }
 
-        // Reset per-cycle asyncio task accumulator before iterating sampled threads
-        echion->reset_asyncio_task_count();
+        // Reset per-cycle asyncio accumulators before iterating sampled threads.
+        echion->reset_asyncio_counts();
 
         try {
-            capture_samples(wall_time_us);
+            const size_t sampled_thread_count = capture_samples(wall_time_us);
 
             // Collect greenlet count before acquiring the profile lock to avoid
             // holding two locks simultaneously (greenlet lock then profile lock).
@@ -531,17 +534,29 @@ Sampler::sampling_thread(const uint64_t seq_num)
             // not counted as sampling overhead.
             auto sample_capture_cpu_after = get_thread_cpu_time_us();
 
-            // Update all end-of-cycle stats under a single borrow so they always land in
-            // the same upload window as the samples they describe. Without this, the uploader
+            // Update all end-of-cycle stats, including this cycle's sample count, under a single
+            // borrow so they always land in the same upload window. Without this, the uploader
             // could swap cur_profiler_stats between two separate borrow calls, silently
-            // shifting some counters (including sample_capture_cpu_time_us) into the next window.
+            // shifting some counters (including sample_capture_cpu_time_us) into the next window,
+            // or reporting a sampling event in a different window than its samples.
             {
                 auto borrow = Sample::profile_borrow();
 
+                borrow.stats().increment_sample_count(sampled_thread_count);
                 borrow.stats().increment_sampling_event_count();
                 borrow.stats().set_string_table_count(echion->string_table().size());
                 update_fast_copy_stats(borrow.stats());
+                borrow.stats().set_asyncio_initialized(echion->asyncio_initialized());
+                borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
                 borrow.stats().set_asyncio_task_count(echion->asyncio_task_count());
+#if PY_VERSION_HEX >= 0x030e0000
+                const size_t asyncio_interpreter_offset = echion->asyncio_interpreter_tasks_head_offset();
+                const size_t asyncio_thread_offset = echion->asyncio_thread_tasks_head_offset();
+                borrow.stats().set_asyncio_runtime_offsets_discovered(asyncio_interpreter_offset != 0 &&
+                                                                      asyncio_thread_offset != 0);
+                borrow.stats().set_asyncio_interpreter_tasks_head_offset(asyncio_interpreter_offset);
+                borrow.stats().set_asyncio_thread_tasks_head_offset(asyncio_thread_offset);
+#endif
                 borrow.stats().set_greenlet_count(greenlet_count);
 
                 if (copy_errors > 0) {

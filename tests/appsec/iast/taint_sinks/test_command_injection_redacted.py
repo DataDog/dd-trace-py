@@ -1,13 +1,18 @@
+import time
+from typing import Optional
 from unittest.mock import ANY
 
 import pytest
 
+from ddtrace.appsec._iast._evidence_redaction.command_injection_sensitive_analyzer import (
+    command_injection_sensitive_analyzer,
+)
+from ddtrace.appsec._iast._report_types import Evidence
 from ddtrace.appsec._iast._taint_tracking import origin_to_str
 from ddtrace.appsec._iast._taint_tracking import str_to_origin
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking.aspects import add_aspect
 from ddtrace.appsec._iast.constants import VULN_CMDI
-from ddtrace.appsec._iast.reporter import Evidence
 from ddtrace.appsec._iast.reporter import IastSpanReporter
 from ddtrace.appsec._iast.reporter import Location
 from ddtrace.appsec._iast.reporter import Vulnerability
@@ -15,6 +20,21 @@ from ddtrace.appsec._iast.taint_sinks.command_injection import CommandInjection
 from tests.appsec.iast.iast_utils import _get_iast_data
 from tests.appsec.iast.taint_sinks._taint_sinks_utils import _taint_pyobject_multiranges
 from tests.appsec.iast.taint_sinks._taint_sinks_utils import get_parametrize
+
+
+@pytest.mark.parametrize("value", [None, "", "ls"])
+def test_cmdi_analyzer_without_arguments(value: Optional[str]) -> None:
+    assert command_injection_sensitive_analyzer(Evidence(value=value)) == []
+
+
+def test_cmdi_analyzer_redacts_arguments_after_sudo_on_a_later_line() -> None:
+    assert command_injection_sensitive_analyzer(Evidence(value="\n  sudo ls -la")) == [{"start": 11, "end": 14}]
+
+
+def test_cmdi_analyzer_takes_linear_time() -> None:
+    start = time.perf_counter()
+    assert command_injection_sensitive_analyzer(Evidence(value="\n" * 20_000)) == []
+    assert time.perf_counter() - start < 1
 
 
 @pytest.mark.parametrize(

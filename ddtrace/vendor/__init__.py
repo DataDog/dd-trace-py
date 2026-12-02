@@ -21,6 +21,9 @@ Notes:
   Only `datadog.dogstatsd` module was vendored to avoid unnecessary dependencies.
   `datadog/util/compat.py` was copied to `dogstatsd/compat.py`
   `datadog/util/format.py` was copied to `dogstatsd/format.py`
+  `dogstatsd/__init__.py` initializes `base.log` with our rate limited logger: this used to be a
+  module hook registered from here, which installed the module watchdog process-wide whenever
+  any vendored package was imported.
   removed type imports
   removed unnecessary compat utils
   container.py local patches vs upstream 0.52.1:
@@ -83,16 +86,3 @@ Notes:
   - The source were largely modified to keep only the parse function with default parameters.
 
 """
-
-from ddtrace.internal.module import ModuleWatchdog
-
-
-@ModuleWatchdog.after_module_imported("ddtrace.vendor.dogstatsd.base")
-def _(base):
-    # Initialize `ddtrace.vendor.datadog.base.log` logger with our custom rate limited logger
-    # DEV: This helps ensure if there are connection issues we do not spam their logs
-    # DEV: Overwrite `base.log` instead of `get_logger('datadog.dogstatsd')` so we do
-    #      not conflict with any non-vendored datadog.dogstatsd logger
-    from ddtrace.internal.logger import get_logger
-
-    base.log = get_logger("ddtrace.vendor.dogstatsd")

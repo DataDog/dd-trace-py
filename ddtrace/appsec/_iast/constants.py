@@ -14,11 +14,14 @@ VULN_HEADER_INJECTION = "HEADER_INJECTION"
 VULN_UNVALIDATED_REDIRECT = "UNVALIDATED_REDIRECT"
 VULN_CODE_INJECTION = "CODE_INJECTION"
 VULN_XSS = "XSS"
-VULN_UNTRUSTED_SERIALIZATION = "UNTRUSTED_SERIALIZATION"
+# The backend and the other tracers only know UNTRUSTED_DESERIALIZATION; the constant name is historical.
+VULN_UNTRUSTED_SERIALIZATION = "UNTRUSTED_DESERIALIZATION"
 VULN_SSRF = "SSRF"
 VULN_STACKTRACE_LEAK = "STACKTRACE_LEAK"
 
 HEADER_NAME_VALUE_SEPARATOR = ": "
+# Longer values are redacted without running the value pattern, which bounds its CPU and memory.
+MAX_REDACTION_VALUE_LENGTH = 32_768
 
 MD5_DEF = "md5"
 SHA1_DEF = "sha1"
@@ -29,10 +32,12 @@ RC2_DEF = "rc2"
 RC4_DEF = "rc4"
 IDEA_DEF = "idea"
 STACKTRACE_RE_DETECT = re.compile(r"Traceback \(most recent call last\):")
-HTML_TAGS_REMOVE = re.compile(r"<!--[\s\S]*?-->|<[^>]*>|&#\w+;")
-STACKTRACE_FILE_LINE = re.compile(r"File (.*?), line (\d+), in (.+)")
+HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE = re.compile(r"<!--[\s\S]*?(?:-->|\Z)|<[^>]*(?:>|\Z)|&#\w+;")
+HTML_TAGS_AND_ENTITIES_REMOVE = re.compile(r"<[^>]*(?:>|\Z)|&#\w+;")
+HTML_ENTITIES_REMOVE = re.compile(r"&#\w+;")
+STACKTRACE_FILE_LINE = re.compile(r"^File (.*?), line (\d+), in (.+)")
 STACKTRACE_EXCEPTION_REGEX = re.compile(
-    r"^(?P<exc>[A-Za-z_]\w*(?:Error|Exception|Interrupt|Fault|Warning))" r"(?:\s*:\s*(?P<msg>.*))?$"
+    r"^(?P<exc>[A-Za-z_]\w*(?:Error|Exception|Interrupt|Fault|Warning))(?:\s*:.*)?$"
 )
 
 DEFAULT_WEAK_HASH_ALGORITHMS = {MD5_DEF, SHA1_DEF}
