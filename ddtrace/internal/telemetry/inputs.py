@@ -1,26 +1,7 @@
-"""The library telemetry reports for: its identity, the code it owns and how its integrations are named.
+"""Resolve telemetry's library identity and error attribution from its first-party entry point.
 
-Telemetry moves to the ddtrace-internal package, which never imports ddtrace, so it can't read dd-trace-py's
-version or code locations itself. It pulls them instead, the first time it needs them, from the library that
-declares an entry point in the ddtrace_internal.library group::
-
-    [project.entry-points.'ddtrace_internal.library']
-    ddtrace = "ddtrace._error_attribution"
-
-- The name and version are the declaring distribution's, read from its metadata without importing anything.
-- The code roots and the integration resolver are the code_roots and integration_of attributes of the
-  entry point's object. The object is loaded when the excepthook is installed (see load_attribution).
-
-Only first-party distributions and module namespaces (the shared allowlists of
-ddtrace.internal.utils.entry_points) may provide the library: other entry points are ignored with a warning, as
-the module is executed while ddtrace imports.
-
-A distribution that only wants to report when no other library is installed declares its entry point in the
-ddtrace_internal.library.fallback group instead. The first entry point of the primary group wins; the fallback
-group is consulted only when that one is empty. register_library() overrides the entry points, for tests and
-for callers that know their identity better than their metadata does.
-
-Importing this module resolves nothing, and everything resolved is cached.
+The declaring distribution supplies the name and version without importing the provider. The provider
+supplies is_library_code and integration_of, loaded when the exception hook is installed.
 """
 
 from typing import TYPE_CHECKING
@@ -34,144 +15,89 @@ from ddtrace.internal.utils.semver import pep440_to_semver
 
 
 if TYPE_CHECKING:
-    from importlib.metadata import Distribution
     from importlib.metadata import EntryPoint
 
 
 log = get_logger(__name__)
-
-GROUP = "ddtrace_internal.library"
-# Loading the library's entry point executes its module while ddtrace is importing, so, like the settings
-# registry, only first-party distributions and module namespaces may provide it: an unrelated installed
-# distribution must not run code merely because ddtrace starts. The allowlists live in
-# ddtrace.internal.utils.entry_points, the single source of the family's trust policy.
-# Entry points of this group are used only when no distribution declares one in GROUP.
-FALLBACK_GROUP = "ddtrace_internal.library.fallback"
-
-
-def _no_integration(filename: str) -> Optional[str]:
-    return None
+_GROUP = "ddtrace_internal.library"
 
 
 class Library(NamedTuple):
     """The library telemetry reports for."""
 
-    # Distribution name. Telemetry never reports the library as one of its own dependencies.
     name: str
-    # Reported as the application's tracer_version.
     version: str
-    # Sent with each product change.
     product_version: str
 
 
 class _Attribution(NamedTuple):
-    # Path fragments that mark a file as the library's code, e.g. `ddtrace/`. A file whose name contains one of
-    # them is library code.
-    code_roots: tuple[str, ...]
-    # Maps the name of a file to the integration it belongs to, or None.
+    is_library_code: Callable[[str], bool]
     integration_of: Callable[[str], Optional[str]]
 
 
-# Without an entry point (no installed metadata, e.g. running from a source tree) nothing is attributed, and the
-# version is the one ddtrace.version falls back to without metadata.
 _UNKNOWN_LIBRARY = Library("", "0.0.0", "0.0.0")
-_NO_ATTRIBUTION = _Attribution((), _no_integration)
-
-# Everything resolved is cached without a lock, unlike the settings registry: resolution reads only installed
-# metadata, so concurrent first lookups compute the same result and, at worst, do the work twice — every cache
-# below is published only as a fully-built value, never partially initialized.
-_registered: Optional[tuple[Library, _Attribution]] = None
-_entry_point_looked_up = False
-_entry_point: Optional[tuple["EntryPoint", "Distribution"]] = None
-_library: Optional[Library] = None
+_NO_ATTRIBUTION = _Attribution(lambda _: False, lambda _: None)
+_library_provider: Optional[tuple[Library, Optional["EntryPoint"]]] = None
 _attribution: Optional[_Attribution] = None
 
 
-def register_library(
-    name: str,
-    version: str,
-    product_version: str,
-    code_roots: tuple[str, ...] = (),
-    integration_of: Callable[[str], Optional[str]] = _no_integration,
-) -> None:
-    """Set the library telemetry reports for, overriding the entry point.
+def _find_library_provider() -> tuple[Library, Optional["EntryPoint"]]:
+    global _library_provider
 
-    The first registration wins; later ones are ignored. Call it before telemetry starts: what was already
-    reported keeps the identity it was reported with.
-    """
-    global _registered
-
-    if _registered is None:
-        _registered = (Library(name, version, product_version), _Attribution(tuple(code_roots), integration_of))
-
-
-def _find_entry_point() -> Optional[tuple["EntryPoint", "Distribution"]]:
-    global _entry_point, _entry_point_looked_up
-
-    if not _entry_point_looked_up:
+    if _library_provider is None:
         try:
-            found = first_party_entry_points(GROUP) or first_party_entry_points(FALLBACK_GROUP)
+            candidates = first_party_entry_points(_GROUP)
         except Exception:
-            # Malformed metadata of any installed distribution makes the scan raise; that must not break startup.
-            log.debug("Failed to look up the %s entry points", GROUP, exc_info=True)
-            found = []
-        _entry_point = found[0] if found else None
-        _entry_point_looked_up = True
-        if _entry_point is None:
-            log.debug("No distribution declares a %s entry point: telemetry reports an unknown library", GROUP)
-    return _entry_point
+            log.debug("Failed to look up the %s entry points", _GROUP, exc_info=True)
+            candidates = []
+
+        for entry_point, dist in candidates:
+            try:
+                metadata = dist.metadata
+                name = metadata["Name"] if "Name" in metadata else None
+                version = metadata["Version"] if "Version" in metadata else None
+                if not name or not version:
+                    raise ValueError("Library metadata requires Name and Version")
+                library = Library(name, version, pep440_to_semver(version))
+            except Exception:
+                log.debug("Invalid library metadata for %s", entry_point.name, exc_info=True)
+                continue
+            _library_provider = library, entry_point
+            break
+        else:
+            _library_provider = _UNKNOWN_LIBRARY, None
+    return _library_provider
 
 
 def get_library() -> Library:
-    """Return the library telemetry reports for: the registered one, else the entry point's."""
-    global _library
-
-    if _registered is not None:
-        return _registered[0]
-    if _library is None:
-        found = _find_entry_point()
-        if found is None:
-            _library = _UNKNOWN_LIBRARY
-        else:
-            dist = found[1]
-            _library = Library(dist.metadata["Name"], dist.version, pep440_to_semver(dist.version))
-    return _library
+    """Return the library identity without importing the provider."""
+    return _find_library_provider()[0]
 
 
 def _get_attribution() -> _Attribution:
     global _attribution
 
-    if _registered is not None:
-        return _registered[1]
     if _attribution is None:
-        found = _find_entry_point()
+        _, entry_point = _find_library_provider()
         attribution = _NO_ATTRIBUTION
-        if found is not None:
+        if entry_point is not None:
             try:
-                provider = found[0].load()
-                attribution = _Attribution(
-                    tuple(getattr(provider, "code_roots", ())),
-                    getattr(provider, "integration_of", _no_integration),
-                )
+                provider = entry_point.load()
+                attribution = _Attribution(provider.is_library_code, provider.integration_of)
             except Exception:
-                log.debug("Failed to load the %s entry point %s", GROUP, found[0].value, exc_info=True)
+                log.debug("Failed to load the %s entry point %s", _GROUP, entry_point.value, exc_info=True)
         _attribution = attribution
     return _attribution
 
 
 def load_attribution() -> None:
-    """Load what the library declares about its code now, instead of when an error first needs attributing.
-
-    Called as the excepthook is installed, while the library is still importing. If the library's own import
-    fails, Python drops it from sys.modules, and loading its entry point afterwards would import it again, fail
-    the same way and attribute nothing. Loaded early, the module stays in sys.modules and is found there.
-    """
+    """Load the provider while the library is importing, so it is available if that import fails."""
     _get_attribution()
 
 
 def is_library_code(filename: str) -> bool:
-    """Return whether filename is in the code the library declares as its own."""
-    return any(root in filename for root in _get_attribution().code_roots)
+    """Return whether filename belongs to the library."""
+    return _get_attribution().is_library_code(filename)
 
 
 def get_integration(filename: str) -> Optional[str]:

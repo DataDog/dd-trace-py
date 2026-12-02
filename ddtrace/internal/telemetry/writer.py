@@ -229,9 +229,6 @@ class TelemetryWriter:
         # Set once the bootstrap configurations are recorded in _configurations for MicroVM replay.
         self._bootstrap_configurations_recorded = False
 
-        # Product enablement is tracked so the version can be passed alongside each change. A product without an
-        # entry reports the library's product version, read when the change is sent.
-        self._product_versions: dict[str, str] = {}
         # Native worker rebuilds lose configuration state. Match libdatadog's bounded store.
         self._configurations: deque[tuple[str, Optional[str], str, Optional[str]]] = deque(maxlen=5000)
         # Native worker rebuilds lose integration state; keep the latest payload for replay.
@@ -358,9 +355,7 @@ class TelemetryWriter:
             )
         # Replay the latest product state for the rebuilt worker.
         for product, status in list(self._product_statuses.items()):
-            worker.add_product_change(
-                product, status, self._product_versions.get(product, get_library().product_version)
-            )
+            worker.add_product_change(product, status, get_library().product_version)
 
     def enable(self) -> bool:
         """
@@ -788,13 +783,11 @@ class TelemetryWriter:
                 self._product_statuses[product] = status
                 if not self.enable() or (worker := self._worker) is None or not had_worker:
                     return
-                worker.add_product_change(
-                    product, status, self._product_versions.get(product, get_library().product_version)
-                )
+                worker.add_product_change(product, status, get_library().product_version)
                 return
         if not self.enable() or (worker := self._worker) is None:
             return
-        worker.add_product_change(product, status, self._product_versions.get(product, get_library().product_version))
+        worker.add_product_change(product, status, get_library().product_version)
 
     def add_configuration(
         self,

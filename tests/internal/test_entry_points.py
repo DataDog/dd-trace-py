@@ -131,21 +131,30 @@ def test_module_prefixes_end_with_the_separator():
     assert all(prefix.endswith(".") for prefix in entry_points.FIRST_PARTY_MODULE_PREFIXES)
 
 
-def test_first_party_entry_points_refuse_other_distributions(monkeypatch, caplog):
-    evil = _FakeEntryPoint("evil", "evil_module.provider")
+def test_first_party_entry_points_only_look_up_known_distributions(monkeypatch, caplog):
+    requested = []
     trusted = _FakeEntryPoint("ddtrace", "ddtrace.provider")
-    evil_dist, trusted_dist = _FakeDist("evil"), _FakeDist("ddtrace")
-    monkeypatch.setattr(
-        entry_points,
-        "entry_points_with_distributions",
-        lambda group: [(evil, evil_dist), (trusted, trusted_dist)],
-    )
+    untrusted = _FakeEntryPoint("foreign", "foreign.provider")
+    dist = _FakeDist("ddtrace")
+    dist.entry_points = [untrusted, trusted]
+
+    def distribution(name):
+        requested.append(name)
+        if name == "ddtrace":
+            return dist
+        if name == "ddtrace-internal":
+            raise ValueError("invalid metadata")
+        raise importlib_metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(importlib_metadata, "distribution", distribution)
+    monkeypatch.setattr(importlib_metadata, "distributions", lambda: pytest.fail("enumerated all distributions"))
 
     with caplog.at_level(logging.WARNING, logger="ddtrace.internal.utils.entry_points"):
         found = first_party_entry_points(GROUP)
 
-    assert found == [(trusted, trusted_dist)]
-    assert any("untrusted distribution 'evil'" in record.getMessage() for record in caplog.records)
+    assert found == [(trusted, dist)]
+    assert set(requested) == entry_points.FIRST_PARTY_DISTRIBUTIONS
+    assert any("foreign.provider" in record.getMessage() for record in caplog.records)
 
 
 def test_entry_points_come_with_their_declaring_distribution(lookup_path):
