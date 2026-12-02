@@ -29,6 +29,17 @@ A policy may also name a share of traces that no rule reduces, in any mode (``wh
 by the same hash. Those traces are complete in every service that has the policy: an unbiased sub-sample
 of the traces the head sampler kept, which also gives every mode a known rate to scale counts back by.
 
+A policy may set a ``level`` for every span that has no rule of its own: ``integration`` skips a span whose
+parent belongs to the same integration (unless it is measured, or is where the integration hands over to other
+work), ``service`` skips a span whose parent has the same service (unless it leaves the process). Spans the
+application made by hand have no ``component`` and are never skipped by a level. Everything above still applies.
+
+A policy also says how a reduced span leaves the picture (``route``). With ``remove`` it is taken out here, as
+described below. With ``mark`` it is only tagged ``_dd.budget.skip`` and sent: the receiver computes stats on the
+whole chunk and may then strip tagged spans down to their ids and name. Nothing is re-parented, no id that a log
+line or a database comment carries disappears, and the parts of a trace flushed early can be marked too. The
+bytes between this process and the receiver do not shrink.
+
 Children of a removed span are re-parented to its nearest kept ancestor, so no span is left without a
 parent that exists. That holds for a span that finishes after its parent's chunk was sent too: the
 processor remembers, for a bounded number of removed spans, which kept span took their place.
@@ -57,10 +68,14 @@ from ddtrace.internal import core
 from ddtrace.internal.budget.policy import COLLAPSE
 from ddtrace.internal.budget.policy import DEFAULT_OUTLIER_MS
 from ddtrace.internal.budget.policy import FULL
+from ddtrace.internal.budget.policy import LEVEL_FULL
+from ddtrace.internal.budget.policy import LEVEL_SERVICE
 from ddtrace.internal.budget.policy import METRICS_ONLY
 from ddtrace.internal.budget.policy import OFF
+from ddtrace.internal.budget.policy import ROUTE_MARK
 from ddtrace.internal.budget.policy import SAMPLE
 from ddtrace.internal.budget.policy import Policy
+from ddtrace.internal.budget.policy import Rule
 from ddtrace.internal.logger import get_logger
 from ddtrace.trace import Span
 
@@ -76,6 +91,11 @@ GROUP_COUNT = "_dd.budget.group_count"
 GROUP_TOTAL_MS = "_dd.budget.group_total_ms"
 GROUP_MAX_MS = "_dd.budget.group_max_ms"
 RATE_TAG = "_dd.budget.rate"  # on a span sent under ``sample``: the share of traces in which it is sent
+SKIP_TAG = "_dd.budget.skip"  # route "mark": the receiver may strip this span once it has computed stats
+LEVEL_RULE = Rule(METRICS_ONLY)
+# a span of one of these kinds or types leaves the process; the service level keeps it
+EXIT_KINDS = frozenset(("client", "producer", "consumer"))
+EXIT_TYPES = frozenset(("sql", "redis", "valkey", "cache", "memcached", "mongodb", "cassandra", "elasticsearch"))
 WHOLE_TAG = "_dd.budget.whole"  # on the first span of a chunk sent untouched: "error", "slow" or "share"
 
 # Counter slots per (integration, operation)
@@ -304,17 +324,29 @@ class BudgetTraceProcessor(TraceProcessor):
             self._partial.add(chunk_root.trace_id)
         elif self._partial._ids:
             in_parts = chunk_root.trace_id in self._partial
+        mark = policy is not None and policy.route == ROUTE_MARK
         active = (
             policy is not None
-            and self.client_side_stats  # otherwise the agent would count only what is sent
+            # removing: otherwise the agent would count only what is sent. Marking removes nothing here.
+            and (mark or self.client_side_stats)
             and not self.otlp_export
             # kept by the sampler or by a sampling rule; a keep someone asked for by hand, or one made by a security
             # product, is a request for the whole trace
             and (priority == 1 or (priority == 2 and chunk_root.context._meta.get(_DECISION_KEY) in _RULE_DECISIONS))
-            and not in_parts
+            # a mark needs no re-parenting, so the parts of a trace flushed early can carry it
+            and (mark or not in_parts)
         )
 
-        ids = {s.span_id for s in trace}
+        ids = {s.span_id: s for s in trace}
+        level = policy.level if active else LEVEL_FULL  # type: ignore[union-attr]
+        handover: set = set()  # ids of spans with a child of another integration, or one made by hand
+        if level != LEVEL_FULL and level != LEVEL_SERVICE:
+            for span in trace:
+                parent = ids.get(span.parent_id)  # type: ignore[arg-type]
+                if parent is not None and span._get_str_attribute("component") != parent._get_str_attribute(
+                    "component"
+                ):
+                    handover.add(parent.span_id)
         propagated = self._propagated
         pin_before = self._pin_started_before_ns
         moved = self._moved.to
@@ -353,10 +385,12 @@ class BudgetTraceProcessor(TraceProcessor):
         for span in trace:
             name = span.name
             resource = span.resource
-            comp = span._get_str_attribute("component") or name.split(".", 1)[0]
+            made_by = span._get_str_attribute("component")
+            comp = made_by or name.split(".", 1)[0]
             dur = span.duration_ns or 0
             err = span.error
-            if span._get_numeric_attribute(TOP_LEVEL_KEY) or span._get_numeric_attribute(_SPAN_MEASURED_KEY):
+            counted = span._get_numeric_attribute(TOP_LEVEL_KEY) or span._get_numeric_attribute(_SPAN_MEASURED_KEY)
+            if counted:
                 r = req.get((span.service or "", name))
                 if r is None:
                     r = req[(span.service or "", name)] = [0, 0, 0]
@@ -382,7 +416,27 @@ class BudgetTraceProcessor(TraceProcessor):
                 c[SELF_NS] += own
             if err:
                 c[ERRORS] += 1
-            rule = policy.rule_for(comp, name) if active else None  # type: ignore[union-attr]
+            rule = None
+            if active:
+                rule = policy.explicit_rule(comp, name)  # type: ignore[union-attr]
+                if rule is None:
+                    rule = policy.default  # type: ignore[union-attr]
+                    parent = ids.get(span.parent_id) if level != LEVEL_FULL and made_by else None  # type: ignore[arg-type]
+                    if parent is None:
+                        pass
+                    elif level == LEVEL_SERVICE:
+                        if (
+                            parent.service == span.service
+                            and span._get_str_attribute("span.kind") not in EXIT_KINDS
+                            and span.span_type not in EXIT_TYPES
+                        ):
+                            rule = LEVEL_RULE
+                    elif (
+                        parent._get_str_attribute("component") == made_by
+                        and not counted
+                        and span.span_id not in handover
+                    ):
+                        rule = LEVEL_RULE
             if floor and rule is not None:
                 # the whole-trace share: no rule applies, in any mode. What a rule would have removed says at
                 # which rate it was sent, so counts can be scaled back.
@@ -497,6 +551,15 @@ class BudgetTraceProcessor(TraceProcessor):
                     tot[STAT_DUR] += vals[STAT_DUR]
 
         removed = len(dropped) + len(discarded)
+        if mark and removed:
+            # nothing leaves the chunk and nothing is re-parented: the receiver strips what is tagged
+            for s in dropped:
+                s._set_attribute(SKIP_TAG, 1)
+            for s in discarded:
+                s._set_attribute(SKIP_TAG, 1)
+            chunk_root._set_attribute(POLICY_TAG, policy.version)  # type: ignore[union-attr]
+            chunk_root._set_attribute(LEFT_OUT_TAG, removed)
+            removed = 0
         if whole or (floor and len(trace) > 1):
             chunk_root._set_attribute(POLICY_TAG, policy.version)  # type: ignore[union-attr]
             chunk_root._set_attribute(WHOLE_TAG, whole or "share")

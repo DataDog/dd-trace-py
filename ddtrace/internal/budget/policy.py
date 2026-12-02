@@ -10,6 +10,15 @@ METRICS_ONLY = "metrics_only"
 OFF = "off"
 MODES = (FULL, SAMPLE, COLLAPSE, METRICS_ONLY, OFF)
 
+LEVEL_FULL = "full"
+LEVEL_INTEGRATION = "integration"
+LEVEL_SERVICE = "service"
+LEVELS = (LEVEL_FULL, LEVEL_INTEGRATION, LEVEL_SERVICE)
+
+ROUTE_REMOVE = "remove"
+ROUTE_MARK = "mark"
+ROUTES = (ROUTE_REMOVE, ROUTE_MARK)
+
 DEFAULT_OUTLIER_MS = 250.0
 
 
@@ -68,6 +77,23 @@ class Policy:
     # traces are complete in every service that has the policy, and the share is a known rate to scale counts
     # back by for every mode.
     whole_trace_share: float = 0.0
+    # A preset for every span that has no rule of its own. A span without a ``component`` (one the application
+    # made by hand) is never skipped by a level.
+    #   integration  skip a span whose parent in the chunk belongs to the same integration, unless it is a measured
+    #                span or the span from which the integration hands over to other work (it has a child of
+    #                another integration, or one made by hand): a framework's inner steps go, its entry and the
+    #                handler that does the work stay
+    #   service      skip a span whose parent in the chunk has the same service, unless it leaves the process
+    #                (a client, producer or consumer span, or a datastore span)
+    level: str = LEVEL_FULL
+    # How a span that a rule or the level reduces leaves the picture.
+    #   remove  the tracer takes it out of the chunk, re-parents its children and hands it to client-side stats
+    #   mark    the tracer only tags it; whoever receives the chunk computes stats on all of it and then strips the
+    #           tagged spans. Nothing is re-parented and no span id disappears.
+    route: str = ROUTE_REMOVE
+
+    def explicit_rule(self, component: str, name: str) -> t.Optional[Rule]:
+        return self.operations.get((component, name)) or self.integrations.get(component)
 
     def rule_for(self, component: str, name: str) -> Rule:
         return self.operations.get((component, name)) or self.integrations.get(component) or self.default
@@ -101,7 +127,9 @@ class Policy:
         integrations: dict[str, Rule] = {}
         operations: dict[tuple[str, str], Rule] = {}
         for comp, body in (doc.get("integrations") or {}).items():
-            integrations[comp] = rule(body, "integrations.%s" % comp)
+            checked = rule(body, "integrations.%s" % comp)
+            if "mode" in body:  # without one the entry only holds operations, and the level or default applies
+                integrations[comp] = checked
             for op, op_body in ((body or {}).get("operations") or {}).items():
                 operations[(comp, op)] = rule(op_body, "integrations.%s.operations.%s" % (comp, op))
         outliers = doc.get("outlier_ms") or {}
@@ -120,7 +148,15 @@ class Policy:
         share = doc.get("whole_trace_share", 0.0)
         if not isinstance(share, (int, float)) or isinstance(share, bool) or not 0.0 <= share <= 1.0:
             raise ValueError("whole_trace_share must be between 0 and 1")
+        level = doc.get("level", LEVEL_FULL)
+        if level not in LEVELS:
+            raise ValueError("level: unknown level %r" % (level,))
+        route = doc.get("route", ROUTE_REMOVE)
+        if route not in ROUTES:
+            raise ValueError("route: unknown route %r" % (route,))
         return cls(
+            level=level,
+            route=route,
             whole_trace_share=float(share),
             keep_whole=keep_whole,
             version=version,

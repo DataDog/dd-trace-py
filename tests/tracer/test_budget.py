@@ -568,3 +568,124 @@ def test_removed_spans_pass_the_same_runtime_identity_check_as_their_chunk():
     aggregator._runtime_identity = None
     SpanAggregator._write_removed_spans(aggregator, [span])
     aggregator.writer.write.assert_called_once_with([span])
+
+
+def _mvc(trace_id=7):
+    """web.request -> web.middleware ; web.request -> web.dispatch -> web.controller -> db.query x3, cache.get,
+    a span made by hand ; web.request -> web.render (measured)
+    """
+    root = _span("web.request", 1, 0, "web", 50, trace_id=trace_id)
+    root.context.sampling_priority = 1
+    spans = [
+        root,
+        _span("web.middleware", 2, 1, "web", 1, trace_id=trace_id),
+        _span("web.dispatch", 3, 1, "web", 40, trace_id=trace_id),
+        _span("web.controller", 4, 3, "web", 39, trace_id=trace_id),
+        _span("web.render", 5, 1, "web", 5, trace_id=trace_id),
+    ]
+    spans[4]._set_attribute("_dd.measured", 1)
+    for i in range(3):
+        q = _span("db.query", 10 + i, 4, "db", 2, resource="select 1", trace_id=trace_id)
+        q._set_attribute("span.kind", "client")
+        spans.append(q)
+        spans.append(_span("db.parse", 20 + i, 10 + i, "db", 1, trace_id=trace_id))
+    spans.append(_span("cache.get", 30, 4, "cache", 1, trace_id=trace_id))
+    spans[-1].span_type = "cache"
+    by_hand = Span("checkout.total", service="svc", trace_id=trace_id, span_id=40, parent_id=4)
+    by_hand.duration_ns = 1000000
+    spans.append(by_hand)
+    return spans
+
+
+def _level(level, **extra):
+    return Policy.from_dict(dict({"version": "v1", "level": level, "keep_whole": NO_WHOLE}, **extra))
+
+
+def test_level_must_be_known():
+    with pytest.raises(ValueError):
+        Policy.from_dict({"version": "v1", "level": "everything"})
+    with pytest.raises(ValueError):
+        Policy.from_dict({"version": "v1", "route": "elsewhere"})
+
+
+def test_integration_level_keeps_entry_handler_measured_and_hand_made_spans():
+    out = _processor(_level("integration")).process_trace(_mvc())
+    names = [s.name for s in out]
+    # the framework's inner steps and the driver's inner step go
+    assert "web.middleware" not in names and "web.dispatch" not in names and "db.parse" not in names
+    # the entry, the controller that does the work, the measured span, every query and the span made by hand stay
+    assert names.count("db.query") == 3
+    for name in ("web.request", "web.controller", "web.render", "cache.get", "checkout.total"):
+        assert name in names
+    assert not _orphans(out)
+
+
+def test_integration_level_loses_a_handler_that_calls_nothing():
+    trace = _mvc()[:4]  # no query, no cache, no span made by hand under the controller
+    out = _processor(_level("integration")).process_trace(trace)
+    assert [s.name for s in out] == ["web.request"]
+
+
+def test_service_level_keeps_only_what_enters_or_leaves_the_process():
+    out = _processor(_level("service")).process_trace(_mvc())
+    assert sorted(s.name for s in out) == ["cache.get", "checkout.total"] + ["db.query"] * 3 + ["web.request"]
+    assert not _orphans(out)
+    assert all(s.parent_id == 1 for s in out[1:])
+
+
+def test_a_rule_of_its_own_wins_over_the_level_and_collapse_combines_with_it():
+    policy = _level("service", integrations={"db": {"mode": "collapse"}, "web": {"operations": {"web.dispatch": {}}}})
+    out = _processor(policy).process_trace(_mvc())
+    names = [s.name for s in out]
+    assert names.count("db.query") == 1 and "web.dispatch" in names and "web.controller" not in names
+    assert [s for s in out if s.name == "db.query"][0]._get_numeric_attribute("_dd.budget.group_count") == 3
+
+
+def test_level_leaves_the_whole_trace_share_alone():
+    policy = _level("service", whole_trace_share=1.0)
+    trace = _mvc()
+    assert len(_processor(policy).process_trace(trace)) == len(trace)
+
+
+def test_level_still_sends_errors():
+    trace = _mvc()
+    trace[1].error = 1
+    out = _processor(_level("service")).process_trace(trace)
+    assert "web.middleware" in [s.name for s in out]
+
+
+def test_mark_route_tags_and_sends_everything_without_reparenting():
+    sink = mock.Mock()
+    trace = _mvc()
+    parents = {s.span_id: s.parent_id for s in trace}
+    out = _processor(_level("service", route="mark"), sink).process_trace(trace)
+    assert out is trace
+    assert {s.span_id: s.parent_id for s in out} == parents
+    marked = sorted(s.name for s in out if s._has_attribute("_dd.budget.skip"))
+    assert marked == ["db.parse"] * 3 + ["web.controller", "web.dispatch", "web.middleware", "web.render"]
+    assert out[0]._get_numeric_attribute("_dd.budget.left_out") == 7
+    sink.assert_not_called()
+
+
+def test_mark_route_does_not_need_client_side_stats_and_marks_parts_flushed_early():
+    p = BudgetTraceProcessor()
+    p.set_policy(_level("service", route="mark"))
+    trace = _mvc()
+    trace[0]._set_attribute("_dd.py.partial_flush", 5)
+    out = p.process_trace(trace)
+    assert any(s._has_attribute("_dd.budget.skip") for s in out)
+    # the remove route leaves both cases alone
+    p = BudgetTraceProcessor()
+    p.set_policy(_level("service"))
+    trace = _mvc()
+    assert len(p.process_trace(trace)) == len(trace)
+
+
+def test_mark_route_marks_collapsed_siblings_and_keeps_the_group_totals():
+    policy = Policy.from_dict(
+        {"version": "v1", "route": "mark", "keep_whole": NO_WHOLE, "integrations": {"db": {"mode": "collapse"}}}
+    )
+    out = _processor(policy).process_trace(_mvc())
+    queries = [s for s in out if s.name == "db.query"]
+    assert [s._has_attribute("_dd.budget.skip") for s in queries] == [False, True, True]
+    assert queries[0]._get_numeric_attribute("_dd.budget.group_count") == 3
