@@ -10,17 +10,25 @@ from json import loads as unpatched_json_loads  # noqa
 # to get a reference to the right threading module.
 import threading as _threading  # noqa
 import gc as _gc  # noqa
-import sys
+from typing import Any
 
 threading_Lock = _threading.Lock
 threading_RLock = _threading.RLock
 threading_Event = _threading.Event
 
 
-previous_loaded_modules = frozenset(sys.modules.keys())
-from subprocess import Popen as unpatched_Popen  # noqa # nosec B404
-from os import close as unpatched_close  # noqa: F401, E402
+def __getattr__(name: str) -> Any:
+    # The subprocess chain is expensive to import (~2-4 ms) and the only consumer
+    # is ddtrace.appsec._utils.unpatching_popen, so it is deferred to first
+    # attribute access instead of being paid on every `import ddtrace`.
+    if name == "unpatched_Popen":
+        from subprocess import Popen  # noqa # nosec B404
 
-loaded_modules = frozenset(sys.modules.keys())
-for module in previous_loaded_modules - loaded_modules:
-    del sys.modules[module]
+        globals()[name] = Popen
+        return Popen
+    if name == "unpatched_close":
+        from os import close
+
+        globals()[name] = close
+        return close
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
