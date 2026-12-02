@@ -30,7 +30,7 @@ _ENTRY_POINT_HAS_DIST: bool = sys.version_info >= (3, 10)
 # ddtrace-serverless publish the ddtrace package (setup.py PACKAGE_NAME); ddtrace-internal is the first package
 # dd-trace-py is split into (the datadog-apm-python repository). Only names Datadog already publishes are listed: an
 # unregistered name could be published by anyone. Each split package adds its name here, and its namespace to
-# FIRST_PARTY_MODULE_PREFIXES, once its final name is registered (SDTEST-4101).
+# FIRST_PARTY_MODULE_PREFIXES once its final name is registered.
 FIRST_PARTY_DISTRIBUTIONS = frozenset(
     {
         "ddtrace",
@@ -111,23 +111,21 @@ def entry_points_with_distributions(group: str) -> list[tuple["EntryPoint", "Dis
 
 
 def first_party_entry_points(group: str) -> list[tuple["EntryPoint", "Distribution"]]:
-    """Return the entry points of group that a first-party distribution declares, in sys.path order.
+    """Find trusted providers by distribution name without scanning unrelated metadata."""
+    import importlib.metadata as importlib_metadata
 
-    Every other declaration is refused with a warning, whatever its group: loading an entry point runs its
-    module, and the internal groups are read while ddtrace imports, so an unrelated installed distribution must
-    not run code merely because ddtrace starts. The caller decides what an empty result means; reading this
-    loads no entry point.
-    """
     trusted = []
-    for entry_point, dist in entry_points_with_distributions(group):
-        if is_trusted_entry_point(entry_point, dist):
-            trusted.append((entry_point, dist))
-        else:
-            log.warning(
-                "Refusing to load %s entry point '%s' from untrusted distribution '%s' (module: %s)",
-                group,
-                entry_point.name,
-                distribution_name(dist),
-                entry_point.value,
-            )
+    for name in sorted(FIRST_PARTY_DISTRIBUTIONS):
+        try:
+            dist = importlib_metadata.distribution(name)
+            candidates = [ep for ep in dist.entry_points if ep.group == group]
+            for entry_point in candidates:
+                if is_trusted_entry_point(entry_point, dist):
+                    trusted.append((entry_point, dist))
+                else:
+                    log.warning("Refusing to load %s entry point '%s' from '%s'", group, entry_point.value, name)
+        except importlib_metadata.PackageNotFoundError:
+            continue
+        except Exception:
+            log.debug("Failed to read %s entry points from '%s'", group, name, exc_info=True)
     return trusted

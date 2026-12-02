@@ -1132,7 +1132,6 @@ def _microvm_refresh_writer(workers):
     writer._configurations = deque(maxlen=5000)
     writer._integrations = {}
     writer._product_statuses = {}
-    writer._product_versions = {}
     writer.started = False
     writer._deps_collector = mock.Mock()
     writer._dependency_tracker = mock.Mock()
@@ -1867,7 +1866,6 @@ def test_integration_and_product_replay_store_is_microvm_only(is_microvm):
     writer._enable_lock = threading.RLock()
     writer._integrations = {}
     writer._product_statuses = {}
-    writer._product_versions = {}
     writer.enable = mock.Mock(return_value=True)
 
     writer.add_integration("flask", True, auto_patched=True, error_msg="", version="1.0")
@@ -2401,13 +2399,14 @@ def test_telemetry_debug_not_enabled_by_tracer_debug():
 
 
 _APP = ("/app/main.py", "__main__")
-_DDTRACE = ("/site-packages/ddtrace/internal/fake_caller.py", "ddtrace.internal.fake_caller")
+_DDTRACE_ROOT = os.path.dirname(ddtrace.__file__)
+_DDTRACE = (os.path.join(_DDTRACE_ROOT, "internal/fake_caller.py"), "ddtrace.internal.fake_caller")
 _CONTRIB = (
-    "/site-packages/ddtrace/contrib/internal/fakeintegration/patch.py",
+    os.path.join(_DDTRACE_ROOT, "contrib/internal/fakeintegration/patch.py"),
     "ddtrace.contrib.internal.fakeintegration",
 )
 _WRAPT = ("/site-packages/wrapt/wrappers.py", "wrapt.wrappers")
-_WRAPPER = ("/site-packages/ddtrace/appsec/fake_wrapper.py", "ddtrace.appsec.fake_wrapper")
+_WRAPPER = (os.path.join(_DDTRACE_ROOT, "appsec/fake_wrapper.py"), "ddtrace.appsec.fake_wrapper")
 
 
 def _forwarder(name: str, location: tuple[str, str]):
@@ -2482,18 +2481,14 @@ def _traceback_raised_in(filename):
 @pytest.mark.parametrize(
     "filename,is_ddtrace_code,integration",
     [
-        ("/site-packages/ddtrace/internal/x.py", True, None),
-        ("/site-packages/ddtrace/contrib/internal/flask/patch.py", True, "flask"),
-        ("/site-packages/ddtrace/contrib/flask/patch.py", True, "flask"),
-        ("/site-packages/_ddtrace_internal/x.py", True, None),
-        ("/site-packages/_ddtrace_coverage/code.py", True, None),
+        (os.path.join(_DDTRACE_ROOT, "internal/x.py"), True, None),
+        (os.path.join(_DDTRACE_ROOT, "contrib/internal/flask/patch.py"), True, "flask"),
+        (os.path.join(_DDTRACE_ROOT, "contrib/flask/patch.py"), True, "flask"),
+        ("/app/_ddtrace_config.py", False, None),
         ("/site-packages/flask/app.py", False, None),
     ],
 )
-def test_excepthook_attributes_errors_by_registered_code_roots(filename, is_ddtrace_code, integration):
-    """An unhandled exception is blamed on ddtrace when it was raised in the `ddtrace` package or in a moved
-    `_ddtrace_<package>` root, and on an integration when it was raised in ddtrace/contrib.
-    """
+def test_excepthook_attributes_errors_by_package_ownership(filename, is_ddtrace_code, integration):
     writer = mock.Mock(spec=TelemetryWriter)
 
     TelemetryWriter._telemetry_excepthook(writer, ValueError, ValueError("boom"), _traceback_raised_in(filename))

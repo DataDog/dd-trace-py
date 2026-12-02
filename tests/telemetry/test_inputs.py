@@ -1,55 +1,29 @@
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-import ddtrace._error_attribution
+import ddtrace._error_attribution as attribution
 from ddtrace.internal.telemetry import inputs
-from ddtrace.internal.utils import entry_points
 from ddtrace.internal.utils.version import version as product_version
 from ddtrace.version import __version__
 
 
+_DDTRACE_ROOT = Path(attribution.__file__).parent
+
+
 @pytest.fixture
 def unresolved(monkeypatch):
-    """Forget the registered and resolved library, as in a fresh interpreter."""
-    monkeypatch.setattr(inputs, "_registered", None)
-    monkeypatch.setattr(inputs, "_entry_point_looked_up", False)
-    monkeypatch.setattr(inputs, "_entry_point", None)
-    monkeypatch.setattr(inputs, "_library", None)
+    monkeypatch.setattr(inputs, "_library_provider", None)
     monkeypatch.setattr(inputs, "_attribution", None)
 
 
-@pytest.fixture
-def trust_ddtrace_testing(monkeypatch):
-    """Trust the standalone ddtrace-testing package, which the allowlists list once its name is registered.
-
-    SDTEST-4101 tracks adding it; until then, a real ddtrace-testing is refused like any unlisted distribution.
-    """
-    monkeypatch.setattr(
-        entry_points, "FIRST_PARTY_DISTRIBUTIONS", entry_points.FIRST_PARTY_DISTRIBUTIONS | {"ddtrace-testing"}
+def _candidate(name, version):
+    return (
+        SimpleNamespace(name=name, value="ddtrace.provider", load=lambda: pytest.fail("loaded")),
+        SimpleNamespace(metadata={"Name": name, "Version": version}),
     )
-    monkeypatch.setattr(
-        entry_points, "FIRST_PARTY_MODULE_PREFIXES", entry_points.FIRST_PARTY_MODULE_PREFIXES | {"_ddtrace_testing."}
-    )
-
-
-class _Provider:
-    code_roots = ("provider/",)
-
-    @staticmethod
-    def integration_of(filename):
-        return "integration"
-
-
-def _declared_by(*names, module="ddtrace.provider"):
-    """Entry points declared by distributions names, in path order."""
-    return [
-        (
-            SimpleNamespace(name=name, value=module, load=lambda: _Provider),
-            SimpleNamespace(metadata={"Name": name}, version="%d.0.0" % i),
-        )
-        for i, name in enumerate(names, 1)
-    ]
 
 
 def test_ddtrace_declares_its_identity(unresolved):
@@ -58,114 +32,51 @@ def test_ddtrace_declares_its_identity(unresolved):
 
 def test_resolution_is_cached(unresolved, monkeypatch):
     inputs.get_library()
-    inputs.is_library_code("x.py")
-    monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: pytest.fail("looked up twice"))
+    assert inputs.is_library_code(str(_DDTRACE_ROOT / "x.py"))
+    monkeypatch.setattr(inputs, "first_party_entry_points", lambda group: pytest.fail("looked up twice"))
 
     assert inputs.get_library().name == "ddtrace"
-    assert inputs.is_library_code("/site-packages/ddtrace/x.py")
+    assert inputs.is_library_code(str(_DDTRACE_ROOT / "x.py"))
 
 
-def test_reading_the_identity_does_not_load_the_entry_point(unresolved, trust_ddtrace_testing, monkeypatch):
-    # A standalone ddtrace-testing declares the library with a provider in its own _ddtrace_testing
-    # namespace: the shared trust policy decides that namespace, unlike the allowlists this replaced.
-    found = _declared_by("ddtrace-testing", module="_ddtrace_testing.provider")
-    monkeypatch.setattr(found[0][0], "load", lambda: pytest.fail("loaded"))
-    monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: found)
+def test_reading_the_identity_does_not_load_the_entry_point(unresolved, monkeypatch):
+    monkeypatch.setattr(inputs, "first_party_entry_points", lambda group: [_candidate("ddtrace-serverless", "1.0.0")])
 
-    assert inputs.get_library() == ("ddtrace-testing", "1.0.0", "1.0.0")
+    assert inputs.get_library() == ("ddtrace-serverless", "1.0.0", "1.0.0")
 
 
-@pytest.mark.parametrize(
-    "primary,fallback,expected",
-    [
-        pytest.param(("ddtrace", "ddtrace-serverless"), (), "ddtrace", id="first-on-the-path"),
-        pytest.param(("ddtrace",), ("ddtrace-testing",), "ddtrace", id="primary-beats-fallback"),
-        pytest.param((), ("ddtrace-testing", "ddtrace-internal"), "ddtrace-testing", id="fallback-without-primary"),
-        pytest.param(("evil", "ddtrace"), (), "ddtrace", id="untrusted-primary-is-skipped"),
-        pytest.param(("evil",), ("ddtrace-testing",), "ddtrace-testing", id="untrusted-primary-does-not-hide-fallback"),
-    ],
-)
-def test_entry_point_choice(unresolved, trust_ddtrace_testing, monkeypatch, primary, fallback, expected):
-    declared = {inputs.GROUP: _declared_by(*primary), inputs.FALLBACK_GROUP: _declared_by(*fallback)}
-    monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: declared[group])
-
-    assert inputs.get_library().name == expected
-
-
-@pytest.mark.parametrize(
-    "dist,module",
-    [
-        pytest.param("evil", "ddtrace.provider", id="untrusted-distribution"),
-        pytest.param("ddtrace", "evil.provider", id="untrusted-module"),
-        pytest.param("ddtrace", "ddtracer.provider", id="module-prefix-needs-the-dot"),
-    ],
-)
-def test_untrusted_entry_points_are_never_loaded(unresolved, monkeypatch, dist, module):
-    found = _declared_by(dist, module=module)
-    monkeypatch.setattr(found[0][0], "load", lambda: pytest.fail("loaded"))
-    monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: found)
+@pytest.mark.parametrize("metadata", [[], [_candidate("ddtrace", None)]], ids=["no-provider", "missing-version"])
+def test_unusable_provider_reports_unknown_library(unresolved, monkeypatch, metadata):
+    monkeypatch.setattr(inputs, "first_party_entry_points", lambda group: metadata)
 
     assert inputs.get_library() == ("", "0.0.0", "0.0.0")
-    inputs.load_attribution()
-    assert not inputs.is_library_code("/site-packages/provider/x.py")
+    assert not inputs.is_library_code(str(_DDTRACE_ROOT / "x.py"))
 
 
-def test_registration_beats_the_entry_point_and_the_first_wins(unresolved):
-    inputs.get_library()
+def test_invalid_metadata_does_not_hide_a_valid_provider(unresolved, monkeypatch):
+    candidates = [_candidate("ddtrace", None), _candidate("ddtrace-serverless", "1.0.0rc1")]
+    monkeypatch.setattr(inputs, "first_party_entry_points", lambda group: candidates)
 
-    inputs.register_library("first", "1.0.0", "1.0.0", code_roots=("first/",))
-    inputs.register_library("second", "2.0.0", "2.0.0")
-
-    assert inputs.get_library() == ("first", "1.0.0", "1.0.0")
-    assert inputs.is_library_code("/site-packages/first/x.py")
-    assert not inputs.is_library_code("/site-packages/ddtrace/internal/x.py")
-    assert inputs.get_integration("/site-packages/ddtrace/contrib/internal/flask/patch.py") is None
-
-
-def test_without_an_entry_point_the_library_is_unknown(unresolved, monkeypatch):
-    monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: [])
-
-    assert inputs.get_library() == ("", "0.0.0", "0.0.0")
-    assert not inputs.is_library_code("/site-packages/ddtrace/internal/x.py")
-    assert inputs.get_integration("/site-packages/ddtrace/contrib/internal/flask/patch.py") is None
+    assert inputs.get_library() == ("ddtrace-serverless", "1.0.0rc1", "1.0.0-rc1")
 
 
 def test_a_failing_entry_point_lookup_leaves_the_library_unknown(unresolved, monkeypatch):
     def malformed(group):
         raise TypeError("malformed entry point metadata")
 
-    monkeypatch.setattr(entry_points, "entry_points_with_distributions", malformed)
+    monkeypatch.setattr(inputs, "first_party_entry_points", malformed)
 
     assert inputs.get_library() == ("", "0.0.0", "0.0.0")
-    inputs.load_attribution()
-    assert not inputs.is_library_code("/site-packages/ddtrace/internal/x.py")
-    assert inputs.get_integration("/site-packages/ddtrace/contrib/internal/flask/patch.py") is None
+    assert not inputs.is_library_code(str(_DDTRACE_ROOT / "x.py"))
 
 
 def test_an_entry_point_that_fails_to_load_attributes_nothing(unresolved, monkeypatch):
-    found = _declared_by("ddtrace")
-    monkeypatch.setattr(found[0][0], "load", lambda: 1 / 0)
-    monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: found)
+    entry_point, distribution = _candidate("ddtrace", "1.0.0")
+    entry_point.load = lambda: 1 / 0
+    monkeypatch.setattr(inputs, "first_party_entry_points", lambda group: [(entry_point, distribution)])
 
-    assert not inputs.is_library_code("/site-packages/provider/x.py")
-    assert inputs.get_integration("/site-packages/provider/x.py") is None
-
-
-def test_entry_point_lookup_on_python_3_9(monkeypatch):
-    """The Python 3.9 path, which walks the distributions, finds the same entry points."""
-    found = entry_points.entry_points_with_distributions(inputs.GROUP)
-    monkeypatch.setattr(entry_points, "_ENTRY_POINT_HAS_DIST", False)
-    found_on_3_9 = entry_points.entry_points_with_distributions(inputs.GROUP)
-
-    assert [(ep.name, ep.value) for ep, _ in found] == [("ddtrace", "ddtrace._error_attribution")]
-    assert [(ep.name, ep.value, dist.metadata["Name"]) for ep, dist in found_on_3_9] == [
-        (ep.name, ep.value, dist.metadata["Name"]) for ep, dist in found
-    ]
-
-
-def test_ddtrace_entry_point_provides_the_attribution():
-    assert ddtrace._error_attribution.code_roots == ("ddtrace/", "/_ddtrace_")
-    assert callable(ddtrace._error_attribution.integration_of)
+    assert not inputs.is_library_code(str(_DDTRACE_ROOT / "x.py"))
+    assert inputs.get_integration(str(_DDTRACE_ROOT / "contrib/flask/patch.py")) is None
 
 
 @pytest.mark.subprocess(env={"DD_INSTRUMENTATION_TELEMETRY_ENABLED": "false"})
@@ -175,9 +86,7 @@ def test_importing_ddtrace_resolves_no_identity():
     import ddtrace  # noqa: F401
     from ddtrace.internal.telemetry import inputs
 
-    assert inputs._registered is None
-    assert not inputs._entry_point_looked_up
-    assert inputs._library is None
+    assert inputs._library_provider is None
     assert inputs._attribution is None
     assert "ddtrace._error_attribution" not in sys.modules
 
@@ -190,11 +99,9 @@ def test_enabled_telemetry_loads_the_attribution_with_its_excepthook():
     from ddtrace.internal.telemetry import inputs
     from ddtrace.internal.utils.version import version
 
-    assert inputs._registered is None
-    assert inputs._attribution is not None
     assert "ddtrace._error_attribution" in sys.modules
     assert inputs.get_library() == ("ddtrace", ddtrace.__version__, version)
-    assert inputs.is_library_code("/site-packages/ddtrace/internal/x.py")
+    assert inputs.is_library_code(ddtrace.__file__)
 
 
 @pytest.mark.subprocess(
@@ -203,48 +110,51 @@ def test_enabled_telemetry_loads_the_attribution_with_its_excepthook():
 )
 def test_errors_raised_while_importing_ddtrace_are_still_attributed():
     import sys
+    import traceback
 
     try:
         import ddtrace  # noqa: F401
-    except Exception:
-        pass
+    except Exception as exc:
+        filename = traceback.extract_tb(exc.__traceback__)[-1].filename
     else:
         raise AssertionError("importing ddtrace should have failed")
     assert "ddtrace" not in sys.modules
 
     from ddtrace.internal.telemetry import inputs
 
-    # What the excepthook asks, once the failed import has dropped ddtrace from sys.modules.
-    assert inputs.is_library_code("/site-packages/ddtrace/internal/settings/_config.py")
+    assert inputs.is_library_code(filename)
+
+
+def test_attribution_resolves_owned_paths_and_excludes_lookalikes(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    split_root = tmp_path / "site-packages" / "_ddtrace_internal"
+    monkeypatch.setattr(
+        attribution, "find_spec", lambda name: SimpleNamespace(submodule_search_locations=[str(split_root)])
+    )
+    owned_file = split_root / "writer.py"
+
+    assert attribution.is_library_code(str(_DDTRACE_ROOT / "internal/telemetry/writer.py"))
+    assert attribution.is_library_code(str(owned_file))
+    assert attribution.is_library_code(str(owned_file.relative_to(tmp_path)))
+    assert attribution.is_library_code(owned_file.as_posix().replace("/", "\\"))
+    assert not attribution.is_library_code("_ddtrace_config.py")
+    assert not attribution.is_library_code(os.path.join("_ddtrace_internal", "app.py"))
+    assert not attribution.is_library_code(os.path.join("ddtrace", "app.py"))
 
 
 @pytest.mark.parametrize(
     "filename,expected",
     [
-        ("/site-packages/ddtrace/internal/telemetry/writer.py", True),
-        ("/site-packages/ddtrace/contrib/internal/flask/patch.py", True),
-        ("/site-packages/_ddtrace_internal/telemetry/writer.py", True),
-        ("/site-packages/_ddtrace_coverage/code.py", True),
-        ("/site-packages/_ddtrace_native/__init__.py", True),
-        ("/site-packages/flask/app.py", False),
-        ("/app/ddtrace.py", False),
+        ("contrib/flask/patch.py", "flask"),
+        ("contrib/internal/flask/patch.py", "flask"),
+        ("contrib/internal/flask/sub/mod.py", "flask"),
+        ("contrib/flask/internal/mod.py", "flask"),
+        ("contrib/internal/patch.py", None),
+        ("contrib/patch.py", None),
+        ("internal/telemetry/writer.py", None),
     ],
 )
-def test_ddtrace_code_roots_cover_the_package_roots(unresolved, filename, expected):
-    assert inputs.is_library_code(filename) is expected
-
-
-@pytest.mark.parametrize(
-    "filename,expected",
-    [
-        ("/site-packages/ddtrace/contrib/flask/patch.py", "flask"),
-        ("/site-packages/ddtrace/contrib/internal/flask/patch.py", "flask"),
-        ("/site-packages/ddtrace/contrib/internal/flask/sub/mod.py", "flask"),
-        ("/site-packages/ddtrace/contrib/patch.py", None),
-        ("/site-packages/ddtrace/internal/telemetry/writer.py", None),
-        ("/site-packages/other/ddtrace/x/contrib/flask/patch.py", None),
-        ("/site-packages/_ddtrace_internal/contrib/flask/patch.py", None),
-    ],
-)
-def test_ddtrace_names_the_integration_of_its_paths(unresolved, filename, expected):
-    assert inputs.get_integration(filename) == expected
+def test_ddtrace_names_the_integration_of_its_paths(filename, expected):
+    path = _DDTRACE_ROOT / filename
+    assert attribution.integration_of(str(path)) == expected
+    assert attribution.integration_of(path.as_posix().replace("/", "\\")) == expected
