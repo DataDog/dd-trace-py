@@ -304,6 +304,7 @@ Traces
      description: |
          Enables publication of OpenTelemetry thread context records for external readers such as the OpenTelemetry eBPF Profiler.
          These records describe the active traces running within the sampled process.
+         Records are published on Linux when the application is run with ``ddtrace-run`` or imports ``ddtrace.auto``.
 
    DD_TRACE_OTEL_ENABLED:
      type: Boolean

@@ -77,6 +77,7 @@ components:
     - ddtrace/internal/datadog/__init__.py
     - ddtrace/internal/debug.py
     - ddtrace/internal/dogstatsd.py
+    - ddtrace/internal/entry_points.py
     - ddtrace/internal/forksafe.py
     - ddtrace/internal/gitmetadata.py
     - ddtrace/internal/glob_matching.py

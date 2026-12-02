@@ -178,7 +178,7 @@ async def test_otel_trace_multiple_coroutines(oteltracer):
     reason="requires the CPython 3.14 context watcher on Linux",
 )
 @pytest.mark.asyncio
-async def test_otel_thread_context_follows_async_context_switches(oteltracer):
+async def test_otel_thread_context_follows_async_context_switches(oteltracer, otel_thread_context):
     """The published thread context follows each OTel span as asyncio switches tasks."""
     from ddtrace.internal.native import _native
 
