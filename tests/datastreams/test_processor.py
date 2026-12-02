@@ -495,3 +495,72 @@ def test_dormant_processor_flushes_once_then_skips_periodic_and_exit_work():
     # Exit shutdown of a dormant processor has nothing to send.
     dormant.shutdown(timeout=1)
     assert len(payloads) == 1
+
+
+def _recorded_parent_hashes(proc, topic):
+    return [
+        parent_hash
+        for bucket in proc._buckets.values()
+        for (edge_tags, _, parent_hash) in bucket.pathway_stats
+        if "topic:" + topic in edge_tags.split(",")
+    ]
+
+
+def _upstream_pathway_bytes():
+    upstream = DataStreamsProcessor("http://localhost:8126", interval=1000)
+    ctx = upstream.new_pathway()
+    ctx.set_checkpoint(["direction:out", "topic:upstream-topic", "type:kafka"])
+    return ctx.hash, ctx.encode()
+
+
+def test_wake_discards_contexts_created_while_dormant():
+    def run():
+        proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
+        proc._flush_stats_with_backoff = lambda payload: None
+        _, encoded = _upstream_pathway_bytes()
+        proc.go_dormant()
+        proc.decode_pathway(encoded)
+        proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
+        proc.wake()
+
+        proc.set_checkpoint(["direction:out", "topic:after-wake", "type:kafka"])
+        assert _recorded_parent_hashes(proc, "upstream-topic") == []
+        assert _recorded_parent_hashes(proc, "after-wake") == [0]
+
+    contextvars.copy_context().run(run)
+
+
+def test_context_decoded_after_wake_continues_upstream_pathway():
+    def run():
+        proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
+        proc._flush_stats_with_backoff = lambda payload: None
+        upstream_hash, encoded = _upstream_pathway_bytes()
+        proc.go_dormant()
+        proc.wake()
+
+        decoded = proc.decode_pathway(encoded)
+        assert decoded.hash == upstream_hash
+        proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
+        assert _recorded_parent_hashes(proc, "upstream-topic") == [upstream_hash]
+
+    contextvars.copy_context().run(run)
+
+
+def test_dormant_check_runs_under_the_lock():
+    proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
+    real_lock = proc._lock
+
+    class _DormantOnAcquire:
+        # Simulates go_dormant() landing after a writer's entry but before it takes the lock.
+        def __enter__(self):
+            proc._dormant = True
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
+
+    proc._lock = _DormantOnAcquire()
+    proc.on_checkpoint_creation(1, 0, ["direction:out", "topic:late"], time.time(), 0.0, 0.0)
+    proc.track_kafka_produce("late", 0, 5, time.time())
+    proc.track_kafka_commit("group", "late", 0, 5, time.time())
+    assert not proc._buckets

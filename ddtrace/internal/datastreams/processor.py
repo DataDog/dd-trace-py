@@ -116,7 +116,7 @@ class DataStreamsProcessor(PeriodicService):
         self._enabled: bool = True
         # Set while remote config disables DSM: recordings are dropped and the flush thread skips its work (FS-9).
         self._dormant: bool = False
-        # Bumped by go_dormant(): contexts from an older epoch predate the dormant window and start a new pathway.
+        # Bumped by go_dormant() and wake(): contexts from another epoch start a new pathway.
         self._epoch: int = 0
         self._agent_url = agent_url or agent_config.trace_agent_url
         self._endpoint = "/v0.1/pipeline_stats"
@@ -178,12 +178,15 @@ class DataStreamsProcessor(PeriodicService):
         :param full_pathway_latency_sec: latency from the very start of the pathway.
         :return: Nothing
         """
-        if not self._enabled or self._dormant:
+        if not self._enabled:
             return
 
         now_ns = int(now_sec * 1e9)
 
         with self._lock:
+            # Checked under the lock so no recording lands after go_dormant()'s flush.
+            if self._dormant:
+                return
             # Align the span into the corresponding stats bucket
             bucket_time_ns = now_ns - (now_ns % self._bucket_size_ns)
             aggr_key = (",".join(edge_tags), hash_value, parent_hash)
@@ -194,22 +197,22 @@ class DataStreamsProcessor(PeriodicService):
             self._buckets[bucket_time_ns].pathway_stats[aggr_key] = stats
 
     def track_kafka_produce(self, topic, partition, offset, now_sec, cluster_id=""):
-        if self._dormant:
-            return
         now_ns = int(now_sec * 1e9)
         key = PartitionKey(topic, partition, cluster_id)
         with self._lock:
+            if self._dormant:
+                return
             bucket_time_ns = now_ns - (now_ns % self._bucket_size_ns)
             self._buckets[bucket_time_ns].latest_produce_offsets[key] = max(
                 offset, self._buckets[bucket_time_ns].latest_produce_offsets[key]
             )
 
     def track_kafka_commit(self, group, topic, partition, offset, now_sec, cluster_id=""):
-        if self._dormant:
-            return
         now_ns = int(now_sec * 1e9)
         key = ConsumerPartitionKey(group, topic, partition, cluster_id)
         with self._lock:
+            if self._dormant:
+                return
             bucket_time_ns = now_ns - (now_ns % self._bucket_size_ns)
             self._buckets[bucket_time_ns].latest_commit_offsets[key] = max(
                 offset, self._buckets[bucket_time_ns].latest_commit_offsets[key]
@@ -305,6 +308,8 @@ class DataStreamsProcessor(PeriodicService):
 
     def wake(self) -> None:
         """Resume periodic flushes after go_dormant()."""
+        # Contexts created while dormant, or racing the toggle, must not carry into the enabled period.
+        self._epoch += 1
         self._dormant = False
 
     def _flush_pending_stats(self) -> None:
