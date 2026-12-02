@@ -34,12 +34,35 @@ _reporter: t.Optional["BudgetReporter"] = None
 _RC_KEY = "tracing_budget"
 
 
+def local_policy() -> t.Optional[Policy]:
+    """The policy set by plain configuration (``DD_TRACE_BUDGET_LEVEL``), in force whenever Remote Configuration has
+    delivered none. None when the level is full or the settings are invalid.
+    """
+    if budget_config.level == "full":
+        return None
+    try:
+        return Policy.from_dict(
+            {
+                "version": "local",
+                "level": budget_config.level,
+                "route": budget_config.route,
+                "whole_trace_share": budget_config.whole_trace_share,
+            }
+        )
+    except ValueError as e:
+        log.warning("ignoring invalid DD_TRACE_BUDGET_* settings: %s", e)
+        return None
+
+
 def apply_policy(doc: t.Any) -> bool:
-    """Apply a ``tracing_budget`` document, or revert to full detail when ``doc`` is None. Returns success."""
+    """Apply a ``tracing_budget`` document. When ``doc`` is None, go back to the level set by plain configuration, or
+    to full detail when there is none. Returns success.
+    """
     processor = get_processor()
     if doc is None:
-        processor.set_policy(None)
-        _state.update(state="none", version="", error="")
+        local = local_policy()
+        processor.set_policy(local)
+        _state.update(state="none", version=local.version if local else "", error="")
         return True
     try:
         policy = Policy.from_dict(doc)
@@ -156,6 +179,8 @@ def start() -> None:
     # nothing is removed until the reporter has confirmed, and keeps confirming, that removed spans are counted
     processor.client_side_stats = False
     processor.otlp_export = bool(agent_config.trace_otlp_export_enabled)
+    if processor.policy is None:
+        processor.set_policy(local_policy())
     _reporter = BudgetReporter(budget_config.report_interval)
     _reporter.start()
 

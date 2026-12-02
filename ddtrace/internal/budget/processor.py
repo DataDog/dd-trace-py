@@ -87,6 +87,9 @@ SPAN_SAMPLING_KEY = "_dd.span_sampling.mechanism"
 DBM_INJECTED_KEY = "_dd.dbm_trace_injected"
 POLICY_TAG = "_dd.budget.v"
 LEFT_OUT_TAG = "_dd.budget.left_out"
+FOLD_TAG = "_dd.budget.inner"  # on a sent span: "name=resource" of spans a level skipped beneath it
+FOLD_MAX = 3
+FOLD_CHARS = 80
 GROUP_COUNT = "_dd.budget.group_count"
 GROUP_TOTAL_MS = "_dd.budget.group_total_ms"
 GROUP_MAX_MS = "_dd.budget.group_max_ms"
@@ -457,6 +460,8 @@ class BudgetTraceProcessor(TraceProcessor):
                 c[ROOT_NS] += dur
             elif err or span._has_attribute(SPAN_SAMPLING_KEY):
                 pin = True
+            elif span._has_links() or span._has_events():  # a stub or a missing span cannot carry them
+                pin = True
             elif span.span_id in propagated or (pin_before and span.start_ns <= pin_before):
                 pin = True
                 c[PROPAGATED] += 1
@@ -489,6 +494,7 @@ class BudgetTraceProcessor(TraceProcessor):
         kept: list[Span] = []
         dropped: list[Span] = []  # removed, still counted in client-side stats
         discarded: list[Span] = []  # removed, mode "off"
+        by_level: list[Span] = []  # removed because the level says so, not a rule of their own
         seen_groups: set = set()
         for span, c, size, gkey, rule in infos:
             keep = True
@@ -524,6 +530,8 @@ class BudgetTraceProcessor(TraceProcessor):
                     c[DROPPED] += 1
                 if not keep:
                     (discarded if mode == OFF else dropped).append(span)
+                    if rule is LEVEL_RULE:
+                        by_level.append(span)
                     c[DROPPED_B] += size
             if keep:
                 kept.append(span)
@@ -551,6 +559,27 @@ class BudgetTraceProcessor(TraceProcessor):
                     tot[STAT_DUR] += vals[STAT_DUR]
 
         removed = len(dropped) + len(discarded)
+        if by_level:
+            # what names a skipped span (a handler's resource, say) and is not on the span that stays above it
+            # is written there, so the level does not lose which handler or which inner operation ran
+            gone_now = {s.span_id for s in dropped}
+            notes: dict[int, list[str]] = {}
+            for s in by_level:
+                res = s.resource
+                if not res or res == s.name:
+                    continue
+                pid = s.parent_id
+                while pid in gone_now:
+                    pid = ids[pid].parent_id
+                above = ids.get(pid)  # type: ignore[arg-type]
+                if above is None or above.resource == res:
+                    continue
+                entry = "%s=%s" % (s.name, res[:FOLD_CHARS])
+                held = notes.setdefault(pid, [])  # type: ignore[arg-type]
+                if len(held) < FOLD_MAX and entry not in held:
+                    held.append(entry)
+            for pid, held in notes.items():
+                ids[pid]._set_attribute(FOLD_TAG, "; ".join(held))
         if mark and removed:
             # nothing leaves the chunk and nothing is re-parented: the receiver strips what is tagged
             for s in dropped:

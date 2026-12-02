@@ -689,3 +689,87 @@ def test_mark_route_marks_collapsed_siblings_and_keeps_the_group_totals():
     queries = [s for s in out if s.name == "db.query"]
     assert [s._has_attribute("_dd.budget.skip") for s in queries] == [False, True, True]
     assert queries[0]._get_numeric_attribute("_dd.budget.group_count") == 3
+
+
+def test_a_span_kept_by_a_span_sampling_rule_is_always_sent():
+    spans = _mvc()
+    single = next(s for s in spans if s.name == "web.middleware")
+    single._set_attribute("_dd.span_sampling.mechanism", 8)
+    for route in ("remove", "mark"):
+        out = _processor(_level("service", route=route)).process_trace(list(spans))
+        sent = [s for s in out if not s._has_attribute("_dd.budget.skip")]
+        assert single in sent
+        assert "web.dispatch" not in [s.name for s in sent]
+
+
+def test_a_span_with_a_link_or_an_event_is_always_sent():
+    spans = _mvc()
+    linked = next(s for s in spans if s.name == "web.middleware")
+    linked.set_link(trace_id=99, span_id=5)
+    noted = next(s for s in spans if s.name == "web.dispatch")
+    noted._add_event("retry", {"attempt": 2})
+    for route in ("remove", "mark"):
+        out = _processor(_level("service", route=route)).process_trace(list(spans))
+        sent = [s.name for s in out if not s._has_attribute("_dd.budget.skip")]
+        assert "web.middleware" in sent and "web.dispatch" in sent
+        assert "web.controller" not in sent
+
+
+def test_a_level_never_skips_user_code_spans_but_a_setting_that_names_them_does():
+    # a span no library made has no component tag; its settings are keyed by the first part of its name
+    out = _processor(_level("service")).process_trace(_mvc())
+    assert "checkout.total" in [s.name for s in out]
+    doc = {"integrations": {"checkout": {"operations": {"checkout.total": {"mode": "metrics_only"}}}}}
+    out = _processor(_level("service", **doc)).process_trace(_mvc())
+    names = [s.name for s in out]
+    assert "checkout.total" not in names and "cache.get" in names
+    assert not _orphans(out)
+
+
+def test_what_names_a_skipped_span_is_written_on_the_span_above_it():
+    for route in ("remove", "mark"):
+        spans = _mvc()
+        next(s for s in spans if s.name == "web.controller").resource = "OrdersController.show"
+        out = _processor(_level("service", route=route)).process_trace(spans)
+        root = next(s for s in out if s.name == "web.request")
+        assert root._get_str_attribute("_dd.budget.inner") == "web.controller=OrdersController.show"
+        # a skipped span that says nothing new (its resource is its name) is not written anywhere
+        assert all(not s._has_attribute("_dd.budget.inner") for s in out if s is not root)
+
+
+def test_the_folded_names_are_few_and_short():
+    root = _span("web.request", 1, 0, "web", 50)
+    root.context.sampling_priority = 1
+    spans = [root] + [_span("web.step", 2 + i, 1, "web", 1, resource="step %d " % i + "x" * 200) for i in range(6)]
+    out = _processor(_level("service")).process_trace(spans)
+    folded = out[0]._get_str_attribute("_dd.budget.inner").split("; ")
+    assert len(folded) == 3 and all(len(f) <= len("web.step=") + 80 for f in folded)
+
+
+def test_the_level_comes_from_plain_configuration_when_remote_configuration_sends_nothing():
+    processor = product.get_processor()
+    with (
+        mock.patch.object(product.budget_config, "level", "service"),
+        mock.patch.object(product.budget_config, "route", "mark"),
+        mock.patch.object(product.budget_config, "whole_trace_share", 0.1),
+    ):
+        try:
+            assert product.apply_policy(None)
+            local = processor.policy
+            assert (local.level, local.route, local.whole_trace_share, local.version) == (
+                "service",
+                "mark",
+                0.1,
+                "local",
+            )
+            # a policy from Remote Configuration takes over, and its removal goes back to the configured level
+            assert product.apply_policy({"version": "rc-1", "level": "integration"})
+            assert processor.policy.version == "rc-1"
+            assert product.apply_policy(None)
+            assert processor.policy.version == "local"
+        finally:
+            processor.set_policy(None)
+            product._state.update(state="none", version="", error="")
+    with mock.patch.object(product.budget_config, "level", "everything"):
+        assert product.local_policy() is None
+    assert product.local_policy() is None  # the default level is full: nothing is applied

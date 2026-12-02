@@ -4143,11 +4143,32 @@
         "default": "false"
       }
     ],
+    "DD_TRACE_BUDGET_LEVEL": [
+      {
+        "implementation": "A",
+        "type": "string",
+        "default": "full"
+      }
+    ],
     "DD_TRACE_BUDGET_REPORT_INTERVAL": [
       {
         "implementation": "A",
         "type": "decimal",
         "default": "10.0"
+      }
+    ],
+    "DD_TRACE_BUDGET_ROUTE": [
+      {
+        "implementation": "A",
+        "type": "string",
+        "default": "remove"
+      }
+    ],
+    "DD_TRACE_BUDGET_WHOLE_TRACE_SHARE": [
+      {
+        "implementation": "A",
+        "type": "decimal",
+        "default": "0.02"
       }
     ],
     "DD_TRACE_CELERY_ENABLED": [
