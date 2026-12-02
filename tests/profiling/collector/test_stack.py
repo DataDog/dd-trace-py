@@ -778,7 +778,6 @@ def test_thread_spanning_restart_with_wrapper_is_unregistered() -> None:
 @pytest.mark.xfail(strict=True, raises=(), reason="a thread running before the profiler starts is never unregistered")
 @pytest.mark.subprocess(out=None)
 def test_thread_running_before_start_is_unregistered() -> None:
-    """A thread that was already running when the profiler started must be unregistered when it exits."""
     import threading
     from unittest.mock import patch
 
