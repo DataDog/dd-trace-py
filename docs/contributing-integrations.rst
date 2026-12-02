@@ -108,45 +108,20 @@ Database integrations emit ``DatabaseOperationEvent`` through
 DB-API cursor subclasses override ``_get_post_execute_result(context)`` to add
 result metadata such as driver query IDs.
 
-Tracing owns ``DatabaseOperationEvent`` and ``DatabaseResultEvent`` in
-``ddtrace._trace.events``. Shared query events and ``DatabaseQueryAdapter`` live in
-``ddtrace.internal.core.database``. Import these contracts directly from their
-owning modules.
-Integrations declare a ``_query_adapter`` with the query argument position/name
-and, when needed, a driver-specific comment application function. The adapter
-owns bytes, composable queries, and command mutation; it contains no DBM settings
-or comment rendering policy.
+Declare driver query handling with ``DatabaseQueryAdapter`` and notify
+``ddtrace.internal.integration_hooks`` after patching and on unpatching.
+DBM owns comment rendering and propagation policy through optional hooks;
+integrations must work without those hooks.
 
-Database integrations notify ``ddtrace.internal.integration_hooks`` after patching
-and on unpatching. DBM registers optional hooks through the
-``ddtrace.integration_hooks`` entry-point group, so direct/manual patching works
-without the product manager. Its configuration listener creates the legacy
-propagator from the adapter; its query listener owns propagation mode, comment
-rendering, sampling and correlation. Hook ownership is per integration, so
-unpatching one driver does not detach another. Integrations work without the DBM
-hook. Cached connection configs publish their adapters lazily when a cursor
-resolves its legacy propagator, allowing later attachment without rebuilding the
-connection config. Explicit cursor propagator assignments remain overrides.
+Emit ``DbQueryEvent`` for security subscribers before checking whether tracing
+is enabled. ``DatabaseQueryPrepareEvent`` exposes mutable query arguments after
+span metadata is ready. Keep the original query as the span resource and preserve
+each driver's injection exclusions for fetches, stored procedures, and prepared
+statements.
 
-Keep ``DbQueryEvent`` separate from the tracing lifecycle. It notifies security
-subscribers about the original query and its connection encoding before tracing
-enablement is checked. Existing DB-API security checks run inside the operation
-context and before DBM injection. ``DatabaseQueryPrepareEvent`` synchronously
-exposes mutable driver arguments after the span's service and connection metadata
-are ready. DBM owns its listener and propagation-mode gating; the shared
-DB-API wrapper retains ``_self_dbm_propagator`` and the ``dbm_propagator`` argument
-of ``_trace_method`` for existing cursor extensions. Query preparation runs only
-for operations with a configured propagator. The span resource
-continues to describe the original query. Preserve each driver's injection
-exclusions for fetches, stored procedures, and prepared statements.
-
-Collect result metadata in the driver's ``finally`` block, before the operation
-context exits, and assign it to ``context.event.result``. The tracing subscriber
-applies it to the operation's span through the shared lifecycle. Result collection
-failures derived from ``Exception`` do not replace the driver result or exception.
-The shared ``_trace_method_context()`` owns this lifecycle for synchronous and
-asynchronous DB-API cursors; their ``_trace_method()`` implementations only check
-enablement and invoke or await the driver.
+See `shared event contracts <https://github.com/DataDog/dd-trace-py/blob/main/ddtrace/internal/README.md#shared-tracing-event-contracts>`_
+for contract ownership and the `DB-API wrappers <https://github.com/DataDog/dd-trace-py/blob/main/ddtrace/contrib/dbapi.py>`_
+for query preparation and result handling.
 
 How should an integration be tested?
 ------------------------------------
