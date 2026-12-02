@@ -1214,6 +1214,43 @@ def test_data_streams_enabled_accepts_bools_and_true_false_strings(value, expect
     assert (data_streams_processor() is not None) is expected_enabled
 
 
+@pytest.mark.parametrize("value", [1, 0, 1.5, {}, [], {"enabled": True}])
+@pytest.mark.parametrize("enabled_before", [False, True])
+def test_data_streams_enabled_malformed_value_leaves_state_unchanged(value, enabled_before):
+    if enabled_before:
+        _enable_dsm()
+    config_item = config._config["_data_streams_enabled"]
+    rc_value_before = config_item._rc_value
+    processor_before = datastreams._processor
+
+    apm_tracing_rc({"data_streams_enabled": value}, config)
+
+    assert config_item._rc_value is rc_value_before
+    assert datastreams._processor is processor_before
+    assert config._data_streams_enabled is enabled_before
+    assert (data_streams_processor() is not None) is enabled_before
+    if enabled_before:
+        assert processor_before._dormant is False
+
+
+def test_malformed_data_streams_enabled_does_not_stop_other_apm_tracing_listeners():
+    calls = []
+
+    def other_product_apm_tracing_rc(lib_config, dd_config):
+        calls.append(lib_config)
+
+    core.on("apm-tracing.rc", apm_tracing_rc, "test-dsm-remote-config")
+    core.on("apm-tracing.rc", other_product_apm_tracing_rc, "test-other-product")
+    try:
+        core.dispatch("apm-tracing.rc", ({"data_streams_enabled": 1}, config))
+    finally:
+        core.reset_listeners("apm-tracing.rc", apm_tracing_rc)
+        core.reset_listeners("apm-tracing.rc", other_product_apm_tracing_rc)
+
+    assert calls == [{"data_streams_enabled": 1}]
+    assert config._config["_data_streams_enabled"]._rc_value is None
+
+
 # -- data_streams_enabled targeting ---------------------------------------------
 
 

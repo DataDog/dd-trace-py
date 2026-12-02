@@ -53,14 +53,18 @@ def stop(join: bool = False) -> None:
 def apm_tracing_rc(lib_config: t.Mapping[str, t.Any], dd_config: t.Any) -> None:
     """Start or stop DSM when the merged APM_TRACING ``data_streams_enabled`` value changes."""
     raw_value = lib_config.get("data_streams_enabled")
+    if raw_value is not None and not isinstance(raw_value, (bool, str)):
+        # asbool() raises on other types; keep the current state.
+        log.debug("Ignoring malformed data_streams_enabled remote config value: %r", raw_value)
+        return
     new_rc_value = None if raw_value is None else asbool(raw_value)
     config_item = dd_config._config["_data_streams_enabled"]
     if config_item._rc_value == new_rc_value:
         return
     # A removed key clears the override, so the env var/default governs again.
     config_item.set_value(new_rc_value, "remote_config")
-    if config_item.value() is True:
+    if config_item.value():
         start_data_streams_processor()
     else:
         stop_data_streams_processor()
-    log.debug("Data streams monitoring set to %s via remote_config", config_item.value())
+    log.debug("Data streams monitoring set to %s via %s", config_item.value(), config_item.source())
