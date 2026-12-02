@@ -312,5 +312,5 @@ def test_python_detector_pattern_takes_linear_time():
     detector = PythonDetector(dict(os.environ))
 
     start = time.perf_counter()
-    assert not detector.matches("/" * 100_000 + ".")
+    assert not detector.matches("/" * 200_000 + ".")
     assert time.perf_counter() - start < 1
