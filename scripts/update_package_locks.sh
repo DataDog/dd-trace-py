@@ -16,8 +16,10 @@ set -euo pipefail
 BATCH_BRANCH=upgrade-latest-all-versions
 
 lock_outdated_packages() {
-    local names=
-    for name in $(scripts/freshvenvs.py output); do
+    local outdated names=
+    # A separate assignment, so that a failed discovery (e.g. a PyPI timeout) stops the script under set -e.
+    outdated=$(scripts/freshvenvs.py output)
+    for name in $outdated; do
         if [[ -z "$(gh pr list --head "upgrade-latest-$name-version" --state open --json number --jq '.[].number')" ]]; then
             names="$names $name"
         fi

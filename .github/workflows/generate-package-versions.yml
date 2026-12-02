@@ -59,9 +59,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # Locking needs the full toolchain; dropping only reverts files and regenerates the registry.
+      # Both modes need Python (ci/requirements/ci.txt needs >=3.11). Only locking needs the rest of the toolchain.
       - name: Setup Python
-        if: steps.mode.outputs.mode == 'lock'
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           # The last version listed becomes the default `python`. Keep 3.14 last:
