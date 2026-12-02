@@ -2,9 +2,9 @@
 # -*- mode: python -*-
 # /// script
 # requires-python = ">=3.9"
-# dependencies = ["anthropic>=2.15"]
+# dependencies = []
 # ///
-"""Thin wrapper around the workload explorer in scripts/perf_explorer/."""
+"""Thin wrapper around the tracer cost tool in scripts/perf_explorer/."""
 
 from pathlib import Path
 import sys

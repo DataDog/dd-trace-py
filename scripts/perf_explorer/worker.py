@@ -1,26 +1,28 @@
-"""Build and time one workload inside the benchmark container.
+"""Build and measure one request workload inside the benchmark container.
 
-Runs under one side's virtualenv (baseline or candidate) with `python -I`, so it imports only that
-environment's installed ddtrace and the standard library. It must stay self-contained: the
-explorer's own modules are not importable here.
+Runs under one build's virtualenv with `python -I`, so it imports only that environment's ddtrace,
+the standard library and the request workloads' pinned requirements. It must stay self-contained:
+the explorer's own modules are not importable here, except the sample app, loaded by path.
 
 Modes:
   calibrate: print the loop count whose timed value takes at least --min-time seconds.
   run:       print one JSON object with --values timed values (seconds per loop) and process metadata.
+  volume:    print the data volume the workload's spans would send, measured once, untimed.
+  memory:    print the memory held by --repeat operations' finished traces (RSS, native allocations
+             included, and Python allocations from tracemalloc).
+  send:      run --repeat operations with tracing sending to the agent at DD_TRACE_AGENT_URL, flush,
+             and print the volume of exactly the traces sent (Agent calibration).
 """
 
 from __future__ import annotations
 
 import argparse
-import bisect
 import datetime
 import gc
 import json
 import os
 import platform
-import random
 import resource
-import string
 import sys
 import time
 from typing import Any
@@ -28,151 +30,218 @@ from typing import Callable
 from typing import Optional
 
 
-ALPHABET = string.ascii_lowercase + string.digits
+# Spans analyzed one by one for the per-span breakdown; payload totals always cover every span.
+MAX_ANALYZED_SPANS = 5000
+MAX_SPAN_KINDS = 20
+MAX_TAGS_PER_KIND = 12
+APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "apps", "flask_db.py")
+# The app runs with tracing enabled; keep everything else off so no background products or network
+# calls run during timing.
+ENVIRONMENT = {
+    "DD_SERVICE": "perf-explorer-app",
+    "DD_ENV": "perf-explorer",
+    "DD_INSTRUMENTATION_TELEMETRY_ENABLED": "false",
+    "DD_REMOTE_CONFIGURATION_ENABLED": "false",
+    "DD_TRACE_STARTUP_LOGS": "false",
+    "DD_RUNTIME_METRICS_ENABLED": "false",
+}
+# Incoming trace context for distributed requests: Datadog and W3C headers, and baggage.
+DISTRIBUTED_HEADERS = {
+    "x-datadog-trace-id": "1234567890123456789",
+    "x-datadog-parent-id": "9876543210987654321",
+    "x-datadog-sampling-priority": "1",
+    "x-datadog-tags": "_dd.p.dm=-0,_dd.p.tid=640cfd8d00000000",
+    "traceparent": "00-640cfd8d000000001122334455667788-00f067aa0ba902b7-01",
+    "tracestate": "dd=s:1;o:rum;t.dm:-0,congo=t61rcWkgMzE",
+    "baggage": "user.id=12345,session.id=abcdef,feature.flag=on",
+}
 
 
-def _random_string(rng: random.Random, length: int) -> str:
-    return "".join(rng.choice(ALPHABET) for _ in range(length))
+class Workload:
+    """A timed operation, plus a way to capture the traces one operation produces (untimed)."""
+
+    def __init__(self, operation: Callable[[], Any], encoding: str, collect: Callable[[], list[list[Any]]]) -> None:
+        self.operation = operation
+        self.encoding = encoding
+        self.collect = collect
+
+    def __call__(self) -> Any:
+        return self.operation()
 
 
-def _pool(rng: random.Random, size: int, length: int) -> list[str]:
-    # Specs are validated to leave headroom, but never loop forever if that check is bypassed.
-    if len(ALPHABET) ** length < size:
-        raise ValueError(f"cannot draw {size} distinct strings of length {length}")
-    seen: dict[str, None] = {}
-    while len(seen) < size:
-        seen.setdefault(_random_string(rng, length), None)
-    return list(seen)
+def sampling_rules(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Glob rules that all keep their traces, so they cost matching time but change no volume."""
+    if spec["sampling_rule_kind"] == "tags":
+        return [
+            {"service": "perf-explorer-*", "tags": {f"custom.{i}": f"{chr(97 + i)}*"}, "sample_rate": 1.0}
+            for i in range(spec["sampling_rules"])
+        ]
+    return [{"resource": f"GET /r{d}*", "sample_rate": 1.0} for d in range(1, spec["sampling_rules"] + 1)]
 
 
-def _glob_for(value: str, rng: random.Random) -> str:
-    # A leading * followed by the value's suffix still matches value, and makes every match attempt
-    # start in the matcher's wildcard branch. A trailing * would be reached only by subjects that
-    # already share the prefix, which random subjects almost never do.
-    keep = max(1, len(value) // 2)
-    return "*" + value[keep:]
+def _load_app(spec: dict[str, Any], on_request: Optional[Callable[[int], None]]) -> tuple[Any, Any]:
+    import importlib.util
+
+    loader = importlib.util.spec_from_file_location("perf_explorer_app", APP)
+    if loader is None or loader.loader is None:
+        raise RuntimeError(f"cannot load the sample app from {APP}")
+    module = importlib.util.module_from_spec(loader)
+    loader.loader.exec_module(module)
+    return module, module.create_app(spec, on_request).test_client()
 
 
-def build_sampling(spec: dict[str, Any]) -> Callable[[], int]:
-    from ddtrace._trace.sampling_rule import SamplingRule
-    from ddtrace._trace.span import Span
+def _requests(spec: dict[str, Any], module: Any, client: Any) -> Callable[[], None]:
+    headers = DISTRIBUTED_HEADERS if spec["distributed"] else {}
+    counter = [0]
 
-    rng = random.Random(spec["seed"])  # nosec B311 - seeded workload, not security
-    length = spec["name_length"]
-    services = _pool(rng, spec["services"], length)
-    names = _pool(rng, spec["names"], length)
-    resources = _pool(rng, spec["resources"], length)
-    tag_keys = _pool(rng, spec["span_tags"], 8)
-    tag_values = _pool(rng, 16, 8)
+    def run() -> None:
+        for _ in range(spec["requests"]):
+            # Routes cycle across operations, so many distinct routes are all visited over a run.
+            # Closing the response finishes the request span, which completes the trace.
+            client.get(module.route(spec, counter[0]), headers=headers).close()
+            counter[0] += 1
 
-    population_size = max(spec["services"], spec["names"], spec["resources"])
-    population = []
-    for i in range(population_size):
-        span = Span(names[i % len(names)], service=services[i % len(services)], resource=resources[i % len(resources)])
-        # Index-based, not hash-based: str hashes are randomized per process.
-        for j, key in enumerate(tag_keys):
-            span.set_tag(key, tag_values[(i + j) % len(tag_values)])
-        population.append(span)
-
-    def rule_for(template: Any, matching: bool) -> Any:
-        pattern = spec["pattern"]
-        use_glob = pattern == "glob" or (pattern == "mixed" and rng.random() < 0.5)
-        service, name, res = template.service, template.name, template.resource
-        if not matching:
-            # Same shape as a real rule, but built from values no span carries.
-            service, name, res = (_random_string(rng, length) + "x" for _ in range(3))
-        tags = {}
-        for key in tag_keys[: spec["rule_tags"]]:
-            value = template.get_tag(key) if matching else "nomatch"
-            tags[key] = _glob_for(value, rng) if use_glob else value
-        if use_glob:
-            service, name, res = (_glob_for(v, rng) for v in (service, name, res))
-        return SamplingRule(sample_rate=1.0, service=service, name=name, resource=res, tags=tags or None)
-
-    # The "hot" rule matches the most frequently drawn span (index 0); the others target random spans.
-    others = [rule_for(population[rng.randrange(population_size)], True) for _ in range(spec["rules"] - 1)]
-    position = spec["rule_position"]
-    hot = rule_for(population[0], matching=position != "none")
-    rules = [hot] + others if position == "first" else others + [hot]
-
-    if spec["access"] == "cyclic":
-        indices = [i % population_size for i in range(spec["stream"])]
-    elif spec["access"] == "uniform":
-        indices = [rng.randrange(population_size) for _ in range(spec["stream"])]
-    else:
-        weights = [1.0 / (rank + 1) ** spec["zipf_s"] for rank in range(population_size)]
-        total = sum(weights)
-        cdf, acc = [], 0.0
-        for w in weights:
-            acc += w / total
-            cdf.append(acc)
-        indices = [min(bisect.bisect_left(cdf, rng.random()), population_size - 1) for _ in range(spec["stream"])]
-    stream = [population[i] for i in indices]
-
-    def operation() -> int:
-        matched = 0
-        for span in stream:
-            for rule in rules:
-                if rule.matches(span):
-                    matched += 1
-                    break
-        return matched
-
-    return operation
+    return run
 
 
-def build_encoding(spec: dict[str, Any]) -> Callable[[], None]:
-    from ddtrace._trace.span import Span
+def build_request(spec: dict[str, Any], send: bool = False) -> Workload:
+    """Traced Flask requests (see apps/flask_db.py), or, with tracing false, the same requests untraced.
+
+    The tracer's writer is replaced by a capturing writer, so finished traces arrive after the whole
+    processor chain (sampling, trace tags, service names), exactly where the real writer gets them.
+    It then does the encoding work writer_encoding asks for: put encodes the trace into a buffer, as
+    the writer's write() does on the request thread; put_flush also finalizes the payload, as its
+    background thread does. A full buffer is replaced rather than flushed, so put never pays for
+    encode(). Nothing is sent. With send=True (Agent calibration) it captures each trace and passes
+    it to the real writer, which sends it.
+    """
+    for key, value in ENVIRONMENT.items():
+        os.environ.setdefault(key, value)
+
+    if not spec["tracing"]:
+        # ddtrace is never imported or patched: the application's own cost.
+        module, client = _load_app(spec, None)
+        return Workload(_requests(spec, module, client), spec["encoding"], collect=lambda: [])
+
+    if spec["sampling_rules"]:
+        # Read when ddtrace is imported, so set it first.
+        os.environ["DD_TRACE_SAMPLING_RULES"] = json.dumps(sampling_rules(spec))
+
+    from ddtrace import patch
+
+    patch(flask=True, sqlite3=True, redis=True)
+    from ddtrace.internal._encoding import BufferFull
     from ddtrace.internal.encoding import MSGPACK_ENCODERS
+    from ddtrace.trace import tracer
 
-    rng = random.Random(spec["seed"])  # nosec B311 - seeded workload, not security
-    names = _pool(rng, spec["name_pool"], 16)
-    resources = _pool(rng, spec["resource_pool"], 16)
-    services = _pool(rng, spec["service_pool"], 16)
-    tag_keys = _pool(rng, spec["tag_key_pool"], 16)
-    value_pool = _pool(rng, spec["tag_value_pool"], spec["tag_value_length"]) if spec["tag_value_pool"] else None
-    metric_keys = _pool(rng, max(spec["metrics_per_span"], 1), 12)
+    captured: list[list[Any]] = []
+    capturing = [False]
+    mode = "none" if send else spec["writer_encoding"]
+    encoder_cls = MSGPACK_ENCODERS[spec["encoding"]]
+    buffer_size = 8 << 20
+    encoder = [encoder_cls(buffer_size, buffer_size)]
 
-    traces = []
-    for _ in range(spec["traces"]):
-        trace: list[Any] = []
-        for i in range(spec["spans_per_trace"]):
-            parent_id = trace[0].span_id if i > 0 else None
-            with Span(
-                rng.choice(names), resource=rng.choice(resources), service=rng.choice(services), parent_id=parent_id
-            ) as span:
-                if i == 0 and spec["dd_origin"]:
-                    span.context.dd_origin = "synthetics"
-                if spec["tags_per_span"]:
-                    keys = rng.sample(tag_keys, min(spec["tags_per_span"], len(tag_keys)))
-                    if value_pool:
-                        values = [rng.choice(value_pool) for _ in keys]
-                    else:
-                        values = [_random_string(rng, spec["tag_value_length"]) for _ in keys]
-                    span.set_tags(dict(zip(keys, values)))
-                if spec["metrics_per_span"]:
-                    keys = metric_keys[: spec["metrics_per_span"]]
-                    span.set_metrics({k: rng.randint(0, 2**16) for k in keys})
-                for _ in range(spec["span_links"]):
-                    span.set_link(trace_id=rng.getrandbits(64), span_id=rng.getrandbits(64))
-                trace.append(span)
-        traces.append(trace)
+    aggregator = tracer._span_aggregator
+    real_writer = aggregator.writer
 
-    # Twice the explorer's per-trace size limit, so a valid spec never overflows the buffer.
-    encoder = MSGPACK_ENCODERS[spec["encoding"]](32 << 20, 32 << 20)
+    class CaptureWriter:
+        """Stands in for the tracer's writer: receives every finished trace after all processors."""
+
+        def write(self, spans: Optional[list[Any]] = None) -> None:
+            if not spans:
+                return
+            trace = list(spans)
+            if capturing[0]:
+                captured.append(trace)
+            if mode != "none":
+                try:
+                    encoder[0].put(trace)
+                except BufferFull:
+                    encoder[0] = encoder_cls(buffer_size, buffer_size)
+                    encoder[0].put(trace)
+            # Only the workload's own traces are sent, not the app's setup queries.
+            if send and capturing[0]:
+                real_writer.write(trace)
+
+        def flush_queue(self, *args: Any, **kwargs: Any) -> None:
+            if send:
+                real_writer.flush_queue(*args, **kwargs)
+
+        def stop(self, timeout: Optional[float] = None) -> None:
+            if send:
+                real_writer.stop(timeout)
+
+        def recreate(self, *args: Any, **kwargs: Any) -> CaptureWriter:
+            return self
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real_writer, name)
+
+    # Duck-typed: the aggregator only calls write, flush_queue, stop and recreate on its writer.
+    aggregator.writer = CaptureWriter()  # type: ignore[assignment]
+    tag_value = "v" * spec["custom_tag_length"]
+
+    def on_request(n: int) -> None:
+        root = tracer.current_root_span()
+        if root is not None:
+            for i in range(spec["custom_tags"]):
+                # Values start with a different letter per key, so tag rules each match one key.
+                root.set_tag(f"custom.{i}", chr(97 + i % 26) + tag_value[1:])
+            for i in range(spec["span_links"]):
+                root.set_link(trace_id=(n << 8) + i + 1, span_id=(n << 4) + i + 1)
+        for i in range(spec["manual_spans"]):
+            with tracer.trace("job.step", resource=f"step {i % 20}"):
+                pass
+
+    module, client = _load_app(spec, on_request)
+    requests = _requests(spec, module, client)
 
     def operation() -> None:
-        for trace in traces:
-            encoder.put(trace)
-            encoder.encode()
+        requests()
+        if mode == "put_flush":
+            encoder[0].encode()
 
-    return operation
+    def collect() -> list[list[Any]]:
+        captured.clear()
+        capturing[0] = True
+        try:
+            operation()
+        finally:
+            capturing[0] = False
+        return list(captured)
+
+    return Workload(operation, spec["encoding"], collect=collect)
 
 
-BUILDERS: dict[str, Callable[[dict[str, Any]], Callable[[], Any]]] = {
-    "sampling": build_sampling,
-    "encoding": build_encoding,
-}
+def _rss_bytes() -> int:
+    """Current resident set size, which includes native (Rust and C) allocations."""
+    with open("/proc/self/statm") as f:
+        return int(f.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+
+
+def measure_memory(spec: dict[str, Any], repeat: int) -> dict[str, Any]:
+    """Memory held by repeat operations' finished traces, kept alive as a trace's spans are until its
+    root span finishes.
+    """
+    import tracemalloc
+
+    workload = build_request(dict(spec, writer_encoding="none"))
+    workload.collect()  # warm up: imports, caches, first-request allocations
+    gc.collect()
+    tracemalloc.start()
+    rss_before = _rss_bytes()
+    python_before = tracemalloc.get_traced_memory()[0]
+    held = [t for _ in range(repeat) for t in workload.collect()]
+    gc.collect()
+    rss_after = _rss_bytes()
+    python_after = tracemalloc.get_traced_memory()[0]
+    tracemalloc.stop()
+    return {
+        "spans": sum(len(trace) for trace in held),
+        "operations": repeat,
+        "rss_bytes": rss_after - rss_before,
+        "python_bytes": python_after - python_before,
+    }
 
 
 def _time(operation: Callable[[], Any], loops: int) -> float:
@@ -180,6 +249,155 @@ def _time(operation: Callable[[], Any], loops: int) -> float:
     for _ in range(loops):
         operation()
     return time.perf_counter() - start
+
+
+def _payload_bytes(encoded: Any) -> int:
+    """Total bytes from encode(): a list of (payload, count) pairs, one pair, or raw bytes."""
+    if encoded is None:
+        return 0
+    if isinstance(encoded, (bytes, bytearray)):
+        return len(encoded)
+    if isinstance(encoded, tuple):
+        return len(encoded[0]) if encoded[0] is not None else 0
+    return sum(_payload_bytes(item) for item in encoded)
+
+
+def _msgpack_size(value: Any) -> int:
+    """Bytes msgpack uses for one string or number, header included."""
+    if isinstance(value, str):
+        n = len(value.encode("utf-8", "surrogatepass"))
+        return n + (1 if n < 32 else 2 if n < 256 else 3 if n < 65536 else 5)
+    if isinstance(value, bool):
+        return 1
+    if isinstance(value, int):
+        m = value if value >= 0 else -value - 1
+        if value >= 0 and value < 128 or value < 0 and m < 32:
+            return 1
+        return 2 if m < 256 else 3 if m < 65536 else 5 if m < 1 << 32 else 9
+    return 9  # float64
+
+
+def _attributes(span: Any) -> dict[str, Any]:
+    getter = getattr(span, "_get_attributes", None)
+    if getter is not None:
+        return dict(getter())
+    attrs: dict[str, Any] = {}
+    for name in ("get_tags", "get_metrics"):
+        if hasattr(span, name):
+            attrs.update(getattr(span, name)())
+    return attrs
+
+
+def _share(parts: dict[str, int], total: int, top: Optional[int] = None) -> dict[str, float]:
+    ranked = sorted(parts.items(), key=lambda kv: -kv[1])
+    if top is not None:
+        ranked = ranked[:top]
+    return {k: round(v / total, 4) if total else 0.0 for k, v in ranked}
+
+
+def measure_volume(traces: list[list[Any]], encoding: str) -> dict[str, Any]:
+    """The bytes these traces would send, with a breakdown by field, span kind and tag.
+
+    payload_bytes_per_op encodes all the traces as one payload in the workload's encoding, as the
+    writer batches them. The breakdown encodes up to MAX_ANALYZED_SPANS spans one at a time in v0.4
+    (v0.5 shares strings across a payload, so a span has no size of its own there) and splits each
+    span into tags, metrics, the strings in resource, name and service, and the rest: IDs,
+    timestamps, type, error, span links and map headers. Span IDs and timestamps are random, so
+    repeated measurements can differ by a few bytes.
+    """
+    from ddtrace.internal.encoding import MSGPACK_ENCODERS
+
+    limit = 64 << 20
+    encoder = MSGPACK_ENCODERS[encoding](limit, limit)
+    spans = 0
+    for trace in traces:
+        encoder.put(trace)
+        spans += len(trace)
+    payload = _payload_bytes(encoder.encode()) if traces else 0
+
+    single = MSGPACK_ENCODERS["v0.4"](limit, limit)
+    analyzed = analyzed_bytes = 0
+    parts = {"tags": 0, "metrics": 0, "resource": 0, "name": 0, "service": 0, "other": 0}
+    by_kind = {"root": 0, "child": 0}
+    kinds: dict[str, dict[str, Any]] = {}
+    for trace in traces:
+        for span in trace:
+            if analyzed >= MAX_ANALYZED_SPANS:
+                break
+            single.put([span])
+            # Two bytes of array headers: the payload's list of traces and the one-span trace.
+            size = _payload_bytes(single.encode()) - 2
+            attrs = _attributes(span)
+            tags = metrics = 0
+            for key, value in attrs.items():
+                if isinstance(value, str):
+                    tags += _msgpack_size(key) + _msgpack_size(value)
+                else:
+                    metrics += _msgpack_size(key) + _msgpack_size(value)
+            # Each string field costs its map key plus its value.
+            fields = {
+                f: _msgpack_size(f) + _msgpack_size(getattr(span, f) or "") for f in ("resource", "name", "service")
+            }
+            other = max(size - tags - metrics - sum(fields.values()), 0)
+            component = attrs.get("component") if isinstance(attrs.get("component"), str) else "-"
+            kind = kinds.setdefault(
+                span.name,
+                {"component": component, "spans": 0, "child": 0, "bytes": 0, "max": 0,
+                 "fields": dict.fromkeys(parts, 0), "tags": {}},
+            )  # fmt: skip
+            for target in (parts, kind["fields"]):
+                target["tags"] += tags
+                target["metrics"] += metrics
+                target["other"] += other
+                for f, cost in fields.items():
+                    target[f] += cost
+            kind["spans"] += 1
+            kind["child"] += 1 if span.parent_id else 0
+            kind["bytes"] += size
+            kind["max"] = max(kind["max"], size)
+            for key, value in attrs.items():
+                if isinstance(value, str):
+                    tag = kind["tags"].setdefault(key, {"spans": 0, "bytes": 0, "lengths": []})
+                    tag["spans"] += 1
+                    tag["bytes"] += _msgpack_size(key) + _msgpack_size(value)
+                    tag["lengths"].append(len(value))
+            by_kind["child" if span.parent_id else "root"] += size
+            analyzed += 1
+            analyzed_bytes += size
+
+    span_kinds = {}
+    for name, kind in sorted(kinds.items(), key=lambda kv: -kv[1]["bytes"])[:MAX_SPAN_KINDS]:
+        n = kind["spans"]
+        kind_tags = {}
+        for key, tag in sorted(kind["tags"].items(), key=lambda kv: -kv[1]["bytes"])[:MAX_TAGS_PER_KIND]:
+            lengths = sorted(tag["lengths"])
+            kind_tags[key] = {
+                "on_share": round(tag["spans"] / n, 3),
+                "bytes_per_span": round(tag["bytes"] / n, 1),
+                "value_length_median": lengths[len(lengths) // 2],
+                "value_length_max": lengths[-1],
+            }
+        span_kinds[name] = {
+            "component": kind["component"],
+            "spans_per_op": n,
+            "child_share": round(kind["child"] / n, 3),
+            "bytes_per_span": round(kind["bytes"] / n, 1),
+            "bytes_max": kind["max"],
+            "bytes_share": round(kind["bytes"] / analyzed_bytes, 4) if analyzed_bytes else 0.0,
+            "fields_per_span": {f: round(v / n, 1) for f, v in kind["fields"].items()},
+            "tags": kind_tags,
+        }
+    return {
+        "encoding": encoding,
+        "spans_per_op": spans,
+        "payload_bytes_per_op": payload,
+        "bytes_per_span": round(payload / spans, 1) if spans else 0.0,
+        "decoded_bytes_per_op": analyzed_bytes if analyzed == spans else None,
+        "analyzed_spans": analyzed,
+        "breakdown": _share(parts, analyzed_bytes),
+        "by_kind": _share(by_kind, analyzed_bytes),
+        "span_kinds": span_kinds,
+    }
 
 
 def _uptime() -> Optional[float]:
@@ -190,21 +408,12 @@ def _uptime() -> Optional[float]:
         return None
 
 
-def _seed_markers() -> dict[str, Any]:
-    # Report the compiled-seed marker, so the driver can confirm which build this process ran.
-    try:
-        from ddtrace.internal import _encoding
-
-        return {"ddtrace.internal._encoding": getattr(_encoding, "_PERF_SEED_MARKER", None)}
-    except Exception as e:  # pragma: no cover - reported, not fatal
-        return {"error": repr(e)}
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=("calibrate", "run"))
-    parser.add_argument("--target", required=True, choices=sorted(BUILDERS))
+    parser.add_argument("mode", choices=("calibrate", "run", "volume", "memory", "send"))
+    parser.add_argument("--target", default="request", choices=("request",))
     parser.add_argument("--spec", required=True, help="path to the workload spec JSON")
+    parser.add_argument("--repeat", type=int, default=1, help="memory and send modes: operations to run")
     parser.add_argument("--loops", type=int, default=1)
     parser.add_argument("--values", type=int, default=3)
     parser.add_argument("--warmups", type=int, default=1)
@@ -214,24 +423,37 @@ def main() -> None:
     started = time.perf_counter()
     with open(args.spec) as f:
         spec = json.load(f)
-    operation = BUILDERS[args.target](spec)
-    operation()  # first call outside timing: imports, caches, encoder buffers
 
+    if args.mode == "memory":
+        print(json.dumps({"memory": measure_memory(spec, args.repeat)}))
+        return
+    if args.mode == "send":
+        sent = build_request(spec, send=True)
+        traces = [t for _ in range(args.repeat) for t in sent.collect()]
+        from ddtrace.trace import tracer
+
+        tracer.shutdown(timeout=30)  # flushes the writer: everything captured has been sent
+        # Totals over all the operations sent.
+        print(json.dumps({"volume": measure_volume(traces, spec["encoding"]), "operations": args.repeat}))
+        return
+
+    workload = build_request(spec)
+    workload.operation()  # first call outside timing: imports, caches, encoder buffers
+    if args.mode == "volume":
+        traces = workload.collect()
+        print(json.dumps({"volume": measure_volume(traces, spec["encoding"]) if spec["tracing"] else None}))
+        return
     if args.mode == "calibrate":
         loops = 1
-        while _time(operation, loops) < args.min_time and loops < 1 << 24:
+        while _time(workload.operation, loops) < args.min_time and loops < 1 << 24:
             loops *= 2
         print(json.dumps({"loops": loops}))
         return
 
     gc.collect()
     for _ in range(args.warmups):
-        _time(operation, args.loops)
-    values = [_time(operation, args.loops) / args.loops for _ in range(args.values)]
-
-    import ddtrace
-    from ddtrace.version import __version__ as ddtrace_version
-
+        _time(workload.operation, args.loops)
+    values = [_time(workload.operation, args.loops) / args.loops for _ in range(args.values)]
     print(
         json.dumps(
             {
@@ -248,9 +470,7 @@ def main() -> None:
                     "python_version": platform.python_version(),
                     "platform": platform.platform(),
                     "executable": sys.executable,
-                    "ddtrace_version": ddtrace_version,
-                    "ddtrace_file": ddtrace.__file__,
-                    "seed_markers": _seed_markers(),
+                    "traced": spec["tracing"],
                 },
             }
         )

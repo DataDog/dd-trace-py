@@ -36,7 +36,7 @@ components:
     - tests/package_split/*
   perf_explorer:
     - scripts/perf-oracle
-    - scripts/perf-seed
+    - scripts/perf-explore
     - scripts/perf_explorer/*
     - tests/perf_explorer/*
   crashtracker:
@@ -177,9 +177,6 @@ suites:
   perf_explorer:
     paths:
       - '@perf_explorer'
-      # Seeded-regression anchors live in these files; changing them can break a seed.
-      - ddtrace/_trace/sampling_rule.py
-      - ddtrace/internal/_encoding.pyx
     matrix:
       command: pytest -v {cmdargs} tests/perf_explorer/
       variants:

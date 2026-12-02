@@ -1,9 +1,12 @@
-"""The in-container workload builders run against the ddtrace under test."""
+"""The in-container worker: byte accounting on real ddtrace spans, sampling rules, and the workloads."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
 
 from perf_explorer import workloads
 import pytest
@@ -20,43 +23,79 @@ def worker():
     return module
 
 
-SAMPLING_SPECS = [
-    {},
-    {"rules": 6, "pattern": "glob", "rule_position": "last", "access": "zipf", "zipf_s": 1.5, "stream": 300},
-    {"rules": 3, "pattern": "mixed", "rule_position": "none", "services": 400, "span_tags": 4, "rule_tags": 2},
-    {"span_tags": 0, "rule_tags": 0, "access": "uniform", "name_length": 40},
-]
+def _trace(tags_per_span=0, value_length=16, spans=10):
+    from ddtrace._trace.span import Span
 
-ENCODING_SPECS = [
-    {"spans_per_trace": 20},
-    {"traces": 3, "spans_per_trace": 10, "tags_per_span": 5, "tag_value_pool": 4, "metrics_per_span": 3},
-    {"spans_per_trace": 15, "span_links": 2, "dd_origin": True, "encoding": "v0.5"},
-]
+    trace = []
+    for i in range(spans):
+        with Span("op", service="svc", resource=f"res {i}", parent_id=trace[0].span_id if trace else None) as span:
+            for t in range(tags_per_span):
+                span.set_tag(f"tag.{t}", "x" * value_length)
+            trace.append(span)
+    return trace
 
 
-@pytest.mark.parametrize("raw", SAMPLING_SPECS)
-def test_sampling_workloads_build_and_run(worker, raw):
-    spec, errors = workloads.validate("sampling", raw)
-    assert errors == []
-    operation = worker.build_sampling(spec)
-    matched = operation()
-    assert 0 <= matched <= spec["stream"]
-    if spec["rule_position"] == "first" and spec["rules"] == 1 and spec["rule_tags"] <= spec["span_tags"]:
-        # The hot rule matches its template span, which a cyclic stream visits.
-        assert matched > 0
-    if spec["rule_position"] == "none" and spec["rules"] == 1:
-        assert matched == 0
+def test_msgpack_sizes_match_the_format(worker):
+    assert worker._msgpack_size("a" * 31) == 32
+    assert worker._msgpack_size("a" * 32) == 34
+    assert worker._msgpack_size("a" * 300) == 303
+    assert worker._msgpack_size(5) == 1 and worker._msgpack_size(70_000) == 5 and worker._msgpack_size(1.5) == 9
 
 
-def test_sampling_workload_is_deterministic_for_a_seed(worker):
-    spec, _ = workloads.validate("sampling", {"rules": 4, "access": "uniform", "services": 50, "seed": 9})
-    assert worker.build_sampling(spec)() == worker.build_sampling(spec)()
+def test_volume_grows_with_tag_count_and_length(worker):
+    small = worker.measure_volume([_trace(2)], "v0.4")
+    more = worker.measure_volume([_trace(8)], "v0.4")
+    longer = worker.measure_volume([_trace(2, value_length=256)], "v0.4")
+    assert more["decoded_bytes_per_op"] > small["decoded_bytes_per_op"]
+    assert longer["decoded_bytes_per_op"] > small["decoded_bytes_per_op"] + 10 * 2 * 200
+    assert sum(longer["breakdown"].values()) == pytest.approx(1.0, abs=0.01)
 
 
-@pytest.mark.parametrize("raw", ENCODING_SPECS)
-def test_encoding_workloads_build_and_run(worker, raw):
-    spec, errors = workloads.validate("encoding", raw)
-    assert errors == []
-    operation = worker.build_encoding(spec)
-    operation()
-    operation()
+def test_volume_by_span_kind_and_root_or_child(worker):
+    v = worker.measure_volume([_trace(4), _trace(4)], "v0.5")
+    assert v["spans_per_op"] == 20 and v["encoding"] == "v0.5"
+    assert v["by_kind"]["child"] > v["by_kind"]["root"] > 0
+    kind = v["span_kinds"]["op"]
+    assert kind["spans_per_op"] == 20 and kind["tags"]["tag.0"]["value_length_median"] == 16
+
+
+def test_sampling_rules_keep_every_trace(worker):
+    spec = workloads.workload("sampling-many-routes").spec
+    rules = worker.sampling_rules(workloads.validate("request", spec)[0])
+    assert len(rules) == 8 and all(r["sample_rate"] == 1.0 and r["resource"].endswith("*") for r in rules)
+    tag_rules = worker.sampling_rules(workloads.validate("request", workloads.workload("sampling-tag-rules").spec)[0])
+    assert all(r["sample_rate"] == 1.0 and len(r["tags"]) == 1 for r in tag_rules)
+
+
+def test_the_ten_workloads_are_valid_and_distinct():
+    assert len(workloads.WORKLOADS) == 10
+    ids = set()
+    for w in workloads.WORKLOADS:
+        full, errors = workloads.validate("request", w.spec)
+        assert errors == [], w.name
+        ids.add(workloads.spec_id("request", full))
+    assert len(ids) == 10
+
+
+def test_inactive_fields_are_reset_and_size_is_bounded():
+    a, _ = workloads.validate("request", {"custom_tag_length": 500})
+    b, _ = workloads.validate("request", {})
+    assert workloads.spec_id("request", a) == workloads.spec_id("request", b)
+    _, errors = workloads.validate("request", {"requests": 50, "manual_spans": 2000})
+    assert any("too large" in e for e in errors)
+    _, errors = workloads.validate("request", {"nope": 1, "db_queries": -1})
+    assert "unknown field 'nope'" in errors and any("db_queries" in e for e in errors)
+
+
+@pytest.mark.parametrize("name", [w.name for w in workloads.WORKLOADS])
+def test_each_workload_runs_end_to_end(tmp_path, name):
+    # Runs in a subprocess: the workloads patch flask, sqlite3 and redis process-wide.
+    pytest.importorskip("flask")
+    pytest.importorskip("fakeredis")
+    spec_file = tmp_path / "spec.json"
+    spec_file.write_text(json.dumps(workloads.validate("request", workloads.workload(name).spec)[0]))
+    out = subprocess.run(
+        [sys.executable, str(WORKER), "volume", "--spec", str(spec_file)], capture_output=True, text=True, check=True
+    )
+    v = json.loads(out.stdout.strip().splitlines()[-1])["volume"]
+    assert v["spans_per_op"] >= workloads.validate("request", workloads.workload(name).spec)[0]["requests"]

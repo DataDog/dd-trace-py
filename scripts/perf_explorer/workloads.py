@@ -1,8 +1,7 @@
-"""Workload specifications that explorer strategies propose and the worker executes.
+"""The request workload: its fields, and the ten workloads perf-explore costs measures.
 
-A spec is a flat JSON object for one target (sampling-rule matching or encoding). Every field is
-bounded, so any strategy, including a language model, can only propose workloads that are safe to
-run and comparable in cost. Specs are seeded: the same spec always builds the same workload.
+A spec is a flat JSON object. Every field is bounded and has a default, so a spec can only describe
+a workload that is safe to run, and the same spec always builds the same workload.
 """
 
 from __future__ import annotations
@@ -10,8 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
-import math
-import random
 from typing import Any
 from typing import Optional
 
@@ -19,40 +16,23 @@ from typing import Optional
 @dataclass(frozen=True)
 class Field:
     name: str
-    kind: str  # "int", "float", "choice" or "bool"
+    kind: str  # "int", "choice" or "bool"
     default: Any
     description: str
-    lo: Optional[float] = None
-    hi: Optional[float] = None
+    lo: Optional[int] = None
+    hi: Optional[int] = None
     choices: tuple[Any, ...] = ()
-    # Sample integers on a log scale when the range spans orders of magnitude.
-    log: bool = False
 
     def validate(self, value: Any) -> Optional[str]:
         if self.kind == "bool":
             return None if isinstance(value, bool) else f"{self.name} must be true or false"
         if self.kind == "choice":
             return None if value in self.choices else f"{self.name} must be one of {list(self.choices)}"
-        if self.kind == "int" and (isinstance(value, bool) or not isinstance(value, int)):
+        if isinstance(value, bool) or not isinstance(value, int):
             return f"{self.name} must be an integer"
-        if self.kind == "float" and (isinstance(value, bool) or not isinstance(value, (int, float))):
-            return f"{self.name} must be a number"
         if self.lo is not None and value < self.lo or self.hi is not None and value > self.hi:
-            return f"{self.name} must be between {self.lo:g} and {self.hi:g}"
+            return f"{self.name} must be between {self.lo} and {self.hi}"
         return None
-
-    def sample(self, rng: random.Random) -> Any:
-        if self.kind == "bool":
-            return rng.random() < 0.5
-        if self.kind == "choice":
-            return rng.choice(self.choices)
-        if self.lo is None or self.hi is None:
-            raise ValueError(f"{self.name} has no bounds to sample from")
-        if self.kind == "float":
-            return round(rng.uniform(self.lo, self.hi), 3)
-        if self.log:
-            return int(round(math.exp(rng.uniform(math.log(max(self.lo, 1)), math.log(self.hi)))))
-        return rng.randint(int(self.lo), int(self.hi))
 
     def describe(self) -> dict[str, Any]:
         out: dict[str, Any] = {"type": self.kind, "default": self.default, "description": self.description}
@@ -69,8 +49,10 @@ class Target:
     description: str
     timed_operation: str
     fields: tuple[Field, ...]
-    # Upper bound on (estimated) elementary operations per timed call, to keep runs comparable.
-    max_work: int
+    # Upper bound on spans per timed call, to keep every workload's run time reasonable.
+    max_spans: int
+    # Pinned packages the benchmark environments need besides ddtrace.
+    requirements: tuple[str, ...] = ()
 
     def defaults(self) -> dict[str, Any]:
         return {f.name: f.default for f in self.fields}
@@ -82,126 +64,132 @@ class Target:
         raise KeyError(name)
 
 
-SAMPLING = Target(
-    name="sampling",
+REQUEST = Target(
+    name="request",
     description=(
-        "Sampling-rule matching. Builds a population of spans and a list of SamplingRule objects, then "
-        "evaluates rules against a stream of spans drawn from the population, stopping at the first "
-        "rule that matches each span, as the sampler does."
+        "Traced web requests to a Flask app (scripts/perf_explorer/apps/flask_db.py) with the flask, "
+        "sqlite3 and redis integrations enabled. Each request runs db_queries SQL queries and cache_calls "
+        "cache commands (child sqlite.query and redis.command spans), and can add custom tags, raise an "
+        "error, create manual child spans, arrive with distributed tracing headers, and run under "
+        "sampling rules. Finished traces are encoded as the writer would (see writer_encoding) and then "
+        "dropped, so nothing is sent."
     ),
-    timed_operation="for span in stream: for rule in rules: if rule.matches(span): break",
+    timed_operation="for n in range(requests): client.get(<route n>).close()",
     fields=(
-        Field("rules", "int", 1, "number of sampling rules evaluated per span", 1, 32),
+        Field("requests", "int", 5, "requests per timed call", 1, 50),
+        Field("db_queries", "int", 5, "SQL queries per request (child sqlite.query spans)", 0, 100),
+        Field("query_length", "int", 60, "approximate length of each SQL statement", 40, 4000),
+        Field("distinct_queries", "int", 1, "distinct SQL statements cycled through", 1, 1000),
+        Field("cache_calls", "int", 0, "cache commands per request (child redis.command spans)", 0, 100),
+        Field("cache_key_length", "int", 16, "length of each cache key", 8, 256),
+        Field("cache_value_length", "int", 32, "length of the cached value", 1, 4096),
+        Field("custom_tags", "int", 0, "custom string tags set on the request span", 0, 64),
+        Field("custom_tag_length", "int", 32, "length of each custom tag value", 1, 1024),
+        Field("error", "bool", False, "the handler raises an exception, so the request span records it"),
+        Field("error_depth", "int", 10, "call depth at which the exception is raised (stack length)", 1, 200),
+        Field("manual_spans", "int", 0, "child spans the handler creates with tracer.trace()", 0, 2000),
+        Field("distributed", "bool", False, "requests carry Datadog and W3C trace context and baggage headers"),
+        Field("span_links", "int", 0, "span links added to the request span", 0, 16),
+        Field("sampling_rules", "int", 0, "glob sampling rules (DD_TRACE_SAMPLING_RULES), all keeping traces", 0, 16),
+        Field("sampling_rule_kind", "choice", "resource", "what the rules match", choices=("resource", "tags")),
+        Field("distinct_routes", "int", 1, "distinct URL routes requests are spread over", 1, 2000),
+        Field("tracing", "bool", True, "trace the requests; false runs the same app untraced, as a baseline"),
         Field(
-            "pattern",
+            "writer_encoding",
             "choice",
-            "exact",
-            "how rules match: exact strings, glob patterns (with * and ?), or a mix",
-            choices=("exact", "glob", "mixed"),
+            "put",
+            "encoding inside the timed requests: none; put, which encodes each finished trace into a buffer "
+            "as the writer does on the request thread; or put_flush, which also finalizes the payload",
+            choices=("none", "put", "put_flush"),
         ),
-        Field("services", "int", 1, "distinct service names in the span population", 1, 5000, log=True),
-        Field("names", "int", 1, "distinct operation names in the span population", 1, 5000, log=True),
-        Field("resources", "int", 1, "distinct resource names in the span population", 1, 5000, log=True),
-        Field("name_length", "int", 6, "length of generated service, name and resource strings", 1, 256, log=True),
-        Field("span_tags", "int", 1, "tags set on every span", 0, 32),
-        Field("rule_tags", "int", 0, "tags each rule requires (taken from the span tag keys)", 0, 4),
-        Field(
-            "rule_position",
-            "choice",
-            "first",
-            "which rule matches a typical span: the first, the last, or none (every rule is evaluated)",
-            choices=("first", "last", "none"),
-        ),
-        Field("stream", "int", 100, "spans evaluated per timed call", 10, 5000, log=True),
-        Field(
-            "access",
-            "choice",
-            "cyclic",
-            "order spans are drawn from the population: cycling through it, uniformly at random, or Zipf-skewed",
-            choices=("cyclic", "uniform", "zipf"),
-        ),
-        Field("zipf_s", "float", 1.2, "Zipf exponent when access is zipf; larger means more repetition", 1.01, 3.0),
+        Field("encoding", "choice", "v0.5", "msgpack encoding; v0.5 is the tracer's default", choices=("v0.4", "v0.5")),
         Field("seed", "int", 1, "random seed for generating the workload", 0, 2**31 - 1),
     ),
-    max_work=200_000,
+    max_spans=20_000,
+    requirements=("flask==3.1.0", "redis==5.2.1", "fakeredis==2.26.2"),
+)
+
+TARGETS = {REQUEST.name: REQUEST}
+
+
+@dataclass(frozen=True)
+class Workload:
+    name: str
+    description: str
+    spec: dict[str, Any]
+
+
+# The workloads perf-explore costs measures: a typical request, then realistic shapes that are
+# expensive for the tracer or that exercise its thresholds (the sampling-rule matcher's cache).
+WORKLOADS: tuple[Workload, ...] = (
+    Workload("typical", "5 short SQL queries per request", {}),
+    Workload("n-plus-one", "40 SQL queries per request", {"db_queries": 40}),
+    Workload(
+        "long-sql",
+        "10 distinct SQL statements of about 2,000 characters",
+        {"db_queries": 10, "query_length": 2000, "distinct_queries": 10},
+    ),
+    Workload(
+        "cache-heavy",
+        "30 cache commands with 512-byte values, no SQL",
+        {"db_queries": 0, "cache_calls": 30, "cache_value_length": 512},
+    ),
+    Workload(
+        "custom-tags",
+        "30 custom tags of 64 characters on the request span",
+        {"custom_tags": 30, "custom_tag_length": 64},
+    ),
+    Workload("error-stack", "an exception raised 40 calls deep", {"error": True, "error_depth": 40}),
+    Workload(
+        "batch-trace",
+        "one request creating 1,000 manual child spans, like a background job",
+        {"requests": 1, "db_queries": 0, "manual_spans": 1000},
+    ),
+    Workload(
+        "distributed",
+        "incoming trace context and baggage, 4 span links",
+        {"distributed": True, "span_links": 4},
+    ),
+    Workload(
+        "sampling-many-routes",
+        "8 glob sampling rules over 1,000 distinct routes, past the rule matcher's 256-entry cache",
+        {"requests": 20, "sampling_rules": 8, "distinct_routes": 1000},
+    ),
+    Workload(
+        "sampling-tag-rules",
+        "8 tag-matching sampling rules, 10 custom tags per request",
+        {"sampling_rules": 8, "sampling_rule_kind": "tags", "custom_tags": 10},
+    ),
 )
 
 
-ENCODING = Target(
-    name="encoding",
-    description=(
-        "Trace encoding. Builds traces of finished spans, then encodes each trace with the msgpack "
-        "encoder the agent writer uses."
-    ),
-    timed_operation="for trace in traces: encoder.put(trace); encoder.encode()",
-    fields=(
-        Field("traces", "int", 1, "traces encoded per timed call", 1, 50, log=True),
-        Field("spans_per_trace", "int", 1000, "spans in each trace", 1, 2000, log=True),
-        Field("tags_per_span", "int", 0, "string tags on each span", 0, 64),
-        Field("tag_value_length", "int", 16, "length of each tag value", 1, 512, log=True),
-        Field("tag_key_pool", "int", 64, "distinct tag keys shared across all spans", 1, 10000, log=True),
-        Field("tag_value_pool", "int", 0, "distinct tag values to reuse; 0 makes every value unique", 0, 10000),
-        Field("metrics_per_span", "int", 0, "numeric metrics on each span", 0, 48),
-        Field("name_pool", "int", 256, "distinct span names", 1, 10000, log=True),
-        Field("resource_pool", "int", 256, "distinct resources", 1, 10000, log=True),
-        Field("service_pool", "int", 16, "distinct services", 1, 1000, log=True),
-        Field("span_links", "int", 0, "span links on each span", 0, 8),
-        Field("dd_origin", "bool", False, "set a synthetics origin on the root span's context"),
-        Field("encoding", "choice", "v0.4", "msgpack encoding version", choices=("v0.4", "v0.5")),
-        Field("seed", "int", 1, "random seed for generating the workload", 0, 2**31 - 1),
-    ),
-    max_work=400_000,
-)
+def workload(name: str) -> Workload:
+    for w in WORKLOADS:
+        if w.name == name:
+            return w
+    raise KeyError(f"unknown workload {name!r}; choose from {', '.join(w.name for w in WORKLOADS)}")
 
 
-TARGETS = {t.name: t for t in (SAMPLING, ENCODING)}
-
-
-# The worker draws distinct random strings over this many characters (see worker.ALPHABET).
-ALPHABET_SIZE = 36
-
-
-def _distinct_strings_problem(count: int, length: int, what: str) -> Optional[str]:
-    # Rejection sampling needs headroom: with fewer than 2x as many possible strings as required,
-    # drawing distinct ones gets slow, and with fewer than 1x it never finishes.
-    if count and ALPHABET_SIZE**length < 2 * count:
-        return f"{what}: {count} distinct strings need a longer length than {length}"
-    return None
-
-
-# The worker sizes the encoder buffer at twice this, so a valid spec can never overflow it.
-MAX_TRACE_BYTES = 16 << 20
-
-
-def estimated_trace_bytes(spec: dict[str, Any]) -> int:
-    """Rough encoded size of one trace, to keep encoding specs within the encoder's buffer."""
-    per_span = 160 + spec["tags_per_span"] * (spec["tag_value_length"] + 24) + spec["metrics_per_span"] * 24
-    per_span += spec["span_links"] * 64
-    return int(spec["spans_per_trace"] * per_span)
-
-
-def estimated_work(target: Target, spec: dict[str, Any]) -> int:
-    """A rough count of elementary operations per timed call, used only to bound workload size."""
-    if target is SAMPLING:
-        per_span = spec["rules"] * (1 + spec["rule_tags"])
-        return int(spec["stream"] * per_span)
-    spans = spec["traces"] * spec["spans_per_trace"]
-    return int(spans * (4 + spec["tags_per_span"] + spec["metrics_per_span"] + 2 * spec["span_links"]))
+def spans_per_call(spec: dict[str, Any]) -> int:
+    """About how many spans one timed call creates: Flask's own spans, plus the children."""
+    children = spec["db_queries"] + spec["cache_calls"] + spec["manual_spans"]
+    return int(spec["requests"] * (11 + children))
 
 
 def inactive_fields(target_name: str, spec: dict[str, Any]) -> set[str]:
     """Fields that have no effect on the workload the rest of the spec describes."""
-    if target_name == "sampling":
-        return set() if spec["access"] == "zipf" else {"zipf_s"}
-    if target_name == "encoding" and spec["tags_per_span"] == 0:
-        return {"tag_value_length", "tag_key_pool", "tag_value_pool"}
-    return set()
-
-
-def canonicalize(target_name: str, spec: dict[str, Any]) -> dict[str, Any]:
-    """Reset inactive fields to their defaults, so equivalent workloads share one spec_id."""
-    target = TARGETS[target_name]
-    return dict(spec, **{name: target.field(name).default for name in inactive_fields(target_name, spec)})
+    inactive = set() if spec["tracing"] else {"writer_encoding"}
+    if spec["db_queries"] == 0:
+        inactive |= {"query_length", "distinct_queries"}
+    if spec["cache_calls"] == 0:
+        inactive |= {"cache_key_length", "cache_value_length"}
+    if spec["custom_tags"] == 0:
+        inactive.add("custom_tag_length")
+    if not spec["error"]:
+        inactive.add("error_depth")
+    if spec["sampling_rules"] == 0:
+        inactive.add("sampling_rule_kind")
+    return inactive
 
 
 def validate(target_name: str, spec: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -216,41 +204,12 @@ def validate(target_name: str, spec: dict[str, Any]) -> tuple[dict[str, Any], li
         problem = f.validate(full[f.name])
         if problem:
             errors.append(problem)
+    if not errors and spans_per_call(full) > target.max_spans:
+        errors.append(f"workload too large: about {spans_per_call(full)} spans per call, limit {target.max_spans}")
     if not errors:
-        if target is SAMPLING and full["rule_tags"] > full["span_tags"]:
-            errors.append("rule_tags cannot exceed span_tags")
-        if target is SAMPLING:
-            problem = _distinct_strings_problem(
-                max(full["services"], full["names"], full["resources"]), full["name_length"], "name_length"
-            )
-        else:
-            problem = _distinct_strings_problem(full["tag_value_pool"], full["tag_value_length"], "tag_value_length")
-        if problem:
-            errors.append(problem)
-        work = estimated_work(target, full)
-        if work > target.max_work:
-            errors.append(f"workload too large: estimated {work} operations per call, limit {target.max_work}")
-        if target is ENCODING and estimated_trace_bytes(full) > MAX_TRACE_BYTES:
-            errors.append(
-                f"traces too large: about {estimated_trace_bytes(full)} bytes each, limit {MAX_TRACE_BYTES}; "
-                "reduce spans_per_trace, tags_per_span or tag_value_length"
-            )
-    if not errors:
-        full = canonicalize(target_name, full)
+        # Reset inactive fields, so equivalent workloads share one spec_id.
+        full.update({name: target.field(name).default for name in inactive_fields(target_name, full)})
     return full, errors
-
-
-def random_spec(target_name: str, rng: random.Random, attempts: int = 100) -> dict[str, Any]:
-    """Draw a valid spec uniformly over the bounded space (log scale where the field says so)."""
-    target = TARGETS[target_name]
-    for _ in range(attempts):
-        spec = {f.name: f.sample(rng) for f in target.fields}
-        if target is SAMPLING:
-            spec["rule_tags"] = min(spec["rule_tags"], spec["span_tags"])
-        full, errors = validate(target_name, spec)
-        if not errors:
-            return full
-    raise RuntimeError(f"could not draw a valid {target_name} spec in {attempts} attempts")
 
 
 def spec_id(target_name: str, spec: dict[str, Any]) -> str:
@@ -260,12 +219,12 @@ def spec_id(target_name: str, spec: dict[str, Any]) -> str:
 
 
 def describe(target_name: str) -> dict[str, Any]:
-    """Machine-readable schema, as given to strategies (including the agent)."""
+    """Machine-readable schema."""
     target = TARGETS[target_name]
     return {
         "target": target.name,
         "description": target.description,
         "timed_operation": target.timed_operation,
-        "max_estimated_work": target.max_work,
+        "max_spans_per_call": target.max_spans,
         "fields": {f.name: f.describe() for f in target.fields},
     }
