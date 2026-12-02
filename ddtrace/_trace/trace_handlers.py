@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from contextlib import nullcontext
 import functools
 import sys
 from types import TracebackType
@@ -21,9 +22,12 @@ from ddtrace._trace._span_pointer import _SpanPointerDirection
 from ddtrace._trace._span_pointer import _SpanPointerDirectionName
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.http_tags import set_url_tags_server
+from ddtrace._trace.otel.http.context import restore_http_context
+from ddtrace._trace.otel.http.context import save_http_context
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
+from ddtrace._trace.provider import _ContextScope
 from ddtrace._trace.span import Span
 from ddtrace._trace.utils import extract_DD_context_from_messages
 from ddtrace.constants import _HOSTNAME_KEY
@@ -129,21 +133,34 @@ class _TracedIterable:
     def __iter__(self) -> "_TracedIterable":
         return self
 
+    def _iteration_scope(self):
+        if config._otel_trace_semantics_enabled and isinstance(self._self_span, Span):
+            scope = _ContextScope(tracer.context_provider)
+            tracer.context_provider.activate(self._self_span)
+            return scope
+        return nullcontext()
+
     def __next__(self) -> Any:
-        try:
-            return next(self._wrapped_iterator)
-        except StopIteration:
-            self._finish_spans()
-            raise
-        except Exception:
-            self._self_span.set_exc_info(*sys.exc_info())
-            self._finish_spans()
-            raise
+        with self._iteration_scope():
+            try:
+                return next(self._wrapped_iterator)
+            except StopIteration:
+                self._finish_spans()
+                raise
+            except Exception:
+                self._self_span.set_exc_info(*sys.exc_info())
+                self._finish_spans()
+                raise
 
     def close(self) -> None:
-        if (close := getattr(self.__wrapped__, "close", None)) is not None:
-            close()
-        self._finish_spans()
+        with self._iteration_scope():
+            try:
+                if (close := getattr(self.__wrapped__, "close", None)) is not None:
+                    close()
+            finally:
+                if config._otel_trace_semantics_enabled:
+                    self._finish_spans()
+            self._finish_spans()
 
     def _finish_spans(self) -> None:
         if not self._self_span_finished:
@@ -1772,7 +1789,19 @@ def _on_proxy_request_end(
         _finish_span(ctx, exc_info)
 
 
+def _start_http_request_context(ctx: core.ExecutionContext) -> None:
+    if ctx.identifier == "asgi.request" and ctx.get_item("scope", {}).get("type") != "http":
+        return
+    save_http_context(ctx, tracer, server=True)
+
+
+def _end_http_request_context(ctx: core.ExecutionContext, exc_info) -> None:
+    restore_http_context(ctx)
+
+
 def listen():
+    for name in ("asgi.request", "wsgi.__call__"):
+        core.on(f"context.started.{name}", _start_http_request_context)
     core.on("wsgi.request.prepare", _on_request_prepare)
     core.on("wsgi.request.prepared", _on_request_prepared)
     core.on("wsgi.app.success", _on_app_success)
@@ -1968,6 +1997,9 @@ def listen():
     # Special/extra handling before calling _finish_span
     core.on("context.ended.django.cache", _on_django_cache)
     core.on("context.ended.azure_cosmos.request", _on_azure_cosmos_request_finish)
+
+    for name in ("asgi.request", "wsgi.__call__"):
+        core.on(f"context.ended.{name}", _end_http_request_context)
 
 
 listen()
