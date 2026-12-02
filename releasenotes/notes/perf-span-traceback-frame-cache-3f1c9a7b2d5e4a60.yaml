@@ -1,7 +1,0 @@
----
-other:
-  - |
-    tracing: Improves the performance of recording errors on spans. The formatted text of each traceback entry is now
-    cached per code location, so repeated errors through the same code no longer re-read and re-parse the source of
-    every frame. The cache holds only weak references to code objects. The ``error.stack`` text is unchanged. If a
-    source file is modified on disk without reloading the module, the cached text can show the earlier source line.

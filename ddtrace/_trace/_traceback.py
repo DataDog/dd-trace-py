@@ -16,6 +16,7 @@ from collections import deque
 import traceback
 from types import CodeType
 from types import TracebackType
+from typing import Callable
 from typing import Optional
 from weakref import ref
 
@@ -27,7 +28,7 @@ _BASE_EXCEPTION_GROUP = getattr(builtins, "BaseExceptionGroup", ())
 _RECURSIVE_CUTOFF = 3
 
 
-def _evict(code_id: int):
+def _evict(code_id: int) -> Callable[["ref[CodeType]"], None]:
     def _callback(wr: "ref[CodeType]") -> None:
         entry = _FRAME_CACHE.get(code_id)
         # The id may have been reused by a newer code object: only drop our own entry
@@ -72,14 +73,14 @@ def format_exception(
         return "".join(traceback.format_exception(exc_type, exc_val, exc_tb, limit=limit))
 
     # A negative limit keeps the most recent frames, a positive one the oldest (same as the stdlib)
-    entries = []
+    entries: list[TracebackType] = []
     tb: Optional[TracebackType] = exc_tb
     if limit >= 0:
         while tb is not None and len(entries) < limit:
             entries.append(tb)
             tb = tb.tb_next
     else:
-        recent: deque = deque(maxlen=-limit)
+        recent: deque[TracebackType] = deque(maxlen=-limit)
         while tb is not None:
             recent.append(tb)
             tb = tb.tb_next
