@@ -1,19 +1,27 @@
 name: Update test locks
 
+# Flow:
+#   1. Every night, lock all outdated packages (except those with their own open bump PR) into one batch PR,
+#      branch `upgrade-latest-all-versions`.
+#   2. GitLab CI runs on the batch PR and mirrors each job to a `dd-gitlab/*` commit status.
+#   3. When the last suite job finishes, the status event starts this workflow in "drop" mode. It reverts the locks of
+#      packages whose suites failed, updates the batch PR, and dispatches update-package-version.yml for each of
+#      them, so every failing package gets its own PR. If nothing is left in the batch PR, it is closed.
+#   `workflow_dispatch` runs the nightly lock step, or the drop step with `drop_failed`.
 on:
-  workflow_dispatch: # can be triggered manually
+  workflow_dispatch:
     inputs:
       drop_failed:
         description: "Split packages whose CI suites failed out of the batch PR instead of locking"
         type: boolean
         default: false
   schedule:
-    - cron: "0 0 * * *" # daily at midnight: lock every outdated package into the batch PR
-  status: # a GitLab check of the batch PR finished: once the last one has, drop failed packages from it
+    - cron: "0 0 * * *" # daily at midnight
+  status: # fires for every commit status in the repository; the conditions below keep only the batch PR's
 
 concurrency:
-  # Runs never overlap. Status events of other branches get their own group so that, being skipped by the
-  # job condition below, they cannot replace the queued run of a batch PR check.
+  # Runs never overlap. Statuses that are not a finished GitLab check of the batch PR get a group of their own, so
+  # that they cannot replace the queued run of one that is. (Keep this condition equal to the job condition below.)
   group: >-
     ${{ (github.event_name != 'status' || (
           startsWith(github.event.context, 'dd-gitlab/') &&
@@ -24,7 +32,7 @@ concurrency:
 
 jobs:
   update-test-locks:
-    name: Update test locks
+    name: Lock outdated packages or drop failed ones
     if: >-
       (github.event_name != 'schedule' || github.event.repository.fork == false) &&
       (github.event_name != 'status' || (
@@ -32,11 +40,9 @@ jobs:
         github.event.state != 'pending' &&
         contains(github.event.branches.*.name, 'upgrade-latest-all-versions')))
     runs-on: ubuntu-22.04
-    env:
-      DROP_FAILED: ${{ inputs.drop_failed || github.event_name == 'status' }}
     outputs:
       changed: ${{ steps.patch.outputs.changed }}
-      dropped: ${{ steps.lock.outputs.dropped }}
+      dropped: ${{ steps.locks.outputs.dropped }}
     permissions:
       actions: read
       checks: read
@@ -45,67 +51,44 @@ jobs:
       statuses: read
 
     steps:
+      - name: Decide mode
+        id: mode
+        run: echo "mode=${{ (github.event_name == 'status' || inputs.drop_failed) && 'drop' || 'lock' }}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
-      - name: Setup Python 3.9
-        if: env.DROP_FAILED != 'true'
+      # Locking needs the full toolchain; dropping only reverts files and regenerates the registry.
+      - name: Setup Python
+        if: steps.mode.outputs.mode == 'lock'
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
-          python-version: "3.9"
-
-      - name: Setup Python 3.10
-        if: env.DROP_FAILED != 'true'
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.10"
-
-      - name: Setup Python 3.11
-        if: env.DROP_FAILED != 'true'
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.11"
-
-      - name: Setup Python 3.12
-        if: env.DROP_FAILED != 'true'
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.12"
-
-      - name: Setup Python 3.13
-        if: env.DROP_FAILED != 'true'
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.13"
-
-      - name: Setup Python 3.14
-        if: env.DROP_FAILED != 'true'
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
-        with:
-          python-version: "3.14"
+          python-version: |
+            3.9
+            3.10
+            3.11
+            3.12
+            3.13
+            3.14
 
       - name: Set up QEMU
-        if: env.DROP_FAILED != 'true'
+        if: steps.mode.outputs.mode == 'lock'
         uses: docker/setup-qemu-action@ce360397dd3f832beb865e1373c09c0e9f86d70a # v4.0.0
 
       - name: Set up Docker Buildx
-        if: env.DROP_FAILED != 'true'
+        if: steps.mode.outputs.mode == 'lock'
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
 
-      - name: Install Docker Compose
-        if: env.DROP_FAILED != 'true'
+      - name: Start test agent
+        if: steps.mode.outputs.mode == 'lock'
         run: |
           sudo curl -L "https://github.com/docker/compose/releases/download/v2.20.2/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
           sudo chmod +x /usr/local/bin/docker-compose
-          docker compose --version
-
-      - name: Start docker service
-        if: env.DROP_FAILED != 'true'
-        run: docker compose up -d testagent
+          docker compose up -d testagent
 
       - name: Install system dependencies
-        if: env.DROP_FAILED != 'true'
+        if: steps.mode.outputs.mode == 'lock'
         run: |
           sudo apt-get update
           sudo apt-get install -y libmariadb-dev
@@ -113,64 +96,24 @@ jobs:
       - uses: ./.github/actions/setup-ci-deps
 
       - name: Install ddtrace from pre-built wheel
-        if: env.DROP_FAILED != 'true'
-        run: |
-          curl https://dd-trace-py-builds.s3.amazonaws.com/main/install.sh | bash
+        if: steps.mode.outputs.mode == 'lock'
+        run: curl https://dd-trace-py-builds.s3.amazonaws.com/main/install.sh | bash
 
-      - name: Regenerate test locks
-        id: lock
+      - name: Update test locks
+        id: locks
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          BATCH_BRANCH: upgrade-latest-all-versions
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SHA: ${{ github.event.sha }}
-        run: |
-          if [[ "$DROP_FAILED" == "true" ]]; then
-            # Restore the batch PR's files, then revert the locks of packages whose CI suites failed.
-            pr=$(gh pr view "$BATCH_BRANCH" --json number,state,headRefOid,statusCheckRollup) || exit 0
-            [[ "$(jq -r .state <<<"$pr")" == "OPEN" ]] || exit 0
-            # A status event of a superseded push must not drop packages from the newer head.
-            [[ "$EVENT_NAME" != "status" || "$(jq -r .headRefOid <<<"$pr")" == "$EVENT_SHA" ]] || exit 0
-            # One "STATE<TAB>name" line per GitLab check. The script waits (status 75) only for pending suite
-            # jobs, so manual or allow_failure jobs that never finish cannot stall the drop.
-            checks=$(jq -r '.statusCheckRollup[] | (.name // .context) as $name | select($name | startswith("dd-gitlab/")) | [(if .context then .state elif .status == "COMPLETED" then .conclusion else "PENDING" end), $name] | @tsv' <<<"$pr")
-            [[ -n "$checks" ]] || exit 0
-            # Restore only the batch PR's lock files. Skip a lock that main changed since the PR branched, so
-            # main keeps its change; the next nightly batch bumps it again. Registry files are regenerated below.
-            base=$(gh api "repos/$GH_REPO/compare/main...$BATCH_BRANCH" --jq .merge_base_commit.sha)
-            head=$(jq -r .headRefOid <<<"$pr")
-            git fetch --depth=1 origin "$head" "$base"
-            gh api --paginate "repos/$GH_REPO/pulls/$(jq .number <<<"$pr")/files" --jq '.[] | select(.filename | test("^tests/requirements_locks/[^/]+\\.txt$")) | [.status, .filename] | @tsv' |
-              while IFS=$'\t' read -r status path; do
-                [[ "$(git rev-parse -q --verify "$base:$path")" == "$(git rev-parse -q --verify "HEAD:$path")" ]] || continue
-                if [[ "$status" == "removed" ]]; then git rm -q -- "$path"; else git restore --source="$head" --staged --worktree -- "$path"; fi
-              done
-            rc=0
-            dropped=$(scripts/drop_failed_bumps.py --base HEAD <<<"$checks") || rc=$?
-            [[ "$rc" -eq 75 ]] && exit 0
-            [[ "$rc" -eq 0 ]] || exit "$rc"
-            [[ -n "$dropped" ]] || exit 0
-            echo "dropped=$(tr '\n' ' ' <<<"$dropped")" >> "$GITHUB_OUTPUT"
-            # With no bumped lock left, skip the registry update: the empty result closes the batch PR.
-            git diff --quiet HEAD -- tests/requirements_locks && exit 0
-          else
-            # Skip packages that already have their own open bump PR.
-            names=
-            for name in $(scripts/freshvenvs.py output); do
-              [[ -z "$(gh pr list --head "upgrade-latest-$name-version" --state open --json number --jq '.[].number')" ]] && names="$names $name"
-            done
-            [[ -z "$names" ]] && exit 0
-            scripts/test-requirements lock --upgrade $names >/dev/null
-          fi
-          echo "run=true" >> "$GITHUB_OUTPUT"
+        run: scripts/update_package_locks.sh ${{ steps.mode.outputs.mode }}
 
       - name: Run integration registry update
-        if: steps.lock.outputs.run == 'true'
+        if: steps.locks.outputs.run == 'true'
         run: python scripts/integration_registry/update_and_format_registry.py
 
       - name: Prepare generated changes
-        if: steps.lock.outputs.run == 'true'
+        if: steps.locks.outputs.run == 'true'
         id: patch
         uses: ./.github/actions/generated-change-patch
         with:
@@ -187,7 +130,7 @@ jobs:
           retention-days: 1
 
   create-pull-request:
-    name: Create pull request
+    name: Open or update the batch PR
     needs: update-test-locks
     if: needs.update-test-locks.outputs.changed == 'true'
     runs-on: ubuntu-22.04
@@ -251,6 +194,7 @@ jobs:
       actions: write
       pull-requests: write
     steps:
+      # Nothing left to update means every package failed: no PR step ran, and the batch PR is now empty.
       - name: Close the batch PR when every package was dropped
         if: needs.update-test-locks.outputs.changed != 'true'
         env:
