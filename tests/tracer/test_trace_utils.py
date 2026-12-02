@@ -1174,6 +1174,14 @@ def test_http_query_string_separate_tagging_preserves_url_fallback(query, tagged
     assert span.get_tag("url.query") == expected
 
 
+@pytest.mark.parametrize("userinfo_prefix", ["", "label@", "label@group@"])
+def test_http_url_strips_userinfo(span, int_config, userinfo_prefix):
+    int_config.myint.http_tag_query_string = True
+    url_suffix = "example.test:8443/items/@latest?view=@all"
+    trace_utils.set_http_meta(span, int_config.myint, url=f"https://{userinfo_prefix}{url_suffix}")
+    assert span.get_tag(http.URL) == f"https://{url_suffix}"
+
+
 def test_sanitized_url_in_http_meta(span, int_config):
     FULL_URL = "http://example.com/search?q=test+query#frag?ment"
     STRIPPED_URL = "http://example.com/search#frag?ment"

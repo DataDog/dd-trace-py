@@ -343,7 +343,7 @@ def _sanitized_url(url: str) -> str:
             # Safe url, `@` not in netloc
             return url
 
-        netloc = netloc[netloc.index("@") + 1 :]
+        netloc = netloc[netloc.rindex("@") + 1 :]
         return parse.urlunparse(
             (
                 parsed.scheme,

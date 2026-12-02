@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where the ``http.url`` span tag retains part of the user information when it contains an ``@`` character.
