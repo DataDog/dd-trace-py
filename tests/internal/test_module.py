@@ -1,4 +1,3 @@
-import json
 import os
 from pathlib import Path
 import sys
@@ -11,7 +10,6 @@ import ddtrace
 from ddtrace.internal.compat import PYTHON_VERSION_INFO
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.module import origin
-import tests.test_module
 from tests.utils import _build_env
 
 
@@ -76,14 +74,6 @@ def test_watchdog_install_uninstall():
     assert not any(isinstance(m, _UniversalModuleWatchdog) for m in sys.meta_path)
 
 
-def test_import_origin_hook_for_imported_module(module_watchdog):
-    hook = mock.Mock()
-    module = sys.modules[__name__]
-    module_watchdog.register_origin_hook(origin(module), hook)
-
-    hook.assert_called_once_with(module)
-
-
 def test_import_module_hook_for_imported_module(module_watchdog):
     hook = mock.Mock()
     module = sys.modules[__name__]
@@ -145,41 +135,6 @@ assert calls == [module_name], calls
     assert status == 0, (out, err)
 
 
-@pytest.mark.subprocess(env=dict(MODULE_ORIGIN=str(origin(tests.test_module))))
-def test_import_origin_hook_for_module_not_yet_imported():
-    import os
-    from pathlib import Path
-    import sys
-    from unittest import mock
-
-    from ddtrace.internal.module import ModuleWatchdog
-
-    name = "tests.test_module"
-    path = Path(os.getenv("MODULE_ORIGIN"))
-    hook = mock.Mock()
-
-    ModuleWatchdog.register_origin_hook(path, hook)
-
-    hook.assert_not_called()
-    assert str(path) in ModuleWatchdog._instance._hook_map
-    assert name not in sys.modules
-
-    # Check that we are not triggering hooks on the wrong module
-    import tests.internal  # noqa:F401
-
-    hook.assert_not_called()
-
-    # We import multiple times to check that the hook is called once only
-    __import__(name)
-    __import__(name)
-
-    assert name in sys.modules
-
-    hook.assert_called_once_with(sys.modules[name])
-
-    ModuleWatchdog.uninstall()
-
-
 @pytest.mark.subprocess
 def test_import_module_hook_for_module_not_yet_imported():
     import sys
@@ -209,74 +164,6 @@ def test_import_module_hook_for_module_not_yet_imported():
     hook.assert_called_once_with(sys.modules[name])
 
     ModuleWatchdog.uninstall()
-
-
-@pytest.mark.subprocess(env=dict(MODULE_ORIGIN=str(origin(json))))
-def test_module_deleted():
-    import gc
-    import os
-    from pathlib import Path
-    import sys
-
-    from ddtrace.internal.module import ModuleWatchdog
-
-    if "json" in sys.modules:
-        del sys.modules["json"]
-        gc.collect()
-
-    name = "json"
-    path = Path(os.getenv("MODULE_ORIGIN")).resolve()
-
-    class Counter:
-        count = 0
-
-        def __call__(self, _):
-            self.count += 1
-
-    hook = Counter()
-
-    ModuleWatchdog.register_origin_hook(path, hook)
-    ModuleWatchdog.register_module_hook(name, hook)
-
-    __import__(name)
-
-    assert hook.count == 2, hook.count
-
-    assert str(path) in ModuleWatchdog._instance._origin_map
-
-    del sys.modules[name]
-    gc.collect()
-    assert name not in sys.modules
-
-    assert str(path) not in ModuleWatchdog._instance._origin_map
-
-    # We are not deleting the registered hooks, so if we re-import the module
-    # new hook calls are triggered
-    __import__(name)
-
-    assert hook.count == 4
-
-    ModuleWatchdog.uninstall()
-
-
-def test_module_unregister_origin_hook(module_watchdog):
-    hook = mock.Mock()
-    path = origin(sys.modules[__name__])
-
-    module_watchdog.register_origin_hook(path, hook)
-    assert module_watchdog._instance._hook_map[str(path)] == [hook]
-
-    module_watchdog.register_origin_hook(path, hook)
-    assert module_watchdog._instance._hook_map[str(path)] == [hook, hook]
-
-    module_watchdog.unregister_origin_hook(path, hook)
-    assert module_watchdog._instance._hook_map[str(path)] == [hook]
-
-    module_watchdog.unregister_origin_hook(path, hook)
-
-    assert module_watchdog._instance._hook_map[str(path)] == []
-
-    module_watchdog.unregister_origin_hook(path, hook)
 
 
 def test_module_unregister_module_hook(module_watchdog):
@@ -359,10 +246,6 @@ def test_post_run_module_hook():
     # generated output. Here we just define a module global variable to ensure
     # that the module is loaded correctly.
     post_run_module = True  # noqa:F841
-
-
-def test_get_by_origin(module_watchdog):
-    assert module_watchdog.get_by_origin(Path(__file__.replace(".pyc", ".py"))) is sys.modules[__name__]
 
 
 @pytest.mark.subprocess
@@ -470,20 +353,6 @@ def test_module_watchdog_no_lazy_force_load():
         lazy.__spec__
     except AttributeError:
         pass
-
-
-@pytest.mark.subprocess(ddtrace_run=True)
-def test_module_watchdog_weakref():
-    """Check that we can ignore entries in sys.modules that cannot be weakref'ed."""
-    import sys
-
-    sys.modules["bogus"] = str.__init__  # Cannot create weak ref to method_descriptor
-
-    from ddtrace.internal.module import ModuleWatchdog
-
-    instance = ModuleWatchdog._instance
-    instance._om = None
-    assert ModuleWatchdog._instance._origin_map
 
 
 def test_module_watchdog_namespace_import():
@@ -842,3 +711,45 @@ def test_universal_module_watchdog_teardown():
 
     assert _UniversalModuleWatchdog._instance is None
     assert not any(isinstance(m, _UniversalModuleWatchdog) for m in sys.meta_path)
+
+
+@pytest.mark.subprocess()
+def test_module_watchdog_not_installed_by_importing_ddtrace():
+    # Importing ddtrace must not install the module watchdog: it is a process-wide import
+    # hook that reshapes every import, and only the bootstrap (ddtrace-run) needs it, for
+    # module cloning. Processes that use ddtrace without the tracer, such as the extracted
+    # testing package, must not get their imports reshaped.
+    import ddtrace  # noqa:F401
+    from ddtrace.internal.module import ModuleWatchdog
+
+    assert not ModuleWatchdog.is_installed()
+
+
+@pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"})
+def test_module_watchdog_not_installed_when_global_tracer_init_is_disabled():
+    # Opting out of global tracer creation used to make ddtrace.__init__ register a
+    # module-watchdog hook to wire the OpenTelemetry thread context whenever ddtrace.trace
+    # was imported later, installing the watchdog in every such process. ddtrace.trace wires
+    # itself on import now, so neither import path may install the watchdog.
+    import sys
+
+    import ddtrace  # noqa:F401
+    from ddtrace.internal.module import ModuleWatchdog
+
+    assert "ddtrace.trace" not in sys.modules
+    assert not ModuleWatchdog.is_installed()
+
+    import ddtrace.trace  # noqa:F401
+
+    assert not ModuleWatchdog.is_installed()
+
+
+@pytest.mark.subprocess()
+def test_module_watchdog_installed_by_importing_ddtrace_auto():
+    # The bootstrap installs the module watchdog for module cloning. ``ddtrace.auto``
+    # runs the same bootstrap as ``ddtrace-run``, so importing it keeps the
+    # process-wide import hooks; only a plain ``import ddtrace`` goes without them.
+    import ddtrace.auto  # noqa:F401
+    from ddtrace.internal.module import ModuleWatchdog
+
+    assert ModuleWatchdog.is_installed()

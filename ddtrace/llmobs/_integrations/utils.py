@@ -190,8 +190,8 @@ REACT_ACTION_REGEX = re.compile(r"Action\s*(?:\d+\s*)?:")
 REACT_ACTION_INPUT_REGEX = re.compile(r"Action\s*(?:\d+\s*)?Input\s*(?:\d+\s*)?:")
 
 
-def get_llmobs_metrics_tags(integration_name, span):
-    usage = {}
+def get_llmobs_metrics_tags(integration_name: str, span: Any) -> dict[str, Any]:
+    usage: dict[str, Any] = {}
 
     # check for both prompt / completion or input / output tokens
     input_tokens = span.get_metric("%s.response.usage.prompt_tokens" % integration_name) or span.get_metric(
@@ -214,8 +214,8 @@ def get_llmobs_metrics_tags(integration_name, span):
     return usage
 
 
-def parse_llmobs_metric_args(metrics):
-    usage = {}
+def parse_llmobs_metric_args(metrics: Any) -> dict[str, Any]:
+    usage: dict[str, Any] = {}
     input_tokens = _get_attr(metrics, "prompt_tokens", None)
     output_tokens = _get_attr(metrics, "completion_tokens", None)
     total_tokens = _get_attr(metrics, "total_tokens", None)
@@ -311,14 +311,14 @@ LANGCHAIN_ROLE_MAPPING = {
 
 
 def format_langchain_io(
-    messages,
-):
+    messages: Any,
+) -> Any:
     """
     Formats input and output messages for serialization to JSON.
     Specifically, makes sure that any schema messages are converted to strings appropriately.
     """
     if isinstance(messages, dict):
-        formatted = {}
+        formatted: dict[Any, Any] = {}
         for key, value in messages.items():
             formatted[key] = format_langchain_io(value)
         return formatted
@@ -327,7 +327,7 @@ def format_langchain_io(
     return get_content_from_langchain_message(messages)
 
 
-def get_content_from_langchain_message(message) -> Union[str, tuple[str, str]]:
+def get_content_from_langchain_message(message: Any) -> Union[str, tuple[str, str]]:
     """
     Attempts to extract the content and role from a message (AIMessage, HumanMessage, SystemMessage) object.
     """
@@ -341,12 +341,14 @@ def get_content_from_langchain_message(message) -> Union[str, tuple[str, str]]:
         return str(message)
 
 
-def format_anthropic_tool_result_content(content) -> str:
+def format_anthropic_tool_result_content(content: Any) -> str:
     """Flatten the `content` field of an Anthropic `tool_result` block into a string."""
     if isinstance(content, str):
         return content
     elif isinstance(content, dict):
-        return safe_json(content)
+        # safe_json returns None on serialization failure; preserve that.
+        serialized: str = safe_json(content)
+        return serialized
     elif isinstance(content, Iterable):
         formatted_content = []
         for tool_result_block in content:
@@ -676,7 +678,7 @@ def _capture_inline_image(url: Any) -> tuple[Optional[ImagePart], Optional[str]]
     return format_image_part(payload, match.group(1).lower()), None
 
 
-def _extract_content_parts(parts: list) -> tuple[str, list[AudioPart], list[ImagePart]]:
+def _extract_content_parts(parts: list[Any]) -> tuple[str, list[AudioPart], list[ImagePart]]:
     """Extract readable text, audio and image segments from multimodal content parts."""
     extracted = []
     audio_parts: list[AudioPart] = []
@@ -994,6 +996,64 @@ def openai_get_input_messages_from_response_input(
     return processed
 
 
+_OPENAI_HOSTED_TOOL_NAMES = {
+    "web_search_call": "web_search",
+    "file_search_call": "file_search",
+    "code_interpreter_call": "code_interpreter",
+}
+# Allowlist: SDK models accept extra fields, so new provider fields must not reach the span unreviewed.
+_OPENAI_WEB_SEARCH_ACTION_KEYS = ("type", "query", "queries", "url", "pattern")
+# Code interpreter stdout can be MBs and is replayed as input on later turns; an oversized event drops all I/O.
+_HOSTED_TOOL_LOGS_MAX_CHARS = 4096
+
+
+def _openai_hosted_tool_message(item: Any) -> Message:
+    """Build a tool call + tool result message for a tool OpenAI runs server-side (web/file search, code)."""
+    item_type = str(_get_attr(item, "type", ""))
+    name = _OPENAI_HOSTED_TOOL_NAMES[item_type]
+    tool_id = str(_get_attr(item, "id", ""))
+    status = _get_attr(item, "status", None)
+    result: dict[str, Any] = {"status": status}
+    if item_type == "web_search_call":
+        action = load_data_value(_get_attr(item, "action", None)) or {}
+        arguments = (
+            {k: action[k] for k in _OPENAI_WEB_SEARCH_ACTION_KEYS if k in action} if isinstance(action, dict) else {}
+        )
+        sources = action.get("sources") if isinstance(action, dict) else None
+        if sources:
+            result["sources"] = [
+                {k: s[k] for k in ("url", "title") if isinstance(s, dict) and s.get(k)} for s in sources
+            ]
+    elif item_type == "file_search_call":
+        arguments = {"queries": load_data_value(_get_attr(item, "queries", None)) or []}
+        results = _get_attr(item, "results", None)
+        if results:
+            result["results"] = [
+                {
+                    k: _get_attr(r, k, None)
+                    for k in ("file_id", "filename", "score")
+                    if _get_attr(r, k, None) is not None
+                }
+                for r in results
+            ]
+    else:
+        arguments = {k: _get_attr(item, k, None) for k in ("code", "container_id") if _get_attr(item, k, None)}
+        outputs = _get_attr(item, "outputs", None)
+        if outputs:
+            result["outputs"] = [
+                str(_get_attr(o, "logs", ""))[:_HOSTED_TOOL_LOGS_MAX_CHARS]
+                if _get_attr(o, "type", None) == "logs"
+                else IMAGE_FALLBACK_MARKER
+                for o in outputs
+            ]
+    return Message(
+        role="assistant",
+        content="",
+        tool_calls=[ToolCall(name=name, arguments=arguments, tool_id=tool_id, type=item_type)],
+        tool_results=[ToolResult(name=name, result=safe_json(result) or "", tool_id=tool_id, type="tool_result")],
+    )
+
+
 def _openai_parse_input_response_messages(
     messages: Optional[Union[str, list[dict[str, Any]]]], system_instructions: Optional[str] = None
 ) -> tuple[list[Message], list[str]]:
@@ -1104,6 +1164,9 @@ def _openai_parse_input_response_messages(
             # this is where it actually arrives. Without a branch here the item matches nothing and
             # is dropped, losing the screenshot entirely.
             processed_item.update({"role": "user", "content": _extract_image_reference(output)})
+        elif item_type in _OPENAI_HOSTED_TOOL_NAMES:
+            # A hosted tool item from a prior turn, passed back as input.
+            processed_item.update(_openai_hosted_tool_message(item))
         if processed_item:
             processed.append(processed_item)
 
@@ -1232,6 +1295,9 @@ def _openai_parse_output_response_messages(
         elif message_type == "computer_call_output":
             # A screenshot's image_url may be an inline data URL, which must not reach the text.
             message.update({"content": _extract_image_reference(_get_attr(item, "output", None)), "role": "user"})
+        elif message_type in _OPENAI_HOSTED_TOOL_NAMES:
+            # Not added to tool_call_outputs: OpenAI runs these itself, so no client tool span will consume the link.
+            message.update(_openai_hosted_tool_message(item))
         else:
             # Bound the catch-all: an unrecognized item may carry a binary payload on any field, and
             # str() of an SDK model renders every value. Truncate rather than leak the next one.
@@ -1647,31 +1713,35 @@ class OaiSpanAdapter:
     It is also handy for providing defaults when we bump into missing data or unexpected data shapes.
     """
 
-    def __init__(self, oai_span):
+    def __init__(self, oai_span: Any) -> None:
         self._raw_oai_span = oai_span  # openai span data type
 
     @property
     def span_id(self) -> str:
         """Get the span ID."""
-        return self._raw_oai_span.span_id
+        span_id: str = self._raw_oai_span.span_id
+        return span_id
 
     @property
     def trace_id(self) -> str:
         """Get the trace ID."""
-        return self._raw_oai_span.trace_id
+        trace_id: str = self._raw_oai_span.trace_id
+        return trace_id
 
     @property
     def name(self) -> str:
         """Get the span name."""
         if hasattr(self._raw_oai_span, "span_data") and hasattr(self._raw_oai_span.span_data, "name"):
-            return self._raw_oai_span.span_data.name
+            name: str = self._raw_oai_span.span_data.name
+            return name
         return f"openai_agents.{self.span_type.lower()}"
 
     @property
     def span_type(self) -> str:
         """Get the span type."""
         if hasattr(self._raw_oai_span, "span_data") and hasattr(self._raw_oai_span.span_data, "type"):
-            return self._raw_oai_span.span_data.type
+            span_type: str = self._raw_oai_span.span_data.type
+            return span_type
         return ""
 
     @property
@@ -1748,14 +1818,16 @@ class OaiSpanAdapter:
         data = self.data
         if not data:
             return {}
-        return load_data_value(data)
+        formatted: dict[str, Any] = load_data_value(data)
+        return formatted
 
     @property
     def response_output_text(self) -> str:
         """Get the output text from the response."""
         if not self.response:
             return ""
-        return self.response.output_text
+        output_text: str = self.response.output_text
+        return output_text
 
     @property
     def response_system_instructions(self) -> Optional[str]:
@@ -1772,7 +1844,8 @@ class OaiSpanAdapter:
 
         if self.span_type == "response" and self.response:
             if hasattr(self.response, "model"):
-                return self.response.model
+                model: Optional[str] = self.response.model
+                return model
         return None
 
     @property
@@ -1864,7 +1937,7 @@ class OaiSpanAdapter:
         if not self.response or not self.response.output:
             return [], [], []
 
-        messages: list[Any] = self.response.output
+        messages: Any = self.response.output
         if not messages:
             return [], [], []
 
@@ -1901,13 +1974,14 @@ class OaiTraceAdapter:
     OpenAI Agents SDK Trace objects without needing to know their internal structure.
     """
 
-    def __init__(self, oai_trace):
+    def __init__(self, oai_trace: Any) -> None:
         self._trace = oai_trace  # openai trace data type
 
     @property
     def trace_id(self) -> str:
         """Get the trace ID."""
-        return self._trace.trace_id
+        trace_id: str = self._trace.trace_id
+        return trace_id
 
     @property
     def name(self) -> str:
@@ -1918,7 +1992,8 @@ class OaiTraceAdapter:
     def group_id(self) -> Optional[str]:
         """Get the group ID if it exists."""
         try:
-            return self._trace.export().get("group_id")
+            group_id: Optional[str] = self._trace.export().get("group_id")
+            return group_id
         except (AttributeError, KeyError):
             return None
 
@@ -1928,7 +2003,7 @@ class OaiTraceAdapter:
         return self._trace.metadata if hasattr(self._trace, "metadata") else None
 
     @property
-    def raw_trace(self):
+    def raw_trace(self) -> Any:
         """Get the raw OpenAI Agents SDK trace."""
         return self._trace
 
@@ -1974,10 +2049,14 @@ def get_final_message_converse_stream_message(
             continue
         tool_input = tool_block.get("input")
         tool_args = {}
-        if tool_input is not None:
+        if isinstance(tool_input, dict):
+            # The input can already be parsed into a dict (#21830); json.loads would
+            # raise TypeError, which escapes into the caller's stream iteration.
+            tool_args = tool_input
+        elif tool_input is not None:
             try:
                 tool_args = json.loads(tool_input)
-            except (json.JSONDecodeError, ValueError):
+            except (json.JSONDecodeError, ValueError, TypeError):
                 tool_args = {"input": tool_input}
         tool_call_info = ToolCall(
             name=tool_block.get("name", ""),
@@ -1996,7 +2075,7 @@ def get_final_message_converse_stream_message(
 _punc_regex = re.compile(r"[\w']+|[.,!?;~@#$%^&*()+/-]")
 
 
-def _compute_prompt_tokens(prompts=None, messages=None):
+def _compute_prompt_tokens(prompts: Any = None, messages: Any = None) -> int:
     """Compute token span metrics on streamed chat/completion requests.
     Only required if token usage is not provided in the streamed response.
     """
@@ -2014,7 +2093,7 @@ def _compute_prompt_tokens(prompts=None, messages=None):
     return num_prompt_tokens
 
 
-def _compute_completion_tokens(completions_or_messages):
+def _compute_completion_tokens(completions_or_messages: Any) -> int:
     """Compute/Estimate the completion token count from the streamed response."""
     num_completion_tokens = 0
     for choice in completions_or_messages:
@@ -2024,7 +2103,7 @@ def _compute_completion_tokens(completions_or_messages):
     return num_completion_tokens
 
 
-def _est_tokens(prompt: Union[str, list[int]]) -> int:
+def _est_tokens(prompt: Union[str, list[Any]]) -> int:
     """
     Provide a very rough estimate of the number of tokens in a string prompt.
     Note that if the prompt is passed in as a token array (list of ints), the token count

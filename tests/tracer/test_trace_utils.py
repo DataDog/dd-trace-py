@@ -1,5 +1,8 @@
+import asyncio
 from ipaddress import ip_network
+from types import SimpleNamespace
 from unittest import mock
+import wsgiref.headers
 
 from hypothesis import given
 from hypothesis.strategies import booleans
@@ -13,8 +16,9 @@ from hypothesis.strategies import tuples
 import pytest
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
+from ddtrace.contrib import trace_utils as public_trace_utils
 from ddtrace.contrib.internal import trace_utils
+from ddtrace.contrib.internal import trace_utils_async
 from ddtrace.contrib.internal.trace_utils import _get_request_header_client_ip
 from ddtrace.ext import http
 from ddtrace.internal.compat import ensure_text
@@ -385,57 +389,70 @@ class TestHeaders:
 
 
 @pytest.mark.parametrize(
-    "pin,config_val,default,global_service,expected",
+    "config_val,default,global_service,expected",
     [
-        (Pin(), None, None, None, "tests.tracer"),
-        (Pin(), None, None, "global-svc", "global-svc"),
-        (Pin(), None, "default-svc", None, "default-svc"),
+        (None, None, None, "tests.tracer"),
+        (None, None, "global-svc", "global-svc"),
+        (None, "default-svc", None, "default-svc"),
         # Global service should have higher priority than the integration default.
-        (Pin(), None, "default-svc", "global-svc", "global-svc"),
-        (Pin(), "config-svc", "default-svc", None, "config-svc"),
-        (Pin(service="pin-svc"), None, "default-svc", None, "pin-svc"),
-        (Pin(service="pin-svc"), "config-svc", "default-svc", None, "pin-svc"),
+        (None, "default-svc", "global-svc", "global-svc"),
+        ("config-svc", "default-svc", None, "config-svc"),
     ],
 )
-def test_int_service(int_config, pin, config_val, default, global_service, expected):
+def test_int_service(int_config, config_val, default, global_service, expected):
     if config_val:
         int_config.myint.service = config_val
 
     if global_service:
         int_config.service = global_service
 
-    assert trace_utils.int_service(pin, int_config.myint, default) in [expected, "pytest"]
+    assert trace_utils.int_service(None, int_config.myint, default) in [expected, "pytest"]
 
 
 def test_int_service_integration(int_config, tracer):
-    pin = Pin()
-    assert trace_utils.int_service(pin, int_config.myint) in ["tests.tracer", "pytest"]
+    assert trace_utils.int_service(None, int_config.myint) in ["tests.tracer", "pytest"]
 
     with override_global_config(dict(service="global-svc")):
         # ensure int config picks up overridden changes
         config.myint = int_config.myint
         config.myint.global_config = config
 
-        assert trace_utils.int_service(pin, config.myint) == "global-svc"
+        assert trace_utils.int_service(None, config.myint) == "global-svc"
 
-        with tracer.trace("something", service=trace_utils.int_service(pin, config.myint)) as s:
+        with tracer.trace("something", service=trace_utils.int_service(None, config.myint)) as s:
             assert s.service == "global-svc"
 
 
 @pytest.mark.parametrize(
-    "pin,config_val,default,expected",
+    "is_user_provided_service,expected",
     [
-        (Pin(), None, "default-svc", "default-svc"),
-        (Pin(), "config-svc", "default-svc", "config-svc"),
-        (Pin(service="pin-svc"), None, "default-svc", "pin-svc"),
-        (Pin(service="pin-svc"), "config-svc", "default-svc", "pin-svc"),
+        # DD_SERVICE was set and happens to equal the inferred base service: it must win.
+        (True, "app"),
+        # The service was only inferred: keep the integration default.
+        (False, "myint-default"),
     ],
 )
-def test_ext_service(int_config, pin, config_val, default, expected):
+def test_int_service_global_service_equal_to_inferred_base_service(int_config, is_user_provided_service, expected):
+    int_config.service = "app"
+    int_config._inferred_base_service = "app"
+    int_config._is_user_provided_service = is_user_provided_service
+    int_config.myint._default_service = "myint-default"
+
+    assert trace_utils.int_service(None, int_config.myint) == expected
+
+
+@pytest.mark.parametrize(
+    "config_val,default,expected",
+    [
+        (None, "default-svc", "default-svc"),
+        ("config-svc", "default-svc", "config-svc"),
+    ],
+)
+def test_ext_service(int_config, config_val, default, expected):
     if config_val:
         int_config.myint.service = config_val
 
-    assert trace_utils.ext_service(pin, int_config.myint, default) == expected
+    assert trace_utils.ext_service(None, int_config.myint, default) == expected
 
 
 @pytest.mark.subprocess(
@@ -529,7 +546,7 @@ def test_set_http_meta_custom_errors_via_env():
         assert span3.error == 0
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 def test_set_http_meta_no_headers(mock_store_headers, span, int_config):
     assert int_config.myint.is_header_tracing_configured is False
     trace_utils.set_http_meta(
@@ -544,7 +561,7 @@ def test_set_http_meta_no_headers(mock_store_headers, span, int_config):
     mock_store_headers.assert_not_called()
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 @pytest.mark.parametrize(
     "user_agent_key,user_agent_value,expected_keys,expected",
     [
@@ -573,7 +590,7 @@ def test_set_http_meta_headers_useragent_tracing_enabled(
     mock_store_headers.assert_called()
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 def test_set_http_meta_case_sensitive_headers(mock_store_headers, span, int_config):
     int_config.myint.http._header_tags = {"enabled": True}
     trace_utils.set_http_meta(
@@ -586,7 +603,7 @@ def test_set_http_meta_case_sensitive_headers(mock_store_headers, span, int_conf
     mock_store_headers.assert_called()
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 def test_set_http_meta_case_sensitive_headers_notfound(mock_store_headers, span, int_config):
     int_config.myint.http._header_tags = {"enabled": True}
     trace_utils.set_http_meta(
@@ -802,6 +819,37 @@ def test_get_request_header_client_ip_peer_ip_selection(headers_dict, peer_ip, e
     assert ip == expected
 
 
+@pytest.mark.parametrize(
+    "configured_header,header_lines,expected",
+    [
+        (None, [("X-Forwarded-For", "1.1.1.1"), ("x-forwarded-for", "10.0.0.1, 8.8.8.8")], "1.1.1.1"),
+        (
+            None,
+            [("X-Forwarded-For", "10.0.0.1"), ("X-Real-Ip", "4.4.4.4"), ("X-Forwarded-For", "10.0.0.2")],
+            "10.0.0.1",
+        ),
+        (
+            None,
+            [("X-Forwarded-For", "8.8.8.8"), ("X_Forwarded_For", "1.1.1.1"), ("x-forwarded-for", "4.4.4.4")],
+            "1.1.1.1",
+        ),
+        (
+            None,
+            [("X_Forwarded_For", "8.8.8.8"), ("X-Forwarded-For", "1.1.1.1"), ("x_forwarded_for", "4.4.4.4")],
+            "1.1.1.1",
+        ),
+        ("X-Use-This", [("X-Use-This", "8.8.8.8"), ("X-Forwarded-For", "1.1.1.1")], "8.8.8.8"),
+        ("X-Use-This", [("x_use_this", "8.8.8.8")], "8.8.8.8"),
+        ("X-Use-This", [("x_use_this", "8.8.8.8"), ("X-Use-This", "4.4.4.4")], "4.4.4.4"),
+        ("X-Use-This", [("x_use_this", "8.8.8.8"), ("X_Use_This", "1.1.1.1")], ""),
+    ],
+)
+def test_get_request_header_client_ip_repeated_and_respelled_header_lines(configured_header, header_lines, expected):
+    headers = wsgiref.headers.Headers(header_lines)
+    with override_global_config(dict(_client_ip_header=configured_header)):
+        assert _get_request_header_client_ip(headers, "127.0.0.1", True) == expected
+
+
 def test_set_http_meta_headers_ip_asm_disabled_env_default_false(span, int_config):
     with override_global_config(dict(_asm_enabled=False)):
         int_config.myint.http._header_tags = {"enabled": True}
@@ -859,7 +907,7 @@ def test_ip_subnet_regression():
     assert not ip_network(req_ip).subnet_of(ip_network(del_ip))
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 @pytest.mark.parametrize(
     "user_agent_value, expected_keys ,expected",
     [
@@ -884,7 +932,7 @@ def test_set_http_meta_headers_useragent_tracing_disabled(
     mock_store_headers.assert_not_called()
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils.log")
+@mock.patch("ddtrace._trace.http_meta.log")
 @pytest.mark.parametrize(
     "val, bad",
     [
@@ -1732,3 +1780,62 @@ def test_otel_client_semantics_disabled_by_default(int_config):
         "error.type",
     ):
         assert span.get_tag(otel_name) is None, otel_name
+
+
+@pytest.mark.parametrize("public", [False, True])
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("enabled,standalone", [(True, False), (False, False), (False, True)])
+def test_with_traced_module(public, is_async, enabled, standalone, tracer):
+    module = object()
+    instance = object()
+    calls = []
+
+    def wrapped(value, *, extra):
+        return value + extra
+
+    def callback(*callback_args):
+        calls.append(callback_args)
+        return wrapped(*callback_args[-2], **callback_args[-1])
+
+    async def wrapped_async(*args, **kwargs):
+        return wrapped(*args, **kwargs)
+
+    async def callback_async(*callback_args):
+        return callback(*callback_args)
+
+    if public:
+        decorator = public_trace_utils.with_traced_module_async if is_async else public_trace_utils.with_traced_module
+    else:
+        decorator = trace_utils_async.with_traced_module if is_async else trace_utils.with_traced_module
+
+    original = wrapped_async if is_async else wrapped
+    wrapper = decorator(callback_async if is_async else callback)(module)
+    with (
+        mock.patch.object(tracer, "enabled", enabled),
+        mock.patch.object(trace_utils, "standalone_config", SimpleNamespace(apm_opt_out=standalone)),
+    ):
+        result = wrapper(original, instance, (2,), {"extra": 3})
+        if is_async:
+            result = asyncio.run(result)
+    assert result == 5
+    expected = (
+        (module, None, original, instance, (2,), {"extra": 3})
+        if public
+        else (module, original, instance, (2,), {"extra": 3})
+    )
+    assert calls == ([expected] if enabled or standalone else [])
+
+
+@pytest.mark.parametrize("helper", [trace_utils.int_service, trace_utils.ext_service])
+def test_service_name_and_integration_default(helper, int_config):
+    int_config.myint._default_service = "integration-default"
+    assert helper(None, int_config.myint, "fallback") == "integration-default"
+    int_config.myint.service_name = "configured-service"
+    assert helper(None, int_config.myint, "fallback") == "configured-service"
+
+
+@pytest.mark.parametrize("helper", [trace_utils.int_service, trace_utils.ext_service])
+@pytest.mark.parametrize("service,expected", [("override", "override"), ("", "configured"), (None, "configured")])
+def test_service_override_compatibility(helper, int_config, service, expected):
+    int_config.myint.service = "configured"
+    assert helper(pin=SimpleNamespace(service=service), int_config=int_config.myint, default="fallback") == expected

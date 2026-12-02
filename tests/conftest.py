@@ -48,6 +48,7 @@ _inferred_service_env = pop_and_seed_inferred_service()
 
 
 from ddtrace._trace.provider import _DD_CONTEXTVAR
+from ddtrace.internal import _service_state
 from ddtrace.internal.core import crashtracking
 from ddtrace.internal.remoteconfig.client import RemoteConfigClient
 from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
@@ -76,6 +77,12 @@ try:
     from pytest import StashKey
 except ImportError:
     StashKey = None
+
+try:
+    from _pytest.nodeid import NodeId
+except ImportError:
+    # pytest < 9.2 has no structured node ids
+    NodeId = None
 
 
 code_to_pyc = getattr(importlib._bootstrap_external, "_code_to_timestamp_pyc")
@@ -273,6 +280,20 @@ def test_spans(tracer):
     container.reset()
 
 
+@pytest.fixture
+def otel_thread_context():
+    """Publish the global tracer's context to the OpenTelemetry thread context, as ddtrace-run does.
+
+    Request it before patching integrations: some install their context-switch fallbacks only when
+    a listener exists at patch time.
+    """
+    from ddtrace.internal.opentelemetry import thread_context_product
+
+    thread_context_product.start()
+    yield
+    thread_context_product.stop()
+
+
 @pytest.fixture(autouse=True)
 def clear_context_after_every_test():
     try:
@@ -282,6 +303,21 @@ def clear_context_after_every_test():
         if ctx is not None:
             warnings.warn(f"Context was not cleared after test, expected None, got {ctx}")
         _DD_CONTEXTVAR.set(None)
+
+
+@pytest.fixture(autouse=True)
+def restore_user_provided_service_state():
+    """
+    Restore the user-provided service flag after each test.
+
+    Each Config() call sets this process-wide flag from the current environment. The svc.user and
+    svc.auto process tags and the _dd.svc_src span tag use the flag. Without this fixture, a test
+    that calls Config() with DD_SERVICE set changes these tags for the tests that run after it in
+    the same worker.
+    """
+    original = _service_state._is_user_provided_service
+    yield
+    _service_state._is_user_provided_service = original
 
 
 def create_ddtrace_subprocess_dir_and_return_test_pyfile(tmpdir):
@@ -438,9 +474,6 @@ def run_function_from_file(item, params=None):
 
     # Override environment variables for the subprocess
     env = os.environ.copy()
-    if isinstance(item, ClassSubprocessItem):
-        # Match the normal test environment without running the parent git-metadata fixture.
-        env.pop("DD_GIT_REPOSITORY_URL", None)
     pythonpath = os.getenv("PYTHONPATH", None)
     base_path = os.path.dirname(os.path.dirname(__file__))
     env["PYTHONPATH"] = os.pathsep.join((base_path, pythonpath)) if pythonpath is not None else base_path
@@ -533,6 +566,10 @@ class ClassSubprocessItem(pytest.Function):
         self.extra_keyword_matches.update(original.extra_keyword_matches)
 
     def setup(self):
+        # Match the normal test environment without running the parent git-metadata fixture.
+        # Remove the variable before explicit fixtures run, because some of them build packages
+        # whose metadata records the repository URL.
+        os.environ.pop("DD_GIT_REPOSITORY_URL", None)
         # Request only explicit dependencies, without Function.setup's autouse fixture setup.
         fixtures = dict.fromkeys(name for mark in self.iter_markers("usefixtures") for name in mark.args)
         for name in fixtures:
@@ -638,7 +675,13 @@ def pytest_collection_modifyitems(session, config, items):
         name_base = item.name
         nodeid_base = item.nodeid
 
-        item._nodeid = f"{nodeid_base}[{py_tag}]"
+        suffixed_nodeid = f"{nodeid_base}[{py_tag}]"
+        if NodeId is not None:
+            # pytest >= 9.2 derives Node.nodeid from the structured Node._id, so assigning
+            # Node._nodeid no longer has any effect.
+            item._id = NodeId.parse(suffixed_nodeid)
+        else:
+            item._nodeid = suffixed_nodeid
 
         cls = getattr(item, "cls", None)
         is_unittest = isinstance(cls, type) and issubclass(cls, TestCase)

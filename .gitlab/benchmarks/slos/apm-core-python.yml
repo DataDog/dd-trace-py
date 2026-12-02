@@ -261,6 +261,15 @@ experiments:
           - name: startup-import_ddtrace_django
             thresholds:
               - execution_time < 10000 ms
+          - name: startup-import_ddtrace_deferred_tracer
+            thresholds:
+              - execution_time < 10000 ms
+          - name: startup-import_ddtrace_deferred_tracer_flask
+            thresholds:
+              - execution_time < 10000 ms
+          - name: startup-import_ddtrace_deferred_tracer_django
+            thresholds:
+              - execution_time < 10000 ms
           - name: startup-import_ddtrace_auto
             thresholds:
               - execution_time < 10000 ms
@@ -294,3 +303,16 @@ experiments:
           - name: startup-ddtrace_run_runtime_metrics
             thresholds:
               - execution_time < 10000 ms
+          # tracebuffer (class TraceBuffer) — the native trace buffer write path, including
+          # meta_struct packing through _msgpack.packb.
+          # Calibrated from the first CI benchmark run: the bare-metal runners measure
+          # 2-3x the local laptop numbers, so local measurements are not the reference.
+          - name: tracebuffer-write
+            thresholds:
+              - execution_time < 0.02 ms
+          - name: tracebuffer-write-meta-struct
+            thresholds:
+              - execution_time < 0.03 ms
+          - name: tracebuffer-write-many-meta-structs
+            thresholds:
+              - execution_time < 0.07 ms
