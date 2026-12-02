@@ -153,8 +153,25 @@ def test_first_party_entry_points_only_look_up_known_distributions(monkeypatch, 
         found = first_party_entry_points(GROUP)
 
     assert found == [(trusted, dist)]
-    assert set(requested) == entry_points.FIRST_PARTY_DISTRIBUTIONS
+    assert requested == list(entry_points.FIRST_PARTY_DISTRIBUTIONS)
     assert any("foreign.provider" in record.getMessage() for record in caplog.records)
+
+
+def test_first_party_entry_points_put_the_products_first(monkeypatch):
+    """ddtrace and ddtrace-serverless come before the split packages they install alongside.
+
+    Telemetry takes the first provider found, so ddtrace-internal, and ddtrace-testing once registered, must not win.
+    """
+    dists = {}
+    for name in entry_points.FIRST_PARTY_DISTRIBUTIONS:
+        dists[name] = _FakeDist(name)
+        dists[name].entry_points = [_FakeEntryPoint(name, "ddtrace.provider")]
+    monkeypatch.setattr(importlib_metadata, "distribution", dists.__getitem__)
+
+    found = [distribution_name(dist) for _, dist in first_party_entry_points(GROUP)]
+
+    assert found == list(entry_points.FIRST_PARTY_DISTRIBUTIONS)
+    assert found[:2] == ["ddtrace", "ddtrace-serverless"]
 
 
 def test_entry_points_come_with_their_declaring_distribution(lookup_path):
