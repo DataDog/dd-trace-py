@@ -1,18 +1,52 @@
 """Trace processor that applies a budget policy to a finished trace chunk.
 
 It runs after the sampling processor has decided the chunk's priority, so it only ever shrinks traces
-that would be sent. Spans it removes are handed to ``stats_sink`` as a chunk of priority 0: the native
-exporter counts every chunk in client-side stats and then drops priority 0 chunks, so request, error
-and latency stats stay exact while the spans never leave the process.
+that would be sent; a trace the head sampler dropped is left alone and is not counted as cost. Spans it
+removes are handed to ``stats_sink`` as a chunk of priority 0: the native exporter counts every chunk in
+client-side stats and then drops priority 0 chunks, so the request, error and latency stats that exist
+without a policy (service entry and measured spans) are unchanged while the spans never leave the process.
 
-Always kept (pinned): the chunk's root spans (spans whose parent is not in the chunk), error spans,
-spans slower than the integration's outlier threshold, spans whose context was injected into an
-outgoing request or message, and spans kept by a span sampling rule. Everything else follows the rule
-of its integration (``component`` tag) and operation (span name). Children of a removed span are
-re-parented to its nearest kept ancestor, so no span is left without a parent that exists.
+What it knows and what it cannot know. The decision is made per process when the chunk is finished, so
+it sees everything that happened in this process for this request and nothing that happens later or
+elsewhere. Three rules follow from that:
+
+* Always sent: the chunk's entry spans (a span whose parent is not in the chunk, except a lone span that
+  starts its own trace), error spans, spans slower than the integration's outlier threshold, spans whose
+  context was injected into an outgoing request or message or written into a database comment, and spans
+  kept by a span sampling rule. The skeleton of a distributed trace is therefore complete in every service.
+* Local late decision (``keep_whole``): a chunk that contains an error, or whose entry span is slower
+  than 1.5 times this process's running 99th percentile for that endpoint, is sent untouched, up to a ceiling per
+  second. A caller sees a callee's failure when it comes back as an error, so every service on a failing
+  synchronous path keeps its detail. A service that finished without error before another one failed
+  cannot know, and its detail follows the ordinary rules.
+* Trace-coherent sampling: ``sample`` keeps an operation's spans in a share of traces chosen by a hash of
+  the trace id alone. Every process makes the same choice, and a trace kept at a low rate is kept at
+  every higher rate, so the traces below the lowest rate in force are complete in all services. The hash
+  is independent of the one used for head sampling. Each span sent under ``sample`` carries its rate, and
+  a collapsed group's exemplar carries the group's count, so span counts can be scaled back.
+
+A policy may also name a share of traces that no rule reduces, in any mode (``whole_trace_share``), chosen
+by the same hash. Those traces are complete in every service that has the policy: an unbiased sub-sample
+of the traces the head sampler kept, which also gives every mode a known rate to scale counts back by.
+
+Children of a removed span are re-parented to its nearest kept ancestor, so no span is left without a
+parent that exists. That holds for a span that finishes after its parent's chunk was sent too: the
+processor remembers, for a bounded number of removed spans, which kept span took their place.
+
+Left alone entirely: traces kept or dropped by hand or by a security product (a keep made by a sampling rule
+is treated like one made by the default sampler), every chunk of a trace that was flushed
+in parts, and everything when client-side stats are off or traces are exported over OTLP (the removed
+spans could then not be counted).
+
+Known limits. A span removed here is also absent for whatever refers to it by id from outside the trace
+(a log line, a profile sample, or a span link from another trace). A removed span's time is no longer attributed to
+an operation of its own in a flame graph: it shows as time of the span that took its place. The state
+below is shared between threads and relies on the interpreter lock for the small bounded collections.
 """
+
 from collections import deque
 import threading
+import time
 from typing import Callable
 from typing import Optional
 
@@ -21,6 +55,7 @@ from ddtrace.constants import _SAMPLING_PRIORITY_KEY
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.internal import core
 from ddtrace.internal.budget.policy import COLLAPSE
+from ddtrace.internal.budget.policy import DEFAULT_OUTLIER_MS
 from ddtrace.internal.budget.policy import FULL
 from ddtrace.internal.budget.policy import METRICS_ONLY
 from ddtrace.internal.budget.policy import OFF
@@ -34,11 +69,14 @@ log = get_logger(__name__)
 
 TOP_LEVEL_KEY = "_dd.top_level"
 SPAN_SAMPLING_KEY = "_dd.span_sampling.mechanism"
+DBM_INJECTED_KEY = "_dd.dbm_trace_injected"
 POLICY_TAG = "_dd.budget.v"
 LEFT_OUT_TAG = "_dd.budget.left_out"
 GROUP_COUNT = "_dd.budget.group_count"
 GROUP_TOTAL_MS = "_dd.budget.group_total_ms"
 GROUP_MAX_MS = "_dd.budget.group_max_ms"
+RATE_TAG = "_dd.budget.rate"  # on a span sent under ``sample``: the share of traces in which it is sent
+WHOLE_TAG = "_dd.budget.whole"  # on the first span of a chunk sent untouched: "error", "slow" or "share"
 
 # Counter slots per (integration, operation)
 (
@@ -58,42 +96,126 @@ GROUP_MAX_MS = "_dd.budget.group_max_ms"
     DUR_NS,
     PROPAGATED,
     ROOT_NS,
+    WHOLE,
+    WHOLE_B,
+    SELF_NS,
     N_SLOTS,
-) = range(17)
+) = range(20)
 # Pre-reduction request stats per (service, operation): hits, errors, duration in ns
 HITS, STAT_ERRORS, STAT_DUR = range(3)
 
 SLOT_NAMES = (
     "spans_seen", "bytes_seen", "spans_pinned", "bytes_pinned", "spans_repeat", "bytes_repeat", "spans_kept",
     "bytes_kept", "spans_collapsed", "spans_dropped", "bytes_removed", "errors", "outliers", "duration_ns",
-    "spans_propagated", "root_duration_ns",
+    "spans_propagated", "root_duration_ns", "spans_kept_whole", "bytes_kept_whole", "self_ns",
 )  # fmt: skip
 _PROPAGATED_MAX = 65536
+_PARTIAL_MAX = 4096
+_MOVED_MAX = 32768
+_COUNTER_KEYS_MAX = 2000
+_OVERFLOW_KEY = ("other", "other")
 
 
-class _Propagated:
-    """Ids of spans whose context left the process. Bounded; oldest ids are forgotten first."""
+class _Recent:
+    """A bounded set of ids; the oldest are forgotten first."""
 
-    def __init__(self) -> None:
+    def __init__(self, size: int) -> None:
         self._ids: set[int] = set()
         self._order: deque[int] = deque()
+        self._size = size
 
-    def add(self, span_id: int) -> None:
-        if span_id in self._ids:
-            return
-        self._ids.add(span_id)
-        self._order.append(span_id)
-        if len(self._order) > _PROPAGATED_MAX:
-            self._ids.discard(self._order.popleft())
+    def add(self, an_id: int) -> bool:
+        """Remember an id. True when an id that was still remembered had to be forgotten to make room."""
+        if an_id in self._ids:
+            return False
+        self._ids.add(an_id)
+        self._order.append(an_id)
+        if len(self._order) > self._size:
+            oldest = self._order.popleft()
+            if oldest in self._ids:
+                self._ids.discard(oldest)
+                return True
+        return False
 
-    def __contains__(self, span_id: int) -> bool:
-        return span_id in self._ids
+    def discard(self, an_id: int) -> None:
+        self._ids.discard(an_id)
+
+    def __contains__(self, an_id: int) -> bool:
+        return an_id in self._ids
 
 
-def _unit_hash(trace_id: int, span_id: int) -> float:
-    """A number in [0, 1) that depends only on the two ids, so every process makes the same sampling choice."""
-    x = ((span_id ^ (trace_id * 0x9E3779B97F4A7C15)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
-    return (x >> 32) / 4294967296.0
+class _Moved:
+    """For removed spans: the id of the kept span that took their place. Bounded; oldest forgotten first."""
+
+    def __init__(self) -> None:
+        self.to: dict[int, int] = {}
+        self._order: deque[int] = deque()
+
+    def add(self, removed_id: int, kept_id: int) -> None:
+        self.to[removed_id] = kept_id
+        self._order.append(removed_id)
+        if len(self._order) > _MOVED_MAX:
+            self.to.pop(self._order.popleft(), None)
+
+
+_MASK = 0xFFFFFFFFFFFFFFFF
+_DECISION_KEY = "_dd.p.dm"
+# how a keep with priority 2 came about: a local sampling rule, or one set remotely (by a person, or adaptively)
+_RULE_DECISIONS = frozenset(("-3", "-11", "-12"))
+
+
+def trace_unit(trace_id: int) -> float:
+    """A number in [0, 1) that depends only on the low 64 bits of the trace id (the part every propagation
+    style carries), so every process places a trace at the same point. The mixing is not the multiplicative
+    hash used for head sampling: a trace that the head sampler kept is still spread evenly here.
+    """
+    x = trace_id & _MASK
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _MASK
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & _MASK
+    x ^= x >> 31
+    return (x >> 11) / 9007199254740992.0
+
+
+_SLOW_KEYS_MAX = 2000
+_SLOW_WARM_UP = 30
+_SLOW_STEP = 0.1
+_SLOW_FACTOR = 1.5  # "slow" is this many times the running 99th percentile, so a steady endpoint never qualifies
+_SLOW_WINDOW_S = 60.0
+_SLOW_GROWTH = 1.25  # the estimate rises by at most this factor per window, so a lasting slowdown stays "slow"
+
+
+class _SlowEntries:
+    """Running 99th percentile of the entry span's duration per endpoint (span name and resource).
+
+    One number per endpoint, moved up by a step when a request is slower and down by a hundredth of that
+    step when it is not; it settles where one request in a hundred is slower. The estimate may rise by at
+    most a quarter per minute, so an endpoint that turns slow and stays slow keeps qualifying for minutes
+    rather than for a dozen requests. Bounded in size.
+    """
+
+    def __init__(self) -> None:
+        self._q: dict[tuple[str, str], list] = {}
+
+    def is_slow(self, key: tuple[str, str], dur: int, now: float) -> bool:
+        e = self._q.get(key)
+        if e is None:
+            if len(self._q) < _SLOW_KEYS_MAX:
+                self._q[key] = [1, dur, now, 0.0]
+            return False
+        n, q, since, ceiling = e
+        e[0] = n + 1
+        if n < _SLOW_WARM_UP:
+            if dur > q:
+                e[1] = dur
+            return False
+        if not ceiling or now - since >= _SLOW_WINDOW_S:
+            e[2] = now
+            e[3] = ceiling = q * _SLOW_GROWTH
+        if dur > q:
+            e[1] = min(ceiling, q * (1.0 + 0.99 * _SLOW_STEP))
+            return dur > q * _SLOW_FACTOR
+        e[1] = q * (1.0 - 0.01 * _SLOW_STEP)
+        return False
 
 
 def estimate_bytes(span: Span, name: str, resource: str) -> int:
@@ -120,9 +242,18 @@ class BudgetTraceProcessor(TraceProcessor):
         self._lock = threading.Lock()
         self._counters: dict[tuple[str, str], list[int]] = {}
         self._request_stats: dict[tuple[str, str], list[int]] = {}
-        self._propagated = _Propagated()
+        # ids of unfinished spans whose context left the process; an id is forgotten when its span is seen
+        self._propagated = _Recent(_PROPAGATED_MAX)
+        # if an id ever had to be forgotten early, every span started before that moment is treated as pinned
+        self._pin_started_before_ns = 0
+        self._partial = _Recent(_PARTIAL_MAX)  # trace ids of which a part was flushed early
+        self._moved = _Moved()
+        self._slow = _SlowEntries()
+        self._whole_tokens = 0.0
+        self._whole_at = 0.0
         self.stats_sink: Optional[Callable[[list[Span]], None]] = None
         self.client_side_stats = False
+        self.otlp_export = False
         self.observe = False  # collect counters even without a policy
         core.on("http.span_inject", self._on_inject, "budget")
 
@@ -136,8 +267,19 @@ class BudgetTraceProcessor(TraceProcessor):
 
     def _on_inject(self, span_context, _headers) -> None:
         span_id = span_context.span_id
-        if span_id:
-            self._propagated.add(span_id)
+        if span_id and self._propagated.add(span_id):
+            self._pin_started_before_ns = time.time_ns()
+
+    def _take_whole_token(self, per_s: float) -> bool:
+        """At most ``per_s`` chunks a second are sent untouched (a burst of two seconds' worth is allowed)."""
+        now = time.monotonic()
+        tokens = min(2.0 * per_s, self._whole_tokens + (now - self._whole_at) * per_s)
+        self._whole_at = now
+        if tokens < 1.0:
+            self._whole_tokens = tokens
+            return False
+        self._whole_tokens = tokens - 1.0
+        return True
 
     # -- reporting -----------------------------------------------------------------------------
     def snapshot(self) -> tuple[dict, dict]:
@@ -154,21 +296,59 @@ class BudgetTraceProcessor(TraceProcessor):
             return trace
         chunk_root = trace[0]
         priority = chunk_root.context.sampling_priority
+        sent = priority is None or priority > 0  # what the head sampler dropped costs nothing
+        # a trace flushed in parts is left alone in all its parts: a later part may hold children of a span
+        # that would have been removed from an earlier one, and the other way round
+        in_parts = chunk_root._has_attribute("_dd.py.partial_flush")
+        if in_parts:
+            self._partial.add(chunk_root.trace_id)
+        elif self._partial._ids:
+            in_parts = chunk_root.trace_id in self._partial
         active = (
             policy is not None
             and self.client_side_stats  # otherwise the agent would count only what is sent
-            and priority is not None
-            and priority > 0  # a trace that is not sent costs nothing, leave it alone
-            # a later chunk of a partially flushed trace may hold children of a span removed here
-            and not chunk_root._has_attribute("_dd.py.partial_flush")
+            and not self.otlp_export
+            # kept by the sampler or by a sampling rule; a keep someone asked for by hand, or one made by a security
+            # product, is a request for the whole trace
+            and (priority == 1 or (priority == 2 and chunk_root.context._meta.get(_DECISION_KEY) in _RULE_DECISIONS))
+            and not in_parts
         )
 
         ids = {s.span_id for s in trace}
         propagated = self._propagated
+        pin_before = self._pin_started_before_ns
+        moved = self._moved.to
+        outlier_default = int(DEFAULT_OUTLIER_MS * 1e6)
+        child_ns: dict = {}
+        for span in trace:
+            pid = span.parent_id
+            child_ns[pid] = child_ns.get(pid, 0) + (span.duration_ns or 0)
         counters: dict[tuple[str, str], list[int]] = {}
         req: dict[tuple[str, str], list[int]] = {}
         groups: dict[tuple, list] = {}
         infos = []
+
+        # the local late decision: is there evidence in this chunk that the request went wrong?
+        whole = ""
+        unit = -1.0  # where this trace sits in [0, 1); computed once, when first needed
+        share = 0.0
+        if active:
+            share = policy.whole_trace_share  # type: ignore[union-attr]
+            if share:
+                unit = trace_unit(chunk_root.trace_id)
+        floor = unit >= 0.0 and unit < share
+        if len(trace) > 1:
+            slow = self._slow.is_slow(
+                (chunk_root.name, chunk_root.resource), chunk_root.duration_ns or 0, time.monotonic()
+            )
+            if active and not floor:
+                kw = policy.keep_whole  # type: ignore[union-attr]
+                if kw.errors and any(s.error for s in trace):
+                    whole = "error"
+                elif kw.slow and slow:
+                    whole = "slow"
+                if whole and not self._take_whole_token(kw.max_per_s):
+                    whole = ""
 
         for span in trace:
             name = span.name
@@ -176,13 +356,6 @@ class BudgetTraceProcessor(TraceProcessor):
             comp = span._get_str_attribute("component") or name.split(".", 1)[0]
             dur = span.duration_ns or 0
             err = span.error
-            c = counters.get((comp, name))
-            if c is None:
-                c = counters[(comp, name)] = [0] * N_SLOTS
-            size = estimate_bytes(span, name, resource)
-            c[SEEN] += 1
-            c[SEEN_B] += size
-            c[DUR_NS] += dur
             if span._get_numeric_attribute(TOP_LEVEL_KEY) or span._get_numeric_attribute(_SPAN_MEASURED_KEY):
                 r = req.get((span.service or "", name))
                 if r is None:
@@ -190,20 +363,60 @@ class BudgetTraceProcessor(TraceProcessor):
                 r[HITS] += 1
                 r[STAT_ERRORS] += 1 if err else 0
                 r[STAT_DUR] += dur
+            if moved and span.parent_id not in ids:
+                # the parent was removed from a chunk sent earlier: attach to the span that took its place
+                new_parent = moved.get(span.parent_id)  # type: ignore[arg-type]
+                if new_parent is not None:
+                    span.parent_id = new_parent
+            if not sent:
+                continue
+            c = counters.get((comp, name))
+            if c is None:
+                c = counters[(comp, name)] = [0] * N_SLOTS
+            size = estimate_bytes(span, name, resource)
+            c[SEEN] += 1
+            c[SEEN_B] += size
+            c[DUR_NS] += dur
+            own = dur - child_ns.get(span.span_id, 0)
+            if own > 0:
+                c[SELF_NS] += own
             if err:
                 c[ERRORS] += 1
+            rule = policy.rule_for(comp, name) if active else None  # type: ignore[union-attr]
+            if floor and rule is not None:
+                # the whole-trace share: no rule applies, in any mode. What a rule would have removed says at
+                # which rate it was sent, so counts can be scaled back.
+                mode = rule.mode
+                if mode == SAMPLE:
+                    span._set_attribute(RATE_TAG, max(rule.rate, share))
+                elif mode == METRICS_ONLY or mode == OFF:
+                    span._set_attribute(RATE_TAG, share)
+                rule = None
             pin = False
-            if span.parent_id not in ids:  # the chunk's entry: a request root, or the far end of a propagated context
+            # a lone span that starts its own trace (a poller's query, a health check) has no children to
+            # orphan and nothing downstream to link to: it follows its integration's rule like any other span
+            lone = len(trace) == 1 and not span.parent_id
+            if lone:
+                c[ROOT_NS] += dur
+            if span.parent_id not in ids and not lone:  # the chunk's entry: a request, or the far end of a context
                 pin = True
                 c[ROOT_NS] += dur
             elif err or span._has_attribute(SPAN_SAMPLING_KEY):
                 pin = True
-            elif span.span_id in propagated:
+            elif span.span_id in propagated or (pin_before and span.start_ns <= pin_before):
                 pin = True
                 c[PROPAGATED] += 1
-            elif policy is not None and dur >= policy.outlier_ns(comp):
+                propagated.discard(span.span_id)
+            elif span._has_attribute(DBM_INJECTED_KEY):  # the database side links to this span by id
+                pin = True
+                c[PROPAGATED] += 1
+            elif dur >= (policy.outlier_ns(comp) if policy is not None else outlier_default):
                 pin = True
                 c[OUTLIERS] += 1
+            elif whole and rule.mode != OFF:  # type: ignore[union-attr]  # what was turned off by hand stays off
+                pin = True
+                c[WHOLE] += 1
+                c[WHOLE_B] += size
             gkey = None
             if pin:
                 c[PINNED] += 1
@@ -217,7 +430,7 @@ class BudgetTraceProcessor(TraceProcessor):
                     g[0] += 1
                     g[1] += dur
                     g[2] = max(g[2], dur)
-            infos.append((span, c, size, gkey, policy.rule_for(comp, name) if active else None))
+            infos.append((span, c, size, gkey, rule))
 
         kept: list[Span] = []
         dropped: list[Span] = []  # removed, still counted in client-side stats
@@ -235,8 +448,12 @@ class BudgetTraceProcessor(TraceProcessor):
             if rule is not None and gkey is not None and rule.mode != FULL:
                 mode = rule.mode
                 if mode == SAMPLE:
-                    keep = _unit_hash(span.trace_id, span.span_id) < rule.rate
-                    if not keep:
+                    if unit < 0.0:
+                        unit = trace_unit(span.trace_id)
+                    keep = unit < rule.rate
+                    if keep:
+                        span._set_attribute(RATE_TAG, max(rule.rate, share))
+                    else:
                         c[DROPPED] += 1
                 elif mode == COLLAPSE:
                     if group[0] >= rule.min_group:
@@ -262,6 +479,9 @@ class BudgetTraceProcessor(TraceProcessor):
         with self._lock:
             for key, vals in counters.items():
                 tot = self._counters.get(key)
+                if tot is None and len(self._counters) >= _COUNTER_KEYS_MAX:
+                    # span names made from unbounded values must not grow memory or telemetry without limit
+                    tot = self._counters.setdefault(_OVERFLOW_KEY, [0] * N_SLOTS)
                 if tot is None:
                     self._counters[key] = vals
                 else:
@@ -277,8 +497,21 @@ class BudgetTraceProcessor(TraceProcessor):
                     tot[STAT_DUR] += vals[STAT_DUR]
 
         removed = len(dropped) + len(discarded)
+        if whole or (floor and len(trace) > 1):
+            chunk_root._set_attribute(POLICY_TAG, policy.version)  # type: ignore[union-attr]
+            chunk_root._set_attribute(WHOLE_TAG, whole or "share")
         if not removed:
             return trace
+        if not kept:  # the whole chunk was a lone span that the policy removes
+            sink = self.stats_sink
+            if dropped and sink is not None:
+                for s in dropped:
+                    s._set_attribute(_SAMPLING_PRIORITY_KEY, -1)
+                try:
+                    sink(dropped)
+                except Exception:
+                    log.debug("could not hand removed spans to client-side stats", exc_info=True)
+            return None
 
         # children of a removed span go to its nearest kept ancestor, so every kept span has a kept parent
         gone = {s.span_id for s in dropped}
@@ -290,6 +523,13 @@ class BudgetTraceProcessor(TraceProcessor):
                 while pid in gone:
                     pid = parent_of[pid]
                 span.parent_id = pid
+        remember = self._moved.add
+        for sid in gone:  # for a span that finishes later and names a removed span as its parent
+            pid = parent_of[sid]
+            while pid in gone:
+                pid = parent_of[pid]
+            if pid:
+                remember(sid, pid)
         kept[0]._set_attribute(POLICY_TAG, policy.version)  # type: ignore[union-attr]
         kept[0]._set_attribute(LEFT_OUT_TAG, removed)
         sink = self.stats_sink

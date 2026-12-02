@@ -2,13 +2,16 @@ from unittest import mock
 
 import pytest
 
+from ddtrace._trace.processor import SpanAggregator
 from ddtrace._trace.processor import TraceProcessor
+from ddtrace._trace.span import _RUNTIME_IDENTITY_GENERATION_KEY
 from ddtrace.constants import _SAMPLING_PRIORITY_KEY
 from ddtrace.internal import core
 from ddtrace.internal.budget import product
 from ddtrace.internal.budget.policy import Policy
-from ddtrace.internal.budget.processor import BudgetTraceProcessor
 from ddtrace.internal.budget.processor import SLOT_NAMES
+from ddtrace.internal.budget.processor import BudgetTraceProcessor
+from ddtrace.internal.budget.processor import trace_unit
 from ddtrace.internal.remoteconfig import Payload
 from ddtrace.internal.remoteconfig.products.apm_tracing import APMTracingCallback
 from ddtrace.trace import Span
@@ -32,8 +35,14 @@ def _trace(n_queries=6, extra=(), trace_id=7):
     return [root, handler] + queries + inner + list(extra)
 
 
-def _policy(**integrations):
-    return Policy.from_dict({"version": "v1", "integrations": integrations})
+def _policy(keep_whole=None, **integrations):
+    doc = {"version": "v1", "integrations": integrations}
+    if keep_whole is not None:
+        doc["keep_whole"] = keep_whole
+    return Policy.from_dict(doc)
+
+
+NO_WHOLE = {"errors": False, "slow": False}
 
 
 def _processor(policy, sink=None):
@@ -108,11 +117,29 @@ def test_errors_outliers_and_roots_are_always_kept():
     trace = _trace()
     trace[3].error = 1  # one failing query
     trace[4].duration_ns = int(900e6)  # one slow query
-    out = _processor(_policy(db={"mode": "metrics_only"}, dbparse={"mode": "metrics_only"})).process_trace(trace)
+    policy = _policy(NO_WHOLE, db={"mode": "metrics_only"}, dbparse={"mode": "metrics_only"})
+    out = _processor(policy).process_trace(trace)
     names = sorted(s.span_id for s in out if s.name == "db.query")
     assert names == [11, 12]
     assert out[0].span_id == 1
     assert not _orphans(out)
+
+
+def test_a_lone_span_that_starts_its_own_trace_follows_its_integration_rule():
+    sink = mock.Mock()
+
+    def lone(error=0, parent_id=0, span_id=50):
+        s = _span("db.query", span_id, parent_id, "db", 2, error=error, trace_id=9)
+        s.context.sampling_priority = 1
+        return [s]
+
+    proc = _processor(_policy(db={"mode": "metrics_only"}), sink)
+    assert proc.process_trace(lone()) is None  # removed, still counted in client-side stats
+    assert sink.call_args[0][0][0].span_id == 50
+    assert proc.process_trace(lone(error=1)) is not None  # errors are kept
+    assert proc.process_trace(lone(parent_id=77)) is not None  # the far end of a propagated context is kept
+    proc._propagated.add(51)
+    assert proc.process_trace(lone(span_id=51)) is not None  # its context left the process
 
 
 def test_spans_whose_context_left_the_process_are_kept():
@@ -124,20 +151,116 @@ def test_spans_whose_context_left_the_process_are_kept():
     assert 13 in {s.span_id for s in out}
 
 
-def test_sample_is_deterministic_and_roughly_the_rate():
-    def run():
-        kept = 0
-        p = _processor(_policy(db={"mode": "sample", "rate": 0.25}))
-        for t in range(400):
-            tr = _trace(trace_id=1000 + t)
-            for s in tr:
-                s.context.sampling_priority = 1
-            kept += sum(1 for s in p.process_trace(tr) if s.name == "db.query")
+def _sampled_run(rate, traces=400, **kw):
+    """ids of the traces in which the sampled operation was sent, and the spans sent"""
+    p = _processor(_policy(db={"mode": "sample", "rate": rate}, **kw))
+    kept_traces, spans = set(), []
+    for t in range(traces):
+        out = p.process_trace(_trace(trace_id=1000 + t))
+        q = [s for s in out if s.name == "db.query"]
+        assert len(q) in (0, 6)  # a trace keeps the operation entirely or not at all
+        if q:
+            kept_traces.add(1000 + t)
+            spans.extend(q)
+    return kept_traces, spans
+
+
+def test_sample_is_by_trace_deterministic_and_roughly_the_rate():
+    first, spans = _sampled_run(0.25)
+    assert first == _sampled_run(0.25)[0]
+    assert 0.15 * 400 < len(first) < 0.35 * 400
+    assert all(s._get_numeric_attribute("_dd.budget.rate") == 0.25 for s in spans)
+
+
+def test_sample_weights_scale_the_count_back():
+    kept, spans = _sampled_run(0.25, traces=2000)
+    estimate = sum(1.0 / s._get_numeric_attribute("_dd.budget.rate") for s in spans)
+    assert estimate == pytest.approx(2000 * 6, rel=0.15)
+
+
+def test_a_trace_kept_at_a_low_rate_is_kept_at_every_higher_rate():
+    low, _ = _sampled_run(0.1)
+    mid, _ = _sampled_run(0.25)
+    high, _ = _sampled_run(0.5)
+    assert low <= mid <= high and len(low) < len(mid) < len(high)
+
+
+def test_two_processes_make_the_same_choice_for_a_trace():
+    # the same trace seen by two services, each with its own span ids and its own processor
+    def service(first_span_id):
+        p = _processor(_policy(db={"mode": "sample", "rate": 0.3}))
+        kept = set()
+        for t in range(300):
+            root = _span("web.request", first_span_id, 999, "web", 50, trace_id=5000 + t)
+            root.context.sampling_priority = 1
+            q = [_span("db.query", first_span_id + 1 + i, first_span_id, "db", 2, trace_id=5000 + t) for i in range(3)]
+            if any(s.name == "db.query" for s in p.process_trace([root] + q)):
+                kept.add(5000 + t)
         return kept
 
-    first = run()
-    assert first == run()
-    assert 0.15 * 2400 < first < 0.35 * 2400
+    assert service(10) == service(70000)
+
+
+def test_sampling_is_independent_of_head_sampling():
+    # the head sampler keeps a trace when (trace_id * K) mod 2**64 is under rate * 2**64
+    kept_by_head = [t for t in range(1, 40000) if (t * 1111111111111111111) % 2**64 <= 0.2 * 2**64]
+    under = sum(1 for t in kept_by_head if trace_unit(t) < 0.25)
+    assert under / len(kept_by_head) == pytest.approx(0.25, abs=0.03)
+
+
+def test_a_chunk_with_an_error_is_sent_whole():
+    sink = mock.Mock()
+    trace = _trace()
+    trace[1].error = 1  # the handler failed
+    p = _processor(_policy(db={"mode": "metrics_only"}, dbparse={"mode": "metrics_only"}), sink)
+    out = p.process_trace(trace)
+    assert out is trace and not sink.called
+    assert out[0]._get_str_attribute("_dd.budget.whole") == "error"
+    c = dict(zip(SLOT_NAMES, p.snapshot()[0][("db", "db.query")]))
+    assert c["spans_kept_whole"] == 6 and c["spans_pinned"] == 6  # the planner sees them as not reducible
+
+
+def test_a_slow_request_is_sent_whole_once_the_endpoint_is_known():
+    p = _processor(_policy(db={"mode": "metrics_only"}, dbparse={"mode": "metrics_only"}))
+    for t in range(60):  # warm-up: 50 ms requests
+        assert len(p.process_trace(_trace(trace_id=100 + t))) == 2
+    slow = _trace(trace_id=999)
+    slow[0].duration_ns = int(400e6)
+    out = p.process_trace(slow)
+    assert len(out) == 14 and out[0]._get_str_attribute("_dd.budget.whole") == "slow"
+    assert len(p.process_trace(_trace(trace_id=1000))) == 2  # an ordinary one after it is reduced again
+
+
+def test_whole_chunks_are_limited_per_second():
+    p = _processor(_policy({"max_per_s": 2}, db={"mode": "metrics_only"}, dbparse={"mode": "metrics_only"}))
+    whole = 0
+    with mock.patch("ddtrace.internal.budget.processor.time.monotonic", return_value=1000.0):
+        for t in range(20):
+            trace = _trace(trace_id=300 + t)
+            trace[1].error = 1
+            out = p.process_trace(trace)
+            whole += len(out) == 14
+            assert 1 in {s.span_id for s in out} and 2 in {s.span_id for s in out}  # the error is sent either way
+    assert whole == 4  # two seconds' worth, then the ordinary rules
+
+
+def test_what_was_turned_off_by_hand_stays_off_in_a_whole_chunk():
+    trace = _trace()
+    trace[1].error = 1
+    out = _processor(_policy(db={"mode": "off"})).process_trace(trace)
+    assert not [s for s in out if s.name == "db.query"]
+    assert len([s for s in out if s.name == "db.parse"]) == 6 and not _orphans(out)
+
+
+def test_traces_dropped_by_the_head_sampler_are_not_counted_as_cost():
+    p = _processor(_policy(db={"mode": "collapse"}))
+    trace = _trace()
+    trace[0].context.sampling_priority = 0
+    trace[0]._set_attribute("_dd.top_level", 1)
+    assert p.process_trace(trace) is trace
+    counters, req = p.snapshot()
+    assert counters == {}
+    assert req[("svc", "web.request")][0] == 1  # the request itself is still counted
 
 
 def test_traces_that_are_not_sent_are_left_alone():
@@ -161,6 +284,170 @@ def test_partial_flush_chunks_are_left_alone():
     assert p.process_trace(trace) is trace
 
 
+def test_later_chunks_of_a_trace_flushed_in_parts_are_left_alone():
+    p = _processor(_policy(db={"mode": "metrics_only"}))
+    first = _trace(trace_id=31)
+    first[0]._set_attribute("_dd.py.partial_flush", len(first))
+    assert p.process_trace(first) is first
+    last = _trace(trace_id=31)  # the final part carries no marker
+    assert p.process_trace(last) is last
+    other = _trace(trace_id=32)
+    assert len(p.process_trace(other)) < len(other)
+
+
+def test_a_manual_keep_is_sent_whole():
+    trace = _trace()
+    trace[0].context.sampling_priority = 2
+    trace[0].context._meta["_dd.p.dm"] = "-4"
+    assert _processor(_policy(db={"mode": "metrics_only"})).process_trace(trace) is trace
+
+
+def test_a_keep_made_by_a_sampling_rule_is_reduced_like_any_sampled_trace():
+    trace = _trace()
+    trace[0].context.sampling_priority = 2
+    trace[0].context._meta["_dd.p.dm"] = "-3"
+    assert len(_processor(_policy(db={"mode": "metrics_only"})).process_trace(trace)) < len(trace)
+
+
+def test_otlp_export_is_left_alone():
+    p = _processor(_policy(db={"mode": "metrics_only"}))
+    p.otlp_export = True
+    trace = _trace()
+    assert p.process_trace(trace) is trace
+
+
+def test_a_span_that_finishes_after_its_parent_was_removed_is_attached_to_what_took_its_place():
+    p = _processor(_policy(db={"mode": "metrics_only"}))
+    out = p.process_trace(_trace(trace_id=41))
+    assert 12 not in {s.span_id for s in out}
+    late = _span("task.run", 500, 12, "task", trace_id=41)  # its parent, db.query 12, was removed
+    late.context.sampling_priority = 1
+    p.process_trace([late])
+    assert late.parent_id == 2  # web.handler, the kept ancestor of the removed query
+
+
+def _floor_ids(share, n=4000):
+    ids = range(1, n)
+    return [i for i in ids if trace_unit(i) < share], [i for i in ids if trace_unit(i) >= share]
+
+
+def test_a_share_of_traces_is_sent_whole_in_every_mode():
+    inside, outside = _floor_ids(0.05)
+    assert 0.03 < len(inside) / 4000 < 0.07
+    doc = {
+        "version": "v1",
+        "whole_trace_share": 0.05,
+        "integrations": {
+            "db": {"mode": "metrics_only"},
+            "dbparse": {"mode": "collapse"},
+            "web": {"mode": "sample", "rate": 0.5},
+        },
+    }
+    p = _processor(Policy.from_dict(doc))
+    trace = _trace(trace_id=inside[0])
+    out = p.process_trace(trace)
+    assert len(out) == len(trace)
+    assert out[0]._get_str_attribute("_dd.budget.whole") == "share"
+    # every span that the rules would have removed says at what rate it was sent
+    assert {s._get_numeric_attribute("_dd.budget.rate") for s in out if s.name == "db.query"} == {0.05}
+    assert {s._get_numeric_attribute("_dd.budget.rate") for s in out if s.name == "web.handler"} == {0.5}
+    trace = _trace(trace_id=next(i for i in outside if trace_unit(i) > 0.5))
+    out = p.process_trace(trace)
+    assert {s.name for s in out} == {"web.request", "db.parse"}  # each parse has its own parent: nothing to collapse
+    assert not _orphans(out)
+
+
+def test_metrics_only_counts_scale_back_through_the_share():
+    doc = {"version": "v1", "whole_trace_share": 0.05, "integrations": {"db": {"mode": "metrics_only"}}}
+    p = _processor(Policy.from_dict(doc))
+    estimate = 0.0
+    n = 4000
+    for i in range(1, n + 1):
+        for s in p.process_trace(_trace(trace_id=i)):
+            if s.name == "db.query":
+                estimate += 1.0 / s._get_numeric_attribute("_dd.budget.rate")
+    assert estimate == pytest.approx(6 * n, rel=0.2)
+
+
+def test_the_whole_trace_share_holds_for_off_and_for_a_lower_sample_rate():
+    inside, _ = _floor_ids(0.05)
+    for rule in ({"mode": "off"}, {"mode": "sample", "rate": 0.0}):
+        doc = {"version": "v1", "whole_trace_share": 0.05, "integrations": {"db": rule, "dbparse": rule}}
+        trace = _trace(trace_id=inside[0])
+        out = _processor(Policy.from_dict(doc)).process_trace(trace)
+        assert len(out) == len(trace)
+        assert {s._get_numeric_attribute("_dd.budget.rate") for s in out if s.name == "db.query"} == {0.05}
+
+
+def test_a_span_whose_id_was_written_into_a_database_comment_is_kept():
+    trace = _trace()
+    trace[4]._set_attribute("_dd.dbm_trace_injected", "true")
+    out = _processor(_policy(db={"mode": "metrics_only"})).process_trace(trace)
+    assert [s.span_id for s in out if s.name == "db.query"] == [trace[4].span_id]
+
+
+def test_the_memory_of_propagated_spans_holds_only_unfinished_spans_and_fails_towards_keeping():
+    p = _processor(_policy(db={"mode": "metrics_only"}))
+    trace = _trace()
+    p._on_inject(trace[5].context, {})
+    assert 13 in p._propagated
+    assert 13 in {s.span_id for s in p.process_trace(trace)}
+    assert 13 not in p._propagated  # forgotten once its chunk was handled
+    # when more spans are in flight than can be remembered, spans started before that moment are all kept
+    p._propagated._size = 2
+    started_before = _trace(trace_id=8)
+    for i in (901, 902, 903):
+        assert not p._pin_started_before_ns
+        p._on_inject(mock.Mock(span_id=i), {})
+    assert p._pin_started_before_ns
+    assert len(p.process_trace(started_before)) == len(started_before)
+    assert len(p.process_trace(_trace(trace_id=9))) < len(started_before)  # spans started afterwards follow the rules
+
+
+def test_an_endpoint_that_turns_slow_and_stays_slow_keeps_qualifying():
+    p = _processor(_policy(db={"mode": "metrics_only"}, keep_whole={"errors": False, "max_per_s": 1e9}))
+
+    def request(i, ms):
+        t = _trace(trace_id=1000 + i)
+        t[0].duration_ns = int(ms * 1e6)
+        return p.process_trace(t)
+
+    for i in range(60):
+        request(i, 50)
+    whole = sum(1 for i in range(200) if len(request(100 + i, 200)) == 14)
+    assert whole == 200  # four times slower for 200 requests in a row: all sent whole
+
+
+def test_self_time_is_counted_per_operation():
+    p = _processor(None)
+    p.observe = True
+    p.process_trace(_trace())
+    counters, _ = p.snapshot()
+    slot = SLOT_NAMES.index("self_ns")
+    assert counters[("web", "web.request")][slot] == int(10e6)  # 50 ms less the 40 ms handler
+    assert counters[("db", "db.query")][slot] == 6 * int(1e6)  # 2 ms less the 1 ms parse, six times
+
+
+def test_outliers_are_counted_before_any_policy_is_set():
+    p = _processor(None)
+    p.observe = True
+    p.process_trace(_trace(extra=[_span("db.query", 77, 2, "db", 900, resource="select slow")]))
+    counters, _ = p.snapshot()
+    assert counters[("db", "db.query")][SLOT_NAMES.index("outliers")] == 1
+
+
+def test_the_number_of_counted_operations_is_bounded():
+    p = _processor(None)
+    p.observe = True
+    for i in range(2100):
+        s = _span("job.%d" % i, 1, 0, "jobs")
+        s.context.sampling_priority = 1
+        p.process_trace([s])
+    counters, _ = p.snapshot()
+    assert len(counters) <= 2001
+    assert counters[("other", "other")][0] == 100
+
+
 def test_counters_describe_what_was_seen_before_reduction():
     p = _processor(_policy(db={"mode": "collapse"}))
     p.process_trace(_trace())
@@ -178,6 +465,7 @@ def test_policy_validation():
         {"version": "a", "integrations": {"db": {"mode": "wat"}}},
         {"version": "a", "integrations": {"db": {"mode": "sample", "rate": 2}}},
         {"version": "a", "outlier_ms": {"db": -1}},
+        {"version": "a", "keep_whole": {"max_per_s": -1}},
     ):
         with pytest.raises(ValueError):
             Policy.from_dict(bad)
@@ -266,3 +554,17 @@ def test_apply_state_is_reported_to_the_rc_client():
         product.report_rc_state([_payload({"lib_config": {"tracing_budget": {"version": "x"}}}), _payload(None)])
     native.set_config_state.assert_called_once_with("datadog/2/APM_TRACING/budget-1/config", "boom")
     product._state.update(state="none", error="")
+
+
+def test_removed_spans_pass_the_same_runtime_identity_check_as_their_chunk():
+    span = _span("db.query", 10, 2, "db")
+    span._set_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY, 2)
+    aggregator = mock.Mock()
+    aggregator._runtime_identity = (3, "runtime-id")
+    SpanAggregator._write_removed_spans(aggregator, [span])
+    aggregator._write_if_identity_generation_is_current.assert_called_once_with(2, [span])
+    aggregator.writer.write.assert_not_called()
+
+    aggregator._runtime_identity = None
+    SpanAggregator._write_removed_spans(aggregator, [span])
+    aggregator.writer.write.assert_called_once_with([span])

@@ -7,14 +7,18 @@ Libdatadog has no product or capability bit of its own for this key yet, so none
 Reporting: per-integration counters as ``tracers`` telemetry metrics named ``budget.*``, and the policy
 version and apply state as the ``budget.policy`` gauge.
 """
+
+import time
 import typing as t
 
+from ddtrace.internal import agent
 from ddtrace.internal import core
 from ddtrace.internal.budget.policy import Policy
 from ddtrace.internal.budget.processor import SLOT_NAMES
 from ddtrace.internal.budget.processor import get_processor
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.periodic import PeriodicService
+from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings.budget import config as budget_config
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
@@ -67,13 +71,45 @@ def report_rc_state(payloads: t.Sequence[t.Any]) -> None:
             native.set_config_state(p.path, _state["error"] or None)
 
 
+_STATS_CHECK_S = 60.0
+
+
+def stats_are_client_side() -> bool:
+    """Whether a span removed here is still counted: this process computes trace stats, and the agent it talks to
+    says it accepts client-computed stats and client-side drops. Anything else (an older agent, no agent, an agent
+    that cannot be reached) means the agent would count only what it receives, so nothing may be removed.
+    """
+    from ddtrace.internal.settings._config import config
+
+    if not config._trace_compute_stats:
+        return False
+    try:
+        info = agent.info()
+    except Exception:
+        return False
+    return bool(info and info.get("client_drop_p0s"))
+
+
 class BudgetReporter(PeriodicService):
     def __init__(self, interval: float) -> None:
         super().__init__(interval=interval)
         self._last: dict[t.Any, list[int]] = {}
         self._last_req: dict[t.Any, list[int]] = {}
+        self._stats_checked = 0.0
 
     def periodic(self) -> None:
+        now = time.monotonic()
+        if not self._stats_checked or now - self._stats_checked >= _STATS_CHECK_S:
+            self._stats_checked = now
+            ok = stats_are_client_side()
+            processor = get_processor()
+            if ok != processor.client_side_stats:
+                processor.client_side_stats = ok
+                if not ok:
+                    log.warning(
+                        "tracing budget is observe-only: client-side stats are off or the agent does not accept "
+                        "them, so removing spans would change request metrics"
+                    )
         try:
             self.report()
         except Exception:
@@ -97,8 +133,11 @@ class BudgetReporter(PeriodicService):
                 if vals[i] != prev[i]:
                     tw.add_count_metric(ns, metric, vals[i] - prev[i], tags)
             self._last_req[(service, name)] = vals
+        state = _state["state"]
+        if state == "applied" and not get_processor().client_side_stats:
+            state = "observe_only"  # a policy is set but nothing is removed
         tw.add_gauge_metric(
-            ns, "budget.policy", 1, (("version", _state["version"]), ("state", _state["state"]), ("error", _state["error"]))
+            ns, "budget.policy", 1, (("version", _state["version"]), ("state", state), ("error", _state["error"]))
         )
 
 
@@ -112,16 +151,11 @@ def enabled() -> bool:
 
 def start() -> None:
     global _reporter
-    from ddtrace.internal.settings._config import config
-
     processor = get_processor()
     processor.observe = True
-    processor.client_side_stats = bool(config._trace_compute_stats)
-    if not processor.client_side_stats:
-        log.warning(
-            "tracing budget is observe-only: client-side stats are off (DD_TRACE_STATS_COMPUTATION_ENABLED), so "
-            "removing spans would change request metrics"
-        )
+    # nothing is removed until the reporter has confirmed, and keeps confirming, that removed spans are counted
+    processor.client_side_stats = False
+    processor.otlp_export = bool(agent_config.trace_otlp_export_enabled)
     _reporter = BudgetReporter(budget_config.report_interval)
     _reporter.start()
 

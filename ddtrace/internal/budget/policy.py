@@ -18,10 +18,14 @@ class Rule:
     """What to do with the spans of one integration (or one operation of it) that are not pinned.
 
     full          send every span
-    sample        send a deterministic ``rate`` share of spans (hash of trace and span id)
+    sample        send the operation's spans in a ``rate`` share of traces, chosen by a hash of the trace id alone, so
+                  every process makes the same choice for a trace and a lower rate keeps a subset of a higher one;
+                  each span sent carries the rate so counts can be scaled back
     collapse      per parent and resource, send the first span as an exemplar carrying the group's count,
                   total and longest duration, and drop its siblings
-    metrics_only  send no span; request, error and latency stats still include it
+    metrics_only  send no span. If the span is one that client-side stats count (a service entry span or a
+                  measured span) the request, error and latency stats still include it; any other span had no
+                  such stats to begin with and leaves nothing behind
     off           send no span and leave it out of client-side stats
     """
 
@@ -34,12 +38,36 @@ FULL_RULE = Rule()
 
 
 @dataclass(frozen=True)
+class KeepWhole:
+    """Local late decision: send a finished chunk untouched when it holds evidence that the request went wrong.
+
+    errors     the chunk contains an error span
+    slow       the chunk's entry span ran longer than 1.5 times this process's running 99th percentile for that
+               endpoint
+    max_per_s  ceiling on chunks kept this way per second and process, so an incident cannot spend without limit;
+               above it the ordinary rules apply (error and outlier spans are still always sent)
+    """
+
+    errors: bool = True
+    slow: bool = True
+    max_per_s: float = 5.0
+
+
+KEEP_WHOLE = KeepWhole()
+
+
+@dataclass(frozen=True)
 class Policy:
     version: str
     default: Rule = FULL_RULE
     integrations: dict[str, Rule] = field(default_factory=dict)
     operations: dict[tuple[str, str], Rule] = field(default_factory=dict)
     outlier_ms: dict[str, float] = field(default_factory=dict)  # per integration, "*" is the default
+    keep_whole: KeepWhole = KEEP_WHOLE
+    # Share of traces, chosen by the trace id alone, in which no rule removes anything, whatever its mode. These
+    # traces are complete in every service that has the policy, and the share is a known rate to scale counts
+    # back by for every mode.
+    whole_trace_share: float = 0.0
 
     def rule_for(self, component: str, name: str) -> Rule:
         return self.operations.get((component, name)) or self.integrations.get(component) or self.default
@@ -79,7 +107,22 @@ class Policy:
         outliers = doc.get("outlier_ms") or {}
         if not isinstance(outliers, dict) or not all(isinstance(v, (int, float)) and v >= 0 for v in outliers.values()):
             raise ValueError("outlier_ms must map integration names to non-negative numbers")
+        kw = doc.get("keep_whole")
+        if kw is None:
+            keep_whole = KEEP_WHOLE
+        else:
+            if not isinstance(kw, dict):
+                raise ValueError("keep_whole must be an object")
+            per_s = kw.get("max_per_s", KEEP_WHOLE.max_per_s)
+            if not isinstance(per_s, (int, float)) or isinstance(per_s, bool) or per_s < 0:
+                raise ValueError("keep_whole.max_per_s must be a non-negative number")
+            keep_whole = KeepWhole(bool(kw.get("errors", True)), bool(kw.get("slow", True)), float(per_s))
+        share = doc.get("whole_trace_share", 0.0)
+        if not isinstance(share, (int, float)) or isinstance(share, bool) or not 0.0 <= share <= 1.0:
+            raise ValueError("whole_trace_share must be between 0 and 1")
         return cls(
+            whole_trace_share=float(share),
+            keep_whole=keep_whole,
             version=version,
             default=rule(doc.get("default") or {}, "default"),
             integrations=integrations,

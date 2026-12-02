@@ -607,7 +607,13 @@ class SpanAggregator(SpanProcessor):
                 self._write_if_identity_generation_is_current(identity_generation, spans)
 
     def _write_removed_spans(self, spans: list[Span]) -> None:
-        self.writer.write(spans)
+        if self._runtime_identity is None:
+            self.writer.write(spans)
+            return
+        # MicroVM only: removed spans pass the same identity check as the chunk they were taken from.
+        generation = spans[0]._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY)
+        if generation is not None:
+            self._write_if_identity_generation_is_current(generation, spans)
 
     def _agent_response_callback(self, resp: AgentResponse) -> None:
         """Handle the response from the agent.
