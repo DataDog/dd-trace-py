@@ -77,6 +77,67 @@ semantic conventions:
   overridden and reported through logs and telemetry.
 
 
+Execution context semantics
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With ``DD_TRACE_OTEL_SEMANTICS_ENABLED=true``, the tracing bridge stores the complete
+OpenTelemetry Context. Attaching and detaching a Context restores execution values,
+baggage, and the previous active span. An empty Context masks an active span, and
+baggage can be carried without a span.
+
+Creating a span does not activate it. Ending an OpenTelemetry span does not leave
+its scope: the ended span remains current until detach and can still parent later
+work. Native child spans share the active OpenTelemetry trace and restore its scope
+when they finish.
+
+This context model uses the default Datadog context provider. Custom providers keep
+their own lifecycle behavior. OpenTelemetry baggage updates are scoped snapshots;
+direct mutations through native baggage APIs are not reconciled into an already
+attached OpenTelemetry Context. Configure the setting before initializing the bridge.
+When the setting is unset or false, the existing context behavior is retained.
+
+These rules follow the `OpenTelemetry Context specification
+<https://github.com/open-telemetry/opentelemetry-specification/blob/v1.63.0/specification/context/README.md>`_
+and the separation of span lifetime and activation in the `OpenTelemetry Trace API
+<https://github.com/open-telemetry/opentelemetry-specification/blob/v1.63.0/specification/trace/api.md#end>`_.
+They are a starting point for alignment; integration coverage and lifecycle exceptions
+must be evaluated separately.
+
+HTTP execution scopes
+^^^^^^^^^^^^^^^^^^^^^
+
+With the same setting enabled, ASGI HTTP requests, WSGI requests, and immediately
+completed shared web-framework events save the caller before header extraction.
+A fresh request uses a valid extracted parent, or starts a new root when headers
+are absent, invalid, or extraction is disabled. This ingress precedence rule is a
+Datadog instrumentation policy; the OpenTelemetry Context API alone does not
+prescribe a universal server-parent selection algorithm.
+
+Nested ASGI middleware and wrappers sharing the same request or typed event object retain the
+server parent. Request cleanup restores the saved caller on success, exceptions,
+and cancellation. For WSGI, returning the response iterable restores the caller;
+the producer advances and closes in a persistent copy of its execution context,
+including scopes spanning yields, while the consumer keeps its own context.
+Response iteration retains the existing span completion owner.
+
+HTTP clients using the shared HTTP subscriber restore the caller after the
+instrumented operation. Propagation still injects the client span rather than its
+parent. This scope rule does not redefine retries, redirects, or response-body
+lifetimes. In HTTPX streaming mode, the existing client span ends when send returns;
+reading the body later runs under the caller's context. The
+`OpenTelemetry HTTP conventions
+<https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/http/http-spans.md#http-client-span-duration>`_
+allow span completion after response headers without including the response body;
+each integration must document its choice.
+
+Deferred server events, including aiohttp and Sanic response callbacks, retain
+their existing activation and completion behavior. Their callbacks can run in a
+different execution context, where an entry token cannot restore the original
+caller. Legacy server handlers outside ASGI and WSGI, such as Django, Pyramid, and
+Tornado, also retain their existing behavior. Messaging, database operations, and
+explicit thread or process handoffs are outside these HTTP scope changes.
+
+
 Metrics
 -------
 

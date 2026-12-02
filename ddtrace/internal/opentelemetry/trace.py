@@ -10,18 +10,20 @@ from typing import cast
 
 from opentelemetry import version
 from opentelemetry.context import Context as OtelContext  # noqa:F401
+from opentelemetry.context import get_current
 from opentelemetry.trace import SpanKind as OtelSpanKind
 from opentelemetry.trace import Tracer as OtelTracer
 from opentelemetry.trace import TracerProvider as OtelTracerProvider
 from opentelemetry.trace import use_span
 from opentelemetry.trace.propagation import get_current_span
-from opentelemetry.trace.span import DEFAULT_TRACE_OPTIONS
 from opentelemetry.trace.span import INVALID_SPAN
 
 from ddtrace.internal import core
 from ddtrace.internal.constants import SPAN_API_OTEL
 from ddtrace.internal.logger import get_logger
-from ddtrace.propagation.http import _TraceContext
+from ddtrace.internal.opentelemetry._context_bridge import _otel_to_dd_span_context as _otel_to_dd_span_context
+from ddtrace.internal.opentelemetry._context_bridge import copy_context_baggage
+from ddtrace.internal.settings._config import config
 
 from .span import Span
 
@@ -55,16 +57,6 @@ class DDActiveTrace(Protocol):
     """Structural stand-in for ddtrace._trace.provider.ActiveTrace (a ddtrace Span or Context), so this module
     does not need to import from the tracing product.
     """
-
-
-def _otel_to_dd_span_context(otel_span: "OtelSpan") -> "DDContext":
-    trace_id, span_id, _, tf, ts, _ = otel_span.get_span_context()
-    if tf is DEFAULT_TRACE_OPTIONS:
-        # If a SpanContext is created with specificing the trace flags field it is set to DEFAULT_TRACE_OPTIONS.
-        # This is analogous to setting SamplingPriority to None. The span will be sampled lazily.
-        tf = None
-    trace_state = ts.to_header()
-    return _TraceContext._get_context(trace_id, span_id, tf, trace_state)
 
 
 class TracerProvider(OtelTracerProvider):
@@ -134,6 +126,8 @@ class Tracer(OtelTracer):
 
         # Create a new Datadog span (not activated), then return a valid OTel span
         dd_span = ddtracer._start_span(name, child_of=dd_active, activate=False, span_api=SPAN_API_OTEL)
+        if config._otel_trace_semantics_enabled:
+            copy_context_baggage(dd_span, context if context is not None else get_current())
 
         if links:
             for link in links:

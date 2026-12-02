@@ -26,6 +26,7 @@ def test_legacy_execution_state_compatibility():
 
     state = os.environ["SEMANTICS_STATE"]
     os.environ.pop("DD_TRACE_OTEL_SEMANTICS_ENABLED", None)
+    modern = state == "true" and os.environ["IMPLEMENTATION"] == "candidate"
     if state != "unset":
         os.environ["DD_TRACE_OTEL_SEMANTICS_ENABLED"] = state
     if os.environ["IMPLEMENTATION"] == "baseline":
@@ -64,7 +65,7 @@ def test_legacy_execution_state_compatibility():
         assert list(response) == [b"ok"]
         response.close()
         assert observed[-1].parent_id == 456
-        assert tracer.current_span() is None
+        assert tracer.current_span() is (caller if modern else None)
         tracer.context_provider.activate(caller)
 
         from opentelemetry import context
@@ -73,12 +74,12 @@ def test_legacy_execution_state_compatibility():
         from ddtrace.opentelemetry import TracerProvider
 
         empty = context.attach(context.Context())
-        assert tracer.current_span() is caller
+        assert tracer.current_span() is (None if modern else caller)
         context.detach(empty)
         b = TracerProvider().get_tracer(__name__).start_span("independent", context=context.Context())
         token = context.attach(trace.set_span_in_context(b))
         context.detach(token)
-        assert tracer.current_span() is b._ddspan
+        assert tracer.current_span() is (caller if modern else b._ddspan)
         b.end()
-        assert tracer.current_span() is None
+        assert tracer.current_span() is (caller if modern else None)
         tracer.context_provider.activate(caller)
