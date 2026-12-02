@@ -144,7 +144,11 @@ def test_strip_html_matches_single_regex(content):
 @pytest.mark.parametrize(
     "regex", [HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE, HTML_TAGS_AND_ENTITIES_REMOVE], ids=["with-comments", "tags"]
 )
-@pytest.mark.parametrize("body", ["<" * 100_000, "<!--" * 25_000], ids=["open-brackets", "open-comments"])
+@pytest.mark.parametrize(
+    "body",
+    ["<" * 100_000, "<!--" * 25_000, "<!--x>" * 16_000],
+    ids=["open-brackets", "open-comments", "open-comments-closed-brackets"],
+)
 def test_html_regexes_take_linear_time(regex, body):
     start = time.perf_counter()
     regex.sub("", body)

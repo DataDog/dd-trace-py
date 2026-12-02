@@ -79,6 +79,17 @@ def test_sql_sensitive_analyzer_does_not_extend_redaction_past_mantissa(dialect,
 
 
 @pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
+def test_sql_sensitive_analyzer_redacts_a_closed_block_comment_then_literals_after_an_unclosed_one(dialect):
+    evidence = Evidence(value="SELECT /* a */ 1 /* '2'", dialect=dialect)
+
+    assert sql_sensitive_analyzer(evidence, None, None) == [
+        {"start": 9, "end": 12},
+        {"start": 15, "end": 16},
+        {"start": 21, "end": 22},
+    ]
+
+
+@pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
 def test_sql_sensitive_analyzer_redacts_literals_after_an_unclosed_block_comment(dialect):
     evidence = Evidence(value="SELECT 1 /* a '2' /* 3", dialect=dialect)
 

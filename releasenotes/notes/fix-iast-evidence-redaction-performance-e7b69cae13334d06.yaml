@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    Code Security (IAST): Improves the performance of SQL injection and command injection evidence redaction.
