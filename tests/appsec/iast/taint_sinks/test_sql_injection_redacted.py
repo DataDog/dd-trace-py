@@ -3,6 +3,8 @@ import time
 
 import pytest
 
+from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import _mysql_escaped_matches
+from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import _union_ranges
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import patterns
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import sql_sensitive_analyzer
 from ddtrace.appsec._iast._report_types import Evidence
@@ -121,13 +123,21 @@ def test_sql_patterns_take_linear_time_on_their_own(dialect):
 @pytest.mark.parametrize(
     ("dialect", "first", "second"),
     [
-        (DBAPI_MYSQL, r"'a\'b'", r"'c''d\\'"),
-        (DBAPI_MYSQL, r'"a\"b"', r'"c""d\\"'),
+        (DBAPI_MYSQL, r"'a\\b'", "'c''d'"),
+        (DBAPI_MYSQL, '"ab"', '"c""d"'),
         (DBAPI_SQLITE, r"'a\'", "'b''c'"),
         (DBAPI_SQLITE, r'"a\"', '"b""c"'),
     ],
 )
-def test_sql_sensitive_analyzer_quoted_literals(dialect: str, first: str, second: str) -> None:
+def test_sql_sensitive_analyzer_quoted_literals(
+    dialect: str, first: str, second: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_scan(_value: str) -> None:
+        pytest.fail("These literals require only the ordinary quoting rules")
+
+    monkeypatch.setattr(
+        "ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer._mysql_escaped_matches", unexpected_scan
+    )
     query = f"SELECT {first}, {second}"
     evidence = Evidence(value=query, dialect=dialect)
     unused = re.compile("")
@@ -135,6 +145,38 @@ def test_sql_sensitive_analyzer_quoted_literals(dialect: str, first: str, second
     assert sql_sensitive_analyzer(evidence, unused, unused) == [
         {"start": query.index(first) + 1, "end": query.index(first) + len(first) - 1},
         {"start": query.index(second) + 1, "end": query.index(second) + len(second) - 1},
+    ]
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_sql_sensitive_analyzer_mysql_quote_modes(quote: str) -> None:
+    value = r"'a\'b', 'c', 'd\'e'".replace("'", quote)
+    unused = re.compile("")
+
+    # With backslash escapes, the centers are a\'b, c and d\'e. Without them, both separators
+    # are inside quoted tokens. Neither interpretation alone covers all five ranges.
+    assert sql_sensitive_analyzer(Evidence(value=value, dialect=DBAPI_MYSQL), unused, unused) == [
+        {"start": 1, "end": 5},
+        {"start": 6, "end": 8},
+        {"start": 9, "end": 10},
+        {"start": 11, "end": 13},
+        {"start": 14, "end": 18},
+    ]
+
+
+def test_sql_sensitive_analyzer_mysql_unclosed_quote() -> None:
+    value = '\' 12 "blue"'
+    assert [match.span() for match in _mysql_escaped_matches(value)] == [(2, 4), (5, 11)]
+
+
+def test_sql_sensitive_analyzer_range_union_keeps_touching_ranges() -> None:
+    left = iter([{"start": 1, "end": 1}, {"start": 2, "end": 5}, {"start": 9, "end": 11}])
+    right = iter([{"start": 1, "end": 1}, {"start": 5, "end": 7}, {"start": 8, "end": 10}])
+    assert list(_union_ranges(left, right)) == [
+        {"start": 1, "end": 1},
+        {"start": 2, "end": 5},
+        {"start": 5, "end": 7},
+        {"start": 8, "end": 11},
     ]
 
 
