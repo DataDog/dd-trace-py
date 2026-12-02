@@ -32,10 +32,9 @@ class PythonDetector:
 
         # This pattern matches:
         # - Starts with an optional directory (anything before the last '/' or '')
-        # - Ends with the expected command name, possibly followed by a version
-        # - Ensures that it does not end with .py
+        # - Ends with the expected command name, possibly followed by a version, so never with .py
         # - Match /python, /python3, /python3.7, etc.
-        self.pattern = re.compile(r"(^|/)(?!.*\.py$)(" + re.escape("python") + r"(\d+(\.\d+)?)?$)")
+        self.pattern = re.compile(r"(^|/)(" + re.escape("python") + r"(\d+(\.\d+)?)?$)")
 
     def detect(self, args: list[str], skip_args_preceded_by_flags=True) -> Optional[ServiceMetadata]:
         """
