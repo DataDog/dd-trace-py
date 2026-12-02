@@ -1362,13 +1362,8 @@ def _returncode_after_sigterm_while_holding(python_process: PythonProcess, lock:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
-# Known bug: the SIGTERM handler's stop() blocks on the non-reentrant _service_lock, which the interrupted main thread
-# may already hold, for example while an import hook starts a collector after `import torch`. The process then hangs
-# on SIGTERM until it is killed, and the final profile is never flushed.
-# When fixed, remove this comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the service lock")
 def test_sigterm_terminates_while_main_thread_holds_service_lock(python_process: PythonProcess) -> None:
-    """SIGTERM must terminate the process while the main thread holds the service lock."""
     returncode = _returncode_after_sigterm_while_holding(python_process, "prof._profiler._service_lock")
     if returncode is None:
         pytest.xfail("the process was still running 5 s after SIGTERM while holding the service lock")
