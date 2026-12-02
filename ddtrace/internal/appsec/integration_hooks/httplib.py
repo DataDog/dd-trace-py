@@ -33,7 +33,9 @@ def _wrap_request(
 def listen() -> None:
     global _wrapped
 
-    if _wrapped:
+    # _load_modules is False only when AppSec can't be enabled in this process, even by remote
+    # configuration, so the per-call check could never pass and the wrapper would only add overhead.
+    if _wrapped or not asm_config._load_modules:
         return
     _w(httplib, "HTTPConnection.request", _wrap_request)
     _wrapped = True
