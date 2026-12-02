@@ -1275,13 +1275,8 @@ def test_stop_keeps_tracemalloc_tracing() -> None:
     os._exit(0 if traced >= 200 * len(objects) else 78)  # skip finalization, which would reinstall memalloc's hooks
 
 
-# Known bug: memalloc_start() saves whatever allocator is installed as the one to call, even its own hook after
-# tracemalloc reinstalled it. The next allocation then recurses until the stack overflows (SIGSEGV), and the next free
-# loops forever with the GIL held, hanging every thread in the process.
-# When fixed, remove this comment and the marker, and make the xfails below fail the test.
 @pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.start() saves its own hooks and recurses")
 def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(python_process: PythonProcess) -> None:
-    """Restarting memalloc after tracemalloc reinstalled its stopped hooks must leave a working process."""
     code = (
         "import tracemalloc\n"
         "from ddtrace.profiling.collector import _memalloc\n"
