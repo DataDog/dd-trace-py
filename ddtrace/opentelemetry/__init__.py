@@ -77,6 +77,26 @@ semantic conventions:
   overridden and reported through logs and telemetry.
 
 
+Execution context semantics
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+With ``DD_TRACE_OTEL_SEMANTICS_ENABLED=true``, the tracing bridge stores the complete
+OpenTelemetry Context. Attaching and detaching a Context restores execution values,
+baggage, and the previous active span. An empty Context masks an active span, and
+baggage can be carried without a span.
+
+Creating a span does not activate it. Ending an OpenTelemetry span does not leave
+its scope: the ended span remains current until detach and can still parent later
+work. Native child spans share the active OpenTelemetry trace and restore its scope
+when they finish.
+
+This context model uses the default Datadog context provider. Custom providers keep
+their own lifecycle behavior. OpenTelemetry baggage updates are scoped snapshots;
+direct mutations through native baggage APIs are not reconciled into an already
+attached OpenTelemetry Context. Configure the setting before initializing the bridge.
+When the setting is unset or false, the existing context behavior is retained.
+
+
 Metrics
 -------
 
