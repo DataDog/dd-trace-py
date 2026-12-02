@@ -1098,94 +1098,11 @@ def test_span_api_invalid_utf8_falls_back_to_empty_string(invalid_bytes):
 
 
 # =============================================================================
-# meta_struct API tests
+# Encoded meta_struct tests
 # =============================================================================
-
-
-def test_meta_struct_initially_empty():
-    """A new Span has no meta_struct entries."""
-    span = Span("test")
-    assert not span._has_meta_structs()
-    assert span._get_meta_structs() == {}
-
-
-def test_set_and_get_struct_tag():
-    """_set_struct_tag stores a value retrievable by _get_struct_tag."""
-    span = Span("test")
-    value = {"a": 1, "b": "hello"}
-    span._set_struct_tag("mykey", value)
-    assert span._get_struct_tag("mykey") == value
-
-
-def test_get_struct_tag_missing_key_returns_none():
-    """_get_struct_tag returns None for a key that was never set."""
-    span = Span("test")
-    assert span._get_struct_tag("nosuchkey") is None
-
-
-def test_has_meta_structs_true_after_set():
-    """_has_meta_structs returns True once a value is set."""
-    span = Span("test")
-    assert not span._has_meta_structs()
-    span._set_struct_tag("k", {"x": 1})
-    assert span._has_meta_structs()
-
-
-def test_get_meta_structs_returns_all_entries():
-    """_get_meta_structs returns a dict of all set entries."""
-    span = Span("test")
-    span._set_struct_tag("k1", {"a": 1})
-    span._set_struct_tag("k2", {"b": 2})
-    result = span._get_meta_structs()
-    assert result == {"k1": {"a": 1}, "k2": {"b": 2}}
-
-
-def test_set_struct_tag_overwrites_existing_key():
-    """Setting a key twice keeps the latest value."""
-    span = Span("test")
-    span._set_struct_tag("k", {"v": 1})
-    span._set_struct_tag("k", {"v": 2})
-    assert span._get_struct_tag("k") == {"v": 2}
-    assert len(span._get_meta_structs()) == 1
-
-
-def test_remove_struct_tag_returns_value_and_deletes():
-    """_remove_struct_tag returns the stored value and removes the key."""
-    span = Span("test")
-    span._set_struct_tag("k", {"data": 42})
-    removed = span._remove_struct_tag("k")
-    assert removed == {"data": 42}
-    assert span._get_struct_tag("k") is None
-    assert not span._has_meta_structs()
-
-
-def test_remove_struct_tag_missing_key_returns_none():
-    """_remove_struct_tag returns None when the key does not exist."""
-    span = Span("test")
-    assert span._remove_struct_tag("nosuchkey") is None
-
-
-def test_meta_struct_lazy_init():
-    """meta_struct storage is not allocated until first write."""
-    span = Span("test")
-    assert span._meta_struct is None
-    # Reads on an uninitialised meta_struct should not raise
-    assert span._get_struct_tag("k") is None
-    assert not span._has_meta_structs()
-    assert span._get_meta_structs() == {}
-    assert span._remove_struct_tag("k") is None
-    # First write triggers allocation
-    span._set_struct_tag("k", {"v": 1})
-    assert span._get_struct_tag("k") == {"v": 1}
-
-
-def test_get_struct_tag_returns_the_live_dict():
-    """Callers edit the nested dict in place, and the edit is what the aggregator later encodes."""
-    span = Span("test")
-    span._set_struct_tag("k", {"v": 1})
-    span._get_struct_tag("k")["v"] = 2
-    span._get_meta_structs()["k"]["w"] = 3
-    assert span._get_struct_tag("k") == {"v": 2, "w": 3}
+#
+# The live struct-tag dicts belong to Span (see test_span.py). The native span
+# only holds their msgpack encoding.
 
 
 def test_encoded_struct_tags_start_empty_and_round_trip():
@@ -1219,14 +1136,6 @@ def test_set_encoded_struct_tag_rejects_non_bytes(key, value):
     with pytest.raises(TypeError):
         span._set_encoded_struct_tag(key, value)
     assert not span._has_encoded_struct_tags()
-
-
-def test_span_repr_metastruct():
-    """Span __repr__ includes meta_struct key names."""
-    span = Span("span_test")
-    assert "metastruct={}" in repr(span)
-    span._set_struct_tag("key1", {"a": 1, "b": 2})
-    assert "metastruct={'key1': dict_keys(['a', 'b'])}" in repr(span)
 
 
 # =============================================================================
@@ -1348,8 +1257,6 @@ def test_full_span_meta_struct_cycle_is_collectable():
     """
     import gc
     import weakref
-
-    from ddtrace._trace.span import Span
 
     refs: list[weakref.ReferenceType] = []
     gc_was_enabled = gc.isenabled()
