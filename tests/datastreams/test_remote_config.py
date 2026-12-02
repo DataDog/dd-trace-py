@@ -1,6 +1,6 @@
 """Remote-config enable/disable of classic DSM.
 
-Drives ``ddtrace._trace.product.apm_tracing_rc`` with synthetic merged
+Drives ``ddtrace.internal.datastreams.product.apm_tracing_rc`` with synthetic merged
 lib_config payloads (the view the APMTracingCallback dispatches on the
 ``apm-tracing.rc`` event) and asserts the runtime behavior: processor
 lifecycle, kafka hook recording and pathway header injection, the startup
@@ -19,8 +19,6 @@ from types import ModuleType
 import pytest
 
 import ddtrace
-from ddtrace._trace.product import APMCapabilities
-from ddtrace._trace.product import apm_tracing_rc
 from ddtrace.internal import core
 from ddtrace.internal import datastreams
 from ddtrace.internal import forksafe
@@ -33,7 +31,12 @@ from ddtrace.internal.datastreams import kombu as kombu_dsm
 from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DataStreamsCtx
+from ddtrace.internal.datastreams.product import APMCapabilities
+from ddtrace.internal.datastreams.product import apm_tracing_rc
 from ddtrace.internal.native import RemoteConfigCapabilities
+from ddtrace.internal.remoteconfig import ConfigMetadata
+from ddtrace.internal.remoteconfig import Payload
+from ddtrace.internal.remoteconfig.products.apm_tracing import APMTracingCallback
 from ddtrace.internal.service import ServiceStatus
 from ddtrace.internal.settings._config import config
 from tests.datastreams.utils import all_pathway_stat_keys
@@ -164,7 +167,7 @@ import sys
 
 import confluent_kafka  # noqa: F401
 
-from ddtrace._trace.product import apm_tracing_rc
+from ddtrace.internal.datastreams.product import apm_tracing_rc
 from ddtrace.internal import core
 from ddtrace.internal.settings._config import config
 
@@ -191,7 +194,7 @@ def test_dsm_enable_does_not_import_messaging_clients(run_python_code_in_subproc
 import os
 import sys
 
-from ddtrace._trace.product import apm_tracing_rc
+from ddtrace.internal.datastreams.product import apm_tracing_rc
 from ddtrace.internal import datastreams
 from ddtrace.internal.settings._config import config
 
@@ -234,7 +237,7 @@ def test_rc_repeated_enables_register_client_hooks_once(run_python_code_in_subpr
     code = """
 import sys
 
-from ddtrace._trace.product import apm_tracing_rc
+from ddtrace.internal.datastreams.product import apm_tracing_rc
 from ddtrace.internal import datastreams
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings._config import config
@@ -922,7 +925,7 @@ def test_sigterm_after_rc_reenable_shuts_down_the_reused_processor_once(run_pyth
 import os
 import signal
 
-from ddtrace._trace.product import apm_tracing_rc
+from ddtrace.internal.datastreams.product import apm_tracing_rc
 from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.datastreams.processor import DataStreamsProcessor
 from ddtrace.internal.settings._config import config
@@ -1010,8 +1013,8 @@ def test_startup_env_var_matrix(DD_DATA_STREAMS_ENABLED, _DD_TEST_RC_DATA_STREAM
     # The parametrize names are delivered to this subprocess as env vars.
     import os
 
-    from ddtrace._trace.product import apm_tracing_rc
     from ddtrace.internal import datastreams
+    from ddtrace.internal.datastreams.product import apm_tracing_rc
     from ddtrace.internal.settings._config import config
 
     startup_value = {"true": True, "false": False}.get(os.environ.get("DD_DATA_STREAMS_ENABLED"), False)
@@ -1059,7 +1062,7 @@ import time
 
 import ddtrace
 
-from ddtrace._trace.product import apm_tracing_rc
+from ddtrace.internal.datastreams.product import apm_tracing_rc
 from ddtrace.internal import datastreams
 from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.settings._config import config
@@ -1166,7 +1169,6 @@ def test_apm_tracing_callback_end_to_end_enables_dsm():
     # the chain the remote config poller drives in production.
     from ddtrace.internal.core.event_hub import on
     from ddtrace.internal.core.event_hub import reset as reset_listener
-    from ddtrace.internal.remoteconfig.products.apm_tracing import APMTracingCallback
     from tests.utils import remote_config_build_payload as build_payload
 
     on("apm-tracing.rc", apm_tracing_rc, "test-dsm-remote-config")
@@ -1210,3 +1212,74 @@ def test_data_streams_enabled_accepts_bools_and_true_false_strings(value, expect
     assert config._config["_data_streams_enabled"].source() == "remote_config"
     assert config._data_streams_enabled is expected_enabled
     assert (data_streams_processor() is not None) is expected_enabled
+
+
+# -- data_streams_enabled targeting ---------------------------------------------
+
+
+def _record(config_id, lib_config, service_target=None):
+    content = {"service_target": service_target or {"service": "*", "env": "*"}, "lib_config": lib_config}
+    return Payload(
+        ConfigMetadata(id=config_id, product_name="APM_TRACING", sha256_hash=None, length=None, tuf_version=1),
+        f"datadog/2/APM_TRACING/{config_id}/config",
+        content,
+    )
+
+
+def test_data_streams_enabled_other_service_override_ignored(monkeypatch):
+    monkeypatch.setattr(ddtrace.config, "service", "my-service")
+
+    chained_config = APMTracingCallback()._process_payloads(
+        [_record("a", {"data_streams_enabled": True}, {"service": "other-service", "env": "*"})]
+    )
+
+    assert dict(chained_config) == {}
+
+
+def test_data_streams_enabled_other_env_override_ignored(monkeypatch):
+    monkeypatch.setattr(ddtrace.config, "service", "my-service")
+    monkeypatch.setattr(ddtrace.config, "env", "my-env")
+
+    chained_config = APMTracingCallback()._process_payloads(
+        [_record("a", {"data_streams_enabled": True}, {"service": "*", "env": "other-env"})]
+    )
+
+    assert dict(chained_config) == {}
+
+
+@pytest.mark.parametrize(
+    "records,expected",
+    [
+        pytest.param(
+            [
+                ("env-only", False, {"service": "*", "env": "my-env"}),
+                ("svc-env", True, {"service": "my-service", "env": "my-env"}),
+            ],
+            True,
+            id="service_env_over_env",
+        ),
+        # A service-only record (key 4) outranks an env-only one (key 2).
+        pytest.param(
+            [
+                ("env-only", False, {"service": "*", "env": "my-env"}),
+                ("svc-only", True, {"service": "my-service", "env": "*"}),
+            ],
+            True,
+            id="service_over_env",
+        ),
+        pytest.param(
+            [("wildcard", True, None), ("env-only", False, {"service": "*", "env": "my-env"})],
+            False,
+            id="env_over_wildcard",
+        ),
+    ],
+)
+def test_data_streams_enabled_precedence(monkeypatch, records, expected):
+    monkeypatch.setattr(ddtrace.config, "service", "my-service")
+    monkeypatch.setattr(ddtrace.config, "env", "my-env")
+
+    chained_config = APMTracingCallback()._process_payloads(
+        [_record(config_id, {"data_streams_enabled": value}, target) for config_id, value, target in records]
+    )
+
+    assert chained_config["data_streams_enabled"] is expected
