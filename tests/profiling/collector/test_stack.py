@@ -406,7 +406,6 @@ def test_stack_locations(tmp_path: Path) -> None:
 )
 @pytest.mark.subprocess()
 def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
-    """A function whose code object reuses a freed code object's address must be sampled under its own name."""
     import gc
     import os
     from pathlib import Path
