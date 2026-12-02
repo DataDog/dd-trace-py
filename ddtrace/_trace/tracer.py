@@ -379,7 +379,7 @@ class Tracer:
             config._tracing_enabled = self.enabled = True
 
         if compute_stats_enabled is not None:
-            config._trace_compute_stats = compute_stats_enabled
+            compute_stats_enabled = config._configure_trace_stats(compute_stats_enabled)
 
         if any(
             x is not None

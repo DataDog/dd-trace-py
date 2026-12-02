@@ -7,22 +7,21 @@ This is normally started automatically when ``ddtrace`` is imported. It can be d
 import typing as t
 
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.settings import _core
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
-from ddtrace.internal.settings._core import FLEET_CONFIG
-from ddtrace.internal.settings._core import FLEET_CONFIG_IDS
-from ddtrace.internal.settings._core import LOCAL_CONFIG
-from ddtrace.internal.settings._core import DDConfig
 from ddtrace.internal.settings._otel_remapper import ENV_VAR_MAPPINGS
 from ddtrace.internal.settings._otel_remapper import NO_OVERRIDE
 from ddtrace.internal.settings._otel_remapper import OTEL_EXPORTER_ENV_VARS
 from ddtrace.internal.settings._otel_remapper import SUPPORTED_OTEL_ENV_VARS
 from ddtrace.internal.settings._otel_remapper import has_ignored_exporter
+from ddtrace.internal.settings._otel_remapper import is_otel_env_set
 from ddtrace.internal.settings._otel_remapper import is_unset_exporter_list
 from ddtrace.internal.settings._otel_remapper import parse_otel_env
 from ddtrace.internal.settings._otel_remapper import select_exporter
 from ddtrace.internal.settings._supported_configurations import CONFIGURATION_ALIASES
 from ddtrace.internal.settings._supported_configurations import SENSITIVE_CONFIGURATIONS
+from ddtrace.internal.settings._supported_configurations import STARTUP_CONFIGURATIONS
 from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
 from ddtrace.internal.settings.process_tags import process_tags_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
@@ -32,13 +31,6 @@ from ddtrace.internal.utils.formats import asbool
 log = get_logger(__name__)
 
 __all__ = ["telemetry_writer"]
-
-
-def _is_otel_env_set(otel_env: str) -> bool:
-    """Whether an OpenTelemetry variable is set, an exporter list without entries counting as unset."""
-    if otel_env not in env:
-        return False
-    return not (otel_env in OTEL_EXPORTER_ENV_VARS and is_unset_exporter_list(env[otel_env]))
 
 
 def get_config(
@@ -63,7 +55,7 @@ def get_config(
     otel_envs = [otel_env] if isinstance(otel_env, str) else otel_env or []
 
     # Expand with registered aliases of the canonical name (envs[0]) so all
-    # config sources (LOCAL_CONFIG, env, FLEET_CONFIG) honor legacy renames.
+    # config sources (_core.LOCAL_CONFIG, env, _core.FLEET_CONFIG) honor legacy renames.
     canonical = envs[0]
     aliases = CONFIGURATION_ALIASES.get(canonical, [])
     if aliases:
@@ -79,8 +71,8 @@ def get_config(
         telemetry_writer.add_configuration(telemetry_name, default, "default")
 
     for env_name in envs:
-        if env_name in LOCAL_CONFIG:
-            val = LOCAL_CONFIG[env_name]
+        if env_name in _core.LOCAL_CONFIG:
+            val = _core.LOCAL_CONFIG[env_name]
             if modifier:
                 val = modifier(val)
 
@@ -91,7 +83,7 @@ def get_config(
 
     for otel_env_name in otel_envs:
         if otel_env_name in env:
-            if not _is_otel_env_set(otel_env_name):
+            if not is_otel_env_set(otel_env_name):
                 continue
             raw_val, parsed_val = parse_otel_env(otel_env_name)
             if parsed_val == NO_OVERRIDE:
@@ -119,22 +111,22 @@ def get_config(
             if report_telemetry:
                 telemetry_writer.add_configuration(telemetry_name, val, "env_var")
                 for otel_env_name in otel_envs:
-                    if _is_otel_env_set(otel_env_name):
+                    if is_otel_env_set(otel_env_name):
                         _hiding_otel_config(otel_env_name, env_name)
             effective_val = val
             break
 
     for env_name in envs:
-        if env_name in FLEET_CONFIG:
-            val = FLEET_CONFIG[env_name]
-            config_id = FLEET_CONFIG_IDS.get(env_name)
+        if env_name in _core.FLEET_CONFIG:
+            val = _core.FLEET_CONFIG[env_name]
+            config_id = _core.FLEET_CONFIG_IDS.get(env_name)
             if modifier:
                 val = modifier(val)
 
             if report_telemetry:
                 telemetry_writer.add_configuration(telemetry_name, val, "fleet_stable_config", config_id)
                 for otel_env_name in otel_envs:
-                    if _is_otel_env_set(otel_env_name):
+                    if is_otel_env_set(otel_env_name):
                         _hiding_otel_config(otel_env_name, env_name)
             effective_val = val
             break
@@ -142,7 +134,8 @@ def get_config(
     return effective_val
 
 
-telemetry_enabled = get_config("DD_INSTRUMENTATION_TELEMETRY_ENABLED", True, asbool, report_telemetry=False)
+_telemetry_env, _, _telemetry_default = STARTUP_CONFIGURATIONS["_telemetry_enabled"]
+telemetry_enabled = get_config(_telemetry_env, _telemetry_default, asbool, report_telemetry=False)
 if telemetry_enabled:
     from .writer import TelemetryWriter
 else:
@@ -151,7 +144,7 @@ else:
 telemetry_writer = TelemetryWriter()
 
 
-def report_configuration(config: DDConfig) -> None:
+def report_configuration(config: _core.DDConfig) -> None:
     for name, e in type(config).items(recursive=True):
         if e.private:
             continue

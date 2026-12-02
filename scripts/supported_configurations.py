@@ -7,6 +7,8 @@ Reads the JSON registry and produces a Python module with:
 - DEPRECATED_CONFIGURATIONS: frozenset of deprecated env var names
 - SENSITIVE_CONFIGURATIONS: frozenset of env var names whose value is excluded
   from configuration telemetry (marked ``"sensitive": true`` in the registry)
+- STARTUP_CONFIG_MANIFEST and STARTUP_CONFIGURATIONS: schema and field bindings
+  for the tracer singleton
 
 Also verifies that every DD_*/_DD_*/OTEL_*/DATADOG_* var accessed in ddtrace/ is registered. The sources of the
 packages split out of ddtrace (see SPLIT_PACKAGES) are scanned too when they are installed.
@@ -25,6 +27,7 @@ from collections.abc import Sequence
 import functools
 import importlib.util
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -56,7 +59,7 @@ HEADER = """\
 """
 
 
-def generate_module(data: dict[str, Any]) -> str:
+def generate_module(data: dict[str, Any], required_startup_properties: set[str]) -> str:
     configs = data["supportedConfigurations"]
     all_names = sorted(configs.keys())
 
@@ -65,6 +68,83 @@ def generate_module(data: dict[str, Any]) -> str:
     aliases = {name: e["aliases"] for name, e in entries.items() if e.get("aliases")}
     deprecated = sorted(name for name, e in entries.items() if e.get("deprecated"))
     sensitive = sorted(name for name, e in entries.items() if e.get("sensitive"))
+    startup_definitions = {}
+    startup_bindings = []
+    startup_raw_telemetry = []
+    properties = set()
+    converters: dict[str, Callable[[str], object]] = {
+        "boolean": lambda value: value.lower() in ("true", "1"),
+        "int": int,
+        "decimal": float,
+        "string": str,
+        # Each tracer config constructs its own fallback collections.
+        "map": str,
+        "array": str,
+    }
+    for name, entry in entries.items():
+        if "internalPropertyName" not in entry:
+            continue
+        property_name = entry["internalPropertyName"]
+        kind = entry["type"]
+        if property_name in properties:
+            raise ValueError(f"Startup configuration property {property_name} is bound more than once")
+        properties.add(property_name)
+        native_entry = dict(entry)
+        # StartupConfig resolves aliases per layer, including names shared between settings.
+        native_entry.pop("aliases", None)
+        telemetry_type = native_entry.pop("internalTelemetryType", None)
+        if telemetry_type is not None:
+            if telemetry_type != "raw" or kind not in ("map", "array"):
+                raise ValueError(f"Unsupported startup telemetry type {telemetry_type} for {name} ({kind})")
+            startup_raw_telemetry.append(json.dumps(name))
+        converter = converters.get(kind)
+        if converter is None:
+            raise ValueError(f"Unsupported startup configuration type {kind} for {name}")
+        raw_default = entry["default"]
+        if raw_default is not None and kind == "boolean" and raw_default.lower() not in ("true", "false", "1", "0"):
+            raise ValueError(f"Invalid startup configuration default for {name}: expected a boolean")
+        default = None if raw_default is None else converter(raw_default)
+        if isinstance(default, int) and not -(1 << 63) <= default < (1 << 63):
+            raise ValueError(f"Invalid startup configuration default for {name}: integer out of range")
+        if isinstance(default, str):
+            try:
+                default.encode("utf-8")
+            except UnicodeEncodeError as error:
+                raise ValueError(f"Invalid startup configuration default for {name}: expected UTF-8 text") from error
+            fallback = json.dumps(default, ensure_ascii=False)
+        elif isinstance(default, float) and not math.isfinite(default):
+            if math.isnan(default):
+                raise ValueError(f"Invalid startup configuration default for {name}: NaN")
+            fallback = f'float("{default}")'
+        else:
+            fallback = repr(default)
+        # Store numeric defaults as text so infinities fit in valid manifest JSON.
+        native_default = default if default is None or isinstance(default, str) else json.dumps(default)
+        native_entry["default"] = native_default
+        startup_definitions[name] = [native_entry]
+        binding = f'    "{property_name}": ("{name}", "{kind}", {fallback}),'
+        if len(binding) > 120:
+            binding = f'    "{property_name}": (\n        "{name}",\n        "{kind}",\n        {fallback},\n    ),'
+        startup_bindings.append(binding)
+    if missing := required_startup_properties - properties:
+        raise ValueError(f"Missing startup configuration bindings: {', '.join(sorted(missing))}")
+    startup_bindings_block = "\n".join(startup_bindings)
+    raw_telemetry_items = ", ".join(startup_raw_telemetry)
+    raw_telemetry_block = f"({raw_telemetry_items}{',' if len(startup_raw_telemetry) == 1 else ''})"
+    if len(f"STARTUP_RAW_TELEMETRY: tuple[str, ...] = {raw_telemetry_block}") > 120:
+        raw_telemetry_block = "(\n" + "".join(f"    {name},\n" for name in startup_raw_telemetry) + ")"
+
+    startup_manifest = json.dumps(
+        {"version": data["version"], "supportedConfigurations": startup_definitions},
+        separators=(",", ":"),
+    )
+    # Keep the embedded JSON within Ruff's line length and quoting rules.
+    startup_manifest_parts = []
+    for start in range(0, len(startup_manifest), 100):
+        chunk = startup_manifest[start : start + 100]
+        literal = repr(chunk) if '"' in chunk else json.dumps(chunk)
+        startup_manifest_parts.append(f"    {literal}")
+    startup_manifest_lines = "\n".join(startup_manifest_parts)
 
     supported = "\n".join(f'        "{n}",' for n in all_names)
 
@@ -93,7 +173,6 @@ def generate_module(data: dict[str, Any]) -> str:
         if sensitive
         else "SENSITIVE_CONFIGURATIONS: frozenset[str] = frozenset()"
     )
-
     return f"""\
 {HEADER}
 SUPPORTED_CONFIGURATIONS: frozenset[str] = frozenset(
@@ -108,6 +187,16 @@ SUPPORTED_CONFIGURATIONS: frozenset[str] = frozenset(
 {deprecated_block}
 
 {sensitive_block}
+
+STARTUP_CONFIG_MANIFEST = (
+{startup_manifest_lines}
+)
+
+STARTUP_RAW_TELEMETRY: tuple[str, ...] = {raw_telemetry_block}
+
+STARTUP_CONFIGURATIONS: dict[str, tuple[str, str, object]] = {{
+{startup_bindings_block}
+}}
 """
 
 
@@ -127,6 +216,46 @@ _STRING_CONSTANTS_CACHE: dict[Path, dict[str, str]] = {}
 
 def _literal_str(node: ast.AST | None) -> str | None:
     return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _required_startup_properties() -> set[str]:
+    source = REPO_ROOT / "ddtrace" / "internal" / "settings" / "_config.py"
+    module = ast.parse(source.read_text(encoding="utf-8"))
+    imported_names = _find_imported_names(module)
+    nodes = list(ast.walk(module))
+    readers = set()
+    for node in nodes:
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+            continue
+        value = node.value
+        if not isinstance(value, ast.Call) or not (parts := _dotted_name(value.func)):
+            continue
+        imported = imported_names.get(parts[0])
+        if imported and ".".join((*imported, *parts[1:])) == "ddtrace.internal.settings._startup.StartupConfig":
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            readers.update(target.id for target in targets if isinstance(target, ast.Name))
+    properties = set()
+    for node in nodes:
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"read", "read_positive_int"}
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in readers
+        ):
+            continue
+        argument = (
+            node.args[0]
+            if node.args
+            else next((keyword.value for keyword in node.keywords if keyword.arg == "property_name"), None)
+        )
+        property_name = _literal_str(argument)
+        if property_name is None:
+            raise ValueError(
+                f"Startup configuration read requires a string literal at {source.relative_to(REPO_ROOT)}:{node.lineno}"
+            )
+        properties.add(property_name)
+    return properties
 
 
 def _collect_string_constants(module: ast.Module) -> dict[str, str]:
@@ -572,17 +701,21 @@ def main() -> int:
         print(f"ERROR: {INPUT_FILE} not found.")
         return 1
 
-    with open(INPUT_FILE) as f:
+    with open(INPUT_FILE, encoding="utf-8") as f:
         data = json.load(f)
 
-    content = generate_module(data)
+    try:
+        content = generate_module(data, _required_startup_properties())
+    except ValueError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
 
     if check_mode:
         if not OUTPUT_FILE.exists():
             print(f"ERROR: {OUTPUT_FILE} does not exist. Run without --check to generate it.")
             return 1
 
-        existing = OUTPUT_FILE.read_text()
+        existing = OUTPUT_FILE.read_text(encoding="utf-8")
         if existing != content:
             print(f"ERROR: {OUTPUT_FILE} is out of date. Run without --check to regenerate it.")
             return 1
@@ -591,7 +724,7 @@ def main() -> int:
         return check_registry(data)
 
     # Generate mode: write the module then verify registry completeness.
-    OUTPUT_FILE.write_text(content)
+    OUTPUT_FILE.write_text(content, encoding="utf-8")
     config_count = len(data["supportedConfigurations"])
     print(f"Generated {OUTPUT_FILE} with {config_count} entries.")
     return check_registry(data)

@@ -1,0 +1,5 @@
+---
+other:
+  - |
+    tracing: Configuration telemetry records client-side stats settings supplied through
+    ``Tracer.configure(compute_stats_enabled=...)`` with the origin ``code``.

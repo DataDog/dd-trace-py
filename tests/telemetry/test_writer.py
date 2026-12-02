@@ -2293,17 +2293,17 @@ def test_get_config_reports_all_sources_by_precedence(telemetry_writer, test_age
 
     assert ddtrace.internal.telemetry.get_config(name, "default_value") == "default_value"
 
-    with mock.patch.dict(ddtrace.internal.telemetry.LOCAL_CONFIG, {name: "local_value"}):
+    with mock.patch.dict(settings_core.LOCAL_CONFIG, {name: "local_value"}):
         assert ddtrace.internal.telemetry.get_config(name, "default_value") == "local_value"
 
     monkeypatch.setenv(name, "env_value")
-    with mock.patch.dict(ddtrace.internal.telemetry.LOCAL_CONFIG, {name: "local_value"}):
+    with mock.patch.dict(settings_core.LOCAL_CONFIG, {name: "local_value"}):
         assert ddtrace.internal.telemetry.get_config(name, "default_value") == "env_value"
 
     with (
-        mock.patch.dict(ddtrace.internal.telemetry.LOCAL_CONFIG, {name: "local_value"}),
-        mock.patch.dict(ddtrace.internal.telemetry.FLEET_CONFIG, {name: "fleet_value"}),
-        mock.patch.dict(ddtrace.internal.telemetry.FLEET_CONFIG_IDS, {name: "config-id-456"}),
+        mock.patch.dict(settings_core.LOCAL_CONFIG, {name: "local_value"}),
+        mock.patch.dict(settings_core.FLEET_CONFIG, {name: "fleet_value"}),
+        mock.patch.dict(settings_core.FLEET_CONFIG_IDS, {name: "config-id-456"}),
     ):
         assert ddtrace.internal.telemetry.get_config(name, "default_value") == "fleet_value"
 

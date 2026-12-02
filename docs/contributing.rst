@@ -253,6 +253,15 @@ Stage and commit both ``supported-configurations.json`` and
 ``ddtrace/internal/settings/_supported_configurations.py``. The pre-commit hook will catch any mismatch
 before commit, and the CI ``check`` job will enforce it on every PR.
 
+For settings resolved during tracer startup, ``internalPropertyName`` binds
+the value to its Python configuration field. Use ``configurationNames`` for
+the programmatic names of the same setting. Pass a string literal as the field
+name so registry generation can check its binding.
+The generator emits the defaults alongside the bindings so startup can use them
+directly when a setting has no explicit value. When Python needs to parse the
+selected string for an array or map, use ``"internalInputType": "raw"``. The
+embedded schema resolves that setting as a string.
+
 **2. Central Configuration Registry** (FPD)
 
 The key must also be added to the `Datadog Configuration Registry <https://feature-parity.us1.prod.dog/#/configurations?viewType=configurations>`_

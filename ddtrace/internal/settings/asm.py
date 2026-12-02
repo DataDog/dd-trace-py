@@ -10,6 +10,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.internal import _libddwaf_platform
 from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.compat import is_at_most_py
+from ddtrace.internal.native import _native
 from ddtrace.internal.security._constants import ENABLED_ORIGIN
 from ddtrace.internal.security._constants import LOGIN_EVENTS_MODE
 from ddtrace.internal.security._constants import WAF_DEFAULTS
@@ -55,7 +56,7 @@ def build_libddwaf_filename() -> str:
 
 
 class ASMConfig(DDConfig):
-    _asm_enabled = DDConfig.var(bool, APPSEC_ENV, default=False)
+    _asm_enabled = DDConfig.var(bool, APPSEC_ENV, default=False, parser=_native.parse_envier_bool)
     _asm_enabled_origin = ENABLED_ORIGIN.DEFAULT
     _asm_agentic_onboarding = DDConfig.var(str, "DD_APPSEC_AGENTIC_ONBOARDING", default="")
     _asm_static_rule_file = DDConfig.var(
@@ -67,7 +68,7 @@ class ASMConfig(DDConfig):
     _asm_processed_span_types = {SpanTypes.WEB}
     _asm_http_span_types = {SpanTypes.WEB}
     _iast_enabled = tracer_config._from_endpoint.get(
-        "iast_enabled", DDConfig.var(bool, "DD_IAST_ENABLED", default=False)
+        "iast_enabled", DDConfig.var(bool, "DD_IAST_ENABLED", default=False, parser=_native.parse_envier_bool)
     )
     _iast_propagation_enabled = DDConfig.var(bool, "DD_IAST_PROPAGATION_ENABLED", default=True, private=True)
     _iast_sink_points_enabled = DDConfig.var(bool, "DD_IAST_SINK_POINTS_ENABLED", default=True, private=True)
