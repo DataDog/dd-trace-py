@@ -195,11 +195,8 @@ def test_module_path_top_level_split_package_import_resolves_package_init(
 
 
 def test_split_packages_cover_error_attribution():
-    # The scan list and ddtrace/_error_attribution.py's _SPLIT_PACKAGES mean different things —
-    # env var reads that belong in the registry, versus errors attributed to the tracer — so
-    # they need not stay equal. But every package whose errors count as the tracer's also has
-    # env var reads that belong in the registry, so the scan must cover at least those, or a
-    # package split out of ddtrace would silently stop being scanned.
+    # A package split out of ddtrace and added only to the attribution list would otherwise
+    # silently drop out of the scan.
     from ddtrace._error_attribution import _SPLIT_PACKAGES
 
     assert set(_MODULE.SPLIT_PACKAGES) >= set(_SPLIT_PACKAGES)
