@@ -407,3 +407,45 @@ def test_unpatch_then_patch_with_tracer_installed_on_top() -> None:
     assert "switch" in base_events, "the greenlet tracer does not forward events after re-patch"
     assert gettrace() is user_tracer, "the tracer chain was uninstalled (likely by a recursion error)"
     assert tracked == [True] * 3, "the greenlet tracer does not track greenlets after re-patch"
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="join, joinall and wait link finished greenlets, and those parent links are never removed",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
+    import gevent.monkey
+
+    gevent.monkey.patch_all()
+
+    import gevent
+    import pytest
+
+    from ddtrace.profiling import _gevent
+    from ddtrace.profiling import profiler
+
+    def links() -> tuple[int, int]:
+        return len(_gevent._greenlet_parent_map), sum(_gevent._parent_greenlet_count.values())
+
+    p = profiler.Profiler()
+    p.start()
+    try:
+        before = links()
+        greenlets = [gevent.spawn(gevent.sleep, 0) for _ in range(100)]
+        while not all(g.dead for g in greenlets):
+            gevent.sleep(0.01)
+        gevent.sleep(0)  # let the hub run the links that untrack the finished greenlets
+        gevent.joinall(greenlets)
+        after = links()
+    finally:
+        p.stop()
+
+    # Each pair is (_greenlet_parent_map entries, sum of _parent_greenlet_count).
+    if after != before:
+        pytest.xfail(f"parent links before joining: {before}, after: {after}")
