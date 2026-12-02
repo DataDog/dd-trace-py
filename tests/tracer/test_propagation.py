@@ -3713,3 +3713,208 @@ def test_tracestate_does_not_import_under_restricted_builtins():
 
     assert isinstance(ts, str)
     assert "dd=" in ts
+
+
+def test_w3c_encode_tag_fastpath_avoids_cache_thrashing():
+    from ddtrace.internal.utils.http import _W3C_TRACESTATE_INVALID_CHARS_REGEX_KEY
+    from ddtrace.internal.utils.http import _W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE
+    from ddtrace.internal.utils.http import _w3c_encode_tag_cached
+    from ddtrace.internal.utils.http import w3c_encode_tag
+    from ddtrace.internal.utils.http import w3c_get_dd_list_member
+
+    _w3c_encode_tag_cached.cache_clear()
+
+    # Seed the cache with a dirty value that requires regex substitution.
+    assert w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", "a;b,c~d")) == "a_b_c_d"
+    assert _w3c_encode_tag_cached.cache_info().currsize == 1
+    misses_before = _w3c_encode_tag_cached.cache_info().misses
+
+    # Encode >256 unique per-trace hex values, clean keys, and base64 '=' values.
+    for i in range(512):
+        tid = f"{i:016x}"
+        assert w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", tid)) == tid
+        assert w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_KEY, "_", "t.tid")) == "t.tid"
+        assert w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", f"usr{i}==")) == f"usr{i}~~"
+
+        ctx = Context(
+            trace_id=(i << 64) | 1,
+            span_id=1,
+            sampling_priority=1,
+            meta={"_dd.p.tid": tid, "_dd.p.dm": "-0"},
+        )
+        assert w3c_get_dd_list_member(ctx) == f"s:1;t.dm:-0;t.tid:{tid}"
+
+    # None of the clean ASCII/hex tags should have touched or evicted the bounded LRU cache.
+    info = _w3c_encode_tag_cached.cache_info()
+    assert info.misses == misses_before
+    assert info.currsize == 1
+
+    # Previously cached dirty value is still a cache hit.
+    hits_before = info.hits
+    assert w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", "a;b,c~d")) == "a_b_c_d"
+    assert _w3c_encode_tag_cached.cache_info().hits == hits_before + 1
+
+
+@pytest.mark.parametrize(
+    "raw_value,expected_val,expected_key",
+    [
+        ("", "", ""),
+        ("65f1a2b3c4d5e6f7", "65f1a2b3c4d5e6f7", "65f1a2b3c4d5e6f7"),
+        ("-4", "-4", "-4"),
+        ("t.tid", "t.tid", "t.tid"),
+        ("a=b=c", "a~b~c", "a_b_c"),
+        ("a b", "a b", "a_b"),
+        ("a,b;c~d", "a_b_c_d", "a_b;c~d"),
+        ("a\x00\x1fb\x7fc", "a_b_c", "a_b_c"),
+        ("a\t\nb", "a_b", "a_b"),
+        ("u¢¢,=", "u__~", "u___"),
+    ],
+)
+def test_w3c_encode_tag_edge_cases(raw_value, expected_val, expected_key):
+    from ddtrace.internal.utils.http import _W3C_TRACESTATE_INVALID_CHARS_REGEX_KEY
+    from ddtrace.internal.utils.http import _W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE
+    from ddtrace.internal.utils.http import w3c_encode_tag
+
+    assert w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", raw_value)) == expected_val
+    assert w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_KEY, "_", raw_value)) == expected_key
+
+
+@pytest.mark.parametrize(
+    "tracestate,span_id,expected",
+    [
+        ("", 0x1A2B, "dd=p:0000000000001a2b"),
+        ("dd=s:1;t.dm:-0", 0x1A2B, "dd=p:0000000000001a2b;s:1;t.dm:-0"),
+        ("dd=s:1,congo=t61rcWkgMzE", 0x1A2B, "dd=p:0000000000001a2b;s:1,congo=t61rcWkgMzE"),
+        ("congo=t61rcWkgMzE,dd=s:1", 0x1A2B, "congo=t61rcWkgMzE,dd=p:0000000000001a2b;s:1"),
+        ("congo=t61rcWkgMzE", 0x1A2B, "dd=p:0000000000001a2b,congo=t61rcWkgMzE"),
+    ],
+)
+def test_w3c_tracestate_add_p_variants(tracestate, span_id, expected):
+    from ddtrace.internal.utils.http import w3c_tracestate_add_p
+
+    assert w3c_tracestate_add_p(tracestate, span_id) == expected
+
+
+def test_tracecontext_inject_fastpath_equivalence():
+    from ddtrace.internal.utils.http import w3c_tracestate_add_p
+
+    cases = [
+        # Local context with 128-bit trace_id and _dd.p.tid
+        Context(
+            trace_id=(0x65F1A2B3C4D5E6F7 << 64) | 0x0123456789ABCDEF,
+            span_id=0x00F067AA0BA902B7,
+            sampling_priority=1,
+            dd_origin="synthetics",
+            meta={"_dd.p.dm": "-0", "_dd.p.tid": "65f1a2b3c4d5e6f7"},
+            is_remote=False,
+        ),
+        # Local context with inherited traceparent carrying random-trace-id flag (0x2)
+        Context(
+            trace_id=0xA3CE929D0E0E4736,
+            span_id=0x00F067AA0BA902B7,
+            sampling_priority=0,
+            meta={
+                W3C_TRACEPARENT_KEY: "00-4bf92f3577b34da6a3ce929d0e0e4736-1111111111111111-03",
+                W3C_TRACESTATE_KEY: "dd=p:1111111111111111;s:1",
+            },
+            is_remote=False,
+        ),
+        # Local context with ot= tracestate within byte cap
+        Context(
+            trace_id=1,
+            span_id=2,
+            sampling_priority=2,
+            meta={W3C_TRACESTATE_KEY: "ot=rv:1234567890abcd;th:8"},
+            is_remote=False,
+        ),
+        # Local context with ot= tracestate exceeding combined 512-byte cap
+        Context(
+            trace_id=1,
+            span_id=2,
+            sampling_priority=2,
+            meta={
+                "_dd.p.big": "a" * 200,
+                W3C_TRACESTATE_KEY: "ot=future:" + ("x" * 310),
+            },
+            is_remote=False,
+        ),
+        # Local context with multi-vendor tracestate
+        Context(
+            trace_id=1,
+            span_id=2,
+            sampling_priority=1,
+            dd_origin="rum",
+            meta={W3C_TRACESTATE_KEY: "dd=s:0,congo=t61rcWkgMzE"},
+            is_remote=False,
+        ),
+        # Local context with empty dd_list_member and existing dd= tracestate
+        Context(
+            trace_id=1,
+            span_id=2,
+            meta={W3C_TRACESTATE_KEY: "dd=s:1"},
+            is_remote=False,
+        ),
+        # Local context with empty dd_list_member and no tracestate
+        Context(trace_id=1, span_id=2, is_remote=False),
+        # Remote context without LAST_DD_PARENT_ID_KEY
+        Context(
+            trace_id=1,
+            span_id=2,
+            sampling_priority=1,
+            is_remote=True,
+            meta={W3C_TRACESTATE_KEY: "congo=t61rcWkgMzE"},
+        ),
+        # Remote context with LAST_DD_PARENT_ID_KEY
+        Context(
+            trace_id=1,
+            span_id=2,
+            sampling_priority=1,
+            is_remote=True,
+            meta={LAST_DD_PARENT_ID_KEY: "000000000000beef", W3C_TRACESTATE_KEY: "congo=t61rcWkgMzE"},
+        ),
+        # Missing span_id with inherited traceparent
+        Context(
+            trace_id=1,
+            meta={W3C_TRACEPARENT_KEY: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"},
+            is_remote=False,
+        ),
+        # Missing trace_id and traceparent (no headers injected)
+        Context(is_remote=False),
+    ]
+
+    for ctx in cases:
+        headers: dict[str, str] = {}
+        _TraceContext._inject(ctx, headers)
+
+        expected_tp = ctx._traceparent
+        if not expected_tp:
+            assert _HTTP_HEADER_TRACEPARENT not in headers
+            assert _HTTP_HEADER_TRACESTATE not in headers
+            continue
+
+        assert headers[_HTTP_HEADER_TRACEPARENT] == expected_tp
+        if ctx._is_remote is False:
+            expected_ts = w3c_tracestate_add_p(ctx._tracestate, ctx.span_id or 0)
+        elif LAST_DD_PARENT_ID_KEY in ctx._meta:
+            expected_ts = w3c_tracestate_add_p(ctx._tracestate, int(ctx._meta[LAST_DD_PARENT_ID_KEY], 16))
+        else:
+            expected_ts = ctx._tracestate
+        assert headers[_HTTP_HEADER_TRACESTATE] == expected_ts
+
+
+def test_tracecontext_inject_materializes_pending_otel_sampling_decision():
+    ctx = Context(
+        trace_id=1,
+        span_id=2,
+        sampling_priority=2,
+        meta={"_dd.p.dm": "-4"},
+        is_remote=False,
+    )
+    ctx._publish_sampling_decision(2, 0.1, True)
+
+    headers: dict[str, str] = {}
+    _TraceContext._inject(ctx, headers)
+
+    assert headers[_HTTP_HEADER_TRACEPARENT] == "00-00000000000000000000000000000001-0000000000000002-01"
+    assert headers[_HTTP_HEADER_TRACESTATE].startswith("dd=p:0000000000000002;s:2;t.dm:-4,ot=")
+    assert "th:e6666666666668" in headers[_HTTP_HEADER_TRACESTATE]

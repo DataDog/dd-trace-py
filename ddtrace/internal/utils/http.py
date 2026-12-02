@@ -19,6 +19,7 @@ from typing import Optional
 from typing import Union
 from urllib import parse
 
+from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _USER_ID_KEY
 from ddtrace.internal._unpatched import unpatched_open as open  # noqa: A004
 from ddtrace.internal.constants import BLOCKED_RESPONSE_HTML
@@ -29,12 +30,12 @@ from ddtrace.internal.constants import DD_TRACE_TRACESTATE_MAX_ITEMS
 from ddtrace.internal.constants import DEFAULT_TIMEOUT
 from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.constants import W3C_DD_LIST_MEMBER_MAX_CHARS
+from ddtrace.internal.constants import W3C_TRACESTATE_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_ORIGIN_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_PARENT_ID_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_SAMPLING_PRIORITY_KEY
 from ddtrace.internal.http import HTTPConnection
 from ddtrace.internal.settings import env
-from ddtrace.internal.utils import _get_metas_to_propagate
 from ddtrace.internal.utils.cache import cached
 
 
@@ -291,48 +292,58 @@ def connector(url: str, **kwargs: Any) -> Connector:
 _W3C_DD_LIST_MEMBER_RESERVED_LEN = len("dd=") + len(f"{W3C_TRACESTATE_PARENT_ID_KEY}:{0:016x};")
 
 
-def w3c_get_dd_list_member(context):
-    # Context -> str
-    tags = []
-    if context.sampling_priority is not None:
-        tags.append(f"{W3C_TRACESTATE_SAMPLING_PRIORITY_KEY}:{context.sampling_priority}")
-    if context.dd_origin:
-        tags.append(
-            "{}:{}".format(
-                W3C_TRACESTATE_ORIGIN_KEY,
-                w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", context.dd_origin)),
-            )
-        )
+def _w3c_build_dd_list_member(sampling_priority: Any, dd_origin: Any, meta: dict[str, Any]) -> str:
+    tags: list[str] = []
+    current_tags_len = _W3C_DD_LIST_MEMBER_RESERVED_LEN
+    if sampling_priority is not None:
+        tag = f"{W3C_TRACESTATE_SAMPLING_PRIORITY_KEY}:{sampling_priority}"
+        tags.append(tag)
+        current_tags_len += len(tag)
+    if dd_origin:
+        tag = f"{W3C_TRACESTATE_ORIGIN_KEY}:{_w3c_encode_tag_value(dd_origin)}"
+        current_tags_len += len(tag) + (1 if tags else 0)
+        tags.append(tag)
 
-    sampling_decision = context._meta.get(SAMPLING_DECISION_TRACE_TAG_KEY)
-    if sampling_decision:
-        tags.append(
-            "t.dm:{}".format(w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", sampling_decision)))
-        )
-    # since this can change, we need to grab the value off the current span
-    usr_id = context._meta.get(_USER_ID_KEY)
-    if usr_id:
-        tags.append("t.usr.id:{}".format(w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", usr_id))))
+    if meta:
+        sampling_decision = meta.get(SAMPLING_DECISION_TRACE_TAG_KEY)
+        if sampling_decision:
+            tag = f"t.dm:{_w3c_encode_tag_value(sampling_decision)}"
+            current_tags_len += len(tag) + (1 if tags else 0)
+            tags.append(tag)
+        # since this can change, we need to grab the value off the current span
+        usr_id = meta.get(_USER_ID_KEY)
+        if usr_id:
+            tag = f"t.usr.id:{_w3c_encode_tag_value(usr_id)}"
+            current_tags_len += len(tag) + (1 if tags else 0)
+            tags.append(tag)
 
-    current_tags_len = _W3C_DD_LIST_MEMBER_RESERVED_LEN + len(";".join(tags))
-    for k, v in _get_metas_to_propagate(context):
-        if k not in [SAMPLING_DECISION_TRACE_TAG_KEY, _USER_ID_KEY]:
-            # for key replace ",", "=", and characters outside the ASCII range 0x20 to 0x7E
-            # for value replace ",", ";", "~" and characters outside the ASCII range 0x20 to 0x7E
-            k = k.replace("_dd.p.", "t.")
-            next_tag = "{}:{}".format(
-                w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_KEY, "_", k)),
-                w3c_encode_tag((_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", v)),
-            )
-            # account for ; before next tag entry
-            next_tag_len = len(next_tag) + (1 if tags else 0)
-            if current_tags_len + next_tag_len <= W3C_DD_LIST_MEMBER_MAX_CHARS:
-                tags.append(next_tag)
-                current_tags_len += next_tag_len
-            else:
-                log.debug("tracestate would exceed 256 char limit with tag: %s. Tag will not be added.", next_tag)
+        # Snapshot items to avoid "dictionary changed size during iteration" when
+        # context._meta is mutated by another thread (e.g. tracer.sample()). See #16523.
+        for k, v in list(meta.items()):
+            if (
+                isinstance(k, str)
+                and k.startswith("_dd.p.")
+                and k != SAMPLING_DECISION_TRACE_TAG_KEY
+                and k != _USER_ID_KEY
+            ):
+                # for key replace ",", "=", and characters outside the ASCII range 0x20 to 0x7E
+                # for value replace ",", ";", "~" and characters outside the ASCII range 0x20 to 0x7E
+                k = k.replace("_dd.p.", "t.")
+                next_tag = f"{_w3c_encode_tag_key(k)}:{_w3c_encode_tag_value(v)}"
+                # account for ; before next tag entry
+                next_tag_len = len(next_tag) + (1 if tags else 0)
+                if current_tags_len + next_tag_len <= W3C_DD_LIST_MEMBER_MAX_CHARS:
+                    tags.append(next_tag)
+                    current_tags_len += next_tag_len
+                else:
+                    log.debug("tracestate would exceed 256 char limit with tag: %s. Tag will not be added.", next_tag)
 
     return ";".join(tags)
+
+
+def w3c_get_dd_list_member(context: Any) -> str:
+    # Context -> str
+    return _w3c_build_dd_list_member(context.sampling_priority, context.dd_origin, context._meta)
 
 
 def w3c_get_tracestate_list_member(tracestate: str, key: str) -> Optional[str]:
@@ -441,21 +452,96 @@ def w3c_update_tracestate_list_member(tracestate: str, key: str, value: Optional
 
 
 @cached()
-def w3c_encode_tag(args: tuple[Pattern, str, str]) -> str:
-    pattern, replacement, tag_val = args
+def _w3c_encode_tag_cached(pattern: Pattern, replacement: str, tag_val: str) -> str:
     tag_val = pattern.sub(replacement, tag_val)
     # replace = with ~ if it wasn't already replaced by the regex
     return tag_val.replace("=", "~")
 
 
-def w3c_tracestate_add_p(tracestate, span_id):
+def _w3c_encode_tag_value(tag_val: str) -> str:
+    # Printable ASCII strings without regex-invalid delimiters bypass regex and the
+    # bounded LRU cache so per-trace values such as _dd.p.tid do not evict cached entries.
+    if (
+        type(tag_val) is str
+        and tag_val.isascii()
+        and tag_val.isprintable()
+        and "," not in tag_val
+        and ";" not in tag_val
+        and "~" not in tag_val
+    ):
+        return tag_val.replace("=", "~") if "=" in tag_val else tag_val
+    return _w3c_encode_tag_cached(_W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE, "_", tag_val)
+
+
+def _w3c_encode_tag_key(tag_val: str) -> str:
+    if (
+        type(tag_val) is str
+        and tag_val.isascii()
+        and tag_val.isprintable()
+        and "," not in tag_val
+        and " " not in tag_val
+        and "=" not in tag_val
+    ):
+        return tag_val
+    return _w3c_encode_tag_cached(_W3C_TRACESTATE_INVALID_CHARS_REGEX_KEY, "_", tag_val)
+
+
+def w3c_encode_tag(args: tuple[Pattern, str, str]) -> str:
+    pattern, replacement, tag_val = args
+    if type(tag_val) is str and tag_val.isascii() and tag_val.isprintable():
+        if pattern is _W3C_TRACESTATE_INVALID_CHARS_REGEX_VALUE:
+            if "," not in tag_val and ";" not in tag_val and "~" not in tag_val:
+                return tag_val.replace("=", "~") if "=" in tag_val else tag_val
+        elif pattern is _W3C_TRACESTATE_INVALID_CHARS_REGEX_KEY:
+            if "," not in tag_val and " " not in tag_val and "=" not in tag_val:
+                return tag_val
+    return _w3c_encode_tag_cached(pattern, replacement, tag_val)
+
+
+def w3c_tracestate_add_p(tracestate: str, span_id: int) -> str:
     # Adds last datadog parent_id to tracestate. This tag is used to reconnect a trace with non-datadog spans
+    if tracestate[:3] == "dd=":
+        return f"dd={W3C_TRACESTATE_PARENT_ID_KEY}:{span_id:016x};{tracestate[3:]}"
     p_member = f"{W3C_TRACESTATE_PARENT_ID_KEY}:{span_id:016x}"
     if "dd=" in tracestate:
         return tracestate.replace("dd=", f"dd={p_member};")
-    elif tracestate:
+    if tracestate:
         return f"dd={p_member},{tracestate}"
     return f"dd={p_member}"
+
+
+def _w3c_build_tracestate(
+    sampling_priority: Any,
+    meta: dict[str, Any],
+    parent_id: Optional[int],
+) -> str:
+    dd_list_member = _w3c_build_dd_list_member(sampling_priority, meta.get(_ORIGIN_KEY), meta)
+    raw_tracestate = meta.get(W3C_TRACESTATE_KEY)
+
+    if not raw_tracestate:
+        if parent_id is not None:
+            if dd_list_member:
+                return f"dd={W3C_TRACESTATE_PARENT_ID_KEY}:{parent_id:016x};{dd_list_member}"
+            return f"dd={W3C_TRACESTATE_PARENT_ID_KEY}:{parent_id:016x}"
+        return f"dd={dd_list_member}" if dd_list_member else ""
+
+    if dd_list_member and raw_tracestate.startswith("dd=") and "," not in raw_tracestate:
+        if parent_id is not None:
+            return f"dd={W3C_TRACESTATE_PARENT_ID_KEY}:{parent_id:016x};{dd_list_member}"
+        return f"dd={dd_list_member}"
+
+    if raw_tracestate.startswith("ot=") and "," not in raw_tracestate and raw_tracestate.isascii():
+        if not dd_list_member:
+            return w3c_tracestate_add_p(raw_tracestate, parent_id) if parent_id is not None else raw_tracestate
+        fits = len(dd_list_member) + 3 + len(raw_tracestate) < DD_TRACE_TRACESTATE_MAX_BYTES
+        if parent_id is not None:
+            if fits:
+                return f"dd={W3C_TRACESTATE_PARENT_ID_KEY}:{parent_id:016x};{dd_list_member},{raw_tracestate}"
+            return f"dd={W3C_TRACESTATE_PARENT_ID_KEY}:{parent_id:016x};{dd_list_member}"
+        return f"dd={dd_list_member},{raw_tracestate}" if fits else f"dd={dd_list_member}"
+
+    ts = ",".join(w3c_build_tracestate_members(raw_tracestate, dd_list_member))
+    return w3c_tracestate_add_p(ts, parent_id) if parent_id is not None else ts
 
 
 class Response:

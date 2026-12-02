@@ -44,6 +44,7 @@ from ..internal.constants import W3C_TRACEPARENT_KEY
 from ..internal.constants import W3C_TRACESTATE_KEY
 from ..internal.logger import get_logger
 from ..internal.sampling import validate_sampling_decision
+from ..internal.utils.http import _w3c_build_tracestate
 from ..internal.utils.http import w3c_tracestate_add_p
 from ..internal.utils.http import w3c_tracestate_members_after_limits
 from ._utils import get_wsgi_header
@@ -91,6 +92,8 @@ _POSSIBLE_HTTP_HEADER_TRACESTATE = _possible_header(_HTTP_HEADER_TRACESTATE)
 _POSSIBLE_HTTP_BAGGAGE_PREFIX = _possible_header(_HTTP_BAGGAGE_PREFIX)
 _POSSIBLE_HTTP_BAGGAGE_HEADER = _possible_header(_HTTP_HEADER_BAGGAGE)
 
+
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 
 # https://www.w3.org/TR/trace-context/#traceparent-header-field-values
 # Future proofing: The traceparent spec is additive, future traceparent versions may contain more than 4 values
@@ -892,21 +895,84 @@ class _TraceContext:
         )
 
     @staticmethod
+    def _build_traceparent(
+        trace_id: Optional[int],
+        span_id: Optional[int],
+        sampling_priority: Optional[Union[int, float]],
+        raw_tp: Optional[str],
+    ) -> str:
+        if trace_id is None or span_id is None:
+            return raw_tp or ""
+        sampled = 1 if (sampling_priority is not None and sampling_priority > 0) else 0
+        if not raw_tp:
+            return f"00-{trace_id:032x}-{span_id:016x}-{'01' if sampled else '00'}"
+        parts = raw_tp.split("-", 2)
+        trace_id_hex = parts[1] if len(parts) > 1 else ""
+        inherited_flags = 0
+        if raw_tp.isascii():
+            if len(raw_tp) >= 55:
+                flags_hex = raw_tp[53:55]
+                if flags_hex[0] in _HEX_CHARS and flags_hex[1] in _HEX_CHARS:
+                    inherited_flags = int(flags_hex, 16) & 0x2
+        else:
+            raw_bytes = raw_tp.encode("utf-8")
+            if len(raw_bytes) >= 55:
+                try:
+                    flags_hex = raw_bytes[53:55].decode("ascii")
+                except UnicodeDecodeError:
+                    flags_hex = ""
+                if len(flags_hex) == 2 and flags_hex[0] in _HEX_CHARS and flags_hex[1] in _HEX_CHARS:
+                    inherited_flags = int(flags_hex, 16) & 0x2
+        return f"00-{trace_id_hex}-{span_id:016x}-{inherited_flags | sampled:02x}"
+
+    @staticmethod
     def _inject(span_context: Context, headers: dict[str, str]) -> None:
-        tp = span_context._traceparent
-        if tp:
-            headers[_HTTP_HEADER_TRACEPARENT] = tp
-            if span_context._is_remote is False:
-                # Datadog Span is active, so the current span_id is the last datadog span_id
-                headers[_HTTP_HEADER_TRACESTATE] = w3c_tracestate_add_p(
-                    span_context._tracestate, span_context.span_id or 0
+        if type(span_context) is Context:
+            meta = span_context._meta
+            raw_tp = meta.get(W3C_TRACEPARENT_KEY)
+            trace_id = span_context.trace_id
+            span_id = span_context.span_id
+            sampling_priority = span_context.sampling_priority
+            tp = _TraceContext._build_traceparent(trace_id, span_id, sampling_priority, raw_tp)
+            if tp:
+                headers[_HTTP_HEADER_TRACEPARENT] = tp
+                if span_context._is_remote is False:
+                    # Datadog Span is active, so the current span_id is the last datadog span_id
+                    parent_id: Optional[int] = span_id or 0
+                elif (last_dd_parent_id := meta.get(LAST_DD_PARENT_ID_KEY)) is not None:
+                    # Datadog Span is not active, propagate the last datadog span_id
+                    parent_id = int(last_dd_parent_id, 16)
+                else:
+                    parent_id = None
+
+                owner = span_context._otel_sampling_state_owner
+                has_pending_otel = (
+                    owner._otel_sampling_state_data is not None
+                    if owner is not None
+                    else span_context._otel_sampling_state_data is not None
                 )
-            elif LAST_DD_PARENT_ID_KEY in span_context._meta:
-                # Datadog Span is not active, propagate the last datadog span_id
-                span_id = int(span_context._meta[LAST_DD_PARENT_ID_KEY], 16)
-                headers[_HTTP_HEADER_TRACESTATE] = w3c_tracestate_add_p(span_context._tracestate, span_id)
-            else:
-                headers[_HTTP_HEADER_TRACESTATE] = span_context._tracestate
+                if has_pending_otel:
+                    ts = span_context._tracestate
+                    headers[_HTTP_HEADER_TRACESTATE] = (
+                        w3c_tracestate_add_p(ts, parent_id) if parent_id is not None else ts
+                    )
+                else:
+                    headers[_HTTP_HEADER_TRACESTATE] = _w3c_build_tracestate(sampling_priority, meta, parent_id)
+        else:
+            tp = span_context._traceparent
+            if tp:
+                headers[_HTTP_HEADER_TRACEPARENT] = tp
+                if span_context._is_remote is False:
+                    # Datadog Span is active, so the current span_id is the last datadog span_id
+                    headers[_HTTP_HEADER_TRACESTATE] = w3c_tracestate_add_p(
+                        span_context._tracestate, span_context.span_id or 0
+                    )
+                elif LAST_DD_PARENT_ID_KEY in span_context._meta:
+                    # Datadog Span is not active, propagate the last datadog span_id
+                    span_id = int(span_context._meta[LAST_DD_PARENT_ID_KEY], 16)
+                    headers[_HTTP_HEADER_TRACESTATE] = w3c_tracestate_add_p(span_context._tracestate, span_id)
+                else:
+                    headers[_HTTP_HEADER_TRACESTATE] = span_context._tracestate
 
         # Record telemetry for successful injection
         _record_http_telemetry("context_header_style.injected", _PROPAGATION_STYLE_W3C_TRACECONTEXT)
