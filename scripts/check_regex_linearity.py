@@ -101,6 +101,7 @@ QUICK_TIMEOUT = 2.0
 SMALL_COUNT = 64
 MIN_POINTS = 3
 FIT_POINTS = 4
+CONSECUTIVE_POINTS = 6
 SPACING = 1.3
 PLAUSIBLE_EXPONENT = 1.3
 MIN_EXPONENT = 1.5
@@ -752,7 +753,7 @@ def screen(regex: Regex, attacks: list[Attack], start: int = 0) -> Optional[int]
     """Return the index of the first attack from start whose CPU time grows superlinearly at a small size.
 
     A quick doubling check selects suspects; a suspect is a hit only when the time also grows by the
-    same ratio over two doublings, each size timed five times.
+    same ratio over two doublings, each size timed up to five times.
     """
     payload = [[a.prefix, a.pump, a.suffix, a.count(SCREEN_LENGTH)] for a in attacks[start:]]
     spec = _spec(regex, attacks=payload, min_seconds=SCREEN_MIN_SECONDS, min_ratio=SCREEN_MIN_RATIO)
@@ -874,9 +875,11 @@ def confirm(regex: Regex, attack: Attack) -> Optional[Finding]:
         return Finding(regex, attack, growth, tuple((_length(attack, n), t) for n, t in points), timed_out)
     if not points or points[-1][1] < CONFIRM_TARGET_SECONDS:
         return None
-    best = {n: t for n, t in points if t >= CONFIRM_MIN_SECONDS}
-    if len(best) < MIN_POINTS or not _plausible(sorted(best.items())):
+    usable = [(n, t) for n, t in points if t >= CONFIRM_MIN_SECONDS]
+    if len(usable) < MIN_POINTS or not _plausible(usable):
         return None
+    read = {n for n, _ in _consecutive(usable)[-CONSECUTIVE_POINTS:]} | {n for n, _ in _spaced(usable)[-FIT_POINTS:]}
+    best = {n: t for n, t in usable if n in read}
     for _ in range(RETIME_ROUNDS):
         for count in best:
             timed = _time(regex, attack, count)
@@ -890,8 +893,12 @@ def confirm(regex: Regex, attack: Attack) -> Optional[Finding]:
 
 
 def _growth(points: list[tuple[int, float]]) -> Optional[str]:
-    """Describe the growth over consecutive points, or None unless it is superlinear at every step."""
-    run = _consecutive(points)[-FIT_POINTS - 2 :]
+    """Describe the growth, or None unless it is superlinear at every step.
+
+    Exponential growth is read on the last consecutive counts, polynomial growth on the last points
+    at least SPACING apart.
+    """
+    run = _consecutive(points)[-CONSECUTIVE_POINTS:]
     if len(run) >= MIN_POINTS:
         logs = [math.log(t) for _, t in run]
         ratio = math.exp((logs[-1] - logs[0]) / (run[-1][0] - run[0][0]))
@@ -903,8 +910,7 @@ def _growth(points: list[tuple[int, float]]) -> Optional[str]:
     exponent = _fitted_exponent(spaced)
     if exponent < MIN_EXPONENT or min(_step_exponents(spaced)) < MIN_STEP_EXPONENT:
         return None
-    name = "quadratic" if exponent < 2.5 else "cubic" if exponent < 3.5 else "polynomial"
-    return f"{name} (time grows as n**{exponent:.1f})"
+    return f"polynomial (time grows as n**{exponent:.1f})"
 
 
 def _plausible(points: list[tuple[int, float]]) -> bool:
@@ -912,8 +918,7 @@ def _plausible(points: list[tuple[int, float]]) -> bool:
     run = _consecutive(points)
     if len(run) >= MIN_POINTS and (run[-1][1] / run[0][1]) ** (1 / (run[-1][0] - run[0][0])) >= MIN_STEP_RATIO:
         return True
-    spaced = _spaced(points)
-    return len(spaced) >= 2 and _fitted_exponent(spaced) >= PLAUSIBLE_EXPONENT
+    return _fitted_exponent(_spaced(points)) >= PLAUSIBLE_EXPONENT
 
 
 def _consecutive(points: list[tuple[int, float]]) -> list[tuple[int, float]]:

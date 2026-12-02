@@ -198,7 +198,7 @@ def test_reports_a_regex_only_when_its_method_makes_it_superlinear() -> None:
     assert _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "match")) is None
     finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "search"))
     assert finding is not None
-    assert finding.growth.startswith("quadratic")
+    assert finding.growth.startswith("polynomial")
 
 
 def test_reports_a_regex_that_is_superlinear_only_over_every_match() -> None:
@@ -207,14 +207,14 @@ def test_reports_a_regex_that_is_superlinear_only_over_every_match() -> None:
     assert _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "search")) is None
     finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, pattern, 0, "finditer"))
     assert finding is not None
-    assert finding.growth.startswith("quadratic")
+    assert finding.growth.startswith("polynomial")
 
 
 def test_reports_a_bytes_regex() -> None:
     finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, rb"\s*\[\d+ skipped\]$", 0, "search"))
 
     assert finding is not None
-    assert finding.growth.startswith("quadratic")
+    assert finding.growth.startswith("polynomial")
 
 
 def test_reports_a_regex_whose_first_input_is_already_slow(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,7 +225,7 @@ def test_reports_a_regex_whose_first_input_is_already_slow(monkeypatch: pytest.M
     finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, r"\s*\s*\s*x", 0, "search"))
 
     assert finding is not None
-    assert finding.growth.startswith(("cubic", "polynomial"))
+    assert finding.growth.startswith("polynomial")
 
 
 def test_reports_an_exponential_regex(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,7 +241,7 @@ def test_reports_an_exponential_regex(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     "points,growth",
     [
-        ([(100, 0.01), (141, 0.02), (200, 0.04), (283, 0.08)], "quadratic"),
+        ([(100, 0.01), (141, 0.02), (200, 0.04), (283, 0.08)], "polynomial"),
         ([(100, 0.01), (141, 0.02), (200, 0.021), (283, 0.08)], None),
         ([(100, 0.01), (200, 0.02), (400, 0.04)], None),
         ([(10, 0.01), (11, 0.02), (12, 0.04), (13, 0.08)], "exponential"),
@@ -254,32 +254,52 @@ def test_growth_needs_every_step_to_be_superlinear(points: list[tuple[int, float
     assert (result.split()[0] if result else None) == growth
 
 
-def test_series_stops_early_when_the_time_grows_linearly() -> None:
-    regex = _MODULE.Regex("x.py", 1, r"[\w']+|[.,!?;~@#$%^&*()+/-]", 0, "finditer")
-    attack = _MODULE.Attack("", "a.", "")
+def test_series_stops_early_when_the_time_grows_linearly(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=None: count * 1e-5)
 
-    points, timed_out = _MODULE._series(regex, attack)
+    points, timed_out = _MODULE._series(_MODULE.Regex("x.py", 1, "a+", 0, "search"), _MODULE.Attack("", "a", ""))
 
     assert timed_out is None
-    assert _MODULE._length(attack, points[-1][0]) < _MODULE.CONFIRM_MAX_LENGTH
-    assert points[-1][1] < _MODULE.CONFIRM_TARGET_SECONDS
+    assert len(points) <= _MODULE.LINEAR_POINTS + 1
+    assert points[-1][0] < 4096
 
 
-@pytest.mark.parametrize("retimed_growth", ["quadratic", "linear"])
-def test_confirm_keeps_the_smallest_of_repeated_times(monkeypatch: pytest.MonkeyPatch, retimed_growth: str) -> None:
-    regex = _MODULE.Regex("x.py", 1, "a+", 0, "search")
-    series = [(256, 0.032), (362, 0.064), (512, 0.128), (724, 0.256)]
-    retimed = dict(series) if retimed_growth == "quadratic" else {n: n * 0.0001 for n, _ in series}
+def test_a_failing_child_is_not_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    regex = _MODULE.Regex("x.py", 1, "(", 0, "search")
+    attack = _MODULE.Attack("", "a", "")
+    assert _MODULE._time(regex, attack, 10) == _MODULE.FAILED
+
+    times = {512: 0.001, 724: 0.002}
+    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=None: times.get(count, _MODULE.FAILED))
+    assert _MODULE._series(regex, attack) == ([(512, 0.001), (724, 0.002)], None)
+    assert _MODULE.confirm(regex, attack) is None
+
+
+def test_confirm_keeps_the_smallest_time_over_several_rounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    series = [(256, 0.032), (362, 0.12), (512, 0.128), (724, 0.256)]
+    rounds = {256: [0.032, 0.032], 362: [0.12, 0.064], 512: [0.2, 0.2], 724: [0.256, 0.256]}
+    calls: dict[int, int] = {}
+
+    def timed(regex, attack, count, timeout=None):
+        calls[count] = calls.get(count, 0) + 1
+        return rounds[count][calls[count] - 1]
+
     monkeypatch.setattr(_MODULE, "_series", lambda regex, attack: (series, None))
-    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=None: retimed[count])
+    monkeypatch.setattr(_MODULE, "_time", timed)
 
-    finding = _MODULE.confirm(regex, _MODULE.Attack("", "a", ""))
+    finding = _MODULE.confirm(_MODULE.Regex("x.py", 1, "a+", 0, "search"), _MODULE.Attack("", "a", ""))
 
-    if retimed_growth == "quadratic":
-        assert finding is not None
-        assert finding.growth.startswith("quadratic")
-    else:
-        assert finding is None
+    assert finding is not None
+    assert finding.growth == "polynomial (time grows as n**2.0)"
+    assert calls == {256: 2, 362: 2, 512: 2, 724: 2}
+
+
+def test_confirm_rejects_a_growth_that_timing_again_shows_linear(monkeypatch: pytest.MonkeyPatch) -> None:
+    series = [(256, 0.032), (362, 0.064), (512, 0.128), (724, 0.256)]
+    monkeypatch.setattr(_MODULE, "_series", lambda regex, attack: (series, None))
+    monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=None: count * 0.0001)
+
+    assert _MODULE.confirm(_MODULE.Regex("x.py", 1, "a+", 0, "search"), _MODULE.Attack("", "a", "")) is None
 
 
 def test_reports_a_timeout_only_when_it_happens_again(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -326,7 +346,7 @@ def test_report_reproduces_the_finding(tmp_path: pathlib.Path) -> None:
 
     report = _MODULE.format_finding(finding)
 
-    assert report.startswith("pkg/escapes.py:3: quadratic")
+    assert report.startswith("pkg/escapes.py:3: polynomial")
     command = shlex.split(report.rsplit("repro:   ", 1)[1])
     output = subprocess.run([sys.executable if arg == "python3" else arg for arg in command], capture_output=True)
     assert output.returncode == 0
@@ -339,4 +359,4 @@ def test_main_fails_only_on_superlinear_regexes(tmp_path: pathlib.Path, capsys: 
 
     _write(tmp_path, "pkg/quadratic.py", 'import re\n\nre.sub(r"\\s+$", "", "")\n')
     assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 1
-    assert "pkg/quadratic.py:3: quadratic" in capsys.readouterr().err
+    assert "pkg/quadratic.py:3: polynomial" in capsys.readouterr().err
