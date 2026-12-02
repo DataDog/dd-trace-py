@@ -99,3 +99,15 @@ def test_each_workload_runs_end_to_end(tmp_path, name):
     )
     v = json.loads(out.stdout.strip().splitlines()[-1])["volume"]
     assert v["spans_per_op"] >= workloads.validate("request", workloads.workload(name).spec)[0]["requests"]
+
+
+def test_distributed_headers_describe_one_context_in_both_formats(worker):
+    contexts = worker.distributed_headers(seed=1)
+    assert len({c["x-datadog-trace-id"] for c in contexts}) == len(contexts)
+    for c in contexts:
+        _, trace_id, parent_id, _ = c["traceparent"].split("-")
+        # The W3C trace ID is the Datadog one: _dd.p.tid holds the high 64 bits, x-datadog-trace-id the low.
+        assert trace_id == c["x-datadog-tags"].split("_dd.p.tid=")[1] + f"{int(c['x-datadog-trace-id']):016x}"
+        assert int(parent_id, 16) == int(c["x-datadog-parent-id"])
+        assert "o:" not in c["tracestate"] and "x-datadog-origin" not in c
+    assert worker.distributed_headers(seed=1) == contexts

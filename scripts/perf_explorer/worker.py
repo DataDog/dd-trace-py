@@ -22,6 +22,7 @@ import gc
 import json
 import os
 import platform
+import random
 import resource
 import sys
 import time
@@ -45,16 +46,32 @@ ENVIRONMENT = {
     "DD_TRACE_STARTUP_LOGS": "false",
     "DD_RUNTIME_METRICS_ENABLED": "false",
 }
-# Incoming trace context for distributed requests: Datadog and W3C headers, and baggage.
-DISTRIBUTED_HEADERS = {
-    "x-datadog-trace-id": "1234567890123456789",
-    "x-datadog-parent-id": "9876543210987654321",
-    "x-datadog-sampling-priority": "1",
-    "x-datadog-tags": "_dd.p.dm=-0,_dd.p.tid=640cfd8d00000000",
-    "traceparent": "00-640cfd8d000000001122334455667788-00f067aa0ba902b7-01",
-    "tracestate": "dd=s:1;o:rum;t.dm:-0,congo=t61rcWkgMzE",
-    "baggage": "user.id=12345,session.id=abcdef,feature.flag=on",
-}
+# Distinct incoming trace contexts for distributed requests, cycled through like the routes.
+DISTRIBUTED_CONTEXTS = 64
+
+
+def distributed_headers(seed: int, count: int = DISTRIBUTED_CONTEXTS) -> list[dict[str, str]]:
+    """Datadog and W3C headers for the same incoming context, as a Datadog SDK sends them, plus baggage.
+
+    Both formats carry the same 128-bit trace ID and parent ID, so the tracer merges them instead of
+    treating them as conflicting contexts. Each request gets different IDs from a seeded pool.
+    """
+    rng = random.Random(seed)  # nosec B311 - workload generation, not security
+    out = []
+    for _ in range(count):
+        high, low, parent = rng.getrandbits(32) << 32, rng.getrandbits(63) | 1, rng.getrandbits(63) | 1
+        out.append(
+            {
+                "x-datadog-trace-id": str(low),
+                "x-datadog-parent-id": str(parent),
+                "x-datadog-sampling-priority": "1",
+                "x-datadog-tags": f"_dd.p.dm=-0,_dd.p.tid={high:016x}",
+                "traceparent": f"00-{high:016x}{low:016x}-{parent:016x}-01",
+                "tracestate": "dd=s:1;t.dm:-0,congo=t61rcWkgMzE",
+                "baggage": "user.id=12345,session.id=abcdef,feature.flag=on",
+            }
+        )
+    return out
 
 
 class Workload:
@@ -91,14 +108,16 @@ def _load_app(spec: dict[str, Any], on_request: Optional[Callable[[int], None]])
 
 
 def _requests(spec: dict[str, Any], module: Any, client: Any) -> Callable[[], None]:
-    headers = DISTRIBUTED_HEADERS if spec["distributed"] else {}
+    # Built before timing, so generating the headers is not part of a request's cost.
+    contexts = distributed_headers(spec["seed"]) if spec["distributed"] else [{}]
     counter = [0]
 
     def run() -> None:
         for _ in range(spec["requests"]):
-            # Routes cycle across operations, so many distinct routes are all visited over a run.
+            n = counter[0]
+            # Routes and contexts cycle across operations, so all of them are visited over a run.
             # Closing the response finishes the request span, which completes the trace.
-            client.get(module.route(spec, counter[0]), headers=headers).close()
+            client.get(module.route(spec, n), headers=contexts[n % len(contexts)]).close()
             counter[0] += 1
 
     return run
@@ -222,22 +241,32 @@ def _rss_bytes() -> int:
 def measure_memory(spec: dict[str, Any], repeat: int) -> dict[str, Any]:
     """Memory held by repeat operations' finished traces, kept alive as a trace's spans are until its
     root span finishes.
+
+    RSS and Python allocations are measured in separate passes: tracemalloc's own bookkeeping grows
+    with every tracked allocation, so RSS read while it runs would count that bookkeeping too.
     """
     import tracemalloc
 
     workload = build_request(dict(spec, writer_encoding="none"))
     workload.collect()  # warm up: imports, caches, first-request allocations
     gc.collect()
-    tracemalloc.start()
     rss_before = _rss_bytes()
-    python_before = tracemalloc.get_traced_memory()[0]
     held = [t for _ in range(repeat) for t in workload.collect()]
     gc.collect()
     rss_after = _rss_bytes()
+    spans = sum(len(trace) for trace in held)
+    del held
+    gc.collect()
+
+    tracemalloc.start()
+    python_before = tracemalloc.get_traced_memory()[0]
+    held = [t for _ in range(repeat) for t in workload.collect()]
+    gc.collect()
     python_after = tracemalloc.get_traced_memory()[0]
     tracemalloc.stop()
+    del held
     return {
-        "spans": sum(len(trace) for trace in held),
+        "spans": spans,
         "operations": repeat,
         "rss_bytes": rss_after - rss_before,
         "python_bytes": python_after - python_before,

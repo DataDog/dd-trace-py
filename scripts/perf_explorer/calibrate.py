@@ -108,7 +108,6 @@ def calibrate(
     name: Optional[str] = None,
     image: Optional[str] = None,
     settle_s: float = 60,
-    log_level: str = "debug",
 ) -> dict[str, Any]:
     root = root.resolve()
     image = image or build.ensure_image(root)
@@ -138,7 +137,8 @@ def calibrate(
             "-e", "DD_ENV=perf-explorer",
             "-e", "DD_LOGS_ENABLED=false",
             "-e", "DD_PROCESS_AGENT_ENABLED=false",
-            "-e", f"DD_LOG_LEVEL={log_level}",
+            # Forwarded bytes are read from debug log lines, so the Agent must log at debug level.
+            "-e", "DD_LOG_LEVEL=debug",
             AGENT_IMAGE,
         )  # fmt: skip
         # Wait for the trace-agent to accept traces, from inside the workload's network.
