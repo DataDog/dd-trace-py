@@ -1,0 +1,56 @@
+id: contrib-no-tracing-subscriber-imports
+message: Integrations must not import tracing subscribers or their registration machinery from ddtrace._trace
+severity: error
+language: python
+files:
+  - "ddtrace/contrib/**"
+ignores:
+  # TODO: These existing imports predate the rule. Move what they need out of
+  # ddtrace._trace.subscribers (or expose it through the Core API) and drop the entry.
+  - "ddtrace/contrib/__init__.py"
+  - "ddtrace/contrib/internal/aiobotocore/patch.py"
+  - "ddtrace/contrib/internal/botocore/patch.py"
+  - "ddtrace/contrib/internal/requests/connection.py"
+rule:
+  any:
+    # from ddtrace._trace.subscribers[.x] import y / from ddtrace._trace._registration import y
+    - kind: import_from_statement
+      has:
+        field: module_name
+        regex: '^ddtrace\._trace\.(subscribers|_registration|product)(\.|$)'
+    # from ddtrace._trace import subscribers / _registration / product [as z]
+    - kind: import_from_statement
+      all:
+        - has:
+            field: module_name
+            regex: '^ddtrace\._trace$'
+        - has:
+            # Any imported name, not just the first one.
+            stopBy: end
+            kind: dotted_name
+            regex: '^(subscribers|_registration|product)$'
+    # import ddtrace._trace.subscribers[.x] [as z]
+    - kind: import_statement
+      has:
+        stopBy: end
+        kind: dotted_name
+        regex: '^ddtrace\._trace\.(subscribers|_registration|product)(\.|$)'
+note: |
+  Tracing owns its subscribers. ddtrace/_trace registers them itself (product
+  startup and its own import hook), so an integration only has to publish its
+  event through the Core API. It must not import ddtrace._trace.subscribers,
+  ddtrace._trace._registration or ddtrace._trace.product: doing so couples the
+  integration to the tracing product and pulls tracing-product code into
+  ddtrace/contrib.
+
+  If the integration needs state or a helper that currently lives in one of
+  those modules, move it to a neutral module that both ddtrace/_trace and the
+  integration can import (for example under ddtrace.internal), or carry the
+  information on the event, instead of importing the subscriber module.
+
+  Before:
+    from ddtrace._trace.subscribers.http_client import _http_propagation_suppressed
+
+  After:
+    # Import the shared object from a neutral module that ddtrace/_trace also uses.
+    from ddtrace.internal.<neutral_module> import _http_propagation_suppressed
