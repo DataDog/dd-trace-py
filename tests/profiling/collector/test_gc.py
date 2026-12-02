@@ -1,0 +1,424 @@
+"""Tests for the GC observability collector.
+
+The native tracker it reads has its own tests in test_gc_pause.py, and its Python-free core in
+ddtrace/internal/datadog/profiling/stack/test/test_gc_pause_core.cpp: the event cap, lock
+contention, and a fork while another thread holds the lock.
+"""
+
+from __future__ import annotations
+
+import gc
+from typing import Any
+from typing import Iterator
+from typing import Optional
+from unittest import mock
+
+import pytest
+
+from ddtrace.internal import forksafe
+from ddtrace.internal.datadog.profiling import gc_pause
+from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
+from ddtrace.internal.runtime.gc_monitor import GCPauseMonitor
+from ddtrace.internal.runtime.gc_monitor import gc_pause_monitor
+import ddtrace.profiling.collector.gc as gc_collector
+from ddtrace.profiling.collector.gc import GCCollector
+
+
+def _pause_callbacks() -> list[Any]:
+    return [cb for cb in gc.callbacks if getattr(cb, "__name__", None) == "_ddtrace_gc_pause_callback"]
+
+
+def _pause_counts() -> tuple[int, int, int]:
+    state: dict[str, int] = _gc_pause._state()
+    return (state["pause_count_0"], state["pause_count_1"], state["pause_count_2"])
+
+
+@pytest.fixture
+def gc_disabled() -> Iterator[None]:
+    """Automatic collections off, so the tracker only sees the collections a test runs."""
+    was_enabled: bool = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+def test_start_installs_and_stop_removes_hooks() -> None:
+    monitor: GCPauseMonitor = gc_pause_monitor()
+    col: GCCollector = GCCollector()
+    assert _pause_callbacks() == []
+    col.start()
+    try:
+        callbacks: list[Any] = _pause_callbacks()
+        assert len(callbacks) == 1
+        assert _gc_pause._state()["installed"] == 1
+        # Only the native tracker's entry: the collector adds neither one of its own nor the runtime metrics monitor's.
+        assert monitor._gc_hook not in gc.callbacks
+        assert not any(isinstance(getattr(cb, "__self__", None), GCCollector) for cb in gc.callbacks)
+    finally:
+        col.stop()
+    assert _pause_callbacks() == []
+    assert _gc_pause._state()["installed"] == 0
+    # A restart reuses the callback instead of adding a second one.
+    col.start()
+    try:
+        assert _pause_callbacks() == callbacks
+    finally:
+        col.stop()
+    assert _pause_callbacks() == []
+    assert gc_collector._reset_after_fork in forksafe._registry_child_wrappers
+
+
+def test_reset_after_fork_clears_in_flight_state(gc_disabled: None) -> None:
+    col: GCCollector = GCCollector()
+    col.start()
+    try:
+        gc.collect()
+        # Stands in for a collection another thread was running when the process forked.
+        _pause_callbacks()[0]("start", {"generation": 1})
+        assert _gc_pause._state()["starts_in_flight"] == 1
+        assert _pause_counts() == (0, 0, 1)
+
+        reset: Iterator[None] = gc_collector._reset_after_fork()
+        next(reset)
+        state: dict[str, int] = _gc_pause._state()
+        assert state["starts_in_flight"] == 0
+        assert _pause_counts() == (0, 0, 0)
+        # The child's gc.callbacks still holds the callback, so the tracker keeps recording there.
+        assert state["installed"] == 1
+        gc.collect(0)
+        assert _pause_counts() == (1, 0, 0)
+        with pytest.raises(StopIteration):
+            next(reset)
+    finally:
+        col.stop()
+
+
+def _window(
+    pause_count: tuple[int, int, int] = (0, 0, 0),
+    pause_total_ns: tuple[int, int, int] = (0, 0, 0),
+) -> gc_pause.Window:
+    return _gc_pause.Window((pause_count, pause_total_ns, (), 0, 0, 0))
+
+
+def _snapshot_handles(col: GCCollector, window: Optional[gc_pause.Window]) -> list[mock.MagicMock]:
+    """The sample handles snapshot() fills from a drained window."""
+    handles: list[mock.MagicMock] = []
+
+    def make_handle() -> mock.MagicMock:
+        h: mock.MagicMock = mock.MagicMock()
+        handles.append(h)
+        return h
+
+    with (
+        mock.patch.object(gc_pause, "drain", return_value=window),
+        mock.patch.object(gc_collector, "ddup") as mock_ddup,
+    ):
+        mock_ddup.SampleHandle.side_effect = make_handle
+        col.snapshot()
+    return handles
+
+
+def test_drained_pause_records_pause_gctime() -> None:
+    handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), _window((1, 0, 0), (1000, 0, 0)))
+
+    assert len(handles) == 1
+    pause_handle: mock.MagicMock = handles[0]
+    pause_handle.push_gctime.assert_called_once_with(1000, 1)
+    pause_handle.push_walltime.assert_not_called()
+    pause_handle.push_frame.assert_called_once_with("gc.collect[gen=0]", "gc", 0, 0)
+    pause_handle.flush_sample.assert_called_once()
+    pause_handle.push_alloc.assert_not_called()
+
+
+def test_snapshot_gctime_equals_total_pause_ns() -> None:
+    """Emitted gc-time must be the window sum, and gc-samples the pause count."""
+    total_ns: int = 1_000_000
+    pause_count: int = 5
+
+    handles: list[mock.MagicMock] = _snapshot_handles(GCCollector(), _window((0, 0, pause_count), (0, 0, total_ns)))
+
+    pause_handle: mock.MagicMock = handles[0]
+    gctime_calls: list[tuple[int, int]] = [c.args for c in pause_handle.push_gctime.call_args_list]
+    assert gctime_calls == [(total_ns, 1), (0, pause_count - 1)]
+    pause_handle.push_frame.assert_called_once_with("gc.collect[gen=2]", "gc", 0, 2)
+    pause_handle.push_walltime.assert_not_called()
+
+
+def test_snapshot_emits_nothing_while_another_drains() -> None:
+    # drain() returns None during another drain(), and those pauses wait for the next snapshot.
+    assert _snapshot_handles(GCCollector(), None) == []
+
+
+# ddup's sample-type mask is process-wide and frozen on the first start(), so an
+# in-process run after other profiling tests never sees gc-time.
+@pytest.mark.subprocess(
+    env=dict(DD_PROFILING_OUTPUT_PPROF="/tmp/test_gc_pause_samples_appear_in_profile"),
+    err=None,
+)
+def test_gc_pause_samples_appear_in_profile() -> None:
+    import gc
+    import os
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector.gc import GCCollector
+    from tests.profiling.collector import pprof_utils
+    from tests.profiling.collector.pprof_utils import pprof_pb2
+
+    pprof_prefix: str = os.environ["DD_PROFILING_OUTPUT_PPROF"]
+    output_filename: str = pprof_prefix + "." + str(os.getpid())
+    assert ddup.is_available
+    ddup.config(
+        env="test",
+        service="test_gc_pause_samples_appear_in_profile",
+        version="1.0",
+        output_filename=pprof_prefix,
+    )
+    ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
+    ddup.start()
+
+    col: GCCollector = GCCollector()
+    col.start()
+    try:
+        # Force a few collections to guarantee at least one gc.callbacks event
+        gc.collect(0)
+        gc.collect(1)
+        gc.collect(2)
+        col.snapshot()
+    finally:
+        col.stop()
+
+    ddup.upload()
+
+    profile: pprof_pb2.Profile = pprof_utils.parse_newest_profile(output_filename)
+    sample_types: list[str] = [profile.string_table[sample_type.type] for sample_type in profile.sample_type]
+    assert "gc-time" in sample_types, sample_types
+    gc_time_samples: list[pprof_pb2.Sample] = pprof_utils.get_samples_with_value_type(profile, "gc-time")
+
+    # At least one sample must have a gc.collect frame
+    gc_samples: list[pprof_pb2.Sample] = [
+        s
+        for s in gc_time_samples
+        if any(
+            "gc.collect" in pprof_utils.get_location_from_id(profile, loc_id).function_name for loc_id in s.location_id
+        )
+    ]
+    assert len(gc_samples) > 0, "Expected at least one gc.collect gc-time sample"
+    wall_time_samples: list[pprof_pb2.Sample] = pprof_utils.get_samples_with_value_type(profile, "wall-time")
+    assert not any(
+        any(
+            "gc.collect" in pprof_utils.get_location_from_id(profile, loc_id).function_name
+            for loc_id in sample.location_id
+        )
+        for sample in wall_time_samples
+    )
+
+
+def test_gc_flag_keeps_profiler_positional_parameter_order() -> None:
+    import inspect
+
+    from ddtrace.profiling import profiler
+
+    # Profiler(*args, **kwargs) forwards positionally, so a parameter inserted
+    # before existing ones would rebind callers that pass arguments by position.
+    existing: list[str] = [
+        "service",
+        "tags",
+        "env",
+        "version",
+        "tracer",
+        "api_key",
+        "_memory_collector_enabled",
+        "_stack_collector_enabled",
+        "_lock_collector_enabled",
+        "_pytorch_collector_enabled",
+        "_exception_profiling_enabled",
+        "enable_code_provenance",
+        "endpoint_collection_enabled",
+    ]
+    params: list[str] = list(inspect.signature(profiler._ProfilerInstance.__init__).parameters)[1:]
+    assert params[: len(existing)] == existing
+    assert "_gc_collector_enabled" in params[len(existing) :]
+
+
+@pytest.mark.subprocess()
+def test_default_gc_collector_not_installed() -> None:
+    from ddtrace.profiling import profiler
+    from ddtrace.profiling.collector import gc as gc_collector
+
+    assert all(not isinstance(col, gc_collector.GCCollector) for col in profiler.Profiler()._profiler._collectors)
+
+
+@pytest.mark.subprocess(env=dict(DD_PROFILING_GC_TIME_ENABLED="true"))
+def test_enable_gc_collector_via_env() -> None:
+    from ddtrace.profiling import profiler
+    from ddtrace.profiling.collector import gc as gc_collector
+
+    assert any(isinstance(col, gc_collector.GCCollector) for col in profiler.Profiler()._profiler._collectors)
+
+
+@pytest.mark.subprocess(err=None)
+def test_profiler_starts_without_gc_collector_where_the_extension_is_missing() -> None:
+    # The profiler imports the collector everywhere, and _gc_pause only builds where ddup does.
+    import sys
+
+    sys.modules["ddtrace.internal.datadog.profiling.gc_pause._gc_pause"] = None  # type: ignore[assignment]
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import gc_pause
+    from ddtrace.profiling import collector
+    from ddtrace.profiling.collector.gc import GCCollector
+    from ddtrace.profiling.profiler import Profiler
+
+    assert not gc_pause.is_available
+    col: GCCollector = GCCollector()
+    with pytest.raises(collector.CollectorUnavailable):
+        col.start()
+    col._rollback_start()
+    col.snapshot()
+
+    prof: Profiler = Profiler(
+        _gc_collector_enabled=True,
+        _stack_collector_enabled=False,
+        _lock_collector_enabled=False,
+        _memory_collector_enabled=False,
+        _exception_profiling_enabled=False,
+    )
+    prof.start()
+    try:
+        assert not any(isinstance(c, GCCollector) for c in prof._profiler._collectors)
+    finally:
+        prof.stop(flush=False)
+
+
+def test_rollback_after_failed_start_keeps_other_monitor_reference() -> None:
+    """A failed start and its rollback leave the runtime metrics GC monitor and its gc.callbacks entry alone."""
+    monitor: GCPauseMonitor = gc_pause_monitor()
+    monitor.acquire()
+    col: GCCollector = GCCollector()
+    try:
+        with mock.patch.object(gc_pause, "start", side_effect=RuntimeError("start failed")):
+            with pytest.raises(RuntimeError):
+                col.start()
+        col._rollback_start()
+        assert monitor._refcount == 1
+        assert monitor._gc_hook in gc.callbacks
+        assert _pause_callbacks() == []
+    finally:
+        monitor.release()
+
+
+@pytest.mark.subprocess(err=None)
+def test_real_fork_resets_gc_state_in_the_child_only() -> None:
+    # Fork for real with a collection in flight. The child must reset the tracker and keep counting collections;
+    # the parent keeps its own window.
+    import gc
+    import os
+    import signal
+    import time
+    import traceback
+
+    from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
+    from ddtrace.profiling.collector.gc import GCCollector
+
+    # Only explicit collections, so both sides of the fork can compare exact counts.
+    gc.disable()
+    col: GCCollector = GCCollector()
+    col.start()
+    gc.collect()
+    gc.collect(0)
+    # Stands in for a collection another thread had started when the process forked.
+    next(cb for cb in gc.callbacks if getattr(cb, "__name__", None) == "_ddtrace_gc_pause_callback")(
+        "start", {"generation": 1}
+    )
+    parent: dict[str, int] = _gc_pause._state()
+    assert parent["starts_in_flight"] == 1
+    assert (parent["pause_count_0"], parent["pause_count_1"], parent["pause_count_2"]) == (1, 0, 1)
+
+    pid: int = os.fork()
+    if pid == 0:
+        exit_code: int = 1
+        try:
+            child: dict[str, int] = _gc_pause._state()
+            assert child["installed"] == 1
+            assert child["starts_in_flight"] == 0
+            assert (child["pause_count_0"], child["pause_count_1"], child["pause_count_2"]) == (0, 0, 0)
+            gc.collect(0)
+            assert _gc_pause._state()["pause_count_0"] == 1
+            exit_code = 0
+        except BaseException:
+            os.write(2, traceback.format_exc().encode())
+        finally:
+            os._exit(exit_code)
+
+    status: int = -1
+    for _ in range(600):
+        waited: tuple[int, int] = os.waitpid(pid, os.WNOHANG)
+        if waited[0] == pid:
+            status = waited[1]
+            break
+        time.sleep(0.05)
+    else:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        raise AssertionError("the forked child hung")
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+    try:
+        assert _gc_pause._state() == parent
+    finally:
+        col.stop()
+
+
+# A fresh process for the same reason as test_gc_pause_samples_appear_in_profile: ddup fixes its sample types on
+# the first start().
+@pytest.mark.subprocess(
+    env=dict(DD_PROFILING_OUTPUT_PPROF="/tmp/test_gc_exported_counts_and_durations"),
+    err=None,
+)
+def test_gc_exported_counts_and_durations() -> None:
+    # Check the exported values, not only that gc-time samples exist: one generation's pauses export as one sample
+    # carrying their count (gc-samples) and summed duration (gc-time).
+    import gc
+    import os
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
+    from ddtrace.profiling.collector.gc import GCCollector
+    from tests.profiling.collector import pprof_utils
+    from tests.profiling.collector.pprof_utils import pprof_pb2
+
+    pprof_prefix: str = os.environ["DD_PROFILING_OUTPUT_PPROF"]
+    output_filename: str = pprof_prefix + "." + str(os.getpid())
+    ddup.config(
+        env="test", service="test_gc_exported_counts_and_durations", version="1.0", output_filename=pprof_prefix
+    )
+    ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
+    ddup.start()
+
+    # Only explicit collections, so the window holds exactly the pauses below.
+    gc.disable()
+    col: GCCollector = GCCollector()
+    col.start()
+    try:
+        for _ in range(3):
+            gc.collect(0)
+        # The window that snapshot() drains next.
+        state: dict[str, int] = _gc_pause._state()
+        col.snapshot()
+    finally:
+        col.stop()
+    ddup.upload()
+
+    assert state["pause_count_0"] == 3
+    profile: pprof_pb2.Profile = pprof_utils.parse_newest_profile(output_filename)
+    gc_time: int = pprof_utils.get_sample_type_index(profile, "gc-time")
+    gc_samples: int = pprof_utils.get_sample_type_index(profile, "gc-samples")
+
+    gen0: list[pprof_pb2.Sample] = pprof_utils.get_samples_with_function(profile, profile.sample, "gc.collect[gen=0]")
+    assert len(gen0) == 1, gen0
+    assert gen0[0].value[gc_samples] == state["pause_count_0"]
+    assert gen0[0].value[gc_time] == state["pause_total_ns_0"]
