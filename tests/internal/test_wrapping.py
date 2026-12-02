@@ -1002,6 +1002,46 @@ def test_unwrap_inner_layer_releases_it():
     assert not is_wrapped(f)
 
 
+def test_unwrap_inner_layer_returns_holder():
+    """unwrap() returns the function the layer was removed from, which runs only the layers below it."""
+
+    def f(a):
+        return a
+
+    inner = lambda w, args, kwargs: w(*args, **kwargs) + 1  # noqa: E731
+    outer = lambda w, args, kwargs: w(*args, **kwargs) * 10  # noqa: E731
+
+    wrap(f, inner)
+    wrap(f, outer)
+
+    holder = unwrap(f, inner)
+    assert holder is not f
+    assert holder(1) == 1
+    assert f(1) == 10
+
+    assert unwrap(f, outer) is f
+    assert unwrap(f, outer) is f  # not wrapped with outer anymore
+
+
+def test_lazy_wrapping_context_under_outer_layer_runs_outer_once():
+    calls = []
+
+    def outer(w, args, kwargs):
+        calls.append(args)
+        return w(*args, **kwargs)
+
+    def f(a):
+        return a
+
+    LazyWrappingContext(f).wrap()
+    wrap(f, outer)
+
+    assert f(1) == 1
+    assert calls == [(1,)]
+    assert f(2) == 2
+    assert calls == [(1,), (2,)]
+
+
 def test_wrapped_copy_outlives_original_multiple_layers():
     """With several layers, the fallback runs the original code without any wrapper."""
 

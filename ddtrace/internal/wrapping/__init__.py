@@ -736,8 +736,10 @@ def unwrap(wf: WrappedFunction, wrapper: Wrapper) -> FunctionType:
     """Unwrap a wrapped function.
 
     This is the reverse of :func:`wrap`. In case of multiple wrapping layers,
-    this will unwrap the one that uses ``wrapper``. If the function was not
-    wrapped with ``wrapper``, it will return the first argument.
+    this will unwrap the one that uses ``wrapper`` and return the function it
+    was removed from, which is the inner copy of the layer above it if it is
+    not the outermost one. If the function was not wrapped with ``wrapper``,
+    it will return the first argument.
     """
     # DEV: Multiple wrapping layers are singly-linked via their links. When we
     # find the layer that needs to be removed we move the next one over it, so
@@ -761,7 +763,11 @@ def unwrap(wf: WrappedFunction, wrapper: Wrapper) -> FunctionType:
         holder.__code__ = inner.__code__
         _set_link(holder, _get_link(inner))
 
-    return f
+    # The function the layer was removed from: f for the outermost layer, the
+    # inner copy of the layer above it otherwise. Calling it runs only the
+    # layers that were below the removed one (e.g. the lazy context trampoline
+    # calls it to proceed with the call it is serving).
+    return holder
 
 
 def get_function_code(f: FunctionType) -> CodeType:
