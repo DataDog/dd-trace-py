@@ -6,19 +6,21 @@ files:
   - "src/native/**/*.rs"
 rule:
   any:
-    - pattern: $$$.import
-    - pattern: $$$::import
+    - pattern: $RECV.import($$$ARGS)
+    - pattern: $RECV.import::<$$$T>($$$ARGS)
+    - pattern: $TYPE::import($$$ARGS)
+    - pattern: $TYPE::import::<$$$T>($$$ARGS)
 note: |
   Package split: the native extension is built as a standalone package and
   must not import Python modules. Python registers the callables native needs
   instead (e.g. `Context._register_tracestate_helpers`).
 
-  The ban is on any `.import` or `::import`, not on the module name, so every
-  pyo3 spelling (`py.import`, `Python::import`, `PyModule::import`, turbofish
-  forms) and names computed at runtime are caught, and no pyo3
-  `module = "..."` exemption is needed: that argument declares where a class
-  is exposed, not a dependency. A Rust module or field named `import` is
-  flagged too; rename it.
+  The ban is on calling `.import(...)` or `<type>::import(...)`, not on the
+  module name, so every pyo3 spelling (`py.import`, `Python::import`,
+  `PyModule::import`, turbofish forms) and names computed at runtime are
+  caught, and no pyo3 `module = "..."` exemption is needed: that argument
+  declares where a class is exposed, not a dependency. A Rust module or field
+  named `import` is not a call to it and is not flagged.
 
   To exempt a site, add an inline suppression -- nothing but the rule id may
   follow the colon, and the justification goes on its own comment line:
