@@ -771,9 +771,6 @@ def test_thread_spanning_restart_with_wrapper_is_unregistered() -> None:
     assert [c.args for c in unregister_thread.call_args_list if c.args == (t.ident,)] == [(t.ident,)]
 
 
-# Known bug: threads already running when the profiler starts never go through the patched _bootstrap_inner, so
-# they are never unregistered. The sampler keeps an entry for each of them after it exits, until a new thread reuses
-# its ident and inherits it.
 # When fixed, remove this comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(
     strict=True,
