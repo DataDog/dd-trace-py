@@ -339,6 +339,8 @@ structlog
 subclass
 subdirectory
 subdomains
+subinterpreter
+subinterpreters
 submodule
 submodules
 subpackages

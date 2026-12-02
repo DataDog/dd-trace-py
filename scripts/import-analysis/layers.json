@@ -34,8 +34,12 @@
 
     "ddtrace.debugging": "product:debugging",
 
+    "ddtrace.data_streams": "product:datastreams",
+    "ddtrace.internal.datastreams": "product:datastreams",
+
     "ddtrace.internal.ci_visibility": "product:ci_visibility",
     "ddtrace.internal.test_visibility": "product:ci_visibility",
+    "ddtrace.contrib.internal.unittest": "product:ci_visibility",
 
     "ddtrace.errortracking": "product:errortracking",
 
@@ -61,7 +65,6 @@
       "ddtrace._monkey",
       "ddtrace.auto",
       "ddtrace.constants",
-      "ddtrace.data_streams",
       "ddtrace.version",
       "ddtrace.ext",
       "ddtrace.propagation",

@@ -29,6 +29,7 @@ from ddtrace.internal.ci_visibility.filters import TraceCiVisibilityFilter
 from ddtrace.internal.ci_visibility.git_client import METADATA_UPLOAD_STATUS
 from ddtrace.internal.ci_visibility.git_client import CIVisibilityGitClient
 from ddtrace.internal.ci_visibility.git_client import CIVisibilityGitClientSerializerV1
+from ddtrace.internal.ci_visibility.recorder import _REPO_NAME_REGEX
 from ddtrace.internal.ci_visibility.recorder import CIVisibilityTracer
 from ddtrace.internal.ci_visibility.recorder import _extract_repository_name_from_url
 from ddtrace.internal.ci_visibility.recorder import _is_item_itr_skippable
@@ -524,6 +525,12 @@ def test_ci_visibility_service_disable(tracer):
 )
 def test_repository_name_extracted(repository_url, repository_name):
     assert _extract_repository_name_from_url(repository_url) == repository_name
+
+
+def test_repository_name_regex_takes_linear_time():
+    start = time.perf_counter()
+    _REPO_NAME_REGEX.match("a/" * 30_000 + "\nx")
+    assert time.perf_counter() - start < 1
 
 
 def test_repository_name_not_extracted_warning():
