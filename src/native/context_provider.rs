@@ -7,46 +7,15 @@
 //! `_parent_context`, and (via `Context`) `_reactivate` as native fields
 //! instead of round-tripping through Python attribute lookups.
 
-use std::sync::OnceLock;
-
 use pyo3::{
     exceptions::{PyNotImplementedError, PyTypeError},
     types::{PyAnyMethods as _, PyDict, PyModule, PyModuleMethods as _, PyTuple, PyType},
     Bound, Py, PyAny, PyClassInitializer, PyResult, Python,
 };
 
-use crate::contextvar::{contextvar_get, contextvar_new, safe_contextvar_set};
 use crate::event_hub;
+use crate::execution_context;
 use crate::span::SpanData;
-
-// The active context/span is tracked in a single process-wide `ContextVar`,
-// shared by every `DefaultContextProvider` instance -- this mirrors the
-// module-level `_DD_CONTEXTVAR` singleton in the old Python implementation.
-static CONTEXTVAR: OnceLock<Py<PyAny>> = OnceLock::new();
-
-/// Borrows the shared contextvar without touching its refcount -- `Py::bind`
-/// is a pointer cast, not an INCREF, so the common (post-init) path here is
-/// free. Only the one-time init path allocates.
-fn contextvar(py: Python<'_>) -> PyResult<&Bound<'_, PyAny>> {
-    if let Some(v) = CONTEXTVAR.get() {
-        return Ok(v.bind(py));
-    }
-    let cv = contextvar_new(py, "datadog_contextvar", &py.None().into_bound(py))?;
-    // Lost races just drop their extra ContextVar; the getter always reads
-    // back through the OnceLock so every caller ends up on the same instance.
-    let _ = CONTEXTVAR.set(cv.unbind());
-    Ok(CONTEXTVAR.get().unwrap().bind(py))
-}
-
-/// Set the active contextvar, routing through the crash-safe setter on
-/// CPython < 3.12 (see `contextvar::safe_contextvar_set`).
-fn activate_contextvar(py: Python<'_>, ctx: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
-    let cv = contextvar(py)?;
-    match ctx {
-        Some(v) => safe_contextvar_set(py, cv, v),
-        None => safe_contextvar_set(py, cv, &py.None().into_bound(py)),
-    }
-}
 
 const ACTIVATE_EVENT: &str = "ddtrace.context_provider.activate";
 
@@ -196,7 +165,9 @@ impl DefaultContextProvider {
 
     /// Returns whether there is an active context in the current execution.
     fn _has_active_context(&self, py: Python<'_>) -> PyResult<bool> {
-        let item = contextvar_get(py, contextvar(py)?)?;
+        let item = execution_context::primary(py)?
+            .unwrap_or_else(|| py.None())
+            .into_bound(py);
         Ok(!item.is_none())
     }
 
@@ -207,7 +178,7 @@ impl DefaultContextProvider {
         py: Python<'py>,
         ctx: Option<Bound<'py, PyAny>>,
     ) -> PyResult<()> {
-        activate_contextvar(py, ctx.as_ref())?;
+        execution_context::activate_primary(py, ctx.as_ref())?;
         // `super(DefaultContextProvider, self).activate(ctx)` -- calls
         // BaseContextProvider's dispatch directly (not via `call_method`,
         // which would just re-resolve back to this same override). `as_super()`
@@ -218,7 +189,9 @@ impl DefaultContextProvider {
 
     /// Returns the active span or context for the current execution.
     fn active<'py>(slf: &Bound<'py, Self>, py: Python<'py>) -> PyResult<Option<Py<PyAny>>> {
-        let item = contextvar_get(py, contextvar(py)?)?;
+        let item = execution_context::primary(py)?
+            .unwrap_or_else(|| py.None())
+            .into_bound(py);
         if item.is_none() {
             return Ok(None);
         }
@@ -290,7 +263,9 @@ pub fn register_context_provider(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<DefaultContextProvider>()?;
     // Exposed so `ddtrace._trace.provider` (and downstream code like the
     // gevent monkeypatch) can keep importing `_DD_CONTEXTVAR` directly.
-    let cv = contextvar(m.py())?;
-    m.add("DD_CONTEXTVAR", cv)?;
+    m.add(
+        "DD_CONTEXTVAR",
+        execution_context::ExecutionContextVar::primary(m.py())?,
+    )?;
     Ok(())
 }

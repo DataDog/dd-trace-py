@@ -38,6 +38,13 @@ cmd="${1:-}"
 shift || true
 
 case "$cmd" in
+  rust-format)
+    cargo fmt --manifest-path "$SCRIPT_DIR/../src/native/Cargo.toml" --all
+    ;;
+  rust-check)
+    cargo fmt --manifest-path "$SCRIPT_DIR/../src/native/Cargo.toml" --all -- --check
+    cargo clippy --manifest-path "$SCRIPT_DIR/../src/native/Cargo.toml" --all-features -- -D warnings
+    ;;
   # --- formatting ---
   fmt)
     uv_lint ruff format --no-cache "${@:-.}"
@@ -194,6 +201,8 @@ Usage: scripts/lint [<subcommand> [args...]]
 With no arguments, runs all checks (equivalent to scripts/lint checks).
 
 Subcommands:
+  rust-format               Format the native Rust crate
+  rust-check                Run the native Rust format and Clippy checks
   fmt [paths]               Format + fix (ruff format, ruff check --fix, cython-lint, cformat, cmakeformat)
   format_check [paths]      ruff format --check only
   ruff-fix [paths]          ruff check --fix --show-fixes

@@ -347,3 +347,25 @@ LA-8 Public contracts keep their owner
 Do not move public types such as ``Tracer`` or ``Span`` into shared code to satisfy the
 detector. Preserve the public import paths (``ddtrace/trace/__init__.py``) and give other
 products a narrower interface or an event instead.
+
+Execution-local state
+---------------------
+
+One native ContextVar selects an immutable execution-state binding. The binding
+references the current Core operation and product-owned activation values.
+Operation records, spans, and their events retain their existing lifecycle owners.
+Core does not import product types to interpret these values.
+
+``ExecutionContextVar`` provides a named projection of this shared binding.
+Setting a projection creates a new state; resetting its token restores only that
+projection, preserving intervening changes to other projections. This preserves
+the independence of Core operation exit and native span activation. Explicit
+``ExecutionContextToken.restore()`` instead restores the complete saved state.
+Both operations retain CPython token ownership and single-use checks.
+
+A copied Python execution context shares an immutable binding until a write.
+Mutable operation records remain shared under the same conditions as before;
+this refactor does not make their data dictionaries immutable. Baggage and span
+events remain owned by their existing tracing objects. Thread and greenlet
+handoffs continue to select the same product propagation values as before;
+consolidating storage does not implicitly transfer request objects or live spans.

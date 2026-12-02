@@ -14,6 +14,7 @@ mod ddsketch;
 mod ddtrace_utils;
 mod debugger;
 mod event_hub;
+mod execution_context;
 #[cfg(feature = "ffe")]
 mod ffe;
 mod http_client;
@@ -83,6 +84,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     span::register_native_span(m)?;
     event_hub::register_event_hub(m)?;
     contextvar::register_contextvar(m)?;
+    execution_context::register(m)?;
     context::register_context(m)?;
     context_provider::register_context_provider(m)?;
     rand::register_rand(m)?;

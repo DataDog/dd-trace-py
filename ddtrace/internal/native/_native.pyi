@@ -7,6 +7,7 @@ from enum import Enum
 import sys
 from typing import Any
 from typing import Callable
+from typing import Generic
 from typing import Literal
 from typing import Optional
 from typing import TypeVar
@@ -1951,7 +1952,30 @@ class HttpIoError(HttpClientError):
 
 def safe_contextvar_set(var: contextvars.ContextVar[Any], value: Any) -> None: ...
 
-DD_CONTEXTVAR: contextvars.ContextVar[Optional[ActiveTrace]]
+_ExecutionValue = TypeVar("_ExecutionValue")
+
+class ExecutionState:
+    @property
+    def operation(self) -> Any: ...
+
+class ExecutionContextToken:
+    def restore(self) -> None: ...
+    @property
+    def var(self) -> ExecutionContextVar[Any]: ...
+    @property
+    def old_value(self) -> Any: ...
+
+class ExecutionContextVar(Generic[_ExecutionValue]):
+    def __init__(self, name: str, default: _ExecutionValue = ..., *, operation: bool = False) -> None: ...
+    @property
+    def name(self) -> str: ...
+    def get(self, default: _ExecutionValue = ...) -> _ExecutionValue: ...
+    def set(self, value: _ExecutionValue) -> ExecutionContextToken: ...
+    def reset(self, token: ExecutionContextToken) -> None: ...
+
+def current_execution_state() -> ExecutionState: ...
+
+DD_CONTEXTVAR: ExecutionContextVar[Optional[ActiveTrace]]
 
 class BaseContextProvider(abc.ABC):
     """A ``ContextProvider`` is an interface that provides the blueprint

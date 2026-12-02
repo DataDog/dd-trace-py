@@ -124,7 +124,6 @@ after the ``with`` block exits. For example::
 """
 
 from collections.abc import Mapping
-import contextvars
 import logging
 import types
 from typing import TYPE_CHECKING
@@ -132,6 +131,9 @@ from typing import Any
 from typing import Generic
 from typing import Optional
 from typing import TypeVar
+
+from ddtrace.internal.native._native import ExecutionContextToken
+from ddtrace.internal.native._native import ExecutionContextVar
 
 from . import event_hub as event_hub
 from .event_hub import EventResultDict as EventResultDict
@@ -183,7 +185,7 @@ class ExecutionContext(Generic[ContextEventType_co]):
         # PERF: most contexts never suppress exceptions; allocate the list lazily.
         self._suppress_exceptions: Optional[list[type[BaseException]]] = None
         self._parent: Optional[ExecutionContext[Event]] = parent
-        self._token: Optional[contextvars.Token[ExecutionContext[Event]]] = None
+        self._token: Optional[ExecutionContextToken] = None
         self._dispatch_end_event: bool = dispatch_end_event
         self._end_event_dispatched: bool = False
 
@@ -356,8 +358,8 @@ else:
     __getattr__ = _get_context_attribute
 
 
-_CURRENT_CONTEXT: contextvars.ContextVar[ExecutionContext[Event]] = contextvars.ContextVar(
-    "ExecutionContext_var", default=ExecutionContext(ROOT_CONTEXT_ID)
+_CURRENT_CONTEXT: "ExecutionContextVar[ExecutionContext[Event]]" = ExecutionContextVar(
+    "ExecutionContext_var", default=ExecutionContext(ROOT_CONTEXT_ID), operation=True
 )
 _CONTEXT_CLASS = ExecutionContext
 
@@ -365,7 +367,9 @@ _CONTEXT_CLASS = ExecutionContext
 def _reset_context() -> None:
     """private function to reset the context. Only used in testing"""
     global _CURRENT_CONTEXT
-    _CURRENT_CONTEXT = contextvars.ContextVar("ExecutionContext_var", default=ExecutionContext(ROOT_CONTEXT_ID))
+    root: ExecutionContext[Event] = ExecutionContext(ROOT_CONTEXT_ID)
+    _CURRENT_CONTEXT = ExecutionContextVar("ExecutionContext_var", default=root, operation=True)
+    _CURRENT_CONTEXT.set(root)
 
 
 def context_with_data(

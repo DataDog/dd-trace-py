@@ -17,6 +17,10 @@ unsafe extern "C" {
         value: *mut *mut ffi::PyObject,
     ) -> std::os::raw::c_int;
     fn PyContextVar_Set(var: *mut ffi::PyObject, value: *mut ffi::PyObject) -> *mut ffi::PyObject;
+    fn PyContextVar_Reset(
+        var: *mut ffi::PyObject,
+        token: *mut ffi::PyObject,
+    ) -> std::os::raw::c_int;
 }
 
 /// Create a new `contextvars.ContextVar` via the C API (`PyContextVar_New`)
@@ -69,72 +73,42 @@ pub fn contextvar_get<'py>(
 /// This extension is built per-Python-version (no `abi3`), so the CPython
 /// version is known at compile time -- gate on `Py_3_12` instead of checking
 /// `py.version_info()` on every call.
-#[cfg(not(Py_3_12))]
+pub fn safe_contextvar_set_token<'py>(
+    _py: Python<'py>,
+    var: &Bound<'py, PyAny>,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    // Pin the storage graph while an older interpreter rebuilds its HAMT.
+    #[cfg(not(Py_3_12))]
+    let _snapshot =
+        unsafe { Bound::<PyAny>::from_owned_ptr_or_err(_py, ffi::PyContext_CopyCurrent())? };
+    // SAFETY: both objects are live borrowed references and the GIL remains held.
+    unsafe { Bound::from_owned_ptr_or_err(_py, PyContextVar_Set(var.as_ptr(), value.as_ptr())) }
+}
+
 #[pyfunction]
 pub fn safe_contextvar_set(
     py: Python<'_>,
     var: &Bound<'_, PyAny>,
     value: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    // `PyContext_CopyCurrent` returns a fresh context object that shares -- and
-    // holds a strong reference to -- the current context's variable storage. Keeping
-    // that snapshot alive across the set pins the whole storage graph as
-    // GC-reachable, so neither the Py_DECREF cascade nor a concurrent GC pass can
-    // free a node that is still in use. The snapshot (and the discarded token) are
-    // released once the set has completed and the context is consistent again.
-    //
-    // SAFETY: the GIL (`py`) is held for every call below and is never released,
-    // so the thread state and its context cannot change underneath us.
-    unsafe {
-        let snapshot = ffi::PyContext_CopyCurrent();
-        if snapshot.is_null() {
-            // Snapshotting the current context failed (e.g. out of memory); an
-            // exception is already set. Propagate it rather than crashing.
-            return Err(PyErr::take(py).unwrap_or_else(|| {
-                PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("PyContext_CopyCurrent failed")
-            }));
-        }
-
-        let token = PyContextVar_Set(var.as_ptr(), value.as_ptr());
-
-        // Capture any error before the decrefs below can perturb interpreter state.
-        let err = if token.is_null() {
-            PyErr::take(py)
-        } else {
-            None
-        };
-
-        // The returned token is never used (we don't support reset here), so drop
-        // it. Then release the snapshot now that the context is consistent again.
-        ffi::Py_XDECREF(token);
-        ffi::Py_DECREF(snapshot);
-
-        if let Some(err) = err {
-            return Err(err);
-        }
-    }
+    safe_contextvar_set_token(py, var, value)?;
     Ok(())
 }
 
-/// CPython 3.12+ made `PyContextVar_Set` atomic, so no snapshot is needed here --
-/// just call it directly. See the `not(Py_3_12)` overload above for why older
-/// versions need the snapshot dance.
-#[cfg(Py_3_12)]
-#[pyfunction]
-pub fn safe_contextvar_set(
-    py: Python<'_>,
+pub fn safe_contextvar_reset(
+    _py: Python<'_>,
     var: &Bound<'_, PyAny>,
-    value: &Bound<'_, PyAny>,
+    token: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    // SAFETY: the GIL (`py`) is held for the duration of the call.
-    unsafe {
-        let token = PyContextVar_Set(var.as_ptr(), value.as_ptr());
-        if token.is_null() {
-            return Err(PyErr::take(py).unwrap_or_else(|| {
-                PyErr::new::<pyo3::exceptions::PyRuntimeError, _>("PyContextVar_Set failed")
-            }));
-        }
-        ffi::Py_DECREF(token);
+    // Reset also replaces storage; retain the same older-interpreter guard.
+    #[cfg(not(Py_3_12))]
+    let _snapshot =
+        unsafe { Bound::<PyAny>::from_owned_ptr_or_err(_py, ffi::PyContext_CopyCurrent())? };
+    // SAFETY: both references are live and the GIL remains held throughout reset.
+    if unsafe { PyContextVar_Reset(var.as_ptr(), token.as_ptr()) } < 0 {
+        return Err(PyErr::take(_py)
+            .unwrap_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("Context reset failed")));
     }
     Ok(())
 }
