@@ -107,6 +107,7 @@ _TRACEPARENT_HEX_REGEX = re.compile(
      """,
     re.VERBOSE,
 )
+_LAST_DD_PARENT_ID_HEX_REGEX = re.compile(r"[0-9a-fA-F]{1,16}")
 
 
 def _extract_header_value(
@@ -896,17 +897,16 @@ class _TraceContext:
         tp = span_context._traceparent
         if tp:
             headers[_HTTP_HEADER_TRACEPARENT] = tp
+            tracestate = span_context._tracestate
             if span_context._is_remote is False:
                 # Datadog Span is active, so the current span_id is the last datadog span_id
-                headers[_HTTP_HEADER_TRACESTATE] = w3c_tracestate_add_p(
-                    span_context._tracestate, span_context.span_id or 0
-                )
-            elif LAST_DD_PARENT_ID_KEY in span_context._meta:
-                # Datadog Span is not active, propagate the last datadog span_id
-                span_id = int(span_context._meta[LAST_DD_PARENT_ID_KEY], 16)
-                headers[_HTTP_HEADER_TRACESTATE] = w3c_tracestate_add_p(span_context._tracestate, span_id)
+                tracestate = w3c_tracestate_add_p(tracestate, span_context.span_id or 0)
             else:
-                headers[_HTTP_HEADER_TRACESTATE] = span_context._tracestate
+                # Keep the raw last-parent tag on extraction, but only forward a valid span ID.
+                last_parent_id = span_context._meta.get(LAST_DD_PARENT_ID_KEY)
+                if isinstance(last_parent_id, str) and _LAST_DD_PARENT_ID_HEX_REGEX.fullmatch(last_parent_id):
+                    tracestate = w3c_tracestate_add_p(tracestate, int(last_parent_id, 16))
+            headers[_HTTP_HEADER_TRACESTATE] = tracestate
 
         # Record telemetry for successful injection
         _record_http_telemetry("context_header_style.injected", _PROPAGATION_STYLE_W3C_TRACECONTEXT)

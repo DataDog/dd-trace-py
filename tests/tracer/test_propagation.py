@@ -526,6 +526,29 @@ def test_last_dd_span_id():
     assert "p:123067aa0ba902a6" in headers["tracestate"]
 
 
+@pytest.mark.parametrize(
+    "last_parent_id,expected_p",
+    [
+        ("F", "p:000000000000000f;"),
+        ("FEDCBA9876543210", "p:fedcba9876543210;"),
+        ("0", "p:0000000000000000;"),
+        ("unknown", ""),
+        ("+1", ""),
+        ("10000000000000000", ""),
+    ],
+)
+def test_forward_remote_last_dd_parent_id(last_parent_id: str, expected_p: str) -> None:
+    traceparent = "00-00000000000000000000000000000001-0000000000000002-01"
+    context = HTTPPropagator.extract({"traceparent": traceparent, "tracestate": f"dd=p:{last_parent_id};s:2,vendor=ok"})
+    assert context._meta[LAST_DD_PARENT_ID_KEY] == last_parent_id
+
+    headers = {}
+    HTTPPropagator.inject(context, headers)
+
+    assert headers["traceparent"] == traceparent
+    assert headers["tracestate"] == f"dd={expected_p}s:2,vendor=ok"
+
+
 def test_extract_unicode(tracer):  # noqa: F811
     """
     When input data is unicode

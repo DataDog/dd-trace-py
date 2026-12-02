@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where an invalid Datadog parent span ID in incoming
+    W3C trace state can prevent an otherwise valid trace context from being forwarded.
