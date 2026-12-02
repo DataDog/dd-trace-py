@@ -150,7 +150,9 @@ class MainHubLogging:
             # A multiprocessing child exits with os._exit once these finalizers have run, and skips atexit.
             if self._installed:
                 # Also now, for a process that is already a multiprocessing child, e.g. one patching in its initializer.
-                register = lambda m: mp_util.Finalize(m, m.flush_at_exit, exitpriority=0)  # noqa: E731
+                def register(m: "MainHubLogging") -> None:
+                    mp_util.Finalize(m, m.flush_at_exit, exitpriority=0)
+
                 register(self)
                 mp_util.register_after_fork(self, register)
 
