@@ -7,7 +7,7 @@ from ddtrace.internal.logger import get_logger
 
 log = get_logger(__name__)
 
-COMMAND_PATTERN = r"^(?:\s*(?:sudo|doas)\s+)?\b\S+\b\s(.*)"
+COMMAND_PATTERN = r"^(?:[^\S\n]*(?:sudo|doas)\s+)?\b\S+\b\s(.*)"
 pattern = re.compile(COMMAND_PATTERN, re.IGNORECASE | re.MULTILINE)
 
 
