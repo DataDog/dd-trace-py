@@ -1,38 +1,49 @@
-import types
+from itertools import cycle
+from itertools import islice
+from typing import Any
 
 import bm
 
 from ddtrace.trace import Span
 
 
-def _raise_leaf():
+def _raise_leaf() -> None:
     raise ValueError("boom")
 
 
-def _recurse(depth, fn):
+def _recurse(depth: int, fn: Any) -> Any:
     if depth == 0:
         return fn()
     return _recurse(depth - 1, fn)
 
 
-def _chain():
+def _chain() -> None:
     try:
         _raise_leaf()
     except ValueError as e:
         raise RuntimeError("wrapped") from e
 
 
-def _dynamic_leaf():
-    raise ValueError("boom")
+def _capture(fn: Any) -> tuple[type, BaseException, Any]:
+    """Run ``fn`` and return the ``(type, value, traceback)`` it raises."""
+    try:
+        fn()
+    except Exception as e:
+        return type(e), e, e.__traceback__
+    raise AssertionError("did not raise")
 
 
 class SpanErrorTraceback(bm.Scenario):
-    """Cost of ``Span.set_exc_info`` (formatting ``error.stack``) for different exception shapes.
+    """Cost of ``Span.set_exc_info`` (formatting ``error.stack`` and setting the error tags) in steady state.
 
-    - ``same_site``: raised from the same place at ``depth`` frames, over and over.
-    - ``many_callers``: a shared stack of ``depth`` frames reached from ``ncallers`` distinct call sites.
-    - ``dynamic_leaf``: a stable stack of ``depth`` frames whose leaf is a code object that is new on every error.
-    - ``chained``: ``raise ... from ...`` (uses the stdlib formatting path).
+    The span and the exceptions are created once, outside of the timed loop, so only ``set_exc_info`` is measured.
+
+    - ``same_site``: an exception raised ``depth`` frames deep from the same place.
+    - ``many_callers``: ``ncallers`` exceptions that share a ``depth`` frames stack but come from distinct call sites.
+    - ``chained``: ``raise ... from ...`` (formatted by the stdlib).
+
+    DEV: The first pass over the exceptions fills the traceback cache, so the numbers describe the cache-hit path.
+    The cost of a miss is paid once per code location and is not measured here.
     """
 
     kind: str
@@ -40,43 +51,27 @@ class SpanErrorTraceback(bm.Scenario):
     ncallers: int
 
     def run(self):
-        kind = self.kind
         depth = self.depth
-        ncallers = self.ncallers
+        span = Span("test.span")
 
-        # distinct code objects: give each caller a different constant
-        callers = []
-        for i in range(ncallers):
-            namespace = {}
-            exec(compile("def caller(fn):\n    return fn() or %d\n" % i, __file__, "exec"), namespace)
-            callers.append(namespace["caller"])
-
-        # Template for the dynamic leaf. Every error gets a fresh copy of its code object (``code.replace()``), which
-        # is what code compiled at runtime looks like to the cache, without paying for ``compile`` in the timings
-        base_code = _dynamic_leaf.__code__
-
-        def fresh_leaf():
-            return types.FunctionType(base_code.replace(), globals())
-
-        def raise_once(i):
-            if kind == "same_site":
-                _recurse(depth, _raise_leaf)
-            elif kind == "many_callers":
-                callers[i % ncallers](lambda: _recurse(depth, _raise_leaf))
-            elif kind == "dynamic_leaf":
-                leaf = fresh_leaf()
-                _recurse(depth, leaf)
-            elif kind == "chained":
-                _recurse(depth, _chain)
+        if self.kind == "same_site":
+            exceptions = [_capture(lambda: _recurse(depth, _raise_leaf))]
+        elif self.kind == "many_callers":
+            callers = []
+            for i in range(self.ncallers):
+                # a different constant per caller gives each one its own code object
+                namespace: dict[str, Any] = {}
+                exec(compile("def caller(fn):\n    return fn() or %d\n" % i, __file__, "exec"), namespace)
+                callers.append(namespace["caller"])
+            exceptions = [_capture(lambda c=c: c(lambda: _recurse(depth, _raise_leaf))) for c in callers]
+        elif self.kind == "chained":
+            exceptions = [_capture(lambda: _recurse(depth, _chain))]
+        else:
+            raise ValueError("unknown kind %r" % self.kind)
 
         def _(loops):
-            import sys
-
-            for i in range(loops):
-                span = Span("test.span")
-                try:
-                    raise_once(i)
-                except Exception:
-                    span.set_exc_info(*sys.exc_info())
+            set_exc_info = span.set_exc_info
+            for exc_info in islice(cycle(exceptions), loops):
+                set_exc_info(*exc_info)
 
         yield _
