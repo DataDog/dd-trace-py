@@ -244,6 +244,11 @@ class TraceTagsProcessor(TraceProcessor):
         return trace
 
 
+# Above this many buffered spans, partial flush also requires finished spans to be >= 1/8 of the buffer.
+# 2400 = 8 * the default ``partial_flush_min_spans`` (300), so default-configured traces below that size are unaffected.
+_PARTIAL_FLUSH_SCALING_MIN_BUFFERED = 2400
+
+
 class _Trace:
     __slots__ = ("spans", "num_finished", "discarded")
 
@@ -476,7 +481,14 @@ class SpanAggregator(SpanProcessor):
             if is_trace_complete:
                 finished = trace.spans
                 del self._traces[trace_id]
-            elif self.partial_flush_enabled and num_finished >= self.partial_flush_min_spans:
+            elif (
+                self.partial_flush_enabled
+                and num_finished >= self.partial_flush_min_spans
+                # perf: each partial flush rescans every buffered span, so when a trace keeps many spans open
+                #       at once, wait until finished spans are a fraction of the buffer (amortized O(1) per span).
+                #       Short-circuits for typical traces, which never buffer this many spans.
+                and (num_buffered < _PARTIAL_FLUSH_SCALING_MIN_BUFFERED or num_finished * 8 >= num_buffered)
+            ):
                 should_partial_flush = True
                 finished = trace.remove_finished()
                 if finished:

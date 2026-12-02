@@ -4,6 +4,7 @@ from unittest import mock
 import pytest
 
 import ddtrace
+from ddtrace._trace import processor as processor_module
 from ddtrace._trace.processor import SpanAggregator
 from ddtrace._trace.processor import SpanProcessor
 from ddtrace._trace.processor import TraceProcessor
@@ -301,6 +302,61 @@ def test_sampling_processor_discard_persists_across_partial_flush_chunks():
 
     parent.finish()
     assert aggr.writer.pop() == [], "later chunk of the same trace must also be dropped"
+
+
+def _open_spans_trace(aggr, n):
+    """Start ``n`` spans (one root, ``n - 1`` children) in a single trace and return them."""
+    parent = Span("parent", on_finish=[aggr.on_span_finish])
+    aggr.on_span_start(parent)
+    spans = [parent]
+    for i in range(n - 1):
+        child = Span("child%d" % i, on_finish=[aggr.on_span_finish])
+        child.trace_id = parent.trace_id
+        child.parent_id = parent.span_id
+        child._local_root = parent
+        aggr.on_span_start(child)
+        spans.append(child)
+    return spans
+
+
+def test_partial_flush_small_trace_flushes_at_min_spans():
+    """Below the scaling threshold the partial flush fires as soon as ``partial_flush_min_spans`` spans finish."""
+    aggr = SpanAggregator(partial_flush_enabled=True, partial_flush_min_spans=3)
+    aggr.writer = DummyWriter()
+    spans = _open_spans_trace(aggr, 10)
+    for span in spans[1:3]:
+        span.finish()
+    assert aggr.writer.pop() == []
+    spans[3].finish()
+    assert aggr.writer.pop() == spans[1:4]
+
+
+def test_partial_flush_large_open_trace_waits_for_a_fraction_of_buffer(monkeypatch):
+    """With many spans buffered, partial flush waits until finished spans are >= 1/8 of the buffer, so
+    the rescan of all buffered spans is amortized instead of repeating every ``partial_flush_min_spans`` finishes.
+    """
+    monkeypatch.setattr(processor_module, "_PARTIAL_FLUSH_SCALING_MIN_BUFFERED", 32)
+    aggr = SpanAggregator(partial_flush_enabled=True, partial_flush_min_spans=2)
+    aggr.writer = DummyWriter()
+    spans = _open_spans_trace(aggr, 64)
+
+    # 64 buffered spans: needs 8 finished (64 / 8) rather than the configured minimum of 2
+    for span in spans[1:8]:
+        span.finish()
+    assert aggr.writer.pop() == []
+    spans[8].finish()
+    assert aggr.writer.pop() == spans[1:9], "chunk keeps start order and nothing is lost"
+
+    # 56 buffered spans left: needs 7 more finished
+    for span in spans[9:15]:
+        span.finish()
+    assert aggr.writer.pop() == []
+    spans[15].finish()
+    assert aggr.writer.pop() == spans[9:16]
+
+    for span in spans[16:] + spans[:1]:
+        span.finish()
+    assert sorted(id(s) for s in aggr.writer.pop()) == sorted(id(s) for s in spans[16:] + spans[:1])
 
 
 def test_sampling_processor_discard_still_reaches_llmobs_processor():
