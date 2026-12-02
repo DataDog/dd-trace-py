@@ -42,11 +42,16 @@ def add(x, y):
 @contextmanager
 def _worker(app, **kwargs):
     error = None
-    with start_worker(app, **kwargs):
-        try:
-            yield
-        except Exception as e:
-            error = e
+    try:
+        with start_worker(app, **kwargs):
+            try:
+                yield
+            except Exception as e:
+                error = e
+    except Exception as shutdown_error:
+        if error is None:
+            raise
+        raise error from shutdown_error
     if error is not None:
         raise error
 
