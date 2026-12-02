@@ -10,6 +10,7 @@ from ddtrace.internal.forksafe import Lock
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings._config import config
+from ddtrace.internal.telemetry import telemetry_writer
 
 
 if TYPE_CHECKING:
@@ -75,8 +76,6 @@ def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor
 def _report_product_activated(status: bool) -> None:
     """Report the RC-toggled DSM state to telemetry. Never raises."""
     try:
-        from ddtrace.internal.telemetry import telemetry_writer
-
         # Same name the product manager reports for the data-streams product.
         telemetry_writer.product_activated("data_streams", status)
     except Exception:  # noqa: BLE001 - never raise into the RC callback
