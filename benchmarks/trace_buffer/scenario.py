@@ -29,10 +29,7 @@ try:
 except ImportError:
     from ddtrace.internal.writer import NativeWriter
 
-    # On main the baseline is the latest final release, which can predate the native trace buffer.
-    # Fall back to the default native writer there: same constructor and write/stop calls. Pin v0.4,
-    # since the default v0.5 encoder strips meta_struct and would skip the packing measured here.
-    # TODO: Drop this fallback once every baseline is v4.18.0 or later (the first release line with it).
+    # Support testing against older versions that don't have the native trace buffer yet.
     NativeTraceBuffer = functools.partial(NativeWriter, api_version="v0.4")  # type: ignore[misc,assignment]
 
 
