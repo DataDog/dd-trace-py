@@ -37,6 +37,11 @@ def startup_registry(tmp_path):
     "read,extra_binding,diagnostic",
     [
         ('startup.read("_missing")', {}, "Missing startup configuration bindings: _missing"),
+        (
+            'startup.read_positive_int("_missing", log)',
+            {},
+            "Missing startup configuration bindings: _missing",
+        ),
         ('startup.read(property_name="_missing")', {}, "Missing startup configuration bindings: _missing"),
         (
             'property_name = "_missing"\nstartup.read(property_name=property_name)',
@@ -55,13 +60,8 @@ def startup_registry(tmp_path):
         ),
         (
             'startup.read("service")',
-            {"internalPropertyName": "env", "type": "map", "default": "", "internalInputType": "formatted"},
-            "Unsupported startup configuration input type formatted for DD_ENV (map)",
-        ),
-        (
-            'startup.read("service")',
-            {"internalPropertyName": "env", "type": "string", "default": "", "internalInputType": "raw"},
-            "Unsupported startup configuration input type raw for DD_ENV (string)",
+            {"internalPropertyName": "env", "type": "string", "default": "", "internalTelemetryType": "raw"},
+            "Unsupported startup telemetry type raw for DD_ENV (string)",
         ),
         (
             'startup.read("service")',
@@ -91,12 +91,12 @@ def startup_registry(tmp_path):
     ],
     ids=[
         "missing-positional",
+        "missing-positive-int",
         "missing-keyword",
         "dynamic-property",
         "duplicate-binding",
         "unsupported-type",
-        "unknown-input-type",
-        "raw-scalar",
+        "raw-scalar-telemetry",
         "nan",
         "invalid-unicode",
         "above-integer-range",
@@ -168,6 +168,7 @@ def test_startup_registry_preserves_typed_defaults(tmp_path, startup_registry, k
     generated = runpy.run_path(str(settings / "_supported_configurations.py"))
     assert generated["STARTUP_CONFIGURATIONS"]["service"] == ("DD_SERVICE", kind, expected)
     schema = StartupConfigSchema(generated["STARTUP_CONFIG_MANIFEST"])
-    resolved, _ = schema.resolve([], False)
+    resolved, _, rejected = schema.resolve([], False)
+    assert not rejected
     assert resolved["service"] == (expected, "default")
     assert type(resolved["service"][0]) is type(expected)

@@ -70,12 +70,16 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
     sensitive = sorted(name for name, e in entries.items() if e.get("sensitive"))
     startup_definitions = {}
     startup_bindings = []
+    startup_raw_telemetry = []
     properties = set()
     converters: dict[str, Callable[[str], object]] = {
         "boolean": lambda value: value.lower() in ("true", "1"),
         "int": int,
         "decimal": float,
         "string": str,
+        # Each tracer config constructs its own fallback collections.
+        "map": str,
+        "array": str,
     }
     for name, entry in entries.items():
         if "internalPropertyName" not in entry:
@@ -86,15 +90,14 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
             raise ValueError(f"Startup configuration property {property_name} is bound more than once")
         properties.add(property_name)
         native_entry = dict(entry)
-        input_type = native_entry.pop("internalInputType", None)
-        if input_type is not None:
-            if input_type != "raw" or kind not in ("map", "array"):
-                raise ValueError(f"Unsupported startup configuration input type {input_type} for {name} ({kind})")
-            kind = "raw"
-            native_entry["type"] = "string"
-            # The native schema requires each alias to identify one setting.
-            native_entry.pop("aliases", None)
-        converter = converters.get(native_entry["type"])
+        # StartupConfig resolves aliases per layer, including names shared between settings.
+        native_entry.pop("aliases", None)
+        telemetry_type = native_entry.pop("internalTelemetryType", None)
+        if telemetry_type is not None:
+            if telemetry_type != "raw" or kind not in ("map", "array"):
+                raise ValueError(f"Unsupported startup telemetry type {telemetry_type} for {name} ({kind})")
+            startup_raw_telemetry.append(json.dumps(name))
+        converter = converters.get(kind)
         if converter is None:
             raise ValueError(f"Unsupported startup configuration type {kind} for {name}")
         raw_default = entry["default"]
@@ -126,6 +129,10 @@ def generate_module(data: dict[str, Any], required_startup_properties: set[str])
     if missing := required_startup_properties - properties:
         raise ValueError(f"Missing startup configuration bindings: {', '.join(sorted(missing))}")
     startup_bindings_block = "\n".join(startup_bindings)
+    raw_telemetry_items = ", ".join(startup_raw_telemetry)
+    raw_telemetry_block = f"({raw_telemetry_items}{',' if len(startup_raw_telemetry) == 1 else ''})"
+    if len(f"STARTUP_RAW_TELEMETRY: tuple[str, ...] = {raw_telemetry_block}") > 120:
+        raw_telemetry_block = "(\n" + "".join(f"    {name},\n" for name in startup_raw_telemetry) + ")"
 
     startup_manifest = json.dumps(
         {"version": data["version"], "supportedConfigurations": startup_definitions},
@@ -185,6 +192,8 @@ STARTUP_CONFIG_MANIFEST = (
 {startup_manifest_lines}
 )
 
+STARTUP_RAW_TELEMETRY: tuple[str, ...] = {raw_telemetry_block}
+
 STARTUP_CONFIGURATIONS: dict[str, tuple[str, str, object]] = {{
 {startup_bindings_block}
 }}
@@ -230,7 +239,7 @@ def _required_startup_properties() -> set[str]:
         if not (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "read"
+            and node.func.attr in {"read", "read_positive_int"}
             and isinstance(node.func.value, ast.Name)
             and node.func.value.id in readers
         ):

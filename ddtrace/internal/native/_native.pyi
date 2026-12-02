@@ -2,6 +2,7 @@ import abc
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from collections.abc import Sequence
 import contextvars
 from enum import Enum
 import sys
@@ -28,18 +29,40 @@ class DDSketch:
     @property
     def count(self) -> float: ...
 
-_StartupValue = Union[bool, int, float, str]
+_StartupInput = Union[bool, int, float, str, dict[str, str]]
+_StartupValue = Union[_StartupInput, list[str]]
+
+def parse_envier_bool(value: str) -> bool: ...
 
 class StartupConfigSchema:
     def __init__(self, manifest: str) -> None: ...
-    def resolve(
-        self,
-        layers: list[tuple[str, list[tuple[str, _StartupValue, Optional[str]]]]],
+    @staticmethod
+    def initialize(
+        manifest: str,
+        layers: Sequence[tuple[str, Sequence[tuple[str, _StartupInput, Optional[str]]]]],
         report_sources: bool,
         *,
         skip_defaults: bool = False,
+        raw_source_names: Optional[tuple[str, ...]] = None,
     ) -> tuple[
-        dict[str, Optional[tuple[_StartupValue, str]]], dict[str, list[tuple[_StartupValue, str, Optional[str]]]]
+        StartupConfigSchema,
+        tuple[
+            dict[str, Optional[tuple[_StartupValue, str]]],
+            dict[str, list[tuple[_StartupValue, str, Optional[str]]]],
+            set[str],
+        ],
+    ]: ...
+    def resolve(
+        self,
+        layers: Sequence[tuple[str, Sequence[tuple[str, _StartupInput, Optional[str]]]]],
+        report_sources: bool,
+        *,
+        skip_defaults: bool = False,
+        raw_source_names: Optional[tuple[str, ...]] = None,
+    ) -> tuple[
+        dict[str, Optional[tuple[_StartupValue, str]]],
+        dict[str, list[tuple[_StartupValue, str, Optional[str]]]],
+        set[str],
     ]: ...
 
 class PyConfigurator:

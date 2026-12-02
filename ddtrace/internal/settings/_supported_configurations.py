@@ -1057,81 +1057,106 @@ STARTUP_CONFIG_MANIFEST = (
     'ze_limit","default":"5000000"}],"DD_LLMOBS_PAYLOAD_SIZE_BYTES":[{"implementation":"A","type":"int","'
     'internalPropertyName":"_llmobs_payload_size_limit","default":"5242880"}],"DD_LOGS_OTEL_ENABLED":[{"i'
     'mplementation":"A","type":"boolean","internalPropertyName":"_otel_logs_enabled","default":"false"}],'
-    '"DD_MODEL_LAB_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_model_lab_en'
-    'abled","default":"false"}],"DD_REMOTE_CONFIGURATION_ENABLED":[{"implementation":"A","type":"boolean"'
-    ',"internalPropertyName":"_remote_config_enabled","default":"true"}],"DD_REMOTE_CONFIG_POLL_INTERVAL_'
-    'SECONDS":[{"implementation":"C","type":"decimal","internalPropertyName":"_remote_config_poll_interva'
-    'l","default":"5.0","aliases":["DD_REMOTECONFIG_POLL_SECONDS"]}],"DD_SERVICE":[{"implementation":"D",'
-    '"type":"string","configurationNames":["service"],"internalPropertyName":"service","default":null}],"'
-    'DD_SERVICE_MAPPING":[{"implementation":"C","type":"string","default":"","internalPropertyName":"_unp'
-    'arsed_service_mapping"}],"DD_SPAN_SAMPLING_RULES":[{"implementation":"B","type":"string","internalPr'
-    'opertyName":"_sampling_rules","default":null}],"DD_SPAN_SAMPLING_RULES_FILE":[{"implementation":"A",'
-    '"type":"string","internalPropertyName":"_sampling_rules_file","default":null}],"DD_TELEMETRY_DEPENDE'
-    'NCY_COLLECTION_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_telemetry_d'
-    'ependency_collection","default":"true"}],"DD_TELEMETRY_HEARTBEAT_INTERVAL":[{"implementation":"B","t'
-    'ype":"decimal","internalPropertyName":"_telemetry_heartbeat_interval","default":"60.0"}],"DD_TEST_SE'
-    'SSION_NAME":[{"implementation":"A","type":"string","internalPropertyName":"_test_session_name","defa'
-    'ult":null}],"DD_TRACE_128_BIT_TRACEID_LOGGING_ENABLED":[{"implementation":"B","type":"boolean","inte'
-    'rnalPropertyName":"_128_bit_trace_id_logging_enabled","default":"false"}],"DD_TRACE_AGENT_TIMEOUT_SE'
-    'CONDS":[{"implementation":"B","type":"decimal","internalPropertyName":"_agent_timeout_seconds","defa'
-    'ult":"2.0"}],"DD_TRACE_AGENT_URL":[{"implementation":"B","type":"string","internalPropertyName":"_tr'
-    'ace_agent_url","default":null}],"DD_TRACE_API_VERSION":[{"implementation":"A","type":"string","inter'
-    'nalPropertyName":"_trace_api","default":""}],"DD_TRACE_CLIENT_IP_ENABLED":[{"implementation":"A","ty'
-    'pe":"boolean","internalPropertyName":"_retrieve_client_ip","default":"false"}],"DD_TRACE_CLIENT_IP_H'
-    'EADER":[{"implementation":"B","type":"string","internalPropertyName":"_client_ip_header","default":n'
-    'ull}],"DD_TRACE_DEBUG":[{"implementation":"B","type":"boolean","internalPropertyName":"_debug_mode",'
-    '"default":"false"}],"DD_TRACE_EXPERIMENTAL_LONG_RUNNING_FLUSH_INTERVAL":[{"implementation":"B","type'
-    '":"decimal","internalPropertyName":"_long_running_flush_interval","default":"120.0"}],"DD_TRACE_EXPE'
-    'RIMENTAL_LONG_RUNNING_INITIAL_FLUSH_INTERVAL":[{"implementation":"B","type":"decimal","internalPrope'
-    'rtyName":"_long_running_initial_flush_interval","default":"10.0"}],"DD_TRACE_EXPERIMENTAL_RUNTIME_ID'
-    '_ENABLED":[{"implementation":"B","type":"boolean","internalPropertyName":"_runtime_metrics_runtime_i'
-    'd_enabled","default":"false","aliases":["DD_RUNTIME_METRICS_RUNTIME_ID_ENABLED"]}],"DD_TRACE_HEALTH_'
-    'METRICS_ENABLED":[{"implementation":"B","type":"boolean","internalPropertyName":"_health_metrics_ena'
-    'bled","default":"false"}],"DD_TRACE_INFERRED_PROXY_SERVICES_ENABLED":[{"implementation":"A","type":"'
-    'boolean","internalPropertyName":"_inferred_proxy_services_enabled","default":"false","aliases":["DD_'
-    'TRACE_INFERRED_SPANS_ENABLED"]}],"DD_TRACE_METHODS":[{"implementation":"A","type":"string","internal'
-    'PropertyName":"_trace_methods","default":null}],"DD_TRACE_OTEL_CTX_ENABLED":[{"implementation":"B","'
-    'type":"boolean","internalPropertyName":"_otel_thread_context_enabled","default":"true","experimental'
-    '":true}],"DD_TRACE_OTEL_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_ot'
-    'el_trace_enabled","default":"false"}],"DD_TRACE_PARTIAL_FLUSH_ENABLED":[{"implementation":"B","type"'
-    ':"boolean","internalPropertyName":"_partial_flush_enabled","default":"true"}],"DD_TRACE_PARTIAL_FLUS'
-    'H_MIN_SPANS":[{"implementation":"A","type":"int","default":"300","internalPropertyName":"_partial_fl'
-    'ush_min_spans"}],"DD_TRACE_PROPAGATION_EXTRACT_FIRST":[{"implementation":"A","type":"boolean","inter'
-    'nalPropertyName":"_propagation_extract_first","default":"false"}],"DD_TRACE_PROPAGATION_HTTP_BAGGAGE'
-    '_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_propagation_http_baggage_'
-    'enabled","default":"false"}],"DD_TRACE_PROPAGATION_STYLE_EXTRACT":[{"implementation":"D","type":"str'
-    'ing","default":"datadog,tracecontext,baggage","internalPropertyName":"_propagation_style_extract"}],'
-    '"DD_TRACE_PROPAGATION_STYLE_INJECT":[{"implementation":"D","type":"string","default":"datadog,tracec'
-    'ontext,baggage","internalPropertyName":"_propagation_style_inject"}],"DD_TRACE_RATE_LIMIT":[{"implem'
-    'entation":"A","type":"int","internalPropertyName":"_trace_rate_limit","default":"100"}],"DD_TRACE_RE'
-    'PORT_HOSTNAME":[{"implementation":"A","type":"boolean","internalPropertyName":"_report_hostname","de'
-    'fault":"false"}],"DD_TRACE_RESOURCE_RENAMING_ALWAYS_SIMPLIFIED_ENDPOINT":[{"implementation":"A","typ'
-    'e":"boolean","internalPropertyName":"_trace_resource_renaming_always_simplified_endpoint","default":'
-    '"false"}],"DD_TRACE_RESOURCE_RENAMING_ENABLED":[{"implementation":"A","type":"boolean","internalProp'
-    'ertyName":"_trace_resource_renaming_enabled","default":"false"}],"DD_TRACE_SAFE_INSTRUMENTATION_ENAB'
-    'LED":[{"implementation":"A","type":"boolean","internalPropertyName":"_trace_safe_instrumentation_ena'
-    'bled","default":"false"}],"DD_TRACE_SPAN_TRACEBACK_MAX_SIZE":[{"implementation":"A","type":"int","in'
-    'ternalPropertyName":"_span_traceback_max_size","default":"30"}],"DD_TRACE_STARTUP_LOGS":[{"implement'
-    'ation":"C","type":"boolean","internalPropertyName":"_startup_logs_enabled","default":"true"}],"DD_TR'
-    'ACE_STATS_COMPUTATION_ENABLED":[{"implementation":"C","type":"boolean","configurationNames":["stats"'
-    '],"internalPropertyName":"_trace_compute_stats","default":"true","aliases":["DD_TRACE_COMPUTE_STATS"'
-    ']}],"DD_TRACE_WRAP_SPAN_NAME_INCLUDE_CLASS":[{"implementation":"A","type":"boolean","internalPropert'
-    'yName":"_trace_wrap_span_name_include_class","default":"false"}],"DD_TRACE_WRITER_BUFFER_SIZE_BYTES"'
-    ':[{"implementation":"A","type":"int","internalPropertyName":"_trace_writer_buffer_size","default":"2'
-    '0971520"}],"DD_TRACE_WRITER_INTERVAL_SECONDS":[{"implementation":"A","type":"decimal","internalPrope'
-    'rtyName":"_trace_writer_interval_seconds","default":"1.0"}],"DD_TRACE_WRITER_MAX_PAYLOAD_SIZE_BYTES"'
-    ':[{"implementation":"A","type":"int","internalPropertyName":"_trace_writer_payload_size","default":"'
-    '20971520"}],"DD_TRACE_WRITER_REUSE_CONNECTIONS":[{"implementation":"A","type":"boolean","internalPro'
-    'pertyName":"_trace_writer_connection_reuse","default":"false"}],"DD_VERSION":[{"implementation":"A",'
-    '"type":"string","configurationNames":["version"],"internalPropertyName":"version","default":""}],"OT'
-    'EL_TRACES_SPAN_METRICS_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_ote'
-    'l_stats_computation_enabled","default":null}],"_DD_TRACE_NATIVE_BUFFER_ENABLED":[{"implementation":"'
-    'A","type":"boolean","internalPropertyName":"_trace_native_buffer_enabled","default":"false","interna'
-    'l":true}],"_DD_TRACE_STATS_COMPUTATION_EXPERIMENTAL_CLIENT_OBFUSCATION_ENABLED":[{"version":"C","typ'
-    'e":"boolean","internalPropertyName":"_client_side_stats_obfuscation","default":"true","propertyKeys"'
-    ':["trace_stats_computation_experimental_client_obfuscation_enabled"]}],"_DD_TRACE_WRITER_LOG_ERROR_P'
-    'AYLOADS":[{"implementation":"A","type":"boolean","internalPropertyName":"_trace_writer_log_err_paylo'
-    'ad","default":"false","internal":true}]}}'
+    '"DD_METRICS_OTEL_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_otel_metr'
+    'ics_enabled","default":"false"}],"DD_MODEL_LAB_ENABLED":[{"implementation":"A","type":"boolean","int'
+    'ernalPropertyName":"_model_lab_enabled","default":"false"}],"DD_REMOTE_CONFIGURATION_ENABLED":[{"imp'
+    'lementation":"A","type":"boolean","internalPropertyName":"_remote_config_enabled","default":"true"}]'
+    ',"DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS":[{"implementation":"C","type":"decimal","internalPropertyN'
+    'ame":"_remote_config_poll_interval","default":"5.0"}],"DD_RUNTIME_METRICS_ENABLED":[{"implementation'
+    '":"A","type":"boolean","configurationNames":["runtimeMetrics.enabled","runtimeMetrics"],"internalPro'
+    'pertyName":"_runtime_metrics_enabled","default":"false"}],"DD_SERVICE":[{"implementation":"D","type"'
+    ':"string","configurationNames":["service"],"internalPropertyName":"service","default":null}],"DD_SER'
+    'VICE_MAPPING":[{"implementation":"C","type":"map","default":"","internalPropertyName":"service_mappi'
+    'ng","configurationNames":["serviceMapping"],"parse":{"mapSyntax":"python"}}],"DD_SPAN_SAMPLING_RULES'
+    '":[{"implementation":"B","type":"string","internalPropertyName":"_sampling_rules","default":null}],"'
+    'DD_SPAN_SAMPLING_RULES_FILE":[{"implementation":"A","type":"string","internalPropertyName":"_samplin'
+    'g_rules_file","default":null}],"DD_TAGS":[{"implementation":"B","type":"map","internalPropertyName":'
+    '"tags","configurationNames":["tags"],"parse":{"mapSyntax":"python"},"default":""}],"DD_TELEMETRY_DEP'
+    'ENDENCY_COLLECTION_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_telemet'
+    'ry_dependency_collection","default":"true"}],"DD_TELEMETRY_HEARTBEAT_INTERVAL":[{"implementation":"B'
+    '","type":"decimal","internalPropertyName":"_telemetry_heartbeat_interval","default":"60.0"}],"DD_TES'
+    'T_SESSION_NAME":[{"implementation":"A","type":"string","internalPropertyName":"_test_session_name","'
+    'default":null}],"DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED":[{"implementation":"A","type":"boolean'
+    '","configurationNames":["traceId128BitGenerationEnabled"],"internalPropertyName":"_128_bit_trace_id_'
+    'enabled","default":"true"}],"DD_TRACE_128_BIT_TRACEID_LOGGING_ENABLED":[{"implementation":"B","type"'
+    ':"boolean","internalPropertyName":"_128_bit_trace_id_logging_enabled","default":"false"}],"DD_TRACE_'
+    'AGENT_TIMEOUT_SECONDS":[{"implementation":"B","type":"decimal","internalPropertyName":"_agent_timeou'
+    't_seconds","default":"2.0"}],"DD_TRACE_AGENT_URL":[{"implementation":"B","type":"string","internalPr'
+    'opertyName":"_trace_agent_url","default":null}],"DD_TRACE_API_VERSION":[{"implementation":"A","type"'
+    ':"string","internalPropertyName":"_trace_api","default":""}],"DD_TRACE_CLIENT_IP_ENABLED":[{"impleme'
+    'ntation":"A","type":"boolean","internalPropertyName":"_retrieve_client_ip","default":"false"}],"DD_T'
+    'RACE_CLIENT_IP_HEADER":[{"implementation":"B","type":"string","internalPropertyName":"_client_ip_hea'
+    'der","default":null}],"DD_TRACE_DEBUG":[{"implementation":"B","type":"boolean","internalPropertyName'
+    '":"_debug_mode","default":"false"}],"DD_TRACE_EXPERIMENTAL_LONG_RUNNING_FLUSH_INTERVAL":[{"implement'
+    'ation":"B","type":"decimal","internalPropertyName":"_long_running_flush_interval","default":"120.0"}'
+    '],"DD_TRACE_EXPERIMENTAL_LONG_RUNNING_INITIAL_FLUSH_INTERVAL":[{"implementation":"B","type":"decimal'
+    '","internalPropertyName":"_long_running_initial_flush_interval","default":"10.0"}],"DD_TRACE_EXPERIM'
+    'ENTAL_RUNTIME_ID_ENABLED":[{"implementation":"B","type":"boolean","internalPropertyName":"_runtime_m'
+    'etrics_runtime_id_enabled","default":"false"}],"DD_TRACE_HEADER_TAGS":[{"implementation":"B","type":'
+    '"map","internalPropertyName":"_trace_http_header_tags","configurationNames":["headerTags"],"parse":{'
+    '"mapSyntax":"python"},"default":""}],"DD_TRACE_HEALTH_METRICS_ENABLED":[{"implementation":"B","type"'
+    ':"boolean","internalPropertyName":"_health_metrics_enabled","default":"false"}],"DD_TRACE_INFERRED_P'
+    'ROXY_SERVICES_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_inferred_pro'
+    'xy_services_enabled","default":"false"}],"DD_TRACE_METHODS":[{"implementation":"A","type":"string","'
+    'internalPropertyName":"_trace_methods","default":null}],"DD_TRACE_OTEL_CTX_ENABLED":[{"implementatio'
+    'n":"B","type":"boolean","internalPropertyName":"_otel_thread_context_enabled","default":"true","expe'
+    'rimental":true}],"DD_TRACE_OTEL_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyNa'
+    'me":"_otel_trace_enabled","default":"false"}],"DD_TRACE_PARTIAL_FLUSH_ENABLED":[{"implementation":"B'
+    '","type":"boolean","internalPropertyName":"_partial_flush_enabled","default":"true"}],"DD_TRACE_PART'
+    'IAL_FLUSH_MIN_SPANS":[{"implementation":"A","type":"int","default":"300","internalPropertyName":"_pa'
+    'rtial_flush_min_spans"}],"DD_TRACE_PROPAGATION_EXTRACT_FIRST":[{"implementation":"A","type":"boolean'
+    '","internalPropertyName":"_propagation_extract_first","default":"false"}],"DD_TRACE_PROPAGATION_HTTP'
+    '_BAGGAGE_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_propagation_http_'
+    'baggage_enabled","default":"false"}],"DD_TRACE_PROPAGATION_STYLE_EXTRACT":[{"implementation":"D","ty'
+    'pe":"array","default":"datadog,tracecontext,baggage","internalPropertyName":"_propagation_style_extr'
+    'act","configurationNames":["tracePropagationStyle.extract"]}],"DD_TRACE_PROPAGATION_STYLE_INJECT":[{'
+    '"implementation":"D","type":"array","default":"datadog,tracecontext,baggage","internalPropertyName":'
+    '"_propagation_style_inject","configurationNames":["tracePropagationStyle.inject"]}],"DD_TRACE_RATE_L'
+    'IMIT":[{"implementation":"A","type":"int","internalPropertyName":"_trace_rate_limit","default":"100"'
+    '}],"DD_TRACE_REPORT_HOSTNAME":[{"implementation":"A","type":"boolean","internalPropertyName":"_repor'
+    't_hostname","default":"false"}],"DD_TRACE_RESOURCE_RENAMING_ALWAYS_SIMPLIFIED_ENDPOINT":[{"implement'
+    'ation":"A","type":"boolean","internalPropertyName":"_trace_resource_renaming_always_simplified_endpo'
+    'int","default":"false"}],"DD_TRACE_RESOURCE_RENAMING_ENABLED":[{"implementation":"A","type":"boolean'
+    '","internalPropertyName":"_trace_resource_renaming_enabled","default":"false"}],"DD_TRACE_SAFE_INSTR'
+    'UMENTATION_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_trace_safe_inst'
+    'rumentation_enabled","default":"false"}],"DD_TRACE_SPAN_TRACEBACK_MAX_SIZE":[{"implementation":"A","'
+    'type":"int","internalPropertyName":"_span_traceback_max_size","default":"30"}],"DD_TRACE_STARTUP_LOG'
+    'S":[{"implementation":"C","type":"boolean","internalPropertyName":"_startup_logs_enabled","default":'
+    '"true"}],"DD_TRACE_STATS_ADDITIONAL_TAGS_CARDINALITY_LIMIT":[{"implementation":"A","type":"int","int'
+    'ernalPropertyName":"_trace_stats_cardinality_limits.additional_tags_limit","default":"100"}],"DD_TRA'
+    'CE_STATS_CARDINALITY_LIMIT":[{"implementation":"D","type":"int","internalPropertyName":"_trace_stats'
+    '_cardinality_limits.whole_key_limit","default":"7000"}],"DD_TRACE_STATS_COMPUTATION_ENABLED":[{"impl'
+    'ementation":"C","type":"boolean","configurationNames":["stats"],"internalPropertyName":"_trace_compu'
+    'te_stats","default":"true"}],"DD_TRACE_STATS_HTTP_ENDPOINT_CARDINALITY_LIMIT":[{"implementation":"A"'
+    ',"type":"int","internalPropertyName":"_trace_stats_cardinality_limits.http_endpoint_limit","default"'
+    ':"512"}],"DD_TRACE_STATS_PEER_TAGS_CARDINALITY_LIMIT":[{"implementation":"A","type":"int","internalP'
+    'ropertyName":"_trace_stats_cardinality_limits.peer_tags_limit","default":"512"}],"DD_TRACE_STATS_RES'
+    'OURCE_CARDINALITY_LIMIT":[{"implementation":"A","type":"int","internalPropertyName":"_trace_stats_ca'
+    'rdinality_limits.resource_limit","default":"1024"}],"DD_TRACE_WRAP_SPAN_NAME_INCLUDE_CLASS":[{"imple'
+    'mentation":"A","type":"boolean","internalPropertyName":"_trace_wrap_span_name_include_class","defaul'
+    't":"false"}],"DD_TRACE_WRITER_BUFFER_SIZE_BYTES":[{"implementation":"A","type":"int","internalProper'
+    'tyName":"_trace_writer_buffer_size","default":"20971520"}],"DD_TRACE_WRITER_INTERVAL_SECONDS":[{"imp'
+    'lementation":"A","type":"decimal","internalPropertyName":"_trace_writer_interval_seconds","default":'
+    '"1.0"}],"DD_TRACE_WRITER_MAX_PAYLOAD_SIZE_BYTES":[{"implementation":"A","type":"int","internalProper'
+    'tyName":"_trace_writer_payload_size","default":"20971520"}],"DD_TRACE_WRITER_REUSE_CONNECTIONS":[{"i'
+    'mplementation":"A","type":"boolean","internalPropertyName":"_trace_writer_connection_reuse","default'
+    '":"false"}],"DD_TRACE_X_DATADOG_TAGS_MAX_LENGTH":[{"implementation":"A","type":"int","internalProper'
+    'tyName":"_x_datadog_tags_max_length","default":"512"}],"DD_VERSION":[{"implementation":"A","type":"s'
+    'tring","configurationNames":["version"],"internalPropertyName":"version","default":""}],"OTEL_TRACES'
+    '_SPAN_METRICS_ENABLED":[{"implementation":"A","type":"boolean","internalPropertyName":"_otel_stats_c'
+    'omputation_enabled","default":null}],"_DD_TRACE_NATIVE_BUFFER_ENABLED":[{"implementation":"A","type"'
+    ':"boolean","internalPropertyName":"_trace_native_buffer_enabled","default":"false","internal":true}]'
+    ',"_DD_TRACE_STATS_COMPUTATION_EXPERIMENTAL_CLIENT_OBFUSCATION_ENABLED":[{"version":"C","type":"boole'
+    'an","internalPropertyName":"_client_side_stats_obfuscation","default":"true","propertyKeys":["trace_'
+    'stats_computation_experimental_client_obfuscation_enabled"]}],"_DD_TRACE_WRITER_LOG_ERROR_PAYLOADS":'
+    '[{"implementation":"A","type":"boolean","internalPropertyName":"_trace_writer_log_err_payload","defa'
+    'ult":"false","internal":true}]}}'
+)
+
+STARTUP_RAW_TELEMETRY: tuple[str, ...] = (
+    "DD_SERVICE_MAPPING",
+    "DD_TRACE_PROPAGATION_STYLE_EXTRACT",
+    "DD_TRACE_PROPAGATION_STYLE_INJECT",
 )
 
 STARTUP_CONFIGURATIONS: dict[str, tuple[str, str, object]] = {
@@ -1151,16 +1176,20 @@ STARTUP_CONFIGURATIONS: dict[str, tuple[str, str, object]] = {
     "_llmobs_event_size_limit": ("DD_LLMOBS_EVENT_SIZE_BYTES", "int", 5000000),
     "_llmobs_payload_size_limit": ("DD_LLMOBS_PAYLOAD_SIZE_BYTES", "int", 5242880),
     "_otel_logs_enabled": ("DD_LOGS_OTEL_ENABLED", "boolean", False),
+    "_otel_metrics_enabled": ("DD_METRICS_OTEL_ENABLED", "boolean", False),
     "_model_lab_enabled": ("DD_MODEL_LAB_ENABLED", "boolean", False),
     "_remote_config_enabled": ("DD_REMOTE_CONFIGURATION_ENABLED", "boolean", True),
     "_remote_config_poll_interval": ("DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS", "decimal", 5.0),
+    "_runtime_metrics_enabled": ("DD_RUNTIME_METRICS_ENABLED", "boolean", False),
     "service": ("DD_SERVICE", "string", None),
-    "_unparsed_service_mapping": ("DD_SERVICE_MAPPING", "raw", ""),
+    "service_mapping": ("DD_SERVICE_MAPPING", "map", ""),
     "_sampling_rules": ("DD_SPAN_SAMPLING_RULES", "string", None),
     "_sampling_rules_file": ("DD_SPAN_SAMPLING_RULES_FILE", "string", None),
+    "tags": ("DD_TAGS", "map", ""),
     "_telemetry_dependency_collection": ("DD_TELEMETRY_DEPENDENCY_COLLECTION_ENABLED", "boolean", True),
     "_telemetry_heartbeat_interval": ("DD_TELEMETRY_HEARTBEAT_INTERVAL", "decimal", 60.0),
     "_test_session_name": ("DD_TEST_SESSION_NAME", "string", None),
+    "_128_bit_trace_id_enabled": ("DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED", "boolean", True),
     "_128_bit_trace_id_logging_enabled": ("DD_TRACE_128_BIT_TRACEID_LOGGING_ENABLED", "boolean", False),
     "_agent_timeout_seconds": ("DD_TRACE_AGENT_TIMEOUT_SECONDS", "decimal", 2.0),
     "_trace_agent_url": ("DD_TRACE_AGENT_URL", "string", None),
@@ -1175,6 +1204,7 @@ STARTUP_CONFIGURATIONS: dict[str, tuple[str, str, object]] = {
         10.0,
     ),
     "_runtime_metrics_runtime_id_enabled": ("DD_TRACE_EXPERIMENTAL_RUNTIME_ID_ENABLED", "boolean", False),
+    "_trace_http_header_tags": ("DD_TRACE_HEADER_TAGS", "map", ""),
     "_health_metrics_enabled": ("DD_TRACE_HEALTH_METRICS_ENABLED", "boolean", False),
     "_inferred_proxy_services_enabled": ("DD_TRACE_INFERRED_PROXY_SERVICES_ENABLED", "boolean", False),
     "_trace_methods": ("DD_TRACE_METHODS", "string", None),
@@ -1184,8 +1214,8 @@ STARTUP_CONFIGURATIONS: dict[str, tuple[str, str, object]] = {
     "_partial_flush_min_spans": ("DD_TRACE_PARTIAL_FLUSH_MIN_SPANS", "int", 300),
     "_propagation_extract_first": ("DD_TRACE_PROPAGATION_EXTRACT_FIRST", "boolean", False),
     "_propagation_http_baggage_enabled": ("DD_TRACE_PROPAGATION_HTTP_BAGGAGE_ENABLED", "boolean", False),
-    "_propagation_style_extract": ("DD_TRACE_PROPAGATION_STYLE_EXTRACT", "raw", "datadog,tracecontext,baggage"),
-    "_propagation_style_inject": ("DD_TRACE_PROPAGATION_STYLE_INJECT", "raw", "datadog,tracecontext,baggage"),
+    "_propagation_style_extract": ("DD_TRACE_PROPAGATION_STYLE_EXTRACT", "array", "datadog,tracecontext,baggage"),
+    "_propagation_style_inject": ("DD_TRACE_PROPAGATION_STYLE_INJECT", "array", "datadog,tracecontext,baggage"),
     "_trace_rate_limit": ("DD_TRACE_RATE_LIMIT", "int", 100),
     "_report_hostname": ("DD_TRACE_REPORT_HOSTNAME", "boolean", False),
     "_trace_resource_renaming_always_simplified_endpoint": (
@@ -1197,12 +1227,26 @@ STARTUP_CONFIGURATIONS: dict[str, tuple[str, str, object]] = {
     "_trace_safe_instrumentation_enabled": ("DD_TRACE_SAFE_INSTRUMENTATION_ENABLED", "boolean", False),
     "_span_traceback_max_size": ("DD_TRACE_SPAN_TRACEBACK_MAX_SIZE", "int", 30),
     "_startup_logs_enabled": ("DD_TRACE_STARTUP_LOGS", "boolean", True),
+    "_trace_stats_cardinality_limits.additional_tags_limit": (
+        "DD_TRACE_STATS_ADDITIONAL_TAGS_CARDINALITY_LIMIT",
+        "int",
+        100,
+    ),
+    "_trace_stats_cardinality_limits.whole_key_limit": ("DD_TRACE_STATS_CARDINALITY_LIMIT", "int", 7000),
     "_trace_compute_stats": ("DD_TRACE_STATS_COMPUTATION_ENABLED", "boolean", True),
+    "_trace_stats_cardinality_limits.http_endpoint_limit": (
+        "DD_TRACE_STATS_HTTP_ENDPOINT_CARDINALITY_LIMIT",
+        "int",
+        512,
+    ),
+    "_trace_stats_cardinality_limits.peer_tags_limit": ("DD_TRACE_STATS_PEER_TAGS_CARDINALITY_LIMIT", "int", 512),
+    "_trace_stats_cardinality_limits.resource_limit": ("DD_TRACE_STATS_RESOURCE_CARDINALITY_LIMIT", "int", 1024),
     "_trace_wrap_span_name_include_class": ("DD_TRACE_WRAP_SPAN_NAME_INCLUDE_CLASS", "boolean", False),
     "_trace_writer_buffer_size": ("DD_TRACE_WRITER_BUFFER_SIZE_BYTES", "int", 20971520),
     "_trace_writer_interval_seconds": ("DD_TRACE_WRITER_INTERVAL_SECONDS", "decimal", 1.0),
     "_trace_writer_payload_size": ("DD_TRACE_WRITER_MAX_PAYLOAD_SIZE_BYTES", "int", 20971520),
     "_trace_writer_connection_reuse": ("DD_TRACE_WRITER_REUSE_CONNECTIONS", "boolean", False),
+    "_x_datadog_tags_max_length": ("DD_TRACE_X_DATADOG_TAGS_MAX_LENGTH", "int", 512),
     "version": ("DD_VERSION", "string", ""),
     "_otel_stats_computation_enabled": ("OTEL_TRACES_SPAN_METRICS_ENABLED", "boolean", None),
     "_trace_native_buffer_enabled": ("_DD_TRACE_NATIVE_BUFFER_ENABLED", "boolean", False),

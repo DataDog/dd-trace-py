@@ -227,8 +227,8 @@ def _integration_default_service_names_from_config(int_config: IntegrationConfig
     return names
 
 
-def _parse_propagation_styles(styles_str: str) -> Optional[list[str]]:
-    """Helper to parse http propagation extract/inject styles via env variables.
+def _filter_propagation_styles(styles: list[str]) -> list[str]:
+    """Filter the configured HTTP propagation styles.
 
     The expected format is::
 
@@ -259,17 +259,17 @@ def _parse_propagation_styles(styles_str: str) -> Optional[list[str]]:
         # Inject the "b3: *" header into downstream requests headers
         DD_TRACE_PROPAGATION_STYLE_INJECT="b3"
     """
-    styles = []
-    for style in styles_str.split(","):
-        style = style.strip().lower()
+    accepted = []
+    for style in styles:
+        style = style.lower()
         # None has no propagator so we pull it out
-        if not style or style == _PROPAGATION_STYLE_NONE:
+        if style == _PROPAGATION_STYLE_NONE:
             continue
         if style not in PROPAGATION_STYLE_ALL:
             log.warning("Unknown DD_TRACE_PROPAGATION_STYLE: {!r}, allowed values are %r", style, PROPAGATION_STYLE_ALL)
             continue
-        styles.append(style)
-    return styles
+        accepted.append(style)
+    return accepted
 
 
 # Borrowed from: https://stackoverflow.com/questions/20656135/python-deep-merge-dictionary-data#20666342
@@ -330,8 +330,10 @@ class _ConfigItem:
         self,
         default: Union[_JSONType, Callable[[], _JSONType]],
         envs: list[str],
-        modifier: Callable[[str], Any],
+        modifier: Optional[Callable[[str], Any]] = None,
         otel_env: Optional[Union[str, list[str]]] = None,
+        *,
+        resolved: _JSONType = None,
     ) -> None:
         # _ConfigItem._name is only used in __repr__ and instrumentation telemetry
         self._name = envs[0]
@@ -344,7 +346,7 @@ class _ConfigItem:
             self._default_value = default
         self._envs = envs
 
-        val = _get_config(envs, self._default_value, modifier, otel_env)
+        val = _get_config(envs, self._default_value, modifier, otel_env) if resolved is None else resolved
         if val is not self._default_value:
             self._env_value = val
 
@@ -382,7 +384,11 @@ class _ConfigItem:
         )
 
 
-def _default_config() -> dict[str, _ConfigItem]:
+def _default_config(startup: StartupConfig) -> dict[str, _ConfigItem]:
+    tags_default = cast(_JSONType, parse_tags_str(cast(Optional[str], STARTUP_CONFIGURATIONS["tags"][2])))
+    header_tags_default = cast(
+        _JSONType, parse_tags_str(cast(Optional[str], STARTUP_CONFIGURATIONS["_trace_http_header_tags"][2]))
+    )
     return {
         "_trace_sampling_rules": _ConfigItem(
             default=lambda: "",
@@ -396,15 +402,16 @@ def _default_config() -> dict[str, _ConfigItem]:
             modifier=get_log_injection_state,
         ),
         "_trace_http_header_tags": _ConfigItem(
-            default=lambda: {},
+            default=header_tags_default,
             envs=["DD_TRACE_HEADER_TAGS"],
-            modifier=parse_tags_str,
+            resolved=startup.read("_trace_http_header_tags", header_tags_default),
         ),
         "tags": _ConfigItem(
-            default=lambda: {},
+            default=tags_default,
             envs=["DD_TAGS"],
-            otel_env="OTEL_RESOURCE_ATTRIBUTES",
-            modifier=lambda x: gitmetadata.clean_tags(parse_tags_str(x)),
+            resolved=startup.read(
+                "tags", tags_default, otel_env="OTEL_RESOURCE_ATTRIBUTES", map_transform=gitmetadata.clean_tags
+            ),
         ),
         "_tracing_enabled": _ConfigItem(
             default=True,
@@ -481,14 +488,14 @@ class Config:
 
         # Must come before _integration_configs due to __setattr__
         self._from_endpoint = ENDPOINT_FETCHED_CONFIG
-        self._config = _default_config()
+        startup = StartupConfig()
+        self._config = _default_config(startup)
 
         # Use a dict as underlying storing mechanism for integration configs
         self._integration_configs: dict[str, IntegrationConfig] = {}
         # Union of `_default_service*` string values from integrations registered via `_add`.
         self._integration_default_services: frozenset[str] = frozenset()
 
-        startup = StartupConfig()
         self._startup_schema = startup.schema
         self._debug_mode = startup.read("_debug_mode", otel_env="OTEL_LOG_LEVEL")
         self._startup_logs_enabled = startup.read("_startup_logs_enabled")
@@ -596,8 +603,7 @@ class Config:
 
             self._extra_services_queue = SharedStringFile()
 
-        self._unparsed_service_mapping = startup.read("_unparsed_service_mapping")
-        self.service_mapping = parse_tags_str(self._unparsed_service_mapping)
+        self.service_mapping = startup.read("service_mapping")
 
         # The service tag corresponds to span.service and should not be
         # included in the global tags.
@@ -622,8 +628,8 @@ class Config:
         self._telemetry_dependency_collection = startup.read("_telemetry_dependency_collection")
 
         # Validate OTEL_METRICS_EXPORTER at most once, so its warnings and telemetry are not duplicated.
-        runtime_metrics_enabled = _get_config("DD_RUNTIME_METRICS_ENABLED", False, asbool)
-        otel_metrics_enabled = _get_config("DD_METRICS_OTEL_ENABLED", False, asbool, "OTEL_SDK_DISABLED")
+        runtime_metrics_enabled = startup.read("_runtime_metrics_enabled")
+        otel_metrics_enabled = startup.read("_otel_metrics_enabled", otel_env="OTEL_SDK_DISABLED")
         otel_metrics_exporter_enabled = (
             runtime_metrics_enabled or otel_metrics_enabled
         ) and validate_and_report_otel_metrics_exporter_enabled()
@@ -642,9 +648,7 @@ class Config:
                 removal_version="5.0.0",
                 category=DDTraceDeprecationWarning,
             )
-        _native_config.set_128_bit_trace_id_enabled(
-            _get_config("DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED", True, asbool)
-        )
+        _native_config.set_128_bit_trace_id_enabled(startup.read("_128_bit_trace_id_enabled"))
 
         self._128_bit_trace_id_logging_enabled = startup.read("_128_bit_trace_id_logging_enabled")
         self._sampling_rules = startup.read("_sampling_rules")
@@ -659,7 +663,7 @@ class Config:
             ["DD_TRACE_PROPAGATION_BEHAVIOR_EXTRACT"], _PROPAGATION_BEHAVIOR_DEFAULT, self._lower
         )
         if self._propagation_behavior_extract != _PROPAGATION_BEHAVIOR_IGNORE:
-            self._propagation_style_extract = _parse_propagation_styles(
+            self._propagation_style_extract = _filter_propagation_styles(
                 startup.read("_propagation_style_extract", otel_env="OTEL_PROPAGATORS")
             )
         else:
@@ -668,7 +672,7 @@ class Config:
                 setting DD_TRACE_PROPAGATION_STYLE_EXTRACT to empty list"""
             )
             self._propagation_style_extract = [_PROPAGATION_STYLE_NONE]
-        self._propagation_style_inject = _parse_propagation_styles(
+        self._propagation_style_inject = _filter_propagation_styles(
             startup.read("_propagation_style_inject", otel_env="OTEL_PROPAGATORS")
         )
 
@@ -685,7 +689,7 @@ class Config:
         )
 
         # Datadog tracer tags propagation
-        x_datadog_tags_max_length = _get_config("DD_TRACE_X_DATADOG_TAGS_MAX_LENGTH", 512, int)
+        x_datadog_tags_max_length = startup.read("_x_datadog_tags_max_length")
         if x_datadog_tags_max_length < 0:
             log.warning(
                 ("Invalid value %r provided for DD_TRACE_X_DATADOG_TAGS_MAX_LENGTH, only non-negative values allowed"),
@@ -703,19 +707,17 @@ class Config:
             lambda value: [tag.strip() for tag in value.split(",") if tag.strip()],
         )
         # Cardinality limits for stats aggregation keys
-        self._trace_stats_cardinality_limits: dict[str, int] = {}
-        for env_name, field, limit_default in (
-            ("DD_TRACE_STATS_CARDINALITY_LIMIT", "whole_key_limit", 7000),
-            ("DD_TRACE_STATS_RESOURCE_CARDINALITY_LIMIT", "resource_limit", 1024),
-            ("DD_TRACE_STATS_HTTP_ENDPOINT_CARDINALITY_LIMIT", "http_endpoint_limit", 512),
-            ("DD_TRACE_STATS_PEER_TAGS_CARDINALITY_LIMIT", "peer_tags_limit", 512),
-            ("DD_TRACE_STATS_ADDITIONAL_TAGS_CARDINALITY_LIMIT", "additional_tags_limit", 100),
-        ):
-            limit = _get_config(env_name, limit_default, int)
-            if limit <= 0:
-                log.warning("Invalid value %r provided for %s, only positive values allowed", limit, env_name)
-                limit = limit_default
-            self._trace_stats_cardinality_limits[field] = limit
+        self._trace_stats_cardinality_limits: dict[str, int] = {
+            "whole_key_limit": startup.read_positive_int("_trace_stats_cardinality_limits.whole_key_limit", log),
+            "resource_limit": startup.read_positive_int("_trace_stats_cardinality_limits.resource_limit", log),
+            "http_endpoint_limit": startup.read_positive_int(
+                "_trace_stats_cardinality_limits.http_endpoint_limit", log
+            ),
+            "peer_tags_limit": startup.read_positive_int("_trace_stats_cardinality_limits.peer_tags_limit", log),
+            "additional_tags_limit": startup.read_positive_int(
+                "_trace_stats_cardinality_limits.additional_tags_limit", log
+            ),
+        }
 
         self._client_side_stats_obfuscation = startup.read("_client_side_stats_obfuscation")
         self._data_streams_enabled: bool = startup.read("_data_streams_enabled")
@@ -868,7 +870,7 @@ class Config:
                 if schema is None:
                     schema = StartupConfig.compile_schema()
                     self._startup_schema = schema
-                settings, _ = schema.resolve([("code", [("stats", enabled, None)])], False, skip_defaults=True)
+                settings, _, _ = schema.resolve([("code", [("stats", enabled, None)])], False, skip_defaults=True)
             except ValueError as error:
                 log.debug("Unable to resolve programmatic trace stats with libdatadog: %s", error)
             else:
@@ -1026,7 +1028,7 @@ class Config:
             return super(self.__class__, self).__setattr__(key, value)
 
     def _reset(self) -> None:
-        self._config = _default_config()
+        self._config = _default_config(StartupConfig())
 
     def _lower(self, value):
         return value.lower()
