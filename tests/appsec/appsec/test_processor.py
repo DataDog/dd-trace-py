@@ -533,24 +533,15 @@ def test_appsec_abort_on_waf_failure():
     AppSecSpanProcessor enablement occurs in `load_appsec` with `override_global_config` and should abort
     completely if an error is found in the bindings layer.
     """
-    import ctypes
     from unittest import mock
 
+    from ddtrace.internal.native import _native
     from ddtrace.internal.settings.asm import config as asm_config
     from tests.utils import override_global_config
 
-    original_cdll = ctypes.CDLL
-
     ERROR_MESSAGE = "mock libddwaf load failure"
 
-    def _raise_on_libddwaf(path, *args, **kwargs):
-        if path == asm_config._asm_libddwaf:
-            raise OSError(ERROR_MESSAGE)
-        return original_cdll(path, *args, **kwargs)
-
-    with (
-        mock.patch("ctypes.CDLL", side_effect=_raise_on_libddwaf),
-    ):
+    with mock.patch.object(_native.ddwaf, "ddwaf_get_version", side_effect=RuntimeError(ERROR_MESSAGE)):
         with override_global_config(
             dict(
                 _asm_enabled=True,

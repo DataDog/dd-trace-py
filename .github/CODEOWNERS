@@ -201,6 +201,7 @@ benchmarks/bm/iast_utils*           @DataDog/k9-appsec-python
 # ddtrace files
 ddtrace/aiguard/                    @DataDog/k9-appsec-python
 ddtrace/appsec/                     @DataDog/k9-appsec-python
+src/native/appsec/                  @DataDog/apm-core-python @DataDog/k9-appsec-python
 ddtrace/contrib/internal/flask_login/        @DataDog/k9-appsec-python
 ddtrace/contrib/internal/subprocess/         @DataDog/k9-appsec-python
 ddtrace/contrib/_events/subprocess.py        @DataDog/k9-appsec-python
@@ -208,7 +209,6 @@ ddtrace/contrib/internal/trio/               @DataDog/apm-core-python @DataDog/k
 ddtrace/contrib/internal/urllib              @DataDog/k9-appsec-python
 ddtrace/contrib/internal/webbrowser          @DataDog/k9-appsec-python
 ddtrace/internal/_exceptions.py     @DataDog/k9-appsec-python
-ddtrace/internal/_libddwaf_platform.py @DataDog/apm-core-python @DataDog/k9-appsec-python
 ddtrace/internal/appsec/            @DataDog/k9-appsec-python
 ddtrace/internal/iast/              @DataDog/k9-appsec-python
 ddtrace/internal/sca/               @DataDog/k9-appsec-python
@@ -221,7 +221,6 @@ tests/aiguard/                      @DataDog/k9-appsec-python
 tests/appsec/                       @DataDog/k9-appsec-python
 tests/contrib/subprocess            @DataDog/k9-appsec-python
 tests/contrib/trio                  @DataDog/apm-core-python @DataDog/k9-appsec-python
-tests/internal/test_libddwaf_platform.py @DataDog/apm-core-python @DataDog/k9-appsec-python
 tests/internal/test_security_patch_utils.py @DataDog/apm-core-python @DataDog/k9-appsec-python
 tests/snapshots/tests*appsec*.json  @DataDog/k9-appsec-python
 # scripts
