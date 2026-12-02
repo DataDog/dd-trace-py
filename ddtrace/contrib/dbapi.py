@@ -15,7 +15,6 @@ import wrapt
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace._trace.events import DatabaseResultEvent
-from ddtrace._trace.pin import Pin
 from ddtrace.internal import core
 from ddtrace.internal.core.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.database import DbQueryEvent
@@ -57,7 +56,7 @@ class TracedCursor(wrapt.ObjectProxy):
     def __init__(
         self,
         cursor,
-        pin: Optional[Pin] = None,
+        pin: Optional[Any] = None,
         cfg: Optional[Mapping[str, str]] = None,
         db_tags: Optional[Mapping[str, str]] = None,
     ):

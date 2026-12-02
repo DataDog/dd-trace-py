@@ -1,3 +1,5 @@
+import sys
+from types import ModuleType
 from unittest import mock
 
 import pytest
@@ -7,6 +9,9 @@ from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.contrib.internal.vertica.patch import _dispatch_query_event
+from ddtrace.contrib.internal.vertica.patch import _find_routine_config
+from ddtrace.contrib.internal.vertica.patch import _install
+from ddtrace.contrib.internal.vertica.patch import cursor_span_end
 from ddtrace.contrib.internal.vertica.patch import patch
 from ddtrace.contrib.internal.vertica.patch import unpatch
 from ddtrace.internal import core
@@ -15,6 +20,7 @@ from ddtrace.internal.compat import is_wrapted
 from ddtrace.internal.core.database import DbQueryEvent
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from ddtrace.internal.settings._config import _deepmerge
+from ddtrace.internal.settings.integration import IntegrationConfig
 from tests.contrib.config import VERTICA_CONFIG
 from tests.utils import TracerSpanContainer
 from tests.utils import TracerTestCase
@@ -547,3 +553,75 @@ class TestVertica(TracerTestCase):
         assert spans[2].name == "vertica.query"  # previously fetchone
         assert spans[3].name == "vertica.query"  # previously fetchone
         assert spans[4].name == "vertica.query"  # previously fetchall
+
+
+def test_routine_config_prefers_subclass():
+    class Connection:
+        pass
+
+    class CustomConnection(Connection):
+        pass
+
+    conf = {
+        "patch": {
+            f"{Connection.__module__}.{Connection.__name__}": {"routines": {"cursor": {"trace_enabled": False}}},
+            f"{CustomConnection.__module__}.{CustomConnection.__name__}": {
+                "routines": {"cursor": {"trace_enabled": True}}
+            },
+        }
+    }
+    assert _find_routine_config(conf, CustomConnection(), "cursor") == {"trace_enabled": True}
+    assert _find_routine_config(conf, Connection(), "cursor") == {"trace_enabled": False}
+
+
+def test_cursor_metadata_isolation():
+    from types import SimpleNamespace
+
+    cursors = []
+    for host in ("primary", "replica"):
+        connection = SimpleNamespace(options={"host": host, "port": 5433, "database": host})
+        cursor = SimpleNamespace()
+        cursor_span_end(connection, cursor, None, {})
+        cursors.append(cursor)
+    assert cursors[0]._datadog_db_tags["out.host"] == "primary"
+    assert cursors[1]._datadog_db_tags["out.host"] == "replica"
+
+
+@pytest.mark.parametrize("trace_enabled", [False, True])
+def test_cursor_creation_preserves_driver_error(monkeypatch, tracer, trace_enabled):
+    error = RuntimeError("cursor creation failed")
+    module = ModuleType("vertica_cursor_error_test")
+
+    class Connection:
+        options = {"host": "localhost", "port": 5433}
+
+        def cursor(self):
+            raise error
+
+    Connection.__module__ = module.__name__
+    module.Connection = Connection
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    cfg = IntegrationConfig(
+        config,
+        "vertica",
+        {
+            "_default_service": "vertica",
+            "patch": {
+                f"{module.__name__}.Connection": {
+                    "routines": {
+                        "cursor": {
+                            "trace_enabled": trace_enabled,
+                            "operation_name": "vertica.cursor",
+                            "span_end": cursor_span_end,
+                        }
+                    }
+                }
+            },
+        },
+    )
+    _install(cfg)
+
+    with pytest.raises(RuntimeError) as caught:
+        module.Connection().cursor()
+
+    assert caught.value is error
