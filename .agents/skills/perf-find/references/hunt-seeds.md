@@ -68,16 +68,25 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 
 ### `interpreter-bound`
 
-- Seeds: `ObjectProxy` (17), `_cache\s*(:\s*[^=]+)?=\s*\{\}` (6, a
+- Seeds: `ObjectProxy` (17), `forksafe\.Lock\(|forksafe\.RLock\(|forksafe\.Event\(`
+  (42: every one is a wrapt ObjectProxy around a per-operation lock; read
+  the callers for per-span or per-firing frequency),
+  `_cache\s*(:\s*[^=]+)?=\s*\{\}` (6, a
   hand-written cache), `\.format\(` (103). Catalog hints.
 - Narrow with: `--glob` on the hot-path directories. `ddtrace/_trace/` and
   `ddtrace/propagation/` have one `.format(` hit between them, so the
-  remaining hits are mostly off the span path.
+  remaining hits are mostly off the span path. Include
+  `ddtrace/internal/utils/http.py` (the w3c tracestate builders now run
+  per request and per span).
 
 ### `copy`
 
-- Seeds: `\.update\(kwargs\)|\.update\(\*\*` (1), `deepcopy\(` (24),
-  `copy\.copy\(|\.copy\(\)` (55). Catalog hints.
+- Seeds: `\.update\(kwargs\)|\.update\(\*\*` (1), `deepcopy\(` (24;
+  run it scoped to `ddtrace/_trace/` too, since the strongest 2026-12-02
+  instance lived in `_trace/utils_botocore/`), `copy\.copy\(|\.copy\(\)`
+  (55, over the cap; narrow from the start with the hot-path `--glob`
+  list, since most hits are proxy `def copy(self)` mirrors, testing
+  modules, and per-session report paths). Catalog hints.
 - Narrow with: functions reached per span or per context; read the callers
   for aliasing before you call a copy needless.
 
@@ -86,9 +95,46 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 - Seeds: native code under `ddtrace/internal/datadog/profiling/` and
   `src/native/`: `std::unordered_map|HashMap::new\(\)` (53 under
   `ddtrace/`), and `\.reserve\(` (35) to see which maps already reserve.
-  Catalog hints. Python has no reserve call, so Python hits are containers
-  built inside per-item loops; grep cannot see a loop, so read the
-  per-sample functions in the hot-path map instead.
+  Catalog hints. The base scope command covers only `ddtrace/`; run both
+  seeds over `src/native/` separately or the native instances are
+  invisible. Python has no reserve call, so Python hits are containers
+  built empty and grown inside a loop; grep cannot see a loop, so use this
+  `ast` query, which lists functions where a name is assigned an empty
+  container and grown inside a loop in the same function:
+
+```bash
+python3 - ddtrace <<'EOF'
+import ast, pathlib, sys
+
+GROW = {"append", "add", "update", "setdefault", "extend", "insert"}
+SKIP = ("ddtrace/contrib/", "/tests/")
+
+def empty_container(node):
+    return isinstance(node, (ast.Dict, ast.List, ast.Set)) and not getattr(node, "keys", getattr(node, "elts", []))
+
+for path in sorted(pathlib.Path(sys.argv[1]).rglob("*.py")):
+    if any(part in str(path) for part in SKIP):
+        continue
+    tree = ast.parse(path.read_text(), str(path))
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        empties = {}
+        for node in ast.walk(func):
+            if isinstance(node, ast.Assign) and empty_container(node.value):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        empties[target.id] = node.lineno
+        if not empties:
+            continue
+        for node in ast.walk(func):
+            if not isinstance(node, (ast.For, ast.While)):
+                continue
+            for call in ast.walk(node):
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name) and call.func.value.id in empties and call.func.attr in GROW:
+                    print(f"{path}:{func.lineno} {func.name}: `{call.func.value.id}` empty at {empties[call.func.value.id]}, grown in a loop at {call.lineno}")
+EOF
+```
 
 ## Critical path ([critical-path.md](../../perf-review/references/checks/critical-path.md))
 
@@ -102,23 +148,37 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
     metric. The cheap guard is whether any span sampling rule is
     configured.
 - Narrow with: per-span loops in span processors and trace handlers; look
-  for the cheap condition that the loop could check first.
+  for the cheap condition that the loop could check first. Comprehension
+  shapes (`[... for span in x]`, `next(span for span in x if ...)`) do not
+  match the `for span in ` seed; read them as siblings of a confirmed hit,
+  or add `,? for span in ` as a companion.
 
 ### `blocking-hot-thread`
 
-- Seeds: `urlopen\(|\.getresponse\(` (17), `time\.sleep\(` (7),
-  `\.flush\(\)` (24), `with self\._lock` (113). Catalog hints.
+- Seeds: `\.getresponse\(|conn\.request\(` (17; `urlopen\(` produced 0
+  hits on 2026-12-02, dropped), `time\.sleep\(` (7), `\.flush\(\)` (24),
+  `with self\._lock` (113). Catalog hints.
 - Narrow with: for `with self\._lock`, read only the lock sections whose
-  body has I/O, a flush, or a join. Then decide which thread runs each hit:
-  a ddtrace thread is fine unless the application also takes that lock.
+  body has I/O, a flush, or a join. For the join, use a shape token:
+  `\.join\(timeout|_thread\.join|\.join\(\s*\d`; plain `\.join\(`
+  matches `",".join(...)` string joins. Then decide which thread runs
+  each hit: a ddtrace thread is fine unless the application also takes
+  that lock.
 
 ### `eager-work`
 
-- Seeds: `^import (json|subprocess|http\.client|importlib\.metadata|inspect)$`
-  (110), `when_imported` (9). Catalog hints.
-- Narrow with: the default import graph, not text. Run
-  `python -X importtime -c "import ddtrace" 2>&1 | sort -t'|' -k2 -n | tail -30`
-  and grep only the modules it lists.
+- Seeds:
+  `^(import (json|subprocess|http\.client|importlib\.metadata|inspect|ipaddress|pathlib)|from (json|subprocess|importlib\.metadata|inspect|ipaddress|pathlib|dataclasses) import)`
+  (112 with the bare-`import` half alone; the `from` spellings catch the
+  real hits, and `dataclasses` pulls the inspect/ast/dis chain),
+  `when_imported` (9). Catalog hints.
+- Narrow with: the default import graph, not text. Two caveats on
+  `python -X importtime -c "import ddtrace"`: it fails in a source
+  checkout without built native artifacts and installed deps, and it
+  prints lines for modules whose import later fails, so a failing run
+  looks successful. When it fails, walk the import closure over
+  `ddtrace/__init__.py` with `ast` instead and grep only the modules the
+  closure lists.
 
 ## State and scope ([state-and-scope.md](../../perf-review/references/checks/state-and-scope.md))
 
@@ -181,12 +241,20 @@ EOF
 
 On `19b9546c1a` it prints 28 candidates, under the cap. Most are bounded
 by a closed key domain (integration names, metric names, warned keys),
-which the check file says is not a finding. Its blind spots are real:
-`ddtrace/internal/forksafe.py:_registry` shows up although
-`unregister()` removes from it through a local alias, and the query does
-not see instance attributes or native registries. Read the removal side
-before you trust a line. Supplementary text seeds: `global \w+` (292, too
-wide alone) and `\+= ` on a module-level name.
+which the check file says is not a finding. Its blind spots are real and
+longer than first documented: `ddtrace/internal/forksafe.py:_registry`
+shows up although `unregister()` removes from it through a local alias;
+`del` and `remove` on instance-attribute containers (for example
+`ddtrace/internal/bytecode_injection/__init__.py:_LineHookHandler._hooks`,
+which has both) are invisible to it; class-level and `__init__`-instance
+containers are invisible to it (variants of this query that cover them are
+in the 2026-12-02 findings-log entry, and produced only bounded
+candidates). Read the removal side before you trust a line. One cache
+fact that saves time: `cached()` in `ddtrace/internal/utils/cache.py`
+defaults to `maxsize=256`, so `@cached()` with no argument is bounded and
+not a lead. The unbounded spellings are `lru_cache(maxsize=None)` and
+`functools.cache` on an open key domain. Supplementary text seeds:
+`global \w+` (292, too wide alone) and `\+= ` on a module-level name.
 
 ### `output-discarded`
 
@@ -234,6 +302,12 @@ then check where each key or object is actually set.
     call sites with a pattern string.
   - Shape seeds that cut straight to risky patterns: `\\s\*\\\[` (1, an
     unanchored greedy run before a literal) and `\.\*\?` (25, a lazy group).
+    The greedy-run family is wider than the one literal: add companions
+    `\\s\*\(` (found the CMDI `\s*(?:sudo|doas)` instance) and
+    `\\s\*[A-Za-z]`, and when they stay thin, the wider sweep
+    `\|[^|]*\.\*|\.\*[^|]*\|` (10 hits on 2026-12-02). The IAST
+    evidence-redaction analyzers under `ddtrace/appsec/_iast/` are an
+    instance family for this check (#22183, #22283, #22016).
   - `re\.compile\(` (121) is over the cap alone; combine it with the shape
     seeds, or list only compiles whose pattern you can read on the line.
   - Eval instance: the pre-#22215
@@ -257,7 +331,10 @@ then check where each key or object is actually set.
 
 ### `instrument-everything`
 
-- Seeds: `wrap_function_wrapper|wrapt\.wrap` (18), `when_imported` (9),
-  `allocate_lock|_ProfiledLock` (22). Catalog hints.
+- Seeds: `wrap_function_wrapper|wrapt\.wrap` (18 default scope; 72
+  once contrib is included, so pair it with a rate token for the wrapped
+  target, e.g. `builtins|"open"` for global targets), `when_imported`
+  (9), `allocate_lock|_ProfiledLock` (22), `get_rasp_capability\(|_must_block\(`
+  (18, the RASP per-call guard family). Catalog hints.
 - Most patching lives in `ddtrace/contrib/`, which the default scope
   excludes. Include contrib when the user asks for this category.

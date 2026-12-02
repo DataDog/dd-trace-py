@@ -11,6 +11,9 @@ files itself.
 
 ## Entry format
 
+Run `date +%Y-%m-%d` for the date and `git rev-parse --short HEAD` for
+the commit.
+
 ```markdown
 ## <YYYY-MM-DD>, <check ID>, commit <short SHA>
 

@@ -107,6 +107,9 @@ the model. Keep these rules on every hunt:
 - **Make every step report what it did.** Record each pattern with its hit
   count, and why you widened or narrowed it. Those records become the
   "query hints used" field of the log entry.
+- **Read every hit under the cap.** If a seed stays over the cap after
+  narrowing, say in the report exactly what you read and what you did
+  not. Never sample silently.
 - **Write nothing but the log.** No edits to `ddtrace/`, to the check
   files, or to [hunt-seeds.md](references/hunt-seeds.md). Proposed changes
   go into the log entry.
