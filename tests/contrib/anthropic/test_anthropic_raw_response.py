@@ -1,10 +1,10 @@
 import asyncio
 import json
 
-import httpx
 import pytest
 
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from tests.contrib.anthropic.utils import httpx
 
 
 MODEL = "claude-3-opus-20240229"
@@ -154,6 +154,11 @@ class _FailingCloseBody(_FailingBody):
 
 
 async def test_async_with_streaming_response_close_error_keeps_read_error(anthropic, anthropic_llmobs, test_spans):
+    if httpx.__name__ == "httpx2":
+        # httpx2 closes the stream in a finally inside Response.aiter_raw, so its own close error
+        # replaces the read error before the integration sees it; uninstrumented callers get the
+        # same RuntimeError. Only httpx leaves the close to the integration's cleanup.
+        pytest.skip("httpx2 raises the stream's close error itself during a failed read")
     body = _FailingCloseBody(httpx.ReadTimeout("body read timed out"))
 
     async def handler(request):
