@@ -129,3 +129,16 @@ workflow; LLMObs lifecycle and extraction details belong in that skill.
 | `ddtrace/internal/core/events.py` | Event + event_field() primitives |
 | `tests/*/suitespec.yml` | Test environment matrix |
 | `scripts/run-tests` | Test execution interface |
+
+## Opt-in HTTP execution scopes
+
+With `DD_TRACE_OTEL_SEMANTICS_ENABLED=true`, the shared HTTP tracing subscriber
+captures the caller before propagation or span creation and restores it after span
+completion. A fresh server request clears the native ambient parent before header
+extraction; nested wrappers sharing the same request or typed event identity retain the server
+parent. ASGI and WSGI legacy events apply the same rule through HTTP-only listeners.
+WSGI advances and closes the body in a persistent copied producer context, preserving
+scopes across yields without replacing the consumer context.
+Deferred server contexts keep their existing lifecycle: an end callback can run in a
+different execution context, where the entry token cannot be reset. Do not move these
+hooks onto generic span events: that would change non-HTTP integrations.

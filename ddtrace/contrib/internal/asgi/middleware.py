@@ -245,7 +245,7 @@ class TraceMiddleware:
             log.warning("failed to decode headers for distributed tracing", exc_info=True)
             headers = {}
         else:
-            if not is_subapp:
+            if not is_subapp and (scope["type"] != "http" or not config._otel_trace_semantics_enabled):
                 trace_utils.activate_distributed_headers(
                     tracer, int_config=self.integration_config, request_headers=headers
                 )

@@ -6,7 +6,7 @@ from typing import cast
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
-from ddtrace._trace.subscribers._base import TracingSubscriber
+from ddtrace._trace.subscribers._http import HttpTracingSubscriber
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.http_client import HttpClientEvents
 from ddtrace.contrib._events.http_client import HttpClientRequestEvent
@@ -26,7 +26,7 @@ log = get_logger(__name__)
 _http_propagation_suppressed: ContextVar[bool] = ContextVar("dd_http_propagation_suppressed", default=False)
 
 
-class HttpClientTracingSubscriber(TracingSubscriber[HttpClientRequestEvent]):
+class HttpClientTracingSubscriber(HttpTracingSubscriber[HttpClientRequestEvent]):
     """Shared tracing logic for ALL HTTP client integrations.
 
     httpx, requests, aiohttp, etc. all share this subscriber.

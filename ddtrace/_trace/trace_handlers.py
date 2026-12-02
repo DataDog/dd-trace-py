@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from contextvars import copy_context
 import functools
 import sys
 from types import TracebackType
@@ -21,6 +22,8 @@ from ddtrace._trace._span_pointer import _SpanPointerDirection
 from ddtrace._trace._span_pointer import _SpanPointerDirectionName
 from ddtrace._trace.http_tags import set_instrumentation_resource
 from ddtrace._trace.http_tags import set_url_tags_server
+from ddtrace._trace.otel.http.context import restore_http_context
+from ddtrace._trace.otel.http.context import save_http_context
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
@@ -169,6 +172,47 @@ class _TracedIterable:
 
     def __delattr__(self, name: str) -> None:
         if name in self.__slots__:
+            object.__delattr__(self, name)
+        else:
+            delattr(self.__wrapped__, name)
+
+
+class _ScopedTracedIterable(_TracedIterable):
+    __slots__ = ("_producer_context",)
+
+    def __init__(
+        self,
+        wrapped: Iterable[Any],
+        span: _TracedIterableSpan,
+        parent_span: _TracedIterableSpan,
+        wrapped_is_iterator: bool = False,
+    ) -> None:
+        super().__init__(wrapped, span, parent_span, wrapped_is_iterator)
+        self._producer_context = copy_context()
+
+    def __next__(self) -> Any:
+        return self._producer_context.run(super().__next__)
+
+    def close(self) -> None:
+        self._producer_context.run(self._close)
+
+    def _close(self) -> None:
+        try:
+            super().close()
+        except Exception:
+            self._self_span.set_exc_info(*sys.exc_info())
+            raise
+        finally:
+            self._finish_spans()
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in _TracedIterable.__slots__ or name == "_producer_context":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self.__wrapped__, name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name in _TracedIterable.__slots__ or name == "_producer_context":
             object.__delattr__(self, name)
         else:
             delattr(self.__wrapped__, name)
@@ -525,7 +569,8 @@ def _on_request_complete(
     )
     modifier(resp_span, closing_iterable)
 
-    return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
+    iterable_type = _ScopedTracedIterable if config._otel_trace_semantics_enabled else _TracedIterable
+    return iterable_type(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
 
 
 def _on_response_prepared(resp_span, response):
@@ -1772,7 +1817,23 @@ def _on_proxy_request_end(
         _finish_span(ctx, exc_info)
 
 
+def _start_http_request_context(ctx: core.ExecutionContext) -> None:
+    if ctx.identifier == "asgi.request" and ctx.get_item("scope", {}).get("type") != "http":
+        return
+    save_http_context(ctx, tracer, server=True)
+
+
+def _end_http_request_context(
+    ctx: core.ExecutionContext,
+    exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+) -> None:
+    restore_http_context(ctx)
+
+
 def listen():
+    if config._otel_trace_semantics_enabled:
+        for name in ("asgi.request", "wsgi.__call__"):
+            core.on(f"context.started.{name}", _start_http_request_context)
     core.on("wsgi.request.prepare", _on_request_prepare)
     core.on("wsgi.request.prepared", _on_request_prepared)
     core.on("wsgi.app.success", _on_app_success)
@@ -1968,6 +2029,10 @@ def listen():
     # Special/extra handling before calling _finish_span
     core.on("context.ended.django.cache", _on_django_cache)
     core.on("context.ended.azure_cosmos.request", _on_azure_cosmos_request_finish)
+
+    if config._otel_trace_semantics_enabled:
+        for name in ("asgi.request", "wsgi.__call__"):
+            core.on(f"context.ended.{name}", _end_http_request_context)
 
 
 listen()

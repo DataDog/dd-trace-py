@@ -65,7 +65,7 @@ def test_legacy_execution_state_compatibility():
         assert list(response) == [b"ok"]
         response.close()
         assert observed[-1].parent_id == 456
-        assert tracer.current_span() is None
+        assert tracer.current_span() is (caller if modern else None)
         tracer.context_provider.activate(caller)
 
         from opentelemetry import context
