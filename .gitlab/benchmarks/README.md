@@ -61,10 +61,7 @@ repository by the manual `build-benchmark-ci-images` job (see
   tag that is already published there, otherwise from the `dd-trace-py-builds` S3 bucket by
   commit SHA, and only failing that builds it from source.
 * `combine-results.sh` — merges the per-config `results.*.json` files a scenario produces
-  into one `results.json`, keeping a single copy of the shared metadata. If every config skipped
-  itself with `bm.skip()`, it writes nothing. `analyze-results.sh` then reports the candidate
-  without a comparison when that side is the baseline, and fails the job when it is the
-  candidate.
+  into one `results.json`, keeping a single copy of the shared metadata.
 
 The rest — `run-benchmarks.sh`, `run-baseline.sh`, `run-candidate.sh`,
 `capture-hardware-software-info.sh`, `analyze-results.sh`, `config-benchmark-analyzer.sh`,

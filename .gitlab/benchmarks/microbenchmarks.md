@@ -114,19 +114,9 @@ Execution, once per pipeline:
    The scenario code always comes from your checkout and runs against both wheels. On a pull
    request the baseline is the merge base with `main`, but on `main` and on release branches it
    is the latest final release. So a scenario that passes on its pull request can still fail on
-   `main` when it uses an API that has not been released yet. Fall back to an equivalent older API
-   when there is one. When there is none, call `bm.skip()` at import time, before the scenario
-   class is defined:
-
-   ```python
-   try:
-       from ddtrace.internal.example import NewApi
-   except ImportError:
-       bm.skip("ddtrace.internal.example has no NewApi")
-   ```
-
-   The job then reports the candidate without a comparison until the API ships in a release. A
-   candidate that skips still fails the job.
+   `main` when it uses an API that has not been released yet. Fall back to the equivalent older
+   API when the new one is missing, as `benchmarks/trace_buffer/` and
+   `benchmarks/telemetry_add_metric/` do.
 
 ## Marking a benchmark as known flaky
 

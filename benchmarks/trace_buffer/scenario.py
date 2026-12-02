@@ -26,10 +26,10 @@ from ddtrace._trace.span import Span
 try:
     from ddtrace.internal.writer import NativeTraceBuffer
 except ImportError:
-    # On main the baseline is the latest final release, which can predate the native trace buffer,
-    # and there is no equivalent path to measure there.
-    # TODO: Drop this guard once every baseline is v4.18.0 or later (the first release line with it).
-    bm.skip("ddtrace.internal.writer has no NativeTraceBuffer")
+    # On main the baseline is the latest final release, which can predate the native trace buffer.
+    # Fall back to the default native writer there: same constructor and write/stop calls.
+    # TODO: Drop this fallback once every baseline is v4.18.0 or later (the first release line with it).
+    from ddtrace.internal.writer import NativeWriter as NativeTraceBuffer  # type: ignore[assignment]
 
 
 class _OkHandler(BaseHTTPRequestHandler):
