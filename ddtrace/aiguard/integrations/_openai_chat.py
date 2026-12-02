@@ -188,7 +188,9 @@ def _openai_chat_completion_before(client: AIGuardClient, kwargs: dict[str, Any]
     return None
 
 
-def _openai_chat_completion_after(client: AIGuardClient, kwargs: dict[str, Any], resp: Any) -> None:
+def _openai_chat_completion_after(
+    client: AIGuardClient, kwargs: dict[str, Any], resp: Any, *, buffered: bool = False
+) -> None:
     """Listener for ``openai.chat.completions.create.after``.
 
     Evaluates the full conversation (request + response) after the LLM
@@ -198,8 +200,9 @@ def _openai_chat_completion_after(client: AIGuardClient, kwargs: dict[str, Any],
     On block: raises an ``OpenAIAIGuardAbortError`` (or plain
     ``AIGuardAbortError`` when the OpenAI SDK is not importable).  Allow /
     skip paths return ``None``.
+    buffered: a stream whose buffer decided on its first read that no framework owns the call.
     """
-    if is_aiguard_context_active():
+    if not buffered and is_aiguard_context_active():
         logger.debug("AI Guard openai after-hook skipped: framework context active (e.g. Strands plugin)")
         return None
 

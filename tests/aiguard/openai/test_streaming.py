@@ -6,6 +6,7 @@ the stream is not buffered.
 """
 
 import asyncio
+import importlib
 import json
 import threading
 import time
@@ -869,7 +870,8 @@ def test_streaming_response_stream_sync_buffered(mock_execute_request, openai_cl
 
 
 class _Request:
-    def __init__(self, path, body):
+    def __init__(self, path, body, method="POST"):
+        self.method = method
         self.url = type("_URL", (), {"path": path})()
         self.content = json.dumps(body).encode()
 
@@ -913,6 +915,7 @@ class _CountingRequest(_Request):
     """A sent request that counts the reads of its body."""
 
     def __init__(self, path, content):
+        self.method = "POST"
         self.url = type("_URL", (), {"path": path})()
         self._content = content
         self.reads = 0
@@ -923,17 +926,15 @@ class _CountingRequest(_Request):
         return self._content
 
 
-def _drain_buffered_chat(request, monkeypatch):
-    """Buffer a chat stream for request, drain it, and return the evaluated requests and the replayed events."""
+def _drain_buffered_chat(sent, monkeypatch):
+    """Buffer a chat stream for a sent request (or response), drain it, and return what was evaluated and replayed."""
     evaluated = []
-    monkeypatch.setattr(
-        "ddtrace.aiguard.integrations._openai_chat_streaming.reconstruct_openai_chat", lambda chunks: "response"
-    )
+    monkeypatch.setattr("ddtrace.aiguard._listener.reconstruct_openai_chat", lambda chunks: "response")
     monkeypatch.setattr(
         "ddtrace.aiguard._listener._openai_chat_completion_after",
-        lambda client, kwargs, resp: evaluated.append(kwargs),
+        lambda client, kwargs, resp, buffered=False: evaluated.append(kwargs),
     )
-    response = type("_SentResponse", (), {"request": request})()
+    response = sent if hasattr(sent, "history") else type("_SentResponse", (), {"request": sent})()
     events = StreamEvents(response, iter(["chunk"]), is_async=False)
     with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=True)):
         _openai_stream_created(object(), events)
@@ -955,6 +956,172 @@ def test_stream_listener_skips_evaluation_of_an_unreadable_body(content, monkeyp
     evaluated, replayed = _drain_buffered_chat(_CountingRequest("/v1/chat/completions", content), monkeypatch)
 
     assert (evaluated, replayed) == ([], ["chunk"])
+
+
+class _UnreadRequest:
+    """A redirected request: httpx builds it from the original stream, so its body cannot be read."""
+
+    method = "POST"
+
+    def __init__(self, path):
+        self.url = type("_URL", (), {"path": path})()
+
+    @property
+    def content(self):
+        raise RuntimeError("RequestNotRead")
+
+
+def test_stream_listener_reads_the_sent_request_of_a_redirected_stream(monkeypatch):
+    """After a redirect, the SDK's own request is the first of the history: its body is evaluated."""
+    original = _CountingRequest("/v1/chat/completions", json.dumps({"messages": _user_messages()}).encode())
+    redirect = type("_Redirect", (), {"request": original})()
+    response = type("_SentResponse", (), {"request": _UnreadRequest("/v2/chat/completions"), "history": [redirect]})()
+    evaluated, replayed = _drain_buffered_chat(response, monkeypatch)
+
+    assert (evaluated, replayed) == ([{"messages": _user_messages()}], ["chunk"])
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [_Request("/v1/chat/completions/", {}), _Request("/v1/chat/completions", {}, method="GET")],
+    ids=["trailing_slash", "not_post"],
+)
+def test_stream_listener_matches_post_requests_without_trailing_slash(request_):
+    response = type("_SentResponse", (), {"request": request_})()
+    events = StreamEvents(response, iter(["chunk"]), is_async=False)
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=True)):
+        _openai_stream_created(object(), events)
+
+    assert isinstance(events.iterator, BufferedEvents) is (request_.method == "POST")
+
+
+def test_stream_listener_evaluates_a_retried_buffer_even_if_a_claim_starts_later(request, monkeypatch):
+    """Ownership is decided on the first read: a retry after an evaluation without verdict is evaluated."""
+    calls = []
+
+    def after(client, kwargs, resp, buffered=False):
+        calls.append(buffered)
+        if len(calls) == 1:
+            raise _NoVerdict()
+
+    monkeypatch.setattr("ddtrace.aiguard._listener.reconstruct_openai_chat", lambda chunks: "response")
+    monkeypatch.setattr("ddtrace.aiguard._listener._openai_chat_completion_after", after)
+    events = _stream_events()
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=True)):
+        _openai_stream_created(object(), events)
+        with pytest.raises(_NoVerdict):
+            list(events.iterator)
+        request.getfixturevalue("aiguard_active_context")
+        assert list(events.iterator) == ["chunk"]
+
+    assert calls == [True, True]
+
+
+_CHAT_HOOK = (
+    "ddtrace.aiguard.integrations._openai_chat",
+    "_openai_chat_completion_after",
+    {"messages": _user_messages()},
+    {"choices": [{"message": {"role": "assistant", "content": "Hi"}}]},
+)
+_RESPONSES_HOOK = (
+    "ddtrace.aiguard.integrations._openai_responses",
+    "_openai_response_create_after",
+    {"input": "Hello"},
+    {"output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Hi"}]}]},
+)
+
+
+@pytest.mark.parametrize(
+    "module_name,hook_name,kwargs,response", [_CHAT_HOOK, _RESPONSES_HOOK], ids=["chat", "responses"]
+)
+def test_after_hooks_of_a_buffered_stream_ignore_a_later_claim(
+    module_name, hook_name, kwargs, response, aiguard_active_context, monkeypatch
+):
+    """The provider after-hooks skip a framework-owned call, unless a buffered stream already decided ownership."""
+    module = importlib.import_module(module_name)
+    evaluated = []
+    monkeypatch.setattr(module, "evaluate_auto", lambda client, messages, *args: evaluated.append(messages))
+    after = getattr(module, hook_name)
+
+    after(object(), kwargs, response)
+    assert evaluated == []
+    after(object(), kwargs, response, buffered=True)
+    assert len(evaluated) == 1
+
+
+def test_stream_listener_skips_mcp_only_bodies_without_mcp_tools(monkeypatch):
+    """With stream analysis off, a Responses body with no hosted MCP tool nor prompt is not decoded."""
+    decoded = []
+    monkeypatch.setattr("ddtrace.aiguard._listener._request_body", lambda request: decoded.append(request))
+    request = _CountingRequest("/v1/responses", json.dumps({"input": "Hello", "tools": []}).encode())
+    response = type("_SentResponse", (), {"request": request})()
+    events = StreamEvents(response, iter(["chunk"]), is_async=False)
+    original = events.iterator
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=False, _ai_guard_mcp_enabled=True)):
+        _openai_stream_created(object(), events)
+
+    assert (events.iterator is original, decoded) == (True, [])
+
+
+def test_stream_listener_buffers_mcp_only_bodies_written_in_escaped_json():
+    """A hosted MCP tool spelled with JSON escapes has no literal marker, so its body is decoded and buffered."""
+    tools = [
+        {"type": "mcp", "server_label": "s", "server_url": "https://mcp.example/mcp", "require_approval": "always"}
+    ]
+    content = json.dumps({"input": "Hello", "tools": tools}).replace('"mcp"', '"\\u006dcp"').encode()
+    assert b'"mcp"' not in content
+    response = type("_SentResponse", (), {"request": _CountingRequest("/v1/responses", content)})()
+    events = StreamEvents(response, iter(["chunk"]), is_async=False)
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=False, _ai_guard_mcp_enabled=True)):
+        _openai_stream_created(object(), events)
+
+    assert isinstance(events.iterator, BufferedEvents)
+
+
+def test_stream_listener_skips_mcp_only_streams_of_a_framework_call(aiguard_active_context):
+    """A framework that owns the call evaluates it: the MCP-only path neither reads the body nor buffers."""
+    tools = [
+        {"type": "mcp", "server_label": "s", "server_url": "https://mcp.example/mcp", "require_approval": "always"}
+    ]
+    request = _CountingRequest("/v1/responses", json.dumps({"input": "Hello", "tools": tools}).encode())
+    response = type("_SentResponse", (), {"request": request})()
+    events = StreamEvents(response, iter(["chunk"]), is_async=False)
+    original = events.iterator
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=False, _ai_guard_mcp_enabled=True)):
+        _openai_stream_created(object(), events)
+
+    assert (events.iterator is original, request.reads) == (True, 0)
+
+
+def test_buffered_events_keep_the_callers_exception_intact():
+    """A stream read inside the caller's except block leaves the caller's exception and its traceback alone."""
+
+    def evaluate(response):
+        raise AIGuardAbortError(action="DENY", reason="blocked")
+
+    try:
+        raise ValueError("caller")
+    except ValueError as caller:
+        traceback = caller.__traceback__
+        stream = BufferedEvents(iter(["a"]), reconstruct=list, evaluate=evaluate, enabled=lambda: True)
+        with pytest.raises(AIGuardAbortError):
+            list(stream)
+        assert caller.__traceback__ is traceback
+    assert stream._failure.__context__ is None
+
+
+def test_buffered_events_release_the_buffer_on_a_terminal_state():
+    """A blocked stream keeps no event, no event source and no callback."""
+
+    def evaluate(response):
+        raise AIGuardAbortError(action="DENY", reason="blocked")
+
+    stream = BufferedEvents(iter(["secret"]), reconstruct=list, evaluate=evaluate, enabled=lambda: True)
+    with pytest.raises(AIGuardAbortError):
+        list(stream)
+
+    assert (stream._buffer, stream._events, stream._chunks) == ([], None, None)
+    assert stream._evaluate is not evaluate
 
 
 def test_stream_listener_evaluates_the_decoded_sent_body(monkeypatch):

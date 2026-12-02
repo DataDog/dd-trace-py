@@ -738,6 +738,7 @@ def test_streaming_tool_runner_after_caught_provider_error(mock_execute_request,
 
 class _SentRequest:
     def __init__(self, path):
+        self.method = "POST"
         self.url = type("_URL", (), {"path": path})()
         self.content = json.dumps({"messages": _user_messages()}).encode()
 
@@ -767,3 +768,18 @@ def test_stream_listener_buffers_messages_streams_of_every_client(path, buffered
         _anthropic_stream_created(object(), events)
 
     assert isinstance(events.iterator, BufferedEvents) is buffered
+
+
+def test_after_hook_of_a_buffered_stream_ignores_a_later_claim(aiguard_active_context, monkeypatch):
+    """The after-hook skips a framework-owned call, unless a buffered stream already decided ownership."""
+    from ddtrace.aiguard.integrations import _anthropic
+
+    evaluated = []
+    monkeypatch.setattr(_anthropic, "evaluate_auto", lambda client, messages, *args: evaluated.append(messages))
+    kwargs = {"messages": _user_messages()}
+    response = {"role": "assistant", "content": [{"type": "text", "text": "Hi"}]}
+
+    _anthropic._anthropic_messages_create_after(object(), kwargs, response)
+    assert evaluated == []
+    _anthropic._anthropic_messages_create_after(object(), kwargs, response, buffered=True)
+    assert len(evaluated) == 1

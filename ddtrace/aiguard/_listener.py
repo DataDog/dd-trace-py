@@ -37,13 +37,17 @@ from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_call_
 from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_invoke_tool_before
 from ddtrace.aiguard.integrations._openai_chat import _openai_chat_completion_after
 from ddtrace.aiguard.integrations._openai_chat import _openai_chat_completion_before
+from ddtrace.aiguard.integrations._openai_chat_streaming import reconstruct_openai_chat
 from ddtrace.aiguard.integrations._openai_responses import _openai_response_create_after
 from ddtrace.aiguard.integrations._openai_responses import _openai_response_create_before
 from ddtrace.aiguard.integrations._openai_responses import may_request_mcp_approval
+from ddtrace.aiguard.integrations._openai_responses_streaming import reconstruct_openai_responses
 from ddtrace.contrib.internal._sdk_streams import ANTHROPIC_STREAM_CREATED
 from ddtrace.contrib.internal._sdk_streams import OPENAI_STREAM_CREATED
 from ddtrace.contrib.internal._sdk_streams import StreamEvents
 from ddtrace.contrib.internal.trace_utils import _get_request_header_client_ip
+from ddtrace.contrib.internal.trace_utils import unwrap
+from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 import ddtrace.internal.logger as ddlogger
@@ -127,7 +131,7 @@ def _openai_listen(client: AIGuardClient) -> None:
     core.on("openai.responses.create.before", partial(_openai_response_create_before, client))
     core.on("openai.responses.create.after", partial(_openai_response_create_after, client))
     core.on(OPENAI_STREAM_CREATED, partial(_openai_stream_created, client))
-    core.on("openai.patch", partial(_install_openai_wrappers, client))
+    core.on("openai.patch", _install_openai_wrappers)
     core.on("openai.unpatch", _uninstall_openai_wrappers)
 
 
@@ -162,15 +166,13 @@ def _mcp_enabled() -> bool:
     return bool(aiguard_config._ai_guard_mcp_enabled)
 
 
-def _install_openai_wrappers(client: AIGuardClient) -> None:
-    """List iterable tools arguments on openai.patch, so the SDK and every AI Guard hook see the same tools."""
-    analyze_streams = aiguard_config._ai_guard_analyze_stream_responses_enabled
-    if not analyze_streams and not aiguard_config._ai_guard_mcp_enabled:
+def _install_openai_wrappers() -> None:
+    """List iterable Responses tools on openai.patch, so the SDK and the MCP checks of AI Guard see the same tools."""
+    if not aiguard_config._ai_guard_mcp_enabled:
         return
 
     import openai
 
-    from ddtrace.contrib.internal.trace_utils import wrap
     from ddtrace.internal.utils.formats import deep_getattr
 
     targets = [
@@ -180,11 +182,6 @@ def _install_openai_wrappers(client: AIGuardClient) -> None:
         ("responses.Responses", "parse", _listed_tools_wrapper),
         ("responses.AsyncResponses", "parse", _async_listed_tools_wrapper),
     ]
-    if analyze_streams:
-        targets += [
-            ("chat.Completions", "create", _listed_tools_wrapper),
-            ("chat.AsyncCompletions", "create", _async_listed_tools_wrapper),
-        ]
     for path, attr, wrapper in targets:
         owner = deep_getattr(openai.resources, path)
         if owner is None or not hasattr(owner, attr):
@@ -199,8 +196,6 @@ def _install_openai_wrappers(client: AIGuardClient) -> None:
 
 def _uninstall_openai_wrappers() -> None:
     """Unwrap the targets recorded in _openai_wrapped_targets, before the contrib's own unwrap calls."""
-    from ddtrace.contrib.internal.trace_utils import unwrap
-
     while _openai_wrapped_targets:
         owner, attr = _openai_wrapped_targets.pop()
         try:
@@ -222,8 +217,13 @@ _ANTHROPIC_STREAM_PATHS = {
 def _stream_request(events: StreamEvents, operations_by_path: dict[str, str]) -> Optional[tuple[str, Any]]:
     """Return the operation and the request the SDK sent for a new stream, or None when AI Guard skips it."""
     try:
-        request = events.response.request
-        path = request.url.path
+        response = events.response
+        # After a redirect the SDK's own request, the one with a readable body, is the first of the history.
+        history = getattr(response, "history", None)
+        request = history[0].request if history else response.request
+        if request.method != "POST":
+            return None
+        path = request.url.path.rstrip("/")
     except Exception:
         logger.debug("AI Guard: could not read the request of a stream", exc_info=True)
         return None
@@ -242,16 +242,33 @@ def _request_body(request: Any) -> Optional[dict[str, Any]]:
 
 
 def _evaluate_sent_request(after: Callable[..., Any], client: AIGuardClient, request: Any) -> EvaluateFn:
-    """Evaluate a stream with the body the SDK sent, decoded only when no framework owns the call."""
+    """Evaluate a stream with the body the SDK sent, decoded only when the stream is evaluated.
+
+    The buffer decided on its first read that no framework owns the call, so the hook does not check again.
+    """
 
     def evaluate(response: Any) -> None:
-        if is_aiguard_context_active():
-            return
         body = _request_body(request)
         if body is not None:
-            after(client, body, response)
+            after(client, body, response, buffered=True)
 
     return evaluate
+
+
+# A body without these bytes has no hosted MCP tool nor reusable prompt; an escaped one is decoded to be sure.
+_APPROVAL_MARKERS = (b'"mcp"', b'"prompt"', b"\\u")
+
+
+def _approval_request_body(request: Any) -> Optional[dict[str, Any]]:
+    """The sent body of a Responses stream that may carry MCP approval requests, or None without decoding it."""
+    try:
+        content = request.content
+    except Exception:
+        logger.debug("AI Guard: could not read the request of a stream", exc_info=True)
+        return None
+    if not any(marker in content for marker in _APPROVAL_MARKERS):
+        return None
+    return _request_body(request)
 
 
 def _may_request_approval(kwargs: dict[str, Any]) -> bool:
@@ -285,8 +302,6 @@ def _openai_stream_created(client: AIGuardClient, events: StreamEvents) -> None:
     operation, request = stream_request
     enabled: EnabledFn = _stream_analysis_enabled
     if operation == _OPENAI_CHAT and analyze_streams:
-        from ddtrace.aiguard.integrations._openai_chat_streaming import reconstruct_openai_chat
-
         reconstruct: ReconstructFn = reconstruct_openai_chat
         evaluate: EvaluateFn = _evaluate_sent_request(_openai_chat_completion_after, client, request)
     elif operation == _OPENAI_RESPONSES and (analyze_streams or _mcp_enabled()):
@@ -294,13 +309,11 @@ def _openai_stream_created(client: AIGuardClient, events: StreamEvents) -> None:
             evaluate = _evaluate_sent_request(_openai_response_create_after, client, request)
         else:
             # Buffering depends on the tools of the request, so this body is read when the stream is created.
-            kwargs = _request_body(request)
+            kwargs = None if is_aiguard_context_active() else _approval_request_body(request)
             if kwargs is None or not _may_request_approval(kwargs):
                 return
-            evaluate = partial(_openai_response_create_after, client, kwargs, approvals_only=True)
+            evaluate = partial(_openai_response_create_after, client, kwargs, approvals_only=True, buffered=True)
             enabled = _mcp_enabled
-        from ddtrace.aiguard.integrations._openai_responses_streaming import reconstruct_openai_responses
-
         reconstruct = reconstruct_openai_responses
     else:
         return
@@ -331,6 +344,7 @@ def _anthropic_stream_created(client: AIGuardClient, events: StreamEvents) -> No
     stream_request = _stream_request(events, _ANTHROPIC_STREAM_PATHS)
     if stream_request is None:
         return
+    # Lazy: the reconstructor imports the anthropic SDK through its contrib (LA-3).
     from ddtrace.aiguard.integrations._anthropic_streaming import reconstruct_anthropic
 
     events.iterator = buffered_events(

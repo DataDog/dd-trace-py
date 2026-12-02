@@ -60,18 +60,24 @@ class InterruptedStreamError(RuntimeError):
 
 
 def _remember_block(block: AIGuardAbortError) -> AIGuardAbortError:
-    """Keep a block for later reads without its frames or the frames of the exceptions it chains."""
-    block.__traceback__ = None
+    """Keep a block for later reads without its frames or the frames of the blocks it is raised from.
+
+    Its context is detached, not stripped: it can be the caller's own exception, read inside an except block.
+    """
+    block.__context__ = None
     seen: set[int] = set()
-    chained = [block.__cause__, block.__context__]
-    while chained:
-        exc = chained.pop()
-        if exc is None or id(exc) in seen:
-            continue
+    exc: Optional[BaseException] = block
+    while isinstance(exc, AIGuardAbortError) and id(exc) not in seen:
         seen.add(id(exc))
         exc.__traceback__ = None
-        chained += [exc.__cause__, exc.__context__]
+        exc.__context__ = None
+        exc = exc.__cause__
     return block
+
+
+def _released(response: Any) -> Any:
+    """Stands for the reconstruct and evaluate callbacks of a stream that reached a terminal state."""
+    raise AssertionError("the stream already reached a terminal state")
 
 
 def _drain_failure(error: BaseException) -> BaseException:
@@ -125,6 +131,16 @@ class _BufferedEventsBase:
         self._failure: Optional[BaseException] = None
         self._index = 0
 
+    def _end(self, failure: Optional[BaseException] = None) -> None:
+        """Record a terminal state and drop what only the drain and the evaluation needed."""
+        if failure is None:
+            self._chunks = self._buffer
+        else:
+            self._failure = failure
+            self._buffer = []
+        self._events = None
+        self._reconstruct = self._evaluate = _released
+
     def _is_passthrough(self) -> bool:
         # Decided once, on the first read: a stream that started buffering is always evaluated.
         if self._passthrough is None:
@@ -167,16 +183,16 @@ class BufferedEvents(_BufferedEventsBase):
                     self._buffer.append(event)
             except BaseException as e:
                 # A drain that does not complete is terminal: none of its events reach the SDK.
-                self._failure = _drain_failure(e)
+                self._end(_drain_failure(e))
                 raise
             self._drain_complete = True
         try:
             _reconstruct_and_evaluate(self._reconstruct, self._evaluate, self._buffer)
         except AIGuardAbortError as e:
-            self._failure = _remember_block(e)
+            self._end(_remember_block(e))
         # Raised outside the handler, so the remembered block does not chain the evaluation frames.
         _raise_failure(self._failure)
-        self._chunks = self._buffer
+        self._end()
 
 
 class AsyncBufferedEvents(_BufferedEventsBase):
@@ -230,7 +246,7 @@ class AsyncBufferedEvents(_BufferedEventsBase):
                     self._buffer.append(event)
             except BaseException as e:
                 # A drain that does not complete is terminal: none of its events reach the SDK.
-                self._failure = _drain_failure(e)
+                self._end(_drain_failure(e))
                 raise
             self._drain_complete = True
         if not off_loop:
@@ -260,9 +276,9 @@ class AsyncBufferedEvents(_BufferedEventsBase):
             _reconstruct_and_evaluate(self._reconstruct, self._evaluate, self._buffer)
         except AIGuardAbortError as e:
             # Recorded, not raised, so a verdict nobody awaits is not logged as an unretrieved task exception.
-            self._failure = _remember_block(e)
+            self._end(_remember_block(e))
         else:
-            self._chunks = self._buffer
+            self._end()
 
 
 def buffered_events(

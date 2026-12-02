@@ -1,5 +1,8 @@
 ---
 fixes:
   - |
-    AI Guard: Fixes an issue where streamed responses from Anthropic, OpenAI and the LiteLLM proxy are not
-    always fully analyzed when ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED`` is enabled.
+    AI Guard: Fixes an issue where, with ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED`` enabled, a streamed
+    Anthropic, OpenAI or LiteLLM proxy response blocked by AI Guard, or interrupted by a provider error, could
+    still be read through the SDK stream helpers, such as ``get_final_message()`` and the tool runners, after the
+    error was caught. The fix also covers streamed OpenAI Responses buffered for MCP approval requests, which
+    happens while ``DD_AI_GUARD_MCP_ENABLED`` is enabled (the default), even with stream analysis off.
