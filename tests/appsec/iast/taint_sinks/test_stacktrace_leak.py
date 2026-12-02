@@ -1,10 +1,12 @@
 import os
+import re
 import time
 
 import pytest
 
 from ddtrace.appsec._iast._iast_request_context import get_iast_reporter
 from ddtrace.appsec._iast.constants import HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE
+from ddtrace.appsec._iast.constants import HTML_TAGS_AND_ENTITIES_REMOVE
 from ddtrace.appsec._iast.constants import STACKTRACE_EXCEPTION_REGEX
 from ddtrace.appsec._iast.constants import STACKTRACE_FILE_LINE
 from ddtrace.appsec._iast.constants import VULN_STACKTRACE_LEAK
@@ -121,6 +123,8 @@ def test_check_stacktrace_leak_html_edge_cases(iast_context_defaults, body):
         "<!-- a --> x <!-- b <i>y</i> z",
         "<p>t</p>&#62;&#x3e;",
         "no markup",
+        "<b>x</b> 1 < 2",
+        "<b>x</b> a <!-- b",
     ],
     ids=[
         "comment-before-tags",
@@ -129,10 +133,22 @@ def test_check_stacktrace_leak_html_edge_cases(iast_context_defaults, body):
         "closed-then-unclosed-comment",
         "entities-after-last-close",
         "no-markup",
+        "unclosed-tag-at-end",
+        "unclosed-comment-at-end",
     ],
 )
 def test_strip_html_matches_single_regex(content):
-    assert _strip_html(content) == HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE.sub("", content)
+    assert _strip_html(content) == re.sub(r"<!--[\s\S]*?-->|<[^>]*>|&#\w+;", "", content)
+
+
+@pytest.mark.parametrize(
+    "regex", [HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE, HTML_TAGS_AND_ENTITIES_REMOVE], ids=["with-comments", "tags"]
+)
+@pytest.mark.parametrize("body", ["<" * 100_000, "<!--" * 25_000], ids=["open-brackets", "open-comments"])
+def test_html_regexes_take_linear_time(regex, body):
+    start = time.perf_counter()
+    regex.sub("", body)
+    assert time.perf_counter() - start < 1
 
 
 @pytest.mark.parametrize(

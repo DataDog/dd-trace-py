@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import sql_sensitive_analyzer
@@ -74,6 +76,25 @@ def test_sql_sensitive_analyzer_does_not_extend_redaction_past_mantissa(dialect,
     evidence = Evidence(value=prefix + "1" + suffix, dialect=dialect)
 
     assert sql_sensitive_analyzer(evidence, None, None) == [{"start": len(prefix), "end": len(prefix) + 1}]
+
+
+@pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
+def test_sql_sensitive_analyzer_redacts_literals_after_an_unclosed_block_comment(dialect):
+    evidence = Evidence(value="SELECT 1 /* a '2' /* 3", dialect=dialect)
+
+    assert sql_sensitive_analyzer(evidence, None, None) == [
+        {"start": 7, "end": 8},
+        {"start": 15, "end": 16},
+        {"start": 21, "end": 22},
+    ]
+
+
+@pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
+@pytest.mark.parametrize("value", ["x/*" * 20_000, "$" * 40_000], ids=["unclosed-comments", "dollars"])
+def test_sql_sensitive_analyzer_takes_linear_time(dialect, value):
+    start = time.perf_counter()
+    sql_sensitive_analyzer(Evidence(value=value, dialect=dialect), None, None)
+    assert time.perf_counter() - start < 1
 
 
 def test_redacted_report_no_match(iast_context_defaults):
