@@ -64,7 +64,7 @@ def test_otel_context_values_and_baggage():
     from ddtrace.opentelemetry import TracerProvider
     from ddtrace.trace import tracer as native
 
-    key = context.create_key("business-value")
+    key = "test-business-value"
     outer = baggage.set_baggage("tenant", "outer", context.set_value(key, "request-A", context.Context()))
     token = context.attach(outer)
     assert context.get_value(key) == "request-A"
@@ -195,6 +195,7 @@ def test_otel_context_legacy_compatibility():
     from ddtrace.opentelemetry import TracerProvider
     from ddtrace.trace import tracer as native
 
+    context.get_current()
     assert type(context._RUNTIME_CONTEXT) is DDRuntimeContext
     tracer = TracerProvider().get_tracer(__name__)
     a = tracer.start_span("A")
