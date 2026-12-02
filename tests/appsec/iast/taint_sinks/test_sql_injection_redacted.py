@@ -1,3 +1,4 @@
+import re
 import time
 
 import pytest
@@ -11,6 +12,7 @@ from ddtrace.appsec._iast._taint_tracking import str_to_origin
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import is_pyobject_tainted
 from ddtrace.appsec._iast._taint_tracking.aspects import add_aspect
+from ddtrace.appsec._iast.constants import DBAPI_MYSQL
 from ddtrace.appsec._iast.constants import DBAPI_PSYCOPG
 from ddtrace.appsec._iast.constants import DBAPI_SQLITE
 from ddtrace.appsec._iast.constants import VULN_SQL_INJECTION
@@ -114,6 +116,26 @@ def test_sql_patterns_take_linear_time_on_their_own(dialect):
     start = time.perf_counter()
     patterns[dialect][0].sub("", "x/*" * 20_000)
     assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize(
+    ("dialect", "first", "second"),
+    [
+        (DBAPI_MYSQL, r"'a\'b'", r"'c''d\\'"),
+        (DBAPI_MYSQL, r'"a\"b"', r'"c""d\\"'),
+        (DBAPI_SQLITE, r"'a\'", "'b''c'"),
+        (DBAPI_SQLITE, r'"a\"', '"b""c"'),
+    ],
+)
+def test_sql_sensitive_analyzer_quoted_literals(dialect: str, first: str, second: str) -> None:
+    query = f"SELECT {first}, {second}"
+    evidence = Evidence(value=query, dialect=dialect)
+    unused = re.compile("")
+
+    assert sql_sensitive_analyzer(evidence, unused, unused) == [
+        {"start": query.index(first) + 1, "end": query.index(first) + len(first) - 1},
+        {"start": query.index(second) + 1, "end": query.index(second) + len(second) - 1},
+    ]
 
 
 def test_redacted_report_no_match(iast_context_defaults):

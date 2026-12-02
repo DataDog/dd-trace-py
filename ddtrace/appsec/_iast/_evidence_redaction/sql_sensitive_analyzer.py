@@ -15,7 +15,8 @@ log = get_logger(__name__)
 
 
 STRING_LITERAL = r"'(?:''|[^'])*'"
-MYSQL_STRING_LITERAL = r'"(?:\\\\"|[^"])*"|\'(?:\\\\\'|[^\'])*\''
+MYSQL_STRING_LITERAL = r"'(?:[^'\\]|\\[\s\S]|'')*'" r'|"(?:[^"\\]|\\[\s\S]|"")*"'
+SQLITE_STRING_LITERAL = rf'{STRING_LITERAL}|"(?:""|[^"])*"'
 LINE_COMMENT = r"--.*$"
 BLOCK_COMMENT = r"/\*[\s\S]*?\*/"
 EXPONENT = r"(?:E[-+]?\d+[fd]?\b)?"
@@ -25,6 +26,7 @@ BIN_NUMBER = r"b'[0-9a-f]+'|0b[0-9a-f]+"
 NUMERIC_LITERAL = rf"[-+]?(?:{HEX_NUMBER}|{BIN_NUMBER}|{DECIMAL_NUMBER}{EXPONENT})"
 
 _MYSQL_TOKENS_WITHOUT_BLOCK_COMMENTS = f"({NUMERIC_LITERAL})|({MYSQL_STRING_LITERAL})|({LINE_COMMENT})"
+_SQLITE_TOKENS_WITHOUT_BLOCK_COMMENTS = f"({NUMERIC_LITERAL})|({SQLITE_STRING_LITERAL})|({LINE_COMMENT})"
 _POSTGRESQL_TOKENS_WITHOUT_BLOCK_COMMENTS = f"({NUMERIC_LITERAL})|({STRING_LITERAL})|({LINE_COMMENT})"
 # The unclosed alternative takes the rest of the query to stay linear on its own; the analyzer resumes after "/*".
 _BLOCK_COMMENTS = rf"|({BLOCK_COMMENT})|(?P<unclosed>/\*[\s\S]*)"
@@ -34,12 +36,15 @@ patterns = {
         re.compile(_MYSQL_TOKENS_WITHOUT_BLOCK_COMMENTS + _BLOCK_COMMENTS, re.IGNORECASE | re.MULTILINE),
         re.compile(_MYSQL_TOKENS_WITHOUT_BLOCK_COMMENTS, re.IGNORECASE | re.MULTILINE),
     ),
+    DBAPI_SQLITE: (
+        re.compile(_SQLITE_TOKENS_WITHOUT_BLOCK_COMMENTS + _BLOCK_COMMENTS, re.IGNORECASE | re.MULTILINE),
+        re.compile(_SQLITE_TOKENS_WITHOUT_BLOCK_COMMENTS, re.IGNORECASE | re.MULTILINE),
+    ),
     DBAPI_PSYCOPG: (
         re.compile(_POSTGRESQL_TOKENS_WITHOUT_BLOCK_COMMENTS + _BLOCK_COMMENTS, re.IGNORECASE | re.MULTILINE),
         re.compile(_POSTGRESQL_TOKENS_WITHOUT_BLOCK_COMMENTS, re.IGNORECASE | re.MULTILINE),
     ),
 }
-patterns[DBAPI_SQLITE] = patterns[DBAPI_MYSQL]
 patterns[DBAPI_MARIADB] = patterns[DBAPI_MYSQL]
 patterns[DBAPI_PYMYSQL] = patterns[DBAPI_MYSQL]
 patterns[DBAPI_MYSQLDB] = patterns[DBAPI_MYSQL]
