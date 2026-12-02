@@ -15,15 +15,8 @@ valid:
   - |
     #[pyo3::pyclass(module = "ddtrace.internal.native._native")]
     pub struct Foo;
-  # A Rust module of the same name is not a Python import.
-  - |
-    use crate::encoding::import;
-    import::pack(value);
-  # Neither is a method or function named import.
+  # A bare identifier named import is not a path or field access.
   - 'let x = crate::encoding::pack(import);'
-  # A field of the same name is not a Python import either.
-  - |
-    self.import.dispatch("ddtrace.internal._encoding");
 invalid:
   - 'py.import("ddtrace.internal._encoding")?;'
   - 'let m = PyModule::import(py, "json")?;'
@@ -48,3 +41,10 @@ invalid:
     let f = py
         .import("ddtrace.internal._encoding")
         .and_then(|m| m.getattr("packb"));
+  # The rule matches any `.import` or `::import`, so a Rust module or field
+  # named import is flagged too: rename it rather than suppress.
+  - |
+    use crate::encoding::import;
+    import::pack(value);
+  - |
+    self.import.dispatch("ddtrace.internal._encoding");

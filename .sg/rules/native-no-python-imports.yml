@@ -13,10 +13,12 @@ note: |
   must not import Python modules. Python registers the callables native needs
   instead (e.g. `Context._register_tracestate_helpers`).
 
-  The ban is on the import call itself, not on the module name, so names
-  computed at runtime are caught too, and no pyo3 `module = "..."` exemption
-  is needed: that argument declares where a class is exposed, not a
-  dependency.
+  The ban is on any `.import` or `::import`, not on the module name, so every
+  pyo3 spelling (`py.import`, `Python::import`, `PyModule::import`, turbofish
+  forms) and names computed at runtime are caught, and no pyo3
+  `module = "..."` exemption is needed: that argument declares where a class
+  is exposed, not a dependency. A Rust module or field named `import` is
+  flagged too; rename it.
 
   To exempt a site, add an inline suppression -- nothing but the rule id may
   follow the colon, and the justification goes on its own comment line:
