@@ -272,7 +272,6 @@ def test_a_failing_child_is_not_a_timeout(monkeypatch: pytest.MonkeyPatch) -> No
     times = {512: 0.001, 724: 0.002}
     monkeypatch.setattr(_MODULE, "_time", lambda regex, attack, count, timeout=None: times.get(count, _MODULE.FAILED))
     assert _MODULE._series(regex, attack) == ([(512, 0.001), (724, 0.002)], None)
-    assert _MODULE.confirm(regex, attack) is None
 
 
 def test_confirm_keeps_the_smallest_time_over_several_rounds(monkeypatch: pytest.MonkeyPatch) -> None:

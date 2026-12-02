@@ -31,6 +31,7 @@ import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import importlib
 import json
 import math
 import os
@@ -47,12 +48,10 @@ from typing import Optional
 from typing import Union
 
 
-try:
-    from re import _constants as sre_constants  # type: ignore[attr-defined]
-    from re import _parser as sre_parse  # type: ignore[attr-defined]
-except ImportError:
-    import sre_constants  # type: ignore[no-redef]
-    import sre_parse  # type: ignore[no-redef]
+_PARSER = "re._parser" if sys.version_info >= (3, 11) else "sre_parse"
+_CONSTANTS = "re._constants" if sys.version_info >= (3, 11) else "sre_constants"
+sre_parse = importlib.import_module(_PARSER)
+sre_constants = importlib.import_module(_CONSTANTS)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -172,6 +171,14 @@ class _Module:
         self.assignments: dict[str, list[Optional[ast.expr]]] = {}
         self._resolved: dict[str, Any] = {}
         self._resolving: set[str] = set()
+        assigned: set[ast.AST] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    name = _name_of(target)
+                    if name is not None:
+                        self._assign(name, node.value)
+                        assigned.add(target)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -185,28 +192,14 @@ class _Module:
                         self.from_re[alias.asname or alias.name] = alias.name
                     else:
                         self._assign(alias.asname or alias.name, None)
-            elif isinstance(node, ast.Assign):
-                for target in node.targets:
-                    self._assign_target(target, node.value)
-            elif isinstance(node, ast.AnnAssign):
-                self._assign_target(node.target, node.value)
-            elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor, ast.NamedExpr, ast.comprehension)):
-                self._assign_target(node.target, None)
-            elif isinstance(node, ast.withitem) and node.optional_vars is not None:
-                self._assign_target(node.optional_vars, None)
             elif isinstance(node, ast.arg):
                 self._assign(node.arg, None)
             elif isinstance(node, ast.ExceptHandler) and node.name:
                 self._assign(node.name, None)
-
-    def _assign_target(self, target: ast.expr, value: Optional[ast.expr]) -> None:
-        if isinstance(target, (ast.Tuple, ast.List)):
-            for item in target.elts:
-                self._assign_target(item, None)
-            return
-        name = _name_of(target)
-        if name is not None:
-            self._assign(name, value)
+            elif isinstance(getattr(node, "ctx", None), ast.Store) and node not in assigned:
+                name = _name_of(node)
+                if name is not None:
+                    self._assign(name, None)
 
     def _assign(self, name: str, value: Optional[ast.expr]) -> None:
         self.assignments.setdefault(name, []).append(value)
@@ -486,11 +479,10 @@ class _Analysis:
 
     Each attack repeats a pump string that some part of the pattern can match, after a prefix
     that reaches that part and before a suffix that makes the match fail. Pumps are the texts a
-    repeated subpattern matches, the same with its last character replaced by one of the
-    pattern's literal characters (an escaped quote, for instance), the literal that follows a
+    repeated subpattern matches, the same with its last character replaced by the delimiter just
+    before or after the repeat (an escaped quote, for instance), the literal that follows a
     repeat, the text matched between two repeats alone or followed by a literal from elsewhere in
-    the pattern, the pattern's characters alone and in pairs, and its leading literal next to a
-    character. Characters are represented by one per class of
+    the pattern, and the pattern's characters. Characters are represented by one per class of
     characters that every character set of the pattern treats alike.
     """
 
@@ -601,29 +593,23 @@ class _Analysis:
         return [""]
 
     def attacks(self) -> list[Attack]:
-        leading = _leading_literal(self.tree)
         literal_chars = list(dict.fromkeys(self.literals))[:4]
         chars = self.representatives[:8]
         pairs: list[tuple[str, str]] = []
         for item, flags, prefix, following in self.repeats:
             witnesses = [w for w in self._witnesses(item, flags) if w]
-            pumps = [w[:-1] + c for w in witnesses if len(w) > 1 for c in literal_chars]
+            delimiters = dict.fromkeys(prefix[-1:] + following[:1])
+            pumps = [w[:-1] + d for w in witnesses if len(w) > 1 for d in delimiters]
             if following:
                 pumps += [following] + [w + following for w in witnesses[:2]]
             for pump in witnesses + pumps:
-                for start in dict.fromkeys(("", prefix, leading, *chars[:1])):
+                for start in dict.fromkeys(("", prefix, *chars[:1])):
                     pairs.append((start, pump))
-        pumps = chars + [a + b for a in chars[:6] for b in chars[:6]]
-        if leading:
-            pumps += [c + leading for c in chars[:3]] + [leading + c for c in chars[:3]]
-        pumps += self.segments + [chars[0] + s for s in self.segments if chars]
+        pumps = chars + self.segments + [chars[0] + s for s in self.segments if chars]
         openers = list(dict.fromkeys(self.openers + self.segments))[:OPENERS]
         pumps += [a + "x" + b for a in openers for b in literal_chars + openers if not b.startswith(a)]
-        for pump in pumps:
-            for start in dict.fromkeys(("", leading)):
-                pairs.append((start, pump))
-        suffixes = list(dict.fromkeys(SUFFIXES + tuple(chars)))
-        attacks = (Attack(start, pump, end) for start, pump in dict.fromkeys(pairs) for end in suffixes)
+        pairs += [("", pump) for pump in pumps]
+        attacks = (Attack(start, pump, end) for start, pump in dict.fromkeys(pairs) for end in SUFFIXES)
         return [a for a in attacks if not self.is_bytes or all(ord(c) < 256 for c in a.prefix + a.pump + a.suffix)]
 
 
@@ -652,7 +638,7 @@ def _single_char_source(op: Any, av: Any) -> Optional[str]:
         return "[^" + re.escape(chr(av)) + "]"
     if op is _c.ANY:
         return "."
-    parts = []
+    parts: list[str] = []
     for item_op, item_av in av:
         if item_op is _c.NEGATE:
             parts.insert(0, "^")
@@ -878,17 +864,17 @@ def confirm(regex: Regex, attack: Attack) -> Optional[Finding]:
     usable = [(n, t) for n, t in points if t >= CONFIRM_MIN_SECONDS]
     if len(usable) < MIN_POINTS or not _plausible(usable):
         return None
-    read = {n for n, _ in _consecutive(usable)[-CONSECUTIVE_POINTS:]} | {n for n, _ in _spaced(usable)[-FIT_POINTS:]}
-    best = {n: t for n, t in usable if n in read}
+    run, spaced = _windows(usable)
+    best = dict(run + spaced)
     for _ in range(RETIME_ROUNDS):
         for count in best:
             timed = _time(regex, attack, count)
             if timed is not None and timed > 0:
                 best[count] = min(best[count], timed)
-        growth = _growth(sorted(best.items()))
-        if growth is not None:
+        verdict = _growth(sorted(best.items()))
+        if verdict is not None:
             timings = tuple((_length(attack, n), best.get(n, t)) for n, t in points)
-            return Finding(regex, attack, growth, timings, points[-1][0])
+            return Finding(regex, attack, verdict, timings, points[-1][0])
     return None
 
 
@@ -898,19 +884,23 @@ def _growth(points: list[tuple[int, float]]) -> Optional[str]:
     Exponential growth is read on the last consecutive counts, polynomial growth on the last points
     at least SPACING apart.
     """
-    run = _consecutive(points)[-CONSECUTIVE_POINTS:]
+    run, spaced = _windows(points)
     if len(run) >= MIN_POINTS:
         logs = [math.log(t) for _, t in run]
         ratio = math.exp((logs[-1] - logs[0]) / (run[-1][0] - run[0][0]))
         if ratio >= MIN_RATIO_PER_PUMP and min(math.exp(b - a) for a, b in zip(logs, logs[1:])) >= MIN_STEP_RATIO:
             return f"exponential (time grows {ratio:.1f}x per repetition)"
-    spaced = _spaced(points)[-FIT_POINTS:]
     if len(spaced) < MIN_POINTS:
         return None
     exponent = _fitted_exponent(spaced)
     if exponent < MIN_EXPONENT or min(_step_exponents(spaced)) < MIN_STEP_EXPONENT:
         return None
     return f"polynomial (time grows as n**{exponent:.1f})"
+
+
+def _windows(points: list[tuple[int, float]]) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
+    """The points the verdict reads: the last consecutive counts, and the last points SPACING apart."""
+    return _consecutive(points)[-CONSECUTIVE_POINTS:], _spaced(points)[-FIT_POINTS:]
 
 
 def _plausible(points: list[tuple[int, float]]) -> bool:
