@@ -165,6 +165,9 @@ class DatadogServerMiddleware:
         if method == "tools/list":
             result = await call_next(ctx)
             if config.mcp.enrichment_enabled:
+                # Servers can return cached lists, and the integration changes the list for each client
+                if isinstance(result, dict) and isinstance(result.get("tools"), list):
+                    result = {**result, "tools": list(result["tools"])}
                 user_agent = get_user_agent(_get_attr(getattr(ctx, "request", None), "headers", None))
                 core.dispatch(TOOLS_LIST_RESPONSE_EVENT, (result, user_agent))
             return result

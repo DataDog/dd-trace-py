@@ -424,7 +424,6 @@ class MCPIntegration(BaseLLMIntegration):
             return
         client_info = get_client_info(params, session if session is not None else connection)
         row = recognize_client(user_agent, _get_attr(client_info, "name", None))
-        # One connection can carry several conversations, so the client's conversation ID comes before the transport's
         client_session_id = client_conversation_session_id(
             row, _get_attr(params, "meta", None) or _get_attr(params, "_meta", None)
         )
@@ -433,13 +432,12 @@ class MCPIntegration(BaseLLMIntegration):
                 span, session_id=client_session_id, tags={MCP_SESSION_SOURCE_TAG: "client_metadata"}
             )
             return
-        if transport_session_id:
-            _annotate_llmobs_span_data(
-                span, session_id=str(transport_session_id), tags={MCP_SESSION_SOURCE_TAG: "transport"}
-            )
-            return
-        # Only when MCP has no session of its own, e.g. stdio or the stateless protocol
+        # A transport session follows the connection rather than the conversation, so it is only a fallback
         if row and row.sends_on_every_call:
+            if transport_session_id:
+                _annotate_llmobs_span_data(
+                    span, session_id=str(transport_session_id), tags={MCP_SESSION_SOURCE_TAG: "transport"}
+                )
             return
         conversation_id = _get_attr(telemetry, CONVERSATION_ID_KEY, None) if telemetry else None
         if isinstance(conversation_id, str) and CONVERSATION_ID_PATTERN.match(conversation_id):

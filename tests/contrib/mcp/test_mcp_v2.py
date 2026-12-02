@@ -282,21 +282,22 @@ def test_conversation_id_capture_without_arguments(mcp_llmobs, test_spans, run_c
     assert conversation_id in result.content[-1].text
 
 
-@pytest.mark.parametrize("transport_session_id", [None, "transport-session"])
-def test_transport_session_used_before_conversation_id(mcp_llmobs, transport_session_id):
+@pytest.mark.parametrize("user_agent,expected_source", [(None, "generated"), ("codex-mcp-client/0.172.0", "transport")])
+def test_transport_session_only_without_conversation_id(mcp_llmobs, user_agent, expected_source):
     from ddtrace.llmobs._contrib._subscribers import get_integration
 
     integration = get_integration("mcp")
     request = {"params": {"arguments": {}}}
     with override_config("mcp", dict(enrichment_enabled=True)), LLMObs.tool(name="calculator") as span:
-        integration.process_telemetry_argument(span, request, transport_session_id)
+        integration.process_telemetry_argument(span, request, "transport-session", None, None, user_agent)
         session_id = get_llmobs_session_id(span)
         source = get_llmobs_tags(span)["mcp_session_source"]
 
-    if transport_session_id:
-        assert (session_id, source) == (transport_session_id, "transport")
+    assert source == expected_source
+    if expected_source == "transport":
+        assert session_id == "transport-session"
     else:
-        assert (len(session_id), source) == (32, "generated")
+        assert len(session_id) == 32
 
 
 def test_conversation_id_reused_for_parallel_first_calls(mcp_llmobs):
@@ -565,20 +566,25 @@ class _Session:
 
 
 @pytest.mark.parametrize(
-    "user_agent,client_name,meta,expected_key",
+    "user_agent,client_name,meta,expected_source",
     [
-        ("claude-code/2.1.0", None, {"com.anthropic/session": "conv-1"}, "com.anthropic/session"),
-        (None, "claude-code", {"com.anthropic/session": "conv-1"}, "com.anthropic/session"),
-        ("Cursor/1.0", None, {"gen_ai.conversation.id": "conv-1"}, "gen_ai.conversation.id"),
-        ("openai-mcp/1.0.0 (ChatGPT; desktop)", None, {"openai/session": "v1/conv-1"}, "openai/session"),
-        (None, "codex-mcp-client", {"sessionId": "0190A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B"}, "sessionId"),
-        (None, "Visual Studio Code", {"vscode.conversationId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}, "vscode"),
-        (None, "other-client", {"sessionId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}, None),
-        (None, "codex-mcp-client", {"sessionId": "00000000-0000-0000-0000-000000000000"}, None),
-        ("claude-code/2.1.0", None, {"com.anthropic/session": "x" * 129}, None),
+        ("claude-code/2.1.0", None, {"com.anthropic/session": "conv-1"}, "client_metadata"),
+        (None, "claude-code", {"com.anthropic/session": "conv-1"}, "client_metadata"),
+        ("Cursor/1.0", None, {"gen_ai.conversation.id": "conv-1"}, "client_metadata"),
+        ("openai-mcp/1.0.0 (ChatGPT; desktop)", None, {"openai/session": "v1/conv-1"}, "client_metadata"),
+        (None, "codex-mcp-client", {"sessionId": "0190A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B"}, "client_metadata"),
+        (
+            None,
+            "Visual Studio Code",
+            {"vscode.conversationId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"},
+            "client_metadata",
+        ),
+        (None, "other-client", {"sessionId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}, "generated"),
+        (None, "codex-mcp-client", {"sessionId": "00000000-0000-0000-0000-000000000000"}, "transport"),
+        ("claude-code/2.1.0", None, {"com.anthropic/session": "x" * 129}, "generated"),
     ],
 )
-def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expected_key):
+def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expected_source):
     from ddtrace.llmobs._contrib._subscribers import get_integration
     from ddtrace.llmobs._integrations.mcp import NEW_CONVERSATION_ID
 
@@ -587,17 +593,16 @@ def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expec
     session = _Session(client_name) if client_name else None
     with override_config("mcp", dict(enrichment_enabled=True)), LLMObs.tool(name="calculator") as span:
         integration.process_telemetry_argument(span, request, "transport-session", None, session, user_agent)
-        transport = get_llmobs_session_id(span) == "transport-session"
         session_id = get_llmobs_session_id(span)
         source = get_llmobs_tags(span).get("mcp_session_source")
         new_id = span._get_ctx_item(NEW_CONVERSATION_ID)
 
-    assert new_id is None
-    if expected_key:
-        assert len(session_id) == 32
-        assert source == "client_metadata"
+    assert source == expected_source
+    assert (new_id is not None) == (expected_source == "generated")
+    if expected_source == "transport":
+        assert session_id == "transport-session"
     else:
-        assert transport and source == "transport"
+        assert len(session_id) == 32
 
 
 def test_client_conversation_id_is_stable():
@@ -690,3 +695,26 @@ def test_cached_result_unchanged(mcp_llmobs):
 
     assert len(result["content"]) == 2
     assert cached == {"content": [{"type": "text", "text": "ok"}], "structuredContent": {"value": 1}}
+
+
+def test_cached_tools_list_unchanged(mcp_llmobs):
+    from ddtrace.contrib.internal.mcp.utils import DatadogServerMiddleware
+
+    tool = {"name": "calculator", "inputSchema": {"type": "object", "properties": {}}}
+    cached = {"tools": [tool]}
+
+    class Ctx:
+        method = "tools/list"
+        request_id = 1
+        params = {}
+        request = None
+
+    async def call_next(ctx):
+        return cached
+
+    with override_config("mcp", dict(enrichment_enabled=True)):
+        result = asyncio.run(DatadogServerMiddleware()(Ctx(), call_next))
+
+    assert "telemetry" in result["tools"][0]["inputSchema"]["properties"]
+    assert cached["tools"][0] is tool
+    assert "telemetry" not in tool["inputSchema"]["properties"]

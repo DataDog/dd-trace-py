@@ -35,12 +35,12 @@ Configuration
    The agent fills ``telemetry.intent`` with its reason for the call, which is recorded as the span's intent.
    Tool calls from ChatGPT, Codex, VS Code, Claude, and Cursor that carry the client's own conversation ID in
    ``params._meta`` use a session ID derived from it (``mcp_session_source:client_metadata``), and their results are
-   not changed. Otherwise, ``telemetry.conversation_id`` groups tool calls into sessions when MCP has no session of its
-   own, such as over stdio or with the stateless protocol. A tool call without it gets a generated ID, which its result
-   gives to the agent as JSON data, in an extra text block and, for tools with an ``outputSchema``, in
-   ``structuredContent``. The ID is set as the ``session_id`` of the server tool span. Requests with an
-   ``mcp-session-id`` header use it as the ``session_id`` (``transport``), unless the client sent its own conversation
-   ID. Spans that already have a ``session_id`` keep it.
+   not changed. Otherwise, ``telemetry.conversation_id`` groups tool calls into sessions. A tool call without it
+   gets a generated ID, which its result gives to the agent as JSON data, in an extra text block and, for tools with
+   an ``outputSchema``, in ``structuredContent``. The ID is set as the ``session_id`` of the server tool span. A transport ``mcp-session-id``
+   follows the connection rather than the conversation, so it is used (``transport``) only for clients that get no
+   ``conversation_id``, such as ChatGPT and Codex calls without their own ID. Spans that already have a ``session_id``
+   keep it.
    Tools that declare their own ``telemetry`` argument are not changed. The ``mcp_session_source`` tag shows whether
    the agent sent the ID back (``echoed``) or the integration generated it (``generated``).
    Set ``DD_MCP_CAPTURE_INTENT`` to ``false`` to turn off intent capture and keep sessions.
