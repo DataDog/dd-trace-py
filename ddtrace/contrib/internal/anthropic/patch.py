@@ -7,7 +7,7 @@ import anthropic
 from ddtrace import config
 from ddtrace.contrib._events.llm import LlmRequestEvent
 from ddtrace.contrib.internal._sdk_streams import ANTHROPIC_STREAM_CREATED
-from ddtrace.contrib.internal._sdk_streams import traced_stream_init
+from ddtrace.contrib.internal._sdk_streams import traced_stream_events
 from ddtrace.contrib.internal.anthropic._constants import COMPONENT
 from ddtrace.contrib.internal.anthropic._constants import TAG_MODEL
 from ddtrace.contrib.internal.anthropic._streaming import handle_streamed_response
@@ -116,8 +116,10 @@ def patch() -> None:
 
     # Every streamed response is a Stream or AsyncStream: anthropic.stream.created lets products
     # see its events before any SDK consumer does.
-    wrap("anthropic", "_streaming.Stream.__init__", traced_stream_init(ANTHROPIC_STREAM_CREATED, is_async=False))
-    wrap("anthropic", "_streaming.AsyncStream.__init__", traced_stream_init(ANTHROPIC_STREAM_CREATED, is_async=True))
+    wrap("anthropic", "_streaming.Stream.__stream__", traced_stream_events(ANTHROPIC_STREAM_CREATED, is_async=False))
+    wrap(
+        "anthropic", "_streaming.AsyncStream.__stream__", traced_stream_events(ANTHROPIC_STREAM_CREATED, is_async=True)
+    )
     wrap("anthropic", "resources.messages.Messages.create", traced_chat_model_generate)
     wrap("anthropic", "resources.messages.Messages.stream", traced_chat_model_generate)
     wrap("anthropic", "resources.messages.AsyncMessages.create", traced_async_chat_model_generate)
@@ -149,8 +151,8 @@ def unpatch() -> None:
     core.dispatch("anthropic.unpatch", tuple())
     integration_hooks.on_unpatch("anthropic")
 
-    unwrap(anthropic._streaming.Stream, "__init__")
-    unwrap(anthropic._streaming.AsyncStream, "__init__")
+    unwrap(anthropic._streaming.Stream, "__stream__")
+    unwrap(anthropic._streaming.AsyncStream, "__stream__")
     unwrap(anthropic.resources.messages.Messages, "create")
     unwrap(anthropic.resources.messages.Messages, "stream")
     unwrap(anthropic.resources.messages.AsyncMessages, "create")
