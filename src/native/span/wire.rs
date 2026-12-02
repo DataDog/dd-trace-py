@@ -70,8 +70,8 @@ fn get_packb(py: Python<'_>) -> Option<&'static Py<PyAny>> {
     if let Some(f) = PACKB.get() {
         return Some(f);
     }
-    // grandfathered: the stacked packer-split PR #22136 replaces this with the sibling
-    // _msgpack import.
+    // Pre-existing import, kept until the msgpack packer split (#22136)
+    // replaces it with the sibling _msgpack module.
     let f = py
         // ast-grep-ignore: native-no-ddtrace-literals
         .import("ddtrace.internal._encoding")
@@ -100,7 +100,8 @@ fn log_meta_struct_drop(reason: &str) {
 /// `span.finish()` on an application thread, so an error raised from here escapes into user code.
 fn pack_meta_struct_value(py: Python<'_>, obj: &Bound<'_, PyAny>) -> Option<Bytes> {
     let Some(packb) = get_packb(py) else {
-        // grandfathered: names the packer that was unavailable; #22136 removes this site
+        // Log message only: it names the ddtrace module whose packer was unavailable
+        // but never imports it; the packer split (#22136) removes this site.
         log_meta_struct_drop("ddtrace.internal._encoding.packb is unavailable"); // ast-grep-ignore: native-no-ddtrace-literals
         return None;
     };

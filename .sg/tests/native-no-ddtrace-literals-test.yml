@@ -1,7 +1,7 @@
 id: native-no-ddtrace-literals
 # Suppression directives are not applied to test snippets by `ast-grep test`,
 # so the inline `// ast-grep-ignore` behavior is not covered here: it is
-# exercised by `scripts/lint sg` against the grandfathered sites in
+# exercised by `scripts/lint sg` against the exempted sites in
 # src/native (wire.rs, context_provider.rs).
 valid:
   # A sibling module of the native package's own module — not a ddtrace path.

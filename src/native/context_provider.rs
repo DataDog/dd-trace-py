@@ -48,7 +48,8 @@ fn activate_contextvar(py: Python<'_>, ctx: Option<&Bound<'_, PyAny>>) -> PyResu
     }
 }
 
-// grandfathered: the public core event name Python dispatches to
+// Event name dispatched to Python: it names a ddtrace module without
+// importing it.
 const ACTIVATE_EVENT: &str = "ddtrace.context_provider.activate"; // ast-grep-ignore: native-no-ddtrace-literals
 
 /// `core.dispatch("ddtrace.context_provider.activate", (self, ctx))` -- called
