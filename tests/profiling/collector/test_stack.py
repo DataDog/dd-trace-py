@@ -397,7 +397,6 @@ def test_stack_locations(tmp_path: Path) -> None:
     pprof_utils.assert_profile_has_sample(profile, samples=samples, expected_sample=expected_sample)
 
 
-# When fixed, remove this comment and the marker, and make the xfail below an assert.
 @pytest.mark.xfail(
     sys.version_info < (3, 14),
     strict=True,
