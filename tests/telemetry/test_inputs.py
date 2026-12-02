@@ -125,11 +125,15 @@ def test_errors_raised_while_importing_ddtrace_are_still_attributed():
     assert inputs.is_library_code(filename)
 
 
-def test_attribution_resolves_owned_paths_and_excludes_lookalikes(monkeypatch, tmp_path):
+# Every package the split moves out of ddtrace/ and ddtrace depends on, as named by the package-split doc.
+@pytest.mark.parametrize("package", ["_ddtrace_internal", "_ddtrace_coverage", "_ddtrace_native", "_ddtrace_testing"])
+def test_attribution_resolves_owned_paths_and_excludes_lookalikes(monkeypatch, tmp_path, package):
     monkeypatch.chdir(tmp_path)
-    split_root = tmp_path / "site-packages" / "_ddtrace_internal"
+    split_root = tmp_path / "site-packages" / package
     monkeypatch.setattr(
-        attribution, "find_spec", lambda name: SimpleNamespace(submodule_search_locations=[str(split_root)])
+        attribution,
+        "find_spec",
+        lambda name: SimpleNamespace(submodule_search_locations=[str(split_root)]) if name == package else None,
     )
     owned_file = split_root / "writer.py"
 
@@ -138,7 +142,7 @@ def test_attribution_resolves_owned_paths_and_excludes_lookalikes(monkeypatch, t
     assert attribution.is_library_code(str(owned_file.relative_to(tmp_path)))
     assert attribution.is_library_code(owned_file.as_posix().replace("/", "\\"))
     assert not attribution.is_library_code("_ddtrace_config.py")
-    assert not attribution.is_library_code(os.path.join("_ddtrace_internal", "app.py"))
+    assert not attribution.is_library_code(os.path.join(package, "app.py"))
     assert not attribution.is_library_code(os.path.join("ddtrace", "app.py"))
 
 
