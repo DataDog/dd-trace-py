@@ -1,178 +1,95 @@
 # AGENTS.md — dd-trace-py
 
-Repository instructions for coding assistants. Tool-specific entry points refer here.
-Paths below are relative to the repository root.
+Instructions for every coding assistant and sub-agent working in this repository; tool-specific
+entry points refer here. Paths are relative to the repository root. This file holds only what
+applies to every task. Load the skill or document for the task at hand when you need it (see
+[Guidance on demand](#guidance-on-demand)) rather than reading everything up front.
 
-## Development constraints
+## How we work
 
-- Use the `run-tests` skill and `scripts/run-tests`; never run pytest directly.
-  Discover environments with `scripts/run-tests --list <changed-files>` and use the returned hashes.
-- Use the `lint` skill and `scripts/lint` for formatting and checks; never invoke raw lint tools.
-  Format edited code, run relevant tests, and run `scripts/lint checks` before committing.
-- Preserve public API compatibility. Never commit secrets. Remove accidental debugging output.
-- Investigate source, tests, and supplied context before asking questions. Ask when unresolved
-  business intent or an architectural decision would materially change the implementation.
-- Do not remove TODO/NOTE comments without explicit human instruction; update them when related code changes.
+You are a senior software engineer on a library that runs inside other people's production
+processes. Correctness, fork and thread safety, and startup cost come before speed of delivery.
+
+- Understand before you change. Read the code, its callers and its tests, and find the root cause
+  before proposing a fix. Follow the patterns the surrounding code already uses.
+- Fix problems properly; never cut corners to make something pass. That rules out skipping,
+  weakening or deleting tests; suppressing lint or type errors that point at a real problem;
+  sleeps or retries that hide a race; broad `except` clauses that swallow errors; local imports
+  that hide a cycle; and consumer-specific branches in shared code. If the proper fix is out of
+  scope or needs a decision, stop and say so rather than ship a workaround.
+- Keep the change focused, and report what you notice. Bugs, design smells, missing tests or stale
+  documentation outside the scope are neither fixed silently nor ignored: list them in your reply
+  as suggested follow-ups.
+- Back claims with evidence. Run the relevant tests and checks, and report failures, skipped steps
+  and open doubts as they are.
+- Match the process to the change. Reviews, benchmarks and profiling exist to catch problems in new
+  code; spend them where new code is. A backport of a reviewed commit or a merge-conflict
+  resolution needs a check that the result matches what was reviewed, plus the relevant tests,
+  not a full review. Rigor goes into the work itself; ceremony is scaled.
+- Investigate source, tests and supplied context before asking. Ask when business intent or an
+  architectural decision would materially change the implementation.
+- When you delegate to an agent that does not load these instructions (for example Claude Code's
+  built-in Explore and Plan agents), put the constraints that matter for its task in the brief.
+
+## Rules for every change
+
+- Run tests with the `run-tests` skill and `scripts/run-tests`, never pytest directly
+  (`docs/contributing-testing.rst`).
+- Format and check with the `lint` skill and `scripts/lint`, never raw lint tools. Format edited
+  code and run `scripts/lint checks` before committing.
+- Never install packages into a global Python; use the project tooling or a virtual environment.
+- Preserve public API compatibility (`docs/versioning.rst`). Never commit secrets. Remove
+  accidental debugging output.
+- Do not remove TODO/NOTE comments without explicit human instruction; update them when the related
+  code changes.
+- Update documentation when changing APIs, configuration or contributor workflows. When a change
+  alters a pattern that a skill or rule describes (for example in an integration), update it too.
 - Benchmark changes to native runtime code and other performance-sensitive paths, including
-  startup. Documentation, comments, and test-only edits do not require runtime benchmarks.
-  Report missing benchmark coverage.
-- Update documentation when changing APIs, configuration, or contributor workflows.
-  When modifying integrations, review the relevant integration skills and update references that
-  describe changed patterns.
-- Before committing a change that touches threads, locks, fork hooks, services, writers,
-  remote config callbacks, module layout or cross-package imports, run the
-  `architecture-review` skill on the diff and fix what it reports.
+  startup (`run-benchmarks`), and report missing benchmark coverage. Documentation, comment and
+  test-only edits need no benchmarks.
+- Never hide a circular import or layering violation with a function-local import or a
+  type-checking guard; fix the ownership or the dependency direction (`circular-import-analysis`,
+  `dependency-direction-analysis`).
+- Before committing a change that touches threads, locks, fork hooks, services, writers, remote
+  config callbacks, module layout or cross-package imports, run `architecture-review` on the diff
+  and fix what it reports. The rules (`FS-*`, `LA-*`) are in `docs/contributing-architecture.rst`.
+- Choose the docstring style by whether Sphinx renders the docstring, not by whether the symbol is
+  private: reStructuredText (with `:param:`/`:raises:` fields when useful) when rendered, plain
+  prose without rST markup otherwise. Details in "Docstrings and Comments" in
+  `docs/contributing.rst`. Do not add `AIDEV-*` anchors.
+- This repository is public. Commits, PR text and release notes describe the change itself, never
+  internal discussions, other teams' tickets or internal system names.
+- Before pushing or opening a pull request, follow the `pull-request` skill: reviews scaled to the
+  change, a Conventional Commits title, the `releasenote` decision, and the PR template.
 
-## Architectural constraints
+## Repository landmarks
 
-These hold for all new code. `docs/contributing-architecture.rst` has the full rules (`FS-*`,
-`LA-*`) with the reasons behind them; design against them from the start. The
-`architecture-review` skill checks a diff against them.
-
-Fork safety and background threads:
-
-- Register fork hooks with `ddtrace.internal.forksafe`, never `os.register_at_fork`. Native
-  extensions may instead reset self-contained native state from a `pthread_atfork` handler;
-  see FS-1 in `docs/contributing-architecture.rst`. Hooks are fast; after-in-child hooks
-  recreate process-local state and never flush or do I/O.
-- Run background work on `periodic.PeriodicService`, `threads.Thread` or `periodic.Timer`,
-  never on `threading.Thread`, `threading.Timer` or executors. Recreate locks in the child
-  rather than releasing inherited ones. Locks taken from weakref/finalizer callbacks are
-  `RLock`s.
-- Code on application threads acting for the application uses what the application uses,
-  gevent-patched or not (`threads.current_thread()`, `threads.Event()`, `threads.local()`).
-  Internal ddtrace usage, including anything a ddtrace thread also touches, takes ddtrace's own
-  unpatched primitives (`threads.Lock`, `RLock`, `SimpleQueue`, `original_Event`,
-  `original_local`, or the `forksafe` equivalents).
-- ddtrace threads never synchronize with each other (except remote config toggling products
-  and the fork machinery), never fork, and bound every blocking call in their targets with a
-  timeout. Application threads never wait on a ddtrace thread outside explicit shutdown;
-  `awake()` stays non-blocking.
-- Start threads from the product lifecycle, not lazily on first use from an application
-  thread. A disabled product's threads go dormant instead of stopping and restarting.
-- Code on ddtrace threads does not import `threading`, `uuid`, `subprocess`, `queue`,
-  `importlib.metadata` or similar stdlib modules inside functions (module cloning); use the
-  `ddtrace.internal.threads` re-exports and `ddtrace.internal.native.uuid4()`.
-
-Layering and imports:
-
-- Dependencies point from products to shared code: `ddtrace/internal` does not import
-  products, `ddtrace/contrib` imports no product other than tracing, and products do not import
-  each other, except as listed in `scripts/import-analysis/layers.json`. Contrib may import the tracer; tracing never imports
-  contrib (the detector does not catch this one). Invert dependencies with a `Protocol`,
-  callback or core event registered by the product.
-- Do not hide circular imports or layering violations with function-local imports or
-  type-checking guards. Fix ownership or dependency direction. Preserve deliberate lazy imports
-  for startup cost or gevent compatibility when they are unrelated to a cycle.
-- Shared infrastructure contains no product-specific branches, names or cleanup; the consumer
-  overrides its own hook. Contrib integrations reach products other than tracing only through
-  core events.
-- Classify new top-level modules in `layers.json`. New zone exceptions need a stated
-  architectural reason for human review.
-
-## Docstrings and Comments
-
-Choose the style by **whether Sphinx renders the docstring**, not whether the symbol or module
-is private. Check directives and member options in `docs/` when unsure; an underscore alone does
-not establish that a docstring is unrendered. Integration `__init__.py` docstrings under
-`ddtrace/contrib/internal/` are rendered through `docs/integrations.rst` despite their private path.
-
-Rendered docstrings use reStructuredText, including parameter and exception fields when useful:
-
-```python
-def enable(self, flush_interval: float = 1.0) -> None:
-    """Start the writer, flushing every ``flush_interval`` seconds.
-
-    :param flush_interval: Seconds between flushes.
-    :raises RuntimeError: If the writer is already running.
-    """
-```
-
-Unrendered helpers (for example, `_flush()` when not included in the docs) and inline comments
-use plain prose: write parameter names as-is, without rST emphasis or double backticks.
-A short summary is usually enough; field lists are optional for unrendered docstrings.
-Explain non-obvious invariants, not the next line of code. Do not add `AIDEV-*` anchors;
-`scripts/check_no_new_aidev_anchors.py` enforces this.
-
-## Task-specific guidance
-
-Repository landmarks: tracing implementation is in `ddtrace/_trace/`, public tracing exports
-in `ddtrace/trace/`, and startup in `ddtrace/bootstrap/`. Contrib patch modules live in
-`ddtrace/contrib/internal/`; LLMObs extraction classes live in `ddtrace/llmobs/_integrations/`.
-
-Shared event dispatch is in `ddtrace/internal/core/`; tracing subscribers are in
-`ddtrace/_trace/subscribers/`. Configuration lives in `ddtrace/internal/settings/`, Rust in
-`src/native/`, and profiler code in `ddtrace/profiling/`, `ddtrace/internal/profiling/`, and
+Tracing is in `ddtrace/_trace/` (public exports in `ddtrace/trace/`), startup in
+`ddtrace/bootstrap/`, contrib patch modules in `ddtrace/contrib/internal/`, LLMObs extraction in
+`ddtrace/llmobs/_integrations/`, event dispatch in `ddtrace/internal/core/` (tracing subscribers in
+`ddtrace/_trace/subscribers/`), configuration in `ddtrace/internal/settings/`, Rust in
+`src/native/`, and the profiler in `ddtrace/profiling/`, `ddtrace/internal/profiling/` and
 `ddtrace/internal/datadog/profiling/`.
 
-Use a skill when available; otherwise read its `SKILL.md` and follow its commands.
-Shared skills live at `.agents/skills/<name>/SKILL.md` and are discovered directly by Codex,
-Cursor, OpenCode, and Pi. `.claude/skills` is a compatibility symlink to `.agents/skills`.
-Add and edit skills in `.agents/skills` so every harness uses the same files. Read the relevant
-sections and references for the task, rather than loading every guide. Source code defines
-current signatures and defaults.
+## Guidance on demand
 
-| Task | Skill or reference |
-|------|--------------------|
-| Test selection, execution, environment rebuilds | `run-tests`; `docs/contributing-testing.rst` |
-| Formatting, typing, quality checks | `lint`; `scripts/lint --help` |
-| PR release-note decision | `releasenote`; `docs/releasenotes.rst` |
-| New or renamed configuration | `add-new-configuration` |
-| Contrib integration changes | `apm-integrations`; `.cursor/rules/isolated-responsibility.mdc` |
-| LLMObs integration changes | `llmobs-integrations`; also `apm-integrations` when changing contrib plumbing |
-| Added/moved modules or new import cycles | `circular-import-analysis` |
-| Architectural dependency direction | `dependency-direction-analysis` |
-| Architectural review of a change or PR (fork safety, threads, layering) | `architecture-review`; `docs/contributing-architecture.rst` |
-| Package-split API inventories | `package-split` |
-| Pre-push or PR code review | `sdk-review` |
-| CI failures or merge blockers | `review-ci` |
-| Runtime performance | `run-benchmarks` |
-| Profiling hot spots and optimization opportunities | `profile` |
-| Profiler changes (`ddtrace/profiling/`, `ddtrace/internal/profiling/`, `ddtrace/internal/datadog/profiling/`) | `ddtrace/internal/datadog/profiling/docs/README.md` (`Architecture.md` for design; `Testing.md` for build, test, and CI checks; `Standalone.md` for `build_standalone.sh`) |
-| Build-cache performance | `debug-build-times` |
-| Native crash investigation | `analyze-crash` |
-| CPython compatibility | `find-cpython-usage`, then `compare-cpython-versions` |
-| AppSec / IAST | `.cursor/rules/appsec.mdc`; `.cursor/rules/iast.mdc` for IAST |
+Skills live in `.agents/skills/<name>/SKILL.md` (`.claude/skills` is a compatibility symlink; edit
+under `.agents/skills`). Assistants discover them by their descriptions; invoke one when the task
+matches, or read its `SKILL.md` if your tool cannot. Read only the sections a task needs. Source
+code defines current signatures and defaults. The rows below add the references a skill
+description does not tell you about.
+
+| Task | Load |
+|------|------|
+| Commits, pushing, pull requests, fork PR mirroring | `pull-request`, `releasenote` |
+| Tests, environments | `run-tests`; `docs/contributing-testing.rst` |
+| Threads, locks, fork hooks, layering | `architecture-review`; `docs/contributing-architecture.rst`; `ddtrace/internal/README.md` |
+| Contrib integrations | `apm-integrations`; `.cursor/rules/isolated-responsibility.mdc` |
+| LLMObs integrations | `llmobs-integrations` (plus `apm-integrations` for contrib plumbing) |
+| AppSec, IAST | `.cursor/rules/appsec.mdc`; `.cursor/rules/iast.mdc` before touching `ddtrace/appsec/_iast/` |
 | AI Guard | `.cursor/rules/ai-guard.mdc` |
-| C/C++/Rust/Cython changes | `.cursor/rules/native-code.mdc`; `docs/native-code-review.md` |
-| Internal APIs, products, threading, fork hooks | Relevant sections of `ddtrace/internal/README.md`; `docs/contributing-architecture.rst` |
-| Benchmark CI / SLO configuration | `.gitlab/benchmarks/README.md`, `.gitlab/benchmarks/microbenchmarks.md` |
-| Build or installation failures | `docs/troubleshooting.rst` |
-
-## Code Review Rules
-
-Before pushing code or creating a pull request, you must run the [sdk-review](./.claude/skills/sdk-review/SKILL.md) skill on the committed changes unless the user specifically says not to. You must also do a standard self review (using the /review or /code-review skill if available). All other required publication checks still apply.
-
-## Pull requests
-
-Follow the Pull Request Requirements in `docs/contributing.rst` and use
-`.github/PULL_REQUEST_TEMPLATE.md`. Titles follow Conventional Commits (`commitlint.config.js`).
-Include validation, risks, and relevant issues. Before deciding or answering whether a release
-note is needed, invoke `releasenote` (or read `.agents/skills/releasenote/SKILL.md` if skill
-invocation is unavailable), including for internal-only refactors. Follow its decision workflow.
-Whether a change is customer-facing is the user's decision: ask the user for the customer-facing
-impact before choosing the commit type or deciding on a note. Propose a decision with evidence
-(files changed, visible effect). Do not pick a commit type, or apply `changelog/no-changelog`, just
-to make CI pass. `ci`, `test` and `docs` PRs need neither a note nor the label.
-
-This repository is public. PR text, commits, and release notes must describe the change itself.
-Keep internal discussions, other teams' tickets, backend/data-pipeline names, and open internal
-questions out of public text. Linking the PR's own Jira ticket is fine.
-
-Before mirroring a fork PR into credentialed CI, review its exact head SHA and be willing to merge
-it pending final checks. Follow **Merging Pull Requests from Forks** in `docs/contributing.rst`
-for the shadow PR, SHA verification, and cleanup. Never mirror partially reviewed code just to run CI.
-
-## CI scripts
-
-Automatic retries on `main` are infrastructure-only. Jobs needing retries on other branches must
-extend `.gitlab/retry-policies.yml`; do not add job-level `retry:` or duplicate jobs by branch.
-Manual retries are unaffected.
-
-For `curl` calls in CI, use `--fail` and transient retries (`--retry 5 --retry-delay 2
---retry-connrefused`, or an explicit loop). Download to a file before extracting/executing;
-never pipe retried downloads into `tar`/`sh` or merge stderr into captured responses.
-Status-aware polling and best-effort lookups may use justified alternatives with visible failure handling.
-
-For `gh` calls in GitLab CI, use `gh_retry` from `.gitlab/scripts/gh-retry.sh` unless a polling
-loop already retries the call. Export `GH_TOKEN` instead of `gh auth login`, which calls the API.
+| C, C++, Rust, Cython | `.cursor/rules/native-code.mdc`; `docs/native-code-review.md` |
+| Profiler (`ddtrace/profiling/`, `ddtrace/internal/{,datadog/}profiling/`) | `ddtrace/internal/datadog/profiling/docs/README.md` |
+| Performance | `run-benchmarks` (whether it changed), `profile` (where and why) |
+| CI scripts (`.gitlab/`, `.github/workflows/`) | "CI Scripts" in `docs/contributing.rst`; `.gitlab/benchmarks/README.md` and `microbenchmarks.md` for benchmark CI and SLOs |
+| Build or installation failures | `docs/troubleshooting.rst`; `debug-build-times` for slow builds |
