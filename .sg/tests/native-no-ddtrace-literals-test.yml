@@ -56,6 +56,24 @@ valid:
         name = "Span",
     )]
     pub struct Foo;
+  # A pyo3 attribute applied conditionally through cfg_attr is still module
+  # metadata: inside cfg_attr's token_tree tree-sitter keeps the wrapped
+  # attribute flat (identifier pyo3, ::, identifier pyclass, token_tree), so
+  # the exemption follows the attribute-name identifier inside the cfg_attr.
+  # Unqualified, qualified and pymodule/pyo3 spellings, and cfg_attr arguments
+  # other than `all()`, are equally exempt.
+  - |
+    #[cfg_attr(all(), pyclass(module = "ddtrace.internal.native._native"))]
+    pub struct Foo;
+  - |
+    #[cfg_attr(all(), pymodule(module = "ddtrace.internal.native._native"))]
+    pub struct M;
+  - |
+    #[cfg_attr(feature = "x", pyo3(module = "ddtrace.internal.native._native"))]
+    pub struct Foo;
+  - |
+    #[cfg_attr(all(), pyo3::pyclass(module = "ddtrace.internal.native._native"))]
+    pub struct Foo;
   # Raw module argument is equally exempt.
   - |
     #[pyclass(module = r#"ddtrace.internal.native._native"#)]
@@ -115,6 +133,14 @@ invalid:
   # concat! flags only the literal that names ddtrace (the first one).
   - |
     let s = concat!("ddtrace.internal.", "core");
+  - |
+    #[cfg_attr(all(), pyo3(signature = (module = "ddtrace.internal.core")))]
+    fn f(module: &str) {}
+  # A cfg_attr wrapper does not turn a `name =` literal into module metadata
+  # either: only the module = argument stays exempt.
+  - |
+    #[cfg_attr(all(), pyclass(module = "ddtrace.internal.native._native", name = "ddtrace.a"))]
+    pub struct Foo;
   # A pyo3 signature default is NOT module metadata: it supplies a runtime
   # function argument (a #[pyo3] fn taking `module: &str` could feed it to
   # py.import), so the exemption must not cover it.

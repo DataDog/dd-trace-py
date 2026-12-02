@@ -1,6 +1,22 @@
 id: native-no-ddtrace-literals
 snapshots:
   ? |
+    #[cfg_attr(all(), pyclass(module = "ddtrace.internal.native._native", name = "ddtrace.a"))]
+    pub struct Foo;
+  : labels:
+    - source: '"ddtrace.a"'
+      style: primary
+      start: 77
+      end: 88
+  ? |
+    #[cfg_attr(all(), pyo3(signature = (module = "ddtrace.internal.core")))]
+    fn f(module: &str) {}
+  : labels:
+    - source: '"ddtrace.internal.core"'
+      style: primary
+      start: 45
+      end: 68
+  ? |
     #[mycrate(module = "ddtrace.internal")]
     pub struct Bar;
   : labels:

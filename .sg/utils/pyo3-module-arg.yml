@@ -1,75 +1,109 @@
 id: pyo3-module-arg
 language: rust
 rule:
-  any:
-    - kind: string_literal
-    - kind: raw_string_literal
-  # The top-level `module =` argument of a pyo3 attribute, e.g.
-  # #[pyclass(module = "ddtrace.internal.native._native")]. It declares the
-  # module a class is exposed in rather than a dependency, so its literal is
-  # exempt from native-no-ddtrace-literals.
-  # Only a direct argument of the attribute counts. In tree-sitter-rust,
-  # attribute arguments are `attribute > token_tree`, and nested parens -- a
-  # signature default like #[pyo3(signature = (module = "..."))] -- form a
-  # nested token_tree whose parent is a token_tree, not the attribute. A
-  # default like that supplies a runtime function argument (a #[pyo3] fn
-  # taking `module: &str` could feed it to py.import), not module metadata, so
-  # it is not exempt. Both inside levels use stopBy: neighbor so only the
-  # immediate parent is inspected: the literal's parent must be the token_tree
-  # whose own parent is the attribute.
-  inside:
-    kind: token_tree
-    stopBy: neighbor
-    inside:
-      kind: attribute
-      stopBy: neighbor
-      regex: '^(pyo3::)?(pyclass|pymodule|pyo3)\b'
-  # The literal follows `=`, which follows the identifier `module`.
-  # `follows` inspects only the immediate preceding sibling, and comments
-  # (line_comment/block_comment) are ordinary sibling nodes in the
-  # token_tree, so a comment between `module` and its `=` or between the `=`
-  # and the literal would otherwise break the chain (e.g.
-  # #[pyclass(module = /* Python-facing module */ "...")]). Each hop
-  # therefore tolerates one comment: the literal's preceding sibling is
-  # either `=` or a comment whose own preceding sibling is `=`, and that `=`
-  # in turn follows either the `module` identifier or a comment that does.
-  # The hop regexes/kinds anchor on actual `=` and `module` nodes only, so
-  # e.g. `name = "ddtrace.a"` after `module = "ok"` still does not match, and
-  # the chain also covers attributes split across lines.
-  follows:
-    any:
-      # The literal directly follows `=`.
-      - all:
-          - regex: '^=$'
-          - follows:
-              any:
-                # `=` directly follows `module`.
-                - kind: identifier
-                  regex: '^module$'
-                # A comment sits between `module` and `=`.
-                - all:
-                    - any:
-                        - kind: line_comment
-                        - kind: block_comment
+  all:
+    - any:
+        - kind: string_literal
+        - kind: raw_string_literal
+    # The top-level `module =` argument of a pyo3 attribute, e.g.
+    # #[pyclass(module = "ddtrace.internal.native._native")]. It declares the
+    # module a class is exposed in rather than a dependency, so its literal is
+    # exempt from native-no-ddtrace-literals.
+    #
+    # Exemption comes in two shapes:
+    #
+    # DIRECT: only a direct argument of the attribute counts. In
+    # tree-sitter-rust, attribute arguments are `attribute > token_tree`, and
+    # nested parens -- a signature default like #[pyo3(signature = (module =
+    # "..."))] -- form a nested token_tree whose parent is a token_tree, not
+    # the attribute. A default like that supplies a runtime function argument
+    # (a #[pyo3] fn taking `module: &str` could feed it to py.import), not
+    # module metadata, so it is not exempt. Both inside levels use
+    # stopBy: neighbor so only the immediate parent is inspected: the
+    # literal's parent must be the token_tree whose own parent is the
+    # attribute.
+    #
+    # CFG_ATTR: a pyo3 attribute applied conditionally through cfg_attr, e.g.
+    # #[cfg_attr(all(), pyo3::pyclass(module = "..."))], is still module
+    # metadata. Inside cfg_attr's token_tree tree-sitter keeps the wrapped
+    # attribute flat -- identifier `pyo3`, `::`, identifier `pyclass`,
+    # token_tree `(module = "...")` -- so the wrapped attribute is not an
+    # `attribute` node and DIRECT cannot see it. Instead the literal's
+    # immediate token_tree must follow the flat pyo3 attribute-name identifier
+    # (pyclass/pymodule/pyo3, the last path component of a qualified name),
+    # and the literal must sit somewhere inside a cfg_attr attribute
+    # (stopBy: end). This still requires `module =` via the `follows` chain
+    # below, so a nested signature default -- whose token_tree follows `=`,
+    # never the attribute name -- and a `name =` literal in the same argument
+    # list stay flagged, wrapped or not.
+    - any:
+        # DIRECT: the token_tree's immediate parent is the pyo3 attribute.
+        - inside:
+            kind: token_tree
+            stopBy: neighbor
+            inside:
+              kind: attribute
+              stopBy: neighbor
+              regex: '^(pyo3::)?(pyclass|pymodule|pyo3)\b'
+        # CFG_ATTR: the token_tree immediately follows the wrapped pyo3
+        # attribute-name identifier inside a cfg_attr attribute.
+        - all:
+            - inside:
+                kind: token_tree
+                stopBy: neighbor
+                follows:
+                  kind: identifier
+                  regex: '^(pyclass|pymodule|pyo3)$'
+            - inside:
+                kind: attribute
+                stopBy: end
+                regex: '^cfg_attr\b'
+    # The literal follows `=`, which follows the identifier `module`.
+    # `follows` inspects only the immediate preceding sibling, and comments
+    # (line_comment/block_comment) are ordinary sibling nodes in the
+    # token_tree, so a comment between `module` and its `=` or between the `=`
+    # and the literal would otherwise break the chain (e.g.
+    # #[pyclass(module = /* Python-facing module */ "...")]). Each hop
+    # therefore tolerates one comment: the literal's preceding sibling is
+    # either `=` or a comment whose own preceding sibling is `=`, and that `=`
+    # in turn follows either the `module` identifier or a comment that does.
+    # The hop regexes/kinds anchor on actual `=` and `module` nodes only, so
+    # e.g. `name = "ddtrace.a"` after `module = "ok"` still does not match, and
+    # the chain also covers attributes split across lines.
+    - follows:
+        any:
+          # The literal directly follows `=`.
+          - all:
+              - regex: '^=$'
+              - follows:
+                  any:
+                    # `=` directly follows `module`.
+                    - kind: identifier
+                      regex: '^module$'
+                    # A comment sits between `module` and `=`.
+                    - all:
+                        - any:
+                            - kind: line_comment
+                            - kind: block_comment
+                        - follows:
+                            kind: identifier
+                            regex: '^module$'
+          # A comment sits between `=` and the literal.
+          - all:
+              - any:
+                  - kind: line_comment
+                  - kind: block_comment
+              - follows:
+                  all:
+                    - regex: '^=$'
                     - follows:
-                        kind: identifier
-                        regex: '^module$'
-      # A comment sits between `=` and the literal.
-      - all:
-          - any:
-              - kind: line_comment
-              - kind: block_comment
-          - follows:
-              all:
-                - regex: '^=$'
-                - follows:
-                    any:
-                      - kind: identifier
-                        regex: '^module$'
-                      - all:
-                          - any:
-                              - kind: line_comment
-                              - kind: block_comment
-                          - follows:
-                              kind: identifier
-                              regex: '^module$'
+                        any:
+                          - kind: identifier
+                            regex: '^module$'
+                          - all:
+                              - any:
+                                  - kind: line_comment
+                                  - kind: block_comment
+                              - follows:
+                                  kind: identifier
+                                  regex: '^module$'
