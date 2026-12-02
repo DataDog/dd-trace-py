@@ -16,6 +16,21 @@ valid:
   # "ddtrace<newline>x", not something starting with "ddtrace.".
   - |
     let s = "ddtrace\nx";
+  # An escaped dot needs a single backslash: doubling it decodes to a literal
+  # backslash in the content, not a dot, so this is not a module name.
+  - |
+    let s = "ddtrace\\x2einternal";
+  # Raw strings keep literal semantics: no escape decoding, so a backslash
+  # spell of a dot is still a backslash.
+  - |
+    let s = r"ddtrace\x2einternal";
+  # A quote inside raw content is content, not the closing delimiter: the
+  # content here is `ddtrace" is the package name` -- neither "ddtrace" nor
+  # a "ddtrace." prefix.
+  - |
+    let s = r#"ddtrace" is the package name"#;
+  - |
+    let s = r#"ddtrace-pkg"#;
   # format! builds a name from pieces; its first literal does not name a module.
   - |
     let s = format!("ddtrace-pkg-{}", name);
@@ -45,6 +60,21 @@ valid:
   - |
     #[pyclass(module = r#"ddtrace.internal.native._native"#)]
     pub struct Foo;
+  # Comments between `module` and its value (in either gap, or on their own
+  # line inside the attribute) do not break the exemption: `module =` still
+  # declares the module a class is exposed in.
+  - |
+    #[pyclass(module = /* Python-facing module */ "ddtrace.internal.native._native")]
+    pub struct Foo;
+  - |
+    #[pyclass(module // Python-facing module
+        = "ddtrace.internal.native._native")]
+    pub struct Foo;
+  - |
+    #[pyclass(
+        // Python-facing module
+        module = "ddtrace.internal.native._native")]
+    pub struct Foo;
   - |
     #[pymodule(module = "ddtrace.internal.native._native")]
     pub struct M;
@@ -61,6 +91,14 @@ invalid:
   # Raw string.
   - |
     let name = r"ddtrace.context_provider.activate";
+  # An escaped dot decodes at runtime to a real dot, so these name ddtrace
+  # modules even though the source spelling has no literal dot.
+  - |
+    let name = "ddtrace\x2einternal.core";
+  - |
+    let name = "ddtrace\u{2e}internal.core";
+  - |
+    let name = "ddtrace\u{2E}internal.core";
   # Hashed raw string.
   - |
     let name = r#"ddtrace.internal._encoding"#;

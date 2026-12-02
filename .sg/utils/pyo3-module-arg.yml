@@ -16,8 +16,7 @@ rule:
   # taking `module: &str` could feed it to py.import), not module metadata, so
   # it is not exempt. Both inside levels use stopBy: neighbor so only the
   # immediate parent is inspected: the literal's parent must be the token_tree
-  # whose own parent is the attribute. The follows chain (literal after `=`
-  # after `module`) also covers attributes split across lines.
+  # whose own parent is the attribute.
   inside:
     kind: token_tree
     stopBy: neighbor
@@ -25,8 +24,52 @@ rule:
       kind: attribute
       stopBy: neighbor
       regex: '^(pyo3::)?(pyclass|pymodule|pyo3)\b'
+  # The literal follows `=`, which follows the identifier `module`.
+  # `follows` inspects only the immediate preceding sibling, and comments
+  # (line_comment/block_comment) are ordinary sibling nodes in the
+  # token_tree, so a comment between `module` and its `=` or between the `=`
+  # and the literal would otherwise break the chain (e.g.
+  # #[pyclass(module = /* Python-facing module */ "...")]). Each hop
+  # therefore tolerates one comment: the literal's preceding sibling is
+  # either `=` or a comment whose own preceding sibling is `=`, and that `=`
+  # in turn follows either the `module` identifier or a comment that does.
+  # The hop regexes/kinds anchor on actual `=` and `module` nodes only, so
+  # e.g. `name = "ddtrace.a"` after `module = "ok"` still does not match, and
+  # the chain also covers attributes split across lines.
   follows:
-    regex: '^=$'
-    follows:
-      kind: identifier
-      regex: '^module$'
+    any:
+      # The literal directly follows `=`.
+      - all:
+          - regex: '^=$'
+          - follows:
+              any:
+                # `=` directly follows `module`.
+                - kind: identifier
+                  regex: '^module$'
+                # A comment sits between `module` and `=`.
+                - all:
+                    - any:
+                        - kind: line_comment
+                        - kind: block_comment
+                    - follows:
+                        kind: identifier
+                        regex: '^module$'
+      # A comment sits between `=` and the literal.
+      - all:
+          - any:
+              - kind: line_comment
+              - kind: block_comment
+          - follows:
+              all:
+                - regex: '^=$'
+                - follows:
+                    any:
+                      - kind: identifier
+                        regex: '^module$'
+                      - all:
+                          - any:
+                              - kind: line_comment
+                              - kind: block_comment
+                          - follows:
+                              kind: identifier
+                              regex: '^module$'

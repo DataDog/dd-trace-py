@@ -56,6 +56,27 @@ snapshots:
       start: 11
       end: 34
   ? |
+    let name = "ddtrace\u{2E}internal.core";
+  : labels:
+    - source: '"ddtrace\u{2E}internal.core"'
+      style: primary
+      start: 11
+      end: 39
+  ? |
+    let name = "ddtrace\u{2e}internal.core";
+  : labels:
+    - source: '"ddtrace\u{2e}internal.core"'
+      style: primary
+      start: 11
+      end: 39
+  ? |
+    let name = "ddtrace\x2einternal.core";
+  : labels:
+    - source: '"ddtrace\x2einternal.core"'
+      style: primary
+      start: 11
+      end: 37
+  ? |
     let name = b"ddtrace.internal.core";
   : labels:
     - source: b"ddtrace.internal.core"
@@ -69,6 +90,10 @@ snapshots:
       style: primary
       start: 11
       end: 43
+    - source: ddtrace.internal._encoding
+      style: secondary
+      start: 15
+      end: 41
   ? |
     let name = r"ddtrace.context_provider.activate";
   : labels:
@@ -76,6 +101,10 @@ snapshots:
       style: primary
       start: 11
       end: 47
+    - source: ddtrace.context_provider.activate
+      style: secondary
+      start: 13
+      end: 46
   ? |
     let name = r#"ddtrace.internal._encoding"#;
   : labels:
@@ -83,6 +112,10 @@ snapshots:
       style: primary
       start: 11
       end: 42
+    - source: ddtrace.internal._encoding
+      style: secondary
+      start: 14
+      end: 40
   ? |
     let s = concat!("ddtrace.internal.", "core");
   : labels:
