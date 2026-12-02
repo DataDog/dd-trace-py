@@ -2,6 +2,7 @@ import gc
 import io
 import sys
 import traceback
+from types import TracebackType
 
 import pytest
 
@@ -185,3 +186,93 @@ def test_cache_entry_is_replaced_when_id_is_reused():
     _traceback._FRAME_CACHE[code_id] = (_traceback.ref(_recurse.__code__), {(0, 0): "stale"})
     exc = _catch(_raise_value_error)
     assert format_exception(type(exc), exc, exc.__traceback__, -30) == _expected(exc, -30)
+
+
+def _reraise():
+    try:
+        _raise_value_error()
+    except ValueError as e:
+        raise e
+
+
+def _bare_reraise():
+    try:
+        _raise_value_error()
+    except ValueError:
+        raise
+
+
+def _async_raiser():
+    import asyncio
+
+    async def inner():
+        await asyncio.sleep(0)
+        raise ValueError("async")
+
+    async def outer():
+        await inner()
+
+    asyncio.run(outer())
+
+
+@pytest.mark.parametrize("raiser", [_reraise, _bare_reraise, _async_raiser])
+@pytest.mark.parametrize("limit", [-1, -30])
+def test_format_exception_reraise_and_async(raiser, limit):
+    for _ in range(2):
+        exc = _catch(raiser)
+        assert format_exception(type(exc), exc, exc.__traceback__, limit) == _expected(exc, limit)
+
+
+def test_dynamic_leaf_frame_with_stable_callers(tmp_path):
+    """Generated code (here with a real source file) at the leaf of a stable stack: the stable frames are shared."""
+    path = tmp_path / "generated.py"
+    path.write_text("def leaf(i):\n    return {}[i] + 1\n")
+    source = path.read_text()
+    _traceback._FRAME_CACHE.clear()
+    for i in range(5):
+        namespace = {}
+        exec(compile(source.replace("+ 1", "+ %d" % i), str(path), "exec"), namespace)
+        exc = _catch(_recurse_into, 5, namespace["leaf"], i)
+        assert format_exception(type(exc), exc, exc.__traceback__, -30) == _expected(exc, -30)
+    del exc, namespace
+    gc.collect()
+    # the generated code is gone from the cache, the stable frames stay
+    assert id(_recurse_into.__code__) in _traceback._FRAME_CACHE
+    assert not [e for e in _traceback._FRAME_CACHE.values() if e[0]() is not None and e[0]().co_filename == str(path)]
+
+
+def _recurse_into(depth, fn, arg):
+    if depth == 0:
+        return fn(arg)
+    return _recurse_into(depth - 1, fn, arg)
+
+
+def test_synthetic_traceback_entries():
+    """Libraries that rewrite tracebacks (template engines) build entries with their own lineno."""
+    exc = _catch(_raise_value_error)
+    tb = exc.__traceback__
+    fake = TracebackType(None, tb.tb_next.tb_frame, tb.tb_next.tb_lasti, 1)
+    exc.__traceback__ = fake
+    assert format_exception(type(exc), exc, fake, -30) == _expected(exc, -30)
+
+
+def test_concurrent_formatting():
+    import threading
+
+    errors = []
+
+    def work():
+        try:
+            for _ in range(200):
+                exc = _catch(_recurse, 8)
+                if format_exception(type(exc), exc, exc.__traceback__, -30) != _expected(exc, -30):
+                    errors.append("mismatch")
+        except Exception as e:  # noqa: B902
+            errors.append(repr(e))
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []

@@ -63,12 +63,12 @@ def format_exception(
 ) -> str:
     """Return the same text as ``traceback.print_exception(exc_type, exc_val, exc_tb, limit=limit)``."""
     if (
-        exc_tb is None
+        not isinstance(exc_tb, TracebackType)
         or exc_val.__cause__ is not None
         or (exc_val.__context__ is not None and not exc_val.__suppress_context__)
         or isinstance(exc_val, _BASE_EXCEPTION_GROUP)
     ):
-        # Chained exceptions and exception groups use the stdlib
+        # No traceback, chained exceptions and exception groups use the stdlib
         return "".join(traceback.format_exception(exc_type, exc_val, exc_tb, limit=limit))
 
     # A negative limit keeps the most recent frames, a positive one the oldest (same as the stdlib)

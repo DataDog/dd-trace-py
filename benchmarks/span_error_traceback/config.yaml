@@ -1,0 +1,20 @@
+same_site_shallow: &base
+  kind: same_site
+  depth: 3
+  ncallers: 1
+same_site_deep:
+  <<: *base
+  depth: 40
+many_callers_shared_stack:
+  <<: *base
+  kind: many_callers
+  depth: 25
+  ncallers: 500
+dynamic_leaf:
+  <<: *base
+  kind: dynamic_leaf
+  depth: 25
+chained:
+  <<: *base
+  kind: chained
+  depth: 10
