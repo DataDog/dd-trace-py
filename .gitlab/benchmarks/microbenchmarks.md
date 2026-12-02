@@ -112,11 +112,12 @@ Execution, once per pipeline:
    is gated normally.
 
    The scenario code always comes from your checkout and runs against both wheels. On a pull
-   request the baseline is the merge base with `main`, but on `main` and on release branches it
-   is the latest final release. So a scenario that passes on its pull request can still fail on
-   `main` when it uses an API that has not been released yet. Fall back to the equivalent older
-   API when the new one is missing, as `benchmarks/trace_buffer/` and
-   `benchmarks/telemetry_add_metric/` do.
+   request the baseline is the merge base with the target branch, but on `main`, release branches
+   and release tags it is an earlier final release. So a scenario that passes on its pull request
+   can still fail on `main` when it uses an API that has not been released yet. When the new API
+   is missing, fall back to an older one that does the same work, as
+   `benchmarks/telemetry_add_metric/` does. Otherwise the comparison on `main` measures something
+   else.
 
 ## Marking a benchmark as known flaky
 
