@@ -39,7 +39,8 @@ Configuration
    own, such as over stdio or with the stateless protocol. A tool call without it gets a generated ID, which its result
    gives to the agent as JSON data, in an extra text block and, for tools with an ``outputSchema``, in
    ``structuredContent``. The ID is set as the ``session_id`` of the server tool span. Requests with an
-   ``mcp-session-id`` header, and spans that already have a ``session_id``, keep their session.
+   ``mcp-session-id`` header use it as the ``session_id`` (``transport``), unless the client sent its own conversation
+   ID. Spans that already have a ``session_id`` keep it.
    Tools that declare their own ``telemetry`` argument are not changed. The ``mcp_session_source`` tag shows whether
    the agent sent the ID back (``echoed``) or the integration generated it (``generated``).
    Set ``DD_MCP_CAPTURE_INTENT`` to ``false`` to turn off intent capture and keep sessions.

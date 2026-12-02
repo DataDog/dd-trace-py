@@ -432,8 +432,13 @@ class MCPIntegration(BaseLLMIntegration):
                 span, session_id=client_session_id, tags={MCP_SESSION_SOURCE_TAG: "client_metadata"}
             )
             return
+        if transport_session_id:
+            _annotate_llmobs_span_data(
+                span, session_id=str(transport_session_id), tags={MCP_SESSION_SOURCE_TAG: "transport"}
+            )
+            return
         # Only when MCP has no session of its own, e.g. stdio or the stateless protocol
-        if transport_session_id or (row and row.sends_on_every_call):
+        if row and row.sends_on_every_call:
             return
         conversation_id = _get_attr(telemetry, CONVERSATION_ID_KEY, None) if telemetry else None
         if isinstance(conversation_id, str) and CONVERSATION_ID_PATTERN.match(conversation_id):

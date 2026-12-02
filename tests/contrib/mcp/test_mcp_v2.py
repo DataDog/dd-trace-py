@@ -283,7 +283,7 @@ def test_conversation_id_capture_without_arguments(mcp_llmobs, test_spans, run_c
 
 
 @pytest.mark.parametrize("transport_session_id", [None, "transport-session"])
-def test_conversation_id_capture_skipped_with_transport_session(mcp_llmobs, transport_session_id):
+def test_transport_session_used_before_conversation_id(mcp_llmobs, transport_session_id):
     from ddtrace.llmobs._contrib._subscribers import get_integration
 
     integration = get_integration("mcp")
@@ -291,11 +291,12 @@ def test_conversation_id_capture_skipped_with_transport_session(mcp_llmobs, tran
     with override_config("mcp", dict(enrichment_enabled=True)), LLMObs.tool(name="calculator") as span:
         integration.process_telemetry_argument(span, request, transport_session_id)
         session_id = get_llmobs_session_id(span)
+        source = get_llmobs_tags(span)["mcp_session_source"]
 
     if transport_session_id:
-        assert session_id is None
+        assert (session_id, source) == (transport_session_id, "transport")
     else:
-        assert len(session_id) == 32
+        assert (len(session_id), source) == (32, "generated")
 
 
 def test_conversation_id_reused_for_parallel_first_calls(mcp_llmobs):
@@ -586,6 +587,7 @@ def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expec
     session = _Session(client_name) if client_name else None
     with override_config("mcp", dict(enrichment_enabled=True)), LLMObs.tool(name="calculator") as span:
         integration.process_telemetry_argument(span, request, "transport-session", None, session, user_agent)
+        transport = get_llmobs_session_id(span) == "transport-session"
         session_id = get_llmobs_session_id(span)
         source = get_llmobs_tags(span).get("mcp_session_source")
         new_id = span._get_ctx_item(NEW_CONVERSATION_ID)
@@ -595,7 +597,7 @@ def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expec
         assert len(session_id) == 32
         assert source == "client_metadata"
     else:
-        assert session_id is None
+        assert transport and source == "transport"
 
 
 def test_client_conversation_id_is_stable():

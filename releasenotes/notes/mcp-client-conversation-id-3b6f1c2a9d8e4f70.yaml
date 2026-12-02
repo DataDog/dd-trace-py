@@ -3,6 +3,9 @@ features:
   - |
     LLM Observability: MCP server tool calls from ChatGPT, Codex, VS Code, Claude, and Cursor are now grouped into
     sessions by the conversation ID these clients send, without changes to their tool results.
+  - |
+    LLM Observability: MCP server tool calls with an ``mcp-session-id`` header now use it as their ``session_id`` when
+    the client sends no conversation ID of its own.
 fixes:
   - |
     LLM Observability: Fixes MCP tool calls from clients such as Claude Code each getting their own session when the
