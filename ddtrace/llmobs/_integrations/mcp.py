@@ -225,7 +225,13 @@ class MCPIntegration(BaseLLMIntegration):
             span._set_ctx_item(MCP_SPAN_TYPE, "client_session")
 
     # Inject intent capture properties into inputSchemas on the response
-    def inject_tools_list_response(self, response: Any, user_agent: Optional[str] = None, session: Any = None) -> None:
+    def inject_tools_list_response(
+        self,
+        response: Any,
+        user_agent: Optional[str] = None,
+        session: Any = None,
+        transport_session_id: Optional[str] = None,
+    ) -> None:
         if not self.llmobs_enabled:
             return
 
@@ -235,7 +241,9 @@ class MCPIntegration(BaseLLMIntegration):
         # stdio has no User-Agent, so the client name from the handshake can be the only way to recognize the client
         row = recognize_client(user_agent, _get_attr(get_client_info(None, session), "name", None))
         # Clients that send their own ID on every call need no conversation_id
-        use_conversation_id = config.mcp.enrichment_enabled and not (row and row.sends_on_every_call)
+        use_conversation_id = (
+            config.mcp.enrichment_enabled and not transport_session_id and not (row and row.sends_on_every_call)
+        )
         telemetry_schema = dd_trace_input_schema(include_conversation_id=use_conversation_id)
         if not telemetry_schema["properties"]:
             return
@@ -433,12 +441,13 @@ class MCPIntegration(BaseLLMIntegration):
                 span, session_id=client_session_id, tags={MCP_SESSION_SOURCE_TAG: "client_metadata"}
             )
             return
-        # A transport session follows the connection rather than the conversation, so it is only a fallback
+        # Stateful transports have a session of their own, so their tool results are not changed
+        if transport_session_id:
+            _annotate_llmobs_span_data(
+                span, session_id=str(transport_session_id), tags={MCP_SESSION_SOURCE_TAG: "transport"}
+            )
+            return
         if row and row.sends_on_every_call:
-            if transport_session_id:
-                _annotate_llmobs_span_data(
-                    span, session_id=str(transport_session_id), tags={MCP_SESSION_SOURCE_TAG: "transport"}
-                )
             return
         conversation_id = _get_attr(telemetry, CONVERSATION_ID_KEY, None) if telemetry else None
         if isinstance(conversation_id, str) and CONVERSATION_ID_PATTERN.match(conversation_id):

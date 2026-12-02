@@ -168,8 +168,11 @@ class DatadogServerMiddleware:
                 # Servers can return cached lists, and the integration changes the list for each client
                 if isinstance(result, dict) and isinstance(result.get("tools"), list):
                     result = {**result, "tools": list(result["tools"])}
-                user_agent = get_user_agent(_get_attr(getattr(ctx, "request", None), "headers", None))
-                core.dispatch(TOOLS_LIST_RESPONSE_EVENT, (result, user_agent, getattr(ctx, "session", None)))
+                headers = _get_attr(getattr(ctx, "request", None), "headers", None)
+                core.dispatch(
+                    TOOLS_LIST_RESPONSE_EVENT,
+                    (result, get_user_agent(headers), getattr(ctx, "session", None), get_transport_session_id(headers)),
+                )
             return result
 
         # While this middleware sees all requests, we only trace these types right now

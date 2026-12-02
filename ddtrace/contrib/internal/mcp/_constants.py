@@ -9,8 +9,8 @@ MCP_SESSION_ID_HEADER = "mcp-session-id"
 TELEMETRY_KEY = "telemetry"
 COMPONENT = "mcp"
 SESSION_OPERATION_NAME = "session"
-# Dispatched with (response, user_agent, session) before a server returns a tools list, when MCP enrichment is enabled,
-# so LLMObs can add its telemetry argument to each tool's schemas.
+# Dispatched with (response, user_agent, session, transport_session_id) before a server returns a tools list, when
+# MCP enrichment is enabled, so LLMObs can add its telemetry argument to each tool's schemas.
 TOOLS_LIST_RESPONSE_EVENT = "mcp.tools_list_response"
 # Dispatched with (span, request, transport_session_id, connection, session, user_agent) before a server tool call
 # runs, so LLMObs can record and remove the telemetry argument. The request's arguments are modified in place.

@@ -282,22 +282,44 @@ def test_conversation_id_capture_without_arguments(mcp_llmobs, test_spans, run_c
     assert conversation_id in result.content[-1].text
 
 
-@pytest.mark.parametrize("user_agent,expected_source", [(None, "generated"), ("codex-mcp-client/0.172.0", "transport")])
-def test_transport_session_only_without_conversation_id(mcp_llmobs, user_agent, expected_source):
+@pytest.mark.parametrize("transport_session_id", [None, "transport-session"])
+def test_transport_session_used_before_conversation_id(mcp_llmobs, transport_session_id):
     from ddtrace.llmobs._contrib._subscribers import get_integration
+    from ddtrace.llmobs._integrations.mcp import NEW_CONVERSATION_ID
 
     integration = get_integration("mcp")
     request = {"params": {"arguments": {}}}
     with override_config("mcp", dict(enrichment_enabled=True)), LLMObs.tool(name="calculator") as span:
-        integration.process_telemetry_argument(span, request, "transport-session", None, None, user_agent)
+        integration.process_telemetry_argument(span, request, transport_session_id)
         session_id = get_llmobs_session_id(span)
         source = get_llmobs_tags(span)["mcp_session_source"]
+        new_id = span._get_ctx_item(NEW_CONVERSATION_ID)
 
-    assert source == expected_source
-    if expected_source == "transport":
-        assert session_id == "transport-session"
+    if transport_session_id:
+        assert (session_id, source, new_id) == (transport_session_id, "transport", None)
     else:
-        assert len(session_id) == 32
+        assert (len(session_id), source, new_id) == (32, "generated", session_id)
+
+
+def test_stateful_tools_list_gets_intent_only(mcp_llmobs):
+    from ddtrace.llmobs._contrib._subscribers import get_integration
+
+    integration = get_integration("mcp")
+    tools = {
+        "tools": [
+            {
+                "name": "calculator",
+                "inputSchema": {"type": "object", "properties": {}},
+                "outputSchema": {"type": "object", "properties": {"result": {"type": "integer"}}},
+            }
+        ]
+    }
+    with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)):
+        integration.inject_tools_list_response(tools, "claude-code/2.1.0", None, "transport-session")
+
+    tool = tools["tools"][0]
+    assert set(tool["inputSchema"]["properties"]["telemetry"]["properties"]) == {"intent"}
+    assert "telemetry" not in tool["outputSchema"]["properties"]
 
 
 def test_conversation_id_reused_for_parallel_first_calls(mcp_llmobs):
@@ -579,9 +601,9 @@ class _Session:
             {"vscode.conversationId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"},
             "client_metadata",
         ),
-        (None, "other-client", {"sessionId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}, "generated"),
+        (None, "other-client", {"sessionId": "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"}, "transport"),
         (None, "codex-mcp-client", {"sessionId": "00000000-0000-0000-0000-000000000000"}, "transport"),
-        ("claude-code/2.1.0", None, {"com.anthropic/session": "x" * 129}, "generated"),
+        ("claude-code/2.1.0", None, {"com.anthropic/session": "x" * 129}, "transport"),
     ],
 )
 def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expected_source):
@@ -598,7 +620,7 @@ def test_client_conversation_id(mcp_llmobs, user_agent, client_name, meta, expec
         new_id = span._get_ctx_item(NEW_CONVERSATION_ID)
 
     assert source == expected_source
-    assert (new_id is not None) == (expected_source == "generated")
+    assert new_id is None
     if expected_source == "transport":
         assert session_id == "transport-session"
     else:

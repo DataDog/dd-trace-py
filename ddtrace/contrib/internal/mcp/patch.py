@@ -252,9 +252,15 @@ async def traced_request_responder_respond(func, instance, args: tuple, kwargs: 
             kwargs = {**kwargs, "response": response_arg}
 
     if config.mcp.enrichment_enabled and isinstance(response, ListToolsResult):
+        headers = _get_request_headers(instance)
         core.dispatch(
             TOOLS_LIST_RESPONSE_EVENT,
-            (response, get_user_agent(_get_request_headers(instance)), _get_attr(instance, "_session", None)),
+            (
+                response,
+                get_user_agent(headers),
+                _get_attr(instance, "_session", None),
+                get_transport_session_id(headers),
+            ),
         )
     if span and config.mcp.enrichment_enabled and isinstance(response, CallToolResult):
         core.dispatch(TOOL_RESULT_EVENT, (span, response))
