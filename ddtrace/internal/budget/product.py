@@ -8,6 +8,7 @@ Reporting: per-integration counters as ``tracers`` telemetry metrics named ``bud
 version and apply state as the ``budget.policy`` gauge.
 """
 
+import json
 import time
 import typing as t
 
@@ -35,27 +36,25 @@ _RC_KEY = "tracing_budget"
 
 
 def local_policy() -> t.Optional[Policy]:
-    """The policy set by plain configuration (``DD_TRACE_BUDGET_LEVEL``), in force whenever Remote Configuration has
-    delivered none. None when the level is full or the settings are invalid.
+    """The policy set by plain configuration (``DD_TRACE_BUDGET_POLICY``, the same JSON document Remote Configuration
+    delivers), in force whenever Remote Configuration has delivered none. None when unset or invalid.
     """
-    if budget_config.level == "full":
+    raw = budget_config.policy
+    if not raw:
         return None
     try:
-        return Policy.from_dict(
-            {
-                "version": "local",
-                "level": budget_config.level,
-                "route": budget_config.route,
-                "whole_trace_share": budget_config.whole_trace_share,
-            }
-        )
+        doc = json.loads(raw)
+        if not isinstance(doc, dict):
+            raise ValueError("not a JSON object")
+        doc.setdefault("version", "local")
+        return Policy.from_dict(doc)
     except ValueError as e:
-        log.warning("ignoring invalid DD_TRACE_BUDGET_* settings: %s", e)
+        log.warning("ignoring invalid DD_TRACE_BUDGET_POLICY: %s", e)
         return None
 
 
 def apply_policy(doc: t.Any) -> bool:
-    """Apply a ``tracing_budget`` document. When ``doc`` is None, go back to the level set by plain configuration, or
+    """Apply a ``tracing_budget`` document. When ``doc`` is None, go back to the policy set by plain configuration, or
     to full detail when there is none. Returns success.
     """
     processor = get_processor()

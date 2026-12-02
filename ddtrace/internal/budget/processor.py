@@ -29,11 +29,6 @@ A policy may also name a share of traces that no rule reduces, in any mode (``wh
 by the same hash. Those traces are complete in every service that has the policy: an unbiased sub-sample
 of the traces the head sampler kept, which also gives every mode a known rate to scale counts back by.
 
-A policy may set a ``level`` for every span that has no rule of its own: ``integration`` skips a span whose
-parent belongs to the same integration (unless it is measured, or is where the integration hands over to other
-work), ``service`` skips a span whose parent has the same service (unless it leaves the process). Spans the
-application made by hand have no ``component`` and are never skipped by a level. Everything above still applies.
-
 A policy also says how a reduced span leaves the picture (``route``). With ``remove`` it is taken out here, as
 described below. With ``mark`` it is only tagged ``_dd.budget.skip`` and sent: the receiver computes stats on the
 whole chunk and may then strip tagged spans down to their ids and name. Nothing is re-parented, no id that a log
@@ -68,14 +63,11 @@ from ddtrace.internal import core
 from ddtrace.internal.budget.policy import COLLAPSE
 from ddtrace.internal.budget.policy import DEFAULT_OUTLIER_MS
 from ddtrace.internal.budget.policy import FULL
-from ddtrace.internal.budget.policy import LEVEL_FULL
-from ddtrace.internal.budget.policy import LEVEL_SERVICE
 from ddtrace.internal.budget.policy import METRICS_ONLY
 from ddtrace.internal.budget.policy import OFF
 from ddtrace.internal.budget.policy import ROUTE_MARK
 from ddtrace.internal.budget.policy import SAMPLE
 from ddtrace.internal.budget.policy import Policy
-from ddtrace.internal.budget.policy import Rule
 from ddtrace.internal.logger import get_logger
 from ddtrace.trace import Span
 
@@ -87,18 +79,11 @@ SPAN_SAMPLING_KEY = "_dd.span_sampling.mechanism"
 DBM_INJECTED_KEY = "_dd.dbm_trace_injected"
 POLICY_TAG = "_dd.budget.v"
 LEFT_OUT_TAG = "_dd.budget.left_out"
-FOLD_TAG = "_dd.budget.inner"  # on a sent span: "name=resource" of spans a level skipped beneath it
-FOLD_MAX = 3
-FOLD_CHARS = 80
 GROUP_COUNT = "_dd.budget.group_count"
 GROUP_TOTAL_MS = "_dd.budget.group_total_ms"
 GROUP_MAX_MS = "_dd.budget.group_max_ms"
 RATE_TAG = "_dd.budget.rate"  # on a span sent under ``sample``: the share of traces in which it is sent
 SKIP_TAG = "_dd.budget.skip"  # route "mark": the receiver may strip this span once it has computed stats
-LEVEL_RULE = Rule(METRICS_ONLY)
-# a span of one of these kinds or types leaves the process; the service level keeps it
-EXIT_KINDS = frozenset(("client", "producer", "consumer"))
-EXIT_TYPES = frozenset(("sql", "redis", "valkey", "cache", "memcached", "mongodb", "cassandra", "elasticsearch"))
 WHOLE_TAG = "_dd.budget.whole"  # on the first span of a chunk sent untouched: "error", "slow" or "share"
 
 # Counter slots per (integration, operation)
@@ -341,15 +326,6 @@ class BudgetTraceProcessor(TraceProcessor):
         )
 
         ids = {s.span_id: s for s in trace}
-        level = policy.level if active else LEVEL_FULL  # type: ignore[union-attr]
-        handover: set = set()  # ids of spans with a child of another integration, or one made by hand
-        if level != LEVEL_FULL and level != LEVEL_SERVICE:
-            for span in trace:
-                parent = ids.get(span.parent_id)  # type: ignore[arg-type]
-                if parent is not None and span._get_str_attribute("component") != parent._get_str_attribute(
-                    "component"
-                ):
-                    handover.add(parent.span_id)
         propagated = self._propagated
         pin_before = self._pin_started_before_ns
         moved = self._moved.to
@@ -388,8 +364,8 @@ class BudgetTraceProcessor(TraceProcessor):
         for span in trace:
             name = span.name
             resource = span.resource
-            made_by = span._get_str_attribute("component")
-            comp = made_by or name.split(".", 1)[0]
+            # a span the application made itself has no component; its settings are keyed by the first part of its name
+            comp = span._get_str_attribute("component") or name.split(".", 1)[0]
             dur = span.duration_ns or 0
             err = span.error
             counted = span._get_numeric_attribute(TOP_LEVEL_KEY) or span._get_numeric_attribute(_SPAN_MEASURED_KEY)
@@ -421,25 +397,7 @@ class BudgetTraceProcessor(TraceProcessor):
                 c[ERRORS] += 1
             rule = None
             if active:
-                rule = policy.explicit_rule(comp, name)  # type: ignore[union-attr]
-                if rule is None:
-                    rule = policy.default  # type: ignore[union-attr]
-                    parent = ids.get(span.parent_id) if level != LEVEL_FULL and made_by else None  # type: ignore[arg-type]
-                    if parent is None:
-                        pass
-                    elif level == LEVEL_SERVICE:
-                        if (
-                            parent.service == span.service
-                            and span._get_str_attribute("span.kind") not in EXIT_KINDS
-                            and span.span_type not in EXIT_TYPES
-                        ):
-                            rule = LEVEL_RULE
-                    elif (
-                        parent._get_str_attribute("component") == made_by
-                        and not counted
-                        and span.span_id not in handover
-                    ):
-                        rule = LEVEL_RULE
+                rule = policy.rule_for(comp, name)  # type: ignore[union-attr]
             if floor and rule is not None:
                 # the whole-trace share: no rule applies, in any mode. What a rule would have removed says at
                 # which rate it was sent, so counts can be scaled back.
@@ -494,7 +452,6 @@ class BudgetTraceProcessor(TraceProcessor):
         kept: list[Span] = []
         dropped: list[Span] = []  # removed, still counted in client-side stats
         discarded: list[Span] = []  # removed, mode "off"
-        by_level: list[Span] = []  # removed because the level says so, not a rule of their own
         seen_groups: set = set()
         for span, c, size, gkey, rule in infos:
             keep = True
@@ -530,8 +487,6 @@ class BudgetTraceProcessor(TraceProcessor):
                     c[DROPPED] += 1
                 if not keep:
                     (discarded if mode == OFF else dropped).append(span)
-                    if rule is LEVEL_RULE:
-                        by_level.append(span)
                     c[DROPPED_B] += size
             if keep:
                 kept.append(span)
@@ -559,27 +514,6 @@ class BudgetTraceProcessor(TraceProcessor):
                     tot[STAT_DUR] += vals[STAT_DUR]
 
         removed = len(dropped) + len(discarded)
-        if by_level:
-            # what names a skipped span (a handler's resource, say) and is not on the span that stays above it
-            # is written there, so the level does not lose which handler or which inner operation ran
-            gone_now = {s.span_id for s in dropped}
-            notes: dict[int, list[str]] = {}
-            for s in by_level:
-                res = s.resource
-                if not res or res == s.name:
-                    continue
-                pid = s.parent_id
-                while pid in gone_now:
-                    pid = ids[pid].parent_id
-                above = ids.get(pid)  # type: ignore[arg-type]
-                if above is None or above.resource == res:
-                    continue
-                entry = "%s=%s" % (s.name, res[:FOLD_CHARS])
-                held = notes.setdefault(pid, [])  # type: ignore[arg-type]
-                if len(held) < FOLD_MAX and entry not in held:
-                    held.append(entry)
-            for pid, held in notes.items():
-                ids[pid]._set_attribute(FOLD_TAG, "; ".join(held))
         if mark and removed:
             # nothing leaves the chunk and nothing is re-parented: the receiver strips what is tagged
             for s in dropped:
