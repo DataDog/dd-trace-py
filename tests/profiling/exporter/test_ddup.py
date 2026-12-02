@@ -274,14 +274,13 @@ def test_failed_upload_discards_its_samples() -> None:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
-# Known bug: ddup_upload() reports every UploaderBuilder::build() failure through one static already_warned flag, so
-# only the first failure in a process is reported. Later failures, even with a different cause such as a bad agent URL
-# or a profile too large to serialize, are silent, and a profiler that has stopped exporting looks healthy.
-# When fixed, remove this comment and the marker, and make the xfail below an assert.
-@pytest.mark.xfail(strict=True, raises=(), reason="only the first upload failure in a process is reported")
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="ddup_upload() reports build failures through one static already_warned flag, so only the first is reported",
+)
 @pytest.mark.subprocess(out=None, err=None)
 def test_each_upload_failure_is_reported() -> None:
-    """Every failed upload must be reported, not only the first one in the process."""
     import os
     import tempfile
 
