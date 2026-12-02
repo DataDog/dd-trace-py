@@ -138,7 +138,12 @@ def test_asyncio_task_count_survives_run_teardown() -> None:
 # Known bug before Python 3.14: MirrorSet::create rejects task WeakSet tables of 65,536+ slots, which about 19.7k live
 # tasks reach. Sets never shrink, so after a single spike in live tasks, task profiling stays blind for the rest of
 # the process, with no warning.
-@pytest.mark.xfail(sys.version_info < (3, 14), strict=True, raises=(), reason="no task is sampled after a task spike")
+@pytest.mark.xfail(
+    sys.version_info < (3, 14),
+    strict=True,
+    raises=(),
+    reason="MirrorSet::create rejects task WeakSet tables of 65,536+ slots, and the sets never shrink",
+)
 @pytest.mark.subprocess(
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_tasks_sampled_after_task_spike",
