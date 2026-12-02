@@ -91,6 +91,7 @@ CONFIRM_MIN_SECONDS = 0.01
 CONFIRM_TIMEOUT = 10.0
 MIN_EXPONENT = 1.5
 MIN_RATIO_PER_PUMP = 1.3
+MAX_CANDIDATES = 5
 
 _UNKNOWN: Any = object()
 
@@ -646,9 +647,9 @@ def _spec(regex: Regex, **extra: Any) -> str:
     )
 
 
-def screen(regex: Regex, attacks: list[Attack]) -> Optional[Attack]:
-    """Return the first attack whose time grows superlinearly at a small size, if any."""
-    payload = [[a.prefix, a.pump, a.suffix, a.count(SCREEN_LENGTH)] for a in attacks]
+def screen(regex: Regex, attacks: list[Attack], start: int = 0) -> Optional[int]:
+    """Return the index of the first attack from start whose time grows superlinearly at a small size."""
+    payload = [[a.prefix, a.pump, a.suffix, a.count(SCREEN_LENGTH)] for a in attacks[start:]]
     spec = _spec(regex, attacks=payload, min_seconds=SCREEN_MIN_SECONDS, min_ratio=SCREEN_MIN_RATIO)
     process = subprocess.Popen(
         [sys.executable, "-I", "-c", _SCREEN],
@@ -661,13 +662,14 @@ def screen(regex: Regex, attacks: list[Attack]) -> Optional[Attack]:
     process.stdin.write(spec.encode() + b"\n")
     process.stdin.close()
     try:
-        return _read_screen(process.stdout.fileno(), attacks)
+        index = _read_screen(process.stdout.fileno())
+        return None if index is None else start + index
     finally:
         process.kill()
         process.wait()
 
 
-def _read_screen(fd: int, attacks: list[Attack]) -> Optional[Attack]:
+def _read_screen(fd: int) -> Optional[int]:
     """Follow the screening child's progress; an attack that stops its output is a hit."""
     started: Optional[int] = None
     pending = b""
@@ -675,7 +677,7 @@ def _read_screen(fd: int, attacks: list[Attack]) -> Optional[Attack]:
         selector.register(fd, selectors.EVENT_READ)
         while True:
             if not selector.select(timeout=PROBE_TIMEOUT):
-                return attacks[started] if started is not None else None
+                return started
             chunk = os.read(fd, 1 << 16)
             if not chunk:
                 return None
@@ -685,7 +687,7 @@ def _read_screen(fd: int, attacks: list[Attack]) -> Optional[Attack]:
                 if word == b"done":
                     return None
                 if word == b"hit":
-                    return attacks[int(rest[0])]
+                    return int(rest[0])
                 started = int(rest[0])
 
 
@@ -770,8 +772,17 @@ def analyze(regex: Regex) -> Optional[Finding]:
         return None
     if not has_unbounded_repeat(analysis.tree):
         return None
-    attack = screen(regex, analysis.attacks())
-    return confirm(regex, attack) if attack is not None else None
+    attacks = analysis.attacks()
+    start = 0
+    for _ in range(MAX_CANDIDATES):
+        index = screen(regex, attacks, start)
+        if index is None:
+            return None
+        finding = confirm(regex, attacks[index])
+        if finding is not None:
+            return finding
+        start = index + 1
+    return None
 
 
 def format_finding(finding: Finding) -> str:
