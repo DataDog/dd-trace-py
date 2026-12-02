@@ -111,22 +111,6 @@ Execution, once per pipeline:
    that does not contain the scenario, so there is nothing to compare; from the next commit on it
    is gated normally.
 
-### Benchmarking code that is not in a release yet
-
-The baseline of a `main` or release-branch pipeline is the **latest release**, not the merge-base
-(only PR pipelines compare against the merge-base). A scenario that measures internal APIs added
-after the last release crashes the baseline side — no equivalent code exists there to measure.
-When the API ships in the next release the `main` baseline catches up, but release-branch
-pipelines compare against the *prior minor* for the whole lifetime of the minor, so a scenario
-cannot simply wait that out.
-
-In that case, guard the import and skip the side that lacks the API: catch the `ImportError`, drop
-a `SKIPPED` marker beside the pyperf output (`--output`), and exit cleanly — see
-`benchmarks/trace_buffer/scenario.py` for the pattern. `combine-results.sh` treats the marker as
-"no results" instead of a failure, `analyze-results.sh` skips the baseline analysis, and the
-candidate side still runs and is still gated by the SLOs. An empty results directory *without* the
-marker keeps failing the job, so a genuinely crashed baseline cannot pass silently.
-
 ## Marking a benchmark as known flaky
 
 A benchmark whose run-to-run variance is large enough to breach its threshold at random wastes
