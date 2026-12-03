@@ -58,7 +58,8 @@ processes. Correctness, fork and thread safety, and startup cost come before spe
   prose without rST markup otherwise. Details in "Docstrings and Comments" in
   `docs/contributing.rst`. Do not add `AIDEV-*` anchors.
 - This repository is public. Commits, PR text and release notes describe the change itself, never
-  internal discussions, other teams' tickets or internal system names.
+  internal discussions, other teams' tickets or internal system names ("Pull Request Requirements"
+  in `docs/contributing.rst`).
 - Before pushing or opening a pull request, follow the `pull-request` skill: reviews scaled to the
   change, a Conventional Commits title, the `releasenote` decision, and the PR template.
 

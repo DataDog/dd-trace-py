@@ -72,10 +72,9 @@ Fill in `.github/PULL_REQUEST_TEMPLATE.md`: an overview and the motivation,
 the customer impact, the validation you ran and its results, the risks, and
 the relevant issues. Linking the PR's own Jira ticket is fine.
 
-This repository is public. PR text, commit messages and release notes describe
-the change itself. Keep internal discussions, other teams' tickets,
-backend or data-pipeline names, internal URLs and open internal questions out
-of them.
+This repository is public: follow the rule for PR text, commit messages and
+release notes in "Pull Request Requirements" in `docs/contributing.rst`. Check
+every public text you write against it before posting.
 
 ## Pull requests from forks
 

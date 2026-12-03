@@ -9,7 +9,7 @@ Secrets and sensitive configuration, CI and supply chain, PII, and safety inside
 ## 1. Public repository hygiene
 
 ### SEC-1.1: Keep internal context out of commits, PR text, and release notes
-- Flag: internal discussions, other teams' tickets, backend or data-pipeline names, internal URLs, or open internal questions in a commit message, PR description, release note, or comment. The PR's own Jira ticket is fine. See [AGENTS.md](../../../../AGENTS.md#rules-for-every-change) and the [pull-request](../../pull-request/SKILL.md) skill.
+- Flag: internal discussions, other teams' tickets, backend or data-pipeline names, internal URLs, or open internal questions in a commit message, PR description, release note, or comment. The PR's own Jira ticket is fine. See "Pull Request Requirements" in [docs/contributing.rst](../../../../docs/contributing.rst).
 
 ### SEC-1.2: Never commit secrets
 - Flag: an API key, token, `DD-API-KEY`/`Authorization` header value, or credentialed URL in code, tests, fixtures, CI config, or a committed `.env` file.

@@ -71,6 +71,9 @@ When submitting a pull request, ensure the following requirements are met:
 * **The change includes or references documentation updates if necessary** - Update user-facing documentation when adding new features or changing behavior.
 * **Backport labels are set if applicable** - Apply appropriate backport labels for critical fixes as described in the `Backporting`_ section.
 * **Avoids breaking API changes** - Follow the :doc:`versioning policy <versioning>` to maintain backward compatibility.
+* **PR text, commit messages and release notes describe the change itself** - This repository is public. Keep internal
+  discussions, other teams' tickets, backend or data-pipeline names, internal URLs and open internal questions out of
+  them. Linking the PR's own Jira ticket is fine.
 * **The PR description includes an overview of the change** - Clearly describe what the change does and why it's needed.
 * **The PR description articulates the motivation for the change** - Explain the problem being solved or the improvement being made.
 * **The PR description notes risks associated with the change, if any** - Document any potential impacts or considerations.
