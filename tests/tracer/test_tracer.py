@@ -2400,3 +2400,32 @@ def test_standalone_shadows_compute_stats(tracer, initial_compute_stats, stats_w
                 assert config._trace_compute_stats is expected_stats
             finally:
                 tracer.configure(appsec_enabled=False, iast_enabled=False, apm_tracing_disabled=False)
+
+
+def test_on_span_finish_defers_service_source_attribute_lookups(tracer):
+    from ddtrace._trace.span import Span
+    from ddtrace.internal.constants import _SERVICE_SOURCE
+    from ddtrace.internal.constants import COMPONENT
+
+    orig_get_str = Span._get_str_attribute
+    calls: list[str] = []
+
+    def tracked_get_str(span_self, key):
+        calls.append(key)
+        return orig_get_str(span_self, key)
+
+    with override_global_config(dict(service="custom-user-service", _inferred_base_service="inferred-base-service")):
+        with mock.patch.object(Span, "_get_str_attribute", new=tracked_get_str):
+            with tracer.trace("op", service="custom-user-service"):
+                pass
+
+        # Only SpanAggregator.on_span_start / on_span_finish should read COMPONENT,
+        # and Tracer._on_span_finish should not read _SERVICE_SOURCE for user-configured services.
+        service_source_reads = [k for k in calls if k == _SERVICE_SOURCE]
+        component_reads = [k for k in calls if k == COMPONENT]
+        assert service_source_reads == []
+        assert len(component_reads) == 2
+
+        with tracer.trace("op-inferred", service="inferred-base-service") as inferred_span:
+            inferred_span.set_tag(COMPONENT, "custom-integration")
+        assert inferred_span.get_tag(_SERVICE_SOURCE) == "custom-integration"

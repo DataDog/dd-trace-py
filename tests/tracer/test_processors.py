@@ -1173,3 +1173,44 @@ def test_resource_tags_update_does_not_wait_for_export(otlp_endpoint):
     finally:
         update.join(timeout=2)
         writer.shutdown_exporter()
+
+
+def test_trace_tags_processor_skips_single_span_scan_without_rules():
+    sampling_proc = TraceSamplingProcessor(compute_stats_enabled=True, single_span_rules=[], apm_opt_out=False)
+    tags_proc = TraceTagsProcessor(apm_opt_out=False, sampling_processor=sampling_proc)
+
+    ctx = Context(trace_id=1, span_id=1)
+    root = Span("root", trace_id=ctx.trace_id, context=ctx)
+    child = Span("child", trace_id=ctx.trace_id, context=ctx, parent_id=ctx.span_id)
+    child._parent = root
+
+    with override_global_config(dict(_trace_compute_stats=True)):
+        with mock.patch.object(Span, "get_metric", wraps=Span.get_metric) as mock_get_metric:
+            tags_proc.process_trace([root, child])
+            assert mock_get_metric.call_count == 0
+
+        # Adding a single-span rule dynamically re-enables the scan
+        sampling_proc.single_span_rules = [
+            SpanSamplingRule(service="svc", name="child", sample_rate=1.0, max_per_second=-1)
+        ]
+        child._set_attribute(_SINGLE_SPAN_SAMPLING_MECHANISM, SamplingMechanism.SPAN_SAMPLING_RULE)
+        tags_proc.process_trace([root, child])
+        assert child.get_tag("language") == "python"
+
+
+def test_span_aggregator_sampling_processor_swap_updates_tags_processor():
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=1)
+    new_sampling_proc = TraceSamplingProcessor(
+        compute_stats_enabled=True,
+        single_span_rules=[SpanSamplingRule(service="svc", name="child", sample_rate=1.0, max_per_second=-1)],
+        apm_opt_out=False,
+    )
+    aggr.sampling_processor = new_sampling_proc
+    assert aggr.tags_processor._sampling_processor is new_sampling_proc
+
+
+def test_get_64_highest_order_bits_as_hex():
+    from ddtrace._trace.span import _get_64_highest_order_bits_as_hex
+
+    for value in (0, 1, 2**64 - 1, 2**64, 2**64 + 1, 2**96 - 1, 2**128 - 1):
+        assert _get_64_highest_order_bits_as_hex(value) == f"{value:032x}"[:16]

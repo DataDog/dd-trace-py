@@ -757,9 +757,15 @@ class Tracer:
 
         # Only call span processors if the tracer is enabled (even if APM opted out)
         if self.enabled or standalone_config.apm_opt_out or config._llmobs_enabled:
-            for p in chain(self._span_processors, SpanProcessor.__processors__, [self._span_aggregator]):
+            for p in self._span_processors:
                 if p:
                     p.on_span_start(span)
+            if SpanProcessor.__processors__:
+                for gp in SpanProcessor.__processors__:
+                    if gp:
+                        gp.on_span_start(span)
+            if self._span_aggregator:
+                self._span_aggregator.on_span_start(span)
         # A refresh can fail after this span observed the new generation, leaving the discarded writer
         # installed. Retry before returning the span so it cannot finish into the closed writer.
         if identity is not None and not post_fork_writer_pending and self._post_fork_writer_pending:
@@ -809,23 +815,31 @@ class Tracer:
         # run handlers before flushing that don't need the span in its final state
         core.dispatch("trace.span_finish", (span,))
 
-        integration_name = span._get_str_attribute(COMPONENT) or span._span_api
-        existing_service_source = span._get_str_attribute(_SERVICE_SOURCE)
-        if span.service in config._integration_default_services or span.service == config._inferred_base_service:
-            if not existing_service_source or (
-                existing_service_source
-                and not existing_service_source.startswith("opt.")
-                and integration_name != span._span_api
-            ):
+        service = span.service
+        if service in config._integration_default_services or service == config._inferred_base_service:
+            existing_service_source = span._get_str_attribute(_SERVICE_SOURCE)
+            if not existing_service_source:
+                integration_name = span._get_str_attribute(COMPONENT) or span._span_api
                 span._set_attribute(_SERVICE_SOURCE, integration_name)
+            elif not existing_service_source.startswith("opt."):
+                integration_name = span._get_str_attribute(COMPONENT) or span._span_api
+                if integration_name != span._span_api:
+                    span._set_attribute(_SERVICE_SOURCE, integration_name)
 
         # Only call span processors if the tracer is enabled (even if APM opted out)
         if self.enabled or standalone_config.apm_opt_out or config._llmobs_enabled:
-            for p in chain(self._span_processors, SpanProcessor.__processors__, [self._span_aggregator]):
+            for p in self._span_processors:
                 if p:
                     p.on_span_finish(span)
+            if SpanProcessor.__processors__:
+                for gp in SpanProcessor.__processors__:
+                    if gp:
+                        gp.on_span_finish(span)
+            if self._span_aggregator:
+                self._span_aggregator.on_span_finish(span)
 
-        log.debug("finishing span - %r (enabled:%s)", span, self.enabled)
+        if log.isEnabledFor(logging.DEBUG):
+            log.debug("finishing span - %r (enabled:%s)", span, self.enabled)
         if identity_refresh_enabled:
             # Send outside the aggregator lock so a sync send stuck in retries cannot block span starts or /run.
             self._span_aggregator._flush_pending_sync_write()

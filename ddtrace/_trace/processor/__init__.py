@@ -1,6 +1,5 @@
 import abc
 from collections import defaultdict
-from itertools import chain
 import logging
 from typing import Optional
 from typing import Union
@@ -192,10 +191,11 @@ class ServiceNameProcessor(TraceProcessor):
 class TraceTagsProcessor(TraceProcessor):
     """Processor that applies trace-level tags to the trace."""
 
-    def __init__(self, apm_opt_out: bool):
+    def __init__(self, apm_opt_out: bool, sampling_processor: Optional[TraceSamplingProcessor] = None):
         super().__init__()
         # Cached to avoid computing the opt-out property on every trace.
         self.apm_opt_out = apm_opt_out
+        self._sampling_processor = sampling_processor
 
     def _set_git_metadata(self, chunk_root):
         repository_url, commit_sha, main_package = gitmetadata.get_git_tags()
@@ -206,40 +206,46 @@ class TraceTagsProcessor(TraceProcessor):
         if main_package:
             chunk_root._set_attribute("_dd.python_main_package", main_package)
 
+    def _tag_span(self, span: Span) -> None:
+        span._update_tags_from_context()
+        self._set_git_metadata(span)
+        if not config._otel_trace_semantics_enabled:
+            span._set_attribute("language", "python")
+        if p_tags := process_tags.process_tags:
+            span._set_attribute(PROCESS_TAGS, p_tags)
+        # for 128 bit trace ids
+        # PERF: cache trace_id to avoid repeated Rust property calls (each call allocates a new Python int)
+        trace_id = span.trace_id
+        if trace_id > MAX_UINT_64BITS:
+            trace_id_hob = _get_64_highest_order_bits_as_hex(trace_id)
+            span._set_attribute(HIGHER_ORDER_TRACE_ID_BITS, trace_id_hob)
+
+        if span._parent is not None and span._has_attribute(LAST_DD_PARENT_ID_KEY):
+            # we should only set the last parent id on local root spans
+            span._remove_attribute(LAST_DD_PARENT_ID_KEY)
+
     def process_trace(self, trace: list[Span]) -> Optional[list[Span]]:
         if not trace:
             return trace
 
-        spans_to_tag = [trace[0]]
+        first_span = trace[0]
+        self._tag_span(first_span)
 
         # When using the native writer and CSS, TraceTagsProcessor runs before dropping spans.
         # Thus trace tags are applied to a root span which may be dropped by sampling, even though
         # some spans of the chunk are sampled. We prevent it by adding trace tags to the first
         # single-sampled span of the chunk. Standalone opt-out shadows stats computation, so
         # single-sampled spans do not outlive their root and must not receive the tags.
-        if config._trace_compute_stats and not self.apm_opt_out:
+        if (
+            config._trace_compute_stats
+            and not self.apm_opt_out
+            and (self._sampling_processor is None or self._sampling_processor.single_span_rules)
+        ):
             for span in trace:
                 if span.get_metric(_SINGLE_SPAN_SAMPLING_MECHANISM) == SamplingMechanism.SPAN_SAMPLING_RULE:
-                    spans_to_tag.append(span)
+                    if span is not first_span:
+                        self._tag_span(span)
                     break
-
-        for span in spans_to_tag:
-            span._update_tags_from_context()
-            self._set_git_metadata(span)
-            if not config._otel_trace_semantics_enabled:
-                span._set_attribute("language", "python")
-            if p_tags := process_tags.process_tags:
-                span._set_attribute(PROCESS_TAGS, p_tags)
-            # for 128 bit trace ids
-            # PERF: cache trace_id to avoid repeated Rust property calls (each call allocates a new Python int)
-            trace_id = span.trace_id
-            if trace_id > MAX_UINT_64BITS:
-                trace_id_hob = _get_64_highest_order_bits_as_hex(trace_id)
-                span._set_attribute(HIGHER_ORDER_TRACE_ID_BITS, trace_id_hob)
-
-            if span._has_attribute(LAST_DD_PARENT_ID_KEY) and span._parent is not None:
-                # we should only set the last parent id on local root spans
-                span._remove_attribute(LAST_DD_PARENT_ID_KEY)
 
         return trace
 
@@ -323,10 +329,10 @@ class SpanAggregator(SpanProcessor):
         self.partial_flush_enabled = partial_flush_enabled
         self.partial_flush_min_spans = partial_flush_min_spans
         # Initialize trace processors
-        self.sampling_processor = TraceSamplingProcessor(
+        self._sampling_processor = TraceSamplingProcessor(
             config._trace_compute_stats, get_span_sampling_rules(), standalone_config.apm_opt_out
         )
-        self.tags_processor = TraceTagsProcessor(standalone_config.apm_opt_out)
+        self.tags_processor = TraceTagsProcessor(standalone_config.apm_opt_out, self._sampling_processor)
         self.dd_processors = dd_processors or []
         self.user_processors = user_processors or []
         self.service_name_processor = ServiceNameProcessor()
@@ -360,6 +366,16 @@ class SpanAggregator(SpanProcessor):
             f"{self.user_processors}, "
             f"{self.writer})"
         )
+
+    @property
+    def sampling_processor(self) -> TraceSamplingProcessor:
+        return self._sampling_processor
+
+    @sampling_processor.setter
+    def sampling_processor(self, value: TraceSamplingProcessor) -> None:
+        self._sampling_processor = value
+        if isinstance(self.tags_processor, TraceTagsProcessor):
+            self.tags_processor._sampling_processor = value
 
     @property
     def _identity_refresh_enabled(self) -> bool:
@@ -443,7 +459,8 @@ class SpanAggregator(SpanProcessor):
                 TELEMETRY_NAMESPACE.TRACERS, "spans_created", tags=(("integration_name", integration_name),)
             )
         recorder.add()
-        log.debug(self.SPAN_START_DEBUG_MESSAGE, span, len(trace.spans))
+        if log.isEnabledFor(logging.DEBUG):
+            log.debug(self.SPAN_START_DEBUG_MESSAGE, span, len(trace.spans))
 
     def on_span_finish(self, span: Span) -> None:
         # PERF: cache trace_id to avoid repeated Rust property calls (each call allocates a new Python int)
@@ -503,39 +520,87 @@ class SpanAggregator(SpanProcessor):
             spans: list[Span] = []
         else:
             spans = finished
-            sampling_discarded = False
-            for tp in chain(
-                self.dd_processors,
-                self.user_processors,
-                [
-                    self.sampling_processor,
-                    self.llmobs_processor,
-                    self.tags_processor,
-                    self.service_name_processor,
-                ],
-            ):
+            for tp in self.dd_processors:
+                if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
+                    return
+                try:
+                    spans = tp.process_trace(spans) or []
+                except Exception:
+                    log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
+                    continue
+                if not spans:
+                    break
+
+            if spans and self.user_processors:
+                for tp in self.user_processors:
+                    if identity_generation is not None and not self._identity_generation_is_current(
+                        identity_generation
+                    ):
+                        return
+                    try:
+                        spans = tp.process_trace(spans) or []
+                    except Exception:
+                        log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
+                        continue
+                    if not spans:
+                        break
+
+            if spans:
+                sampling_discarded = False
+                tp = self._sampling_processor
                 if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
                     return
                 try:
                     result = tp.process_trace(spans) or []
                 except Exception:
                     log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
-                    continue
-                if not result and tp is self.sampling_processor:
-                    # TraceSamplingProcessor only ever returns an empty result for a discard=True
-                    # rule rejecting the chunk. However, we must not actually discard them until the
-                    # llmobs_processor has run to allow them to rescue spans.
-                    sampling_discarded = True
-                    if not is_trace_complete:
-                        # Remember this so later partial-flush chunks of the same trace are dropped
-                        # too, instead of being kept with the (already-set) reject priority.
-                        trace.discarded = True
-                    continue
-                spans = result
-                if not spans or (tp is self.llmobs_processor and sampling_discarded):
-                    # If llmobs does not rescue the span, we still discard it.
-                    spans = []
-                    break
+                else:
+                    if not result:
+                        # TraceSamplingProcessor only ever returns an empty result for a discard=True
+                        # rule rejecting the chunk. However, we must not actually discard them until the
+                        # llmobs_processor has run to allow them to rescue spans.
+                        sampling_discarded = True
+                        if not is_trace_complete:
+                            # Remember this so later partial-flush chunks of the same trace are dropped
+                            # too, instead of being kept with the (already-set) reject priority.
+                            trace.discarded = True
+                    else:
+                        spans = result
+
+                tp = self.llmobs_processor
+                if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
+                    return
+                try:
+                    result = tp.process_trace(spans) or []
+                except Exception:
+                    log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
+                else:
+                    spans = result
+                    if not spans or sampling_discarded:
+                        # If llmobs does not rescue the span, we still discard it.
+                        spans = []
+
+                if spans:
+                    tp = self.tags_processor
+                    if identity_generation is not None and not self._identity_generation_is_current(
+                        identity_generation
+                    ):
+                        return
+                    try:
+                        spans = tp.process_trace(spans) or []
+                    except Exception:
+                        log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
+
+                if spans:
+                    tp = self.service_name_processor
+                    if identity_generation is not None and not self._identity_generation_is_current(
+                        identity_generation
+                    ):
+                        return
+                    try:
+                        spans = tp.process_trace(spans) or []
+                    except Exception:
+                        log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
 
         num_dropped = len(finished) - len(spans)
         if num_dropped > 0:

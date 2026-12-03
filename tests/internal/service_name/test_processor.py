@@ -91,3 +91,64 @@ def test_base_service_runs_in_lambda():
     fake_trace = [Span("op", service="some-other-service", resource="res")]
     processor.process_trace(fake_trace)
     assert fake_trace[0].get_tag(_BASE_SERVICE_KEY) == os.environ["AWS_LAMBDA_FUNCTION_NAME"]
+
+
+def test_base_service_skips_lower_when_service_matches():
+    from unittest import mock
+
+    from ddtrace.constants import _BASE_SERVICE_KEY
+
+    lower_calls = 0
+
+    class _TrackedStr(str):
+        def lower(self) -> str:
+            nonlocal lower_calls
+            lower_calls += 1
+            return super().lower()
+
+    class _StubSpan:
+        def __init__(self, service):
+            self.service = service
+            self.attrs = {}
+
+        def _set_attribute(self, key: str, value: str) -> None:
+            self.attrs[key] = value
+
+    with mock.patch("ddtrace.internal.schema.processor.schematize_service_name", return_value="mysvc"):
+        proc = BaseServiceProcessor()
+
+    matching = _StubSpan(_TrackedStr("mysvc"))
+    mixed_case_match = _StubSpan(_TrackedStr("MySvc"))
+    different = _StubSpan(_TrackedStr("other"))
+    no_service = _StubSpan(None)
+
+    assert proc.process_trace([]) == []
+    proc.process_trace([matching, mixed_case_match, different, no_service])
+
+    # Only non-exact matches should invoke .lower()
+    assert lower_calls == 2
+    assert _BASE_SERVICE_KEY not in matching.attrs
+    assert _BASE_SERVICE_KEY not in mixed_case_match.attrs
+    assert different.attrs[_BASE_SERVICE_KEY] == "mysvc"
+    assert _BASE_SERVICE_KEY not in no_service.attrs
+
+
+def test_base_service_preserves_mixed_case_global_service_behavior():
+    from unittest import mock
+
+    from ddtrace.constants import _BASE_SERVICE_KEY
+
+    class _StubSpan:
+        def __init__(self, service):
+            self.service = service
+            self.attrs = {}
+
+        def _set_attribute(self, key: str, value: str) -> None:
+            self.attrs[key] = value
+
+    with mock.patch("ddtrace.internal.schema.processor.schematize_service_name", return_value="MySvc"):
+        proc = BaseServiceProcessor()
+
+    span = _StubSpan("MySvc")
+    proc.process_trace([span])
+    assert span.attrs[_BASE_SERVICE_KEY] == "MySvc"
