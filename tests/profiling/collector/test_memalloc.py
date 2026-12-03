@@ -1289,6 +1289,39 @@ def test_memalloc_sample_size(
         assert predicate(_derive_default_heap_sample_size(config.heap, default))
 
 
+def _count_sampled_allocations(tmp_path: Path, test_name: str, heap_sample_size: int) -> int:
+    """Run the memory collector over about 10,000 small allocations and count how many it sampled."""
+    output_filename = _setup_profiling_prelude(tmp_path, test_name)
+
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size) as mc:
+        live_objects = [_allocate_1k() for _ in range(10)]  # noqa: F841
+        mc.snapshot()
+    ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(output_filename, assert_samples=False)
+    alloc_samples_idx = pprof_utils.get_sample_type_index(profile, "alloc-samples")
+    return sum(sample.value[alloc_samples_idx] for sample in profile.sample)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="next_sample_size_no_cpython() samples heap_sample_size=0 (disabled) with a 1-byte mean",
+)
+def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
+    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="next_sample_size_no_cpython() computes sample_size + 1 in uint32_t, which wraps to 0 for UINT32_MAX",
+)
+def test_heap_sample_size_max_samples_rarely(tmp_path: Path) -> None:
+    # The workload allocates a few hundred KB, so a correct sampler samples here with probability below 1e-4.
+    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_max_samples_rarely", 2**32 - 1) == 0
+
+
 def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:
     """Regression test for duplicate dropped frames indicator bug.
 
