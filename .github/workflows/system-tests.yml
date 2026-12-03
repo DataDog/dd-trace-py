@@ -37,37 +37,48 @@ jobs:
     needs: [should-run]
     if: needs.should-run.outputs.run == 'true' && (github.event_name != 'schedule' || github.event.repository.fork == false)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      WHEEL_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+          ref: ${{ env.FORK_PR == 'true' && env.WHEEL_SHA || github.sha }}
 
-      - name: Resolve commit SHA
-        id: resolve-sha
+      # GitLab does not build fork branches. Use the same build script for the
+      # CPython versions that the pinned System Tests images run.
+      - name: Build wheels for a fork PR
+        if: env.FORK_PR == 'true'
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            echo "sha=${{ github.event.pull_request.head.sha }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
-          fi
+          docker run --rm -v "$PWD:/io" -w /io --entrypoint bash \
+            -e CIBW_BUILD=1 -e CMAKE_ARGS=-DNATIVE_TESTING=OFF \
+            ghcr.io/pyo3/maturin:v1.16.0@sha256:50bf2ff99eeff7b09332bad9baf4a5e925e2502304ae2f88f48ce8c06fd9957c \
+            -ec 'for tag in cp311 cp312 cp313 cp314; do
+              UV_PYTHON="/opt/python/$tag-$tag/bin/python" .gitlab/scripts/build-wheel.sh
+            done'
 
       - name: Download wheels from S3
+        if: env.FORK_PR == 'false'
         env:
           # On pushes, the GitLab pipeline that uploads the wheels can start 35-90 min after
           # the push. Keep the 30 min default on PRs, where a failed GitLab build never uploads.
           POLL_TIMEOUT: ${{ github.event_name == 'pull_request' && '1800' || '7200' }}
         run: |
           bash scripts/download-s3-wheels.sh \
-            "${{ steps.resolve-sha.outputs.sha }}" \
-            ./wheels \
+            "$WHEEL_SHA" \
+            ./pywheels \
             manylinux2014_x86_64
 
       - name: Upload artifact
         uses: ./.github/actions/upload-artifact
         with:
           name: wheels-manylinux_x86_64
-          path: ./wheels/*.whl
+          path: ./pywheels/*.whl
+          if-no-files-found: error
 
   serverless-system-tests-build-layer:
     runs-on: ubuntu-latest
