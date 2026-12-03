@@ -89,7 +89,9 @@ async def _asm_response(request: web.Request, path_params: dict) -> web.Response
         vk = header.split("=")
         if len(vk) == 2:
             response_headers[vk[0]] = vk[1]
-    return web.json_response(body, status=status, headers=response_headers)
+    # json_response rejects an explicit Content-Type header, so pass an override as content_type.
+    content_type = response_headers.pop("Content-Type", "application/json")
+    return web.json_response(body, status=status, headers=response_headers, content_type=content_type)
 
 
 async def asm(request: web.Request) -> web.Response:

@@ -142,7 +142,7 @@ class Timer:
     def timeout(self) -> None:
         raise NotImplementedError()
 
-    def _periodic(self):
+    def _periodic(self) -> object:
         self.timeout()
         return PERIODIC_STOP
 
