@@ -718,7 +718,8 @@ def test_remote_evaluator_loads_sdk_when_service_unregistered():
 
 def test_sdk_import_does_not_load_unsafe_stdlib_modules():
     """Importing the SDK may run on the Remote Config thread, where module cloning forbids importing
-    ``uuid``/``threading``-dependent stdlib modules (see AGENTS.md)."""
+    ``uuid``/``threading``-dependent stdlib modules (see AGENTS.md).
+    """
     result = _run_isolated(
         "import sys\n"
         "import ddtrace.auto\n"
@@ -731,3 +732,140 @@ def test_sdk_import_does_not_load_unsafe_stdlib_modules():
         "assert not bad, bad\n"
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_experiment_and_sdk_do_not_eagerly_import_third_party_evaluators(tmp_path):
+    """Importing LLMObs or checking native/function evaluators must not import deepeval or pydantic_evals."""
+    for pkg in ("deepeval", "pydantic_evals"):
+        pkg_dir = tmp_path / pkg
+        pkg_dir.mkdir()
+        (pkg_dir / "__init__.py").write_text(f"raise BaseException('unexpected eager import of {pkg}')\n")
+
+    result = _run_isolated(
+        f"import sys\n"
+        f"sys.path.insert(0, {str(tmp_path)!r})\n"
+        "from ddtrace.llmobs import BaseEvaluator, LLMObs\n"
+        "from ddtrace.llmobs._experiment import (\n"
+        "    _is_deep_eval_evaluator,\n"
+        "    _is_function_evaluator,\n"
+        "    _is_pydantic_evaluator,\n"
+        "    _is_pydantic_report_evaluator,\n"
+        ")\n"
+        "class MyEval(BaseEvaluator):\n"
+        "    def evaluate(self, context):\n"
+        "        return 1\n"
+        "def fn_eval(input_data, output_data, expected_output):\n"
+        "    return 1\n"
+        "ev = MyEval()\n"
+        "for candidate in (ev, fn_eval):\n"
+        "    assert _is_deep_eval_evaluator(candidate) is False\n"
+        "    assert _is_pydantic_evaluator(candidate) is False\n"
+        "    assert _is_pydantic_report_evaluator(candidate) is False\n"
+        "assert _is_function_evaluator(fn_eval) is True\n"
+        "assert _is_function_evaluator(ev) is False\n"
+        "assert 'deepeval' not in sys.modules\n"
+        "assert 'pydantic_evals' not in sys.modules\n"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_has_module_in_mro_matches_root_and_submodules():
+    from ddtrace.llmobs._experiment import _has_module_in_mro
+
+    class ExactRoot:
+        pass
+
+    ExactRoot.__module__ = "deepeval"
+
+    class SubModule:
+        pass
+
+    SubModule.__module__ = "deepeval.metrics"
+
+    class Derived(SubModule):
+        pass
+
+    Derived.__module__ = "user_app.evaluators"
+
+    class SiblingPrefix:
+        pass
+
+    SiblingPrefix.__module__ = "deepeval_extra.metrics"
+
+    assert _has_module_in_mro(ExactRoot(), "deepeval") is True
+    assert _has_module_in_mro(SubModule(), "deepeval") is True
+    assert _has_module_in_mro(Derived(), "deepeval") is True
+    assert _has_module_in_mro(SiblingPrefix(), "deepeval") is False
+    assert _has_module_in_mro(lambda: None, "deepeval") is False
+
+
+def test_third_party_evaluator_predicates_handle_import_error_and_lazy_import(tmp_path):
+    """When _has_module_in_mro matches, predicates lazily import or fall back to False on ImportError."""
+    # Case 1: module namespace matches in MRO, but target submodule raises ImportError.
+    for pkg in ("deepeval", "pydantic_evals"):
+        pkg_dir = tmp_path / pkg
+        pkg_dir.mkdir(exist_ok=True)
+        (pkg_dir / "__init__.py").write_text("")
+
+    result_import_error = _run_isolated(
+        f"import sys\n"
+        f"sys.path.insert(0, {str(tmp_path)!r})\n"
+        "from ddtrace.llmobs._experiment import (\n"
+        "    _is_deep_eval_evaluator,\n"
+        "    _is_pydantic_evaluator,\n"
+        "    _is_pydantic_report_evaluator,\n"
+        ")\n"
+        "class DeepEvalLike:\n"
+        "    pass\n"
+        "DeepEvalLike.__module__ = 'deepeval.custom'\n"
+        "class PydanticLike:\n"
+        "    pass\n"
+        "PydanticLike.__module__ = 'pydantic_evals.custom'\n"
+        "assert _is_deep_eval_evaluator(DeepEvalLike()) is False\n"
+        "assert _is_pydantic_evaluator(PydanticLike()) is False\n"
+        "assert _is_pydantic_report_evaluator(PydanticLike()) is False\n"
+    )
+    assert result_import_error.returncode == 0, result_import_error.stderr
+
+    # Case 2: _has_module_in_mro triggers lazy import of target submodule and returns True on match.
+    (tmp_path / "deepeval" / "metrics.py").write_text(
+        "class BaseMetric:\n    pass\nclass BaseConversationalMetric:\n    pass\n"
+    )
+    (tmp_path / "deepeval" / "custom.py").write_text("class Marker:\n    pass\n")
+    (tmp_path / "pydantic_evals" / "evaluators.py").write_text(
+        "class Evaluator:\n    pass\nclass ReportEvaluator:\n    pass\n"
+    )
+    (tmp_path / "pydantic_evals" / "custom.py").write_text("class Marker:\n    pass\n")
+
+    result_lazy_import = _run_isolated(
+        f"import sys\n"
+        f"sys.path.insert(0, {str(tmp_path)!r})\n"
+        "import deepeval.custom\n"
+        "import pydantic_evals.custom\n"
+        "from ddtrace.llmobs._experiment import (\n"
+        "    _is_deep_eval_evaluator,\n"
+        "    _is_pydantic_evaluator,\n"
+        "    _is_pydantic_report_evaluator,\n"
+        ")\n"
+        "assert 'deepeval.metrics' not in sys.modules\n"
+        "assert 'pydantic_evals.evaluators' not in sys.modules\n"
+        "assert _is_deep_eval_evaluator(deepeval.custom.Marker()) is False\n"
+        "assert 'deepeval.metrics' in sys.modules\n"
+        "assert _is_pydantic_evaluator(pydantic_evals.custom.Marker()) is False\n"
+        "assert 'pydantic_evals.evaluators' in sys.modules\n"
+        "sys.modules.pop('pydantic_evals.evaluators')\n"
+        "assert _is_pydantic_report_evaluator(pydantic_evals.custom.Marker()) is False\n"
+        "assert 'pydantic_evals.evaluators' in sys.modules\n"
+        "import deepeval.metrics\n"
+        "import pydantic_evals.evaluators\n"
+        "class MyMetric(deepeval.metrics.BaseMetric):\n"
+        "    pass\n"
+        "class MyEval(pydantic_evals.evaluators.Evaluator):\n"
+        "    pass\n"
+        "class MyReportEval(pydantic_evals.evaluators.ReportEvaluator):\n"
+        "    pass\n"
+        "assert _is_deep_eval_evaluator(MyMetric()) is True\n"
+        "assert _is_pydantic_evaluator(MyEval()) is True\n"
+        "assert _is_pydantic_report_evaluator(MyReportEval()) is True\n"
+    )
+    assert result_lazy_import.returncode == 0, result_lazy_import.stderr
