@@ -12,6 +12,7 @@ from unittest.mock import patch
 import httpx
 import litellm
 from litellm import Router
+from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.proxy import proxy_server
 import openai
@@ -1043,6 +1044,9 @@ async def test_sdk_guardrails_cached_chat_answer_under_another_claim_is_not_chec
         first_evaluations = len(evaluations)
         await _sdk_call("acompletion", caching=True)
         assert is_aiguard_context_active()
+        # Before Python 3.12, asyncio.wait_for can lose a cancel that arrives as its task ends, so the litellm
+        # logging worker would outlive the event loop teardown; let it finish its callbacks first.
+        await GLOBAL_LOGGING_WORKER.flush()
 
     assert len(openai_stub.requests) == 1
     assert ("litellm", "answer") not in evaluations[first_evaluations:]
