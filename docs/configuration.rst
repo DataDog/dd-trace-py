@@ -941,22 +941,21 @@ AI Guard
        integration must be enabled, as ``ddtrace-run`` does by default.
 
        A block raises ``ddtrace.aiguard.AIGuardAbortError``. It derives from ``BaseException``, so an
-       ``except Exception`` clause does not catch it, and LiteLLM does not retry or wrap it. When a chat
-       or text completion sets the ``guardrails`` argument of the LiteLLM SDK, the Datadog AI Guard
-       guardrail leaves the call to this integration, or to another AI Guard integration that makes the
-       call, for example LangChain. Each direction is then evaluated once, ``DD_AI_GUARD_BLOCK``
-       controls blocking, and the ``block`` option of the guardrail and the per-request ``block``
-       parameter do not apply. Requests of the LiteLLM proxy are left to the Datadog AI Guard guardrail.
+       ``except Exception`` clause does not catch it, and LiteLLM does not retry or wrap it. When an
+       asynchronous chat or text completion passes the Datadog AI Guard guardrail in the ``guardrails``
+       argument, the guardrail checks what it covers with its own settings, and this integration checks
+       the rest with the guardrail's ``block`` settings: the prompt of a text completion, a cached chat
+       answer, and an answer that another guardrail before it keeps from it. LiteLLM does not run the
+       guardrail for synchronous calls, so those follow ``DD_AI_GUARD_BLOCK``. Requests of the LiteLLM
+       proxy are left to the Datadog AI Guard guardrail.
 
        Set to ``False`` to disable this evaluation without a tracer version rollback. The Datadog AI
        Guard guardrail of the LiteLLM proxy does not change. The OpenAI integration then evaluates only
        the prompts of the chat requests that LiteLLM sends with the ``create`` method of the OpenAI SDK,
        for example OpenAI and Azure OpenAI chat before LiteLLM 1.108.1, and Azure OpenAI chat except
        o-series models from LiteLLM 1.108.1; also set ``DD_AI_GUARD_OPENAI_ENABLED=false`` to stop them.
-       From LiteLLM 1.108.1, OpenAI chat requests get no evaluation from the OpenAI integration. With
-       ``False``, the Datadog AI Guard guardrail evaluates the asynchronous LiteLLM SDK chat and text
-       completions that set the ``guardrails`` argument, with its ``block`` settings, unless another AI
-       Guard integration, for example LangChain, makes the call.
+       From LiteLLM 1.108.1, OpenAI chat requests get no evaluation from the OpenAI integration. The
+       Datadog AI Guard guardrail keeps checking the asynchronous calls that pass it in ``guardrails``.
 
    DD_AI_GUARD_MCP_ENABLED:
      type: Boolean
