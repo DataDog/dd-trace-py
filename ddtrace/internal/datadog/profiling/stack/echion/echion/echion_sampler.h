@@ -51,7 +51,8 @@ class EchionSampler
     // Greenlet maps
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr> greenlet_info_map_;
     std::unordered_map<GreenletInfo::ID, GreenletInfo::ID> greenlet_parent_map_;
-    std::unordered_map<uintptr_t, GreenletInfo::ID> greenlet_thread_map_;
+    // Native thread ID -> number of tracked greenlets owned by that thread
+    std::unordered_map<uintptr_t, size_t> greenlet_thread_map_;
     std::mutex greenlet_info_map_lock_;
 
     // Asyncio state. init_asyncio runs on Python threads, usually after the sampling thread has started.
@@ -206,7 +207,7 @@ class EchionSampler
 
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>& greenlet_info_map() { return greenlet_info_map_; }
     std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>& greenlet_parent_map() { return greenlet_parent_map_; }
-    std::unordered_map<uintptr_t, GreenletInfo::ID>& greenlet_thread_map() { return greenlet_thread_map_; }
+    std::unordered_map<uintptr_t, size_t>& greenlet_thread_map() { return greenlet_thread_map_; }
     std::mutex& greenlet_info_map_lock() { return greenlet_info_map_lock_; }
 
     PyObject* asyncio_scheduled_tasks() const { return asyncio_scheduled_tasks_.load(std::memory_order_relaxed); }
@@ -363,7 +364,7 @@ class EchionSampler
         new (&weak_task_link_map_) std::unordered_map<PyObject*, PyObject*>();
         new (&greenlet_info_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>();
         new (&greenlet_parent_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>();
-        new (&greenlet_thread_map_) std::unordered_map<uintptr_t, GreenletInfo::ID>();
+        new (&greenlet_thread_map_) std::unordered_map<uintptr_t, size_t>();
         new (&missing_link_children_) std::unordered_set<PyObject*>();
         new (&missing_weak_link_children_) std::unordered_set<PyObject*>();
 
