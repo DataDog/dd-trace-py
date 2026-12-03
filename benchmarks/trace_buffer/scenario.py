@@ -1,5 +1,6 @@
 import atexit
 from functools import cache
+import gc
 from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
 import os
@@ -112,9 +113,15 @@ class TraceBuffer(bm.Scenario):  # type: ignore[misc]
         batch_size = 256
         for offset in range(0, loops, batch_size):
             roots = [self._prepare_trace(tracer, struct_value) for _ in range(min(batch_size, loops - offset))]
-            start = time.perf_counter()
-            for root in roots:
-                root.finish()
-            elapsed += time.perf_counter() - start
+            # Collect and freeze the GC so a collection cannot land inside the timed finishes.
+            gc.collect()
+            gc.freeze()
+            try:
+                start = time.perf_counter()
+                for root in roots:
+                    root.finish()
+                elapsed += time.perf_counter() - start
+            finally:
+                gc.unfreeze()
         tracer.flush()  # type: ignore[no-untyped-call]
         return elapsed
