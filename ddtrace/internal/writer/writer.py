@@ -84,10 +84,6 @@ class _SpanWithContext(Protocol):
     def context(self) -> Context: ...
 
 
-class _SpanWithStructTags(Protocol):
-    def _encode_struct_tags(self) -> None: ...
-
-
 log = get_logger(__name__)
 
 LOG_ERR_INTERVAL = 60
@@ -1902,7 +1898,7 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
         # Encoding here rather than upstream covers every caller of write(), the aggregator and the
         # paths that write spans themselves.
         for span in spans:
-            cast("_SpanWithStructTags", span)._encode_struct_tags()
+            span._encode_struct_tags()
         buffer = self._buffer
         reason = buffer.write(spans, dd_origin)
         if reason is not None and reason.startswith("AlreadyClosed"):

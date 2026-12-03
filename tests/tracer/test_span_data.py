@@ -1119,6 +1119,14 @@ def test_encoded_struct_tags_start_empty_and_round_trip():
     assert span._get_encoded_struct_tags() == {"k": b"\x81\xa1v\x02", "j": b"\xc0"}
 
 
+def test_encode_struct_tags_on_a_native_span_is_a_no_op():
+    """The writer encodes every span it takes; a native span has no live struct tags to encode."""
+    span = SpanData(name="test")
+    span._set_encoded_struct_tag("k", b"\x01")
+    assert span._encode_struct_tags() is None
+    assert span._get_encoded_struct_tags() == {"k": b"\x01"}
+
+
 @pytest.mark.parametrize(
     "key,value",
     [

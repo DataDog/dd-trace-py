@@ -1112,6 +1112,11 @@ impl SpanData {
             .map(|(_, v)| PyBytes::new(py, v.as_ref()))
     }
 
+    /// Encode the live struct tags into this span, which the writer calls before it hands the span
+    /// to the Rust encoder. A native span holds no live struct tags, so there is nothing to do;
+    /// the Python `Span` overrides it.
+    fn _encode_struct_tags(&self) {}
+
     fn _has_encoded_struct_tags(&self) -> bool {
         !self.meta_struct.is_empty()
     }
