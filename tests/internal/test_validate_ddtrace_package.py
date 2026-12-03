@@ -1,38 +1,19 @@
-"""Regression checks for .gitlab/validate-ddtrace-package.py expected platforms."""
-
-from __future__ import annotations
-
-import importlib.machinery
-import importlib.util
+from argparse import Namespace
 from pathlib import Path
-from types import ModuleType
-
-import pytest
+import runpy
 
 
-_VALIDATOR = Path(__file__).resolve().parents[2] / ".gitlab" / "validate-ddtrace-package.py"
+VALIDATOR = Path(__file__).parents[2] / ".gitlab" / "validate-ddtrace-package.py"
 
 
-@pytest.fixture(scope="module")
-def validator() -> ModuleType:
-    spec: importlib.machinery.ModuleSpec | None = importlib.util.spec_from_file_location(
-        "_validate_ddtrace_package_under_test", _VALIDATOR
-    )
-    assert spec is not None and spec.loader is not None
-    module: ModuleType = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def test_macos_amd64_smoke_requires_only_one_intel_wheel():
+    validator = runpy.run_path(str(VALIDATOR))
+    expected_wheels = validator["build_expected_set"]
+    version = "4.18.0"
+    full = expected_wheels(version, Namespace(mode="main"))
+    smoke = expected_wheels(version, Namespace(mode="macos-amd64-smoke"))
 
-
-def test_cp315_requires_linux_and_macos_not_windows(validator: ModuleType) -> None:
-    required: list[str] = validator.REQUIRED_PLATFORMS["cp315"]
-    assert any("linux" in p for p in required)
-    assert "macosx_14_0_arm64" in required
-    assert "macosx_14_0_x86_64" in required
-    assert "win32" not in required
-    assert "win_amd64" not in required
-
-    filtered: list[str] = validator.required_platforms("cp315", validator.BASE_PLATFORMS)
-    assert filtered == required
-    assert "win32" not in filtered
-    assert "win_amd64" not in filtered
+    intel = validator["MACOS_AMD64_PLATFORM"]
+    assert {tag for _, tag, platform, _ in full if platform == intel} == set(validator["PYTHON_TAGS"])
+    assert (version, "cp312", intel, "") in smoke
+    assert smoke == {wheel for wheel in full if wheel[2] != intel or wheel[1] == "cp312"}

@@ -1,0 +1,29 @@
+variables:
+  MACOS_INTEL_WHEEL_PILOT: "true"
+
+# Use the existing build and its artifact dependencies with a single Intel wheel.
+"build macos amd64":
+  parallel:
+    matrix:
+      - PYTHON_VERSIONS: "3.12"
+
+"ddtrace package":
+  script:
+    - .gitlab/validate-ddtrace-package.py pywheels --mode=macos-amd64-smoke
+
+# The pilot and control can share a commit. Give the pilot its own wheel index.
+"upload all":
+  script:
+    - .gitlab/scripts/upload-wheels-to-s3.sh "${CI_PIPELINE_ID}"
+
+# The reduced wheel set is for the pilot pipeline's own index.
+"patch macos wheel versions":
+  rules:
+    - when: never
+"patch manylinux2014 wheel versions":
+  rules:
+    - when: never
+
+deploy_to_reliability_env:
+  rules:
+    - when: never

@@ -416,6 +416,25 @@ and smoke-tests the final wheel.
 Use the ``macOS wheel cache`` messages in the job trace to identify hits and
 misses and measure artifact download and restore time.
 
+Intel macOS Wheel Matrix Pilot
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use a branch under ``macos-intel-wheel-pilot/`` to measure the effect of requesting
+one Intel macOS runner. The package validator requires the CPython 3.12 Intel
+macOS wheel alongside the usual wheels for all other platforms and the source
+distribution. Tagged, scheduled, and nightly runs use the full matrix.
+
+The pilot publishes its wheel index under the pipeline ID. Use a control
+branch for private prerelease publishing and jobs that install from the commit
+SHA index, such as profiling correctness and deployment to the reliability
+environment.
+
+Compare runs from the same commit on pilot and control branches. Use Intel
+runner wait, build time, and elapsed time through ``ddtrace package`` to assess
+the matrix change. Total pipeline duration also reflects the pilot's smaller
+upload and skipped jobs. The control branch uses the same CI config outside
+the pilot prefix.
+
 Key Files
 ^^^^^^^^^
 

@@ -96,6 +96,11 @@ include:
   - local: ".gitlab/one-pipeline.locked.yml"
   - local: ".gitlab/services.yml" # Include early so others can use the definitions
   - local: ".gitlab/package.yml"
+  - local: ".gitlab/macos-intel-wheel-pilot.yml"
+    rules:
+      - if: '$CI_COMMIT_TAG || $CI_PIPELINE_SOURCE == "schedule" || $NIGHTLY_BUILD == "true"'
+        when: never
+      - if: '$CI_COMMIT_REF_NAME =~ /^macos-intel-wheel-pilot\/.+$/'
   - local: ".gitlab/third-party-wheels.yml"
   - local: ".gitlab/release.yml"
   - local: ".gitlab/testrunner.yml"
@@ -755,6 +760,9 @@ prof-correctness:
   timeout: 60m
   allow_failure: true
   rules:
+    # This workflow installs by commit SHA. The pilot publishes by pipeline ID.
+    - if: '$MACOS_INTEL_WHEEL_PILOT == "true"'
+      when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_COMMIT_REF_NAME == "main"
     # Bare rules:changes is true for web/API/tag pipelines; require a push.
