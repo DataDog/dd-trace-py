@@ -116,12 +116,19 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         class Holder:
             PATTERN = re.compile("h+")
             MATCHED = MATCHED
+            if True:
+                NESTED = re.compile("g+")
 
             def __init__(self):
                 self._rx = re.compile("u+")
 
             def check(self, value):
-                return self.PATTERN.fullmatch(value), self._rx.match(value)
+                return self.PATTERN.fullmatch(value), self._rx.match(value), self.NESTED.search(value)
+
+
+        @decorate(ANCHORED.search)
+        def wrapped(ANCHORED):
+            pass
 
 
         def use(value, other):
@@ -165,7 +172,8 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         [
             ("m+", 0, "finditer"),
             ("a+", 0, "fullmatch"),
-            ("a+", 0, "match"),
+            ("a+", 0, "search"),
+            ("g+", 0, "search"),
             ("s+", 0, "search"),
             ("b+", 0, "fullmatch"),
             ("b+", 0, "search"),

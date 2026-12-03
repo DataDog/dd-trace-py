@@ -20,12 +20,13 @@ Each regex is timed the way the code calls it: match, fullmatch or a single sear
 match of finditer for sub, findall, finditer and split. A sub, subn or split limited to one match
 is a single search, and a method given a constant endpos of at most 16 reads too little text to
 matter and is not timed. A compiled regex is timed with fullmatch when the code may call it with
-fullmatch (through its name, unless that name reads a binding local to another function, or, for a
-class or instance attribute, through any attribute of that name), plus the costliest other method
-it may be called with, and with finditer when it is used in a way the check cannot follow, since a
-compiled pattern can be passed anywhere. Calls that pass arguments with * or **, or whose
-pattern, flags or function name is bound in several ways, are listed as unresolved, and re.DEBUG
-is ignored. Regexes under a vendor or _vendor directory are third-party code and are skipped.
+fullmatch (through its name, unless a parameter or comprehension variable of that name shadows
+it, or, for a class or instance attribute, through any attribute of that name), plus the
+costliest other method it may be called with, and with finditer when it is used in a way the
+check cannot follow, since a compiled pattern can be passed anywhere. Calls that pass arguments
+with * or **, or whose pattern, flags or function name is bound in several ways, are listed as
+unresolved, and re.DEBUG is ignored. Regexes under a vendor or _vendor directory are third-party
+code and are skipped.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -181,7 +182,6 @@ class _Module:
         self.re_names = {"re"}
         self.from_re: dict[str, str] = {}
         self.assignments: dict[str, list[Optional[ast.expr]]] = {}
-        self._names: dict[ast.AST, tuple[set[str], set[str]]] = {}
         self._resolved: dict[str, Any] = {}
         self._resolving: set[str] = set()
         assigned: set[ast.AST] = set()
@@ -414,19 +414,13 @@ class _Module:
     def _uses(self, target: ast.expr) -> Optional[list[ast.AST]]:
         """The loads that may read what target binds, or None when the check cannot follow them.
 
-        A name load counts unless it reads a binding local to another function, lambda or
-        comprehension. A class or instance attribute can be read through any object, so every load
-        of an attribute with its name counts.
+        A name load counts unless a parameter or comprehension variable of that name shadows it. A
+        class or instance attribute can be read through any object, so every load of an attribute
+        with its name counts.
         """
         if isinstance(target, ast.Name):
-            binding = self._binding(target)
-            uses = _loads(
-                self.tree,
-                target.id,
-                lambda node: isinstance(node, ast.Name) and self._binding(node) in (binding, self.tree),
-            )
-            statement = self.parents.get(target)
-            if statement is not None and isinstance(self.parents.get(statement), ast.ClassDef):
+            uses = _loads(self.tree, target.id, lambda node: isinstance(node, ast.Name) and not self._shadowed(node))
+            if self._in_class_body(target):
                 uses += _loads(self.tree, target.id, lambda node: isinstance(node, ast.Attribute))
             return uses
         if isinstance(target, ast.Attribute):
@@ -434,10 +428,9 @@ class _Module:
         return None
 
     def _scope(self, node: ast.AST) -> ast.AST:
-        """The function, lambda or comprehension whose local names node sees, or the module.
+        """The function, lambda or comprehension that node is evaluated in, or the module.
 
-        Defaults, annotations and decorators belong to the enclosing scope. Class bodies are not
-        scopes here: what they bind is followed as attributes.
+        Defaults, annotations and decorators are evaluated around their function.
         """
         child, parent = node, self.parents.get(node)
         while parent is not None:
@@ -446,50 +439,35 @@ class _Module:
             child, parent = parent, self.parents.get(parent)
         return self.tree
 
-    def _binding(self, node: ast.Name) -> ast.AST:
-        """The function, lambda or comprehension whose local binding node's name refers to, or the module."""
+    def _shadowed(self, node: ast.Name) -> bool:
+        """Whether node reads a parameter or comprehension variable of a scope it is evaluated in."""
         scope = self._scope(node)
         while scope is not self.tree:
-            names, global_names = self._scope_names(scope)
-            if node.id in global_names:
-                return self.tree
-            if node.id in names:
-                return scope
+            if node.id in _parameters(scope):
+                return True
             scope = self._scope(scope)
-        return self.tree
+        return False
 
-    def _scope_names(self, scope: ast.AST) -> tuple[set[str], set[str]]:
-        """The names a scope binds itself, except global and nonlocal ones, and the names it declares global."""
-        if scope in self._names:
-            return self._names[scope]
-        names: set[str] = set()
-        declared: set[str] = set()
-        global_names: set[str] = set()
-        for node in ast.walk(scope):
-            if node is scope or self._scope(node) is not scope:
-                continue
-            if isinstance(node, ast.arg):
-                names.add(node.arg)
-            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                names.add(node.id)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                names.add(node.name)
-            elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                names.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ExceptHandler) and node.name:
-                names.add(node.name)
-            elif isinstance(node, (ast.Global, ast.Nonlocal)):
-                declared.update(node.names)
-                if isinstance(node, ast.Global):
-                    global_names.update(node.names)
-        self._names[scope] = (names - declared, global_names)
-        return self._names[scope]
+    def _in_class_body(self, node: ast.AST) -> bool:
+        parent = self.parents.get(node)
+        while parent is not None and not isinstance(parent, (ast.ClassDef, *SCOPES)):
+            parent = self.parents.get(parent)
+        return isinstance(parent, ast.ClassDef)
 
 
 def _loads(root: ast.AST, name: str, accept: Callable[[ast.AST], bool]) -> list[ast.AST]:
     return [
         n for n in ast.walk(root) if isinstance(getattr(n, "ctx", None), ast.Load) and _name_of(n) == name and accept(n)
     ]
+
+
+def _parameters(scope: ast.AST) -> set[str]:
+    if isinstance(scope, FUNCTIONS):
+        arguments = scope.args
+        parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
+        return {parameter.arg for parameter in parameters if parameter is not None}
+    generators: list[ast.comprehension] = getattr(scope, "generators", [])
+    return {node.id for generator in generators for node in ast.walk(generator.target) if isinstance(node, ast.Name)}
 
 
 def _stores(node: ast.AST, name: str) -> bool:
