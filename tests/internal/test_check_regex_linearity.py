@@ -53,13 +53,22 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         UNPACKED = re.compile("|".join(re.escape(old) for old, _ in PAIRS))
         METHOD = re.compile("{}+".format("f"))
         PERCENT = re.compile("%s+" % "g")
+        FLAGGED = re.compile("%s+" % re.I)
         TUPLE = re.compile("(%s)+" % ("j+",))
         LISTED = re.compile("(%s)+" % ["k+"])
         ALIASED = regex.compile("h+")
         IMPORTED = build("i+", IGNORECASE)
         COMPILED = [re.compile(p) for p in ("u+", "v+")]
+
+
+        class Patterns:
+            PREFIX = "o+"
+
+
+        CLASS_ATTRIBUTE = re.compile(Patterns.PREFIX)
         REBOUND = [p for p in ("t",)]
         for loop_pattern in ("w+", "z+"):
+            unused = [loop_pattern for loop_pattern in ("x",)]
             re.compile(loop_pattern)
         """,
     )
@@ -73,10 +82,12 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
             (r"\&|<", 0, "finditer"),
             ("f+", 0, "finditer"),
             ("g+", 0, "finditer"),
+            ("re.IGNORECASE+", 0, "finditer"),
             ("(j+)+", 0, "finditer"),
             ("(['k+'])+", 0, "finditer"),
             ("h+", 0, "finditer"),
             ("i+", re.I, "finditer"),
+            ("o+", 0, "finditer"),
             ("u+", 0, "finditer"),
             ("v+", 0, "finditer"),
             ("w+", 0, "finditer"),
@@ -111,6 +122,9 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         FILTERED = re.compile("q+")
         ENDED = re.compile("e+")
         LEXICAL = re.compile("x+")
+        DECORATED = re.compile("y+")
+        LIMIT = 8
+        ITERATED = re.compile("it+")
 
 
         class Holder:
@@ -126,17 +140,26 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
                 return self.PATTERN.fullmatch(value), self._rx.match(value), self.NESTED.search(value)
 
 
-        @decorate(ANCHORED.search)
-        def wrapped(ANCHORED):
+        @decorate(DECORATED.search)
+        def wrapped(DECORATED):
             pass
+
+
+        def rebound(value, PARAM=None):
+            PARAM = re.compile("w+")
+            LOCAL = re.compile("lo+")
+            LOCAL.search(value)
+            return PARAM.fullmatch(value)
 
 
         def use(value, other):
             ENDED.match(value, endpos=8)
+            re.compile("en+").match(value, endpos=options.LIMIT)
             re.compile("j+").match(value, 0, 4096)
             filter(lambda s, LEXICAL=LEXICAL: LEXICAL.search(s), value)
             [RENAMED.fullmatch(item) for RENAMED in other]
             Holder.PATTERN.search(value)
+            [ITERATED for ITERATED in ITERATED.split(value, 1)]
             other._rx.search(value)
             LEXICAL.fullmatch(value)
             other.RENAMED.fullmatch(value)
@@ -146,6 +169,10 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             re.sub("z+", "", value, 0)
             KEPT.fullmatch(value)
             other(KEPT)
+
+            class Local:
+                KEPT = KEPT
+
             RENAMED.search(value)
             BOUNDED.split(value, 1)
             re.sub("o+", "", value, count=1)
@@ -165,6 +192,8 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
 
         def unrelated(RENAMED, value, LEXICAL):
             RENAMED.fullmatch(value)
+            LOCAL = value
+            LOCAL.fullmatch(value)
         """,
     )
 
@@ -172,7 +201,12 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         [
             ("m+", 0, "finditer"),
             ("a+", 0, "fullmatch"),
-            ("a+", 0, "search"),
+            ("a+", 0, "match"),
+            ("y+", 0, "search"),
+            ("w+", 0, "fullmatch"),
+            ("lo+", 0, "search"),
+            ("en+", 0, "match"),
+            ("it+", 0, "search"),
             ("g+", 0, "search"),
             ("s+", 0, "search"),
             ("b+", 0, "fullmatch"),
@@ -207,6 +241,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         import re
         from os import sep as SEP
         from re import VERBOSE
+        import re as rx
 
         try:
             from regex import fullmatch
@@ -242,6 +277,16 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         EXPANDED = re.compile("g+", **{"flags": re.I})
         STARRED = re.search("y+", *REST)
         FALLBACK = fullmatch("w+", "x")
+        rx = None
+        ALIASED = rx.compile("q+")
+        CONSTANT = "c+"
+        ATTRIBUTE = re.compile(CONFIG.CONSTANT)
+        ITEMS = ["i+"]
+        ITEMS[0] = "j+"
+        SUBSCRIPTED = re.compile("|".join(ITEMS))
+        APPENDED = ["k+"]
+        APPENDED.append("l+")
+        GROWN = re.compile("|".join(APPENDED))
         for REASSIGNED in ("v+",):
             REASSIGNED = re.escape(REASSIGNED)
             re.compile(REASSIGNED)
@@ -258,10 +303,10 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     regexes, unresolved = _MODULE.collect_regexes(tmp_path, ["pkg"])
 
     assert regexes == []
-    calls = ("re.compile(", "re.search(", "fullmatch(")
+    calls = ("re.compile(", "rx.compile(", "re.search(", "fullmatch(")
     lines = [number for number, line in enumerate(source.splitlines(), 1) if any(call in line for call in calls)]
     assert unresolved == [f"pkg/dynamic.py:{number}" for number in lines]
-    assert len(lines) == 12
+    assert len(lines) == 16
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
