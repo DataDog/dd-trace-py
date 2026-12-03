@@ -939,7 +939,7 @@ integrations:
   tested_versions_by_dependency:
     redis:
       min: 4.6.0
-      max: 8.1.0
+      max: 8.2.0
 
 - integration_name: rediscluster
   is_external_package: true
@@ -1125,7 +1125,7 @@ integrations:
   tested_versions_by_dependency:
     vllm:
       min: 0.10.2
-      max: 0.33.0
+      max: 0.34.0
 
 - integration_name: webbrowser
   is_external_package: false
