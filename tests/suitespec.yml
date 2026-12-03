@@ -326,6 +326,7 @@ suites:
       - scripts/check_no_new_aidev_anchors.py
       - scripts/ddtest_jobs.py
       - scripts/gen_gitlab_config.py
+      - scripts/package_bump_summary.py
       - scripts/run-tests
       - scripts/supported_configurations.py
       - scripts/update-libddwaf-checksums.py
