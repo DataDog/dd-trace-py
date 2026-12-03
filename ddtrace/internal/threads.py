@@ -104,6 +104,9 @@ def local() -> _threading.local:
 # serialized, so at most one fork is in progress at any time.
 _forking = False
 _forking_lock = Lock()
+# Set by a caller that stopped the threads with _before_fork() and must keep them stopped across
+# any fork until it calls _after_fork_parent() itself.
+_restart_held = False
 
 
 class BoundMethod(t.Protocol):
@@ -290,9 +293,10 @@ class ThreadRestartTimer(PeriodicThread):
 
 @forksafe.register
 def _after_fork_child():
-    global _forking
+    global _forking, _restart_held
 
     _forking = False
+    _restart_held = False
 
     # Clean up child-ineligible workers now and remove them from the pending set.
     # A nested fork may promote the timer to the parent-side force policy, which must only apply
@@ -320,6 +324,9 @@ def _after_fork_child():
 @forksafe.register_after_parent
 def _after_fork_parent() -> None:
     global _forking
+
+    if _restart_held:
+        return
 
     _forking = False
 

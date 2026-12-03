@@ -282,6 +282,16 @@ impl TelemetryWorkerPy {
         Ok(())
     }
 
+    /// Make the next `SharedRuntime.after_fork_child()` drop this worker without running its
+    /// shutdown, so it sends no final flush or app-closing. Does nothing once the worker stopped.
+    fn disable_fork_restart(&self) {
+        let worker_handle = self.worker_handle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(wh) = worker_handle.as_ref() {
+            // The only error is AlreadyStopped, which leaves nothing to restart.
+            let _ = wh.set_fork_restart(false);
+        }
+    }
+
     /// Force a data flush without emitting any lifecycle event, and BLOCK until the
     /// worker has processed it — matching the old Python writer's synchronous
     /// `periodic(force_flush=True)`. The stats request sits behind the FlushData in the

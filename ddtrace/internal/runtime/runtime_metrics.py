@@ -22,10 +22,15 @@ from ddtrace.internal.threads import Lock
 from ddtrace.vendor.dogstatsd import DogStatsd
 from ddtrace.vendor.dogstatsd.base import ENTITY_ID_TAG_NAME
 
+from .. import forksafe
 from .. import periodic
+from .._runtime_id import get_runtime_id
+from .._runtime_id import on_runtime_identity_refresh
+from .._runtime_id import remove_runtime_identity_refresh
 from ..dogstatsd import get_dogstatsd_client
 from ..logger import get_logger
 from ..serverless import in_aws_lambda_microvm
+from ..serverless._microvm_lifecycle import sends_paused
 from . import gc_at_fork
 from .collector import ValueCollector
 from .constants import DEFAULT_RUNTIME_METRICS
@@ -61,6 +66,10 @@ class RuntimeCollectorsIterable(Generic[T]):
     def stop(self) -> None:
         for collector in self._collectors:
             collector.stop()
+
+    def reset(self) -> None:
+        for collector in self._collectors:
+            collector.reset()
 
     def __repr__(self) -> str:
         return f"{self.__class__.__name__}(enabled={self._enabled})"
@@ -197,11 +206,18 @@ class RuntimeWorker(periodic.PeriodicService):
         super().__init__(interval=interval)
         self.dogstatsd_url: Optional[str] = dogstatsd_url
         self._dogstatsd_client: DogStatsd = get_dogstatsd_client(self.dogstatsd_url or agent_config.dogstatsd_url)
+        # The runtime ID the collector baselines belong to. Read before RuntimeMetrics() seeds them, so
+        # a refresh that lands before the callback below is registered shows up as a mismatch in flush().
+        self._collectors_runtime_id: str = get_runtime_id()
         self._runtime_metrics: RuntimeMetrics = RuntimeMetrics()
         # A MicroVM /run transition rotates the runtime ID mid-process without a fork, so MicroVMs
-        # tagging runtime-id re-read their platform tags on every flush. Everyone else keeps a single
-        # identity for their lifetime and keeps the cached tags.
+        # tagging runtime-id re-read their platform tags on every flush and reseed the collector
+        # baselines, which would otherwise report activity from before the snapshot under the new ID.
+        # Everyone else keeps a single identity for their lifetime and keeps the cached tags.
         self._identity_refresh_enabled = in_aws_lambda_microvm() and config._runtime_metrics_runtime_id_enabled
+        if self._identity_refresh_enabled:
+            on_runtime_identity_refresh(self._reset_collectors)
+            forksafe.register(self._on_fork)
         if EXPERIMENTAL_FEATURES.RUNTIME_METRICS in config._experimental_features_enabled:
             # Enables sending runtime metrics as gauges (instead of distributions with a new metric name)
             self.send_metric = self._dogstatsd_client.gauge
@@ -270,9 +286,37 @@ class RuntimeWorker(periodic.PeriodicService):
     def stop(self, *args: Any, **kwargs: Any) -> None:
         super().stop(*args, **kwargs)
         self._runtime_metrics.stop()
+        if self._identity_refresh_enabled:
+            remove_runtime_identity_refresh(self._reset_collectors)
+            forksafe.unregister(self._on_fork)
+
+    def _on_fork(self) -> None:
+        # The collectors reseed in their own fork hooks, but forksafe skips a hook that raises, so
+        # reset here too rather than mark their baselines as the child's. Runs after the runtime ID's
+        # fork hook, so this reads the child's ID.
+        self._reset_collectors(get_runtime_id())
+
+    def _reset_collectors(self, runtime_id: str) -> None:
+        # The MicroVM pause stops this thread from /ready until the /run refresh has run its
+        # callbacks, so this never overlaps a flush.
+        self._runtime_metrics.reset()
+        # Only after reset() returns: a failed reset keeps the mismatch, so flush() retries it.
+        self._collectors_runtime_id = runtime_id
 
     def flush(self) -> None:
+        if sends_paused():
+            return
         if self._identity_refresh_enabled:
+            runtime_id = get_runtime_id()
+            if runtime_id != self._collectors_runtime_id:
+                # The refresh callback failed, or this worker was built during the refresh: the
+                # baselines predate this ID. A just-reset interval is too short to report, and a failed
+                # reset would report them, so skip this flush either way.
+                try:
+                    self._reset_collectors(runtime_id)
+                except Exception:
+                    log.debug("Failed to reset the runtime metric collectors", exc_info=True)
+                return
             # PlatformTagsV2 reads the current runtime ID, which a MicroVM /run refresh rotates.
             self._platform_tags = self._collect_platform_tags()
         self._flush_unlocked(self._runtime_metrics)

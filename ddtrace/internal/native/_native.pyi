@@ -209,6 +209,12 @@ class SharedRuntime:
     def after_fork_parent(self) -> None:
         """Resume the shared runtime in the parent process after forking."""
         ...
+    def hold_for_snapshot(self) -> None:
+        """Make after_fork_parent leave the runtime paused until release_snapshot_hold()."""
+        ...
+    def release_snapshot_hold(self) -> None:
+        """Let after_fork_parent restart the runtime again."""
+        ...
     def restart_pending(self) -> bool:
         """Return whether the runtime was inherited through a fork and not rebuilt yet."""
         ...
@@ -330,6 +336,13 @@ class TelemetryWorker:
         app-closing in the origin process during teardown. If stopping
         without app-closing is needed again, the behavior must be fixed in
         libdatadog first (TODO).
+        """
+        ...
+    def disable_fork_restart(self) -> None:
+        """Make the next SharedRuntime.after_fork_child() drop this worker without a shutdown.
+
+        The dropped worker sends no final flush and no app-closing. Does nothing once the worker
+        has stopped.
         """
         ...
     def flush(self) -> None:

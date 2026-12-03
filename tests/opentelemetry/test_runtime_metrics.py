@@ -345,6 +345,90 @@ def test_runtime_metrics_after_fork_with_an_application_reader():
 
 
 @requires_exporter
+@pytest.mark.subprocess
+def test_runtime_metrics_after_runtime_identity_refresh():
+    import time
+
+    from opentelemetry.metrics import set_meter_provider
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    from ddtrace.internal import runtime
+    from ddtrace.internal.runtime import otlp_runtime_metrics
+
+    reader = InMemoryMetricReader()
+    set_meter_provider(MeterProvider(metric_readers=[reader]))
+    otlp_runtime_metrics.start()
+
+    def points(name):
+        return [
+            dict(data_point.attributes)
+            for resource_metrics in reader.get_metrics_data().resource_metrics
+            for scope_metrics in resource_metrics.scope_metrics
+            for metric in scope_metrics.metrics
+            if metric.name == name
+            for data_point in metric.data.data_points
+        ]
+
+    def spin(seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            pass
+
+    old_runtime_id = runtime.get_runtime_id()
+    spin(0.05)
+    before = points("process.cpu.utilization")
+    assert [attributes["datadog.runtime_id"] for attributes in before] == [old_runtime_id]
+
+    runtime.refresh_identity()
+    new_runtime_id = runtime.get_runtime_id()
+    assert new_runtime_id != old_runtime_id
+
+    # Like a forked child, a clone restored from a snapshot does not measure the utilization from before the
+    # snapshot: the first collection only takes the sample.
+    assert points("process.cpu.utilization") == []
+    assert all(attributes["datadog.runtime_id"] == new_runtime_id for attributes in points("process.cpu.time"))
+
+    spin(0.05)
+    after = points("process.cpu.utilization")
+    assert [attributes["datadog.runtime_id"] for attributes in after] == [new_runtime_id]
+
+
+@requires_exporter
+@pytest.mark.subprocess
+def test_runtime_metrics_report_nothing_while_the_microvm_sends_are_paused():
+    from unittest import mock
+
+    from opentelemetry.metrics import set_meter_provider
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    from ddtrace.internal.runtime import otlp_runtime_metrics
+
+    reader = InMemoryMetricReader()
+    set_meter_provider(MeterProvider(metric_readers=[reader]))
+    otlp_runtime_metrics.start()
+
+    def runtime_metric_names():
+        data = reader.get_metrics_data()
+        return {
+            metric.name
+            for resource_metrics in (data.resource_metrics if data else [])
+            for scope_metrics in resource_metrics.scope_metrics
+            for metric in scope_metrics.metrics
+            if metric.data.data_points
+        }
+
+    assert {"cpython.gc.collections", "process.cpu.time", "process.memory.usage"} <= runtime_metric_names()
+
+    # The reader exports on its own thread, so the callbacks are what keeps the snapshot's runtime ID out of it.
+    with mock.patch.object(otlp_runtime_metrics, "sends_paused", return_value=True):
+        assert runtime_metric_names() == set()
+
+    assert "process.cpu.time" in runtime_metric_names()
+
+
+@requires_exporter
 @pytest.mark.subprocess(
     env=OTLP_RUNTIME_METRICS_ENV,
     err="Runtime metrics are sent to DogStatsD: use ddtrace-run or import ddtrace.auto to export them over OTLP.\n",

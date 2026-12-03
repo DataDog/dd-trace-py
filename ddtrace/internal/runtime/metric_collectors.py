@@ -90,6 +90,18 @@ class GCRuntimeMetricCollector(RuntimeMetricCollector):
             monitor.release()
             forksafe.unregister(self._reset_state)
 
+    def reset(self) -> None:
+        # A disabled collector has no monitor and may have no state to reseed, as in collect().
+        if not self.enabled:
+            return
+        # Reseed collections before clearing the pause window, as _on_modules_load() does: a
+        # collection between the two shows up as a collections delta without a pause, never as a
+        # pause without a collections delta.
+        self._reset_state()
+        monitor: Optional[GCPauseMonitor] = self._monitor
+        if monitor is not None:
+            monitor.reset()
+
     def collect_fn(self, keys: Optional[set[str]]) -> list[tuple[str, MetricValue]]:
         # Snapshot first so flush allocations are not attributed to this window,
         # and so stop() cannot None-out _monitor between the check and the call.
@@ -161,6 +173,11 @@ class NativeProcessMetricCollector(RuntimeMetricCollector):
         if self._forksafe_registered:
             self._forksafe_registered = False
             forksafe.unregister(self._reset_state)
+
+    def reset(self) -> None:
+        # A collector disabled by the smoke test may have a broken native.process_metrics().
+        if self.enabled:
+            self._reset_state()
 
     def _reset_state(self) -> None:
         # Seed the baselines from a fresh reading instead of zero, both here and on fork:

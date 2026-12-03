@@ -8,14 +8,16 @@ from ddtrace.internal._runtime_id import maybe_refresh_identity
 from ddtrace.internal._runtime_id import on_runtime_identity_refresh
 from ddtrace.internal.constants import WEB_REQUEST_STARTING_EVENT
 from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless._microvm_lifecycle import maybe_pause_for_snapshot
 
 
 # a global tracer instance with integration settings
 tracer = Tracer()
 core.root.set_item("tracer", tracer)
-# The single owner of the MicroVM /run wiring. Both registrations are idempotent.
+# The single owner of the MicroVM /ready and /run wiring. All registrations are idempotent.
 if in_aws_lambda_microvm():
     on_runtime_identity_refresh(tracer._refresh_runtime_identity)
+    core.on(WEB_REQUEST_STARTING_EVENT, maybe_pause_for_snapshot)
     core.on(WEB_REQUEST_STARTING_EVENT, maybe_refresh_identity)
 
 

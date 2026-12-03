@@ -1,0 +1,15 @@
+---
+fixes:
+  - |
+    aws_lambda: Fixes an issue where AWS Lambda MicroVM clones restored from the same snapshot
+    can send traces, stats, and telemetry collected before the snapshot, or report under the
+    snapshot's runtime ID. The tracer now pauses when the MicroVM reports ready and resumes with a
+    new runtime ID when it runs, without waiting for a trace send already in progress. If the
+    process forks while paused, the parent stays paused until the MicroVM runs, and the child
+    resumes sending at once under its own runtime ID. The tracer resumes when the MicroVM runs
+    even if pausing failed. The profiler stops uploading while paused and starts a new profile
+    when the MicroVM runs.
+  - |
+    runtime metrics: Fixes an issue where runtime metrics in an AWS Lambda MicroVM clone could
+    report CPU time, context switch, and garbage collection deltas that started before the
+    snapshot under the clone's new runtime ID.
