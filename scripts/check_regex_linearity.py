@@ -360,13 +360,20 @@ class _Module:
                 return "search"
         return _mode(function)
 
+    def _method_mode(self, node: ast.AST) -> Optional[str]:
+        """How to time a pattern node used as node.method(...) or passed as node.method, if it is."""
+        method = self.parents.get(node)
+        use = self.parents.get(method) if method is not None else None
+        if not isinstance(method, ast.Attribute) or method.attr not in PATTERN_METHODS or not isinstance(use, ast.Call):
+            return None
+        return self.mode(method.attr, use, method=True) if use.func is method else _mode(method.attr)
+
     def modes_of_compiled(self, call: ast.Call) -> set[str]:
         """The methods to time a compiled regex with: fullmatch when called, and the costliest other one."""
+        direct = self._method_mode(call)
+        if direct is not None:
+            return {direct}
         parent = self.parents.get(call)
-        caller = self.parents.get(parent) if parent is not None else None
-        if isinstance(parent, ast.Attribute) and isinstance(caller, ast.Call) and caller.func is parent:
-            if parent.attr in PATTERN_METHODS:
-                return {self.mode(parent.attr, caller, method=True)}
         name = None
         if isinstance(parent, ast.Assign) and len(parent.targets) == 1:
             name = _name_of(parent.targets[0])
@@ -378,12 +385,7 @@ class _Module:
         for node in ast.walk(self.tree):
             if _name_of(node) != name or not isinstance(getattr(node, "ctx", None), ast.Load):
                 continue
-            method = self.parents.get(node)
-            use = self.parents.get(method) if method is not None else None
-            if isinstance(method, ast.Attribute) and method.attr in PATTERN_METHODS and isinstance(use, ast.Call):
-                methods.add(self.mode(method.attr, use, method=True) if use.func is method else "finditer")
-            else:
-                methods.add("finditer")
+            methods.add(self._method_mode(node) or "finditer")
         if not methods:
             return {"finditer"}
         if methods <= ANCHORED_MODES:
@@ -484,6 +486,8 @@ def _collect_module(tree: ast.Module, path: str) -> tuple[list[Regex], list[str]
             continue
         function = module.re_function(node.func)
         if function is None:
+            if isinstance(node.func, ast.Name) and module.from_re.get(node.func.id) in RE_FUNCTIONS:
+                unresolved.append(f"{path}:{node.lineno}")
             continue
         keywords = {keyword.arg: keyword.value for keyword in node.keywords}
         expanded = None in keywords or any(isinstance(arg, ast.Starred) for arg in node.args)

@@ -107,9 +107,13 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         KEPT = re.compile("k+")
         RENAMED = re.compile("n+")
         BOUNDED = re.compile("t+")
+        FILTERED = re.compile("q+")
 
 
         def use(value, other):
+            filter(FILTERED.match, value)
+            filter(re.compile("l+").search, value)
+            re.sub("z+", "", value, 0)
             KEPT.fullmatch(value)
             other(KEPT)
             RENAMED.search(value)
@@ -147,6 +151,9 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             ("k+", 0, "fullmatch"),
             ("n+", 0, "finditer"),
             ("t+", 0, "search"),
+            ("q+", 0, "match"),
+            ("l+", 0, "search"),
+            ("z+", 0, "finditer"),
             ("o+", 0, "search"),
             ("d+", 0, "search"),
             ("c+", 0, "search"),
@@ -162,6 +169,11 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         import re
         from os import sep as SEP
         from re import VERBOSE
+
+        try:
+            from regex import fullmatch
+        except ImportError:
+            from re import fullmatch
 
         PATTERN = r"^[a-z]+"
         PATTERN += r"(\\w+\\s?)+$"
@@ -190,6 +202,8 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         VERBOSE = 0
         REBOUND = re.compile("e+", VERBOSE)
         EXPANDED = re.compile("g+", **{"flags": re.I})
+        STARRED = re.search("y+", *REST)
+        FALLBACK = fullmatch("w+", "x")
 
 
         def build(SHADOWED):
@@ -203,9 +217,10 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     regexes, unresolved = _MODULE.collect_regexes(tmp_path, ["pkg"])
 
     assert regexes == []
-    lines = [number for number, line in enumerate(source.splitlines(), 1) if "re.compile(" in line]
+    calls = ("re.compile(", "re.search(", "fullmatch(")
+    lines = [number for number, line in enumerate(source.splitlines(), 1) if any(call in line for call in calls)]
     assert unresolved == [f"pkg/dynamic.py:{number}" for number in lines]
-    assert len(lines) == 9
+    assert len(lines) == 11
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
