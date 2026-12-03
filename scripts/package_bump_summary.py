@@ -219,25 +219,25 @@ def render(
         latest, package_releases = change["latest_tested"], releases.get(change["package"], {})
         if not latest:
             continue
-        for version in sort_versions(package_releases):
-            published = package_releases[version]
-            age = now - published
-            # Compare versions, not dates: a backport released today (1.108.22 after 1.111.1) is not newer.
-            if (
-                age < dt.timedelta(days=COOLDOWN_DAYS)
-                and version_key(version) > version_key(latest)
-                and not is_prerelease(version)
-            ):
-                cooldown_rows.append(
-                    [
-                        safe(change["package"]),
-                        safe(change["integration"]),
-                        safe(latest),
-                        safe(version),
-                        published.date().isoformat(),
-                        str(age.days),
-                    ]
-                )
+        # Compare versions, not dates: a backport released today (1.108.22 after 1.111.1) is not newer.
+        skipped = [
+            version
+            for version in sort_versions(package_releases)
+            if now - package_releases[version] < dt.timedelta(days=COOLDOWN_DAYS)
+            and version_key(version) > version_key(latest)
+            and not is_prerelease(version)
+        ]
+        if skipped:
+            # One row per package, with every skipped version in it.
+            cooldown_rows.append(
+                [
+                    safe(change["package"]),
+                    safe(change["integration"]),
+                    safe(latest),
+                    versions_cell(skipped),
+                    date_cell(package_releases, skipped),
+                ]
+            )
     if cooldown_rows:
         lines += [
             "## Package Version Cooldown Report",
@@ -246,9 +246,7 @@ def render(
             "A later nightly run picks them up once the cooldown has passed.",
             "",
         ]
-        lines += table(
-            ["Package", "Integration", "Version Kept", "Ignored Version", "Published", "Age (days)"], cooldown_rows
-        )
+        lines += table(["Package", "Integration", "Version Kept", "Skipped Versions", "Published"], cooldown_rows)
         lines.append("")
 
     if dropped:
