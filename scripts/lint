@@ -146,7 +146,7 @@ case "$cmd" in
 
   # --- ast-grep ---
   sg)
-    uv_lint ast-grep scan "${@:-.}"
+    uv_lint ast-grep scan --error=unused-suppression "${@:-.}"
     ;;
   sg-test)
     uv_lint ast-grep test "$@"

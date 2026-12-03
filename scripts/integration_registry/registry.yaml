@@ -429,7 +429,7 @@ integrations:
   tested_versions_by_dependency:
     fastapi:
       min: 0.64.0
-      max: 0.162.0
+      max: 0.165.0
 
 - integration_name: flask
   is_external_package: true
@@ -939,7 +939,7 @@ integrations:
   tested_versions_by_dependency:
     redis:
       min: 4.6.0
-      max: 8.1.0
+      max: 8.2.0
 
 - integration_name: rediscluster
   is_external_package: true
