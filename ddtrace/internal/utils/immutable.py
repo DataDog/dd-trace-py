@@ -50,3 +50,20 @@ def matches_snapshot(snapshot: Any, value: Any) -> bool:
         except OverflowError:
             return False
     return type(snapshot) is type(value) and snapshot == value
+
+
+def clone_json(value: Any) -> Any:
+    """Copy portable JSON data without changing numeric values in JavaScript."""
+    if value is None or type(value) in (str, bool):
+        return value
+    if type(value) in (int, float):
+        try:
+            if math.isfinite(value) and (type(value) is not int or int(float(value)) == value):
+                return value
+        except OverflowError:
+            pass
+    if type(value) is list:
+        return [clone_json(child) for child in value]
+    if type(value) is dict and all(type(key) is str for key in value):
+        return {key: clone_json(child) for key, child in value.items()}
+    raise ValueError("Expected plain JSON data")

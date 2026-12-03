@@ -1,0 +1,4 @@
+features:
+  - |
+    openfeature: Adds standalone client precomputed configuration fetching with
+    context binding, target-client fingerprint support, filtering, and bounded requests.
