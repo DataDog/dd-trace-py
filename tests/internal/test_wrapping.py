@@ -24,6 +24,7 @@ from ddtrace.internal.wrapping import wrap
 from ddtrace.internal.wrapping.context import LazyWrappingContext
 from ddtrace.internal.wrapping.context import WrappingContext
 from ddtrace.internal.wrapping.context import _UniversalWrappingContext
+from ddtrace.internal.wrapping.context import wrapping_context_for
 
 
 def assert_stack(expected):
@@ -1033,13 +1034,25 @@ def test_lazy_wrapping_context_under_outer_layer_runs_outer_once():
     def f(a):
         return a
 
-    LazyWrappingContext(f).wrap()
+    lazy = LazyWrappingContext(f)
+    lazy.wrap()
     wrap(f, outer)
 
     assert f(1) == 1
     assert calls == [(1,)]
     assert f(2) == 2
     assert calls == [(1,), (2,)]
+
+    if not is_at_least_py(3, 15):
+        # The first call replaced the lazy layer with the context wrapping, which
+        # must be reflected in the registry of the wrapped function.
+        assert not LazyWrappingContext.is_wrapped(f)
+        assert _UniversalWrappingContext.extract(f).is_registered(lazy)
+        lazy.unwrap()
+        uwc = wrapping_context_for(f)
+        assert uwc is None or not uwc.is_registered(lazy)
+        assert f(3) == 3
+        assert calls == [(1,), (2,), (3,)]
 
 
 def test_wrapper_equality_may_use_wrapping():
