@@ -5,6 +5,10 @@ from types import SimpleNamespace
 import pytest
 
 import ddtrace._error_attribution as attribution
+from ddtrace.internal.settings import appsec_telemetry
+from ddtrace.internal.settings._agent import config as agent_config
+from ddtrace.internal.settings.process_tags import process_tags_config
+import ddtrace.internal.telemetry as telemetry
 from ddtrace.internal.telemetry import inputs
 from ddtrace.internal.utils.version import version as product_version
 from ddtrace.version import __version__
@@ -16,7 +20,7 @@ _DDTRACE_ROOT = Path(attribution.__file__).parent
 @pytest.fixture
 def unresolved(monkeypatch):
     monkeypatch.setattr(inputs, "_library_provider", None)
-    monkeypatch.setattr(inputs, "_attribution", None)
+    monkeypatch.setattr(inputs, "_provider", None)
 
 
 def _candidate(name, version):
@@ -87,7 +91,7 @@ def test_importing_ddtrace_resolves_no_identity():
     from ddtrace.internal.telemetry import inputs
 
     assert inputs._library_provider is None
-    assert inputs._attribution is None
+    assert inputs._provider is None
     assert "ddtrace._error_attribution" not in sys.modules
 
 
@@ -162,3 +166,105 @@ def test_ddtrace_names_the_integration_of_its_paths(filename, expected):
     path = _DDTRACE_ROOT / filename
     assert attribution.integration_of(str(path)) == expected
     assert attribution.integration_of(path.as_posix().replace("/", "\\")) == expected
+
+
+def _provided(provider):
+    """The library entry point, declaring provider."""
+    entry_point, distribution = _candidate("ddtrace", "1.0.0")
+    entry_point.load = lambda: provider
+    return lambda group: [(entry_point, distribution)]
+
+
+def test_ddtrace_provides_the_appsec_settings(unresolved):
+    assert inputs.get_configurations() == (appsec_telemetry.config,)
+    assert attribution.dependency_metadata_enabled is appsec_telemetry.dependency_metadata_enabled
+    assert attribution.endpoint_collection_enabled is appsec_telemetry.endpoint_collection_enabled
+    assert attribution.endpoint_collection_limit is appsec_telemetry.endpoint_collection_limit
+
+
+def test_the_provider_loads_once_for_attribution_and_settings(unresolved, monkeypatch):
+    loaded = []
+    provider = SimpleNamespace(endpoint_collection_limit=lambda: 7)
+    entry_point, distribution = _candidate("ddtrace", "1.0.0")
+    entry_point.load = lambda: loaded.append(provider) or provider
+    monkeypatch.setattr(inputs, "first_party_entry_points", lambda group: [(entry_point, distribution)])
+
+    assert inputs.endpoint_collection_limit() == 7
+    assert not inputs.is_library_code(str(_DDTRACE_ROOT / "x.py"))
+    assert inputs.dependency_metadata_enabled() is False
+
+    assert loaded == [provider]
+
+
+def test_a_hook_the_provider_does_not_define_keeps_its_default(unresolved, monkeypatch):
+    provider = SimpleNamespace(is_library_code=lambda filename: True, dependency_metadata_enabled=lambda: 1)
+    monkeypatch.setattr(inputs, "first_party_entry_points", _provided(provider))
+
+    assert inputs.is_library_code("anything.py")
+    assert inputs.get_integration("anything.py") is None
+    assert inputs.dependency_metadata_enabled() is True
+    assert inputs.get_configurations() == ()
+    assert inputs.endpoint_collection_enabled() is True
+    assert inputs.endpoint_collection_limit() == inputs.DEFAULT_ENDPOINT_COLLECTION_LIMIT
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        lambda group: [],
+        lambda group: [_candidate("ddtrace", None)],
+        _provided(SimpleNamespace()),
+        lambda group: 1 / 0,
+    ],
+    ids=["no-provider", "invalid-metadata", "no-hooks", "failing-lookup"],
+)
+def test_without_the_appsec_hooks_the_defaults_apply(unresolved, monkeypatch, lookup):
+    monkeypatch.setattr(inputs, "first_party_entry_points", lookup)
+    defaults = appsec_telemetry.AppSecTelemetryConfig({})
+
+    assert inputs.get_configurations() == ()
+    assert inputs.dependency_metadata_enabled() is False
+    assert inputs.endpoint_collection_enabled() is defaults.ENDPOINT_COLLECTION_ENABLED is True
+    assert inputs.endpoint_collection_limit() == defaults.ENDPOINT_COLLECTION_LIMIT == 300
+
+
+def test_a_provider_that_fails_to_load_leaves_the_defaults(unresolved, monkeypatch):
+    entry_point, distribution = _candidate("ddtrace", "1.0.0")
+    entry_point.load = lambda: 1 / 0
+    monkeypatch.setattr(inputs, "first_party_entry_points", lambda group: [(entry_point, distribution)])
+
+    assert inputs.get_configurations() == ()
+    assert inputs.dependency_metadata_enabled() is False
+    assert inputs.endpoint_collection_limit() == inputs.DEFAULT_ENDPOINT_COLLECTION_LIMIT
+
+
+def test_the_appsec_settings_are_read_on_each_use(monkeypatch):
+    monkeypatch.setattr(appsec_telemetry.config, "SCA_ENABLED", True)
+    monkeypatch.setattr(appsec_telemetry.config, "ENDPOINT_COLLECTION_ENABLED", False)
+    monkeypatch.setattr(appsec_telemetry.config, "ENDPOINT_COLLECTION_LIMIT", 42)
+    assert inputs.dependency_metadata_enabled() is True
+    assert inputs.endpoint_collection_enabled() is False
+    assert inputs.endpoint_collection_limit() == 42
+
+    monkeypatch.setattr(appsec_telemetry.config, "SCA_ENABLED", None)
+    assert inputs.dependency_metadata_enabled() is False
+
+
+def test_the_provided_configurations_are_reported_first(monkeypatch):
+    reported = []
+    monkeypatch.setattr(telemetry, "report_configuration", reported.append)
+
+    telemetry._report_initial_configurations()
+
+    assert reported == [appsec_telemetry.config, agent_config, process_tags_config]
+
+
+def test_disabled_telemetry_reports_no_initial_configuration(monkeypatch):
+    monkeypatch.setattr(telemetry, "telemetry_enabled", False)
+    monkeypatch.setattr(telemetry, "get_configurations", lambda: pytest.fail("provider loaded"))
+    reported = []
+    monkeypatch.setattr(telemetry, "report_configuration", reported.append)
+
+    telemetry._report_initial_configurations()
+
+    assert reported == []
