@@ -194,6 +194,13 @@ def test_reports_a_regex_ending_with_a_negated_class() -> None:
     assert finding.growth.startswith("polynomial")
 
 
+@pytest.mark.parametrize(
+    ("pattern", "flags", "ending"), [(r"[^,\n]+$", re.M, ","), (r"(?m)[^\r\n]+$", 0, "\r"), (r"[^§]+$", 0, "§")]
+)
+def test_ends_attacks_with_a_character_the_final_class_excludes(pattern: str, flags: int, ending: str) -> None:
+    assert ending in _MODULE._Analysis(_MODULE.Regex("x.py", 1, pattern, flags, "search")).suffixes
+
+
 def test_builds_attacks_from_unusual_literals() -> None:
     analysis = _MODULE._Analysis(_MODULE.Regex("x.py", 1, "«(x+)+y", 0, "search"))
 

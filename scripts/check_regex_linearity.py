@@ -484,8 +484,9 @@ class _Analysis:
     repeat, the text matched between two repeats alone or followed by a literal from elsewhere in
     the pattern, and the pattern's characters. Suffixes are fixed failing endings, plus one
     character of each class that none of those endings belongs to, so that a final negated class
-    such as [^.]+$ can still fail. Characters are represented by one per class of characters that
-    every character set of the pattern treats alike.
+    such as [^.]+$ can still fail. A newline doesn't count, since $ accepts one before it.
+    Characters are represented by one per class of characters that every character set of the
+    pattern treats alike, drawn from a fixed alphabet and the pattern's own characters.
     """
 
     def __init__(self, regex: Regex) -> None:
@@ -494,6 +495,7 @@ class _Analysis:
         self.tree = sre_parse.parse(pattern, regex.flags)
         self._members: dict[tuple[str, int], frozenset[str]] = {}
         self.literals: list[str] = []
+        self._set_chars: list[str] = []
         self.repeats: list[tuple[Any, int, str, str]] = []
         self.segments: list[str] = []
         self.openers: list[str] = []
@@ -502,20 +504,33 @@ class _Analysis:
         self._collect_single(self.tree, flags)
         sets = list(self._members.values())
         signatures: dict[tuple[bool, ...], str] = {}
+        endings: dict[tuple[bool, ...], str] = {}
         for char in self._alphabet():
-            signatures.setdefault(tuple(char in members for members in sets), char)
+            signature = tuple(char in members for members in sets)
+            signatures.setdefault(signature, char)
+            if char != "\n":
+                endings.setdefault(signature, char)
         self.representatives = list(signatures.values())
-        covered = {tuple(c in members for members in sets) for c in SUFFIXES if len(c) == 1}
-        self.suffixes = list(SUFFIXES) + [c for s, c in signatures.items() if s not in covered]
+        covered = {tuple(c in members for members in sets) for c in SUFFIXES if len(c) == 1 and c != "\n"}
+        self.suffixes = list(SUFFIXES) + [c for s, c in endings.items() if s not in covered]
         self._collect_repeats(self.tree, flags, "")
 
     def _alphabet(self) -> list[str]:
-        return [c for c in dict.fromkeys(self.literals + list(ALPHABET)) if not self.is_bytes or ord(c) < 256]
+        chars = self.literals + list(ALPHABET) + self._set_chars
+        return [c for c in dict.fromkeys(chars) if not self.is_bytes or ord(c) < 256]
 
     def _collect_literals(self, pattern: Any) -> None:
         for op, av in pattern:
             if op is _c.LITERAL:
                 self.literals.append(chr(av))
+            elif op is _c.NOT_LITERAL:
+                self._set_chars.append(chr(av))
+            elif op is _c.IN:
+                for item_op, item_av in av:
+                    if item_op is _c.LITERAL:
+                        self._set_chars.append(chr(item_av))
+                    elif item_op is _c.RANGE:
+                        self._set_chars += [chr(item_av[0]), chr(item_av[1])]
             for child, _ in _children(op, av, 0):
                 self._collect_literals(child)
 
