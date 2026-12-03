@@ -5,7 +5,9 @@ import gc
 import inspect
 import os
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import sys
 import threading
 from tracemalloc import Statistic
@@ -23,6 +25,7 @@ from ddtrace.internal.settings.profiling import ProfilingConfig
 from ddtrace.internal.settings.profiling import _derive_default_heap_sample_size  # type: ignore[attr-defined]
 from ddtrace.profiling.collector import memalloc
 from tests.profiling.collector import pprof_utils
+from tests.subprocesstest import PythonProcess
 
 
 if TYPE_CHECKING:
@@ -956,6 +959,64 @@ def test_memalloc_ignores_internal_utf8_conversion_errors() -> None:
         _allocate_with_lone_surrogate_filename()
     finally:
         _memalloc.stop()
+
+
+_OPERATOR_NEW_FAILURE_SHIM_SOURCE = """
+#include <cstdlib>
+#include <new>
+
+static bool operator_new_fails = false;
+static int operator_new_failures = 0;
+
+extern "C" void set_operator_new_fails(int fails) { operator_new_fails = fails != 0; }
+extern "C" int get_operator_new_failures() { return operator_new_failures; }
+
+void* operator new(std::size_t size)
+{
+    if (operator_new_fails) {
+        ++operator_new_failures;
+        throw std::bad_alloc();
+    }
+    if (void* ptr = std::malloc(size == 0 ? 1 : size)) {
+        return ptr;
+    }
+    throw std::bad_alloc();
+}
+"""
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="LD_PRELOAD operator new shim is Linux only")
+@pytest.mark.skipif(not shutil.which("g++"), reason="g++ required to compile the operator new shim")
+def test_memalloc_survives_bad_alloc_in_allocator_hook(tmp_path: Path, python_process: PythonProcess) -> None:
+    source = tmp_path / "operator_new_shim.cpp"
+    shim = tmp_path / "operator_new_shim.so"
+    source.write_text(_OPERATOR_NEW_FAILURE_SHIM_SOURCE)
+    compiled = subprocess.run(
+        ["g++", "-shared", "-fPIC", "-O1", "-o", str(shim), str(source)], capture_output=True, text=True, timeout=120
+    )
+    if compiled.returncode != 0:
+        pytest.fail(f"Could not compile the operator new shim: {compiled.stderr}")
+
+    code = """
+import ctypes
+import os
+
+from ddtrace.profiling.collector import _memalloc
+
+shim = ctypes.CDLL(os.environ["LD_PRELOAD"])
+_memalloc.start(64, 1, False)
+shim.set_operator_new_fails(1)
+objects = [object() for _ in range(100)]
+shim.set_operator_new_fails(0)
+_memalloc.stop()
+print(shim.get_operator_new_failures(), len(objects))
+"""
+    result = python_process(code, env={**os.environ, "LD_PRELOAD": str(shim)})
+
+    result.check_returncode()
+    failures, allocated = map(int, result.stdout.split())
+    assert failures > 0, "The heap tracker never called operator new while it was failing"
+    assert allocated == 100
 
 
 def test_memory_collector_allocation_during_shutdown() -> None:

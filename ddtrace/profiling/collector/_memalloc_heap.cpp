@@ -300,7 +300,8 @@ heap_tracker_t::export_heap_no_cpython()
         tb->sample.export_sample();
     }
 
-    auto& stats = Datadog::Sample::profile_borrow().stats();
+    auto borrow = Datadog::Sample::profile_borrow();
+    auto& stats = borrow.stats();
     stats.set_heap_tracker_size(allocs_m.size());
     stats.set_heap_tracker_cap_drops(cap_drops);
 }
@@ -425,37 +426,55 @@ memalloc_heap_track_invokes_cpython(uint16_t max_nframe, void* ptr, size_t size,
         return;
     }
 
-    auto tb = heap_tracker_t::instance->pool_get_with_alloc_data_invokes_cpython(
-      size, allocated_memory_val, max_nframe, domain);
+    std::unique_ptr<traceback_t> tb;
+    // An exception unwinding into CPython's allocator frames would call std::terminate.
+    // Drop the sample instead; the allocation itself has already succeeded.
+    try {
+        tb = heap_tracker_t::instance->pool_get_with_alloc_data_invokes_cpython(
+          size, allocated_memory_val, max_nframe, domain);
 
-    // Stamp the birth time once. it persists across all future export_sample() calls.
-    tb->birth_ns = Datadog::get_monotonic_ns();
-    tb->sample.push_monotonic_ns(tb->birth_ns);
+        // Stamp the birth time once. it persists across all future export_sample() calls.
+        tb->birth_ns = Datadog::get_monotonic_ns();
+        tb->sample.push_monotonic_ns(tb->birth_ns);
 
-    // Export allocation sample right away to avoid holding it
-    tb->sample.export_sample();
-    // Reset the allocation data, keep heap data for tracking
-    tb->sample.reset_alloc();
-    // pool_get_with_alloc_data_invokes_cpython() creates sample with allocation data only (no heap data)
-    // to avoid double-pushing allocation data, we manually push heap data here.
-    // Use the weighted size (allocated_memory_val) so the heap profile accounts
-    // for sampling, matching the tcmalloc/Go pprof approach: each sampled live
-    // allocation represents ~R bytes of heap, not just its own raw size.
-    //
-    // For heap-live-samples, use the Horvitz-Thompson estimator: w = 1 / (1 - exp(-S/R))
-    // where S is the allocation size and R is the sampling interval.
-    // This is the inverse of the probability that a contiguous region of S bytes
-    // contains at least one Poisson sample point. Each sampled allocation of size S
-    // represents w real allocations of that size in the population.
-    double s = static_cast<double>(size > 0 ? size : 1);
-    double r = static_cast<double>(heap_tracker_t::instance->get_sample_size());
-    double p = 1.0 - std::exp(-s / r);
-    int64_t heap_count = static_cast<int64_t>(1.0 / p);
-    tb->sample.push_heap(static_cast<int64_t>(allocated_memory_val), heap_count);
+        // Export allocation sample right away to avoid holding it
+        tb->sample.export_sample();
+        // Reset the allocation data, keep heap data for tracking
+        tb->sample.reset_alloc();
+        // pool_get_with_alloc_data_invokes_cpython() creates sample with allocation data only (no heap data)
+        // to avoid double-pushing allocation data, we manually push heap data here.
+        // Use the weighted size (allocated_memory_val) so the heap profile accounts
+        // for sampling, matching the tcmalloc/Go pprof approach: each sampled live
+        // allocation represents ~R bytes of heap, not just its own raw size.
+        //
+        // For heap-live-samples, use the Horvitz-Thompson estimator: w = 1 / (1 - exp(-S/R))
+        // where S is the allocation size and R is the sampling interval.
+        // This is the inverse of the probability that a contiguous region of S bytes
+        // contains at least one Poisson sample point. Each sampled allocation of size S
+        // represents w real allocations of that size in the population.
+        double s = static_cast<double>(size > 0 ? size : 1);
+        double r = static_cast<double>(heap_tracker_t::instance->get_sample_size());
+        double p = 1.0 - std::exp(-s / r);
+        int64_t heap_count = static_cast<int64_t>(1.0 / p);
+        tb->sample.push_heap(static_cast<int64_t>(allocated_memory_val), heap_count);
+    } catch (...) {
+        return;
+    }
 
     // Check that instance is still valid after GIL release in constructor
     if (heap_tracker_t::instance) {
+#if defined(NDEBUG) && !defined(DONT_COMPILE_ABSEIL)
+        // Not caught: absl's raw_hash_set resize is not exception-safe, so catching a
+        // bad_alloc from the insert would leave allocs_m corrupted.
         heap_tracker_t::instance->add_sample_no_cpython(ptr, std::move(tb));
+#else
+        // std::unordered_map allocates a node on every insert, and a failed insert
+        // leaves the map unchanged, so the sample can be dropped safely.
+        try {
+            heap_tracker_t::instance->add_sample_no_cpython(ptr, std::move(tb));
+        } catch (...) {
+        }
+#endif // defined(NDEBUG) && !defined(DONT_COMPILE_ABSEIL)
     }
     // If instance is gone, tb's unique_ptr automatically deletes the traceback
 }
