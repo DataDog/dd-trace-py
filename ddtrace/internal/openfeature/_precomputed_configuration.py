@@ -36,6 +36,10 @@ _TYPES = {
 }
 
 
+def encode_precomputed_flag_key(key: str, salt: bytes) -> str:
+    return hashlib.sha256(_DOMAIN + salt + key.encode("utf-8")).hexdigest()
+
+
 def _finite_number(value: Any) -> bool:
     try:
         return type(value) in (int, float) and math.isfinite(value)
@@ -65,7 +69,7 @@ class PrecomputedConfiguration:
         if self._salt is None:
             return key
         try:
-            return hashlib.sha256(_DOMAIN + self._salt + key.encode("utf-8")).hexdigest()
+            return encode_precomputed_flag_key(key, self._salt)
         except UnicodeError:
             return None
 

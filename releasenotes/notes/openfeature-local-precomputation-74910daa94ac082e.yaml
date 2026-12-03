@@ -1,0 +1,7 @@
+features:
+  - |
+    openfeature: Adds local conversion of rules into context-bound precomputed
+    assignments, with key-pattern selection and diagnostics for omitted flags,
+    without emitting tracking events.
+    Output uses plaintext keys by default; pass ``client_fingerprint`` from a
+    supported target client to enable hashed keys.
