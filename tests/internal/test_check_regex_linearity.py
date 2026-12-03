@@ -195,7 +195,14 @@ def test_reports_a_regex_ending_with_a_negated_class() -> None:
 
 
 @pytest.mark.parametrize(
-    ("pattern", "flags", "ending"), [(r"[^,\n]+$", re.M, ","), (r"(?m)[^\r\n]+$", 0, "\r"), (r"[^§]+$", 0, "§")]
+    ("pattern", "flags", "ending"),
+    [
+        (r"[^,\n]+$", re.M, ","),
+        (r"(?m)[^\r\n]+$", 0, "\r"),
+        (r"[^§]+$", 0, "§"),
+        (r"[^§¶]+$", 0, "§"),
+        (r"[^Ѐ-ӿ]+$", 0, "Ѐ"),
+    ],
 )
 def test_ends_attacks_with_a_character_the_final_class_excludes(pattern: str, flags: int, ending: str) -> None:
     assert ending in _MODULE._Analysis(_MODULE.Regex("x.py", 1, pattern, flags, "search")).suffixes
