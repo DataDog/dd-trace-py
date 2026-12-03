@@ -179,6 +179,8 @@ def test_asyncio_eager_task_step_edges_are_sampled_once() -> None:
     env={
         "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_asyncio_eager_task_recursive",
         "_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0",
+        # Room for every nested worker's frames.
+        "DD_PROFILING_MAX_FRAMES": "256",
     },
     err=None,
 )
@@ -192,7 +194,8 @@ def test_asyncio_recursive_eager_tasks_are_sampled_as_the_innermost() -> None:
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
 
-    depth = 3
+    # Deep enough that the eager task set's iteration order does not put the innermost task first by chance.
+    depth = 8
     task_ids: list[int] = []
 
     def eager_step_work() -> None:
@@ -306,4 +309,4 @@ def test_asyncio_eager_task_started_by_callback_keeps_the_thread_stack() -> None
             pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
         )
         # The callback's frame is on the thread stack below the eager step. The eager coroutine must not repeat.
-        assert names["callback"] == 1 and names["eager_child"] == 1, names
+        assert names["main.<locals>.callback"] == 1 and names["eager_child"] == 1, names
