@@ -790,11 +790,12 @@ def test_operation_tags_override_connection_tags(tracer, test_spans):
 def dbm_hooks(monkeypatch):
     old_active = dbm._active_integrations
     old_legacy = dbm._legacy_listening
-    dbm.unlisten()
     with monkeypatch.context() as state:
         state.setattr(dbm, "_active_integrations", set())
         state.setattr(dbm.dbm_config, "propagation_mode", "full")
+        dbm.unlisten()
         yield dbm
+        dbm._active_integrations.clear()
         dbm.unlisten()
     dbm._legacy_listening = old_legacy
     if old_active or old_legacy:
@@ -877,6 +878,20 @@ def test_hook_ownership_is_idempotent_and_preserves_other_consumers(dbm_hooks, t
         assert len(test_spans.spans) == 6
     finally:
         core.reset_listeners(DatabaseQueryPrepareEvent.event_name, observe)
+
+
+def test_legacy_unlisten_preserves_integration_hook_listeners(dbm_hooks, tracer, test_spans):
+    cursor, raw = configured_cursor("pymysql")
+    dbm_hooks.pymysql_hooks.listen()
+    # Legacy listen/unlisten (e.g. tests.utils.override_dbm_config) must not tear down listeners that a
+    # still-patched integration owns; patch() is idempotent and would never re-register them.
+    dbm_hooks.listen()
+    dbm_hooks.unlisten()
+    cursor.execute("SELECT 1")
+    assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
+    dbm_hooks.pymysql_hooks.unlisten()
+    cursor.execute("SELECT 1")
+    assert raw.execute.call_args.args == ("SELECT 1",)
 
 
 def test_late_attachment_preserves_explicit_cursor_suppression(dbm_hooks, tracer, test_spans):

@@ -255,6 +255,9 @@ def unlisten() -> None:
     _legacy_listening = False
     # Preserve explicit legacy teardown, even when the caller restored the propagation mode first.
     _unregister_listeners()
+    if _active_integrations:
+        # Patched integrations still own the listeners; re-register them under the current propagation mode.
+        _register_listeners()
 
 
 class _IntegrationHooks:
