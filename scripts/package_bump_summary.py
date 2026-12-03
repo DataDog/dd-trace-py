@@ -8,8 +8,6 @@ The body lists what the PR changes, so reviewers do not have to read every lock 
   * every other pin that changed in the lock files (transitive and test dependencies)
   * packages split out of the batch because their CI suites failed
 
-usage: scripts/package_bump_summary.py [--base REF] [--new REF] [--dropped "a b"] [--no-pypi] [--output FILE]
-
 REF is a git revision. --new defaults to the index (":"), which holds the applied generated patch in the workflow.
 The script only reads the repository. It uses the standard library only, so the workflow can run it
 with the runner's Python and without installing anything.
@@ -37,8 +35,9 @@ from scripts.check_lockfile_cooldown import COOLDOWN_DAYS  # noqa: E402
 
 LOCKS_DIR = "tests/requirements_locks/"
 SUPPORTED_VERSIONS = "supported_versions.json"
-# GitHub rejects PR bodies longer than 65536 characters. Leave room for the truncation notice.
+# GitHub rejects PR bodies longer than 65536 characters.
 MAX_BODY = 60000
+TRUNCATED = "_The list was truncated. See the diff for every change._"
 
 PIN_RE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]+\])?==(?P<version>[^\s;#]+)")
 # Values written into the body come from generated files. Keep only characters that versions and
@@ -279,6 +278,19 @@ def render(
         )
         lines.append("")
 
+    if dropped:
+        lines += [
+            "## Split Out After CI Failures",
+            "",
+            "Their suites failed on this PR, so their locks were restored to `main` and each one gets its own "
+            "`upgrade-latest-<package>-version` PR:",
+            "",
+        ]
+        lines += [f"- `{safe(name)}`" for name in dropped]
+        lines.append("")
+
+    # The other dependencies come last and are the only section that can grow large, so they absorb the
+    # truncation: rows are cut to fit, and the <details> block is always closed.
     integration_packages = {normalize(c["package"]) for c in integrations}
     other = {name: change for name, change in locks.items() if name not in integration_packages}
     if other:
@@ -296,23 +308,19 @@ def render(
             f"<summary><b>Other dependency updates</b> ({len(other)} packages)</summary>",
             "",
         ]
-        lines += table(["Package", "Previous", "New", "Lock files"], rows)
-        lines += ["", "</details>", ""]
-
-    if dropped:
-        lines += [
-            "## Split Out After CI Failures",
-            "",
-            "Their suites failed on this PR, so their locks were restored to `main` and each one gets its own "
-            "`upgrade-latest-<package>-version` PR:",
-            "",
-        ]
-        lines += [f"- `{safe(name)}`" for name in dropped]
-        lines.append("")
+        closing = ["", TRUNCATED, "", "</details>", ""]
+        budget = MAX_BODY - len("\n".join(lines + closing))
+        table_lines = table(["Package", "Previous", "New", "Lock files"], rows)
+        kept = []
+        for line in table_lines:
+            budget -= len(line) + 1
+            if budget < 0:
+                break
+            kept.append(line)
+        truncated = len(kept) < len(table_lines)
+        lines += kept + (closing if truncated else ["", "</details>", ""])
 
     body = "\n".join(lines)
-    if len(body) > MAX_BODY:
-        body = body[:MAX_BODY].rsplit("\n", 1)[0] + "\n\n_The summary was truncated. See the diff for every change._\n"
     return body
 
 

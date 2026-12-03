@@ -5,6 +5,7 @@ Git and PyPI are replaced by in-memory data so the tests stay hermetic.
 
 import datetime as dt
 import importlib.util
+import io
 import json
 import pathlib
 import sys
@@ -127,10 +128,48 @@ def test_render_escapes_unexpected_values(summary):
     assert "| ? | x | - | 1.0 | - |" in body
 
 
-def test_render_truncates_long_bodies(summary):
+def test_render_truncates_other_dependencies_only(summary):
     locks = {f"pkg{i}": {"previous": {"1.0"}, "new": {"2.0"}, "locks": 1} for i in range(5000)}
 
-    body = summary.render([], locks, {}, [], NOW)
+    body = summary.render([], locks, {}, ["redis"], NOW)
 
-    assert len(body) <= summary.MAX_BODY + 200
-    assert body.endswith("_The summary was truncated. See the diff for every change._\n")
+    assert len(body) <= summary.MAX_BODY
+    assert "- `redis`" in body
+    assert body.rstrip().endswith(summary.TRUNCATED + "\n\n</details>")
+
+
+def test_pypi_releases_keeps_first_upload_per_version(summary, monkeypatch):
+    payload = {
+        "releases": {
+            "1.0": [
+                {"upload_time_iso_8601": "2026-11-02T10:00:00.000000Z"},
+                {"upload_time_iso_8601": "2026-11-01T10:00:00.000000Z"},
+            ],
+            "0.9": [],
+        }
+    }
+    monkeypatch.setattr(summary.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps(payload).encode()))
+
+    assert summary.pypi_releases("pkg") == {"1.0": dt.datetime(2026, 11, 1, 10, tzinfo=dt.timezone.utc)}
+
+
+def test_pypi_releases_is_empty_when_pypi_fails(summary, monkeypatch):
+    def fail(*args, **kwargs):
+        raise summary.urllib.error.URLError("down")
+
+    monkeypatch.setattr(summary.urllib.request, "urlopen", fail)
+
+    assert summary.pypi_releases("pkg") == {}
+
+
+def test_main_writes_fallback_body_on_error(summary, monkeypatch, tmp_path):
+    def fail(*args):
+        raise RuntimeError("git failed")
+
+    output = tmp_path / "body.md"
+    monkeypatch.setattr(summary, "changed_paths", fail)
+    monkeypatch.setattr(sys, "argv", ["package_bump_summary.py", "--output", str(output)])
+
+    assert summary.main() == 0
+    assert output.read_text().startswith(summary.HEADER)
+    assert "could not be generated" in output.read_text()
