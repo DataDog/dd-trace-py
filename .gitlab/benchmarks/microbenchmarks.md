@@ -111,6 +111,14 @@ Execution, once per pipeline:
    that does not contain the scenario, so there is nothing to compare; from the next commit on it
    is gated normally.
 
+   The scenario code always comes from your checkout and runs against both wheels. On a pull
+   request the baseline is the merge base with the target branch, but on `main`, release branches
+   and release tags it is an earlier final release. So a scenario that passes on its pull request
+   can still fail on `main` when it uses an API that has not been released yet. When the new API
+   is missing, fall back to an older one that does the same work, as
+   `benchmarks/telemetry_add_metric/` does. Otherwise the comparison on `main` measures something
+   else.
+
 ## Marking a benchmark as known flaky
 
 A benchmark whose run-to-run variance is large enough to breach its threshold at random wastes

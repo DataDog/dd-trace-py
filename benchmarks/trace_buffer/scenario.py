@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from collections.abc import Generator
+import functools
 from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
 import os
@@ -21,7 +22,15 @@ os.environ["DD_TRACE_WRITER_MAX_PAYLOAD_SIZE_BYTES"] = str(512 << 20)
 import bm
 
 from ddtrace._trace.span import Span
-from ddtrace.internal.writer import NativeTraceBuffer
+
+
+try:
+    from ddtrace.internal.writer import NativeTraceBuffer
+except ImportError:
+    from ddtrace.internal.writer import NativeWriter
+
+    # Support testing against older versions that don't have the native trace buffer yet.
+    NativeTraceBuffer = functools.partial(NativeWriter, api_version="v0.4")  # type: ignore[misc,assignment]
 
 
 class _OkHandler(BaseHTTPRequestHandler):
