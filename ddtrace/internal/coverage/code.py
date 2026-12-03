@@ -1,9 +1,12 @@
+import builtins
 from collections import OrderedDict
 from collections import defaultdict
 from copy import deepcopy
+import importlib
 from inspect import getmodule
 import os
 from pathlib import Path
+import sys
 import sysconfig
 from types import CodeType
 from types import ModuleType
@@ -91,6 +94,16 @@ class ModuleCodeCollector(ModuleWatchdog):
         # only on _import_time_name_to_path), used by both modes' closures.
         self._dependency_paths_for_import_name_cache: dict[tuple[str, tuple[str, ...]], frozenset[str]] = {}
         self._file_level_covered_paths_cache: OrderedDict[frozenset[str], frozenset[str]] = OrderedDict()
+        # (importer file, imported file) edges observed through builtins.__import__ /
+        # importlib.import_module. Computed imports (e.g. __import__(name) with a
+        # variable name) produce no import opcode for the static bytecode scan, so
+        # these edges are the only way the import-time closure can reach them.
+        self._dynamic_import_deps: set[tuple[str, str]] = set()
+        self._dynamic_edges_by_path: dict[str, set[str]] = {}
+        self._orig_import: t.Optional[t.Callable[..., t.Any]] = None
+        self._orig_import_module: t.Optional[t.Callable[..., t.Any]] = None
+        self._in_import_hook = False
+        self._workspace_file_cache: dict[str, bool] = {}
 
         # Replace the built-in exec function with our own in the pytest globals
         try:
@@ -132,9 +145,75 @@ class ModuleCodeCollector(ModuleWatchdog):
         cls._instance._mode.install()
 
         if cls._instance._collect_import_coverage:
+            cls._instance._wrap_imports()
             ModuleCodeCollector.register_import_exception_hook(
                 lambda x: True, cls._instance._exit_context_on_exception_hook
             )
+
+    def _wrap_imports(self) -> None:
+        """Record dynamic import edges by wrapping the import choke points.
+
+        Every import statement runs through ``builtins.__import__`` — cached or
+        not — so wrapping it (plus ``importlib.import_module``) observes computed
+        imports that the static bytecode scan cannot see. The wraps are only
+        installed while import-time coverage collection is enabled.
+        """
+        self._orig_import = orig_import = builtins.__import__
+        self._orig_import_module = orig_import_module = importlib.import_module
+
+        def _import(name, globals_=None, locals_=None, fromlist=(), level=0):
+            # __import__ is called positionally by the import machinery, so the
+            # parameters can avoid shadowing the builtins.
+            module = orig_import(name, globals_, locals_, fromlist, level)
+            # pygments-style registries call __import__ with globals=None; fall
+            # back to the caller's frame to find the importing file.
+            caller = globals_.get("__file__") if globals_ else sys._getframe(1).f_globals.get("__file__")
+            self._record_dynamic_edge(caller, module, name if not fromlist and not level else None)
+            return module
+
+        def _import_module(name, package=None):
+            module = orig_import_module(name, package)
+            self._record_dynamic_edge(sys._getframe(1).f_globals.get("__file__"), module, None)
+            return module
+
+        builtins.__import__ = _import
+        importlib.import_module = _import_module
+
+    def _is_workspace_file(self, path: str) -> bool:
+        cached = self._workspace_file_cache.get(path)
+        if cached is None:
+            cached = self._is_instrumentable_path(Path(path))
+            self._workspace_file_cache[path] = cached
+        return cached
+
+    def _record_dynamic_edge(
+        self, caller: t.Optional[str], module: t.Optional[ModuleType], leaf_name: t.Optional[str]
+    ) -> None:
+        if self._in_import_hook or not caller or module is None:
+            return
+        self._in_import_hook = True
+        try:
+            for mod in (module, sys.modules.get(leaf_name) if leaf_name else None):
+                imported = getattr(mod, "__file__", None)
+                if not imported:
+                    continue
+                imported = resolved_path(imported)
+                # Only instrumented workspace files carry import-time lines; edges
+                # to anything else cannot become closure nodes.
+                if imported not in self.lines or not self._is_workspace_file(imported):
+                    continue
+                caller_path = resolved_path(caller)
+                if imported == caller_path or (caller_path, imported) in self._dynamic_import_deps:
+                    continue
+                if not self._is_workspace_file(caller_path):
+                    continue
+                self._dynamic_import_deps.add((caller_path, imported))
+                self._dynamic_edges_by_path.setdefault(caller_path, set()).add(imported)
+                # Like a static edge: changes global reporting, but not name
+                # resolution (see hook_import).
+                self._invalidate_import_dependencies()
+        finally:
+            self._in_import_hook = False
 
     def hook_import(self, path: str, import_name: tuple[str, tuple[str, ...]]) -> None:
         if not self._collect_import_coverage:
@@ -305,6 +384,16 @@ class ModuleCodeCollector(ModuleWatchdog):
             dep_name = dep_fqdn if dep_fqdn in self._import_time_name_to_path else module
             if dep_name in self._import_time_name_to_path:
                 dependency_paths.add(self._import_time_name_to_path[dep_name])
+            else:
+                dep_file = getattr(sys.modules.get(dep_name), "__file__", None)
+                if dep_file:
+                    # Modules imported before the collector was installed (e.g. the
+                    # test framework importing the library under test) are never
+                    # registered by instrumentation, so resolve them via sys.modules.
+                    # The traversal continues from such nodes through dynamic edges.
+                    dep_file = resolved_path(dep_file)
+                    if self._is_workspace_file(dep_file):
+                        dependency_paths.add(dep_file)
 
             # Since modules can import from packages below them in the hierarchy, we may also need to find
             # packages that were imported (eg: identifying __init__.py files). We do this by working our way
@@ -327,7 +416,7 @@ class ModuleCodeCollector(ModuleWatchdog):
         if cached_dependency_paths is not None:
             return cached_dependency_paths
 
-        dependency_paths: set[str] = set()
+        dependency_paths: set[str] = set(self._dynamic_edges_by_path.get(path, ()))
         for dependencies in self._import_names_by_path.get(path, set()):
             dependency_paths.update(self._get_dependency_paths_for_import_name(dependencies))
 
@@ -353,6 +442,10 @@ class ModuleCodeCollector(ModuleWatchdog):
             visited_paths.add(path)
 
             if path not in self._import_time_covered:
+                # Not executed under the collector (e.g. imported before it was
+                # installed): no lines to attribute, but its dynamic import edges
+                # still connect covered roots to modules imported later.
+                to_visit_paths.update(self._dynamic_edges_by_path.get(path, set()) - visited_paths)
                 continue
 
             dependency_paths.add(path)
@@ -716,7 +809,14 @@ class ModuleCodeCollector(ModuleWatchdog):
         except ImportError:
             pass
 
-        if cls._instance is not None:
-            cls._instance._mode.uninstall()
+        instance = cls._instance
+        if instance is not None:
+            orig_import = instance._orig_import
+            orig_import_module = instance._orig_import_module
+            # Both wraps are installed together (see _wrap_imports).
+            if orig_import is not None and orig_import_module is not None:
+                builtins.__import__ = orig_import
+                importlib.import_module = orig_import_module
+            instance._mode.uninstall()
 
         return super().uninstall()
