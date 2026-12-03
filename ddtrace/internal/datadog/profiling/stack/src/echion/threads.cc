@@ -236,8 +236,10 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
     }
 
     // An eager Task runs its first step inside create_task, while the Task that called create_task is still running.
-    // Both look on CPU. The innermost eager Task owns the sample, so that the step is sampled once. Its stack is the
-    // thread stack, which holds the running Tasks' frames, followed by the parents of the outermost running Task.
+    // Both coroutines are executing, so both Tasks have is_on_cpu set. To avoid attributing CPU and wall time to both
+    // of the tasks, sample the innermost eager Task only. Its stack is the thread stack, which already holds its own
+    // frames and its creators'. Suspended tasks awaiting the outermost creator are not on the thread stack, so their
+    // coroutine frames are added between the outermost creator and Handle._run.
     TaskInfo* eager_owner = nullptr;
     TaskInfo* eager_outermost = nullptr;
 #if PY_VERSION_HEX >= 0x030c0000
