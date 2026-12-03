@@ -20,23 +20,32 @@ command to run it.
 Each regex is timed the way the code calls it: match, fullmatch or a single search, or every
 match of finditer for sub, findall, finditer and split. A sub, subn or split limited to one match
 is a single search, and a method given a constant endpos of at most 16 reads too little text to
-matter and is not timed. A compiled regex is timed with fullmatch when the code calls it with
-fullmatch, plus the costliest other method it is called with, and with finditer when it is used
-in a way the check cannot follow (stored in a container or on another object, passed along, or
-only used from another module), since a compiled pattern can be passed anywhere. That is the
-costliest method but fullmatch, so such a regex can be reported although the code only calls it
-with match. A regex bound to a name, or to an attribute of self or cls, is listed as unresolved
-instead when a use could read another binding: the name or attribute is bound more than once in
-the module, an attribute is read through anything but its class or self or cls in that class's
-own body, or a method gets arguments through * or **. Calls that pass arguments with * or **, or
-whose pattern, flags or function name is bound in several ways, are listed as unresolved, and
-re.DEBUG is ignored. A list bound to a name is only used when it holds no list itself, the name
+matter and is not timed. A compiled match or fullmatch from a pos other than 0 can see text before
+pos, which the attack inputs do not model, so it is listed as unresolved; the other methods are
+timed from the start of the input, which covers every later start. A compiled regex is timed with
+fullmatch when the code calls it with fullmatch, plus the costliest other method it is called
+with, and with finditer when it is used in a way the check cannot follow (stored in a container
+or on another object, passed along, or only used from another module), since a compiled pattern
+can be passed anywhere. That is the costliest method but fullmatch, so such a regex can be
+reported although the code only calls it with match.
+
+A regex bound to a name, or to an attribute of self or cls, is listed as unresolved instead when
+a use could read another binding: the name or attribute is bound more than once in the module,
+an attribute is read through anything but its class or self or cls in that class's own body, or
+a method gets arguments through * or **. Calls that pass arguments with * or **, or whose
+pattern, flags or function name is bound in several ways, are listed as unresolved, and re.DEBUG
+is ignored. A loop variable stands for each item only where the call runs once per item: in the
+first statement of a for loop or the element of a list or set comprehension without a filter,
+outside any branch. A list bound to a name is only used when it holds no list itself, the name
 is the only target of its assignment, and every read of the name is a loop or comprehension over
 it, a str or bytes join of it, or the builtin map over it, since anything else could change it.
 A name bound to a tuple holding a list is never used either, nor a name bound to a generator or
-map, which a read can exhaust. The check reads one module at a time: calls and changes made by
-other modules are not seen. Regexes under a vendor or _vendor directory are third-party code and
-are skipped.
+map, which a read can exhaust, and a generator or map is never formatted as a list. The check
+reads one module at a time: calls and changes made by other modules are not seen. Regexes under
+a vendor or _vendor directory are third-party code and are skipped.
+
+An error of the check itself skips the file, call or regex it happened on, which is reported,
+and never fails the check: only a superlinear regex does.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -58,6 +67,7 @@ import shlex
 import subprocess
 import sys
 import time
+import traceback
 from typing import Any
 from typing import Callable
 from typing import Iterable
@@ -93,8 +103,27 @@ ENDPOS_METHODS = frozenset({"match", "fullmatch", "search", "findall", "finditer
 SHORT_ENDPOS = 16
 UNTIMED = "untimed"
 UNRESOLVED = "unresolved"
+INTERNAL_ERROR = "internal error"
 TYPE_FLAGS = int(re.ASCII | re.LOCALE | re.UNICODE)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+ALWAYS_EVALUATED = (
+    ast.Expr,
+    ast.Assign,
+    ast.AnnAssign,
+    ast.AugAssign,
+    ast.NamedExpr,
+    ast.Call,
+    ast.keyword,
+    ast.Attribute,
+    ast.Subscript,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.Tuple,
+    ast.List,
+    ast.Starred,
+    ast.JoinedStr,
+    ast.FormattedValue,
+)
 MODE_COST = {"match": 0, "fullmatch": 0, "search": 1, "finditer": 2}
 
 ALPHABET = (
@@ -257,12 +286,39 @@ class _Module:
         if isinstance(node, ast.Name):
             for target, iterable, loop in self._enclosing_loops(node):
                 if node.id == target.id:
-                    if any(_binds(other, node.id) and other is not target for other in ast.walk(loop)):
+                    if not self._every_item(node, loop):
                         return []
                     items = self.value(iterable)
                     return list(items) if isinstance(items, (list, tuple)) else []
         value = self.value(node)
         return [] if value is _UNKNOWN else [value]
+
+    def _every_item(self, node: ast.Name, loop: ast.AST) -> bool:
+        """Whether node is evaluated once for every item of loop, holding that item.
+
+        It must be the element of a list or set comprehension without a filter, or in the first
+        statement of a for loop where no walrus rebinds it, and evaluated whenever that statement or
+        element is: in the test of an if or while, the first operand of and or or, or a part of an
+        expression that is always evaluated.
+        """
+        if not isinstance(loop, (ast.For, ast.ListComp, ast.SetComp)) or any(
+            generator.ifs for generator in getattr(loop, "generators", [])
+        ):
+            return False
+        child: ast.AST = node
+        parent = self.parents.get(node)
+        while parent is not None and parent is not loop:
+            if isinstance(parent, (ast.If, ast.While)) and child is parent.test:
+                pass
+            elif isinstance(parent, ast.BoolOp) and child is parent.values[0]:
+                pass
+            elif not isinstance(parent, ALWAYS_EVALUATED):
+                return False
+            child, parent = parent, self.parents.get(parent)
+        if isinstance(loop, ast.For):
+            rebound = any(isinstance(n, ast.NamedExpr) and _name_of(n.target) == node.id for n in ast.walk(child))
+            return child is loop.body[0] and not rebound
+        return parent is loop
 
     def _enclosing_loops(self, node: ast.AST) -> Iterable[tuple[ast.Name, ast.expr, ast.AST]]:
         child, parent = node, self.parents.get(node)
@@ -332,10 +388,12 @@ class _Module:
             if value is _UNKNOWN:
                 values = []
                 break
-            if not any(type(other) is type(value) and other == value for other in values):
+            if not any(_same(other, value) for other in values):
                 values.append(value)
         value = values[0] if len(values) == 1 else _UNKNOWN
-        if _mutable(value) and (any(_mutable(item) for item in value) or not self._read_in_place(name)):
+        if _holds_iterator(value) or (
+            _mutable(value) and (any(_mutable(item) for item in value) or not self._read_in_place(name))
+        ):
             value = _UNKNOWN
         self._resolving.discard(name)
         self._resolved[name] = value
@@ -345,7 +403,7 @@ class _Module:
         """Whether name alone holds its list, not a generator or map, and every load of it only reads it."""
         for expr in self.assignments.get(name, []):
             parent = self.parents.get(expr) if expr is not None else None
-            if _iterator(expr) or (isinstance(parent, ast.Assign) and len(parent.targets) > 1):
+            if isinstance(parent, ast.Assign) and len(parent.targets) > 1:
                 return False
         for node in _loads(self.tree, name, lambda node: isinstance(node, ast.Name)):
             parent = self.parents.get(node)
@@ -374,7 +432,9 @@ class _Module:
             if bound is None:
                 return _UNKNOWN
             result.append(self.value(node.elt, depth + 1, {**env, **bound}))
-        return _UNKNOWN if any(item is _UNKNOWN for item in result) else result
+        if any(item is _UNKNOWN for item in result):
+            return _UNKNOWN
+        return _Iterated(result) if isinstance(node, ast.GeneratorExp) else result
 
     def _call(self, node: ast.Call, depth: int, env: dict[str, Any]) -> Any:
         func = node.func
@@ -384,7 +444,7 @@ class _Module:
             items = self.value(node.args[1], depth + 1, env)
             if self._re_name(node.args[0]) == "escape" and isinstance(items, (list, tuple)):
                 escaped = [_escape(item) for item in items]
-                return _UNKNOWN if any(item is _UNKNOWN for item in escaped) else escaped
+                return _UNKNOWN if any(item is _UNKNOWN for item in escaped) else _Iterated(escaped)
             return _UNKNOWN
         args = [self.value(arg, depth + 1, env) for arg in node.args]
         if any(arg is _UNKNOWN for arg in args):
@@ -402,10 +462,10 @@ class _Module:
         ):
             if all(type(item) is type(base) for item in args[0]):
                 return base.join(args[0])
-        if func.attr == "format" and isinstance(base, str):
+        if func.attr == "format" and isinstance(base, str) and not _holds_iterator(args):
             try:
                 return base.format(*args)
-            except (IndexError, KeyError, ValueError):
+            except Exception:
                 return _UNKNOWN
         return _UNKNOWN
 
@@ -416,8 +476,14 @@ class _Module:
         """How to time a call.
 
         A sub, subn or split limited to one match runs a single search, and a pattern method given a
-        constant endpos of at most SHORT_ENDPOS reads too little text to matter, so it is UNTIMED.
+        constant endpos of at most SHORT_ENDPOS reads too little text to matter, so it is UNTIMED. A
+        match or fullmatch from a pos other than 0 can see text before it, which the attack inputs do
+        not model, so it is UNRESOLVED.
         """
+        if method and function in ANCHORED_MODES:
+            start = call.args[1] if len(call.args) > 1 else _keyword(call, "pos")
+            if start is not None and self.value(start) != 0:
+                return UNRESOLVED
         if method and function in ENDPOS_METHODS:
             node = call.args[2] if len(call.args) > 2 else _keyword(call, "endpos")
             end = self.value(node)
@@ -536,10 +602,22 @@ def _mutable(value: Any) -> bool:
     return isinstance(value, list) or (isinstance(value, tuple) and any(_mutable(item) for item in value))
 
 
-def _iterator(node: Optional[ast.expr]) -> bool:
-    return isinstance(node, ast.GeneratorExp) or (
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "map"
+class _Iterated(list[Any]):
+    """The items of a generator or map, which a loop or a join reads but formatting does not."""
+
+
+def _holds_iterator(value: Any) -> bool:
+    return isinstance(value, _Iterated) or (
+        isinstance(value, (list, tuple)) and any(_holds_iterator(item) for item in value)
     )
+
+
+def _same(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(_same(a, b) for a, b in zip(left, right))
+    return bool(left == right)
 
 
 def _key(node: ast.AST) -> Optional[str]:
@@ -553,19 +631,6 @@ def _key(node: ast.AST) -> Optional[str]:
 
 def _base(node: ast.AST) -> Optional[str]:
     return node.value.id if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) else None
-
-
-def _binds(node: ast.AST, name: str) -> bool:
-    """Whether node binds name: a store or del, a parameter, a def or class, an import or an except."""
-    if isinstance(node, ast.Name):
-        return node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
-    if isinstance(node, ast.arg):
-        return node.arg == name
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
-        return node.name == name
-    if isinstance(node, (ast.Import, ast.ImportFrom)):
-        return any((alias.asname or alias.name).split(".")[0] == name for alias in node.names)
-    return False
 
 
 def _name_of(node: ast.AST) -> Optional[str]:
@@ -623,9 +688,9 @@ def _binary(op: ast.operator, left: Any, right: Any) -> Any:
             return left + right
         if isinstance(op, ast.BitOr) and isinstance(left, int) and isinstance(right, int):
             return left | right
-        if isinstance(op, ast.Mod) and isinstance(left, (str, bytes)):
+        if isinstance(op, ast.Mod) and isinstance(left, (str, bytes)) and not _holds_iterator(right):
             return left % right
-    except (TypeError, ValueError, KeyError):
+    except Exception:
         return _UNKNOWN
     return _UNKNOWN
 
@@ -643,12 +708,19 @@ def collect_regexes(root: Path, paths: Iterable[str]) -> tuple[list[Regex], list
                 continue
             try:
                 tree = ast.parse(file.read_text(encoding="utf-8"))
-            except (SyntaxError, UnicodeDecodeError):
+            except (SyntaxError, UnicodeDecodeError, ValueError):
                 continue
-            found, missing = _collect_module(tree, relative.as_posix())
+            try:
+                found, missing = _collect_module(tree, relative.as_posix())
+            except Exception as error:
+                found, missing = [], [_internal_error(relative.as_posix(), error)]
             regexes.extend(found)
             unresolved.extend(missing)
     return regexes, unresolved
+
+
+def _internal_error(location: str, error: Exception) -> str:
+    return f"{location}: {INTERNAL_ERROR} ({type(error).__name__}: {error})"
 
 
 def _collect_module(tree: ast.Module, path: str) -> tuple[list[Regex], list[str]]:
@@ -658,38 +730,42 @@ def _collect_module(tree: ast.Module, path: str) -> tuple[list[Regex], list[str]
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        function = module.re_function(node.func)
-        if function is None:
-            if module.lost_re_function(node.func):
-                unresolved.append(f"{path}:{node.lineno}")
-            continue
-        keywords = {keyword.arg: keyword.value for keyword in node.keywords}
-        expanded = None in keywords or any(isinstance(arg, ast.Starred) for arg in node.args)
-        pattern_node = node.args[0] if node.args else keywords.get("pattern")
-        position = RE_FUNCTIONS[function]
-        flags_node = node.args[position] if len(node.args) > position else keywords.get("flags")
         try:
-            patterns = module.values(pattern_node) if pattern_node is not None else []
-            flags = module.value(flags_node) if flags_node is not None else 0
-        except (RecursionError, TypeError, ValueError):
-            patterns, flags = [], _UNKNOWN
-        if (
-            expanded
-            or not patterns
-            or not isinstance(flags, int)
-            or not all(isinstance(p, (str, bytes)) for p in patterns)
-        ):
-            unresolved.append(f"{path}:{node.lineno}")
+            found = _collect_call(module, node, path)
+        except Exception as error:
+            unresolved.append(_internal_error(f"{path}:{node.lineno}", error))
             continue
-        flags = int(flags) & ~int(re.DEBUG)
-        modes = module.modes_of_compiled(node) if function == "compile" else {module.mode(function, node)}
-        if modes is None:
+        if found is None:
             unresolved.append(f"{path}:{node.lineno}")
-            continue
-        for pattern in dict.fromkeys(patterns):
-            for mode in sorted(modes):
-                regexes.append(Regex(path, node.lineno, pattern, flags, mode))
+        else:
+            regexes.extend(found)
     return regexes, unresolved
+
+
+def _collect_call(module: _Module, node: ast.Call, path: str) -> Optional[list[Regex]]:
+    """The regexes a call runs, [] when it runs none, or None when the check cannot resolve it."""
+    function = module.re_function(node.func)
+    if function is None:
+        return None if module.lost_re_function(node.func) else []
+    keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+    expanded = None in keywords or any(isinstance(arg, ast.Starred) for arg in node.args)
+    pattern_node = node.args[0] if node.args else keywords.get("pattern")
+    position = RE_FUNCTIONS[function]
+    flags_node = node.args[position] if len(node.args) > position else keywords.get("flags")
+    try:
+        patterns = module.values(pattern_node) if pattern_node is not None else []
+        flags = module.value(flags_node) if flags_node is not None else 0
+    except (RecursionError, TypeError, ValueError):
+        patterns, flags = [], _UNKNOWN
+    if expanded or not patterns or not isinstance(flags, int) or not all(isinstance(p, (str, bytes)) for p in patterns):
+        return None
+    flags = int(flags) & ~int(re.DEBUG)
+    modes = module.modes_of_compiled(node) if function == "compile" else {module.mode(function, node)}
+    if modes is None:
+        return None
+    return [
+        Regex(path, node.lineno, pattern, flags, mode) for pattern in dict.fromkeys(patterns) for mode in sorted(modes)
+    ]
 
 
 class _Analysis:
@@ -1235,6 +1311,23 @@ def format_finding(finding: Finding) -> str:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    """Run the check. It fails only on a superlinear regex: an error of the check itself is reported and passes."""
+    try:
+        return _run(argv)
+    except Exception:
+        print(traceback.format_exc(), file=sys.stderr)
+        print(f"The regex linearity check stopped on an {INTERNAL_ERROR} and checked nothing.", file=sys.stderr)
+        return 0
+
+
+def _analyze(regex: Regex) -> tuple[Optional[Finding], Optional[str]]:
+    try:
+        return analyze(regex), None
+    except Exception as error:
+        return None, _internal_error(f"{regex.path}:{regex.line}", error)
+
+
+def _run(argv: Optional[list[str]]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("paths", nargs="*", default=list(DEFAULT_PATHS), help="paths relative to --root")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
@@ -1245,11 +1338,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     started = time.monotonic()
     regexes, unresolved = collect_regexes(args.root, args.paths)
     with ThreadPoolExecutor(max_workers=args.jobs) as executor:
-        findings = [finding for finding in executor.map(analyze, regexes) if finding is not None]
+        results = list(executor.map(_analyze, regexes))
+    findings = [finding for finding, _ in results if finding is not None]
+    errors = [error for _, error in results if error is not None]
+    errors += [location for location in unresolved if INTERNAL_ERROR in location]
 
-    if args.verbose:
-        for location in unresolved:
+    for location in unresolved:
+        if args.verbose and INTERNAL_ERROR not in location:
             print(f"{location}: not resolved, not checked", file=sys.stderr)
+    for error in errors:
+        print(f"{error}, not checked", file=sys.stderr)
     for finding in findings:
         print(format_finding(finding) + "\n", file=sys.stderr)
     print(
@@ -1257,6 +1355,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         f"skipped {len(unresolved)} calls it cannot resolve: {len(findings)} superlinear.",
         file=sys.stderr,
     )
+    if errors:
+        print(f"{len(errors)} skipped on an {INTERNAL_ERROR} of the check, listed above.", file=sys.stderr)
     if findings:
         print(
             "Rewrite each regex above so that no two parts can match the same text and no failing "

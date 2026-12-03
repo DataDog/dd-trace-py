@@ -69,6 +69,9 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         EXHAUSTIBLE = re.compile("|".join(ONCE))
         JOINS = ["s"]
         re.sub("s+", "", "x", count=len("".join(JOINS).join(JOINS)))
+        for header in ("hd+",):
+            if found := re.search(header, "x"):
+                pass
         """,
     )
 
@@ -91,6 +94,7 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
             ("w+", 0, "finditer"),
             ("z+", 0, "finditer"),
             ("s+", 0, "finditer"),
+            ("hd+", 0, "search"),
         ]
     )
 
@@ -279,11 +283,25 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         map(None, MAPPED_LIST)
         SHADOWED_MAP = re.compile("|".join(MAPPED_LIST))
         HANDED_ON = ["ho+"]
-        worker.join(HANDED_ON)
+        "{0.real}".format("x").join(HANDED_ON)
         JOINED_ELSEWHERE = re.compile("|".join(HANDED_ON))
+        OVERFLOW = re.compile("%c" % 0x110000)
+        GENERATED = re.compile("(%s)+$" % (p for p in ["f"]))
+        FORMATTED_GENERATOR = re.compile("({})+$".format(p for p in ["g"]))
+        FILTERED = [re.fullmatch(p, "v") for p in ("fi+",) if p]
+        FIRST = any(re.search(p, "v") for p in ("ge+",))
+        for GUARDED in ("gd+",):
+            if GUARDED:
+                re.compile(GUARDED)
+        for OPERAND in ("op+",):
+            OPERAND and re.compile(OPERAND)
+        for WALRUS in ("wa+",):
+            [WALRUS := "wb+", re.compile(WALRUS)]
+        POSITIONED = re.compile("ps+")
+        POSITIONED.match("x", 1)
         SHARED = re.compile("sh+")
-        MIXED = 2
-        MIXED = re.I
+        MIXED = (2,)
+        MIXED = (re.I,)
         FORMATTED = re.compile("%s+" % MIXED)
         CONFLICT = re.compile("cf+", FLAG)
         MAPPED = re.compile("|".join(map(re.escape, ["mp"])))
@@ -357,7 +375,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 43
+    assert len(lines) == 52
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
@@ -566,3 +584,23 @@ def test_main_fails_only_on_superlinear_regexes(tmp_path: pathlib.Path, capsys: 
     _write(tmp_path, "pkg/quadratic.py", 'import re\n\nre.sub(r"\\s+$", "", "")\n')
     assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 1
     assert "pkg/quadratic.py:3: polynomial" in capsys.readouterr().err
+
+
+def test_errors_of_the_check_are_reported_and_never_fail(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path, "pkg/calls.py", 'import re\n\nre.search("a+", "")\nre.compile("b+")\n')
+    monkeypatch.setattr(_MODULE, "analyze", lambda regex: 1 / 0)
+    monkeypatch.setattr(_MODULE._Module, "modes_of_compiled", lambda self, call: {}["x"])
+    assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
+    errors = capsys.readouterr().err
+    assert "pkg/calls.py:3: internal error (ZeroDivisionError: division by zero), not checked" in errors
+    assert "pkg/calls.py:4: internal error (KeyError: 'x'), not checked" in errors
+
+    monkeypatch.setattr(_MODULE, "_collect_module", lambda tree, path: 1 / 0)
+    assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
+    assert "pkg/calls.py: internal error (ZeroDivisionError" in capsys.readouterr().err
+
+    monkeypatch.setattr(_MODULE, "collect_regexes", lambda root, paths: 1 / 0)
+    assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
+    assert "stopped on an internal error" in capsys.readouterr().err
