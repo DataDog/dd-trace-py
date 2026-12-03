@@ -58,6 +58,7 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         ALIASED = regex.compile("h+")
         IMPORTED = build("i+", IGNORECASE)
         COMPILED = [re.compile(p) for p in ("u+", "v+")]
+        REBOUND = [p for p in ("t",)]
         for loop_pattern in ("w+", "z+"):
             re.compile(loop_pattern)
         """,
@@ -123,7 +124,11 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
 
 
         def use(value, other):
-            ENDED.match(value, 0, 8)
+            ENDED.match(value, endpos=8)
+            re.compile("j+").match(value, 0, 4096)
+            filter(lambda s, LEXICAL=LEXICAL: LEXICAL.search(s), value)
+            [RENAMED.fullmatch(item) for RENAMED in other]
+            Holder.PATTERN.search(value)
             LEXICAL.fullmatch(value)
             other.RENAMED.fullmatch(value)
             re.sub("i+", "", value, count=2)
@@ -166,8 +171,11 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             ("k+", 0, "finditer"),
             ("k+", 0, "fullmatch"),
             ("n+", 0, "search"),
+            ("x+", 0, "finditer"),
             ("x+", 0, "fullmatch"),
+            ("j+", 0, "match"),
             ("h+", 0, "fullmatch"),
+            ("h+", 0, "search"),
             ("u+", 0, "match"),
             ("i+", 0, "finditer"),
             ("t+", 0, "search"),
