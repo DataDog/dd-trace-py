@@ -1,5 +1,7 @@
 """Activation of propagated tracing contexts for instrumented requests."""
 
+from typing import Any
+from typing import Callable
 from typing import MutableMapping
 from typing import Optional
 
@@ -29,17 +31,22 @@ def activate_distributed_headers(
     int_config: Optional[IntegrationConfig] = None,
     request_headers: Optional[MutableMapping[str, str]] = None,
     override: Optional[bool] = None,
+    extractor: Optional[Callable[..., Any]] = None,
 ) -> None:
     """
     Helper for activating a distributed trace headers' context if enabled in integration config.
     int_config will be used to check if distributed trace headers context will be activated, but
     override will override whatever value is set in int_config if passed any value other than None.
+
+    extractor is an optional integration specific replacement for ``HTTPPropagator.extract`` that knows how to
+    read propagation headers straight out of the framework's own header container (e.g. a WSGI environ) without
+    first normalizing every header. It must return the same Context ``HTTPPropagator.extract`` would.
     """
     if override is False:
         return None
 
     if override or (int_config and distributed_tracing_enabled(int_config)):
-        context = HTTPPropagator.extract(request_headers)  # type: ignore[no-untyped-call]
+        context = (extractor or HTTPPropagator.extract)(request_headers)
         # bail out if no context was extracted
         if context is None:
             return None

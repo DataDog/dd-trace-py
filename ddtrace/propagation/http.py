@@ -91,6 +91,27 @@ _POSSIBLE_HTTP_HEADER_TRACESTATE = _possible_header(_HTTP_HEADER_TRACESTATE)
 _POSSIBLE_HTTP_BAGGAGE_PREFIX = _possible_header(_HTTP_BAGGAGE_PREFIX)
 _POSSIBLE_HTTP_BAGGAGE_HEADER = _possible_header(_HTTP_HEADER_BAGGAGE)
 
+# Every header name (lower case, dash separated) that one of the extract propagators reads.
+# Integration specific extractors use this to pull just these values out of a framework's own header
+# container (WSGI environ, ASGI headers, ...) instead of copying and lower-casing every request header.
+_EXTRACT_HEADER_NAMES: tuple[str, ...] = (
+    HTTP_HEADER_TRACE_ID,
+    HTTP_HEADER_PARENT_ID,
+    HTTP_HEADER_SAMPLING_PRIORITY,
+    HTTP_HEADER_ORIGIN,
+    _HTTP_HEADER_TAGS,
+    _HTTP_HEADER_B3_SINGLE,
+    _HTTP_HEADER_B3_TRACE_ID,
+    _HTTP_HEADER_B3_SPAN_ID,
+    _HTTP_HEADER_B3_SAMPLED,
+    _HTTP_HEADER_B3_FLAGS,
+    _HTTP_HEADER_TRACEPARENT,
+    _HTTP_HEADER_TRACESTATE,
+    _HTTP_HEADER_BAGGAGE,
+)
+# (WSGI environ key, normalized header name) pairs, e.g. ("HTTP_X_DATADOG_TRACE_ID", "x-datadog-trace-id")
+_EXTRACT_ENVIRON_KEYS: tuple[tuple[str, str], ...] = tuple((get_wsgi_header(n), n) for n in _EXTRACT_HEADER_NAMES)
+
 
 # https://www.w3.org/TR/trace-context/#traceparent-header-field-values
 # Future proofing: The traceparent spec is additive, future traceparent versions may contain more than 4 values
@@ -1302,12 +1323,66 @@ class HTTPPropagator:
         :param dict headers: HTTP headers to extract tracing attributes.
         :return: New `Context` with propagated attributes.
         """
-        context = Context()
         if not headers or not config._propagation_style_extract:
-            return context
+            return Context()
+        try:
+            normalized_headers = {name.lower(): v for name, v in headers.items()}
+        except Exception:
+            log.debug("error while extracting context propagation headers", exc_info=True)
+            return Context()
+        return HTTPPropagator._extract_normalized(normalized_headers)
+
+    @staticmethod
+    def _extract_environ(environ):
+        """Extract a Context from a WSGI ``environ`` (or any mapping using the same ``HTTP_*`` keys, such as
+        Django's ``request.META``).
+
+        Equivalent to ``extract(environ)`` but avoids copying and lower-casing the whole environ: the
+        handful of propagation headers are looked up directly by their WSGI key.
+        """
+        if not environ or not config._propagation_style_extract:
+            return Context()
+        try:
+            get = environ.get
+            projected = {name: v for key, name in _EXTRACT_ENVIRON_KEYS if (v := get(key)) is not None}
+            if config._propagation_http_baggage_enabled is True:
+                # ot-baggage-* headers are open ended: scan the keys for the WSGI prefix (no lower casing copy)
+                for key in environ:
+                    if key.startswith("HTTP_OT_BAGGAGE_"):
+                        projected[key.lower()] = environ[key]
+        except Exception:
+            log.debug("error while extracting context propagation headers", exc_info=True)
+            return Context()
+        if not projected:
+            return Context()
+        return HTTPPropagator._extract_normalized(projected)
+
+    @staticmethod
+    def _extract_lowercase(headers):
+        """Extract a Context from a mapping whose keys are already lower case (e.g. ASGI headers, which the
+        ASGI spec requires to be lower cased). Avoids copying and lower-casing the whole mapping.
+        """
+        if not headers or not config._propagation_style_extract:
+            return Context()
+        try:
+            get = headers.get
+            projected = {name: v for name in _EXTRACT_HEADER_NAMES if (v := get(name)) is not None}
+            if config._propagation_http_baggage_enabled is True:
+                for key in headers:
+                    if key.startswith("ot-baggage-"):
+                        projected[key] = headers[key]
+        except Exception:
+            log.debug("error while extracting context propagation headers", exc_info=True)
+            return Context()
+        if not projected:
+            return Context()
+        return HTTPPropagator._extract_normalized(projected)
+
+    @staticmethod
+    def _extract_normalized(normalized_headers):
+        context = Context()
         try:
             style = ""
-            normalized_headers = {name.lower(): v for name, v in headers.items()}
             # tracer configured to extract first only
             if config._propagation_extract_first:
                 # loop through the extract propagation styles specified in order, return whatever context we get first
