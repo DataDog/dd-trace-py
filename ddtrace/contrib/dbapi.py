@@ -26,6 +26,7 @@ from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 
 from ..ext import sql
+from .internal.trace_utils import _normalize_db_tags
 from .internal.trace_utils import ext_service
 from .internal.trace_utils import is_tracing_enabled
 from .internal.trace_utils import iswrapped
@@ -85,7 +86,7 @@ class TracedCursor(wrapt.ObjectProxy):
         self._self_config = cast(IntegrationConfig, cfg or config.dbapi2)
         # Retain the legacy cursor extension interface; propagation remains listener-owned.
         self._self_dbm_propagator = getattr(self._self_config, "_dbm_propagator", None)
-        self._self_db_tags = dict(db_tags) if db_tags else {}
+        self._self_db_tags = _normalize_db_tags(db_tags)
 
     def __iter__(self):
         return self.__wrapped__.__iter__()
@@ -131,8 +132,7 @@ class TracedCursor(wrapt.ObjectProxy):
                 service=ext_service(None, self._self_config),
                 resource=resource,
                 measured=name == self._self_datadog_name,
-                connection_tags=self._self_db_tags,
-                tags=extra_tags,
+                tags={**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
             )
         ) as ctx:
             # Security and IAST validations run against the original query.
@@ -290,7 +290,7 @@ class TracedConnection(wrapt.ObjectProxy):
         # proxy (since some of our source objects will use `__slots__`)
         self._self_cursor_cls = cursor_cls
         self._self_config = cfg
-        self._self_db_tags = dict(db_tags) if db_tags else {}
+        self._self_db_tags = _normalize_db_tags(db_tags)
 
     def __enter__(self):
         """Context management is not defined by the dbapi spec.
@@ -346,9 +346,7 @@ class TracedConnection(wrapt.ObjectProxy):
             operation_name=name,
             service=ext_service(None, self._self_config),
             measured=False,
-            span_type=None,
-            connection_tags=self._self_db_tags,
-            tags=extra_tags,
+            tags={**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
         )
 
     def cursor(self, *args, **kwargs):
