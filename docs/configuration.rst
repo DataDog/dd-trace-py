@@ -304,6 +304,7 @@ Traces
      description: |
          Enables publication of OpenTelemetry thread context records for external readers such as the OpenTelemetry eBPF Profiler.
          These records describe the active traces running within the sampled process.
+         Records are published on Linux when the application is run with ``ddtrace-run`` or imports ``ddtrace.auto``.
 
    DD_TRACE_OTEL_ENABLED:
      type: Boolean
@@ -940,9 +941,12 @@ AI Guard
        Tools of MCP servers configured in the OpenAI Agents SDK (MCPServerStdio, MCPServerSse,
        MCPServerStreamableHttp) are evaluated before each call reaches the server, whether the
        agent runs the tool or the application calls ``server.call_tool`` directly; a blocking
-       verdict raises ``AIGuardAbortError`` and the call is not sent. For stdio servers only the
-       command and the package or module it launches are sent, never other arguments or the
-       environment.
+       verdict raises ``AIGuardAbortError`` and the call is not sent. When the agent runs on an
+       OpenAI model, the check is the evaluation of the model response that requests the call, with
+       the conversation and the call's MCP server; calls that evaluation does not cover, for example
+       those of a streamed response that AI Guard does not evaluate, are checked on their own. For
+       stdio servers only the command and the package or module it launches are sent, never other
+       arguments or the environment.
 
        MCP approval requests are evaluated before your application can approve them. Streamed
        responses of requests whose MCP tools can ask for approval are buffered until that

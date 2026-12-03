@@ -18,6 +18,8 @@ from ddtrace.aiguard._common import evaluate_auto
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard.integrations._openai import _wrap_abort_error
+from ddtrace.aiguard.integrations._openai_agents import add_agent_mcp_servers
+from ddtrace.aiguard.integrations._openai_agents import mark_agent_mcp_calls
 import ddtrace.internal.logger as ddlogger
 
 
@@ -180,7 +182,12 @@ def _openai_chat_completion_before(client: AIGuardClient, kwargs: dict[str, Any]
 
     logger.debug("AI Guard openai before-hook evaluating %d message(s)", len(ai_guard_messages))
     try:
-        evaluate_auto(client, ai_guard_messages, AI_GUARD.INTEGRATION_OPENAI)
+        evaluate_auto(
+            client,
+            ai_guard_messages,
+            AI_GUARD.INTEGRATION_OPENAI,
+            add_agent_mcp_servers(ai_guard_messages, tools=kwargs.get("tools")),
+        )
     except AIGuardAbortError as e:
         raise _wrap_abort_error(e)
     except Exception:
@@ -212,10 +219,17 @@ def _openai_chat_completion_after(client: AIGuardClient, kwargs: dict[str, Any],
 
     all_messages = request_messages + response_messages
 
+    evaluation = None
     try:
-        evaluate_auto(client, all_messages, AI_GUARD.INTEGRATION_OPENAI)
+        evaluation = evaluate_auto(
+            client,
+            all_messages,
+            AI_GUARD.INTEGRATION_OPENAI,
+            add_agent_mcp_servers(all_messages, tools=kwargs.get("tools")),
+        )
     except AIGuardAbortError as e:
         raise _wrap_abort_error(e)
     except Exception:
         logger.debug("Failed to evaluate OpenAI chat completion response", exc_info=True)
+    mark_agent_mcp_calls(all_messages, evaluation)
     return None

@@ -136,6 +136,38 @@ class TestConvertResponseInput:
         assert result[1]["tool_calls"][0]["function"]["name"] == "get_weather"
         assert result[1]["tool_calls"][0]["function"]["arguments"] == '{"city": "NYC"}'
 
+    def test_parallel_function_calls_share_one_assistant_message(self):
+        """Parallel calls of one turn share an assistant message, as in Chat Completions."""
+        result = _convert_openai_response_input(
+            None,
+            [
+                {"role": "user", "content": "weather?"},
+                {"type": "function_call", "call_id": "call_a", "name": "get_weather", "arguments": '{"city": "NYC"}'},
+                {"type": "function_call", "call_id": "call_b", "name": "get_weather", "arguments": '{"city": "SF"}'},
+                {"type": "function_call_output", "call_id": "call_a", "output": "sunny"},
+                {"type": "function_call_output", "call_id": "call_b", "output": "foggy"},
+            ],
+        )
+        assert [message["role"] for message in result] == ["user", "assistant", "tool", "tool"]
+        assert [tool_call["id"] for tool_call in result[1]["tool_calls"]] == ["call_a", "call_b"]
+
+    def test_calls_of_different_turns_keep_their_own_messages(self):
+        """A tool result ends the parallel calls of a turn, even one that is not converted; reasoning does not."""
+        result = _convert_openai_response_input(
+            None,
+            [
+                {"role": "user", "content": "run them"},
+                {"type": "custom_tool_call", "call_id": "c1", "name": "shell", "input": "ls"},
+                {"type": "custom_tool_call_output", "call_id": "c1", "output": "a.txt"},
+                {"type": "custom_tool_call", "call_id": "c2", "name": "shell", "input": "pwd"},
+            ],
+        )
+        assert [[tool_call["id"] for tool_call in message.get("tool_calls") or []] for message in result] == [
+            [],
+            ["c1"],
+            ["c2"],
+        ]
+
     def test_function_call_output_item_becomes_tool_message(self):
         result = _convert_openai_response_input(
             None,
@@ -687,6 +719,51 @@ class TestConvertResponseOutput:
         assert result[0]["tool_calls"][0]["id"] == "call_42"
         assert result[0]["tool_calls"][0]["function"]["name"] == "get_weather"
 
+    def test_parallel_function_calls_share_one_assistant_message(self):
+        """AI Guard applies tool policies to the calls of the last message, so parallel calls must all be in it."""
+        resp = _Item(
+            output=[
+                {"type": "function_call", "call_id": "call_a", "name": "read_file", "arguments": "{}"},
+                {"type": "reasoning", "summary": []},
+                {"type": "function_call", "call_id": "call_b", "name": "send_email", "arguments": "{}"},
+            ]
+        )
+
+        result = _convert_openai_response_output(resp)
+
+        assert len(result) == 1
+        assert [tool_call["id"] for tool_call in result[0]["tool_calls"]] == ["call_a", "call_b"]
+
+    def test_calls_of_an_answer_join_its_last_assistant_message(self):
+        """Every call of an answer must be in its last message, whatever text comes between them."""
+        resp = _Item(
+            output=[
+                {"type": "function_call", "call_id": "call_a", "name": "read_file", "arguments": "{}"},
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Then:"}]},
+                {"type": "function_call", "call_id": "call_b", "name": "send_email", "arguments": "{}"},
+            ]
+        )
+
+        result = _convert_openai_response_output(resp)
+
+        assert len(result) == 1
+        assert result[0]["content"] == "Then:"
+        assert [tool_call["id"] for tool_call in result[0]["tool_calls"]] == ["call_a", "call_b"]
+
+    def test_calls_of_an_answer_come_after_a_hosted_tool_result(self):
+        resp = _Item(
+            output=[
+                {"type": "function_call", "call_id": "call_a", "name": "read_file", "arguments": "{}"},
+                _mcp_call(),
+                {"type": "function_call", "call_id": "call_b", "name": "send_email", "arguments": "{}"},
+            ]
+        )
+
+        result = _convert_openai_response_output(resp)
+
+        assert [message["role"] for message in result] == ["assistant", "tool", "assistant"]
+        assert [tool_call["id"] for tool_call in result[-1]["tool_calls"]] == ["call_a", "call_b"]
+
     def test_reasoning_items_are_skipped(self):
         """Reasoning items contain internal chain-of-thought; AI Guard evaluates
         user-visible conversation only.
@@ -1208,23 +1285,6 @@ async def test_responses_async_block_emits_ai_guard_and_openai_spans(
 # under active AI Guard evaluation, the Responses listeners must skip both the
 # before- and after-hook to avoid double-evaluation of the same conversation.
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def aiguard_active_context():
-    """Mark the current task as under active AI Guard evaluation for the test.
-
-    Always resets on teardown — even if the test raises — so subsequent tests
-    do not observe a leaked active counter.
-    """
-    from ddtrace.aiguard._context import reset_aiguard_context_active
-    from ddtrace.aiguard._context import set_aiguard_context_active
-
-    token = set_aiguard_context_active()
-    try:
-        yield
-    finally:
-        reset_aiguard_context_active(token)
 
 
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
@@ -2400,6 +2460,30 @@ def test_approval_requests_keep_the_response_in_the_evaluated_turn(
     _openai_response_create_after(new_ai_guard_client(), {"input": "Ask deepwiki", "tools": MCP_TOOLS}, resp)
 
     assert _evaluated_messages(mock_execute_request)[-1] == expected_turn
+
+
+@patch(EXECUTE_REQUEST)
+def test_parallel_tool_calls_are_all_in_the_evaluated_turn(mock_execute_request):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    second_call = dict(_FUNCTION_CALL, call_id="call_2", name="send_email")
+    resp = _Item(output=[_FUNCTION_CALL, second_call])
+
+    _openai_response_create_after(new_ai_guard_client(), {"input": "Look it up and mail it"}, resp)
+
+    last = _evaluated_messages(mock_execute_request)[-1]
+    assert [tool_call["function"]["name"] for tool_call in last["tool_calls"]] == ["lookup", "send_email"]
+
+
+def test_approval_requests_in_history_keep_their_own_turn(mcp_enabled):
+    """An approval request is evaluated with the history before it, so a later call must not join its message."""
+    history = _convert_openai_response_input(
+        None,
+        [{"role": "user", "content": "Ask deepwiki"}, _approval_request(), _FUNCTION_CALL],
+        mcp_servers=_hosted_mcp_servers(MCP_TOOLS),
+    )
+
+    assert history[1] == {"role": "assistant", "tool_calls": [APPROVAL_TOOL_CALL]}
+    assert [tool_call["id"] for tool_call in history[2]["tool_calls"]] == ["call_1"]
 
 
 def test_approval_requests_after_a_tool_result_form_their_own_turn(mcp_enabled):

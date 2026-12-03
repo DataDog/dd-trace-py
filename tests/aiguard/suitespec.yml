@@ -49,6 +49,7 @@ suites:
       - '@bootstrap'
       - '@ai_guard'
       - tests/aiguard/openai/*
+      - tests/aiguard/conftest.py
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     services:
@@ -88,6 +89,7 @@ suites:
       - '@bootstrap'
       - '@ai_guard'
       - tests/aiguard/anthropic/*
+      - tests/aiguard/conftest.py
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     services:
