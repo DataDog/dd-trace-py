@@ -202,6 +202,9 @@ class Span(SpanData):
 
     def _encode_struct_tags(self) -> None:
         """Store the msgpack encoding of every struct tag in the native span."""
+        # The writer calls this for every span, and most spans have no struct tags.
+        if not self._meta_struct:
+            return
         for key, value in self._packed_struct_tags().items():
             self._set_encoded_struct_tag(key, value)
 
