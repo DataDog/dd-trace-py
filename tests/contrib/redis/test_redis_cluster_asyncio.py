@@ -161,9 +161,10 @@ async def test_pipeline(traced_redis_cluster):
         "": redis.VERSION < (8,),
     },
     ignores=[
-        # Cluster node IPs are dynamic across environments
+        # Cluster node IPs and ports are dynamic across environments
         "meta.out.host",
         "meta.server.address",
+        "metrics.network.destination.port",
     ],
 )
 @pytest.mark.asyncio
