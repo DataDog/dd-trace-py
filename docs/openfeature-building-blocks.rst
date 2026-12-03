@@ -77,6 +77,23 @@ Local evaluation
 each call's context. It starts no sources, polling, or event writers and has
 no hooks unless supplied explicitly.
 
+Rules and precomputed configurations are supported. For mixed configurations,
+matching precomputed assignments take precedence; rules are used when the
+precomputed context or experimentation opt-out policy does not match. Once a
+precomputed snapshot is selected, a missing or invalid flag does not fall back
+to rules. Context matching is exact, including nested values, except for the
+reserved assignment token. Object results are detached for each evaluation.
+
+The provider currently uses the disabled experimentation opt-out policy. A
+precomputed response that acknowledges immediate or future-experiment opt-out
+cannot be evaluated with that policy: it returns ``INVALID_CONTEXT`` or uses
+rules when they are present. Missing flags return ``FLAG_NOT_FOUND``; malformed
+assignments return ``PARSE_ERROR``; incompatible typed reads and numeric overflow
+return ``TYPE_MISMATCH``. Floating-point reads also reject nonzero underflow and
+inexact integral conversions; integer reads preserve exact integer assignments.
+Unmatched snapshots do not grant full-data telemetry
+consent.
+
 .. code-block:: python
 
     from openfeature import api

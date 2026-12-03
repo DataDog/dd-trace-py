@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from decimal import Decimal
+import math
 from types import MappingProxyType
 from typing import Any
 
@@ -31,3 +32,21 @@ def normalize_decimal_numbers(value: Any) -> Any:
     if isinstance(value, list):
         return [normalize_decimal_numbers(child) for child in value]
     return value
+
+
+def matches_snapshot(snapshot: Any, value: Any) -> bool:
+    """Compare a frozen JSON snapshot with JSON data, keeping booleans distinct."""
+    if isinstance(snapshot, Mapping):
+        return (
+            isinstance(value, dict)
+            and snapshot.keys() == value.keys()
+            and all(matches_snapshot(child, value[key]) for key, child in snapshot.items())
+        )
+    if isinstance(snapshot, tuple):
+        return isinstance(value, list) and len(snapshot) == len(value) and all(map(matches_snapshot, snapshot, value))
+    if type(snapshot) in (int, float):
+        try:
+            return type(value) in (int, float) and math.isfinite(value) and snapshot == value
+        except OverflowError:
+            return False
+    return type(snapshot) is type(value) and snapshot == value

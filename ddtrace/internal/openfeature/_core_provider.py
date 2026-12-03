@@ -24,6 +24,9 @@ from ddtrace.internal.openfeature._flageval_metrics import METADATA_ALLOCATION_K
 from ddtrace.internal.openfeature._flagevaluation_writer import EVAL_TIMESTAMP_METADATA_KEY
 from ddtrace.internal.openfeature._flagevaluation_writer import METADATA_OBSERVE_FULL_EVALUATION_DATA
 from ddtrace.internal.openfeature._native import resolve_flag
+from ddtrace.internal.openfeature._precomputed_configuration import PrecomputedConfiguration
+from ddtrace.internal.openfeature._precomputed_evaluation import matches_precomputed
+from ddtrace.internal.openfeature._precomputed_evaluation import resolve_precomputed
 from ddtrace.internal.openfeature._span_enrichment import METADATA_DO_LOG
 from ddtrace.internal.openfeature._span_enrichment import METADATA_SERIAL_ID
 from ddtrace.internal.openfeature._split_features import add_split_features
@@ -52,7 +55,7 @@ _ERRORS = (
 class DatadogCoreProvider(AbstractProvider):
     """Evaluate a local configuration with no automatic fetching or event tracking.
 
-    :param configuration: A parsed rules configuration from a portable helper.
+    :param configuration: Parsed rules, precomputed assignments, or both.
     :param hooks: Explicit provider-scoped OpenFeature hooks. Their lifecycle
         remains owned by the caller, including after provider shutdown.
     """
@@ -66,12 +69,12 @@ class DatadogCoreProvider(AbstractProvider):
 
     @staticmethod
     def _validate(configuration: FlagsConfiguration) -> None:
-        if (
-            not isinstance(configuration, FlagsConfiguration)
-            or configuration.rules is None
-            or not isinstance(configuration.rules._native, ffe.Configuration)
-        ):
-            raise ValueError("A decoded rules configuration is required")
+        if isinstance(configuration, FlagsConfiguration):
+            if isinstance(configuration.precomputed, PrecomputedConfiguration):
+                return
+            if configuration.rules is not None and isinstance(configuration.rules._native, ffe.Configuration):
+                return
+        raise ValueError("A decoded rules or precomputed configuration is required")
 
     def get_metadata(self) -> Metadata:
         return Metadata(name="Datadog Core")
@@ -95,7 +98,7 @@ class DatadogCoreProvider(AbstractProvider):
     def set_configuration(self, configuration: FlagsConfiguration) -> None:
         """Validate then replace the active configuration and notify observers.
 
-        :raises ValueError: If no supported decoded rules are present. The active
+        :raises ValueError: If no supported decoded capability is present. The active
             configuration remains unchanged.
         :raises RuntimeError: After the provider has shut down.
         """
@@ -153,12 +156,26 @@ class DatadogCoreProvider(AbstractProvider):
                 flag_metadata=metadata,
             )
         rules = configuration.rules
+        precomputed = configuration.precomputed
+        if precomputed is not None:
+            if matches_precomputed(precomputed, context):
+                return resolve_precomputed(precomputed, key, default, expected, metadata)
+            if rules is None:
+                return FlagResolutionDetails(
+                    value=default,
+                    reason=Reason.ERROR,
+                    error_code=ErrorCode.INVALID_CONTEXT,
+                    error_message=(
+                        "Precomputed configuration does not match the context or experimentation opt-out policy"
+                    ),
+                    flag_metadata=metadata,
+                )
         if rules is None:
             return FlagResolutionDetails(
                 value=default,
                 reason=Reason.ERROR,
                 error_code=ErrorCode.PROVIDER_NOT_READY,
-                error_message="No rules configuration is available",
+                error_message="No usable configuration is available",
                 flag_metadata=metadata,
             )
         metadata._dd_configuration_identity = rules._identity
