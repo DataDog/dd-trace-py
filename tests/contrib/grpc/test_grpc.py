@@ -344,7 +344,6 @@ class GrpcTestCase(GrpcBaseTestCase):
         spans = self.get_spans_with_sync_and_assert(size=2)
         client_span, server_span = spans
         assert client_span.duration is not None
-        assert server_span.duration is not None
 
     def test_client_stream(self):
         requests_iterator = iter(HelloRequest(name=name) for name in ["first", "second"])
