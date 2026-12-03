@@ -322,23 +322,22 @@ def test_stateful_tools_list_gets_intent_only(mcp_llmobs):
     assert "telemetry" not in tool["outputSchema"]["properties"]
 
 
-def test_conversation_id_reused_for_parallel_first_calls(mcp_llmobs):
+def test_calls_without_conversation_id_get_new_ids(mcp_llmobs):
     from ddtrace.llmobs._contrib._subscribers import get_integration
 
     class Connection:
         pass
 
     integration = get_integration("mcp")
-    first, other = Connection(), Connection()
+    connection = Connection()
     session_ids = []
     with override_config("mcp", dict(enrichment_enabled=True)):
-        for connection in (first, first, other):
+        for _ in range(2):
             with LLMObs.tool(name="calculator") as span:
                 integration.process_telemetry_argument(span, {"params": {"arguments": {}}}, None, connection)
                 session_ids.append(get_llmobs_session_id(span))
 
-    assert session_ids[0] == session_ids[1]
-    assert session_ids[2] != session_ids[0]
+    assert session_ids[0] != session_ids[1]
 
 
 def test_conversation_id_capture_strips_empty_telemetry(mcp_llmobs, test_spans, run_client):
@@ -350,39 +349,6 @@ def test_conversation_id_capture_strips_empty_telemetry(mcp_llmobs, test_spans, 
     server_span = _only(_pop_spans(test_spans), "server_tool_call")
     assert "telemetry" not in json.loads(get_llmobs_input_value(server_span))["params"]["arguments"]
     assert get_llmobs_session_id(server_span)
-
-
-def test_pending_conversation_id_keeps_creation_time(mcp_llmobs):
-    from ddtrace.llmobs._contrib._subscribers import get_integration
-
-    class Connection:
-        pass
-
-    integration = get_integration("mcp")
-    connection = Connection()
-    with override_config("mcp", dict(enrichment_enabled=True)):
-        first = integration._new_conversation_id(connection)
-        conversation_id, created = integration._pending_conversation_ids[connection]
-        integration._pending_conversation_ids[connection] = (conversation_id, created - 1.5)
-        assert integration._new_conversation_id(connection) == first
-        assert integration._pending_conversation_ids[connection][1] == created - 1.5
-        integration._pending_conversation_ids[connection] = (conversation_id, created - 2.5)
-        assert integration._new_conversation_id(connection) != first
-
-
-def test_conversation_id_shared_by_parallel_first_calls(mcp_llmobs, test_spans, run_client):
-    """Stateless requests have no connection to share an ID on, so only the legacy stream reuses it."""
-
-    async def parallel_calls(client):
-        args = {"operation": "add", "a": 1, "b": 2}
-        return await asyncio.gather(client.call_tool("calculator", args), client.call_tool("calculator", args))
-
-    with override_config("mcp", dict(enrichment_enabled=True)):
-        run_client("legacy", parallel_calls)
-
-    spans = [span for span in _pop_spans(test_spans) if span.resource == "server_tool_call"]
-    assert len(spans) == 2
-    assert get_llmobs_session_id(spans[0]) == get_llmobs_session_id(spans[1])
 
 
 def test_conversation_id_source_and_invented_ids(mcp_llmobs, test_spans, run_client):

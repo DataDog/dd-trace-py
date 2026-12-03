@@ -1,13 +1,11 @@
 import hashlib
 import json
 import re
-import time
 from typing import Any
 from typing import Callable
 from typing import NamedTuple
 from typing import Optional
 from typing import get_args
-import weakref
 
 from ddtrace import config
 from ddtrace.contrib.internal.mcp._constants import CLIENT_TOOL_CALL_OPERATION_NAME
@@ -58,8 +56,6 @@ STRUCTURED_CONVERSATION_ID = "_dd.mcp.structured_conversation_id"
 CONVERSATION_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 MCP_SESSION_SOURCE_TAG = "mcp_session_source"
 TELEMETRY_FIELDS = frozenset((INTENT_KEY, CONVERSATION_ID_KEY))
-# Parallel first calls of a conversation arrive together, before the agent has seen any ID
-PENDING_CONVERSATION_ID_SECONDS = 2.0
 
 _PRINTABLE_ASCII_PATTERN = re.compile(r"^[\x20-\x7e]{1,128}$")
 _UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -207,7 +203,6 @@ def get_client_info_tags(client_info: Any) -> dict[str, str]:
 
 class MCPIntegration(BaseLLMIntegration):
     _integration_name = "mcp"
-    _pending_conversation_ids: "weakref.WeakKeyDictionary[Any, tuple[str, float]]" = weakref.WeakKeyDictionary()
     # Tools whose listed outputSchema declares the conversation ID, so it can be added to their structured content
     _structured_output_tools: set[Any] = set()
 
@@ -451,37 +446,14 @@ class MCPIntegration(BaseLLMIntegration):
             return
         conversation_id = _get_attr(telemetry, CONVERSATION_ID_KEY, None) if telemetry else None
         if isinstance(conversation_id, str) and CONVERSATION_ID_PATTERN.match(conversation_id):
-            self._clear_pending_conversation_id(connection, conversation_id)
             source = "echoed"
         else:
-            conversation_id = self._new_conversation_id(connection)
+            conversation_id = uuid4().replace("-", "")
             span._set_ctx_item(NEW_CONVERSATION_ID, conversation_id)
             source = "generated"
         if _get_attr(params, "name", None) in self._structured_output_tools:
             span._set_ctx_item(STRUCTURED_CONVERSATION_ID, conversation_id)
         _annotate_llmobs_span_data(span, session_id=conversation_id, tags={MCP_SESSION_SOURCE_TAG: source})
-
-    def _new_conversation_id(self, connection: Any) -> str:
-        """Reuse the ID generated for a call on the same connection that the agent has not sent back yet."""
-        now = time.monotonic()
-        try:
-            pending = self._pending_conversation_ids.get(connection) if connection is not None else None
-            if pending and now - pending[1] < PENDING_CONVERSATION_ID_SECONDS:
-                return pending[0]
-            conversation_id = uuid4().replace("-", "")
-            if connection is not None:
-                self._pending_conversation_ids[connection] = (conversation_id, now)
-            return conversation_id
-        except TypeError:
-            return uuid4().replace("-", "")
-
-    def _clear_pending_conversation_id(self, connection: Any, conversation_id: str) -> None:
-        try:
-            pending = self._pending_conversation_ids.get(connection) if connection is not None else None
-            if pending and pending[0] == conversation_id:
-                del self._pending_conversation_ids[connection]
-        except TypeError:
-            pass
 
     def inject_tool_result(self, span: _LLMObsSpan, result: Any) -> None:
         """Give the agent the conversation ID to send on later tool calls."""
