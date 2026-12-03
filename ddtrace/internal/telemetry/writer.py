@@ -20,6 +20,12 @@ from ddtrace.internal.packages import is_user_code
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.settings._telemetry import config
+from ddtrace.internal.telemetry.inputs import endpoint_collection_enabled
+from ddtrace.internal.telemetry.inputs import endpoint_collection_limit
+from ddtrace.internal.telemetry.inputs import get_integration
+from ddtrace.internal.telemetry.inputs import get_library
+from ddtrace.internal.telemetry.inputs import is_library_code
+from ddtrace.internal.telemetry.inputs import load_attribution
 
 from ...internal import atexit
 from ...internal import excepthook
@@ -33,8 +39,6 @@ from ..native_exceptions import is_panic_exception
 from ..periodic import PeriodicService
 from ..serverless import in_aws_lambda_microvm
 from ..utils.formats import get_test_session_token
-from ..utils.version import version as tracer_version
-from .constants import TELEMETRY_APM_PRODUCT
 from .constants import TELEMETRY_LOG_LEVEL
 from .constants import TELEMETRY_NAMESPACE
 from .constants import MetricTagType  # noqa: F401
@@ -227,8 +231,6 @@ class TelemetryWriter:
         # Set once the bootstrap configurations are recorded in _configurations for MicroVM replay.
         self._bootstrap_configurations_recorded = False
 
-        # Product enablement is tracked so the version can be passed alongside each change.
-        self._product_versions: dict[str, str] = {product.value: tracer_version for product in TELEMETRY_APM_PRODUCT}
         # Native worker rebuilds lose configuration state. Match libdatadog's bounded store.
         self._configurations: deque[tuple[str, Optional[str], str, Optional[str]]] = deque(maxlen=5000)
         # Native worker rebuilds lose integration state; keep the latest payload for replay.
@@ -270,7 +272,6 @@ class TelemetryWriter:
         # symbol has not been built yet.
         from ddtrace.internal.native import TelemetryWorker
         from ddtrace.internal.native_runtime import get_native_runtime
-        from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
 
         application = get_application(config.SERVICE, config.VERSION, config.ENV)
         host = get_host_info()
@@ -320,7 +321,7 @@ class TelemetryWriter:
             # Only the root process emits app-started/app-closing; forked children
             # heartbeat with their own session id but must not re-emit them.
             emit_app_lifecycle=get_parent_runtime_id() is None,
-            endpoints_message_limit=appsec_telemetry_config.ENDPOINT_COLLECTION_LIMIT,
+            endpoints_message_limit=endpoint_collection_limit(),
             test_session_token=self._test_session_token,
             # Single-step-instrumentation install metadata
             install_id=config.INSTALL_ID,
@@ -355,7 +356,7 @@ class TelemetryWriter:
             )
         # Replay the latest product state for the rebuilt worker.
         for product, status in list(self._product_statuses.items()):
-            worker.add_product_change(product, status, self._product_versions.get(product, tracer_version))
+            worker.add_product_change(product, status, get_library().product_version)
 
     def enable(self) -> bool:
         """
@@ -734,9 +735,7 @@ class TelemetryWriter:
         registered before then. The native worker dedupes endpoints, so a replay overlapping with
         an eager forward cannot create duplicates.
         """
-        from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
-
-        if not appsec_telemetry_config.ENDPOINT_COLLECTION_ENABLED or not self._enabled:
+        if not self._enabled or not endpoint_collection_enabled():
             return
         worker = self._worker
         if worker is None:
@@ -756,9 +755,7 @@ class TelemetryWriter:
         Called from ``enable()`` to forward endpoints registered before this writer subscribed;
         endpoints registered afterwards arrive through ``_record_endpoint``.
         """
-        from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
-
-        if not appsec_telemetry_config.ENDPOINT_COLLECTION_ENABLED or not self._enabled:
+        if not self._enabled or not endpoint_collection_enabled():
             return
         worker = self._worker
         if worker is None:
@@ -783,11 +780,11 @@ class TelemetryWriter:
                 self._product_statuses[product] = status
                 if not self.enable() or (worker := self._worker) is None or not had_worker:
                     return
-                worker.add_product_change(product, status, self._product_versions.get(product, tracer_version))
+                worker.add_product_change(product, status, get_library().product_version)
                 return
         if not self.enable() or (worker := self._worker) is None:
             return
-        worker.add_product_change(product, status, self._product_versions.get(product, tracer_version))
+        worker.add_product_change(product, status, get_library().product_version)
 
     def add_configuration(
         self,
@@ -1236,36 +1233,26 @@ class TelemetryWriter:
             lineno = traceback.tb_frame.f_code.co_firstlineno
             filename = traceback.tb_frame.f_code.co_filename
 
-            if "ddtrace/" in _blamed_code(root_traceback).co_filename:
+            if is_library_code(_blamed_code(root_traceback).co_filename):
                 self.add_error_log("Unhandled exception from ddtrace code", (tp, None, root_traceback))
 
-            dir_parts = filename.split(os.path.sep)
-            # Check if exception was raised in the  `ddtrace.contrib` package
-            if "ddtrace" in dir_parts and "contrib" in dir_parts:
-                ddtrace_index = dir_parts.index("ddtrace")
-                contrib_index = dir_parts.index("contrib")
-                # Check if the filename has the following format:
-                # `../ddtrace/contrib/integration_name/..(subpath and/or file)...`
-                if ddtrace_index + 1 == contrib_index and len(dir_parts) - 2 > contrib_index:
-                    integration_name = dir_parts[contrib_index + 1]
-                    if "internal" in dir_parts:
-                        # Check if the filename has the format:
-                        # `../ddtrace/contrib/internal/integration_name/..(subpath and/or file)...`
-                        internal_index = dir_parts.index("internal")
-                        integration_name = dir_parts[internal_index + 1]
-                    self.add_count_metric(
-                        TELEMETRY_NAMESPACE.TRACERS,
-                        "integration_errors",
-                        1,
-                        (("integration_name", integration_name), ("error_type", tp.__name__)),
-                    )
-                    error_msg = f"{filename}:{lineno} {str(value)}"
-                    self.add_integration(integration_name, True, error_msg=error_msg)
+            integration_name = get_integration(filename)
+            if integration_name is not None:
+                self.add_count_metric(
+                    TELEMETRY_NAMESPACE.TRACERS,
+                    "integration_errors",
+                    1,
+                    (("integration_name", integration_name), ("error_type", tp.__name__)),
+                )
+                error_msg = f"{filename}:{lineno} {str(value)}"
+                self.add_integration(integration_name, True, error_msg=error_msg)
 
             self.app_shutdown()
 
     def install_excepthook(self) -> None:
         """Register a hook that intercepts unhandled exceptions and sends metrics about them."""
+        # Before any error can happen: see load_attribution.
+        load_attribution()
         excepthook.register(self._telemetry_excepthook)
 
     def uninstall_excepthook(self) -> None:
