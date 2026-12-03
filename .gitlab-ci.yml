@@ -84,7 +84,7 @@ workflow:
 
 include:
   - project: 'ddoghq/llm-validation-platform'
-    ref: 67d266eebd5d89bf53c06879ffe12d759253d9bd  # v0.1.7
+    ref: fefb77b8fd046dc73e64a0696860c08d63b272b0  # v0.1.8
     file: '/ci/llm-validation.gitlab-ci.yml'
   - local: ".gitlab/ci-templates.yml" # Reusable templates (setup_ci_deps, etc.)
   - local: ".gitlab/retry-policies.yml"
@@ -989,7 +989,7 @@ publishing-gate:
   variables:
     LLMVAL_PLATFORM_PROJECT: "ddoghq/llm-validation-platform"  # canonical mirror; the DataDog/ mirror is stale (frozen ~v0.1.1)
     LLMVAL_BASE_REF: "main"
-    LLMVAL_PLATFORM_REF: "67d266eebd5d89bf53c06879ffe12d759253d9bd"  # v0.1.7 (keep identical to the include ref above)
+    LLMVAL_PLATFORM_REF: "fefb77b8fd046dc73e64a0696860c08d63b272b0"  # v0.1.8 (keep identical to the include ref above)
 
 # A GitLab monthly schedule selects setup-full and sets LLMVAL_SETUP_ENABLED=true.
 # Other pipelines can opt in with the same enable flag.

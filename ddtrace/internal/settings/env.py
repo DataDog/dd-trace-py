@@ -18,6 +18,9 @@ package initializer, before SDK startup reads configuration. Other packages
 that share this accessor must not install partial registries. Until the owner
 registers it, reads use the exact key in os.environ and do not validate keys.
 This module never discovers or imports a registry.
+
+The registry also lists the sensitive configurations, whose values must never be reported (e.g. in
+telemetry). is_reportable fails closed: until the owner registers, nothing is reportable.
 """
 
 from collections.abc import Iterable
@@ -83,6 +86,16 @@ def is_sensitive(name: str) -> bool:
     """Return whether name is registered as sensitive; an unknown key is not classified."""
     registry = _registry.get(None)
     return registry is not None and name in registry.sensitive
+
+
+def is_reportable(name: str) -> bool:
+    """Return whether the value of the configuration name may be reported, e.g. in telemetry.
+
+    Unlike not is_sensitive(name), this fails closed: without a registry nothing is known to be safe, so
+    nothing is reportable.
+    """
+    registry = _registry.get(None)
+    return registry is not None and name not in registry.sensitive
 
 
 def _get_env_value(key: str) -> Optional[str]:
