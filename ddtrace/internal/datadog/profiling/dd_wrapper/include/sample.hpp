@@ -88,6 +88,15 @@ class Sample
     bool has_dropped_frames_indicator = false;
     uint64_t samples = 0;
 
+    // Memory value types pushed since the last clear(). Samples from SampleManager all
+    // carry the full profile type mask, so this is how we tell memory samples apart.
+    std::uint16_t pushed_types = 0;
+
+    // Time spent walking the stack, reported once when an allocation sample is exported
+    uint64_t walk_ns = 0;
+
+    std::optional<FrameCollector> frame_collector() const;
+
     // Storage for labels
     std::vector<ddog_prof_Label2> labels{};
 
@@ -157,6 +166,7 @@ class Sample
 
     // Whether the sample has reached its frame limit; further frames would only be counted as dropped.
     [[nodiscard]] bool frame_limit_reached() const { return locations.size() >= max_nframes; }
+    void set_walk_ns(uint64_t ns) { walk_ns = ns; }
 
     // Push an entire PyFrameObject chain to the sample.
     // This walks the frame chain and pushes each frame in leaf-to-root order.
