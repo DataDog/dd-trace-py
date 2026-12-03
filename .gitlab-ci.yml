@@ -21,7 +21,7 @@ variables:
   DD_VPA_TEMPLATE: "vpa-template-cpu-p70-10percent-2x-oom-min-cap"
   # CI_DEBUG_SERVICES: "true"
   # Automatically managed, use scripts/update-system-tests-version to update
-  SYSTEM_TESTS_REF: "7beb580eafaab6d2f388a109d4c7ebb7b3f95ca3"
+  SYSTEM_TESTS_REF: "f991b4321e2fa9604a979b38b8723c517f0bf32c"
 
   # Profiling native build image (built from dd/images/dd-trace-py/profiling_native)
   PROFILING_NATIVE_IMAGE: "registry.ddbuild.io/dd-trace-py:v148356102-1e18d4b-profiling_native"
@@ -84,7 +84,7 @@ workflow:
 
 include:
   - project: 'ddoghq/llm-validation-platform'
-    ref: 745818b5d65805d5852b07cbdf4d09c29b3da6c9  # v0.1.6
+    ref: fefb77b8fd046dc73e64a0696860c08d63b272b0  # v0.1.8
     file: '/ci/llm-validation.gitlab-ci.yml'
   - local: ".gitlab/ci-templates.yml" # Reusable templates (setup_ci_deps, etc.)
   - local: ".gitlab/retry-policies.yml"
@@ -989,7 +989,7 @@ publishing-gate:
   variables:
     LLMVAL_PLATFORM_PROJECT: "ddoghq/llm-validation-platform"  # canonical mirror; the DataDog/ mirror is stale (frozen ~v0.1.1)
     LLMVAL_BASE_REF: "main"
-    LLMVAL_PLATFORM_REF: "745818b5d65805d5852b07cbdf4d09c29b3da6c9"  # v0.1.6 (keep identical to the include ref above)
+    LLMVAL_PLATFORM_REF: "fefb77b8fd046dc73e64a0696860c08d63b272b0"  # v0.1.8 (keep identical to the include ref above)
 
 # A GitLab monthly schedule selects setup-full and sets LLMVAL_SETUP_ENABLED=true.
 # Other pipelines can opt in with the same enable flag.
