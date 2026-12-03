@@ -1,3 +1,6 @@
+# ddtrace must be imported before gevent patches anything, as with ddtrace-run.
+import ddtrace.auto  # noqa: F401  # isort: skip
+
 import faulthandler
 import os
 import sys
