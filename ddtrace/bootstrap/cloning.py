@@ -1,11 +1,13 @@
 import logging
 import sys
+from types import ModuleType
 import warnings
 
 import ddtrace
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.module import is_module_installed
 from ddtrace.internal.settings import env
+from ddtrace.internal.threads import register_threading_hook
 from ddtrace.internal.utils.formats import asbool  # noqa:F401
 
 
@@ -77,10 +79,19 @@ def cleanup_loaded_modules() -> None:
             "bytecode",  # needed by before-fork hooks
             "pathlib",  # used in singledispatch
             "dataclasses",  # for product loaded remotely that use dataclasses
+            # Patched by the run module hooks, possibly from a ddtrace thread
+            # when a product starts remotely. On Python < 3.13, importing it
+            # again from there would import threading via importlib.util.
+            "runpy",
         ]
     )
     for m in list(_ for _ in sys.modules if _ not in ddtrace.LOADED_MODULES):
         if any(m == _ or m.startswith(_ + ".") for _ in KEEP_MODULES):
+            continue
+        # Modules of the packages extracted from ddtrace (_ddtrace_internal, _ddtrace_native, ...) are bridged under
+        # ddtrace.internal names, so they must not be imported a second time: a new copy would start with empty
+        # state, and a pyo3 module cannot be initialized twice.
+        if m.startswith("_ddtrace_"):
             continue
 
         drop(m)
@@ -115,8 +126,14 @@ def cleanup_loaded_modules() -> None:
     # thread object information, like the thread name. We register a post-import
     # hook on the threading module to perform this update.
     @ModuleWatchdog.after_module_imported("threading")
-    def _(threading):
+    def _(threading: ModuleType) -> None:
         logging.threading = threading  # type: ignore[attr-defined]
+
+    # ddtrace.internal.threads follows the application's copy of threading, which cloning
+    # creates. It only registers its hook when the watchdog is already installed, so that
+    # importing it does not install the watchdog in processes that never run the bootstrap;
+    # register it now that cloning is set up.
+    register_threading_hook()
 
     # Do module cloning only once
     enabled = False

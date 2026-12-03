@@ -5,7 +5,9 @@ import gc
 import inspect
 import os
 from pathlib import Path
+import signal
 import struct
+import subprocess
 import sys
 import threading
 from tracemalloc import Statistic
@@ -23,6 +25,7 @@ from ddtrace.internal.settings.profiling import ProfilingConfig
 from ddtrace.internal.settings.profiling import _derive_default_heap_sample_size  # type: ignore[attr-defined]
 from ddtrace.profiling.collector import memalloc
 from tests.profiling.collector import pprof_utils
+from tests.subprocesstest import PythonProcess
 
 
 if TYPE_CHECKING:
@@ -284,7 +287,10 @@ class HeapInfo:
 
 
 def has_function_in_profile_sample(
-    profile: pprof_pb2.Profile, sample: pprof_pb2.Sample, function_or_name: Union[Callable[..., object], str]
+    profile: pprof_pb2.Profile,
+    sample: pprof_pb2.Sample,
+    function_or_name: Union[Callable[..., object], str],
+    leaf_only: bool = False,
 ) -> bool:
     """Check if a pprof profile sample contains a function in its stack trace.
 
@@ -294,6 +300,8 @@ def has_function_in_profile_sample(
         function_or_name: Either a function object (callable) or a string function name.
                          If a function object is provided, its qualified name will be used
                          for Python 3.11+, otherwise its __name__ will be used.
+        leaf_only: Only match the innermost frame, i.e. allocations made by the function itself
+                   rather than by Python code it called.
     """
     # Get the expected function name
     if callable(function_or_name):
@@ -301,7 +309,8 @@ def has_function_in_profile_sample(
     else:
         expected_function_name = function_or_name
 
-    for location_id in sample.location_id:
+    location_ids = sample.location_id[:1] if leaf_only else sample.location_id
+    for location_id in location_ids:
         location = pprof_utils.get_location_with_id(profile, location_id)
         if location.line:
             function = pprof_utils.get_function_with_id(profile, location.line[0].function_id)
@@ -670,17 +679,20 @@ def test_memory_collector_python_interface_with_allocation_tracking(tmp_path: Pa
         # Get live samples (heap-space > 0)
         live_samples = [s for s in final_profile.sample if s.value[heap_space_idx] > 0]
 
-        # Check that we have no significant live samples with 'one' in traceback (they were freed).
+        # Check that we have no significant live samples from one() (they were freed).
         # Small residual allocations may remain due to CPython internal caching (type caches, inline
         # bytecode caches, descriptor objects, etc.) that are allocated while one() is on the call
         # stack and not freed by del + gc.collect(). With aggressive sampling (heap_sample_size=32),
         # these are occasionally sampled. We only assert on allocations large enough to be the actual
         # one() result object (bytearray(256) on < 3.13 or (None,)*256 ~= 2096 bytes on 3.13+).
+        # Python code that runs while one() is on the stack (GC finalizers, gc or sys.monitoring
+        # callbacks) can also keep allocations of any size alive, so only count samples whose
+        # innermost frame is one(), where its result object is allocated.
         min_alloc_size = ONE_RESULT_MIN_ALLOC_SIZE
         one_samples_in_final = [
             sample
             for sample in live_samples
-            if has_function_in_profile_sample(final_profile, sample, one)
+            if has_function_in_profile_sample(final_profile, sample, one, leaf_only=True)
             and sample.value[heap_space_idx] >= min_alloc_size
         ]
 
@@ -839,12 +851,15 @@ def test_heap_live_samples_drops_after_free(tmp_path: Path) -> None:
 
         live_after = [s for s in profile_after.sample if s.value[heap_space_idx] > 0]
 
-        # 'one' should have no significant live samples (freed)
+        # 'one' should have no significant live samples (freed). See
+        # test_memory_collector_python_interface_with_allocation_tracking for why only large samples
+        # with one() as the innermost frame count.
         min_alloc_size = ONE_RESULT_MIN_ALLOC_SIZE
         one_live_after = [
             s
             for s in live_after
-            if has_function_in_profile_sample(profile_after, s, one) and s.value[heap_space_idx] >= min_alloc_size
+            if has_function_in_profile_sample(profile_after, s, one, leaf_only=True)
+            and s.value[heap_space_idx] >= min_alloc_size
         ]
         assert len(one_live_after) == 0, (
             f"Expected no significant live samples from 'one' after free, got {len(one_live_after)}"
@@ -1216,6 +1231,81 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
         _memalloc.stop()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="memalloc_stop() nulls g_saved_alloc_pub, so the hooks tracemalloc.stop() reinstalls fail every allocation",
+)
+@pytest.mark.subprocess(err=None)
+def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
+    import os
+    import tracemalloc
+
+    from ddtrace.profiling.collector import _memalloc
+
+    _memalloc.start(32, 512, False)
+    tracemalloc.start()
+    _memalloc.stop()
+    tracemalloc.stop()
+    try:
+        bytes(1000)
+    except MemoryError:
+        # Nothing can allocate now, so write a constant and exit 78, which the subprocess marker reports as xfail.
+        os.write(1, b"bytes(1000) raised MemoryError\n")
+        os._exit(78)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="_memalloc.stop() restores its saved allocator over tracemalloc's hook, so tracemalloc stops tracing",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_stop_keeps_tracemalloc_tracing() -> None:
+    import os
+    import tracemalloc
+
+    from ddtrace.profiling.collector import _memalloc
+
+    _memalloc.start(32, 512, False)
+    tracemalloc.start()
+    _memalloc.stop()
+
+    before = tracemalloc.get_traced_memory()[0]
+    objects = [bytes(200) for _ in range(100_000)]
+    traced = tracemalloc.get_traced_memory()[0] - before
+    print(f"tracemalloc traced {traced} bytes for {len(objects)} new bytes(200) objects", flush=True)
+    os._exit(0 if traced >= 200 * len(objects) else 78)  # skip finalization, which would reinstall memalloc's hooks
+
+
+@pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.start() saves its own hooks and recurses")
+def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(python_process: PythonProcess) -> None:
+    code = (
+        "import resource\n"
+        "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # crashing on purpose, no core dump\n"
+        "import tracemalloc\n"
+        "from ddtrace.profiling.collector import _memalloc\n"
+        "_memalloc.start(32, 512, False)\n"
+        "tracemalloc.start()\n"
+        "_memalloc.stop()\n"
+        "tracemalloc.stop()\n"
+        "_memalloc.start(32, 512, False)\n"
+        "objects = [bytes(100) for _ in range(1000)]\n"
+        "del objects\n"
+        "_memalloc.stop()\n"
+    )
+    try:
+        # A healthy child exits in well under a second.
+        result = python_process(code, timeout=5)
+    except subprocess.TimeoutExpired:
+        pytest.xfail("the process hung for 5 s after memalloc restarted, and was killed")
+    if result.returncode == -signal.SIGSEGV:
+        pytest.xfail("the process crashed with SIGSEGV after memalloc restarted")
+    assert result.returncode == 0, (
+        f"the process exited with {result.returncode} after memalloc restarted: {result.stderr[-2000:]!r}"
+    )
+
+
 def test_heap_stress() -> None:
     from ddtrace.profiling.collector import _memalloc
 
@@ -1275,6 +1365,39 @@ def test_memalloc_sample_size(
 
     for predicate, default in zip(predicates, (1024 * 1024, 1, 512, 512 * 1024 * 1024)):
         assert predicate(_derive_default_heap_sample_size(config.heap, default))
+
+
+def _count_sampled_allocations(tmp_path: Path, test_name: str, heap_sample_size: int) -> int:
+    """Run the memory collector over about 10,000 small allocations and count how many it sampled."""
+    output_filename = _setup_profiling_prelude(tmp_path, test_name)
+
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size) as mc:
+        live_objects = [_allocate_1k() for _ in range(10)]  # noqa: F841
+        mc.snapshot()
+    ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(output_filename, assert_samples=False)
+    alloc_samples_idx = pprof_utils.get_sample_type_index(profile, "alloc-samples")
+    return sum(sample.value[alloc_samples_idx] for sample in profile.sample)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="next_sample_size_no_cpython() samples heap_sample_size=0 (disabled) with a 1-byte mean",
+)
+def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
+    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="next_sample_size_no_cpython() computes sample_size + 1 in uint32_t, which wraps to 0 for UINT32_MAX",
+)
+def test_heap_sample_size_max_samples_rarely(tmp_path: Path) -> None:
+    # The workload allocates a few hundred KB, so a correct sampler samples here with probability below 1e-4.
+    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_max_samples_rarely", 2**32 - 1) == 0
 
 
 def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:

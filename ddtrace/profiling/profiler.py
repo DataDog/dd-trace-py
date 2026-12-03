@@ -2,6 +2,7 @@ from collections.abc import Mapping
 import json
 import logging
 import signal
+import sys
 from typing import Any
 from typing import Callable
 from typing import Optional
@@ -33,6 +34,16 @@ from ddtrace.profiling.collector import threading
 
 LOG = logging.getLogger(__name__)
 
+# CPython runs the multiprocessing resource tracker as
+# python -c "from multiprocessing.resource_tracker import main;main(<fd>)".
+_RESOURCE_TRACKER_COMMAND = "from multiprocessing.resource_tracker import main"
+
+
+def _is_multiprocessing_resource_tracker() -> bool:
+    # sys.orig_argv is only available on Python 3.10+.
+    argv: list[str] = getattr(sys, "orig_argv", [])
+    return any(_RESOURCE_TRACKER_COMMAND in arg for arg in argv)
+
 
 class Profiler:
     """Run profiling while code is executed.
@@ -57,9 +68,14 @@ class Profiler:
             active = Profiler._active_instance
             if active is not None and active is not self and active._profiler.status == service.ServiceStatus.RUNNING:
                 LOG.error(
-                    "A profiler is already running. Only one profiler instance can be active at a time. "
+                    "[profiling] A profiler is already running. Only one profiler instance can be active at a time. "
                     "The second profiler will not be started."
                 )
+                return
+
+            if _is_multiprocessing_resource_tracker():
+                # The tracker only runs CPython's cleanup loop, so there is nothing to profile.
+                LOG.debug("[profiling] Not starting the profiler in the multiprocessing resource tracker")
                 return
 
             try:
@@ -76,25 +92,10 @@ class Profiler:
 
             self._profiler.start()
             Profiler._active_instance = self
-            # Register again if application code has replaced the SIGTERM or SIGINT handler
-            # since the last start. If it chained on top of ours, our handler will run twice,
-            # which is harmless because the second call will find no active instance.
-            register_exit_signal_handler = (
-                Profiler._exit_signal_handler is None
-                or (
-                    signal.getsignal(signal.SIGTERM),
-                    signal.getsignal(signal.SIGINT),
-                )
-                != Profiler._exit_signal_handler
-            )
 
         atexit.register(self.stop)
 
-        # register_on_exit_signal is needed for processes terminated via SIGTERM (e.g.
-        # Ray workers, Kubernetes pods). Python atexit handlers do NOT run on SIGTERM by default,
-        # so without this the last partial profile window is silently lost.
-        if register_exit_signal_handler:
-            Profiler._exit_signal_handler = atexit.register_on_exit_signal(Profiler._stop_active_instance_on_signal)
+        Profiler._register_exit_signal_handler()
 
         # Note: For regular fork(), native pthread_atfork handlers restart the sampling thread
         # and PeriodicThread auto-restart handles the Scheduler. No explicit forksafe hook needed.
@@ -117,6 +118,20 @@ class Profiler:
         except service.ServiceStatusError:
             # Not a best practice, but for backward API compatibility that allowed to call `stop` multiple times.
             pass
+
+    @staticmethod
+    def _register_exit_signal_handler() -> None:
+        """Make SIGTERM and SIGINT flush and stop the active profiler."""
+        # Register again if application code has replaced the SIGTERM or SIGINT handler
+        # since the last registration. If it chained on top of ours, our handler will run twice,
+        # which is harmless because the second call will find no active instance.
+        if Profiler._exit_signal_handler is not None and Profiler._exit_signal_handler == (
+            signal.getsignal(signal.SIGTERM),
+            signal.getsignal(signal.SIGINT),
+        ):
+            return
+
+        Profiler._exit_signal_handler = atexit.register_on_exit_signal(Profiler._stop_active_instance_on_signal)
 
     @staticmethod
     def _stop_active_instance_on_signal() -> None:
@@ -164,7 +179,7 @@ class Profiler:
         with Profiler._active_lock:
             if Profiler._active_instance is not None:
                 LOG.error(
-                    "A profiler is already running. Only one profiler instance can be active at a time. "
+                    "[profiling] A profiler is already running. Only one profiler instance can be active at a time. "
                     "The second profiler will not be started."
                 )
                 return
@@ -197,13 +212,13 @@ class _ProfilerInstance(service.Service):
         version: Optional[str] = None,
         tracer: Any = ddtrace.tracer,
         api_key: Optional[str] = None,
-        _memory_collector_enabled: bool = profiling_config.memory.enabled,
-        _stack_collector_enabled: bool = profiling_config.stack.enabled,
-        _lock_collector_enabled: bool = profiling_config.lock.enabled,
-        _pytorch_collector_enabled: bool = profiling_config.pytorch.enabled,
-        _exception_profiling_enabled: bool = profiling_config.exception.enabled,
-        enable_code_provenance: bool = profiling_config.code_provenance,
-        endpoint_collection_enabled: bool = profiling_config.endpoint_collection,
+        _memory_collector_enabled: Optional[bool] = None,
+        _stack_collector_enabled: Optional[bool] = None,
+        _lock_collector_enabled: Optional[bool] = None,
+        _pytorch_collector_enabled: Optional[bool] = None,
+        _exception_profiling_enabled: Optional[bool] = None,
+        enable_code_provenance: Optional[bool] = None,
+        endpoint_collection_enabled: Optional[bool] = None,
     ) -> None:
         super().__init__()
         # User-supplied values
@@ -213,13 +228,32 @@ class _ProfilerInstance(service.Service):
         self.version: Optional[str] = version if version is not None else config.version
         self.tracer: Any = tracer
         self.api_key: Optional[str] = api_key if api_key is not None else config._dd_api_key
-        self._memory_collector_enabled: bool = _memory_collector_enabled
-        self._stack_collector_enabled: bool = _stack_collector_enabled
-        self._lock_collector_enabled: bool = _lock_collector_enabled
-        self._pytorch_collector_enabled: bool = _pytorch_collector_enabled
-        self._exception_profiling_enabled: bool = _exception_profiling_enabled
-        self.enable_code_provenance: bool = enable_code_provenance
-        self.endpoint_collection_enabled: bool = endpoint_collection_enabled
+
+        self._memory_collector_enabled: bool = (
+            _memory_collector_enabled if _memory_collector_enabled is not None else profiling_config.memory.enabled
+        )
+        self._stack_collector_enabled: bool = (
+            _stack_collector_enabled if _stack_collector_enabled is not None else profiling_config.stack.enabled
+        )
+        self._lock_collector_enabled: bool = (
+            _lock_collector_enabled if _lock_collector_enabled is not None else profiling_config.lock.enabled
+        )
+        self._pytorch_collector_enabled: bool = (
+            _pytorch_collector_enabled if _pytorch_collector_enabled is not None else profiling_config.pytorch.enabled
+        )
+        self._exception_profiling_enabled: bool = (
+            _exception_profiling_enabled
+            if _exception_profiling_enabled is not None
+            else profiling_config.exception.enabled
+        )
+        self.enable_code_provenance: bool = (
+            enable_code_provenance if enable_code_provenance is not None else profiling_config.code_provenance
+        )
+        self.endpoint_collection_enabled: bool = (
+            endpoint_collection_enabled
+            if endpoint_collection_enabled is not None
+            else profiling_config.endpoint_collection
+        )
 
         # Non-user-supplied values
         # Note: memalloc.MemoryCollector is not a subclass of collector.Collector, so we need to use a union type.
@@ -302,11 +336,11 @@ class _ProfilerInstance(service.Service):
         if self._lock_collector_enabled:
             # These collectors require the import of modules, so we create them
             # if their import is detected at runtime.
-            def start_collector(collector_class: type[collector.Collector]) -> None:
+            def start_collector(collector_class: type[collector.Collector], **kwargs: Any) -> None:
                 with self._service_lock:
                     if any(type(c) is collector_class for c in self._collectors):
                         return
-                    col = collector_class(tracer=self.tracer)
+                    col = collector_class(tracer=self.tracer, **kwargs)
 
                     if self.status == service.ServiceStatus.RUNNING:
                         # The profiler is already running so we need to start the collector
@@ -332,11 +366,11 @@ class _ProfilerInstance(service.Service):
                 start_collector(getattr(asyncio, collector_name))
 
             self._collectors_on_import = [
-                ("threading", lambda _: start_collector(threading.ThreadingLockCollector)),
-                ("threading", lambda _: start_collector(threading.ThreadingRLockCollector)),
-                ("threading", lambda _: start_collector(threading.ThreadingSemaphoreCollector)),
-                ("threading", lambda _: start_collector(threading.ThreadingBoundedSemaphoreCollector)),
-                ("threading", lambda _: start_collector(threading.ThreadingConditionCollector)),
+                ("threading", lambda m: start_collector(threading.ThreadingLockCollector, module=m)),
+                ("threading", lambda m: start_collector(threading.ThreadingRLockCollector, module=m)),
+                ("threading", lambda m: start_collector(threading.ThreadingSemaphoreCollector, module=m)),
+                ("threading", lambda m: start_collector(threading.ThreadingBoundedSemaphoreCollector, module=m)),
+                ("threading", lambda m: start_collector(threading.ThreadingConditionCollector, module=m)),
                 ("asyncio", lambda _: start_asyncio_collector("AsyncioLockCollector")),
                 ("asyncio", lambda _: start_asyncio_collector("AsyncioSemaphoreCollector")),
                 ("asyncio", lambda _: start_asyncio_collector("AsyncioBoundedSemaphoreCollector")),
@@ -468,7 +502,7 @@ class _ProfilerInstance(service.Service):
             else:
                 LOG.warning("Native heap profiling requested but GOT overrides were not installed")
         except Exception:
-            LOG.error("Failed to arm native heap profiling", exc_info=True)
+            LOG.error("[profiling] Failed to arm native heap profiling", exc_info=True)
 
     def _start_collectors(self) -> None:
         started_collectors: list[collector.Collector | memalloc.MemoryCollector] = []
@@ -484,7 +518,7 @@ class _ProfilerInstance(service.Service):
                 LOG.debug("[profiling] Collector %r is unavailable, disabling", col)
                 self._rollback_collector_start(col)
             except Exception:
-                LOG.error("Failed to start collector %r, disabling.", col, exc_info=True)
+                LOG.error("[profiling] Failed to start collector %r, disabling.", col, exc_info=True)
                 self._rollback_collector_start(col)
             else:
                 started_collectors.append(col)
@@ -510,6 +544,17 @@ class _ProfilerInstance(service.Service):
         for col in reversed(self._collectors):
             if col.status != service.ServiceStatus.STOPPED:
                 self._rollback_collector_start(col)
+
+        self._disable_endpoint_collection()
+
+    def _disable_endpoint_collection(self) -> None:
+        if not self.endpoint_collection_enabled:
+            return
+
+        try:
+            self.tracer._endpoint_call_counter_span_processor.disable()
+        except Exception:
+            LOG.debug("[profiling] Failed to disable endpoint collection", exc_info=True)
 
     def _start_service(self) -> None:
         """Start the profiler."""
@@ -565,6 +610,9 @@ class _ProfilerInstance(service.Service):
                     self._scheduler.flush()
                 except Exception:
                     LOG.error("Error while flushing the last profile", exc_info=True)
+
+        # Reset endpoint counter to prevent it from growing forever
+        self._disable_endpoint_collection()
 
         for col in reversed(self._collectors):
             try:

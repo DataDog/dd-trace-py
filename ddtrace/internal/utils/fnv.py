@@ -3,21 +3,12 @@ Implementation of Fowler/Noll/Vo hash algorithm in pure Python.
 See http://isthe.com/chongo/tech/comp/fnv/
 """
 
-import sys
-
-
 FNV_64_PRIME = 0x100000001B3
 FNV1_64_INIT = 0xCBF29CE484222325
 
 
-def no_op(c):
+def _get_byte(c: int) -> int:
     return c
-
-
-if sys.version_info[0] == 3:
-    _get_byte = no_op
-else:
-    _get_byte = ord
 
 
 def fnv(data, hval_init, fnv_prime, fnv_size):

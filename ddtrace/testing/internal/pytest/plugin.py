@@ -10,21 +10,16 @@ import logging
 from pathlib import Path
 import random
 import traceback
+import types
 import typing as t
 
 from _pytest import hookspec as pytest_hookspec
 from _pytest.reports import TestReport
 from _pytest.runner import runtestprotocol
+from _pytest.unittest import TestCaseFunction
 import pluggy
 import pytest
 
-from ddtrace.contrib.internal.coverage.patch import clear_coverage_instance
-from ddtrace.contrib.internal.coverage.patch import owns_coverage_instance
-from ddtrace.contrib.internal.coverage.patch import stop_coverage
-from ddtrace.contrib.internal.coverage.utils import _is_pytest_cov_available
-from ddtrace.contrib.internal.coverage.utils import _is_pytest_cov_enabled
-from ddtrace.contrib.internal.coverage.utils import handle_coverage_report
-from ddtrace.internal.ci_visibility.utils import get_source_lines_for_test_method
 from ddtrace.internal.coverage.util import is_file_level_coverage_enabled
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agentless import config as agentless_config
@@ -33,20 +28,26 @@ from ddtrace.internal.utils import deprecations as deprecation_utils
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.inspection import undecorated
 from ddtrace.internal.utils.paths import relative_parts
-from ddtrace.internal.utils.paths import relative_path
 from ddtrace.testing.internal.ci import CITag
 from ddtrace.testing.internal.constants import TAG_TRUE
 from ddtrace.testing.internal.constants import ITRSkippingLevel
+from ddtrace.testing.internal.coverage_py.patch import clear_coverage_instance
+from ddtrace.testing.internal.coverage_py.patch import owns_coverage_instance
+from ddtrace.testing.internal.coverage_py.patch import stop_coverage
+from ddtrace.testing.internal.coverage_py.utils import _is_pytest_cov_available
+from ddtrace.testing.internal.coverage_py.utils import _is_pytest_cov_enabled
+from ddtrace.testing.internal.coverage_py.utils import handle_coverage_report
 from ddtrace.testing.internal.errors import SetupError
 from ddtrace.testing.internal.git import get_workspace_path
-from ddtrace.testing.internal.logging import catch_and_log_exceptions
 from ddtrace.testing.internal.logging import protect_ddtrace_stream_handlers
 from ddtrace.testing.internal.logging import setup_logging
 from ddtrace.testing.internal.offline_mode import get_offline_mode
 from ddtrace.testing.internal.pytest._discovery import is_discovery_mode_enabled
 from ddtrace.testing.internal.pytest._protocols import TestOptPluginProtocol
+from ddtrace.testing.internal.pytest._xdist import _CRASH_RETRY_READY_WORKER_INPUT
 from ddtrace.testing.internal.pytest._xdist import _CRASH_RETRY_STATE_WORKER_INPUT
 from ddtrace.testing.internal.pytest._xdist import XdistTestOptPlugin
+from ddtrace.testing.internal.pytest._xdist import no_auto_retry_path
 from ddtrace.testing.internal.pytest._xdist import read_atr_crash_retry_state
 from ddtrace.testing.internal.pytest.bdd import BddTestOptPlugin
 from ddtrace.testing.internal.pytest.benchmark import BenchmarkData
@@ -62,6 +63,8 @@ from ddtrace.testing.internal.pytest.xdist import resolve_inherited_manifest_env
 from ddtrace.testing.internal.retry_handlers import AutoTestRetriesHandler
 from ddtrace.testing.internal.retry_handlers import RetryHandler
 from ddtrace.testing.internal.session_manager import SessionManager
+from ddtrace.testing.internal.source_info import get_relative_path as _cached_relative_path
+from ddtrace.testing.internal.source_info import get_source_lines_for_test_method
 from ddtrace.testing.internal.telemetry import TelemetryAPI
 from ddtrace.testing.internal.test_data import SuiteRef
 from ddtrace.testing.internal.test_data import Test
@@ -73,6 +76,9 @@ from ddtrace.testing.internal.test_data import TestStatus
 from ddtrace.testing.internal.test_data import TestSuite
 from ddtrace.testing.internal.test_data import TestTag
 from ddtrace.testing.internal.tracer_api.context import enable_all_ddtrace_integrations
+from ddtrace.testing.internal.tracer_api.context import enable_log_correlation
+from ddtrace.testing.internal.tracer_api.context import enable_selenium_integration
+from ddtrace.testing.internal.tracer_api.context import get_tracer
 from ddtrace.testing.internal.tracer_api.context import install_global_trace_filter
 from ddtrace.testing.internal.tracer_api.context import trace_context
 from ddtrace.testing.internal.tracer_api.coverage import CoverageData
@@ -105,6 +111,7 @@ _PYTEST_IGNORE_COLLECT_USES_COLLECTION_PATH = (
     "collection_path" in inspect.signature(pytest_hookspec.pytest_ignore_collect).parameters
 )
 _STORE_PASSING_REPORTS_ENV = "_DD_CIVISIBILITY_PYTEST_STORE_PASSING_REPORTS"
+_ORIGINAL_TEST_FUNCTION_ATTR = "_ddtrace_original_test_function"
 
 
 if t.TYPE_CHECKING:
@@ -210,17 +217,8 @@ def _get_relative_module_path_from_item(item: pytest.Item, workspace_path: Path)
     """Get module path from pytest item, converted to relative path."""
     abs_path = _get_module_path_from_item(item)
 
-    try:
-        return abs_path.relative_to(workspace_path)
-    except ValueError:
-        # If not within workspace, return as-is (fallback)
-        return abs_path
-
-
-@lru_cache(maxsize=512)
-def _cached_relative_path(item_path: Path, workspace_path: Path) -> t.Optional[str]:
-    """Return item_path relative to workspace_path as a string, or None if not under workspace."""
-    return relative_path(item_path, workspace_path)
+    relative = _cached_relative_path(abs_path, workspace_path)
+    return Path(relative) if relative is not None else abs_path
 
 
 def _get_test_location_info(item: pytest.Item, workspace_path: Path) -> tuple[t.Optional[str], int, int]:
@@ -282,8 +280,89 @@ def _get_source_lines(item: pytest.Item, item_path: Path) -> tuple[int, int]:
             return 0, 0
 
 
+@lru_cache(maxsize=4096)
+def _test_file(item: pytest.Item) -> t.Optional[Path]:
+    """The test's own file path, or None for mocked/abstract items."""
+    try:
+        path = Path(item.path) if hasattr(item, "path") else Path(item.fspath)
+        return path if path.is_file() else None
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _use_new_test_class_instance(item: pytest.Item) -> None:
+    """Before an item runs again, give its test a new instance of its test class.
+
+    pytest creates one instance of a test class per item and keeps it on the item, in item._instance (pytest 8.2 and
+    later) and in item._obj, the test method bound to it, because it runs each item once. Our retries run the same item
+    again, so without this every attempt would run on the first attempt's instance and see what earlier attempts left
+    on self. A fixture that keeps per-test state on self, like SQLAlchemy's listener cleanup, then fails the retry and
+    leaks into the tests that follow.
+
+    This is called before every attempt, right before runtestprotocol(), so it runs after anything that puts the item's
+    test method back before an attempt, and it acts only on an item that already ran. The new instance is made by the
+    class, as pytest makes one for every test. When item.obj is a method bound to an instance of exactly that class
+    (by type(), which a metaclass can't change; instances of a subclass are left alone on purpose), its own function
+    is bound to the new instance, so an item keeps a method its collector gave it under another name. When item.obj is
+    still the class's staticmethod or classmethod, only item._instance, which the fixtures use, changes. Anything else
+    in item.obj, such as a plain function from a collector or a wrapper a plugin left there, is kept with its instance,
+    as before, so a wrapper like pytest-mpl's only gets a new instance when something puts the method back before the
+    attempt. unittest items are left to pytest, which makes a new TestCase for each run, and so is pytest 6, which
+    makes a new instance in every setup and whose items' parent is an Instance node.
+
+    If the class can't make an instance (an exception, or pytest.skip() or pytest.fail() in its constructor; interrupts,
+    exits and pytest.exit() propagate), the error is logged and the attempt runs on the current one, with the test
+    method bound to the instance the fixtures use. Like a new test, and like pytest 6 and pytest-rerunfailures'
+    reruns, a retry doesn't see attributes a plugin set on the first instance before the first attempt.
+    """
+    # runtestprotocol() leaves item._request falsy after a run, and checks it the same way to spot an item run again.
+    if getattr(item, "_request", True):
+        return
+    if not isinstance(item, pytest.Function) or isinstance(item, TestCaseFunction):
+        return
+    if not isinstance(item.parent, pytest.Class):
+        return
+    test_class = item.parent.obj
+    test_method = getattr(item, "_obj", None)
+    descriptor = inspect.getattr_static(test_class, item.originalname, None)
+    function: t.Optional[t.Callable[..., t.Any]] = None
+    bound_to: object = None
+    if inspect.ismethod(test_method) and type(test_method.__self__) is test_class:
+        function, bound_to = test_method.__func__, test_method.__self__
+    elif not (
+        (isinstance(descriptor, staticmethod) and test_method is descriptor.__func__)
+        or (
+            isinstance(descriptor, classmethod)
+            and inspect.ismethod(test_method)
+            and test_method.__func__ is descriptor.__func__
+        )
+    ):
+        return
+    if function is None and type(vars(item).get("_instance")) is not test_class:
+        return
+    try:
+        instance = item.parent.newinstance()
+        if type(instance) is not test_class:
+            raise TypeError(f"{test_class!r} made an instance of {type(instance)!r}")
+    except (KeyboardInterrupt, SystemExit, GeneratorExit, pytest.exit.Exception):
+        raise
+    except BaseException:
+        # Exception, but also pytest.skip() or pytest.fail() called while making the instance.
+        log.debug("Could not make a new test class instance for %s before it runs again", item.nodeid, exc_info=True)
+        instance = vars(item).get("_instance")
+        if function is not None and type(instance) is test_class and bound_to is not instance:
+            item._obj = types.MethodType(function, instance)
+        return
+    if function is not None:
+        item._obj = types.MethodType(function, instance)
+    if "_instance" in vars(item):
+        item._instance = instance
+
+
 @contextlib.contextmanager
-def _maybe_collect_coverage(coverage_enabled: bool) -> t.Generator[CoverageData, None, None]:
+def _maybe_collect_coverage(
+    coverage_enabled: bool, test_file: t.Optional[Path] = None
+) -> t.Generator[CoverageData, None, None]:
     """Yield a per-test coverage collector, or a no-op when coverage is disabled.
 
     Entering coverage_collection() is only meaningful when the ModuleCodeCollector is
@@ -305,7 +384,7 @@ def _maybe_collect_coverage(coverage_enabled: bool) -> t.Generator[CoverageData,
     """
     if coverage_enabled:
         TelemetryAPI.get().record_coverage_started(test_framework=TEST_FRAMEWORK, coverage_library="ddtrace")
-        with coverage_collection() as coverage_data:
+        with coverage_collection(test_file=test_file) as coverage_data:
             yield coverage_data
         TelemetryAPI.get().record_coverage_finished(test_framework=TEST_FRAMEWORK, coverage_library="ddtrace")
     else:
@@ -399,6 +478,7 @@ class TestOptPlugin(TestOptPluginProtocol):
         self.session = self.manager.session
         self.xdist_manifest: t.Optional[XdistManifest] = None
         self.xdist_atr_crash_state_path: t.Optional[Path] = None
+        self.xdist_atr_collection_ready_path: t.Optional[Path] = None
 
         self.extra_failed_reports: list[pytest.TestReport] = []
 
@@ -419,6 +499,8 @@ class TestOptPlugin(TestOptPluginProtocol):
                 self._coverage_upload_delegated = bool(xdist_worker_input.get("dd_coverage_upload_delegated"))
             if crash_state_path := xdist_worker_input.get(_CRASH_RETRY_STATE_WORKER_INPUT):
                 self.xdist_atr_crash_state_path = Path(crash_state_path)
+            if ready_path := xdist_worker_input.get(_CRASH_RETRY_READY_WORKER_INPUT):
+                self.xdist_atr_collection_ready_path = Path(ready_path)
         else:
             self.session.itr_suite_reporting_enabled = True
 
@@ -440,20 +522,7 @@ class TestOptPlugin(TestOptPluginProtocol):
 
         if self.enable_ddtrace_trace_filter:
             install_global_trace_filter(self.manager.writer)
-            try:
-                import ddtrace
-            except ImportError:
-                log.debug("ddtrace is not available, skipping logging patch")
-            else:
-                if ddtrace.config._logs_injection or self.enable_log_submission:
-                    try:
-                        from ddtrace.contrib.internal.logging.patch import patch as _patch_logging
-
-                        _patch_logging()
-                    except ImportError:
-                        log.warning(
-                            "Could not import ddtrace logging patch; log records will not carry trace/span IDs."
-                        )
+            enable_log_correlation(force=self.enable_log_submission)
 
         if self.enable_log_submission:
             from ddtrace.testing.internal.logs import LogsHandler
@@ -470,14 +539,7 @@ class TestOptPlugin(TestOptPluginProtocol):
         if self.enable_all_ddtrace_integrations:
             enable_all_ddtrace_integrations()
         elif self.enable_ddtrace_trace_filter:
-            # Patch Selenium so browser tests get test visibility tags (test.is_browser, test.browser.*).
-            # We create a root span with type=test in trace_context(); Selenium integration checks for that span.
-            try:
-                from ddtrace.contrib.internal.selenium.patch import patch as patch_selenium
-
-                patch_selenium()
-            except Exception:
-                log.debug("Could not patch Selenium for test visibility", exc_info=True)
+            enable_selenium_integration()
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         original_exitstatus = session.exitstatus
@@ -567,8 +629,8 @@ class TestOptPlugin(TestOptPluginProtocol):
         if not self.is_xdist_worker:
             # When running with xdist, only the main process writes the session event.
             self.manager.writer.put_item(self.session)
-            # All workers have finished by this point, so the upload sentinel and lock
-            # file are no longer needed. Clean them up to keep .git/ tidy.
+            # All workers have finished by this point. Remove the upload sentinel;
+            # the lock file stays in place for other controllers sharing the checkout.
             self.manager.cleanup_upload_artifacts()
 
         if self.manager.settings.coverage_enabled:
@@ -643,15 +705,29 @@ class TestOptPlugin(TestOptPluginProtocol):
         NOTE: Using pytest_collection_finish instead of pytest_collection_modifyitems allows us to capture only the
         tests that pytest has selection for run (eg: with the use of -k as an argument).
         """
+        exclusions_published = True
         for item in session.items:
             test_ref = item_to_test_ref(item)
             self.manager.collected_tests.add(test_ref)
+            if self.xdist_atr_crash_state_path is not None and item.get_closest_marker("dd_no_auto_retry") is not None:
+                try:
+                    no_auto_retry_path(self.xdist_atr_crash_state_path, item.nodeid).touch()
+                except OSError:
+                    exclusions_published = False
+                    # Remote xdist workers may not share the controller's temporary directory.
+                    log.debug("Unable to publish test retry exclusion to the controller", exc_info=True)
             if (
                 self.manager.itr_skipping_level == ITRSkippingLevel.SUITE
                 and self.manager.is_skippable_test(test_ref)
                 and _is_test_unskippable(item)
             ):
                 self._itr_unskippable_suites.add(test_ref.suite)
+
+        if exclusions_published and self.xdist_atr_collection_ready_path is not None:
+            try:
+                self.xdist_atr_collection_ready_path.touch()
+            except OSError:
+                log.debug("Unable to acknowledge test retry exclusions to the controller", exc_info=True)
 
         async_flush_events = _get_async_flush_events(len(session.items))
         self.manager.writer.set_async_flush_events(async_flush_events)
@@ -759,6 +835,15 @@ class TestOptPlugin(TestOptPluginProtocol):
             if custom_tags := _get_test_custom_tags(item):
                 test.set_tags(custom_tags)
 
+            # Resolve pytest markers on the item, including inherited and per-parameter markers.
+            # Reporting tags alone do not change execution policy.
+            test.prevent_failure_suppression = item.get_closest_marker("dd_prevent_failure_suppression") is not None
+            test.no_auto_retry = item.get_closest_marker("dd_no_auto_retry") is not None
+            if test.prevent_failure_suppression:
+                test.tags[TestTag.PREVENT_FAILURE_SUPPRESSION] = TAG_TRUE
+            if test.no_auto_retry:
+                test.tags[TestTag.NO_AUTO_RETRY] = TAG_TRUE
+
         return self.manager.discover_test(
             test_ref,
             on_new_module=_on_new_module,
@@ -777,12 +862,16 @@ class TestOptPlugin(TestOptPluginProtocol):
         """
         if not self.manager.settings.test_management.enabled:
             return
-        if test.is_disabled() and not test.is_attempt_to_fix():
+        if test.should_disable() and not test.should_attempt_to_fix():
             item.add_marker(pytest.mark.skip(reason=DISABLED_BY_TEST_MANAGEMENT_REASON))
-        elif test.is_attempt_to_fix():
+        elif test.should_attempt_to_fix():
             return
-        elif test.is_quarantined():
-            # Use xfail so failures don't break the pipeline. Works regardless of who drives test execution.
+        elif test.should_quarantine():
+            if test.no_auto_retry and any(
+                item.config.pluginmanager.hasplugin(name) for name in _EXTERNAL_RERUN_PLUGINS
+            ):
+                # Let native plugins decide retries from real failures, then mask their final logged report.
+                return
             item.add_marker(pytest.mark.xfail(strict=False, reason="dd_quarantined", run=True))
 
     def pytest_runtest_protocol_wrapper(
@@ -809,7 +898,10 @@ class TestOptPlugin(TestOptPluginProtocol):
         self._apply_test_management_markers(item, test)
 
         with trace_context(self.enable_ddtrace_trace_filter) as context:
-            with _maybe_collect_coverage(self.manager.settings.coverage_enabled) as coverage_data:
+            coverage_enabled = self.manager.settings.coverage_enabled
+            with _maybe_collect_coverage(
+                coverage_enabled, test_file=_test_file(item) if coverage_enabled else None
+            ) as coverage_data:
                 yield
 
         if not test.test_runs:
@@ -886,10 +978,34 @@ class TestOptPlugin(TestOptPluginProtocol):
         except Exception:
             log.debug("Could not reset pytest-timeout timer for test attempt", exc_info=True)
 
+    def _restore_test_function(self, item: pytest.Item) -> None:
+        """Start every attempt with the test function the item had when its first attempt started.
+
+        Plugins such as pytest-mpl replace item.obj in pytest_runtest_call with a wrapper that stores the test's
+        return value and returns None, expecting each item to run once. Our retries call runtestprotocol() again on
+        the same item, so without this every attempt would wrap the previous attempt's wrapper, and pytest-mpl would
+        compare the None returned by the inner wrapper instead of the figure the test returned.
+
+        The function is kept on the item, not by node ID: a test collected more than once, for example with
+        --keep-duplicates, gives items that share a node ID but have their own class instance and bound method.
+
+        unittest items are left alone: pytest creates a new TestCase instance and test method for them on every run,
+        so they never see an earlier attempt's wrapper, and putting back the first attempt's method would run the
+        test body on the first attempt's instance instead of the one that setUp() just prepared.
+        """
+        if not isinstance(item, pytest.Function) or isinstance(item, TestCaseFunction):
+            return
+        test_function = getattr(item, _ORIGINAL_TEST_FUNCTION_ATTR, None)
+        if test_function is None:
+            setattr(item, _ORIGINAL_TEST_FUNCTION_ATTR, item.obj)
+        elif item.obj is not test_function:
+            item.obj = test_function
+
     def _do_one_test_run(
         self, item: pytest.Item, nextitem: t.Optional[pytest.Item], context: TestContext
     ) -> tuple[TestRun, _ReportGroup]:
         self._reset_pytest_timeout(item)
+        self._restore_test_function(item)
 
         test = self.tests_by_nodeid[item.nodeid]
         test_run = test.make_test_run()
@@ -897,6 +1013,7 @@ class TestOptPlugin(TestOptPluginProtocol):
 
         TelemetryAPI.get().record_test_created(test_framework=TEST_FRAMEWORK, test_run=test_run)
 
+        _use_new_test_class_instance(item)
         reports = _make_reports_dict(runtestprotocol(item, nextitem=nextitem, log=False))
         self._set_test_run_data(test_run, item, context)
 
@@ -1045,7 +1162,7 @@ class TestOptPlugin(TestOptPluginProtocol):
 
     def _apply_quarantine_masking_to_report(self, test: Test, report: pytest.TestReport) -> None:
         """Apply quarantine masking to a single report (e.g. the final retry report)."""
-        if not test.is_quarantined() or test.is_attempt_to_fix():
+        if not test.should_quarantine() or test.should_attempt_to_fix():
             return
 
         if report.outcome == "failed":
@@ -1078,6 +1195,8 @@ class TestOptPlugin(TestOptPluginProtocol):
         item.ihook.pytest_runtest_logreport(report=teardown_report)
 
     def _check_applicable_retry_handlers(self, test: Test) -> t.Optional[RetryHandler]:
+        if test.no_auto_retry:
+            return None
         for handler in self.manager.retry_handlers:
             if handler.should_apply(test):
                 return handler
@@ -1097,7 +1216,7 @@ class TestOptPlugin(TestOptPluginProtocol):
         are tests owned by another retry policy (Early Flake Detection, attempt-to-fix), which is why the handler must
         be ATR. (ATR being the applicable handler already implies the test is not new/EFD-eligible.)
         """
-        if (test.get_status() != TestStatus.FAIL) or test.is_quarantined() or test.is_disabled():
+        if (test.get_status() != TestStatus.FAIL) or test.should_quarantine() or test.should_disable():
             return False
         if not isinstance(retry_handler, AutoTestRetriesHandler):
             return False
@@ -1230,6 +1349,13 @@ class TestOptPlugin(TestOptPluginProtocol):
             if benchmark_data := get_benchmark_tags_and_metrics(item):
                 self.benchmark_data_by_nodeid[item.nodeid] = benchmark_data
 
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        if (test := self.tests_by_nodeid.get(report.nodeid)) is not None and test.no_auto_retry:
+            # Native rerun plugins change intermediate failures to "rerun" before publishing them here.
+            # Mask only final failures, after their retry decision and our raw outcome bookkeeping.
+            self._apply_quarantine_masking_to_report(test, report)
+
     def pytest_report_teststatus(self, report: pytest.TestReport) -> t.Optional[_ReportTestStatus]:
         if retry_outcome := _get_user_property(report, "dd_retry_outcome"):
             retry_reason = _get_user_property(report, "dd_retry_reason")
@@ -1262,6 +1388,15 @@ class TestOptPlugin(TestOptPluginProtocol):
             return
 
         if report.failed:
+            status = TestStatus.FAIL
+            tags.update(_get_exception_tags(excinfo))
+        elif (
+            report.skipped
+            and getattr(report, "wasxfail", None) == "dd_quarantined"
+            and (test := self.tests_by_nodeid.get(nodeid)) is not None
+            and test.no_auto_retry
+        ):
+            # External retry plugins see quarantine as xfail, but the executed callback still failed.
             status = TestStatus.FAIL
             tags.update(_get_exception_tags(excinfo))
         elif report.skipped:
@@ -1307,7 +1442,7 @@ class TestOptPlugin(TestOptPluginProtocol):
             test.mark_forced_run()
             return
 
-        if test.is_attempt_to_fix():
+        if test.should_attempt_to_fix():
             return
 
         item.add_marker(pytest.mark.skip(reason=SKIPPED_BY_ITR_REASON))
@@ -1386,27 +1521,31 @@ class TestOptPluginWithProtocol(TestOptPlugin):
         """
         if not self.manager.settings.test_management.enabled:
             return
-        if test.is_disabled() and not test.is_attempt_to_fix():
+        if test.should_disable() and not test.should_attempt_to_fix():
             item.add_marker(pytest.mark.skip(reason=DISABLED_BY_TEST_MANAGEMENT_REASON))
-        elif test.is_attempt_to_fix():
-            return
-        elif test.is_quarantined():
-            # Quarantine masking is deferred to _apply_quarantine_masking so ATR can see real FAIL status.
-            return
 
-    @catch_and_log_exceptions()
-    def pytest_runtest_protocol(self, item: pytest.Item, nextitem: t.Optional[pytest.Item]) -> bool:
-        # In pytest 6 (pluggy < 1.0.0), the base class's pytest_runtest_protocol_wrapper
-        # (registered via specname="pytest_runtest_protocol") does not fire as a hookwrapper.
-        # We detect this by checking whether tests_by_nodeid was populated by the wrapper.
-        # If not, we perform the full setup+run+teardown lifecycle here.
-        if item.nodeid not in self.tests_by_nodeid:
-            return self._protocol_with_setup(item, nextitem)
+    def pytest_runtest_protocol(self, item: pytest.Item, nextitem: t.Optional[pytest.Item]) -> t.Optional[bool]:
+        # Catch errors here so older pluggy can inspect the hook's concrete argument names.
+        try:
+            # Let explicitly configured retry plugins drive excluded tests through the ordinary wrapper.
+            if item.get_closest_marker("dd_no_auto_retry") is not None and any(
+                item.config.pluginmanager.hasplugin(name) for name in _EXTERNAL_RERUN_PLUGINS
+            ):
+                return None
+            # In pytest 6 (pluggy < 1.0.0), the base class's pytest_runtest_protocol_wrapper
+            # (registered via specname="pytest_runtest_protocol") does not fire as a hookwrapper.
+            # We detect this by checking whether tests_by_nodeid was populated by the wrapper.
+            # If not, we perform the full setup+run+teardown lifecycle here.
+            if item.nodeid not in self.tests_by_nodeid:
+                return self._protocol_with_setup(item, nextitem)
 
-        item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
-        self._do_test_runs(item, nextitem)
-        item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
-        return True  # Do not run other pytest_runtest_protocol hooks after this one.
+            item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
+            self._do_test_runs(item, nextitem)
+            item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
+            return True  # Do not run other pytest_runtest_protocol hooks after this one.
+        except Exception:
+            log.exception("Error while calling pytest_runtest_protocol")
+            return None
 
     def _protocol_with_setup(self, item: pytest.Item, nextitem: t.Optional[pytest.Item]) -> bool:
         """Full test protocol including lifecycle setup and teardown.
@@ -1436,7 +1575,9 @@ class TestOptPluginWithProtocol(TestOptPlugin):
         self._apply_test_management_markers(item, test)
 
         with trace_context(self.enable_ddtrace_trace_filter) as _context:
-            with _maybe_collect_coverage(self.manager.settings.coverage_enabled) as coverage_data:
+            with _maybe_collect_coverage(
+                self.manager.settings.coverage_enabled, test_file=_test_file(item)
+            ) as coverage_data:
                 item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
                 self._do_test_runs(item, nextitem)
                 item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
@@ -1461,6 +1602,23 @@ class TestOptPluginWithProtocol(TestOptPlugin):
             TelemetryAPI.get().record_module_finished(test_framework=TEST_FRAMEWORK)
 
         return True
+
+
+class _ExcludedTestProtocolWrapper:
+    """Retain lifecycle tracing when older pluggy versions delegate excluded tests to retry plugins."""
+
+    def __init__(self, plugin: TestOptPlugin) -> None:
+        self.plugin = plugin
+
+    @pytest.hookimpl(tryfirst=True, hookwrapper=True)
+    def pytest_runtest_protocol(
+        self, item: pytest.Item, nextitem: t.Optional[pytest.Item]
+    ) -> t.Generator[None, None, None]:
+        if item.get_closest_marker("dd_no_auto_retry") is not None:
+            protocol = getattr(TestOptPlugin, "pytest_runtest_protocol")
+            yield from protocol(self.plugin, item, nextitem)
+        else:
+            yield
 
 
 class RetryReports:
@@ -1568,7 +1726,7 @@ class RetryReports:
         one returned by this function), even if the test failed multiple times. This is to avoid spamming the test
         output with multiple copies of the same error.
         """
-        suppress_errors = (test.is_quarantined() or test.is_disabled()) and not test.is_attempt_to_fix()
+        suppress_errors = (test.should_quarantine() or test.should_disable()) and not test.should_attempt_to_fix()
         if suppress_errors:
             return None
 
@@ -1773,6 +1931,12 @@ def pytest_configure(config: pytest.Config) -> None:
     # `pytest_addoption` regardless of the kill switch, to avoid breaking pytest invocations using --ddtrace and other
     # options.
     config.addinivalue_line("markers", "dd_tags(**kwargs): add tags to current span")
+    config.addinivalue_line(
+        "markers", "dd_no_auto_retry: exclude this test from Datadog automatic retries (ATR, EFD, and Attempt to Fix)"
+    )
+    config.addinivalue_line(
+        "markers", "dd_prevent_failure_suppression: override Datadog quarantine and disabling for this test"
+    )
 
     if _is_test_optimization_disabled_by_kill_switch():
         return
@@ -1833,6 +1997,8 @@ def pytest_configure(config: pytest.Config) -> None:
         return
 
     config.pluginmanager.register(plugin)
+    if not _HOOKIMPL_SUPPORTS_SPECNAME and detected_rerun_plugins and dd_retries_enabled:
+        config.pluginmanager.register(_ExcludedTestProtocolWrapper(plugin))
     config.pluginmanager.add_hookspecs(TestOptHooks)
 
     if config.pluginmanager.hasplugin("xdist"):
@@ -1864,7 +2030,7 @@ def pytest_configure(config: pytest.Config) -> None:
         # NOTE: config.workerinput is set by pytest-xdist before any
         # pytest_configure hook runs, so workers already see the delegation
         # flag their controller published (XdistTestOptPlugin.pytest_configure_node).
-        from ddtrace.contrib.internal.coverage.patch import start_coverage
+        from ddtrace.testing.internal.coverage_py.patch import start_coverage
 
         # Only a delegating worker needs a unique parallel data file for the
         # controller to combine; data_suffix=None leaves the naming to the
@@ -2068,9 +2234,7 @@ def _get_test_custom_tags(item: pytest.Item) -> dict[str, str]:
 @pytest.fixture(scope="session")
 def ddtracer():
     """Return the current tracer instance."""
-    import ddtrace
-
-    return ddtrace.tracer
+    return get_tracer()
 
 
 @pytest.fixture(scope="function")

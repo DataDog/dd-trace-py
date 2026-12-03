@@ -6,6 +6,9 @@ hook-enqueue-typical: &defaults
   num_context_fields: 10
   observe_full_evaluation_data: true
   mode: hook_enqueue
+  num_dependencies: 0
+  cold_exposures: false
+  warm_exposures: false
 
 hook-enqueue-protected-typical:
   <<: *defaults
@@ -64,3 +67,115 @@ hook-plus-drain-scale:
   num_flags: 2500
   num_users: 500
   num_context_fields: 20
+
+# Native resolution plus the provider hooks for one evaluation, with and without split
+# features. Compare the pairs within a run: they differ only in the features.
+provider-resolution-typical:
+  <<: *defaults
+  mode: provider_resolution
+  split_features: false
+
+provider-resolution-split-features-typical:
+  <<: *defaults
+  mode: provider_resolution
+  split_features: true
+
+provider-resolution-stress:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 10
+  num_users: 1000
+  num_context_fields: 250
+  split_features: false
+
+provider-resolution-split-features-stress:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 10
+  num_users: 1000
+  num_context_fields: 250
+  split_features: true
+
+# Includes prerequisite evaluation enqueueing, metrics, features, and exposure decisions.
+provider-dependent-0-warm:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 1
+  num_users: 100
+  num_dependencies: 0
+  cold_exposures: false
+  warm_exposures: true
+  split_features: true
+
+# Includes prerequisite evaluation enqueueing, metrics, features, and exposure decisions.
+provider-dependent-0-cold:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 1
+  num_users: 100
+  num_dependencies: 0
+  cold_exposures: true
+  split_features: true
+
+# Includes prerequisite evaluation enqueueing, metrics, features, and exposure decisions.
+provider-dependent-1-warm:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 1
+  num_users: 100
+  num_dependencies: 1
+  cold_exposures: false
+  warm_exposures: true
+  split_features: true
+
+# Includes prerequisite evaluation enqueueing, metrics, features, and exposure decisions.
+provider-dependent-1-cold:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 1
+  num_users: 100
+  num_dependencies: 1
+  cold_exposures: true
+  split_features: true
+
+# Includes prerequisite evaluation enqueueing, metrics, features, and exposure decisions.
+provider-dependent-5-warm:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 1
+  num_users: 100
+  num_dependencies: 5
+  cold_exposures: false
+  warm_exposures: true
+  split_features: true
+
+# Includes prerequisite evaluation enqueueing, metrics, features, and exposure decisions.
+provider-dependent-5-cold:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 1
+  num_users: 100
+  num_dependencies: 5
+  cold_exposures: true
+  split_features: true
+
+# Includes prerequisite evaluation enqueueing, metrics, features, and exposure decisions.
+provider-dependent-10-warm:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 1
+  num_users: 100
+  num_dependencies: 10
+  cold_exposures: false
+  warm_exposures: true
+  split_features: true
+
+# Includes prerequisite evaluation enqueueing, metrics, features, and exposure decisions.
+provider-dependent-10-cold:
+  <<: *defaults
+  mode: provider_resolution
+  num_flags: 1
+  num_users: 100
+  num_dependencies: 10
+  cold_exposures: true
+  split_features: true

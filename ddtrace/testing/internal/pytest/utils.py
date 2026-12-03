@@ -14,7 +14,7 @@ from ddtrace.testing.internal.test_data import TestRef
 
 log = logging.getLogger(__name__)
 
-_NODEID_REGEX = re.compile("^(((?P<module>.*)/)?(?P<suite>[^/]*?))::(?P<name>.*?)$")
+_NODEID_REGEX = re.compile("^(((?P<module>.*)/)?(?P<suite>[^/]*?))::(?P<name>.*?)$", re.DOTALL)
 _CACHED_TEST_REF_ATTR = "_ddtrace_test_ref"
 _CACHED_HAS_CUSTOM_NAME_HOOKS_ATTR = "_ddtrace_has_custom_name_hooks"
 
@@ -91,7 +91,9 @@ def _encode_test_parameter(parameter: t.Any) -> str:
 
 
 def _get_test_parameters_json(item: pytest.Item) -> t.Optional[str]:
-    callspec: t.Optional[pytest.python.CallSpec2] = getattr(item, "callspec", None)
+    # item.callspec is a private pytest object (_pytest.python.CallSpec, renamed from
+    # CallSpec2 in pytest 9.2); keep the annotation version-agnostic since we support >= 6.0.
+    callspec: t.Any = getattr(item, "callspec", None)
 
     if callspec is None:
         return None

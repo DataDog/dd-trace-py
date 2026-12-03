@@ -1,15 +1,18 @@
 """Tests for scripts/gen_gitlab_config.py."""
 
+import fnmatch
 import importlib.util
 import io
 import json
 import pathlib
+import shlex
 import subprocess
 import sys
 import types
 from unittest import mock
 
 import pytest
+import yaml
 
 
 _SCRIPT_PATH = pathlib.Path(__file__).resolve().parents[2] / "scripts" / "gen_gitlab_config.py"
@@ -83,6 +86,44 @@ def test_parallelism_defaults_to_one_job(gen_gitlab_config_mod):
     assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(12) == 1
 
 
+@pytest.mark.parametrize(
+    "path, ref, nightly, selected, run_gpu",
+    [
+        ("ddtrace/llmobs/_llmobs.py", "feature", "false", set(), False),
+        ("ddtrace/contrib/internal/vllm/patch.py", "feature", "false", set(), True),
+        ("ddtrace/llmobs/_contrib/vllm/__init__.py", "feature", "false", set(), True),
+        ("ddtrace/llmobs/_integrations/vllm_utils.py", "feature", "false", set(), True),
+        ("tests/contrib/vllm/test_api_app.py", "feature", "false", set(), True),
+        ("tests/snapshots/tests.contrib.vllm.test_generate.json", "feature", "false", set(), True),
+        ("tests/llmobs/suitespec.yml", "feature", "false", set(), True),
+        ("tests/requirements_locks/vllm-lock.txt", "feature", "false", set(), True),
+        ("tests/requirements_locks/other-lock.txt", "feature", "false", set(), False),
+        ("README.md", "main", "false", set(), True),
+        ("README.md", "feature", "true", set(), True),
+        ("README.md", "feature", "false", {"llmobs::vllm"}, True),
+    ],
+)
+def test_vllm_pr_paths(gen_gitlab_config_mod, monkeypatch, path, ref, nightly, selected, run_gpu):
+    # Use the real suitespec and simulate the result of PR file detection.
+    with (_SCRIPT_PATH.parents[1] / "tests/llmobs/suitespec.yml").open() as f:
+        suitespec = yaml.safe_load(f)["suites"]
+    suites = {f"llmobs::{name}": suitespec[name] for name in ("vllm", "vllm_mocked")}
+    needs_testrun = types.ModuleType("needs_testrun")
+    needs_testrun.pr_matches_patterns = lambda patterns: any(fnmatch.fnmatchcase(path, p) for p in patterns)
+    monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
+    spec_module = types.ModuleType("tests.suitespec")
+    vllm_env = types.SimpleNamespace(lockfile=pathlib.Path("tests/requirements_locks/vllm-lock.txt"))
+    spec_module.get_test_environments = mock.Mock(return_value={"llmobs::vllm": [vllm_env]})
+    monkeypatch.setitem(sys.modules, "tests.suitespec", spec_module)
+    monkeypatch.setenv("CI_COMMIT_REF_NAME", ref)
+    monkeypatch.setenv("NIGHTLY_BUILD", nightly)
+    monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
+    # A broad dependency or CI visibility change would have selected the GPU suite.
+    jobs = gen_gitlab_config_mod._apply_pr_paths(suites, ["llmobs::vllm"], selected, "")
+    assert "llmobs::vllm_mocked" in jobs
+    assert ("llmobs::vllm" in jobs) is run_gpu
+
+
 def test_ddtest_requires_a_test_path_for_every_venv(gen_gitlab_config_mod):
     info = gen_gitlab_config_mod.SuiteVenvInfo(
         environment_hashes=("hash-with-path", "hash-without-path"),
@@ -101,7 +142,8 @@ def test_ddtest_requires_a_test_path_for_every_venv(gen_gitlab_config_mod):
         )
 
 
-def test_ddtest_jobs_preserve_the_suite_command(gen_gitlab_config_mod):
+@pytest.mark.parametrize("retry_policy", [None, ".retry_on_infrastructure_or_service_failure"])
+def test_ddtest_jobs_preserve_the_suite_command(gen_gitlab_config_mod, retry_policy):
     output = io.StringIO()
     ddtest_jobs = gen_gitlab_config_mod._ddtest_module()
     metadata = {
@@ -118,7 +160,7 @@ def test_ddtest_jobs_preserve_the_suite_command(gen_gitlab_config_mod):
         suite="tracer",
         stage="core",
         clean_name="tracer",
-        config={"env": {}},
+        config={"env": {}, "retry_policy": retry_policy},
         environments=[("env123", "3.12")],
         k=1,
         metadata=metadata,
@@ -126,10 +168,57 @@ def test_ddtest_jobs_preserve_the_suite_command(gen_gitlab_config_mod):
     )
 
     content = output.getvalue()
-    assert "extends: .ddtest_plan" in content
-    assert "extends: .ddtest_run" in content
+    for base in (".ddtest_plan", ".ddtest_run"):
+        extends = f"[{base}, {retry_policy}]" if retry_policy else base
+        assert f"extends: {extends}" in content
     assert "DDTEST_COMMAND_env123: pytest -v --ignore=tests/tracer/test_uwsgi_shutdown.py tests/tracer/" in content
     assert "DDTEST_ENV_env123: PYTHONOPTIMIZE=1" in content
+
+
+@pytest.mark.parametrize("main", [False, True])
+def test_azure_suites_retry_infrastructure_or_service_failures(gen_gitlab_config_mod, main):
+    root = _SCRIPT_PATH.parents[1]
+    policies = yaml.safe_load((root / ".gitlab/retry-policies.yml").read_text())
+    if main:
+        policies.update(yaml.safe_load((root / ".gitlab/retry-policies-main.yml").read_text()))
+    assert "exit_codes" not in policies[".retry_on_infrastructure_failure"]["retry"]
+
+    suites = yaml.safe_load((root / "tests/contrib/suitespec.yml").read_text())["suites"]
+    azure_suites = {name: config for name, config in suites.items() if name.startswith("azure_")}
+    assert len(azure_suites) == 8
+    for name, suite in azure_suites.items():
+        suite.pop("matrix")
+        with mock.patch.object(gen_gitlab_config_mod, "_wait_lockfile", return_value="wait.txt"):
+            config = str(gen_gitlab_config_mod.JobSpec(name=name, stage="contrib", **suite))
+        assert "  extends: [.test_base_snapshot, .retry_on_infrastructure_or_service_failure]" in config
+        assert "  retry:" not in config
+        policy = policies[suite["retry_policy"]]
+        assert policy["extends"] == ".retry_on_infrastructure_failure"
+        assert policy["variables"]["FF_USE_NEW_BASH_EVAL_STRATEGY"] == "true"
+        retry = {**policies[policy["extends"]]["retry"], **policy["retry"]}
+        assert retry == {
+            **policies[".retry_on_infrastructure_failure"]["retry"],
+            "max": 2,
+            "exit_codes": [75],
+        }
+        assert "script_failure" not in retry["when"]
+
+
+@pytest.mark.parametrize("use_policy, expected_status", [(False, 1), (True, 75)])
+def test_service_retry_policy_preserves_bash_exit_status(use_policy, expected_status):
+    root = _SCRIPT_PATH.parents[1]
+    policies = yaml.safe_load((root / ".gitlab/retry-policies.yml").read_text())
+    variables = policies[".retry_on_infrastructure_or_service_failure"].get("variables", {}) if use_policy else {}
+    command = shlex.join([sys.executable, "-c", "raise SystemExit(75)"])
+    evaluation = f"eval {shlex.quote(command)}"
+    # GitLab Runner's new strategy evaluates the command in an explicit subshell.
+    if variables.get("FF_USE_NEW_BASH_EVAL_STRATEGY") == "true":
+        evaluation = f"({evaluation})"
+    script = f"set -eo pipefail\n: | {evaluation}\nexit 0\n"
+
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+    assert result.returncode == expected_status, result.stderr
 
 
 def test_ddtest_jobs_preserve_environment_values_with_spaces(gen_gitlab_config_mod):

@@ -1,4 +1,242 @@
+import importlib.util
+import sys
+
 import pytest
+
+
+requires_grpc_test_server = pytest.mark.skipif(
+    importlib.util.find_spec("grpc") is None,
+    reason="The gRPC test receiver is not available in this environment",
+)
+
+requires_unix_socket = pytest.mark.skipif(sys.platform == "win32", reason="Unix domain sockets require Unix")
+
+
+@requires_unix_socket
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "unix:///dev/otel-grpc.sock",
+    }
+)
+def test_otlp_grpc_unix_endpoint_does_not_prevent_import():
+    import ddtrace
+
+    assert ddtrace.__version__
+
+
+@requires_unix_socket
+@requires_grpc_test_server
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "DD_TRACE_SAMPLE_RATE": "1",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": None,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": None,
+    },
+    parametrize={"_TEST_OTLP_CONFIGURATION": ["global", "signal-overrides-global"]},
+)
+def test_otlp_traces_sent_via_grpc_unix_socket():
+    import os
+    import tempfile
+
+    from tests.opentelemetry.utils import capture_otlp_traces
+
+    with tempfile.TemporaryDirectory() as directory:
+        socket_path = directory + "/otel.sock"
+        endpoint_name = (
+            "OTEL_EXPORTER_OTLP_ENDPOINT"
+            if os.environ["_TEST_OTLP_CONFIGURATION"] == "global"
+            else "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+        )
+        os.environ[endpoint_name] = "unix://" + socket_path
+
+        with capture_otlp_traces("grpc", port="unix:" + socket_path) as requests:
+            from ddtrace.trace import tracer
+
+            with tracer.trace("unix-grpc-span", service="test-svc"):
+                pass
+            tracer.flush()
+
+        spans = [
+            span
+            for request in requests
+            for resource_spans in request.resource_spans
+            for scope_spans in resource_spans.scope_spans
+            for span in scope_spans.spans
+        ]
+        assert {span.name for span in spans} == {"unix-grpc-span"}
+
+
+@requires_unix_socket
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "DD_TRACE_SAMPLE_RATE": "1",
+        "OTEL_TRACES_SPAN_METRICS_ENABLED": "true",
+        "_DD_TRACE_METRICS_OTEL_FLUSH_INTERVAL": "1000",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": None,
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": None,
+    },
+    parametrize={
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": ["http/json", "http/protobuf"],
+        "_TEST_OTLP_CONFIGURATION": ["global", "signal-overrides-global"],
+    },
+)
+def test_otlp_traces_and_trace_metrics_sent_via_http_unix_socket():
+    import json
+    import os
+    import tempfile
+    import time
+
+    from tests.opentelemetry.utils import _capture_http_requests
+
+    with tempfile.TemporaryDirectory() as directory:
+        socket_path = directory + "/otel.sock"
+        endpoint = "unix://" + socket_path
+        if os.environ["_TEST_OTLP_CONFIGURATION"] == "global":
+            os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint
+        else:
+            os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = endpoint
+            os.environ["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = endpoint
+
+        with _capture_http_requests(socket_path, include_headers=True) as requests:
+            from ddtrace.trace import tracer
+
+            with tracer.trace("unix-http-span"):
+                pass
+            tracer.flush()
+            deadline = time.monotonic() + 15
+            while not any(path == "/v1/metrics" for path, _, _ in requests) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            tracer.shutdown()
+
+        trace_bodies = [body for path, _, body in requests if path == "/v1/traces"]
+        assert trace_bodies, requests
+        assert b"unix-http-span" in trace_bodies[0]
+        metrics = [json.loads(body) for path, _, body in requests if path == "/v1/metrics"]
+        assert metrics, requests
+        assert (
+            metrics[0]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["name"]
+            == "traces.span.sdk.metrics.duration"
+        )
+
+
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:14318/v1/traces",
+        "DD_TRACE_SAMPLE_RATE": "1",
+        "DD_TAGS": "team:core,region:us1,workers:7",
+    },
+    parametrize={
+        "DD_TRACE_OTEL_SEMANTICS_ENABLED": ["true", "false"],
+        "_DD_TRACE_NATIVE_BUFFER_ENABLED": ["false", "true"],
+    },
+)
+def test_otlp_resource_attributes():
+    import json
+
+    from ddtrace.trace import tracer
+    from tests.opentelemetry.utils import _capture_http_requests
+
+    with _capture_http_requests(port=14318) as requests:
+        with tracer.trace("root") as root:
+            assert root.get_tag("team") == "core"
+            with tracer.trace("child") as child:
+                child.set_tag("region", "eu1")
+                child._set_attribute("workers", 7)
+        tracer.flush()
+        tracer.set_tags({"team": "updated", "workers": 8, 1: "invalid-key"})
+        tracer.configure(trace_processors=[])
+        with tracer.trace("updated"):
+            pass
+        tracer.flush()
+
+    assert len(requests) == 2
+    [resource_spans] = json.loads(requests[0])["resourceSpans"]
+    resource = {a["key"]: a["value"] for a in resource_spans["resource"]["attributes"]}
+    spans = {
+        span["name"]: {a["key"]: a["value"] for a in span["attributes"]}
+        for scope in resource_spans["scopeSpans"]
+        for span in scope["spans"]
+    }
+    assert resource["team"] == {"stringValue": "core"}
+    assert resource["workers"] == {"stringValue": "7"}
+    assert all("team" not in attributes for attributes in spans.values())
+    assert "workers" not in spans["root"]
+    assert spans["child"]["workers"] == {"intValue": "7"}
+    assert spans["root"]["region"] == {"stringValue": "us1"}
+    assert spans["child"]["region"] == {"stringValue": "eu1"}
+    [updated] = json.loads(requests[1])["resourceSpans"]
+    attributes = {a["key"]: a["value"] for a in updated["resource"]["attributes"]}
+    assert attributes["team"] == {"stringValue": "updated"}
+    assert "workers" not in attributes
+    span_attributes = {a["key"]: a["value"] for a in updated["scopeSpans"][0]["spans"][0]["attributes"]}
+    assert span_attributes["workers"] == {"intValue": "8"}
+
+
+@requires_grpc_test_server
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc",
+        "DD_TRACE_SAMPLE_RATE": "1",
+    }
+)
+def test_otlp_traces_sent_via_grpc():
+    from tests.opentelemetry.utils import capture_otlp_traces
+
+    with capture_otlp_traces("grpc") as requests:
+        from ddtrace.trace import tracer
+
+        with tracer.trace("test-span", service="test-svc"):
+            with tracer.trace("test-child", service="test-svc"):
+                pass
+        tracer.flush()
+
+    spans = [
+        span
+        for request in requests
+        for resource_spans in request.resource_spans
+        for scope_spans in resource_spans.scope_spans
+        for span in scope_spans.spans
+    ]
+    assert {span.name for span in spans} == {"test-span", "test-child"}
+
+
+@requires_grpc_test_server
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "X-Test-Header=value",
+        "DD_TRACE_SAMPLE_RATE": "1",
+    }
+)
+def test_otlp_traces_sent_via_grpc_with_global_protocol():
+    from tests.opentelemetry.utils import capture_otlp_traces
+
+    with capture_otlp_traces("grpc") as requests:
+        from ddtrace.trace import tracer
+
+        with tracer.trace("global-grpc-span", service="test-svc"):
+            pass
+        tracer.flush()
+
+    spans = [
+        span
+        for request in requests
+        for resource_spans in request.resource_spans
+        for scope_spans in resource_spans.scope_spans
+        for span in scope_spans.spans
+    ]
+    assert {span.name for span in spans} == {"global-grpc-span"}
 
 
 @pytest.mark.subprocess(
@@ -90,12 +328,17 @@ def test_otlp_traces_sent_via_http():
 @pytest.mark.subprocess(
     env={
         "OTEL_TRACES_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json",
         "OTEL_TRACES_SPAN_METRICS_ENABLED": "true",
         # Note: OTEL_EXPORTER_OTLP_METRICS_PROTOCOL is intentionally NOT set. The native
         # trace-metrics exporter is HTTP/JSON only and derives an HTTP /v1/metrics endpoint
         # regardless of the configured metrics protocol.
         "DD_SERVICE": "test-svc",
-    }
+    },
+    parametrize={
+        "DD_TRACE_STATS_COMPUTATION_ENABLED": ["false", "true"],
+        "DD_METRICS_OTEL_ENABLED": ["false", "true"],
+    },
 )
 def test_otlp_trace_metrics_exported_via_http():
     """End-to-end: libdatadog computes span stats and exports the traces.span.sdk.metrics.duration histogram.
@@ -119,9 +362,12 @@ def test_otlp_trace_metrics_exported_via_http():
     class OtlpHandler(BaseHTTPRequestHandler):
         def do_POST(self):
             length = int(self.headers.get("Content-Length", 0))
-            received.put((self.path, self.headers.get("Content-Type", ""), self.rfile.read(length)))
+            request = (self.path, self.headers.get("Content-Type", ""), self.rfile.read(length))
             self.send_response(200)
+            self.send_header("Content-Length", "0")
             self.end_headers()
+            self.wfile.flush()
+            received.put(request)
 
         def log_message(self, *args):
             pass
@@ -159,6 +405,8 @@ def test_otlp_trace_metrics_exported_via_http():
                 metrics_payload = (content_type, body)
                 break
 
+        # Drain and stop the native exporter while its local endpoint is still available.
+        tracer.shutdown()
         server.shutdown()
 
     assert metrics_payload is not None, "No OTLP metrics payload received by mock server"
