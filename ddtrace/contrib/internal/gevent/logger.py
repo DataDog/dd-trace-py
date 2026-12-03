@@ -210,9 +210,13 @@ class MainHubLogging:
 
     def _patch_logger(self, logger: logging.Logger) -> None:
         """Hand the records of a ddtrace logger to the main hub when they are logged off the main thread."""
-        if "handle" in vars(logger) or "isEnabledFor" in vars(logger):
-            return  # The application has its own override.
         cls = type(logger)
+        if (
+            "handle" in vars(logger)
+            or "isEnabledFor" in vars(logger)
+            or cls.isEnabledFor is not logging.Logger.isEnabledFor
+        ):
+            return  # The application has its own override, and the base-class cache would bypass it.
 
         def handle(record: logging.LogRecord) -> None:
             if self.runs_inline() or not self.put(logger, record):

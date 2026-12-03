@@ -821,6 +821,13 @@ def test_ddtrace_loggers_are_patched_per_instance_and_unpatch_restores_them():
     loggers.append(logging.getLogger("ddtrace.test.placeholder"))
     logging.setLoggerClass(CustomLogger)
     custom = logging.getLogger("ddtrace.test.custom")
+
+    class FilteringLogger(logging.Logger):
+        def isEnabledFor(self, level):
+            return super().isEnabledFor(level) and False
+
+    logging.setLoggerClass(FilteringLogger)
+    filtering = logging.getLogger("ddtrace.test.filtering")  # Reading the base-class cache would bypass the override.
     logging.setLoggerClass(logging.Logger)
     loggers.append(custom)
     other = logging.getLogger("test.other")
@@ -830,6 +837,9 @@ def test_ddtrace_loggers_are_patched_per_instance_and_unpatch_restores_them():
     assert all("handle" in vars(logger) for logger in loggers + [early])
     assert type(early) is logging.Logger and type(custom) is CustomLogger
     assert "handle" not in vars(other) and "isEnabledFor" not in vars(other)
+    assert "handle" not in vars(filtering) and "isEnabledFor" not in vars(filtering)
+    filtering.warning("dropped")
+    assert not filtering.isEnabledFor(logging.WARNING)
     assert child.parent is loggers[3]
 
     unpatch()
