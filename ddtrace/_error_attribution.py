@@ -1,8 +1,17 @@
-"""Identify traceback files owned by dd-trace-py for the telemetry error hook."""
+"""ddtrace's provider for telemetry, declared in the ddtrace_internal.library entry point group.
+
+It identifies the traceback files dd-trace-py owns for the telemetry error hook, and hands telemetry the AppSec
+settings it reports.
+"""
 
 from importlib.util import find_spec
 import os
 from typing import Optional
+
+from ddtrace.internal.settings.appsec_telemetry import configurations  # noqa: F401
+from ddtrace.internal.settings.appsec_telemetry import dependency_metadata_enabled  # noqa: F401
+from ddtrace.internal.settings.appsec_telemetry import endpoint_collection_enabled  # noqa: F401
+from ddtrace.internal.settings.appsec_telemetry import endpoint_collection_limit  # noqa: F401
 
 
 def _normalize_path(path: str) -> str:

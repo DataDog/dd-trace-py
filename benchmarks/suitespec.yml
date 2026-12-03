@@ -151,8 +151,7 @@ suites:
     cpus_per_run: 1
     type: 'microbenchmark'
   trace_buffer:
-    # The opt-in native trace buffer: construction and the write path, including the
-    # meta_struct packing that goes through the sibling _msgpack extension.
+    # Final span finish through the tracer's selected trace buffer, including meta_struct packing.
     paths:
       - '@tracing'
       - ddtrace/internal/native/*
