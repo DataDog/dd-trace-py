@@ -53,6 +53,8 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         UNPACKED = re.compile("|".join(re.escape(old) for old, _ in PAIRS))
         METHOD = re.compile("{}+".format("f"))
         PERCENT = re.compile("%s+" % "g")
+        TUPLE = re.compile("(%s)+" % ("j+",))
+        LISTED = re.compile("(%s)+" % ["k+"])
         ALIASED = regex.compile("h+")
         IMPORTED = build("i+", IGNORECASE)
         COMPILED = [re.compile(p) for p in ("u+", "v+")]
@@ -70,6 +72,8 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
             (r"\&|<", 0, "finditer"),
             ("f+", 0, "finditer"),
             ("g+", 0, "finditer"),
+            ("(j+)+", 0, "finditer"),
+            ("(['k+'])+", 0, "finditer"),
             ("h+", 0, "finditer"),
             ("i+", re.I, "finditer"),
             ("u+", 0, "finditer"),
@@ -100,9 +104,18 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         SEARCHED = re.compile("s+")
         BOTH = re.compile("b+")
         PASSED = re.compile("p+")
+        KEPT = re.compile("k+")
+        RENAMED = re.compile("n+")
+        BOUNDED = re.compile("t+")
 
 
         def use(value, other):
+            KEPT.fullmatch(value)
+            other(KEPT)
+            RENAMED.search(value)
+            BOUNDED.split(value, 1)
+            re.sub("o+", "", value, count=1)
+            re.compile("d+", re.DEBUG).search(value)
             MATCHED.match(value)
             ANCHORED.match(value)
             ANCHORED.fullmatch(value)
@@ -114,6 +127,10 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             re.compile("c+").search(value)
             re.fullmatch("f+", value)
             re.sub("r+", "", value)
+
+
+        def unrelated(RENAMED, value):
+            RENAMED.fullmatch(value)
         """,
     )
 
@@ -126,6 +143,12 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             ("b+", 0, "fullmatch"),
             ("b+", 0, "search"),
             ("p+", 0, "finditer"),
+            ("k+", 0, "finditer"),
+            ("k+", 0, "fullmatch"),
+            ("n+", 0, "finditer"),
+            ("t+", 0, "search"),
+            ("o+", 0, "search"),
+            ("d+", 0, "search"),
             ("c+", 0, "search"),
             ("f+", 0, "fullmatch"),
             ("r+", 0, "finditer"),
@@ -138,6 +161,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         """
         import re
         from os import sep as SEP
+        from re import VERBOSE
 
         PATTERN = r"^[a-z]+"
         PATTERN += r"(\\w+\\s?)+$"
@@ -163,6 +187,9 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         for LOOPED in ("d+",):
             pass
         LOOP = re.compile(LOOPED)
+        VERBOSE = 0
+        REBOUND = re.compile("e+", VERBOSE)
+        EXPANDED = re.compile("g+", **{"flags": re.I})
 
 
         def build(SHADOWED):
@@ -178,7 +205,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert regexes == []
     lines = [number for number, line in enumerate(source.splitlines(), 1) if "re.compile(" in line]
     assert unresolved == [f"pkg/dynamic.py:{number}" for number in lines]
-    assert len(lines) == 7
+    assert len(lines) == 9
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:

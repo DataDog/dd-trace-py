@@ -71,6 +71,7 @@ RE_FUNCTIONS = {
 }
 PATTERN_METHODS = frozenset(RE_FUNCTIONS) - {"compile"}
 ANCHORED_MODES = frozenset({"match", "fullmatch"})
+BOUNDED = {"sub": ("count", 3), "subn": ("count", 3), "split": ("maxsplit", 2)}
 MODE_COST = {"match": 0, "fullmatch": 0, "search": 1, "finditer": 2}
 
 ALPHABET = (
@@ -211,7 +212,7 @@ class _Module:
     def _re_name(self, node: ast.expr) -> Optional[str]:
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id in self.re_names:
             return node.attr
-        if isinstance(node, ast.Name):
+        if isinstance(node, ast.Name) and node.id not in self.assignments:
             return self.from_re.get(node.id)
         return None
 
@@ -221,7 +222,7 @@ class _Module:
             for loop_name, iterable in self._enclosing_loops(node):
                 if node.id == loop_name:
                     items = self.value(iterable)
-                    return items if isinstance(items, list) else []
+                    return list(items) if isinstance(items, (list, tuple)) else []
         value = self.value(node)
         return [] if value is _UNKNOWN else [value]
 
@@ -249,13 +250,17 @@ class _Module:
             return _binary(node.op, self.value(node.left, depth + 1, env), self.value(node.right, depth + 1, env))
         if isinstance(node, (ast.Tuple, ast.List)):
             items = [self.value(item, depth + 1, env) for item in node.elts]
-            return _UNKNOWN if any(item is _UNKNOWN for item in items) else items
+            if any(item is _UNKNOWN for item in items):
+                return _UNKNOWN
+            return tuple(items) if isinstance(node, ast.Tuple) else items
         if isinstance(node, ast.Name) and node.id in env:
             return env[node.id]
         if isinstance(node, (ast.Name, ast.Attribute)):
             re_name = self._re_name(node)
             if re_name is not None:
                 return _re_flag(re_name)
+            if isinstance(node, ast.Name) and node.id in self.from_re:
+                return _UNKNOWN
             name = _name_of(node)
             return self._lookup(name, depth) if name is not None else _UNKNOWN
         if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
@@ -301,7 +306,7 @@ class _Module:
             return _UNKNOWN
         generator = node.generators[0]
         items = self.value(generator.iter, depth + 1, env)
-        if generator.ifs or not isinstance(items, list):
+        if generator.ifs or not isinstance(items, (list, tuple)):
             return _UNKNOWN
         result = []
         for item in items:
@@ -317,7 +322,7 @@ class _Module:
             return _UNKNOWN
         if isinstance(func, ast.Name) and func.id == "map" and len(node.args) == 2:
             items = self.value(node.args[1], depth + 1, env)
-            if self._re_name(node.args[0]) == "escape" and isinstance(items, list):
+            if self._re_name(node.args[0]) == "escape" and isinstance(items, (list, tuple)):
                 escaped = [_escape(item) for item in items]
                 return _UNKNOWN if any(item is _UNKNOWN for item in escaped) else escaped
             return _UNKNOWN
@@ -329,7 +334,12 @@ class _Module:
         if not isinstance(func, ast.Attribute):
             return _UNKNOWN
         base = self.value(func.value, depth + 1, env)
-        if func.attr == "join" and isinstance(base, (str, bytes)) and len(args) == 1 and isinstance(args[0], list):
+        if (
+            func.attr == "join"
+            and isinstance(base, (str, bytes))
+            and len(args) == 1
+            and isinstance(args[0], (list, tuple))
+        ):
             if all(type(item) is type(base) for item in args[0]):
                 return base.join(args[0])
         if func.attr == "format" and isinstance(base, str):
@@ -339,29 +349,41 @@ class _Module:
                 return _UNKNOWN
         return _UNKNOWN
 
+    def mode(self, function: str, call: ast.Call, method: bool = False) -> str:
+        """How to time a call: a sub, subn or split with a constant positive bound searches only that many times."""
+        if function in BOUNDED:
+            keyword, position = BOUNDED[function]
+            position -= 1 if method else 0
+            node = call.args[position] if len(call.args) > position else _keyword(call, keyword)
+            bound = self.value(node)
+            if isinstance(bound, int) and bound > 0:
+                return "search"
+        return _mode(function)
+
     def modes_of_compiled(self, call: ast.Call) -> set[str]:
         """The methods to time a compiled regex with: fullmatch when called, and the costliest other one."""
         parent = self.parents.get(call)
-        if isinstance(parent, ast.Attribute) and isinstance(self.parents.get(parent), ast.Call):
+        caller = self.parents.get(parent) if parent is not None else None
+        if isinstance(parent, ast.Attribute) and isinstance(caller, ast.Call) and caller.func is parent:
             if parent.attr in PATTERN_METHODS:
-                return {_mode(parent.attr)}
+                return {self.mode(parent.attr, caller, method=True)}
         name = None
         if isinstance(parent, ast.Assign) and len(parent.targets) == 1:
             name = _name_of(parent.targets[0])
         elif isinstance(parent, ast.AnnAssign):
             name = _name_of(parent.target)
-        if name is None:
+        if name is None or len(self.assignments.get(name, [])) > 1:
             return {"finditer"}
         methods = set()
         for node in ast.walk(self.tree):
             if _name_of(node) != name or not isinstance(getattr(node, "ctx", None), ast.Load):
                 continue
             method = self.parents.get(node)
-            if not isinstance(method, ast.Attribute) or method.attr not in PATTERN_METHODS:
-                return {"finditer"}
-            if not isinstance(self.parents.get(method), ast.Call):
-                return {"finditer"}
-            methods.add(_mode(method.attr))
+            use = self.parents.get(method) if method is not None else None
+            if isinstance(method, ast.Attribute) and method.attr in PATTERN_METHODS and isinstance(use, ast.Call):
+                methods.add(self.mode(method.attr, use, method=True) if use.func is method else "finditer")
+            else:
+                methods.add("finditer")
         if not methods:
             return {"finditer"}
         if methods <= ANCHORED_MODES:
@@ -381,7 +403,11 @@ def _name_of(node: ast.AST) -> Optional[str]:
 def _bind(target: ast.expr, value: Any) -> Optional[dict[str, Any]]:
     if isinstance(target, ast.Name):
         return {target.id: value}
-    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, list) and len(value) == len(target.elts):
+    if (
+        isinstance(target, (ast.Tuple, ast.List))
+        and isinstance(value, (list, tuple))
+        and len(value) == len(target.elts)
+    ):
         bound: dict[str, Any] = {}
         for item, item_value in zip(target.elts, value):
             inner = _bind(item, item_value)
@@ -390,6 +416,10 @@ def _bind(target: ast.expr, value: Any) -> Optional[dict[str, Any]]:
             bound.update(inner)
         return bound
     return None
+
+
+def _keyword(call: ast.Call, name: str) -> Optional[ast.expr]:
+    return next((keyword.value for keyword in call.keywords if keyword.arg == name), None)
 
 
 def _mode(function: str) -> str:
@@ -418,7 +448,7 @@ def _binary(op: ast.operator, left: Any, right: Any) -> Any:
         if isinstance(op, ast.BitOr) and isinstance(left, int) and isinstance(right, int):
             return left | right
         if isinstance(op, ast.Mod) and isinstance(left, (str, bytes)):
-            return left % (tuple(right) if isinstance(right, list) else right)
+            return left % right
     except (TypeError, ValueError, KeyError):
         return _UNKNOWN
     return _UNKNOWN
@@ -456,6 +486,7 @@ def _collect_module(tree: ast.Module, path: str) -> tuple[list[Regex], list[str]
         if function is None:
             continue
         keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+        expanded = None in keywords or any(isinstance(arg, ast.Starred) for arg in node.args)
         pattern_node = node.args[0] if node.args else keywords.get("pattern")
         position = RE_FUNCTIONS[function]
         flags_node = node.args[position] if len(node.args) > position else keywords.get("flags")
@@ -464,10 +495,16 @@ def _collect_module(tree: ast.Module, path: str) -> tuple[list[Regex], list[str]
             flags = module.value(flags_node) if flags_node is not None else 0
         except (RecursionError, TypeError, ValueError):
             patterns, flags = [], _UNKNOWN
-        if not patterns or not isinstance(flags, int) or not all(isinstance(p, (str, bytes)) for p in patterns):
+        if (
+            expanded
+            or not patterns
+            or not isinstance(flags, int)
+            or not all(isinstance(p, (str, bytes)) for p in patterns)
+        ):
             unresolved.append(f"{path}:{node.lineno}")
             continue
-        modes = module.modes_of_compiled(node) if function == "compile" else {_mode(function)}
+        flags &= ~int(re.DEBUG)
+        modes = module.modes_of_compiled(node) if function == "compile" else {module.mode(function, node)}
         for pattern in dict.fromkeys(patterns):
             for mode in sorted(modes):
                 regexes.append(Regex(path, node.lineno, pattern, flags, mode))
