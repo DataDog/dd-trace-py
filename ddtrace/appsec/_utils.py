@@ -246,6 +246,8 @@ def parse_response_body(raw_body: Any, headers: Any) -> Optional[Any]:
     )
     if not content_type:
         return None
+    # Media types are case-insensitive (RFC 9110).
+    content_type = content_type.lower()
 
     def access_body(bd: Any) -> Any:
         if isinstance(bd, list) and isinstance(bd[0], (str, bytes)):

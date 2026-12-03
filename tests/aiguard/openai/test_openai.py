@@ -30,20 +30,6 @@ from tests.aiguard.utils import override_ai_guard_config
 
 
 @pytest.fixture
-def aiguard_active_context():
-    """Mark the current task as under active AI Guard evaluation for the test.
-
-    Always resets on teardown — even if the test raises — so subsequent tests
-    do not observe a leaked active counter.
-    """
-    token = set_aiguard_context_active()
-    try:
-        yield
-    finally:
-        reset_aiguard_context_active(token)
-
-
-@pytest.fixture
 def reset_ai_guard_loaded():
     """Save and restore ``ai_guard_mod._AI_GUARD_TO_BE_LOADED`` around each test.
 
@@ -1622,9 +1608,9 @@ def test_openai_kill_switch_enabled_registers_listeners():
     with override_ai_guard_config(dict(_ai_guard_openai_enabled=True)):
         with patch.object(_listener.core, "on") as mock_on:
             _listener._openai_listen(Mock())
-            # 4 evaluation listeners (chat/responses before+after) plus the
-            # patch/unpatch listeners that install the streaming buffer wrappers.
-            assert mock_on.call_count == 6
+            # 4 evaluation listeners (chat/responses before+after), stream.created (stream buffer)
+            # and the patch/unpatch listeners that list iterable tools.
+            assert mock_on.call_count == 7
 
 
 def test_openai_kill_switch_disabled_skips_listeners():

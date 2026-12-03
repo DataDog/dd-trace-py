@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where some tool calls in an OpenAI Responses API answer were not checked against
+    the AI Guard tool policies when the answer requested several tool calls.
