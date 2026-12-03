@@ -86,6 +86,7 @@ def evaluate_auto(
     messages: list[Message],
     integration: str,
     mcp_servers: Optional[list[MCPServer]] = None,
+    block: Optional[bool] = None,
 ) -> Evaluation:
     """Evaluate messages on behalf of an auto-instrumented AI package.
 
@@ -94,7 +95,7 @@ def evaluate_auto(
     """
     return client.evaluate(
         messages,
-        Options(block=aiguard_config._ai_guard_block),
+        Options(block=aiguard_config._ai_guard_block if block is None else block),
         source=AI_GUARD.SOURCE_AUTO,
         integration=integration,
         mcp_servers=mcp_servers,

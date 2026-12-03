@@ -2,6 +2,7 @@
 The guardrail of the LiteLLM proxy is in litellm.py.
 """
 
+import sys
 from typing import Any
 from typing import Callable
 from typing import ClassVar
@@ -29,6 +30,68 @@ logger = ddlogger.get_logger(__name__)
 
 
 _CLAIM = "ai_guard_claim"
+_BLOCK = "ai_guard_block"
+_ANSWER_CHECKED = "ai_guard_answer_checked_by_guardrail"
+_DELEGATED = "ai_guard_delegated_to_guardrail"
+_ASYNC_OPERATIONS = frozenset(("acompletion", "atext_completion"))
+_GUARDRAIL_MODULE = "ddtrace.aiguard.integrations.litellm"
+
+
+def _requested_guardrail(operation: str, kwargs: dict[str, Any]) -> Any:
+    """Return the Datadog AI Guard guardrail that litellm runs for the call: an asynchronous call with a
+    guardrails list. The guardrail exists only once its module, which needs the litellm proxy extras, is imported.
+    """
+    module = sys.modules.get(_GUARDRAIL_MODULE)
+    litellm = sys.modules.get("litellm")
+    if module is None or litellm is None or operation not in _ASYNC_OPERATIONS:
+        return None
+    if not isinstance(kwargs.get("guardrails"), list):
+        return None
+    for callback in getattr(litellm, "callbacks", None) or ():
+        if isinstance(callback, module.DatadogAIGuardGuardrail) and (
+            _guardrail_runs(callback, kwargs, "pre_call") or _guardrail_runs(callback, kwargs, "post_call")
+        ):
+            return callback
+    return None
+
+
+def _answer_reaches(guardrail: Any) -> bool:
+    """litellm stops its post-call hooks at the first callback that returns a response. Every guardrail returns it,
+    so the guardrail sees the answer only when no other guardrail comes before it.
+    """
+    custom_guardrail = getattr(sys.modules.get("litellm.integrations.custom_guardrail"), "CustomGuardrail", None)
+    litellm = sys.modules.get("litellm")
+    if custom_guardrail is None or litellm is None:
+        return False
+    for callback in getattr(litellm, "callbacks", None) or ():
+        if callback is guardrail:
+            return True
+        if isinstance(callback, custom_guardrail):
+            return False
+    return False
+
+
+def _guardrail_runs(guardrail: Any, kwargs: dict[str, Any], hook: str) -> bool:
+    try:
+        event_type = sys.modules[_GUARDRAIL_MODULE].GuardrailEventHooks[hook]
+        return bool(guardrail.should_run_guardrail(data=kwargs, event_type=event_type))
+    except Exception:
+        logger.debug("AI Guard litellm: failed to read the hooks of the guardrail", exc_info=True)
+        return False
+
+
+def _is_cache_hit(response: Any) -> bool:
+    hidden_params = getattr(response, "_hidden_params", None)
+    return isinstance(hidden_params, dict) and bool(hidden_params.get("cache_hit"))
+
+
+def _guardrail_block(guardrail: Any, kwargs: dict[str, Any]) -> Optional[bool]:
+    """Block as the guardrail would: its block option, the per-request block parameter, then DD_AI_GUARD_BLOCK."""
+    try:
+        return bool(guardrail._resolve_block(guardrail.get_guardrail_dynamic_request_body_params(request_data=kwargs)))
+    except Exception:
+        logger.debug("AI Guard litellm: failed to read the block settings of the guardrail", exc_info=True)
+        return None
 
 
 def _claim_call(ctx: ExecutionContext[LlmCallEvent], kwargs: dict[str, Any]) -> bool:
@@ -50,14 +113,14 @@ def _release_claim(ctx: ExecutionContext[LlmCallEvent]) -> None:
     ctx.set_item(_CLAIM, None)
 
 
-def _evaluate(client: AIGuardClient, convert: Callable[..., list[Message]], *args: Any) -> None:
+def _evaluate(client: AIGuardClient, convert: Callable[..., list[Message]], block: Optional[bool], *args: Any) -> None:
     """Evaluate the messages that convert returns. Only the bare AIGuardAbortError propagates, because
     litellm and its Router catch, wrap or retry every Exception; other errors fail open.
     """
     try:
         messages = convert(*args)
         if messages:
-            evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LITELLM)
+            evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LITELLM, block=block)
     except AIGuardAbortError:
         raise
     except Exception:
@@ -121,10 +184,33 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         if event.component != AI_GUARD.INTEGRATION_LITELLM:
             return
         convert = _PROMPTS.get(event.operation)
-        if cls.client is None or convert is None or not _claim_call(ctx, event.request_kwargs):
+        if cls.client is None or convert is None:
+            return
+        kwargs = event.request_kwargs
+        guardrail = _requested_guardrail(event.operation, kwargs)
+        # The guardrail pre-call hook checks only chat prompts.
+        prompt_checked = (
+            guardrail is not None
+            and event.operation == "acompletion"
+            and _guardrail_runs(guardrail, kwargs, "pre_call")
+        )
+        answer_checked = (
+            guardrail is not None and _guardrail_runs(guardrail, kwargs, "post_call") and _answer_reaches(guardrail)
+        )
+        # The guardrail checks with its own settings what it covers; this subscriber checks the rest with them too.
+        block = None if guardrail is None else _guardrail_block(guardrail, kwargs)
+        ctx.set_item(_BLOCK, block)
+        ctx.set_item(_ANSWER_CHECKED, answer_checked)
+        if prompt_checked and (answer_checked or event.stream):
+            # The guardrail post-call hook does not run on a cached chat answer, so on_ended still checks that one.
+            ctx.set_item(_DELEGATED, True)
+            return
+        if not _claim_call(ctx, kwargs):
+            return
+        if prompt_checked:
             return
         try:
-            _evaluate(cls.client, convert, event.request_args, event.request_kwargs)
+            _evaluate(cls.client, convert, block, event.request_args, kwargs)
         except BaseException:
             # on_ended does not run when on_started raises.
             _release_claim(ctx)
@@ -137,7 +223,19 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         try:
             event = ctx.event
             convert = _CONVERSATIONS.get(event.operation)
-            if cls.client and convert and ctx.get_item(_CLAIM) and exc_info[1] is None and not event.stream:
-                _evaluate(cls.client, convert, event.request_args, event.request_kwargs, event.response)
+            # litellm returns a cached chat answer before the guardrail post-call hook.
+            cached_chat = event.operation == "acompletion" and _is_cache_hit(event.response)
+            answer_checked = ctx.get_item(_ANSWER_CHECKED) and not cached_chat
+            if (
+                cls.client
+                and convert
+                and (ctx.get_item(_CLAIM) or ctx.get_item(_DELEGATED))
+                and not answer_checked
+                and exc_info[1] is None
+                and not event.stream
+            ):
+                _evaluate(
+                    cls.client, convert, ctx.get_item(_BLOCK), event.request_args, event.request_kwargs, event.response
+                )
         finally:
             _release_claim(ctx)
