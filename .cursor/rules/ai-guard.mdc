@@ -257,6 +257,11 @@ into AI Guard's canonical `Message` / `ToolCall` / `Function` types
 the shared `_get()` helper (`_common.py`) to read fields, since inputs may be
 plain dicts *or* SDK objects.
 
+AI Guard applies its tool policies to the tool calls of the last message only, so the calls of one assistant turn
+must share one message. Chat Completions and LangChain send them that way, and Anthropic client calls join the last
+assistant message. The Responses answer converter adds every `function_call` / `custom_tool_call` of an answer to its
+last assistant message, as it does for approval requests; in request history, consecutive calls share a message.
+
 ### 4. Evaluation + span enrichment
 
 `AIGuardClient.evaluate()`:

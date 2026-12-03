@@ -366,7 +366,8 @@ def _convert_openai_response_input(
     message), or a list of items:
       - role messages → straight-through with text content flattened
         (typed parts ``input_text`` / ``output_text`` / ``refusal`` / ``input_image`` / ``input_file``).
-      - ``function_call`` items → assistant message with a single ``tool_calls`` entry.
+      - function_call items → an assistant message with tool_calls; consecutive ones (parallel
+        calls) share it.
       - ``custom_tool_call`` items → same shape as ``function_call`` but with
         arguments under ``input=`` instead of ``arguments=``.
       - ``function_call_output`` items → ``role="tool"`` with ``tool_call_id`` and content.
@@ -413,6 +414,7 @@ def _convert_openai_response_input(
     if not isinstance(input_, (list, tuple)):
         return result
 
+    calls_message: Optional[Message] = None
     for item in input_:
         try:
             if item is None:
@@ -423,10 +425,15 @@ def _convert_openai_response_input(
             role = _get(item, "role")
 
             if item_type in ("function_call", "custom_tool_call"):
-                ai_msg = Message(role="assistant")
-                ai_msg["tool_calls"] = [_function_tool_call_from_item(item)]
-                result.append(ai_msg)
+                # Consecutive calls are the parallel calls of one turn: they share an assistant message.
+                tool_call = _function_tool_call_from_item(item)
+                if calls_message is None:
+                    calls_message = Message(role="assistant", tool_calls=[tool_call])
+                    result.append(calls_message)
+                else:
+                    calls_message["tool_calls"].append(tool_call)
                 continue
+            calls_message = None
 
             if item_type == "function_call_output":
                 call_id = _get(item, "call_id") or _get(item, "id", "")
@@ -465,17 +472,18 @@ def _convert_openai_response_output(resp: Any, mcp_servers: Optional[dict[str, M
 
     Item types handled:
       - ``message`` → role+content
-      - ``function_call`` / ``custom_tool_call`` → assistant ``tool_calls``
+      - function_call / custom_tool_call → assistant tool_calls
       - ``mcp_call`` → assistant ``tool_calls`` + ``role="tool"`` follow-up
         (see ``_mcp_call_messages``)
     Items in ``_RESPONSE_SKIPPED_ITEM_TYPES`` (``reasoning``, ``mcp_list_tools``)
     are dropped — they are not part of the user-visible conversation.
 
-    With mcp_servers set, mcp_approval_request items join the last assistant turn, so the response's own
-    text or tool calls stay in the evaluated turn; they form a new turn only after a tool result.
+    Function calls, and mcp_approval_request items with mcp_servers set, join the last assistant turn, as Anthropic
+    client calls do: AI Guard applies tool policies to the last message only. They form a new turn after a tool result.
     """
     result: list[Message] = []
-    approval_tool_calls: list[ToolCall] = []
+    # Tool calls the answer leaves pending, in order: function calls, and approval requests when mcp_servers is set.
+    pending_tool_calls: list[ToolCall] = []
     output = _get(resp, "output") or []
     for item in output:
         try:
@@ -490,21 +498,19 @@ def _convert_openai_response_output(resp: Any, mcp_servers: Optional[dict[str, M
                     ai_msg["content"] = content
                 result.append(ai_msg)
             elif item_type in ("function_call", "custom_tool_call"):
-                ai_msg = Message(role="assistant")
-                ai_msg["tool_calls"] = [_function_tool_call_from_item(item)]
-                result.append(ai_msg)
+                pending_tool_calls.append(_function_tool_call_from_item(item))
             elif item_type == "mcp_call":
                 result.extend(_mcp_call_messages(item, mcp_servers))
             elif item_type == "mcp_approval_request" and mcp_servers is not None:
-                approval_tool_calls.extend(_mcp_approval_request_message(item, mcp_servers)["tool_calls"])
+                pending_tool_calls.extend(_mcp_approval_request_message(item, mcp_servers)["tool_calls"])
         except Exception:
             logger.debug("Failed to convert OpenAI response output item", exc_info=True)
-    if approval_tool_calls:
+    if pending_tool_calls:
         last = result[-1] if result else None
         if last is not None and last.get("role") == "assistant":
-            last["tool_calls"] = list(last.get("tool_calls") or []) + approval_tool_calls
+            last["tool_calls"] = list(last.get("tool_calls") or []) + pending_tool_calls
         else:
-            result.append(Message(role="assistant", tool_calls=approval_tool_calls))
+            result.append(Message(role="assistant", tool_calls=pending_tool_calls))
     return result
 
 
