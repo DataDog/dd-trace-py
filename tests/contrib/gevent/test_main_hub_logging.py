@@ -213,6 +213,10 @@ def test_fork_from_another_thread_handles_child_records_inline():
 
     threads.log.addHandler(ListHandler())
     gevent.sleep(0)
+    # The forking thread is a raw native thread. A record that asks threading for its current thread makes gevent
+    # create a dummy thread object for it, which gevent < 24.2.1 breaks when CPython 3.11.8+ turns it into the main
+    # thread of the child: its later records raise, and the child never exits.
+    logging.logThreads = False
 
     def early_child_hook():
         # As if another thread of the parent had held the lock when forking.
