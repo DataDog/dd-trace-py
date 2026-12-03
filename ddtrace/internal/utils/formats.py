@@ -6,8 +6,8 @@ from typing import TypeVar
 from typing import Union
 
 from ddtrace.internal.constants import MAX_UINT_64BITS
-from ddtrace.internal.native._native import flatten_key_value  # noqa: F401
-from ddtrace.internal.native._native import is_sequence  # noqa: F401
+from ddtrace.internal.native._native import flatten_key_value as flatten_key_value
+from ddtrace.internal.native._native import is_sequence as is_sequence
 from ddtrace.internal.settings import env
 
 from ..compat import ensure_text
