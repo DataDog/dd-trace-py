@@ -11,6 +11,7 @@
 #include <optional>
 #include <random>
 #include <string_view>
+#include <utility>
 
 void
 ThreadInfo::reset_cycle_state() noexcept
@@ -235,53 +236,88 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
     }
 
     // An eager Task runs its first step inside create_task, while the Task that called create_task is still running.
-    // Both look on CPU. The eager Task owns the sample, so that the step is sampled once. With nested eager steps, the
-    // innermost eager Task owns it.
-    const TaskInfo* eager_owner = nullptr;
-    std::vector<const TaskInfo*> eager_on_cpu;
-#if PY_VERSION_HEX >= 0x030e0000
-    // On 3.14+, CPython records the innermost eager Task as running. Native Tasks do not enter the eager Task set.
-    // It is in an eager step when another Task's coroutine, its creator's, still executes below it.
-    if (maybe_running_task) {
-        PyObject* running_task = *maybe_running_task;
-        const bool creator_running =
-          running_task != nullptr &&
-          std::any_of(all_tasks.cbegin(), all_tasks.cend(), [running_task](const auto& task) {
-              return task->is_on_cpu && task->origin != running_task;
-          });
-        for (size_t i = 0; creator_running && eager_owner == nullptr && i < leaf_tasks.size(); i++) {
-            if (leaf_tasks[i].get().is_on_cpu && leaf_tasks[i].get().origin == running_task) {
-                eager_owner = &leaf_tasks[i].get();
+    // Both look on CPU. The innermost eager Task owns the sample, so that the step is sampled once. Its stack is the
+    // thread stack, which holds the running Tasks' frames, followed by the parents of the outermost running Task.
+    TaskInfo* eager_owner = nullptr;
+    TaskInfo* eager_outermost = nullptr;
+#if PY_VERSION_HEX >= 0x030c0000
+    // While a Task runs, its innermost coroutine frame is on the thread's frame chain. Walking the chain down from one
+    // running Task's frame finds the running Tasks below it, innermost first. Frames are matched by address, because
+    // nested steps of one coroutine function can be paused at the same instruction.
+    const auto innermost_coro_frame = [](const TaskInfo& task) {
+        PyObject* frame = nullptr;
+        size_t depth = 0;
+        for (auto* coro = task.coro.get(); coro != nullptr && depth++ < MAX_RECURSION_DEPTH; coro = coro->await.get()) {
+            if (coro->frame != nullptr) {
+                frame = coro->frame;
             }
         }
-    } else
-#endif
-    {
-        // Before 3.14, the innermost eager Task is the one whose coroutine frame is closest to the top of the thread
-        // stack.
-        for (const auto& task : leaf_tasks) {
-            if (task.get().is_on_cpu && task.get().in_eager_step) {
-                eager_on_cpu.push_back(&task.get());
+        return frame;
+    };
+    std::unordered_map<PyObject*, TaskInfo*> running_task_frames;
+    const auto n_running =
+      std::count_if(all_tasks.cbegin(), all_tasks.cend(), [](const auto& task) { return task->is_on_cpu; });
+    for (auto& task : all_tasks) {
+        if (n_running > 1 && task->is_on_cpu) {
+            if (auto* frame = innermost_coro_frame(*task)) {
+                running_task_frames.emplace(frame, task.get());
             }
         }
     }
-    if (eager_on_cpu.size() > 1) {
-        const size_t lower_python_stack_size =
-          python_stack.size() > upper_python_stack_size ? python_stack.size() - upper_python_stack_size : 0;
-        for (size_t i = 0; i < lower_python_stack_size && eager_owner == nullptr; i++) {
-            for (const auto* task : eager_on_cpu) {
-                auto it = task_coro_stacks.find(task->origin);
-                if (it != task_coro_stacks.end() && !it->second.empty() &&
-                    it->second.front().cache_key == python_stack[i].cache_key) {
-                    eager_owner = task;
-                    break;
+    const auto running_tasks_below = [&](const TaskInfo& task) {
+        std::vector<TaskInfo*> below;
+        auto* frame_addr = reinterpret_cast<_PyInterpreterFrame*>(innermost_coro_frame(task));
+        for (size_t i = 0; frame_addr != nullptr && below.size() + 1 < running_task_frames.size() &&
+                           i < MAX_STACK_UNWIND_SAFETY_LIMIT;
+             i++) {
+            _PyInterpreterFrame* prev_addr = nullptr;
+            if (!Frame::read(echion, frame_addr, &prev_addr)) {
+                break;
+            }
+            frame_addr = prev_addr;
+            if (auto it = running_task_frames.find(reinterpret_cast<PyObject*>(frame_addr));
+                it != running_task_frames.end()) {
+                below.push_back(it->second);
+            }
+        }
+        return below;
+    };
+
+    std::vector<TaskInfo*> eager_candidates;
+    if (running_task_frames.size() > 1) {
+#if PY_VERSION_HEX >= 0x030e0000
+        // On 3.14+, CPython records the innermost eager Task as running. Native Tasks do not enter the eager Task set.
+        if (maybe_running_task) {
+            for (auto& task : leaf_tasks) {
+                if (task.get().is_on_cpu && task.get().origin == *maybe_running_task) {
+                    eager_candidates.push_back(&task.get());
+                }
+            }
+        } else
+#endif
+        {
+            for (auto& task : leaf_tasks) {
+                if (task.get().is_on_cpu && task.get().in_eager_step) {
+                    eager_candidates.push_back(&task.get());
                 }
             }
         }
     }
-    if (eager_owner == nullptr && !eager_on_cpu.empty()) {
-        eager_owner = eager_on_cpu.front();
+    // The innermost candidate has the most running Tasks below it. It is an eager step only if there is one.
+    size_t most_below = 0;
+    for (auto* candidate : eager_candidates) {
+        auto below = running_tasks_below(*candidate);
+        if (below.size() > most_below) {
+            most_below = below.size();
+            eager_owner = candidate;
+            eager_outermost = below.back();
+        }
     }
+    // A Task in the eager Task set is in an eager step even if the frame chain could not be read.
+    if (eager_owner == nullptr && !eager_candidates.empty() && eager_candidates.front()->in_eager_step) {
+        eager_owner = eager_candidates.front();
+    }
+#endif
     if (eager_owner != nullptr) {
         std::erase_if(leaf_tasks, [eager_owner](const TaskInfo::Ref& task) {
             return task.get().is_on_cpu && &task.get() != eager_owner;
@@ -379,11 +415,14 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
 
         // Safety: prevent infinite loops from cycles in task chain maps
         size_t task_chain_depth = 0;
+        // Set for the outermost running Task of an eager step, whose frames are already in the eager Task's stack.
+        bool frames_pushed = false;
         for (auto current_task = leaf_task;;) {
             if (++task_chain_depth > MAX_RECURSION_DEPTH) {
                 break;
             }
             auto& task = current_task.get();
+            const bool push_frames = !std::exchange(frames_pushed, false);
 
             // Only the emitted leaf task can own the GC marker. Every other task in the chain is
             // context for that leaf, and must not make a suspended leaf look like the collection
@@ -391,7 +430,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             const bool leaf_owns_gc_marker = task_chain_depth == 1 && stack_info->on_cpu;
 
             // The thread stack below the asyncio boundary already holds the eager Task's frames and its creators'.
-            // Push it whole, without the coroutine stack or the Task's parents, which would repeat frames.
+            // Push it whole, without the coroutine stack, which would repeat frames.
             const bool is_eager_owner = task_chain_depth == 1 && &task == eager_owner;
 
             // Look up the pre-computed coroutine stack for this task.
@@ -409,7 +448,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
                     task_frames_to_push = std::min(task_stack_size, MAX_STACK_UNWIND_SAFETY_LIMIT - stack.size());
                 }
             }
-            if (task.is_on_cpu) {
+            if (push_frames && task.is_on_cpu) {
                 // Get the "bottom" part of the Python synchronous Stack, that is to say the
                 // synchronous functions and coroutines called by the Task's outermost coroutine
                 // The number of Frames to push is the total number of Frames in the Python stack, from which we
@@ -437,7 +476,7 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
                     stack.push_back(python_frame);
                 }
             }
-            if (task_stack != nullptr) {
+            if (push_frames && task_stack != nullptr) {
                 for (size_t i = 0; i < task_frames_to_push; i++) {
                     auto task_frame = (*task_stack)[i];
                     if (!leaf_owns_gc_marker) {
@@ -451,7 +490,13 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             // frame for the task name here.
 
             if (is_eager_owner) {
-                break;
+                // Continue with the parents of the outermost running Task, which are not on the thread stack.
+                if (eager_outermost == nullptr) {
+                    break;
+                }
+                current_task = std::ref(*eager_outermost);
+                frames_pushed = true;
+                continue;
             }
 
             // Get the next task in the chain

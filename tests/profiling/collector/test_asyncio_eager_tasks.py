@@ -13,7 +13,8 @@ import pytest
     },
     # child: the eager child does the work.
     # grandchild: the eager child creates an eager grandchild, which does the work.
-    parametrize={"WORKER": ["child", "grandchild"]},
+    # CREATOR=awaited: the creator is a normally scheduled task, awaited by a suspended main task.
+    parametrize={"WORKER": ["child", "grandchild"], "CREATOR": ["root", "awaited"]},
     err=None,
 )
 def test_asyncio_eager_task_first_step_is_sampled_once() -> None:
@@ -27,6 +28,7 @@ def test_asyncio_eager_task_first_step_is_sampled_once() -> None:
     from tests.profiling.collector import pprof_utils
 
     worker = os.environ["WORKER"]
+    awaited = os.environ["CREATOR"] == "awaited"
     task_ids: dict[str, int] = {}
     # On Python 3.12, loop.create_task names a factory's Task only after its eager step, so record the name it has
     # during the step.
@@ -60,9 +62,12 @@ def test_asyncio_eager_task_first_step_is_sampled_once() -> None:
         finally:
             loop.set_task_factory(None)
 
+    async def main() -> None:
+        await asyncio.create_task(creator())
+
     p = profiler.Profiler()
     p.start()
-    asyncio.run(creator())
+    asyncio.run(main() if awaited else creator())
     p.stop()
 
     profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
@@ -92,9 +97,12 @@ def test_asyncio_eager_task_first_step_is_sampled_once() -> None:
     )
     owner_names = Counter(pprof_utils.get_str_label(profile, sample, "task name") for sample in owner_samples)
     assert set(owner_names) == {task_names[owner]}, owner_names
-    functions = ["eager_step_work", "eager_grandchild", "eager_child", "creator"]
+    # A suspended task awaiting the creator is not on the thread stack. It must still be stitched in.
+    functions = ["eager_step_work", "eager_grandchild", "eager_child", "creator", "main"]
     if worker == "child":
         functions.remove("eager_grandchild")
+    if not awaited:
+        functions.remove("main")
     for sample in samples:
         pprof_utils.assert_sample_has_locations(
             profile,
@@ -164,3 +172,68 @@ def test_asyncio_eager_task_step_edges_are_sampled_once() -> None:
         for sample in samples
     )
     assert set(samples_per_tick.values()) == {1}, {tick: n for tick, n in samples_per_tick.items() if n > 1}
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12+")
+@pytest.mark.subprocess(
+    env={
+        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_asyncio_eager_task_recursive",
+        "_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0",
+    },
+    err=None,
+)
+def test_asyncio_recursive_eager_tasks_are_sampled_as_the_innermost() -> None:
+    """Sample nested eager steps of one coroutine function, all paused at the same instruction, as the innermost."""
+    import asyncio
+    from collections import Counter
+    import os
+    import time
+
+    from ddtrace.profiling import profiler
+    from tests.profiling.collector import pprof_utils
+
+    depth = 3
+    task_ids: list[int] = []
+
+    def eager_step_work() -> None:
+        deadline = time.thread_time_ns() + 400_000_000
+        while time.thread_time_ns() < deadline:
+            pass
+
+    # Every outer worker is paused at the same call to dispatch, so their frames look the same.
+    def dispatch(n: int) -> None:
+        if n:
+            asyncio.create_task(worker(n - 1))
+        else:
+            eager_step_work()
+
+    async def worker(n: int) -> None:
+        task_ids.append(id(asyncio.current_task()))
+        dispatch(n)
+
+    async def creator() -> None:
+        loop = asyncio.get_running_loop()
+        loop.set_task_factory(asyncio.eager_task_factory)  # type: ignore[attr-defined]
+        try:
+            await asyncio.create_task(worker(depth))
+        finally:
+            loop.set_task_factory(None)
+
+    p = profiler.Profiler()
+    p.start()
+    asyncio.run(creator())
+    p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
+    samples = pprof_utils.get_samples_with_function(profile, wall_samples, "eager_step_work")
+
+    assert samples
+    owners = Counter(pprof_utils.get_num_label(profile, sample, "task id") for sample in samples)
+    # The sampler reads the thread while it runs, so the sample at the end of the step may carry another task's labels.
+    assert len(samples) - owners[task_ids[-1]] <= 1, (owners, task_ids)
+    for sample in samples:
+        names = Counter(
+            pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
+        )
+        assert names["worker"] == depth + 1 and names["creator"] == 1, names
