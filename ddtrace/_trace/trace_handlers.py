@@ -53,6 +53,7 @@ from ddtrace.contrib.internal.ray.constants import DD_REQUEST_METADATA_TRACE_CON
 from ddtrace.contrib.internal.ray.constants import RAY_APP_NAME
 from ddtrace.contrib.internal.ray.constants import RAY_DEPLOYMENT_ARGS
 from ddtrace.contrib.internal.ray.constants import RAY_DEPLOYMENT_KWARGS
+from ddtrace.contrib.internal.redis_utils import _get_pipeline_commands as _get_redis_pipeline_commands
 from ddtrace.contrib.internal.trace_utils import _copy_trace_level_tags
 from ddtrace.contrib.internal.trace_utils import set_service_and_source
 from ddtrace.ext import SpanKind
@@ -965,10 +966,8 @@ def _on_redis_execute_pipeline(ctx: core.ExecutionContext, config_integration, a
         # PERF: avoid extra overhead from checks in Span.set_metric
         span._set_attribute(redisx.ARGS_LEN, len(args))
     else:
-        for attr in ("command_stack", "_command_stack"):
-            if hasattr(instance, attr):
-                # PERF: avoid extra overhead from checks in Span.set_metric
-                span._set_attribute(redisx.PIPELINE_LEN, len(getattr(instance, attr)))
+        # PERF: avoid extra overhead from checks in Span.set_metric
+        span._set_attribute(redisx.PIPELINE_LEN, len(_get_redis_pipeline_commands(instance)))
 
 
 def _on_valkey_command_post(ctx: core.ExecutionContext, rowcount):

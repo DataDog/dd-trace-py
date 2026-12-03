@@ -3,6 +3,7 @@ import wrapt
 
 from ddtrace import config
 from ddtrace.contrib.internal.redis_utils import ROW_RETURNING_COMMANDS
+from ddtrace.contrib.internal.redis_utils import _get_pipeline_commands
 from ddtrace.contrib.internal.redis_utils import _instrument_redis_cmd
 from ddtrace.contrib.internal.redis_utils import _instrument_redis_execute_pipeline
 from ddtrace.contrib.internal.redis_utils import determine_row_count
@@ -138,7 +139,7 @@ def instrumented_execute_pipeline(integration_config, is_cluster=False):
         if is_cluster:
             cmds = [
                 stringify_cache_args(c.args, cmd_max_len=integration_config.cmd_max_length)
-                for c in instance.command_stack
+                for c in _get_pipeline_commands(instance)
             ]
         else:
             cmds = [

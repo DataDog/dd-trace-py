@@ -141,10 +141,41 @@ def _build_tags(query, instance, integration_name):
     if hasattr(instance, "connection_pool"):
         for key, value in _extract_conn_tags(instance.connection_pool.connection_kwargs).items():
             ret[key] = value
-    elif hasattr(instance, "nodes_manager"):
+    else:
         # RedisCluster has no connection_pool; extract peer tags from nodes_manager instead.
-        ret.update(_extract_cluster_conn_tags(instance))
+        # Async ClusterPipeline only exposes nodes_manager on redis-py 8+; older versions
+        # reach it through the owning client (``cluster_client`` in 6.x/7.x, ``_client`` in 4.x/5.x).
+        cluster = next(
+            (
+                c
+                for c in (instance, getattr(instance, "cluster_client", None), getattr(instance, "_client", None))
+                if hasattr(c, "nodes_manager")
+            ),
+            None,
+        )
+        if cluster is not None:
+            ret.update(_extract_cluster_conn_tags(cluster))
     return ret
+
+
+def _get_pipeline_commands(instance) -> list:
+    """Return the commands queued on a redis-py pipeline.
+
+    redis-py 6.x+ cluster pipelines keep their queue on the execution strategy and leave the legacy
+    ``command_stack`` attribute as an empty list (sync) or remove it (async), so the strategy must be
+    checked first. Older versions use ``command_stack`` / ``_command_stack``.
+    """
+    strategy = getattr(instance, "_execution_strategy", None)
+    for owner, attr in (
+        (strategy, "command_queue"),
+        (strategy, "_command_queue"),
+        (instance, "command_stack"),
+        (instance, "_command_stack"),
+    ):
+        stack = getattr(owner, attr, None)
+        if stack is not None:
+            return stack
+    return []
 
 
 @contextmanager

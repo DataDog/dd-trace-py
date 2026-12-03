@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    redis: Fixes redis cluster pipeline spans with redis-py 6.x and later, which reported an empty resource and
+    ``redis.raw_command`` and no ``redis.pipeline_length`` because the queued commands moved to the pipeline\x27s
+    execution strategy. Async cluster pipeline spans now also carry the same peer tags as other cluster spans.
