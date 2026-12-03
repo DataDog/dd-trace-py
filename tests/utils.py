@@ -42,6 +42,7 @@ from ddtrace.internal.packages import filename_to_package
 from ddtrace.internal.packages import is_third_party
 from ddtrace.internal.remoteconfig import Payload
 from ddtrace.internal.schema import SCHEMA_VERSION
+from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._config import DD_TRACE_OBFUSCATION_QUERY_STRING_REGEXP_DEFAULT
 from ddtrace.internal.settings._database_monitoring import dbm_config
@@ -722,7 +723,12 @@ class DummyWriter(DummyWriterMixin, AgentWriterInterface):
         self._inner_writer.set_test_session_token(token)
 
     def stop(self, timeout: Optional[float] = None) -> None:
-        self._inner_writer.stop(timeout=timeout)
+        try:
+            self._inner_writer.stop(timeout=timeout)
+        except ServiceStatusError:
+            # Nothing starts the inner writer, as no span aggregator installs it: send what it
+            # holds, as stopping it would, and release its exporter.
+            self._inner_writer.on_shutdown()
 
     @property
     def interval(self) -> float:
