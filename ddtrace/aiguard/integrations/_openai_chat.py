@@ -18,6 +18,8 @@ from ddtrace.aiguard._common import evaluate_auto
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard.integrations._openai import _wrap_abort_error
+from ddtrace.aiguard.integrations._openai_agents import add_agent_mcp_servers
+from ddtrace.aiguard.integrations._openai_agents import mark_agent_mcp_calls
 import ddtrace.internal.logger as ddlogger
 
 
@@ -98,7 +100,8 @@ def _convert_openai_messages(messages: Any) -> list[Message]:
 
 def _tool_call_from(tc: Any) -> ToolCall:
     """Build a ``ToolCall`` from an OpenAI tool_call (dict or SDK object)."""
-    fn = _get(tc, "function") or {}
+    # A legacy function_call rebuilt from stream chunks has its name and arguments on the entry itself.
+    fn = _get(tc, "function") or tc
     return ToolCall(
         id=_get(tc, "id", ""),
         function=Function(
@@ -179,7 +182,12 @@ def _openai_chat_completion_before(client: AIGuardClient, kwargs: dict[str, Any]
 
     logger.debug("AI Guard openai before-hook evaluating %d message(s)", len(ai_guard_messages))
     try:
-        evaluate_auto(client, ai_guard_messages, AI_GUARD.INTEGRATION_OPENAI)
+        evaluate_auto(
+            client,
+            ai_guard_messages,
+            AI_GUARD.INTEGRATION_OPENAI,
+            add_agent_mcp_servers(ai_guard_messages, tools=kwargs.get("tools")),
+        )
     except AIGuardAbortError as e:
         raise _wrap_abort_error(e)
     except Exception:
@@ -187,7 +195,9 @@ def _openai_chat_completion_before(client: AIGuardClient, kwargs: dict[str, Any]
     return None
 
 
-def _openai_chat_completion_after(client: AIGuardClient, kwargs: dict[str, Any], resp: Any) -> None:
+def _openai_chat_completion_after(
+    client: AIGuardClient, kwargs: dict[str, Any], resp: Any, *, buffered: bool = False
+) -> None:
     """Listener for ``openai.chat.completions.create.after``.
 
     Evaluates the full conversation (request + response) after the LLM
@@ -197,8 +207,9 @@ def _openai_chat_completion_after(client: AIGuardClient, kwargs: dict[str, Any],
     On block: raises an ``OpenAIAIGuardAbortError`` (or plain
     ``AIGuardAbortError`` when the OpenAI SDK is not importable).  Allow /
     skip paths return ``None``.
+    buffered: a stream whose buffer decided on its first read that no framework owns the call.
     """
-    if is_aiguard_context_active():
+    if not buffered and is_aiguard_context_active():
         logger.debug("AI Guard openai after-hook skipped: framework context active (e.g. Strands plugin)")
         return None
 
@@ -211,10 +222,17 @@ def _openai_chat_completion_after(client: AIGuardClient, kwargs: dict[str, Any],
 
     all_messages = request_messages + response_messages
 
+    evaluation = None
     try:
-        evaluate_auto(client, all_messages, AI_GUARD.INTEGRATION_OPENAI)
+        evaluation = evaluate_auto(
+            client,
+            all_messages,
+            AI_GUARD.INTEGRATION_OPENAI,
+            add_agent_mcp_servers(all_messages, tools=kwargs.get("tools")),
+        )
     except AIGuardAbortError as e:
         raise _wrap_abort_error(e)
     except Exception:
         logger.debug("Failed to evaluate OpenAI chat completion response", exc_info=True)
+    mark_agent_mcp_calls(all_messages, evaluation)
     return None

@@ -22,7 +22,7 @@ from ddtrace.testing.internal.test_data import TestSuite
 from ddtrace.testing.internal.test_data import TestTag
 from ddtrace.testing.internal.tracer_api import StopWatch
 from ddtrace.testing.internal.tracer_api import msgpack_packb
-from ddtrace.version import __version__
+from ddtrace.testing.internal.version import __version__
 
 
 log = logging.getLogger(__name__)
@@ -124,7 +124,7 @@ class BaseWriter(ABC):
         self.max_payload_size = int(4.5 * 1024 * 1024)
         # Connectors registered here are closed from both the background thread
         # (via _task_teardown) and the caller thread (via wait_finish), covering
-        # all thread-local HTTPConnections opened via BackendConnector.
+        # the thread-local clients of each BackendConnector.
         self._connectors: list[t.Any] = []
 
     def put_event(self, event: Event) -> None:
@@ -206,8 +206,8 @@ class BaseWriter(ABC):
 
     def _periodic_task(self) -> None:
         try:
-            # Access each thread-local connector before tests can patch http.client (e.g. vcrpy).
-            # close() initializes this thread's connection without opening a socket and also works in offline mode.
+            # Build each thread-local connector's client for this thread before tests run.
+            # close() initializes it without opening a connection and also works in offline mode.
             for connector in self._connectors:
                 connector.close()
         except BaseException as e:
@@ -541,8 +541,9 @@ class TestCoverageWriter(BaseWriter):
 class PayloadFileCoverageWriter(TestCoverageWriter):
     """TestCoverageWriter variant that writes JSON payload files instead of HTTP.
 
-    Used in payload-files mode (Bazel). Coverage bitmaps (bytes) are
-    base64-encoded so they survive JSON serialization.
+    Used in payload-files mode (Bazel). Coverage bitmaps (bytes or bytearray —
+    CoverageLines.to_bytes() returns its internal bytearray) are base64-encoded
+    so they survive JSON serialization.
     """
 
     __test__ = False
@@ -560,7 +561,7 @@ class PayloadFileCoverageWriter(TestCoverageWriter):
                     {
                         **f,
                         "bitmap": base64.b64encode(f["bitmap"]).decode("ascii")
-                        if isinstance(f.get("bitmap"), bytes)
+                        if isinstance(f.get("bitmap"), (bytes, bytearray))
                         else f.get("bitmap"),
                     }
                     for f in event_copy["files"]
