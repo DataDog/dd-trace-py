@@ -51,22 +51,33 @@ def test_sample_count() -> None:
     output_filename = os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid())
     files = pprof_utils.get_internal_metadata_files(output_filename)
 
+    # Check sampling_event_count <= sample_count on the totals, not per file. Each sampling cycle
+    # adds 1 to sample_count per thread it samples, then adds 1 to sampling_event_count at the end.
+    # An upload between the two puts the cycle's samples in one file and its event in the next. If
+    # only the main thread was running, that next file has one more event than samples. Summing
+    # the files undoes this split. A cycle can also fail to sample a thread, and the executor
+    # threads add enough extra samples to make up for that.
+    total_sample_count = 0
+    total_sampling_event_count = 0
     found_at_least_one_with_more_samples_than_sampling_events = False
     for i, f in enumerate(files):
         with open(f) as fp:
             internal_metadata = json.load(fp)
 
+            assert internal_metadata is not None
+            assert "sample_count" in internal_metadata
+            assert "sampling_event_count" in internal_metadata
             if i < len(files) - 1:
-                assert internal_metadata is not None
-                assert "sample_count" in internal_metadata
                 assert internal_metadata["sample_count"] > 0
 
-            assert "sampling_event_count" in internal_metadata
-            assert internal_metadata["sampling_event_count"] <= internal_metadata["sample_count"]
+            total_sample_count += internal_metadata["sample_count"]
+            total_sampling_event_count += internal_metadata["sampling_event_count"]
 
             if internal_metadata["sample_count"] > internal_metadata["sampling_event_count"]:
                 found_at_least_one_with_more_samples_than_sampling_events = True
 
+    assert total_sampling_event_count > 0
+    assert total_sampling_event_count <= total_sample_count, (total_sampling_event_count, total_sample_count)
     assert found_at_least_one_with_more_samples_than_sampling_events, (
         "Expected at least one file with more samples than sampling events"
     )

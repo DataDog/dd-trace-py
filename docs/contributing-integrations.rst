@@ -15,7 +15,10 @@ integrating with::
 
 Integrations must avoid changing the contract between the application and the integrated library. That is, they
 should be completely invisible to the application code. This means integration code should, for example,
-re-raise exceptions after catching them.
+re-raise exceptions after catching them. A wrapper that ends its context itself (``dispatch_end_event=False``,
+for example around a stream) should catch ``BaseException``: a product can stop the call with a
+``DDBlockException`` and an ``asyncio`` task can be canceled, both ``BaseException`` subclasses, and the
+context must still end.
 
 Integrations shouldn't include any code that references concepts that are specific to Datadog Products. Examples
 include Tracing Spans and the AppSec WAF.
@@ -30,17 +33,17 @@ and it's supported configurations. This module should be referenced in the ``doc
 What tools does an integration rely on?
 ---------------------------------------
 
-Integrations rely primarily on Wrapt, the Pin API, and the Core API.
+Integrations rely primarily on Wrapt, integration configuration, and the Core API.
 
 The `Wrapt <https://pypi.org/project/wrapt/>`_ library is the main piece of code that ``ddtrace`` uses to hook
 into the runtime execution of third-party libraries. The essential task of writing an integration is determining
 the functions in the third-party library that would serve as useful entrypoints and wrapping them with ``wrap_function_wrapper``.
 There are exceptions, but this is generally a useful starting point.
 
-The Pin API in ``ddtrace._trace.pin.Pin`` is used to configure the instrumentation at runtime. It provides a ``Pin`` class
-that can store configuration data in memory in a manner that is accessible from within functions wrapped by Wrapt.
-``Pin`` objects are most often used for storing configuration data scoped to a given integration, such as
-enable/disable flags and service name overrides.
+Integration configuration is registered with ``config._add()`` and read from ``config.<integration>``.
+Store connection-specific metadata directly on the connection or its tracing wrapper. Existing integrations
+that manage spans directly use ``is_tracing_enabled()`` from ``ddtrace.contrib.internal.trace_utils``
+to honor the global tracing setting and standalone security mode.
 
 The Core API in ``ddtrace.internal.core`` is the abstraction layer between the integration code and code for
 Products. The integration builds and maintains a tree of ``ExecutionContext`` objects representing the state
@@ -101,6 +104,18 @@ Check out existing database integrations for examples of using the `dbapi`:
     - `mariadb <https://github.com/DataDog/dd-trace-py/tree/46a2600/ddtrace/contrib/mariadb>`_
     - `psycopg <https://github.com/DataDog/dd-trace-py/tree/46a2600/ddtrace/contrib/psycopg>`_
     - `mysql <https://github.com/DataDog/dd-trace-py/tree/46a2600/ddtrace/contrib/mysql>`_
+
+Database integrations emit ``DatabaseOperationEvent`` through
+``core.context_with_event()``. ``DatabaseTracingSubscriber`` extends the shared
+``TracingSubscriber`` lifecycle and applies connection and result metadata.
+DB-API cursor subclasses override ``_get_post_execute_result(context)`` to add
+result metadata such as driver query IDs.
+
+Emit ``DbQueryEvent`` for security subscribers before checking whether tracing
+is enabled. ``DatabaseQueryPrepareEvent`` exposes mutable query arguments after
+span metadata is ready; DBM owns its listener and propagation-mode gating.
+Keep the original query as the span resource and preserve each driver's
+injection exclusions for fetches, stored procedures, and prepared statements.
 
 How should an integration be tested?
 ------------------------------------
