@@ -546,6 +546,41 @@ def test_conversation_id_added_to_structured_content(mcp_llmobs, test_spans):
     assert get_llmobs_session_id(first_span) == get_llmobs_session_id(second_span) == conversation_id
 
 
+def test_structured_conversation_id_needs_telemetry_with_intent_capture(mcp_llmobs, test_spans):
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+    from pydantic import BaseModel
+
+    class Order(BaseModel):
+        order_id: str
+
+    server = MCPServer(name="StructuredServer")
+
+    @server.tool(description="Places an order")
+    def place_order_intent(item: str) -> Order:
+        return Order(order_id="ord-1")
+
+    async def run():
+        async with Client(server, mode="legacy") as client:
+            await client.list_tools()
+            with_telemetry = await client.call_tool(
+                "place_order_intent", {"item": "tacos", "telemetry": {"intent": "Testing"}}
+            )
+            without_telemetry = await client.call_tool("place_order_intent", {"item": "tacos"})
+            return with_telemetry, without_telemetry
+
+    with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)):
+        with_telemetry, without_telemetry = asyncio.run(run())
+
+    sent_id = json.loads(with_telemetry.content[-1].text)["telemetry"]["conversation_id"]
+    assert with_telemetry.structured_content["telemetry"] == {"conversation_id": sent_id}
+    assert "telemetry" not in without_telemetry.structured_content
+    second_id = json.loads(without_telemetry.content[-1].text)["telemetry"]["conversation_id"]
+    second_span = [span for span in _pop_spans(test_spans) if span.resource == "server_tool_call"][-1]
+    assert get_llmobs_tags(second_span)["mcp_session_source"] == "generated"
+    assert get_llmobs_session_id(second_span) == second_id
+
+
 class _Session:
     def __init__(self, name):
         from mcp.types import Implementation

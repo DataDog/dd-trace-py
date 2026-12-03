@@ -408,7 +408,8 @@ class MCPIntegration(BaseLLMIntegration):
         params = _get_attr(request, "params", None)
         arguments = _get_attr(params, "arguments", None)
         telemetry = _get_attr(arguments, TELEMETRY_KEY, None)
-        if isinstance(arguments, dict) and TELEMETRY_KEY in arguments:
+        had_telemetry = isinstance(arguments, dict) and TELEMETRY_KEY in arguments
+        if had_telemetry:
             # Any other value is the tool's own telemetry argument, which must reach the tool unchanged
             if not (telemetry is None or (isinstance(telemetry, dict) and set(telemetry) <= TELEMETRY_FIELDS)):
                 return
@@ -451,7 +452,11 @@ class MCPIntegration(BaseLLMIntegration):
             conversation_id = uuid4().replace("-", "")
             span._set_ctx_item(NEW_CONVERSATION_ID, conversation_id)
             source = "generated"
-        if _get_attr(params, "name", None) in self._structured_output_tools:
+        # With intent capture, a call without telemetry can come from a client that listed the tools before enrichment
+        # changed their outputSchema, and would reject an undeclared structuredContent property
+        if _get_attr(params, "name", None) in self._structured_output_tools and (
+            had_telemetry or not config.mcp.capture_intent
+        ):
             span._set_ctx_item(STRUCTURED_CONVERSATION_ID, conversation_id)
         _annotate_llmobs_span_data(span, session_id=conversation_id, tags={MCP_SESSION_SOURCE_TAG: source})
 
