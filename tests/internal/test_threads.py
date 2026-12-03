@@ -420,57 +420,6 @@ def test_native_threads_work_relocated_without_ddtrace():
     assert result.returncode == 0, result.stderr
 
 
-# gevent patches before ddtrace is imported. The main thread holds _forking_lock while ThreadRestartTimer
-# ticks after a fork, then blocks in a native join of the timer without running the hub, as it does at exit.
-_FORKING_LOCK_CONTENDED_UNDER_GEVENT = """
-import os
-import sys
-
-assert "ddtrace" not in sys.modules
-
-import gevent.monkey
-
-gevent.monkey.patch_all()
-
-from ddtrace.internal import threads
-
-native_sleep = gevent.monkey.get_original("time", "sleep")
-native_waitpid = gevent.monkey.get_original("os", "waitpid")
-
-worker = threads.PeriodicThread(60, target=lambda: None, name="worker")
-worker.start()
-
-pid = os.fork()
-if pid == 0:
-    os._exit(0)
-
-timer = threads.ThreadRestartTimer._instance
-with threads._forking_lock:
-    # Past the timer's 100 ms tick, so that it waits for the lock.
-    native_sleep(0.5)
-native_waitpid(pid, 0)
-
-timer.join(10)
-restarted = threads.ThreadRestartTimer._instance is None
-print(type(threads._forking_lock), "restarted" if restarted else "stuck", flush=True)
-# A stuck timer would also hang the exit, which joins it.
-os._exit(0 if restarted else 1)
-"""
-
-
-def test_forking_lock_is_native_when_gevent_patches_before_import():
-    """ThreadRestartTimer must not wait for a gevent lock, which only the main thread's hub can hand over."""
-    pytest.importorskip("gevent")
-
-    result = subprocess.run(
-        [sys.executable, "-c", _FORKING_LOCK_CONTENDED_UNDER_GEVENT],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert result.returncode == 0, (result.stdout, result.stderr)
-
-
 def test_native_periodic_thread_type_is_named_after_its_module():
     from ddtrace.internal.native import _threads
 

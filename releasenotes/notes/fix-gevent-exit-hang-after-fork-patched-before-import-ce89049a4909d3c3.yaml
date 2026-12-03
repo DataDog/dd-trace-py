@@ -1,5 +1,0 @@
----
-fixes:
-  - |
-    internal: Fixes an issue where a process could hang at exit shortly after a fork when gevent
-    monkey-patching was applied before ``ddtrace`` was imported.

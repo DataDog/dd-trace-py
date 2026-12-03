@@ -1,7 +1,5 @@
 from _queue import SimpleQueue
-import _thread
 from _thread import get_ident as _get_ident
-import sys
 import threading as _threading
 from time import monotonic_ns
 from types import ModuleType
@@ -100,27 +98,12 @@ def local() -> _threading.local:
     return _app_threading.local()
 
 
-def _original_lock() -> "_thread.LockType":
-    """An OS-thread lock, even if gevent patched _thread before ddtrace was imported.
-
-    Lock is _thread.allocate_lock as it was when ddtrace.internal.locks was imported, which is
-    gevent's lock if the application monkey-patched before importing ddtrace.
-    """
-    monkey = sys.modules.get("gevent.monkey")
-    if monkey is None:
-        return Lock()
-    return t.cast("_thread.LockType", monkey.get_original("_thread", "allocate_lock")())
-
-
 # Forking state management. This is a barrier to either prevent new threads
 # from being started while forking, or to allow a thread to be started
 # completely if a fork comes in the middle of it. The forksafe hooks are
 # serialized, so at most one fork is in progress at any time.
-# ThreadRestartTimer takes this lock on its own thread, so it must not be a
-# gevent lock: waiting for one from that thread needs the main thread's hub to
-# run, and the main thread can be blocked joining periodic threads, e.g. at exit.
 _forking = False
-_forking_lock = _original_lock()
+_forking_lock = Lock()
 
 
 class BoundMethod(t.Protocol):
@@ -222,27 +205,21 @@ class ThreadRestartTimer(PeriodicThread):
 
     def _restart_threads(self) -> None:
         # Restart the threads after we have stopped calling fork for a while.
-        # Logging happens only after _forking_lock is released: a log handler
+        # Errors are logged only after _forking_lock is released: a log handler
         # (e.g. telemetry log forwarding) can take a lock whose holder is itself
         # waiting for _forking_lock, such as a thread stopping a periodic service.
-        # Under gevent, the logging locks are gevent locks, which this thread can
-        # only wait for while the main thread's hub runs.
-        # Each entry is (restarted after fork, thread name, error or None).
-        attempts: list[tuple[bool, str, t.Optional[Exception]]] = []
+        # Each entry is (failed_after_fork_restart, thread name, error).
+        errors: list[tuple[bool, str, Exception]] = []
         try:
-            self._restart_threads_locked(attempts)
+            self._restart_threads_locked(errors)
         finally:
-            for restarting, name, error in attempts:
+            for restarting, name, error in errors:
                 if restarting:
-                    log.debug("Restarting thread %s after fork", name)
-                    if error is not None:
-                        log.error("failed to restart periodic thread %s after fork: %s", name, error)
+                    log.error("failed to restart periodic thread %s after fork: %s", name, error)
                 else:
-                    log.debug("Starting thread %s after fork", name)
-                    if error is not None:
-                        log.error("failed to start periodic thread %s: %s", name, error)
+                    log.error("failed to start periodic thread %s: %s", name, error)
 
-    def _restart_threads_locked(self, attempts: list[tuple[bool, str, t.Optional[Exception]]]) -> None:
+    def _restart_threads_locked(self, errors: list[tuple[bool, str, Exception]]) -> None:
         with _forking_lock:
             # If we are forking, we will try again later.
             if _forking:
@@ -264,12 +241,11 @@ class ThreadRestartTimer(PeriodicThread):
                         # __autorestart__, so they must be excluded explicitly
                         # to avoid re-running their target in the parent.
                         continue
-                    error: t.Optional[Exception] = None
+                    log.debug("Restarting thread %s after fork", thread.name)
                     try:
                         thread._after_fork(force=self._force_restart)
                     except Exception as e:
-                        error = e
-                    attempts.append((True, thread.name, error))
+                        errors.append((True, thread.name, e))
                 _threads_to_restart_after_fork.clear()
 
                 for thread_start in _threads_to_start_after_fork:
@@ -278,7 +254,10 @@ class ThreadRestartTimer(PeriodicThread):
                         # actually ran in the parent. Same __autorestart__ contract as
                         # above: don't start it in the child either.
                         continue
-                    attempts.append((False, thread_start.__self__.name, _safe_restart(thread_start)))
+                    log.debug("Starting thread %s after fork", thread_start.__self__.name)
+                    error = _safe_restart(thread_start)
+                    if error is not None:
+                        errors.append((False, thread_start.__self__.name, error))
                 _threads_to_start_after_fork.clear()
 
                 # We no longer need this thread so we clear it.
