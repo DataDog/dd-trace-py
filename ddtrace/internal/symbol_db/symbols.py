@@ -617,6 +617,10 @@ class ScopeContext:
         # import time), so the calls below return the post-fork values.
         self._upload_id = uuid4()
         self._batch_counter = 0
+        # Scopes still pending at fork time are the parent's to upload. The
+        # batch timer, if it was running, is restarted in the child too, so
+        # without this every child would send a duplicate of the parent's batch.
+        self._scopes.clear()
         self._event_data["uploadId"] = self._upload_id
         self._event_data["runtimeId"] = get_runtime_id()
         self._event_data["parentId"] = get_ancestor_runtime_id()
@@ -816,6 +820,9 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
             log.debug("[PID %d] SymDB: Reached file limit of %d", os.getpid(), self.__file_number_limit__)
             return
 
+        # Mark the module as seen so that update() does not collect it again.
+        self._seen_modules.add(module.__name__)
+
         if not is_module_included(module):
             log.debug("[PID %d] SymDB: Excluding imported module %s from symbol database", os.getpid(), module.__name__)
             return
@@ -842,3 +849,14 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
     @classmethod
     def install(cls) -> None:
         return super().install()
+
+    @classmethod
+    def uninstall(cls) -> None:
+        instance = t.cast(t.Optional[SymbolDatabaseUploader], cls._instance)
+        if instance is not None:
+            # Discard the pending batch, otherwise the batch timer would still
+            # upload it after the uploader has been disabled.
+            with instance._context._scopes_lock:
+                instance._context._scopes.clear()
+
+        super().uninstall()

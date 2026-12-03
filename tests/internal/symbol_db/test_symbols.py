@@ -4,6 +4,8 @@ from importlib.machinery import ModuleSpec
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 from types import ModuleType
 import typing as t
@@ -874,4 +876,291 @@ def test_scope_context_usable_in_child_when_forked_while_locks_held():
     holder.join()
 
     _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child exited with status {status}"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env=dict(DD_SYMBOL_DATABASE_INCLUDES="tests.submod.stuff"),
+    err=None,
+    timeout=60,
+)
+def test_symbols_fork_child_does_not_upload_inherited_scopes():
+    """A fork child must not upload the scopes that were still pending in the
+    parent's batch at fork time. The parent uploads them, so a child doing it
+    too sends a duplicate, and this happens in every child, whatever the
+    uploader limit says.
+
+    This is the prefork server case: workers fork right after the application
+    has loaded, so within the parent's 1s batch window.
+    """
+    import json
+    import os
+    import time
+    import typing as t
+    from unittest import mock
+
+    from ddtrace.internal.remoteconfig import ConfigMetadata
+    from ddtrace.internal.remoteconfig import Payload
+    from ddtrace.internal.symbol_db.remoteconfig import _rc_callback
+    from ddtrace.internal.symbol_db.symbols import ScopeContext
+    from ddtrace.internal.symbol_db.symbols import SymbolDatabaseUploader
+
+    NUM_WORKERS = 3
+
+    # Scope names each process hands to the sender. The patch is in place
+    # before the forks, so every child inherits it along with an empty list.
+    uploaded: list[str] = []
+    original_upload_locked = ScopeContext._upload_locked
+
+    def record_upload(self):
+        uploaded.extend(s.name for s in self._scopes)
+        original_upload_locked(self)
+
+    upload_payload = [Payload(ConfigMetadata("test", "symdb", "hash", 0, 0), "test", {"upload_symbols": True})]
+
+    with (
+        mock.patch.object(ScopeContext, "_upload_locked", record_upload),
+        mock.patch("ddtrace.internal.symbol_db.symbols.build_symdb_sender"),
+    ):
+        _rc_callback(upload_payload)
+        assert SymbolDatabaseUploader.is_installed()
+
+        import tests.submod.stuff  # noqa
+
+        # The scope is pending in the batch and the batch timer is armed.
+        context = t.cast(SymbolDatabaseUploader, SymbolDatabaseUploader._instance)._context
+        assert "tests.submod.stuff" in {s.name for s in context._scopes}
+
+        children = []
+        for _ in range(NUM_WORKERS):
+            r, w = os.pipe()
+            if not (pid := os.fork()):
+                os.close(r)
+                try:
+                    # Best case for the uploader gate: the child's RC subscriber
+                    # delivers the inherited snapshot right after the fork.
+                    _rc_callback(upload_payload)
+                    # Long enough for the inherited batch timer to be restarted
+                    # after the fork (100ms) and to fire (1s).
+                    time.sleep(2.5)
+                    os.write(w, json.dumps(uploaded).encode())
+                except BaseException:
+                    import traceback
+
+                    traceback.print_exc()
+                    os._exit(1)
+                os._exit(0)
+            os.close(w)
+            children.append((pid, r))
+
+        results = []
+        for pid, r in children:
+            with os.fdopen(r, "rb") as f:
+                results.append(json.loads(f.read() or b"null"))
+            _, status = os.waitpid(pid, 0)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child {pid} exited with status {status}"
+
+    assert results == [[]] * NUM_WORKERS, f"fork children re-uploaded the parent's pending scopes: {results}"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env=dict(DD_SYMBOL_DATABASE_INCLUDES="tests.submod.stuff"),
+    err=None,
+    timeout=60,
+)
+def test_symbols_disabled_fork_child_does_not_upload():
+    """A fork child that the uploader gate rejects must not upload anything,
+    including the scopes it collected between the fork and the moment the gate
+    ran. In a real child that window lasts until the RC subscriber delivers its
+    first snapshot.
+
+    Only the first child is allowed to upload.
+    """
+    import json
+    import os
+    import time
+    import typing as t
+    from unittest import mock
+
+    from ddtrace.internal.remoteconfig import ConfigMetadata
+    from ddtrace.internal.remoteconfig import Payload
+    from ddtrace.internal.symbol_db.remoteconfig import _rc_callback
+    from ddtrace.internal.symbol_db.symbols import ScopeContext
+    from ddtrace.internal.symbol_db.symbols import SymbolDatabaseUploader
+
+    NUM_WORKERS = 3
+
+    uploaded: list[str] = []
+    original_upload_locked = ScopeContext._upload_locked
+
+    def record_upload(self):
+        uploaded.extend(s.name for s in self._scopes)
+        original_upload_locked(self)
+
+    upload_payload = [Payload(ConfigMetadata("test", "symdb", "hash", 0, 0), "test", {"upload_symbols": True})]
+
+    with (
+        mock.patch.object(ScopeContext, "_upload_locked", record_upload),
+        mock.patch("ddtrace.internal.symbol_db.symbols.build_symdb_sender"),
+    ):
+        _rc_callback(upload_payload)
+        assert SymbolDatabaseUploader.is_installed()
+
+        # Flush what the parent collected on installation, so that the children
+        # only have what they collect themselves.
+        context = t.cast(SymbolDatabaseUploader, SymbolDatabaseUploader._instance)._context
+        with context._scopes_lock:
+            context._upload_locked()
+        del uploaded[:]
+
+        children = []
+        for _ in range(NUM_WORKERS):
+            r, w = os.pipe()
+            if not (pid := os.fork()):
+                os.close(r)
+                try:
+                    # The worker imports application code before its first RC
+                    # snapshot arrives.
+                    import tests.submod.stuff  # noqa
+
+                    _rc_callback(upload_payload)
+                    time.sleep(2.5)
+                    os.write(w, json.dumps(uploaded).encode())
+                except BaseException:
+                    import traceback
+
+                    traceback.print_exc()
+                    os._exit(1)
+                os._exit(0)
+            os.close(w)
+            children.append((pid, r))
+
+        results = []
+        for pid, r in children:
+            with os.fdopen(r, "rb") as f:
+                results.append(json.loads(f.read() or b"null"))
+            _, status = os.waitpid(pid, 0)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child {pid} exited with status {status}"
+
+    # The first child uploads what it imported, exactly once; the others upload
+    # nothing at all.
+    assert results[0].count("tests.submod.stuff") == 1, results
+    assert results[1:] == [[]] * (NUM_WORKERS - 1), f"only the first fork child should upload: {results}"
+
+
+def test_symbols_stale_pid_file_does_not_disable_root_process():
+    """PIDs left in the shared file by a previous run must not disable Symbol DB
+    in a fresh root process. Nothing removes the file, and its name comes from
+    the parent PID, which is usually 1 in a container, so a restarted
+    application finds the PIDs of its previous incarnation.
+    """
+    from ddtrace.internal.ipc import SharedStringFile
+    from ddtrace.internal.remoteconfig import ConfigMetadata
+    from ddtrace.internal.remoteconfig import Payload
+    from ddtrace.internal.symbol_db import remoteconfig
+
+    pid_file = SharedStringFile(f"{os.getpid()}-symdb-pids-stale")
+    pid_file.clear()
+    # Root process and first worker of the previous run. Use the PIDs of
+    # processes that have exited and been reaped.
+    for _ in range(2):
+        process = subprocess.Popen([sys.executable, "-c", "pass"])
+        process.wait()
+        pid_file.put(str(process.pid))
+
+    upload_payload = [Payload(ConfigMetadata("test", "symdb", "hash", 0, 0), "test", {"upload_symbols": True})]
+
+    try:
+        with (
+            mock.patch.object(remoteconfig, "shared_pid_file", pid_file),
+            mock.patch.object(remoteconfig, "get_generation", return_value=0),
+            mock.patch.object(remoteconfig, "get_ancestor_runtime_id", return_value=None),
+            mock.patch.object(remoteconfig, "has_forked", return_value=False),
+            mock.patch.object(remoteconfig.os, "getpid", return_value=400),
+            mock.patch.object(remoteconfig.os, "getppid", return_value=1),
+            mock.patch.object(remoteconfig.SymbolDatabaseUploader, "is_installed", return_value=False),
+            mock.patch.object(remoteconfig.SymbolDatabaseUploader, "install") as mock_install,
+            mock.patch.object(remoteconfig.remoteconfig_poller, "unregister_callback"),
+            mock.patch.object(remoteconfig.remoteconfig_poller, "disable_product") as mock_disable,
+        ):
+            remoteconfig._rc_callback(upload_payload)
+
+        mock_disable.assert_not_called()
+        mock_install.assert_called_once()
+    finally:
+        pid_file.clear()
+
+
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env=dict(DD_SYMBOL_DATABASE_INCLUDES="tests.submod.stuff"),
+    err=None,
+)
+def test_symbols_update_does_not_duplicate_imported_modules():
+    """A module collected on import must not be collected again by update(),
+    which the RC callback calls on every enablement signal after the first.
+    """
+    import typing as t
+
+    from ddtrace.internal.symbol_db.symbols import SymbolDatabaseUploader
+
+    SymbolDatabaseUploader.install()
+    context = t.cast(SymbolDatabaseUploader, SymbolDatabaseUploader._instance)._context
+
+    import tests.submod.stuff  # noqa
+
+    SymbolDatabaseUploader.update()
+
+    names = [s.name for s in context._scopes]
+    assert names.count("tests.submod.stuff") == 1, names
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+@pytest.mark.subprocess(ddtrace_run=True, err=None)
+def test_symbols_parent_keeps_uploader_slot_after_first_child():
+    """The parent must keep Symbol DB enabled on later deliveries after its
+    first fork child has claimed the child slot.
+    """
+    import os
+
+    from ddtrace.internal.remoteconfig import ConfigMetadata
+    from ddtrace.internal.remoteconfig import Payload
+    from ddtrace.internal.symbol_db.remoteconfig import _rc_callback
+    from ddtrace.internal.symbol_db.symbols import SymbolDatabaseUploader
+
+    upload_payload = [Payload(ConfigMetadata("test", "symdb", "hash", 0, 0), "test", {"upload_symbols": True})]
+
+    _rc_callback(upload_payload)
+    assert SymbolDatabaseUploader.is_installed()
+
+    # The child claims the child slot and stays alive until the parent has
+    # received another delivery.
+    claimed_r, claimed_w = os.pipe()
+    done_r, done_w = os.pipe()
+    if not (child := os.fork()):
+        os.close(claimed_r)
+        os.close(done_w)
+        _rc_callback(upload_payload)
+        os.write(claimed_w, b"1" if SymbolDatabaseUploader.is_installed() else b"0")
+        os.close(claimed_w)
+        os.read(done_r, 1)
+        os._exit(0)
+    os.close(claimed_w)
+    os.close(done_r)
+
+    try:
+        assert os.read(claimed_r, 1) == b"1", "the first child should claim the child slot"
+
+        _rc_callback(upload_payload)
+        assert SymbolDatabaseUploader.is_installed(), "the parent gave up its slot to its first child"
+    finally:
+        os.write(done_w, b"1")
+        os.close(done_w)
+        os.close(claimed_r)
+        _, status = os.waitpid(child, 0)
+
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child exited with status {status}"
