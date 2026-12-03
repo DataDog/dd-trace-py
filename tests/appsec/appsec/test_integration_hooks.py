@@ -90,6 +90,38 @@ def test_httplib_appsec_wrapper_checks_config_per_call(asm_enabled, ep_enabled):
         wrapped.assert_called_once_with("GET", "/")
 
 
+@pytest.mark.parametrize("traced", [True, False])
+def test_httplib_integration_wrapper_does_no_appsec_analysis(traced, test_spans):
+    """The integration's own wrapper leaves AppSec to the hook, even with AppSec enabled.
+
+    AppSec analysis runs only in the hook's wrapper; if the integration's _wrap_request also ran
+    it, every request would be analyzed twice without any error.
+    """
+    import types
+
+    from ddtrace.contrib.internal.httplib.patch import _wrap_request
+    from ddtrace.internal.settings.asm import config as asm_config
+
+    # A connection the integration traces, or one it skips; a Mock would answer the no-trace check.
+    instance = types.SimpleNamespace(host="example.invalid", port=80, _datadog_trace_eligible=traced)
+    wrapped = mock.Mock(return_value="response")
+    with (
+        mock.patch.object(asm_config, "_asm_enabled", True),
+        mock.patch.object(asm_config, "_ep_enabled", True),
+        mock.patch("ddtrace.appsec._common_module_patches.wrapped_http_client_request") as analyze,
+    ):
+        assert _wrap_request(wrapped, instance, ("GET", "/"), {}) == "response"
+
+    # Called once; on the traced path the integration also injects propagation headers.
+    wrapped.assert_called_once()
+    assert wrapped.call_args.args == ("GET", "/")
+    analyze.assert_not_called()
+    span = getattr(instance, "_datadog_span", None)
+    assert (span is not None) is traced
+    if span is not None:
+        span.finish()
+
+
 def test_httplib_patched_request_is_blocked_through_both_wrappers(test_spans):
     """A RASP block raised under the integration's wrapper reaches the caller and errors the span."""
     from ddtrace.appsec import _common_module_patches as cmp
