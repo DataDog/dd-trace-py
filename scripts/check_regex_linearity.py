@@ -84,6 +84,7 @@ ENDPOS_METHODS = frozenset({"match", "fullmatch", "search", "findall", "finditer
 SHORT_ENDPOS = 16
 MUTATORS = frozenset({"append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse"})
 UNTIMED = "untimed"
+TYPE_FLAGS = int(re.ASCII | re.LOCALE | re.UNICODE)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 MODE_COST = {"match": 0, "fullmatch": 0, "search": 1, "finditer": 2}
 
@@ -326,7 +327,7 @@ class _Module:
             if value is _UNKNOWN:
                 values = []
                 break
-            if value not in values:
+            if not any(type(other) is type(value) and other == value for other in values):
                 values.append(value)
         self._resolving.discard(name)
         self._resolved[name] = values[0] if len(values) == 1 else _UNKNOWN
@@ -444,7 +445,7 @@ class _Module:
         read through an object other than self, cls or its class.
         """
         key = _key(target)
-        if key is None or len(self.assignments.get(key, [])) != 1:
+        if key is None or key in self.re_names or key in self.from_re or len(self.assignments.get(key, [])) != 1:
             return None
         uses: list[ast.AST] = []
         if isinstance(target, ast.Name):
@@ -744,7 +745,7 @@ class _Analysis:
             members = self._member(op, av, flags)
             return [c for c in self.representatives if c in members][:WITNESSES]
         if op is _c.SUBPATTERN:
-            return self._witnesses(av[-1], (flags | av[1]) & ~av[2])
+            return self._witnesses(av[-1], _scoped_flags(flags, av))
         if op is _c.BRANCH:
             return list(dict.fromkeys(w for branch in av[1] for w in self._witnesses(branch, flags)[:2]))
         if op in REPEAT_OPS:
@@ -780,9 +781,16 @@ class _Analysis:
         return [a for a in attacks if not self.is_bytes or all(ord(c) < 256 for c in a.prefix + a.pump + a.suffix)]
 
 
+def _scoped_flags(flags: int, av: Any) -> int:
+    """The flags inside a (?flags:...) group: a type flag it adds replaces the inherited one, as in CPython."""
+    if av[1] & TYPE_FLAGS:
+        flags &= ~TYPE_FLAGS
+    return int((flags | av[1]) & ~av[2])
+
+
 def _children(op: Any, av: Any, flags: int) -> Iterable[tuple[Any, int]]:
     if op is _c.SUBPATTERN:
-        yield av[-1], (flags | av[1]) & ~av[2]
+        yield av[-1], _scoped_flags(flags, av)
     elif op is _c.BRANCH:
         for branch in av[1]:
             yield branch, flags

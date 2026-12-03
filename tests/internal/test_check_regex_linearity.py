@@ -230,7 +230,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         EXPANDED = re.compile("g+", **{"flags": re.I})
         STARRED = re.search("y+", *REST)
         FALLBACK = fullmatch("w+", "x")
-        rx = None
+        rx = re.compile("ra+")
         ALIASED = rx.compile("q+")
         CONSTANT = "c+"
         ATTRIBUTE = re.compile(CONFIG.CONSTANT)
@@ -244,6 +244,9 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         del DELETED[0]
         REMOVED = re.compile("|".join(DELETED))
         SHARED = re.compile("sh+")
+        MIXED = 2
+        MIXED = re.I
+        FORMATTED = re.compile("%s+" % MIXED)
         for REASSIGNED in ("v+",):
             REASSIGNED = re.escape(REASSIGNED)
             re.compile(REASSIGNED)
@@ -269,7 +272,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     calls = ("re.compile(", "rx.compile(", "re.search(", "fullmatch(")
     lines = [number for number, line in enumerate(source.splitlines(), 1) if any(call in line for call in calls)]
     assert unresolved == [f"pkg/dynamic.py:{number}" for number in lines]
-    assert len(lines) == 19
+    assert len(lines) == 21
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
@@ -299,10 +302,11 @@ def test_ends_attacks_with_a_character_the_final_class_excludes(pattern: str, fl
     assert ending in _MODULE._Analysis(_MODULE.Regex("x.py", 1, pattern, flags, "search")).suffixes
 
 
-def test_builds_attacks_from_unusual_literals() -> None:
+def test_builds_attacks_from_unusual_patterns() -> None:
     analysis = _MODULE._Analysis(_MODULE.Regex("x.py", 1, "«(x+)+y", 0, "search"))
 
     assert analysis.repeats[0][2] == "«"
+    assert _MODULE._Analysis(_MODULE.Regex("x.py", 1, "(?a:(a+)+)$", 0, "fullmatch")).repeats
 
 
 @pytest.mark.parametrize("pattern", [r"^[a-z]+\d*$", r"\bfoo\b", r",[^,]*", r"[\w']+|[.,!?;~@#$%^&*()+/-]"])
