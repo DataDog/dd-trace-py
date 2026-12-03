@@ -833,8 +833,8 @@ def test_runner_checks_the_mcp_call_alone_when_a_middleware_skips_its_answer(moc
 
 
 @patch(EXECUTE_REQUEST)
-def test_runner_checks_alone_the_parallel_calls_before_the_last(mock_execute_request, openai_patched):
-    """Tool policies apply to the calls of the last message, and each Responses function call is a message."""
+def test_runner_checks_the_parallel_calls_with_their_answer(mock_execute_request, openai_patched):
+    """Tool policies apply to the calls of the last message, which holds every call of a Responses answer."""
     from agents import Runner
 
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
@@ -844,9 +844,9 @@ def test_runner_checks_alone_the_parallel_calls_before_the_last(mock_execute_req
     asyncio.run(Runner.run(agent, "Find APPSEC issues"))
 
     assert sorted(arguments["query"] for _, arguments in server.session.calls) == ["APPSEC", "OTHER"]
-    answer, lone = _tool_call_checks(mock_execute_request)
-    assert [message["tool_calls"][0]["id"] for message in answer["messages"][1:]] == ["call_other", "call_run"]
-    assert [tool_call["id"] for tool_call in lone["messages"][0]["tool_calls"]] == ["call_other"]
+    # The answer evaluation covers both calls, so neither is checked alone.
+    (answer,) = _tool_call_checks(mock_execute_request)
+    assert [tool_call["id"] for tool_call in answer["messages"][-1]["tool_calls"]] == ["call_other", "call_run"]
 
 
 def test_overlapping_requests_resolve_every_agent_server_reference():
@@ -961,4 +961,6 @@ def test_agent_servers_are_numbered_after_the_hosted_servers():
         core.dispatch("openai_agents.run.finally", ())
 
     assert [(server["id"], server["name"]) for server in servers] == [("mcp_1", "deepwiki"), ("mcp_2", "atlassian")]
-    assert [message["tool_calls"][0]["mcp"] for message in messages] == [{"server_id": "mcp_1"}, {"server_id": "mcp_2"}]
+    # The function call joins the hosted call's assistant turn, so read every tool call of every message.
+    tool_calls = [tool_call for message in messages for tool_call in message.get("tool_calls", [])]
+    assert [tool_call["mcp"] for tool_call in tool_calls] == [{"server_id": "mcp_1"}, {"server_id": "mcp_2"}]
