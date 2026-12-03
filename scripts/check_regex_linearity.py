@@ -482,8 +482,10 @@ class _Analysis:
     repeated subpattern matches, the same with its last character replaced by the delimiter just
     before or after the repeat (an escaped quote, for instance), the literal that follows a
     repeat, the text matched between two repeats alone or followed by a literal from elsewhere in
-    the pattern, and the pattern's characters. Characters are represented by one per class of
-    characters that every character set of the pattern treats alike.
+    the pattern, and the pattern's characters. Suffixes are fixed failing endings, plus one
+    character of each class that none of those endings belongs to, so that a final negated class
+    such as [^.]+$ can still fail. Characters are represented by one per class of characters that
+    every character set of the pattern treats alike.
     """
 
     def __init__(self, regex: Regex) -> None:
@@ -498,11 +500,13 @@ class _Analysis:
         flags = self.tree.state.flags
         self._collect_literals(self.tree)
         self._collect_single(self.tree, flags)
-        signatures: dict[tuple[bool, ...], str] = {}
         sets = list(self._members.values())
+        signatures: dict[tuple[bool, ...], str] = {}
         for char in self._alphabet():
             signatures.setdefault(tuple(char in members for members in sets), char)
         self.representatives = list(signatures.values())
+        covered = {tuple(c in members for members in sets) for c in SUFFIXES if len(c) == 1}
+        self.suffixes = list(SUFFIXES) + [c for s, c in signatures.items() if s not in covered]
         self._collect_repeats(self.tree, flags, "")
 
     def _alphabet(self) -> list[str]:
@@ -609,7 +613,7 @@ class _Analysis:
         openers = list(dict.fromkeys(self.openers + self.segments))[:OPENERS]
         pumps += [a + "x" + b for a in openers for b in literal_chars + openers if not b.startswith(a)]
         pairs += [("", pump) for pump in pumps]
-        attacks = (Attack(start, pump, end) for start, pump in dict.fromkeys(pairs) for end in SUFFIXES)
+        attacks = (Attack(start, pump, end) for start, pump in dict.fromkeys(pairs) for end in self.suffixes)
         return [a for a in attacks if not self.is_bytes or all(ord(c) < 256 for c in a.prefix + a.pump + a.suffix)]
 
 

@@ -181,6 +181,19 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert len(lines) == 7
 
 
+def test_escapes_the_delimiters_around_a_repeat() -> None:
+    attacks = _MODULE._Analysis(_MODULE.Regex("x.py", 1, r'abcde"(?:\\.|[^"\\])*"', 0, "search")).attacks()
+
+    assert any(attack.pump == '\\"' for attack in attacks)
+
+
+def test_reports_a_regex_ending_with_a_negated_class() -> None:
+    finding = _MODULE.analyze(_MODULE.Regex("x.py", 1, r"[^.]+$", 0, "search"))
+
+    assert finding is not None
+    assert finding.growth.startswith("polynomial")
+
+
 def test_builds_attacks_from_unusual_literals() -> None:
     analysis = _MODULE._Analysis(_MODULE.Regex("x.py", 1, "«(x+)+y", 0, "search"))
 
