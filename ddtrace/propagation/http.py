@@ -90,23 +90,99 @@ _POSSIBLE_HTTP_HEADER_TRACEPARENT = _possible_header(_HTTP_HEADER_TRACEPARENT)
 _POSSIBLE_HTTP_HEADER_TRACESTATE = _possible_header(_HTTP_HEADER_TRACESTATE)
 _POSSIBLE_HTTP_BAGGAGE_PREFIX = _possible_header(_HTTP_BAGGAGE_PREFIX)
 _POSSIBLE_HTTP_BAGGAGE_HEADER = _possible_header(_HTTP_HEADER_BAGGAGE)
+_WSGI_HTTP_HEADER_BAGGAGE = get_wsgi_header(_HTTP_HEADER_BAGGAGE).lower()
+_WSGI_HTTP_BAGGAGE_PREFIX = get_wsgi_header(_HTTP_BAGGAGE_PREFIX).lower()
 
-
-# https://www.w3.org/TR/trace-context/#traceparent-header-field-values
-# Future proofing: The traceparent spec is additive, future traceparent versions may contain more than 4 values
-# The regex below matches the version, trace id, span id, sample flag, and end-string/future values (if version>00)
-_TRACEPARENT_HEX_REGEX = re.compile(
-    r"""
-     ^                  # Start of string
-     ([a-f0-9]{2})-     # 2 character hex version
-     ([a-f0-9]{32})-    # 32 character hex trace id
-     ([a-f0-9]{16})-    # 16 character hex span id
-     ([a-f0-9]{2})      # 2 character hex sample flag
-     (-.+)?             # optional, start of any additional values
-     $                  # end of string
-     """,
-    re.VERBOSE,
+_ALL_PROPAGATION_HEADERS: frozenset[str] = (
+    POSSIBLE_HTTP_HEADER_TRACE_IDS
+    | POSSIBLE_HTTP_HEADER_PARENT_IDS
+    | POSSIBLE_HTTP_HEADER_SAMPLING_PRIORITIES
+    | POSSIBLE_HTTP_HEADER_ORIGIN
+    | _POSSIBLE_HTTP_HEADER_TAGS
+    | _POSSIBLE_HTTP_HEADER_B3_SINGLE_HEADER
+    | _POSSIBLE_HTTP_HEADER_B3_TRACE_IDS
+    | _POSSIBLE_HTTP_HEADER_B3_SPAN_IDS
+    | _POSSIBLE_HTTP_HEADER_B3_SAMPLEDS
+    | _POSSIBLE_HTTP_HEADER_B3_FLAGS
+    | _POSSIBLE_HTTP_HEADER_TRACEPARENT
+    | _POSSIBLE_HTTP_HEADER_TRACESTATE
+    | _POSSIBLE_HTTP_BAGGAGE_HEADER
 )
+# First characters (both cases) of every header name in _ALL_PROPAGATION_HEADERS.
+_PROPAGATION_HEADER_FIRST_CHARS: frozenset[str] = frozenset("xXtTbBhH")
+_PROPAGATION_HEADER_FIRST_CHARS_WITH_BAGGAGE: frozenset[str] = frozenset("xXtTbBhHoO")
+
+_HEX_BYTE_MAP: dict[str, int] = {f"{i:02x}": i for i in range(256)}
+_HEX_BYTES = bytes.fromhex
+_INT_FROM_BYTES = int.from_bytes
+_MISSING = object()
+_dict_get = dict.get
+_dict_setitem = dict.__setitem__
+_dict_delitem = dict.__delitem__
+_dict_pop = dict.pop
+_dict_popitem = dict.popitem
+_dict_ior = dict.__ior__
+
+
+def _normalize_relevant_headers(headers, include_ot_baggage: bool) -> Optional[dict[str, str]]:
+    """Scan headers and normalize only propagation-relevant header names to lowercase.
+
+    Returns None when no propagation headers are present to avoid dict allocation
+    on untraced requests while preserving case-insensitive last-key-wins semantics.
+    """
+    normalized: Optional[dict[str, str]] = None
+    all_headers = _ALL_PROPAGATION_HEADERS
+    if not include_ot_baggage:
+        first_chars = _PROPAGATION_HEADER_FIRST_CHARS
+        if type(headers) is dict:
+            for name in headers:
+                if name and name[0] in first_chars:
+                    lower = name.lower()
+                    if lower in all_headers:
+                        if normalized is None:
+                            normalized = {lower: headers[name]}
+                        else:
+                            normalized[lower] = headers[name]
+        else:
+            for name, value in headers.items():
+                if name and name[0] in first_chars:
+                    lower = name.lower()
+                    if lower in all_headers:
+                        if normalized is None:
+                            normalized = {lower: value}
+                        else:
+                            normalized[lower] = value
+    else:
+        first_chars = _PROPAGATION_HEADER_FIRST_CHARS_WITH_BAGGAGE
+        baggage_prefix = _HTTP_BAGGAGE_PREFIX
+        wsgi_baggage_prefix = _WSGI_HTTP_BAGGAGE_PREFIX
+        if type(headers) is dict:
+            for name in headers:
+                if name and name[0] in first_chars:
+                    lower = name.lower()
+                    if (
+                        lower in all_headers
+                        or lower.startswith(baggage_prefix)
+                        or lower.startswith(wsgi_baggage_prefix)
+                    ):
+                        if normalized is None:
+                            normalized = {lower: headers[name]}
+                        else:
+                            normalized[lower] = headers[name]
+        else:
+            for name, value in headers.items():
+                if name and name[0] in first_chars:
+                    lower = name.lower()
+                    if (
+                        lower in all_headers
+                        or lower.startswith(baggage_prefix)
+                        or lower.startswith(wsgi_baggage_prefix)
+                    ):
+                        if normalized is None:
+                            normalized = {lower: value}
+                        else:
+                            normalized[lower] = value
+    return normalized
 
 
 def _extract_header_value(
@@ -184,6 +260,83 @@ _BAGGAGE_MALFORMED = get_metric_recorder(
 )
 
 
+class _MetaDict(dict[str, str]):
+    """dict subclass for Context._meta that caches the serialized x-datadog-tags header."""
+
+    __slots__ = ("_raw_tags", "_raw_tags_snapshot")
+    _raw_tags: Optional[str]
+    _raw_tags_snapshot: Optional[dict[str, str]]
+
+    def __setitem__(self, key, value) -> None:
+        if self._raw_tags is not None and isinstance(key, str) and key.startswith("_dd.p."):
+            if _dict_get(self, key, _MISSING) != value:
+                self._raw_tags = None
+                self._raw_tags_snapshot = None
+        _dict_setitem(self, key, value)
+
+    def __delitem__(self, key) -> None:
+        if self._raw_tags is not None and isinstance(key, str) and key.startswith("_dd.p."):
+            self._raw_tags = None
+            self._raw_tags_snapshot = None
+        _dict_delitem(self, key)
+
+    def pop(self, key, *args):
+        if self._raw_tags is not None and isinstance(key, str) and key.startswith("_dd.p."):
+            self._raw_tags = None
+            self._raw_tags_snapshot = None
+        return _dict_pop(self, key, *args)
+
+    def popitem(self):
+        item = _dict_popitem(self)
+        if self._raw_tags is not None and isinstance(item[0], str) and item[0].startswith("_dd.p."):
+            self._raw_tags = None
+            self._raw_tags_snapshot = None
+        return item
+
+    def clear(self) -> None:
+        self._raw_tags = None
+        self._raw_tags_snapshot = None
+        super().clear()
+
+    def update(self, *args, **kwargs) -> None:
+        if self._raw_tags is not None:
+            self._raw_tags = None
+            self._raw_tags_snapshot = None
+        super().update(*args, **kwargs)
+
+    def setdefault(self, key, default=None):
+        if self._raw_tags is not None and isinstance(key, str) and key.startswith("_dd.p.") and key not in self:
+            self._raw_tags = None
+            self._raw_tags_snapshot = None
+        return dict.setdefault(self, key, default)
+
+    def __ior__(self, other):  # type: ignore[misc]
+        if self._raw_tags is not None:
+            self._raw_tags = None
+            self._raw_tags_snapshot = None
+        return _dict_ior(self, other)
+
+    def __reduce__(self):
+        return (dict, (dict(self),))
+
+
+def _raw_tags_still_valid(meta: dict[str, str], snapshot: dict[str, str]) -> bool:
+    """Verify _dd.p.* entries in meta still match snapshot (catches C-API PyDict mutations)."""
+    snapshot_len = len(snapshot)
+    if len(meta) == snapshot_len:
+        return meta == snapshot
+    try:
+        matched = 0
+        for k, v in meta.items():
+            if k.startswith("_dd.p."):
+                if _dict_get(snapshot, k, _MISSING) != v:
+                    return False
+                matched += 1
+    except RuntimeError:
+        return False
+    return matched == snapshot_len
+
+
 class _DatadogMultiHeader:
     """Helper class for injecting/extract Datadog multi header format
 
@@ -223,14 +376,29 @@ class _DatadogMultiHeader:
     def _extract_meta(tags_value):
         # Do not fail if the tags are malformed
         try:
-            meta = {
-                k: v
-                for (k, v) in decode_tagset_string(tags_value).items()
-                if (
-                    k not in _DatadogMultiHeader._X_DATADOG_TAGS_EXTRACT_REJECT
-                    and _DatadogMultiHeader._is_valid_datadog_trace_tag_key(k)
-                )
-            }
+            decoded = decode_tagset_string(tags_value)
+            reject = _DatadogMultiHeader._X_DATADOG_TAGS_EXTRACT_REJECT
+            if decoded:
+                all_valid = True
+                for k in decoded:
+                    if not k.startswith("_dd.p.") or k in reject:
+                        all_valid = False
+                        break
+                if all_valid:
+                    meta = _MetaDict(decoded)
+                    if (
+                        tags_value.count(",") + 1 == len(decoded)
+                        and "= " not in tags_value
+                        and " ," not in tags_value
+                        and not tags_value.endswith(" ")
+                    ):
+                        meta._raw_tags = tags_value
+                        meta._raw_tags_snapshot = decoded
+                    else:
+                        meta._raw_tags = None
+                        meta._raw_tags_snapshot = None
+                    return meta
+            meta = {k: v for (k, v) in decoded.items() if k not in reject and k.startswith("_dd.p.")}
         except TagsetMaxSizeDecodeError:
             meta = {
                 "_dd.propagation_error": "extract_max_size",
@@ -264,9 +432,10 @@ class _DatadogMultiHeader:
             log.debug("tried to inject invalid context %r", span_context)
             return
 
+        meta = span_context._meta
         # When apm tracing is not enabled, only distributed traces with the `_dd.p.ts` tag
         # are propagated. If the tag is not present, we should not propagate downstream.
-        if not standalone_config.apm_tracing_enabled and (TRACE_SOURCE_PROPAGATION_KEY not in span_context._meta):
+        if not standalone_config.apm_tracing_enabled and (TRACE_SOURCE_PROPAGATION_KEY not in meta):
             return
 
         if span_context.trace_id > _MAX_UINT_64BITS:
@@ -275,7 +444,9 @@ class _DatadogMultiHeader:
             headers[HTTP_HEADER_TRACE_ID] = str(_get_64_lowest_order_bits_as_int(span_context.trace_id))
             # set higher order 64 bits in `_dd.p.tid` to propagate the full 128 bit trace id.
             # Note - The higher order bits must be encoded in hex
-            span_context._meta[_HIGHER_ORDER_TRACE_ID_BITS] = _get_64_highest_order_bits_as_hex(span_context.trace_id)
+            tid_hex = _get_64_highest_order_bits_as_hex(span_context.trace_id)
+            if meta.get(_HIGHER_ORDER_TRACE_ID_BITS) != tid_hex:
+                meta[_HIGHER_ORDER_TRACE_ID_BITS] = tid_hex
         else:
             headers[HTTP_HEADER_TRACE_ID] = str(span_context.trace_id)
 
@@ -283,37 +454,58 @@ class _DatadogMultiHeader:
         sampling_priority = span_context.sampling_priority
         # Propagate priority only if defined
         if sampling_priority is not None:
-            headers[HTTP_HEADER_SAMPLING_PRIORITY] = str(span_context.sampling_priority)
+            headers[HTTP_HEADER_SAMPLING_PRIORITY] = str(sampling_priority)
         # Propagate origin only if defined
-        if span_context.dd_origin is not None:
-            headers[HTTP_HEADER_ORIGIN] = ensure_text(span_context.dd_origin)
+        dd_origin = span_context.dd_origin
+        if dd_origin is not None:
+            headers[HTTP_HEADER_ORIGIN] = ensure_text(dd_origin)
 
         if not config._x_datadog_tags_enabled:
-            span_context._meta["_dd.propagation_error"] = "disabled"
+            meta["_dd.propagation_error"] = "disabled"
             return
 
         # Do not try to encode tags if we have already tried and received an error
-        if "_dd.propagation_error" in span_context._meta:
+        if "_dd.propagation_error" in meta:
             return
 
-        # Only propagate trace tags which means ignoring the _dd.origin
-        context_meta = list(span_context._meta.items())
-        tags_to_encode = {k: v for k, v in context_meta if _DatadogMultiHeader._is_valid_datadog_trace_tag_key(k)}
+        if meta:
+            max_length = config._x_datadog_tags_max_length
+            cached_meta = meta if isinstance(meta, _MetaDict) else None
+            if cached_meta is not None:
+                raw_tags = cached_meta._raw_tags
+                raw_tags_snapshot = cached_meta._raw_tags_snapshot
+                if (
+                    raw_tags is not None
+                    and raw_tags_snapshot is not None
+                    and len(raw_tags) <= max_length
+                    and _raw_tags_still_valid(cached_meta, raw_tags_snapshot)
+                ):
+                    headers[_HTTP_HEADER_TAGS] = raw_tags
+                    _record_http_telemetry("context_header_style.injected", PROPAGATION_STYLE_DATADOG)
+                    return
 
-        if tags_to_encode:
-            try:
-                headers[_HTTP_HEADER_TAGS] = encode_tagset_values(
-                    tags_to_encode, max_size=config._x_datadog_tags_max_length
-                )
+            # Only propagate trace tags which means ignoring the _dd.origin
+            context_meta = list(meta.items())
+            tags_to_encode = {k: v for k, v in context_meta if k.startswith("_dd.p.")}
 
-            except TagsetMaxSizeEncodeError:
-                # We hit the max size allowed, add a tag to the context to indicate this happened
-                span_context._meta["_dd.propagation_error"] = "inject_max_size"
-                log.warning("failed to encode x-datadog-tags", exc_info=True)
-            except TagsetEncodeError:
-                # We hit an encoding error, add a tag to the context to indicate this happened
-                span_context._meta["_dd.propagation_error"] = "encoding_error"
-                log.warning("failed to encode x-datadog-tags", exc_info=True)
+            if tags_to_encode:
+                try:
+                    encoded = encode_tagset_values(tags_to_encode, max_size=max_length)
+                    headers[_HTTP_HEADER_TAGS] = encoded
+                    if cached_meta is not None:
+                        cached_meta._raw_tags = encoded
+                        cached_meta._raw_tags_snapshot = tags_to_encode
+                except TagsetMaxSizeEncodeError:
+                    # We hit the max size allowed, add a tag to the context to indicate this happened
+                    meta["_dd.propagation_error"] = "inject_max_size"
+                    log.warning("failed to encode x-datadog-tags", exc_info=True)
+                except TagsetEncodeError:
+                    # We hit an encoding error, add a tag to the context to indicate this happened
+                    meta["_dd.propagation_error"] = "encoding_error"
+                    log.warning("failed to encode x-datadog-tags", exc_info=True)
+            elif cached_meta is not None:
+                cached_meta._raw_tags = None
+                cached_meta._raw_tags_snapshot = None
 
         # Record telemetry for successful injection
         _record_http_telemetry("context_header_style.injected", PROPAGATION_STYLE_DATADOG)
@@ -702,29 +894,43 @@ class _TraceContext:
         Otherwise we extract the trace-id, span-id, and sampling priority from the
         traceparent header.
         """
-        valid_tp_values = _TRACEPARENT_HEX_REGEX.match(tp.strip())
-        if valid_tp_values is None:
+        # Format: <2 hex version>-<32 hex trace-id>-<16 hex span-id>-<2 hex flags>[-<future>]
+        tp_stripped = tp.strip()
+        tp_len = len(tp_stripped)
+        if tp_len < 55 or tp_stripped[2] != "-" or tp_stripped[35] != "-" or tp_stripped[52] != "-":
             raise ValueError("Invalid traceparent version: %s" % tp)
 
-        (
-            version,
-            trace_id_hex,
-            span_id_hex,
-            trace_flags_hex,
-            future_vals,
-        ) = valid_tp_values.groups()
+        head = tp_stripped if tp_len == 55 else tp_stripped[:55]
+        if head != head.lower():
+            raise ValueError("Invalid traceparent version: %s" % tp)
 
-        if version == "ff":
-            # https://www.w3.org/TR/trace-context/#version
-            raise ValueError("ff is an invalid traceparent version: %s" % tp)
-        elif version != "00":
+        trace_flags = _HEX_BYTE_MAP.get(head[53:55])
+        if trace_flags is None:
+            raise ValueError("Invalid traceparent version: %s" % tp)
+
+        tid_bytes = _HEX_BYTES(head[3:35])
+        sid_bytes = _HEX_BYTES(head[36:52])
+        if len(tid_bytes) != 16 or len(sid_bytes) != 8:
+            raise ValueError("Invalid traceparent version: %s" % tp)
+
+        if tp_len != 55 or head[0] != "0" or head[1] != "0":
+            version = head[:2]
+            if version not in _HEX_BYTE_MAP:
+                raise ValueError("Invalid traceparent version: %s" % tp)
+            if tp_len != 55 and not (tp_len > 56 and tp_stripped[55] == "-" and "\n" not in tp_stripped[56:]):
+                raise ValueError("Invalid traceparent version: %s" % tp)
+            if version == "ff":
+                # https://www.w3.org/TR/trace-context/#version
+                raise ValueError("ff is an invalid traceparent version: %s" % tp)
+            if version == "00":
+                raise ValueError(
+                    "Traceparents with the version `00` should contain 4 values delimited by a dash: %s" % tp
+                )
             # currently 00 is the only version format, but if future versions come up we may need to add changes
             log.warning("unsupported traceparent version:%r, still attempting to parse", version)
-        elif version == "00" and future_vals is not None:
-            raise ValueError("Traceparents with the version `00` should contain 4 values delimited by a dash: %s" % tp)
 
-        trace_id = _hex_id_to_dd_id(trace_id_hex)
-        span_id = _hex_id_to_dd_id(span_id_hex)
+        trace_id = _INT_FROM_BYTES(tid_bytes, "big")
+        span_id = _INT_FROM_BYTES(sid_bytes, "big")
 
         # All 0s are invalid values
         if trace_id == 0:
@@ -732,7 +938,6 @@ class _TraceContext:
         if span_id == 0:
             raise ValueError("0 value for span_id is invalid")
 
-        trace_flags = _hex_id_to_dd_id(trace_flags_hex)
         # there's currently only one trace flag, which denotes sampling priority
         # was set to keep "01" or drop "00"
         # trace flags is a bit field: https://www.w3.org/TR/trace-context/#trace-flags
@@ -1302,12 +1507,18 @@ class HTTPPropagator:
         :param dict headers: HTTP headers to extract tracing attributes.
         :return: New `Context` with propagated attributes.
         """
-        context = Context()
         if not headers or not config._propagation_style_extract:
-            return context
+            return Context()
         try:
+            http_baggage_enabled = config._propagation_http_baggage_enabled is True
+            normalized_headers = _normalize_relevant_headers(headers, http_baggage_enabled)
+            if normalized_headers is None:
+                if not config._propagation_extract_first:
+                    return Context()
+                normalized_headers = {}
+
+            context: Optional[Context] = None
             style = ""
-            normalized_headers = {name.lower(): v for name, v in headers.items()}
             # tracer configured to extract first only
             if config._propagation_extract_first:
                 # loop through the extract propagation styles specified in order, return whatever context we get first
@@ -1317,7 +1528,7 @@ class HTTPPropagator:
                     style = prop_style
                     if context:
                         _record_http_telemetry("context_header_style.extracted", prop_style)
-                    if config._propagation_http_baggage_enabled is True:
+                    if http_baggage_enabled:
                         _attach_baggage_to_context(normalized_headers, context)
                     break
 
@@ -1330,11 +1541,13 @@ class HTTPPropagator:
 
                 if contexts:
                     context = HTTPPropagator._resolve_contexts(contexts, styles_w_ctx)
-                    if config._propagation_http_baggage_enabled is True:
+                    if http_baggage_enabled:
                         _attach_baggage_to_context(normalized_headers, context)
 
             # baggage headers are handled separately from the other propagation styles
-            if _PROPAGATION_STYLE_BAGGAGE in config._propagation_style_extract:
+            if _PROPAGATION_STYLE_BAGGAGE in config._propagation_style_extract and (
+                _HTTP_HEADER_BAGGAGE in normalized_headers or _WSGI_HTTP_HEADER_BAGGAGE in normalized_headers
+            ):
                 baggage_context = _BaggageHeader._extract(normalized_headers)
                 if baggage_context._baggage != {}:
                     # Record telemetry for successful baggage extraction
@@ -1357,6 +1570,9 @@ class HTTPPropagator:
                                 prefixed_key = BAGGAGE_TAG_PREFIX + stripped_key
                                 if prefixed_key not in context._meta:
                                     context._meta[prefixed_key] = value
+
+            if context is None and not config._propagation_extract_first:
+                context = Context()
 
             if config._propagation_behavior_extract == _PROPAGATION_BEHAVIOR_RESTART:
                 link = HTTPPropagator._context_to_span_link(context, style, "propagation_behavior_extract")
