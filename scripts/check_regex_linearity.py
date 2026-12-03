@@ -8,13 +8,14 @@ and flags it can resolve from the source (literals, concatenations, f-strings, m
 constants, joins, comprehensions and flags), builds attack inputs from the pattern's own parse
 tree, and times them in subprocesses.
 
-Nothing is reported on a guess. Times are CPU times of fresh subprocesses, and noise only ever
-adds time, so each size keeps its smallest time over repeated timings. A regex fails the check
-only when, over at least three input sizes ending at a quarter of a second, the time grows at
-least as n**1.5 and superlinearly at every step, after timing them again at least once; or when
-it grows exponentially with each repetition; or when growing the input turns a fast run into a
-timeout twice. An input that reaches the maximum length without getting slow is linear. Each
-report gives the input that reproduces it and a command to run it.
+Patterns and flags are never guessed: what the check cannot resolve is skipped. Times are CPU
+times of fresh subprocesses, and noise only ever adds time, so each size keeps its smallest time
+over repeated timings. A regex fails the check only when, over at least three input sizes ending
+at a quarter of a second, the time grows at least as n**1.5 and superlinearly at every step,
+after timing them again at least once; or when it grows exponentially with each repetition; or
+when growing the input turns a fast run into a timeout twice. An input that reaches the maximum
+length without getting slow is linear. Each report gives the input that reproduces it and a
+command to run it.
 
 Each regex is timed the way the code calls it: match, fullmatch or a single search, or every
 match of finditer for sub, findall, finditer and split. A sub, subn or split limited to one match
@@ -22,13 +23,18 @@ is a single search, and a method given a constant endpos of at most 16 reads too
 matter and is not timed. A compiled regex is timed with fullmatch when the code calls it with
 fullmatch, plus the costliest other method it is called with, and with finditer when it is used
 in a way the check cannot follow (stored in a container or on another object, passed along, or
-only used from another module), since a compiled pattern can be passed anywhere. A regex bound to
-a name, or to an attribute of self or cls, is listed as unresolved instead when a use could read
-another binding: the name or attribute is bound more than once in the module, an attribute is
-read through anything but its class or self or cls in that class's own body, or a method gets
-arguments through * or **. Calls that pass arguments with * or **, or whose pattern, flags or
-function name is bound in several ways, are listed as unresolved, and re.DEBUG is ignored.
-Regexes under a vendor or _vendor directory are third-party code and are skipped.
+only used from another module), since a compiled pattern can be passed anywhere. That is the
+costliest method but fullmatch, so such a regex can be reported although the code only calls it
+with match. A regex bound to a name, or to an attribute of self or cls, is listed as unresolved
+instead when a use could read another binding: the name or attribute is bound more than once in
+the module, an attribute is read through anything but its class or self or cls in that class's
+own body, or a method gets arguments through * or **. Calls that pass arguments with * or **, or
+whose pattern, flags or function name is bound in several ways, are listed as unresolved, and
+re.DEBUG is ignored. A list bound to a name is only used when every read of the name is a loop
+or comprehension over it, a join of it or a map over it, since any other read could change what
+it holds, and a generator or map bound to a name is never used, since a read can exhaust it. The
+check reads one module at a time: calls and changes made by other modules are not seen. Regexes
+under a vendor or _vendor directory are third-party code and are skipped.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -83,7 +89,6 @@ ANCHORED_MODES = frozenset({"match", "fullmatch"})
 MATCH_LIMITS = {"sub": ("count", 3), "subn": ("count", 3), "split": ("maxsplit", 2)}
 ENDPOS_METHODS = frozenset({"match", "fullmatch", "search", "findall", "finditer"})
 SHORT_ENDPOS = 16
-MUTATORS = frozenset({"append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse"})
 UNTIMED = "untimed"
 UNRESOLVED = "unresolved"
 TYPE_FLAGS = int(re.ASCII | re.LOCALE | re.UNICODE)
@@ -218,12 +223,6 @@ class _Module:
                 self._assign(node.name, None)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 self._assign(node.name, None)
-            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                if isinstance(node.value, ast.Name):
-                    self._assign(node.value.id, None)
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATORS:
-                if isinstance(node.func.value, ast.Name):
-                    self._assign(node.func.value.id, None)
             elif isinstance(getattr(node, "ctx", None), (ast.Store, ast.Del)) and node not in assigned:
                 key = _key(node)
                 if key is not None:
@@ -334,8 +333,28 @@ class _Module:
             if not any(type(other) is type(value) and other == value for other in values):
                 values.append(value)
         self._resolving.discard(name)
-        self._resolved[name] = values[0] if len(values) == 1 else _UNKNOWN
-        return self._resolved[name]
+        value = values[0] if len(values) == 1 else _UNKNOWN
+        if _mutable(value) and not self._read_in_place(name):
+            value = _UNKNOWN
+        self._resolved[name] = value
+        return value
+
+    def _read_in_place(self, name: str) -> bool:
+        """Whether name holds a list that every load only reads, and no generator or map a load could exhaust."""
+        if any(_iterator(expr) for expr in self.assignments.get(name, [])):
+            return False
+        for node in _loads(self.tree, name, lambda node: isinstance(node, ast.Name)):
+            parent = self.parents.get(node)
+            if isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node:
+                continue
+            if isinstance(parent, ast.Call) and node in parent.args and not parent.keywords:
+                func = parent.func
+                if isinstance(func, ast.Attribute) and func.attr == "join" and len(parent.args) == 1:
+                    continue
+                if isinstance(func, ast.Name) and func.id == "map" and parent.args[1:] == [node]:
+                    continue
+            return False
+        return True
 
     def _comprehension(self, node: Union[ast.ListComp, ast.GeneratorExp], depth: int, env: dict[str, Any]) -> Any:
         if len(node.generators) != 1:
@@ -503,6 +522,16 @@ def _loads(root: ast.AST, name: str, accept: Callable[[ast.AST], bool]) -> list[
     return [
         n for n in ast.walk(root) if isinstance(getattr(n, "ctx", None), ast.Load) and _name_of(n) == name and accept(n)
     ]
+
+
+def _mutable(value: Any) -> bool:
+    return isinstance(value, list) or (isinstance(value, tuple) and any(_mutable(item) for item in value))
+
+
+def _iterator(node: Optional[ast.expr]) -> bool:
+    return isinstance(node, ast.GeneratorExp) or (
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "map"
+    )
 
 
 def _key(node: ast.AST) -> Optional[str]:

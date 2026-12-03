@@ -44,11 +44,13 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         from re import IGNORECASE
 
         WORD = r"[a-z]+"
-        NAMES = ("a.b", "c")
+        NAMES = ["a.b", "c"]
+        CHOICES = ["x", "y"]
+        SINGLES = ["u+", "v+"]
         PAIRS = (("&", "&amp;"), ("<", "&lt;"))
         CONCATENATED = re.compile(WORD + r"\\d", re.I | re.M)
         FORMATTED = re.compile(f"^{WORD}$")
-        JOINED = re.compile("|".join(["x", "y"]))
+        JOINED = re.compile("|".join(CHOICES))
         ESCAPED = re.compile("|".join(map(re.escape, NAMES)))
         UNPACKED = re.compile("|".join(re.escape(old) for old, _ in PAIRS))
         METHOD = re.compile("{}+".format("f"))
@@ -58,7 +60,7 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         LISTED = re.compile("(%s)+" % ["k+"])
         ALIASED = regex.compile("h+")
         IMPORTED = build("i+", IGNORECASE)
-        COMPILED = [re.compile(p) for p in ("u+", "v+")]
+        COMPILED = [re.compile(p) for p in SINGLES]
         REBOUND = [p for p in ("t",)]
         for loop_pattern in ("w+", "z+"):
             re.compile(loop_pattern)
@@ -251,6 +253,18 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         DELETED = ["d+"]
         del DELETED[0]
         REMOVED = re.compile("|".join(DELETED))
+        SOURCE = ["so+"]
+        COPY = SOURCE
+        COPY[0] = "cp+"
+        COPIED = re.compile("|".join(SOURCE))
+        FILLED = ["fl+"]
+        fill(FILLED)
+        HANDED = re.compile("|".join(FILLED))
+        SPENT = (part for part in ["sn+"])
+        EXHAUSTED = re.compile("|".join(SPENT))
+        GROUPS = (["gr+"],)
+        GROUPS[0].append("gs+")
+        GROUPED = re.compile("%s" % GROUPS)
         SHARED = re.compile("sh+")
         MIXED = 2
         MIXED = re.I
@@ -327,7 +341,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 36
+    assert len(lines) == 40
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
