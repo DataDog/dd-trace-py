@@ -440,7 +440,6 @@ AI Guard product. Span tags, metric names, and other product constants live in
 | `DD_AI_GUARD_OPENAI_ENABLED` | `true` | Per-provider kill switch for the OpenAI integration. |
 | `DD_AI_GUARD_ANTHROPIC_ENABLED` | `true` | Per-provider kill switch for the Anthropic integration. |
 | `DD_AI_GUARD_LANGCHAIN_ENABLED` | `true` | Per-framework kill switch for the LangChain integration. |
-| `DD_AI_GUARD_LITELLM_ENABLED` | `true` | Kill switch for the LiteLLM SDK hook; the LiteLLM proxy guardrail does not read it. |
 
 Truncation only affects what is reported on the span; the service always
 evaluates the full conversation. User-facing descriptions live in the AI Guard
