@@ -965,10 +965,22 @@ def _on_redis_execute_pipeline(ctx: core.ExecutionContext, config_integration, a
         # PERF: avoid extra overhead from checks in Span.set_metric
         span._set_attribute(redisx.ARGS_LEN, len(args))
     else:
+        pipeline_len = 0
         for attr in ("command_stack", "_command_stack"):
-            if hasattr(instance, attr):
-                # PERF: avoid extra overhead from checks in Span.set_metric
-                span._set_attribute(redisx.PIPELINE_LEN, len(getattr(instance, attr)))
+            stack = getattr(instance, attr, None)
+            if stack:
+                pipeline_len = len(stack)
+                break
+        # redis-py >=8.x stores commands in _execution_strategy._command_queue
+        if not pipeline_len:
+            strategy = getattr(instance, "_execution_strategy", None)
+            if strategy is not None:
+                queue = getattr(strategy, "_command_queue", None)
+                if queue:
+                    pipeline_len = len(queue)
+        if pipeline_len:
+            # PERF: avoid extra overhead from checks in Span.set_metric
+            span._set_attribute(redisx.PIPELINE_LEN, pipeline_len)
 
 
 def _on_valkey_command_post(ctx: core.ExecutionContext, rowcount):

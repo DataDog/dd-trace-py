@@ -147,6 +147,27 @@ def _build_tags(query, instance, integration_name):
     return ret
 
 
+def _get_cluster_pipeline_command_stack(instance: object) -> list:
+    """Get the command stack from a ClusterPipeline, handling redis-py version differences.
+
+    redis-py <8.x stored commands in instance.command_stack / instance._command_stack.
+    redis-py >=8.x stores them in instance._execution_strategy._command_queue.
+    """
+    for attr in ("command_stack", "_command_stack"):
+        stack = getattr(instance, attr, None)
+        if stack:
+            return stack
+
+    # redis-py >=8.x: commands are in the execution strategy's _command_queue
+    strategy = getattr(instance, "_execution_strategy", None)
+    if strategy is not None:
+        queue = getattr(strategy, "_command_queue", None)
+        if queue:
+            return queue
+
+    return []
+
+
 @contextmanager
 def _instrument_redis_execute_pipeline(config_integration, cmds, instance):
     cmd_string = resource = "\n".join(cmds)
