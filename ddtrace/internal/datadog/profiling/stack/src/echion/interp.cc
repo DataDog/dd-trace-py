@@ -1,5 +1,8 @@
 #include <echion/interp.h>
 
+#include <algorithm>
+#include <array>
+
 bool
 for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterInfo& interp)>& callback)
 {
@@ -12,16 +15,17 @@ for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterIn
     const size_t MAX_INTERPRETERS = 256;
 
     char* interp_addr = reinterpret_cast<char*>(runtime->interpreters.head);
-    char* prev_interp_addr = nullptr;
+    std::array<char*, MAX_INTERPRETERS> visited_interp_addrs;
 
     // Safety: prevent infinite loops from cycles or corrupted interpreter linked lists
     for (size_t iteration_count = 0; iteration_count < MAX_INTERPRETERS && interp_addr != NULL; ++iteration_count) {
 
-        // Cycle detection: if we didn't advance from previous iteration, we're stuck
-        if (prev_interp_addr != nullptr && interp_addr == prev_interp_addr) {
-            return false; // Cycle detected or failed to advance
+        // A torn read can link back to any earlier interpreter, not just the previous one.
+        const auto visited_end = visited_interp_addrs.begin() + iteration_count;
+        if (std::find(visited_interp_addrs.begin(), visited_end, interp_addr) != visited_end) {
+            return false; // Cycle detected
         }
-        prev_interp_addr = interp_addr;
+        visited_interp_addrs[iteration_count] = interp_addr;
 
         InterpreterInfo interpreter_info = { 0 };
         interpreter_info.interp = reinterpret_cast<PyInterpreterState*>(interp_addr);

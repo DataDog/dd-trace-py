@@ -4,14 +4,13 @@
 
 #pragma once
 
+#include <cassert>
 #include <functional>
 #include <list>
 #include <memory>
 #include <unordered_map>
 
 #include <echion/errors.h>
-
-#define CACHE_MAX_ENTRIES 2048
 
 template<typename K, typename V>
 class LRUCache
@@ -20,6 +19,7 @@ class LRUCache
     LRUCache(size_t capacity)
       : capacity(capacity)
     {
+        assert(capacity > 0);
     }
 
     Result<std::reference_wrapper<V>> lookup(const K& k);
@@ -53,8 +53,15 @@ template<typename K, typename V>
 void
 LRUCache<K, V>::store(const K& k, std::unique_ptr<V> v)
 {
-    // Check if cache is full
-    if (items.size() >= capacity) {
+    auto existing = index.find(k);
+    if (existing != index.end()) {
+        existing->second->second = std::move(v);
+        items.splice(items.begin(), items, existing->second);
+        return;
+    }
+
+    // Callers keep a reference to the stored value, so even a zero capacity keeps the newest entry.
+    if (!items.empty() && items.size() >= capacity) {
         index.erase(items.back().first);
         items.pop_back();
     }

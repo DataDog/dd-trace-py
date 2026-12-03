@@ -119,6 +119,21 @@ TEST(SamplingCycleState, UnwindReplacesTaskAndGreenletStacksFromPriorCycle)
     EXPECT_TRUE(thread.current_greenlets.empty());
 }
 
+TEST(SamplingCycleState, InterpreterCycleStopsAtFirstRepeatedInterpreter)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState first{};
+    PyInterpreterState second{};
+    first.next = &second;
+    second.next = &first;
+    runtime.interpreters.head = &first;
+
+    std::vector<PyInterpreterState*> visited;
+    EXPECT_FALSE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &second }));
+}
+
 #if PY_VERSION_HEX >= 0x030e0000
 TEST(SamplingCycleState, ReadsCodeObjectGenerationFromRuntimeOffset)
 {
