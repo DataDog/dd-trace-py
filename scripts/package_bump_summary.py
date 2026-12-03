@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Write the body of the batch package-bump PR (branch upgrade-latest-all-versions).
 
-The body lists what the PR changes, so reviewers do not have to read every lock file:
+The body lists which integration packages the PR updates, so reviewers do not have to read every lock file:
 
   * integration packages whose tested versions changed, from supported_versions.json
   * newer releases of those packages that the lock step skipped because they are still in the cooldown window
-  * every other pin that changed in the lock files (transitive and test dependencies)
   * packages split out of the batch because their CI suites failed
 
 REF is a git revision. --new defaults to the index (":"), which holds the applied generated patch in the workflow.
@@ -33,13 +32,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from scripts.check_lockfile_cooldown import COOLDOWN_DAYS  # noqa: E402
 
 
-LOCKS_DIR = "tests/requirements_locks/"
 SUPPORTED_VERSIONS = "supported_versions.json"
 # GitHub rejects PR bodies longer than 65536 characters.
 MAX_BODY = 60000
-TRUNCATED = "_The list was truncated. See the diff for every change._"
 
-PIN_RE = re.compile(r"^(?P<name>[A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]+\])?==(?P<version>[^\s;#]+)")
 # Values written into the body come from generated files. Keep only characters that versions and
 # package names use, so a malformed file cannot inject markdown or mentions into the PR.
 SAFE_RE = re.compile(r"^[A-Za-z0-9._+!-]+$")
@@ -67,18 +63,8 @@ def read_file(ref: str, path: str) -> Optional[str]:
         return None
 
 
-def changed_paths(base: str, new: str) -> list[str]:
-    args = ["diff", "--name-only", "--no-renames"]
-    args += ["--cached", base] if new == ":" else [base, new]
-    return [p for p in git(*args, "--").splitlines() if p]
-
-
 def safe(value: str) -> str:
     return value if SAFE_RE.match(value) else "?"
-
-
-def normalize(name: str) -> str:
-    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def version_key(version: str) -> tuple:
@@ -154,38 +140,6 @@ def integration_changes(base: str, new: str) -> list[dict]:
     return changes
 
 
-# --- lock files --------------------------------------------------------------------------------------------------
-
-
-def pins(content: Optional[str]) -> dict[str, str]:
-    result = {}
-    for line in (content or "").splitlines():
-        match = PIN_RE.match(line)
-        if match:
-            result[normalize(match.group("name"))] = match.group("version")
-    return result
-
-
-def lock_changes(base: str, new: str, paths: list[str]) -> dict[str, dict]:
-    """Aggregate pin changes per package across every changed lock file."""
-    changes: dict[str, dict] = defaultdict(lambda: {"previous": set(), "new": set(), "locks": 0})
-    for path in paths:
-        if not (path.startswith(LOCKS_DIR) and path.endswith(".txt")):
-            continue
-        before, after = pins(read_file(base, path)), pins(read_file(new, path))
-        for name in set(before) | set(after):
-            old, current = before.get(name), after.get(name)
-            if old == current:
-                continue
-            change = changes[name]
-            change["locks"] += 1
-            if old:
-                change["previous"].add(old)
-            if current:
-                change["new"].add(current)
-    return changes
-
-
 # --- PyPI --------------------------------------------------------------------------------------------------------
 
 
@@ -231,7 +185,6 @@ def date_cell(releases: dict[str, dt.datetime], versions: list[str]) -> str:
 
 def render(
     integrations: list[dict],
-    locks: dict[str, dict],
     releases: dict[str, dict[str, dt.datetime]],
     dropped: list[str],
     now: dt.datetime,
@@ -309,38 +262,9 @@ def render(
         lines += [f"- `{safe(name)}`" for name in dropped]
         lines.append("")
 
-    # The other dependencies come last and are the only section that can grow large, so they absorb the
-    # truncation: rows are cut to fit, and the <details> block is always closed.
-    integration_packages = {normalize(c["package"]) for c in integrations}
-    other = {name: change for name, change in locks.items() if name not in integration_packages}
-    if other:
-        rows = [
-            [
-                safe(name),
-                versions_cell(sort_versions(change["previous"])),
-                versions_cell(sort_versions(change["new"])),
-                str(change["locks"]),
-            ]
-            for name, change in sorted(other.items())
-        ]
-        lines += [
-            "<details>",
-            f"<summary><b>Other dependency updates</b> ({len(other)} packages)</summary>",
-            "",
-        ]
-        closing = ["", TRUNCATED, "", "</details>", ""]
-        budget = MAX_BODY - len("\n".join(lines + closing))
-        table_lines = table(["Package", "Previous", "New", "Lock files"], rows)
-        kept = []
-        for line in table_lines:
-            budget -= len(line) + 1
-            if budget < 0:
-                break
-            kept.append(line)
-        truncated = len(kept) < len(table_lines)
-        lines += kept + (closing if truncated else ["", "</details>", ""])
-
     body = "\n".join(lines)
+    if len(body) > MAX_BODY:
+        body = body[:MAX_BODY].rsplit("\n", 1)[0] + "\n\n_The summary was truncated. See the diff for every change._\n"
     return body
 
 
@@ -354,11 +278,9 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        paths = changed_paths(args.base, args.new)
-        integrations = integration_changes(args.base, args.new) if SUPPORTED_VERSIONS in paths else []
-        locks = lock_changes(args.base, args.new, paths)
+        integrations = integration_changes(args.base, args.new)
         releases = {} if args.no_pypi else fetch_releases(sorted({c["package"] for c in integrations}))
-        body = render(integrations, locks, releases, args.dropped.split(), dt.datetime.now(dt.timezone.utc))
+        body = render(integrations, releases, args.dropped.split(), dt.datetime.now(dt.timezone.utc))
     except Exception as e:
         # The summary is informational: never block the PR update because of it.
         print(f"::warning::Could not summarize the package updates: {e!r}", file=sys.stderr)
