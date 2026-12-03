@@ -1,0 +1,4 @@
+features:
+  - |
+    openfeature: Adds portable precomputed configuration parsing and serialization,
+    including hashed flag keys and a helper to read the bound evaluation context.

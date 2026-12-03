@@ -1,4 +1,4 @@
-"""Immutable portable rules configurations, independent of sources and writers."""
+"""Immutable portable configurations, independent of sources and writers."""
 
 import base64
 import binascii
@@ -6,9 +6,14 @@ from dataclasses import dataclass
 from dataclasses import field
 import hashlib
 import json
-import math
 from typing import Any
 from typing import Optional
+
+from ddtrace.internal.openfeature._precomputed_configuration import PrecomputedConfiguration
+from ddtrace.internal.openfeature._precomputed_configuration import _decode_precomputed
+from ddtrace.internal.openfeature._precomputed_configuration import _finite_number
+from ddtrace.internal.openfeature._precomputed_configuration import _reject_constant
+from ddtrace.internal.utils.immutable import thaw
 
 
 try:
@@ -37,26 +42,17 @@ class FlagsConfiguration:
     rules: Optional[RulesConfiguration] = None
     configuration_error: Optional[str] = None
     rules_error: Optional[str] = None
-
-
-def _finite_number(value: Any) -> bool:
-    try:
-        return type(value) in (int, float) and math.isfinite(value)
-    except OverflowError:
-        return False
-
-
-def _reject_constant(_value: str) -> None:
-    raise ValueError("Invalid JSON constant")
+    precomputed: Optional[PrecomputedConfiguration] = None
+    precomputed_error: Optional[str] = None
 
 
 def configuration_from_string(wire: str) -> FlagsConfiguration:
     """Parse a versioned configuration wire without starting sources or tracking.
 
     Invalid input returns a configuration with a sanitized diagnostic. Valid
-    rules survive unsupported sibling capabilities. Treat the result as opaque.
+    capabilities survive malformed siblings. Treat the result as opaque.
 
-    :param wire: A portable JSON envelope containing base64 protobuf rules.
+    :param wire: A portable envelope containing rules or precomputed responses.
     :returns: An immutable parsed configuration.
     """
     try:
@@ -65,31 +61,45 @@ def configuration_from_string(wire: str) -> FlagsConfiguration:
             raise ValueError()
     except (TypeError, ValueError, RecursionError):
         return FlagsConfiguration(configuration_error="Invalid flags configuration wire format")
-    if "rules" not in value:
-        return FlagsConfiguration()
-    entry = value["rules"]
+    precomputed = None
+    precomputed_error = None
+    if "precomputed" in value:
+        try:
+            precomputed = _decode_precomputed(value["precomputed"])
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            precomputed_error = "Precomputed configuration response could not be decoded"
+    rules = None
+    rules_error = None
+    if "rules" in value:
+        rules, rules_error = _read_rules(value["rules"])
+    return FlagsConfiguration(
+        rules=rules, rules_error=rules_error, precomputed=precomputed, precomputed_error=precomputed_error
+    )
+
+
+def _read_rules(entry: Any) -> tuple[Optional[RulesConfiguration], Optional[str]]:
     if (
         not isinstance(entry, dict)
         or not isinstance(entry.get("response"), str)
         or ("fetchedAt" in entry and not _finite_number(entry["fetchedAt"]))
         or ("etag" in entry and not isinstance(entry["etag"], str))
     ):
-        return FlagsConfiguration(rules_error="Invalid rules configuration wire entry")
+        return None, "Invalid rules configuration wire entry"
     try:
         response = base64.b64decode(entry["response"], validate=True)
         if _native_ffe is None:
             raise ValueError()
         rules = _decode_rules(response, entry.get("fetchedAt"), entry.get("etag"))
     except (ValueError, binascii.Error, OverflowError):
-        return FlagsConfiguration(rules_error="Rules configuration response could not be decoded")
-    return FlagsConfiguration(rules=rules)
+        return None, "Rules configuration response could not be decoded"
+    return rules, None
 
 
 def configuration_to_string(configuration: FlagsConfiguration) -> str:
-    """Serialize a parsed configuration while preserving its protobuf response.
+    """Serialize a parsed configuration while preserving its original responses.
 
     :param configuration: A value returned by a configuration helper.
-    :returns: A portable version-1 JSON wire.
+    :returns: A portable JSON wire, version 2 when flag-map keys are encoded.
     :raises TypeError: If the input is not a parsed configuration.
     """
     if not isinstance(configuration, FlagsConfiguration):
@@ -103,6 +113,18 @@ def configuration_to_string(configuration: FlagsConfiguration) -> str:
         if rules.etag is not None:
             entry["etag"] = rules.etag
         value["rules"] = entry
+    if configuration.precomputed is not None:
+        precomputed = configuration.precomputed
+        entry = {"response": precomputed._response}
+        if precomputed._context is not None:
+            entry["context"] = thaw(precomputed._context)
+        if precomputed.fetched_at is not None:
+            entry["fetchedAt"] = precomputed.fetched_at
+        if precomputed.etag is not None:
+            entry["etag"] = precomputed.etag
+        value["precomputed"] = entry
+        if precomputed._salt is not None:
+            value["version"] = 2
     return json.dumps(value, separators=(",", ":"), allow_nan=False)
 
 

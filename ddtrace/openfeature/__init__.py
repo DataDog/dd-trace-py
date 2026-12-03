@@ -24,6 +24,7 @@ if _HAS_OPENFEATURE:
         from ddtrace.internal.openfeature._core_provider import DatadogCoreProvider as DatadogCoreProvider
         from ddtrace.internal.openfeature._exposure_hook import ExposureEvaluation as ExposureEvaluation
         from ddtrace.internal.openfeature._exposure_hook import ExposureHook as ExposureHook
+        from ddtrace.internal.openfeature._precomputed_context import get_precomputed_context as get_precomputed_context
         from ddtrace.internal.openfeature._provider import DataDogProvider as DataDogProvider
         from ddtrace.internal.openfeature._tracking import DatadogTrackingHooks as DatadogTrackingHooks
         from ddtrace.internal.openfeature._tracking import (

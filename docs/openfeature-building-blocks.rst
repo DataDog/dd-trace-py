@@ -5,7 +5,8 @@ Portable configuration
 ----------------------
 
 ``configuration_from_string()`` parses a versioned portable configuration wire
-containing base64 protobuf rules. It returns an immutable ``FlagsConfiguration``
+containing base64 protobuf rules, JSON precomputed assignments, or both.
+It returns an immutable ``FlagsConfiguration``
 without registering a provider, changing process-global flags, or starting a
 configuration source or tracking writer. It does not accept raw UFC JSON.
 
@@ -14,14 +15,23 @@ configuration source or tracking writer. It does not accept raw UFC JSON.
     from ddtrace.openfeature import configuration_from_string, configuration_to_string
 
     configuration = configuration_from_string(wire)
-    if configuration.rules is None:
-        raise ValueError(configuration.configuration_error or configuration.rules_error)
+    if configuration.rules is None and configuration.precomputed is None:
+        raise ValueError("No usable configuration")
     portable_wire = configuration_to_string(configuration)
 
 Rules retain their original protobuf bytes, optional ``fetchedAt`` timestamp,
-and ETag. Invalid input returns fixed ``configuration_error`` or ``rules_error``
-diagnostics, without including input values. Unknown sibling capabilities are
-not decoded or serialized. Only rules configurations are supported here.
+and ETag. Precomputed assignments retain their original JSON response, optional
+context binding, and retrieval metadata. Plaintext and salted SHA-256 flag-map
+keys are supported. Invalid input returns fixed ``configuration_error``,
+``rules_error``, or ``precomputed_error`` diagnostics without including input
+values. A malformed capability does not discard a valid sibling. Malformed
+individual assignments remain flag-scoped errors. Unknown capabilities are
+not decoded or serialized. Dependent-flag traces are preserved, but flagged as
+unsupported rather than silently omitted from evaluation or tracking.
+
+``get_precomputed_context(configuration)`` returns a detached OpenFeature
+``EvaluationContext`` when the assignments have a context binding, or ``None``
+otherwise. An explicit empty binding is distinct from an absent binding.
 
 An unsupported flag is a flag-scoped evaluation error, not a missing flag or a
 reason to discard valid siblings. The initial shared Rust decoder supports the
