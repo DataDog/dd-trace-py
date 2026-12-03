@@ -94,12 +94,16 @@ def _guardrail_block(guardrail: Any, kwargs: dict[str, Any]) -> Optional[bool]:
         return None
 
 
-def _claim_call(ctx: ExecutionContext[LlmCallEvent], kwargs: dict[str, Any]) -> bool:
-    """Claim the call so the provider listeners skip it. Proxy requests (left to the guardrail), calls
-    with fallbacks (each attempt, whose request a fallback can change, is a call) and calls under an
-    active claim (of an outer call or another integration) get no claim.
+def _can_claim(kwargs: dict[str, Any]) -> bool:
+    """Proxy requests (left to the guardrail), calls with fallbacks (each attempt, whose request a fallback can
+    change, is a call) and calls under an active claim (of an outer call or another integration) get no claim.
     """
-    if is_aiguard_context_active() or "proxy_server_request" in kwargs or kwargs.get("fallbacks"):
+    return not (is_aiguard_context_active() or "proxy_server_request" in kwargs or kwargs.get("fallbacks"))
+
+
+def _claim_call(ctx: ExecutionContext[LlmCallEvent], kwargs: dict[str, Any]) -> bool:
+    """Claim the call so the provider listeners skip it, when it can be claimed."""
+    if not _can_claim(kwargs):
         return False
     ctx.set_item(_CLAIM, set_aiguard_context_active())
     return True
@@ -203,7 +207,8 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         ctx.set_item(_ANSWER_CHECKED, answer_checked)
         if prompt_checked and (answer_checked or event.stream):
             # The guardrail post-call hook does not run on a cached chat answer, so on_ended still checks that one.
-            ctx.set_item(_DELEGATED, True)
+            if _can_claim(kwargs):
+                ctx.set_item(_DELEGATED, True)
             return
         if not _claim_call(ctx, kwargs):
             return

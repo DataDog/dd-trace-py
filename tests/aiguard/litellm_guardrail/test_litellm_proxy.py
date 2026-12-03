@@ -19,6 +19,7 @@ import pytest
 
 from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import AIGuardClient
+from ddtrace.aiguard._context import aiguard_context
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard.integrations.litellm import GUARDRAIL_NAME
 from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrail
@@ -1031,3 +1032,17 @@ async def test_sdk_guardrails_answer_hidden_by_an_earlier_guardrail_is_checked(
     # The Datadog guardrail checked only the prompt.
     assert len(sdk_guardrail) == 1
     assert not is_aiguard_context_active()
+
+
+async def test_sdk_guardrails_cached_chat_answer_under_another_claim_is_not_checked_again(
+    sdk_guardrail, openai_stub, evaluations, litellm_cache
+):
+    """Another AI Guard integration that claimed the call evaluates its answer, also when litellm serves it cached."""
+    with aiguard_context():
+        await _sdk_call("acompletion", caching=True)
+        first_evaluations = len(evaluations)
+        await _sdk_call("acompletion", caching=True)
+        assert is_aiguard_context_active()
+
+    assert len(openai_stub.requests) == 1
+    assert ("litellm", "answer") not in evaluations[first_evaluations:]
