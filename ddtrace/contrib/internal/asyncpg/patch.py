@@ -11,6 +11,7 @@ import asyncpg
 
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
+from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
@@ -84,14 +85,16 @@ async def _traced_connect(
         operation_name="postgres.connect",
         service=ext_service(None, config.asyncpg),
         measured=False,
-        connection_tags={db.SYSTEM: DBMS_NAME},
+        tags={db.SYSTEM: DBMS_NAME},
     )
-    with core.context_with_event(event) if is_tracing_enabled() else nullcontext():
+    with core.context_with_event(event) if is_tracing_enabled() else nullcontext() as ctx:
         conn = await func(*args, **kwargs)
         tags = _get_connection_tags(conn)
         tags[db.SYSTEM] = DBMS_NAME
         conn._protocol._datadog_db_tags = tags
-        event.connection_tags.update(tags)
+        if ctx is not None:
+            # Connection metadata is only known once connected, so it is published as the result.
+            event.result = DatabaseResultEvent(context=ctx, tags=tags)
         return conn
 
 
@@ -104,7 +107,7 @@ async def _traced_query(
         operation_name=schematize_database_operation("postgres.query", database_provider="postgresql"),
         service=ext_service(None, config.asyncpg),
         resource=query,
-        connection_tags={db.SYSTEM: DBMS_NAME, **tags},
+        tags={db.SYSTEM: DBMS_NAME, **tags},
     )
     with core.context_with_event(event) as ctx:
         # bind_execute_many uses prepared statements which we want to avoid injection for.

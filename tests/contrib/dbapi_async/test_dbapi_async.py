@@ -6,6 +6,7 @@ import pytest
 from ddtrace.contrib.dbapi_async import FetchTracedAsyncCursor
 from ddtrace.contrib.dbapi_async import TracedAsyncConnection
 from ddtrace.contrib.dbapi_async import TracedAsyncCursor
+from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.database import DbQueryEvent
@@ -724,7 +725,7 @@ async def test_transaction_failure_restores_parent(tracer, test_spans, method_na
     assert span.parent_id == parent.span_id
     assert span.finished
     assert span.error == 1
-    assert span.span_type is None
+    assert span.span_type == SpanTypes.SQL
     assert_is_not_measured(span)
 
 
