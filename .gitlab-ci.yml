@@ -340,6 +340,8 @@ apm-sdks-benchmarks:
 # rules so it auto-runs on main and releases.
 speedlab-python-synthetic-profiling:
   needs: ["upload all"]
+  variables:
+    GIT_DEPTH: "0"
   before_script:
     - |
       # Compute the merge base so the baseline build matches the branch point,
@@ -348,7 +350,7 @@ speedlab-python-synthetic-profiling:
       if [ "$CI_PROJECT_NAME" = "dd-trace-py" ] && [ -n "${CI_COMMIT_BRANCH:-}" ]; then
         BASE_BRANCH=$(.gitlab/scripts/resolve-base-branch.sh)
         if [ "$CI_COMMIT_BRANCH" != "$BASE_BRANCH" ]; then
-          git fetch origin "$BASE_BRANCH" --depth=200
+          git fetch origin "$BASE_BRANCH"
           MERGE_BASE=$(git merge-base "origin/${BASE_BRANCH}" HEAD)
           export SPEEDLAB_BASELINE="commit:${MERGE_BASE}"
           echo "Baseline set to merge base with ${BASE_BRANCH}: ${MERGE_BASE}"
