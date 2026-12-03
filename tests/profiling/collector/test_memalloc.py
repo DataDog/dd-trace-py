@@ -1366,6 +1366,30 @@ def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:
         )
 
 
+def test_max_nframe_above_backend_limit_keeps_locations_within_limit(tmp_path: Path) -> None:
+    output_filename = _setup_profiling_prelude(
+        tmp_path, "test_max_nframe_above_backend_limit_keeps_locations_within_limit"
+    )
+
+    def make_deep_stack(depth: int) -> list[object]:
+        if depth == 0:
+            return [object() for _ in range(100)]
+        return make_deep_stack(depth - 1)
+
+    # The backend accepts at most 600 locations per sample. 600 is also the largest
+    # max_nframe _memalloc.start accepts, which leaves no room for the omitted-frames location.
+    backend_max_locations = 600
+    mc = memalloc.MemoryCollector(max_nframe=backend_max_locations, heap_sample_size=64)
+
+    junk = []
+    with mc:
+        for _ in range(10):
+            junk.append(make_deep_stack(backend_max_locations + 100))
+        profile = mc.snapshot_and_parse_pprof(output_filename)
+
+    assert max(len(sample.location_id) for sample in profile.sample) == backend_max_locations
+
+
 def test_memory_collector_stack_order(tmp_path: Path) -> None:
     """Test that stack frames are reported in leaf-to-root order (innermost to outermost).
 
