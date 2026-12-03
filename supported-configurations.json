@@ -2516,7 +2516,7 @@
     ],
     "DD_LLMOBS_MODEL_AB_ENABLED": [
       {
-        "implementation": "A",
+        "implementation": "B",
         "type": "boolean",
         "default": "true"
       }
