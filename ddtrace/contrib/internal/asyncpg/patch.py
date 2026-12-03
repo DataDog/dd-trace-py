@@ -2,10 +2,8 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from types import ModuleType
-from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
-from typing import Union
 
 import asyncpg
 
@@ -13,29 +11,24 @@ from ddtrace import config
 from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
 from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
 from ddtrace.contrib._events.dbapi import DatabaseResultEvent
+from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
-from ddtrace.contrib.internal.trace_utils_async import with_traced_module
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
-from ddtrace.internal.utils import get_argument_value
 from ddtrace.propagation._database_monitoring import _DBM_Propagator
-
-
-if TYPE_CHECKING:  # pragma: no cover
-    from asyncpg.prepared_stmt import PreparedStatement
 
 
 DBMS_NAME = "postgresql"
 
-_PROTOCOL_METHODS = ("execute", "bind_execute", "query", "bind_execute_many")
+_PROTOCOL_METHODS = ("execute", "bind_execute", "query", "bind_execute_many", "bind")
 
 
 config._add(
@@ -117,17 +110,40 @@ async def _traced_query(
         return await method(*args, **kwargs)
 
 
-@with_traced_module
-async def _traced_protocol_execute(asyncpg, func, instance, args, kwargs):
-    state: Union[str, PreparedStatement] = get_argument_value(args, kwargs, 0, "state")
-    query = state if isinstance(state, str) or isinstance(state, bytes) else state.query
+def _extract_query(func: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    state = args[0] if args else kwargs.get("query" if func.__name__ == "query" else "state")
+    return getattr(state, "query", state)
+
+
+async def _traced_protocol_execute(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    # Portal continuations ("execute") reuse a statement already checked by "bind" or "bind_execute".
+    emit_query_event = func.__name__ != "execute" and core.has_listeners(DbQueryEvent.event_name)
+    tracing_enabled = is_tracing_enabled()
+    if not emit_query_event and not tracing_enabled:
+        return await func(*args, **kwargs)
+    query = _extract_query(func, args, kwargs)
+    if emit_query_event and isinstance(query, str):
+        core.dispatch_event(DbQueryEvent(query=query, db_system=DBMS_NAME))
+    if not tracing_enabled:
+        return await func(*args, **kwargs)
     return await _traced_query(getattr(instance, "_datadog_db_tags", {}), func, query, args, kwargs)
+
+
+async def _protocol_bind(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    if core.has_listeners(DbQueryEvent.event_name):
+        query = _extract_query(func, args, kwargs)
+        if isinstance(query, str):
+            core.dispatch_event(DbQueryEvent(query=query, db_system=DBMS_NAME))
+    return await func(*args, **kwargs)
 
 
 def _patch(asyncpg: ModuleType) -> None:
     wrap(asyncpg, "connect", _traced_connect)
     for method in _PROTOCOL_METHODS:
-        wrap(asyncpg.protocol, "Protocol.%s" % method, _traced_protocol_execute(asyncpg))
+        wrapper = _protocol_bind if method == "bind" else _traced_protocol_execute
+        wrap(asyncpg.protocol, "Protocol.%s" % method, wrapper)
 
 
 def patch() -> None:
