@@ -604,7 +604,7 @@ def _authorize_mcp_approvals(
 def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]) -> None:
     """Listener for openai.responses.create.before; evaluates request inputs, streaming included.
 
-    Streamed response evaluation is gated separately by _install_openai_wrappers.
+    Streamed response evaluation is gated separately by _openai_stream_created.
     MCP approvals are checked whenever DD_AI_GUARD_MCP_ENABLED is on, because they authorize a tool call.
     """
     if is_aiguard_context_active():
@@ -664,14 +664,20 @@ def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]
 
 
 def _openai_response_create_after(
-    client: AIGuardClient, kwargs: dict[str, Any], resp: Any, approvals_only: bool = False
+    client: AIGuardClient,
+    kwargs: dict[str, Any],
+    resp: Any,
+    approvals_only: bool = False,
+    *,
+    buffered: bool = False,
 ) -> None:
     """Listener for openai.responses.create.after; evaluates input + output, skipped under a framework context.
 
     Fires for non-streaming responses, and at stream end when stream response evaluation is enabled.
     approvals_only (MCP-only buffered streams) evaluates only responses holding MCP approval requests.
+    buffered: a stream whose buffer decided on its first read that no framework owns the call.
     """
-    if is_aiguard_context_active():
+    if not buffered and is_aiguard_context_active():
         logger.debug("AI Guard openai responses after-hook skipped: framework context active")
         return None
 
