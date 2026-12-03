@@ -219,6 +219,17 @@ def test_lazy_taint_in_place_operators(iast_context_defaults):
     assert is_pyobject_tainted(tainted_dict["second"])
 
 
+def test_lazy_taint_dict_reversed(iast_context_defaults):
+    tainted_dict = LazyTaintDict(
+        {"first": "".join(("value", "")), "second": "".join(("other", ""))},
+        origins=(OriginType.PARAMETER, OriginType.PARAMETER),
+    )
+
+    keys = list(reversed(tainted_dict))
+    assert keys == ["second", "first"]
+    assert all(is_pyobject_tainted(k) for k in keys)
+
+
 @pytest.mark.usefixtures("lazy_taint_json_patch")
 def test_json_encode_dict(iast_context_defaults):
     import json
