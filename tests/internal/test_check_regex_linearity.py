@@ -47,6 +47,7 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         NAMES = ["a.b", "c"]
         CHOICES = ["x", "y"]
         SINGLES = ["u+", "v+"]
+        REPEATED = ["w+", "z+"]
         PAIRS = (("&", "&amp;"), ("<", "&lt;"))
         CONCATENATED = re.compile(WORD + r"\\d", re.I | re.M)
         FORMATTED = re.compile(f"^{WORD}$")
@@ -62,8 +63,10 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         IMPORTED = build("i+", IGNORECASE)
         COMPILED = [re.compile(p) for p in SINGLES]
         REBOUND = [p for p in ("t",)]
-        for loop_pattern in ("w+", "z+"):
+        for loop_pattern in REPEATED:
             re.compile(loop_pattern)
+        ONCE = map(re.escape, NAMES)
+        EXHAUSTIBLE = re.compile("|".join(ONCE))
         """,
     )
 
@@ -263,8 +266,18 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         SPENT = (part for part in ["sn+"])
         EXHAUSTED = re.compile("|".join(SPENT))
         GROUPS = (["gr+"],)
-        GROUPS[0].append("gs+")
-        GROUPED = re.compile("%s" % GROUPS)
+        for group in GROUPS:
+            group.append("gs+")
+        GROUPED = re.compile("|".join("".join(piece) for piece in GROUPS))
+        CHAINED = LINKED = ["ch+"]
+        LINKED.append("ci+")
+        CHAIN = re.compile("|".join(CHAINED))
+        MAPPED_LIST = ["ml+"]
+        map(None, MAPPED_LIST)
+        SHADOWED_MAP = re.compile("|".join(MAPPED_LIST))
+        HANDED_ON = ["ho+"]
+        worker.join(HANDED_ON)
+        JOINED_ELSEWHERE = re.compile("|".join(HANDED_ON))
         SHARED = re.compile("sh+")
         MIXED = 2
         MIXED = re.I
@@ -341,7 +354,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 40
+    assert len(lines) == 43
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:

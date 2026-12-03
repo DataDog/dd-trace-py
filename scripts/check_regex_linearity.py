@@ -30,11 +30,12 @@ instead when a use could read another binding: the name or attribute is bound mo
 the module, an attribute is read through anything but its class or self or cls in that class's
 own body, or a method gets arguments through * or **. Calls that pass arguments with * or **, or
 whose pattern, flags or function name is bound in several ways, are listed as unresolved, and
-re.DEBUG is ignored. A list bound to a name is only used when every read of the name is a loop
-or comprehension over it, a join of it or a map over it, since any other read could change what
-it holds, and a generator or map bound to a name is never used, since a read can exhaust it. The
-check reads one module at a time: calls and changes made by other modules are not seen. Regexes
-under a vendor or _vendor directory are third-party code and are skipped.
+re.DEBUG is ignored. A list bound to a name is only used when it holds no list itself, the name
+is the only target of its assignment, and every read of the name is a loop or comprehension over
+it, a join of it or a map over it, since anything else could change it. A tuple holding a list,
+and a generator or map bound to a name, which a read can exhaust, are never used. The check reads
+one module at a time: calls and changes made by other modules are not seen. Regexes under a
+vendor or _vendor directory are third-party code and are skipped.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -334,15 +335,17 @@ class _Module:
                 values.append(value)
         self._resolving.discard(name)
         value = values[0] if len(values) == 1 else _UNKNOWN
-        if _mutable(value) and not self._read_in_place(name):
+        if _mutable(value) and (any(_mutable(item) for item in value) or not self._read_in_place(name)):
             value = _UNKNOWN
         self._resolved[name] = value
         return value
 
     def _read_in_place(self, name: str) -> bool:
-        """Whether name holds a list that every load only reads, and no generator or map a load could exhaust."""
-        if any(_iterator(expr) for expr in self.assignments.get(name, [])):
-            return False
+        """Whether name alone holds its list, not a generator or map, and every load of it only reads it."""
+        for expr in self.assignments.get(name, []):
+            parent = self.parents.get(expr) if expr is not None else None
+            if _iterator(expr) or (isinstance(parent, ast.Assign) and len(parent.targets) > 1):
+                return False
         for node in _loads(self.tree, name, lambda node: isinstance(node, ast.Name)):
             parent = self.parents.get(node)
             if isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node:
@@ -350,8 +353,10 @@ class _Module:
             if isinstance(parent, ast.Call) and node in parent.args and not parent.keywords:
                 func = parent.func
                 if isinstance(func, ast.Attribute) and func.attr == "join" and len(parent.args) == 1:
-                    continue
-                if isinstance(func, ast.Name) and func.id == "map" and parent.args[1:] == [node]:
+                    receiver = func.value
+                    if _name_of(receiver) != name and isinstance(self.value(receiver), (str, bytes)):
+                        continue
+                if self._builtin_map(func) and parent.args[1:] == [node]:
                     continue
             return False
         return True
@@ -375,7 +380,7 @@ class _Module:
         func = node.func
         if node.keywords:
             return _UNKNOWN
-        if isinstance(func, ast.Name) and func.id == "map" and "map" not in self.assignments and len(node.args) == 2:
+        if self._builtin_map(func) and len(node.args) == 2:
             items = self.value(node.args[1], depth + 1, env)
             if self._re_name(node.args[0]) == "escape" and isinstance(items, (list, tuple)):
                 escaped = [_escape(item) for item in items]
@@ -403,6 +408,9 @@ class _Module:
             except (IndexError, KeyError, ValueError):
                 return _UNKNOWN
         return _UNKNOWN
+
+    def _builtin_map(self, func: ast.expr) -> bool:
+        return isinstance(func, ast.Name) and func.id == "map" and "map" not in self.assignments
 
     def mode(self, function: str, call: ast.Call, method: bool = False) -> str:
         """How to time a call.
