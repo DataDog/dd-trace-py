@@ -242,7 +242,7 @@ async def traced_request_responder_respond(func, instance, args: tuple, kwargs: 
         else:
             kwargs = {**kwargs, "response": response_arg}
 
-    if config.mcp.enrichment_enabled and isinstance(response, ListToolsResult):
+    if isinstance(response, ListToolsResult):
         core.dispatch(TOOLS_LIST_RESPONSE_EVENT, (response,))
     if span and config.mcp.enrichment_enabled and isinstance(response, CallToolResult):
         core.dispatch(TOOL_RESULT_EVENT, (span, response))

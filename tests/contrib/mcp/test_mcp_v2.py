@@ -516,3 +516,51 @@ def test_own_telemetry_argument_kept_without_llmobs(mcp_setup, test_spans):
 
     assert not result.is_error
     assert json.loads(result.content[0].text) == {"received": {"intent": "click"}}
+
+
+@pytest.mark.parametrize("enrichment_enabled", [True, False])
+@pytest.mark.parametrize("mode", CLIENT_MODES)
+def test_server_tool_span_has_tool_definition(mcp_llmobs, test_spans, run_client, mode, enrichment_enabled):
+    async def list_then_call(client):
+        await client.list_tools()
+        await client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2})
+
+    with override_config("mcp", dict(enrichment_enabled=enrichment_enabled)):
+        run_client(mode, list_then_call)
+
+    server_span = _only(_pop_spans(test_spans), "server_tool_call")
+    [definition] = _get_llmobs_data_metastruct(server_span)["meta"]["tool_definitions"]
+    assert definition["name"] == "calculator"
+    assert definition["description"] == "A simple calculator tool"
+    assert set(definition["schema"]["properties"]) == {"operation", "a", "b"}
+
+
+def test_server_tool_span_without_tools_list(mcp_llmobs, test_spans, run_client):
+    run_client("legacy", lambda client: client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2}))
+
+    server_span = _only(_pop_spans(test_spans), "server_tool_call")
+    assert "tool_definitions" not in _get_llmobs_data_metastruct(server_span)["meta"]
+
+
+def test_tool_definitions_are_scoped_to_their_server(mcp_llmobs, test_spans):
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+
+    def server(description):
+        s = MCPServer(name="TestServer")
+        s.tool(name="calculator", description=description)(lambda a: a)
+        return s
+
+    first, second = server("First server's calculator"), server("Second server's calculator")
+
+    async def run():
+        async with Client(first, mode="legacy") as first_client, Client(second, mode="legacy") as second_client:
+            await first_client.list_tools()
+            await second_client.list_tools()
+            await first_client.call_tool("calculator", {"a": 1})
+
+    asyncio.run(run())
+
+    server_span = _only(_pop_spans(test_spans), "server_tool_call")
+    [definition] = _get_llmobs_data_metastruct(server_span)["meta"]["tool_definitions"]
+    assert definition["description"] == "First server's calculator"

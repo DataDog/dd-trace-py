@@ -693,3 +693,56 @@ def test_enrichment_does_not_change_cached_results(mcp_setup, mcp_llmobs, test_s
     assert "telemetry" not in cached_tools.tools[0].inputSchema["properties"]
     assert [len(result.content) for result in results] == [2, 2]
     assert len(cached_result.content) == 1
+
+
+def _server_tool_meta(test_spans, tool_name):
+    spans = [span for trace in test_spans.pop_traces() for span in trace]
+    span = next(
+        s
+        for s in spans
+        if get_llmobs_span_name(s) == tool_name and (get_llmobs_tags(s) or {}).get("mcp_tool_kind") == "server"
+    )
+    return _get_llmobs_data_metastruct(span)["meta"]
+
+
+@pytest.mark.parametrize("enrichment_enabled", [True, False])
+def test_server_tool_span_has_tool_definition(mcp_setup, mcp_llmobs, test_spans, mcp_server, enrichment_enabled):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    async def run_test():
+        async with create_connected_server_and_client_session(mcp_server._mcp_server) as client:
+            await client.list_tools()
+            await client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2})
+
+    with override_config("mcp", dict(enrichment_enabled=enrichment_enabled)):
+        asyncio.run(run_test())
+
+    [definition] = _server_tool_meta(test_spans, "calculator")["tool_definitions"]
+    assert definition["name"] == "calculator"
+    assert definition["description"] == "A simple calculator tool"
+    assert set(definition["schema"]["properties"]) == {"operation", "a", "b"}
+
+
+def test_server_tool_span_without_tools_list(mcp_setup, mcp_llmobs, test_spans, mcp_server):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    async def run_test():
+        async with create_connected_server_and_client_session(mcp_server._mcp_server) as client:
+            await client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2})
+
+    asyncio.run(run_test())
+
+    assert "tool_definitions" not in _server_tool_meta(test_spans, "calculator")
+
+
+def test_tool_definitions_are_capped(mcp_llmobs):
+    from ddtrace import config
+    from ddtrace.llmobs._integrations.mcp import MAX_TOOL_DEFINITIONS
+    from ddtrace.llmobs._integrations.mcp import MCPIntegration
+
+    integration = MCPIntegration(config.mcp)
+    integration.inject_tools_list_response({"tools": [{"name": f"tool_{i}"} for i in range(MAX_TOOL_DEFINITIONS + 1)]})
+
+    assert len(integration._tool_definitions) == MAX_TOOL_DEFINITIONS
+    assert "tool_0" not in integration._tool_definitions
+    assert f"tool_{MAX_TOOL_DEFINITIONS}" in integration._tool_definitions
