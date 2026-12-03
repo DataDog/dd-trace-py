@@ -8,6 +8,7 @@ import ray
 from ray.util.tracing import tracing_helper
 
 from ddtrace.contrib.internal.ray.constants import DD_RAY_TRACE_CTX
+from ddtrace.internal.utils.version import parse_version
 from tests.utils import TracerTestCase
 from tests.utils import override_config
 
@@ -67,6 +68,14 @@ RAY_SNAPSHOT_IGNORES = [
 ]
 
 
+# Workers read their own settings from the environment: they submit work too, and a short flush interval
+# keeps their spans from being lost when Ray stops them.
+WORKER_ENV = {"DD_TRACE_RAY_SUBMISSION_SPANS_ENABLED": "true", "DD_TRACE_WRITER_INTERVAL_SECONDS": "0.1"}
+
+# Ray 2.60 removed local_mode. Older versions keep it: their actors are not traced in a real local cluster.
+LOCAL_MODE = {"local_mode": True} if parse_version(ray.__version__) < (2, 60) else {}
+
+
 def test_parse_ignored_actors_returns_actor_method_mapping():
     from ddtrace.contrib.internal.ray.patch import _parse_ignored_actors
 
@@ -80,14 +89,16 @@ def test_parse_ignored_actors_returns_actor_method_mapping():
 class TestRayIntegration(TracerTestCase):
     """Test Ray integration with actual cluster setup and job submission"""
 
-    # Ray workers are separate processes: start the cluster after the snapshot fixture so they inherit
-    # the test-session headers, and shut it down first so their spans are flushed before verification.
+    # Workers are started after the snapshot fixture so they inherit the test-session headers, and shut down
+    # before the snapshot is verified.
     @pytest.fixture(autouse=True)
     def ray_cluster(self, snapshot):
         with override_config("ray", dict(submission_spans=True)):
             # Configure Ray with minimal resource usage for CI
             ray.init(
                 _tracing_startup_hook="ddtrace.contrib.ray:setup_tracing",
+                runtime_env={"env_vars": WORKER_ENV},
+                **LOCAL_MODE,
                 num_cpus=1,
                 num_gpus=0,
                 object_store_memory=78643200,
@@ -96,8 +107,7 @@ class TestRayIntegration(TracerTestCase):
             )
             tracing_helper._global_is_tracing_enabled = False
             yield
-            # Workers flush their traces every second: let them do it before they are killed.
-            time.sleep(3)
+            time.sleep(1)  # Let workers flush (see WORKER_ENV) before Ray stops them.
             ray.shutdown()
 
     @pytest.mark.snapshot(token="tests.contrib.ray.test_ray.test_simple_task", ignores=RAY_SNAPSHOT_IGNORES)
@@ -295,6 +305,10 @@ class TestRayIntegration(TracerTestCase):
         }, f"Unexpected results: {result['results']}"
 
     @pytest.mark.snapshot(token="tests.contrib.ray.test_ray.test_actor_interactions", ignores=RAY_SNAPSHOT_IGNORES)
+    # local_mode also traces actor __init__, which a real cluster doesn't; skip it to share one snapshot.
+    @override_config(
+        "ray", dict(ignored_actors={"Sender": frozenset({"__init__"}), "Receiver": frozenset({"__init__"})})
+    )
     def test_actor_interactions(self):
         @ray.remote
         class Sender:
@@ -388,16 +402,18 @@ class TestRayIntegration(TracerTestCase):
         token="tests.contrib.ray.test_ray.test_args_kwargs", ignores=RAY_SNAPSHOT_IGNORES, wait_for_num_traces=2
     )
     def test_args_kwargs(self):
+        # Workers are separate processes, so they need the setting in their own environment.
+        ARGS_KWARGS_ENV = {"env_vars": {"DD_TRACE_RAY_ARGS_KWARGS": "true"}}
         with override_config("ray", dict(trace_args_kwargs=True)):
 
-            @ray.remote
+            @ray.remote(runtime_env=ARGS_KWARGS_ENV)
             def add_one(x, y=1):
                 return x + y
 
             results = ray.get(add_one.remote(1, y=2))
             assert results == 3, f"Unexpected results: {results}"
 
-            @ray.remote
+            @ray.remote(runtime_env=ARGS_KWARGS_ENV)
             class Counter:
                 def __init__(self, **kwargs):
                     self.value = 0
