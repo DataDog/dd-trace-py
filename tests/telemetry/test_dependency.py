@@ -748,6 +748,20 @@ class TestTrackerNameNormalization:
         assert normalized in already_imported
         assert already_imported[normalized].name == "PyYAML"
 
+    def test_update_imported_dependencies_skips_the_resolved_library(self, monkeypatch):
+        from ddtrace.internal.telemetry import dependency_tracker
+        from ddtrace.internal.telemetry.inputs import Library
+
+        distributions = {"library": ("ddtrace-serverless", "1.0.0"), "yaml": ("PyYAML", "6.0")}
+        monkeypatch.setattr(dependency_tracker, "get_module_distribution_versions", distributions.__getitem__)
+        monkeypatch.setattr(dependency_tracker, "get_library", lambda: Library("DDTrace_Serverless", "1.0.0", "1.0.0"))
+
+        already_imported = {}
+        reported = dependency_tracker.update_imported_dependencies(already_imported, ["library", "yaml"])
+
+        assert [entry["name"] for entry in reported] == ["PyYAML"]
+        assert set(already_imported) == {"pyyaml"}
+
     def test_update_imported_dependencies_deduplicates_with_normalized_keys(self):
         """A second module mapping to the same dist (different casing) should not create a duplicate."""
         from unittest.mock import patch
