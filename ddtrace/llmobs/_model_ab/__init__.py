@@ -11,7 +11,6 @@ from ddtrace.llmobs._model_ab.apply import TAG_INELIGIBLE_REASON
 from ddtrace.llmobs._model_ab.apply import apply_assignment
 from ddtrace.llmobs._model_ab.apply import tag_assignment_error
 from ddtrace.llmobs._model_ab.apply import tag_eligibility
-from ddtrace.llmobs._model_ab.apply import tag_unsupported_codepath
 from ddtrace.llmobs._model_ab.call import acall_with_assignment
 from ddtrace.llmobs._model_ab.call import call_with_assignment
 from ddtrace.llmobs._model_ab.call import is_model_attributable_error
@@ -45,5 +44,4 @@ __all__ = [
     "resolve_subject",
     "tag_assignment_error",
     "tag_eligibility",
-    "tag_unsupported_codepath",
 ]

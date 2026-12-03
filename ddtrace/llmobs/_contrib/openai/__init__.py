@@ -11,9 +11,11 @@ from ddtrace.llmobs._contrib._subscribers import register
 from ddtrace.llmobs._contrib._subscribers import unregister
 from ddtrace.llmobs._integrations.openai import OpenAIIntegration
 from ddtrace.llmobs._integrations.openai_realtime import _RealtimeState
+from ddtrace.llmobs._llmobs import LLMObs
 from ddtrace.llmobs._model_ab import acall_with_assignment
 from ddtrace.llmobs._model_ab import call_with_assignment
-from ddtrace.llmobs._model_ab import tag_unsupported_codepath
+from ddtrace.llmobs._model_ab import tag_eligibility
+from ddtrace.llmobs._model_ab.eligibility import UNSUPPORTED_CODEPATH
 
 
 def _enabled_integration() -> Optional[OpenAIIntegration]:
@@ -38,13 +40,12 @@ def _on_request_send(event: LlmRequestSendEvent) -> None:
     if integration is None:
         return
     if event.span is None:
-        # Raw-response streams bypass tracing, so a swap could not be attributed; leave a span marking
-        # the call ineligible, or the cohort would silently drop out of the allocation.
-        span = integration.trace(event.operation_id, submit_to_llmobs=True, instance=event.instance)
-        try:
-            tag_unsupported_codepath(span, event.request_kwargs.get("model"), integration._get_model_provider(span))
-        finally:
-            span.finish()
+        # Raw-response streams are not traced here, so a swap could not be attributed. When an LLMObs span is
+        # active (a framework such as litellm traces the call), mark that span ineligible; with none, leave the
+        # call alone rather than add an empty LLM span to the trace.
+        active = LLMObs._instance._current_span() if LLMObs._instance is not None else None
+        if active is not None:
+            tag_eligibility(active, False, reason=UNSUPPORTED_CODEPATH)
         return
     wrap = acall_with_assignment if event.is_async else call_with_assignment
     event.invoke = functools.partial(wrap, event.span, event.request_kwargs)

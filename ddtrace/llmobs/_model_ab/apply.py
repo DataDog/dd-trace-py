@@ -61,16 +61,6 @@ def tag_eligibility(
         _annotate_llmobs_span_data(span, tags={key: value})
 
 
-def tag_unsupported_codepath(span: _LLMObsSpan, model: Optional[str], model_provider: str) -> None:
-    """Mark an LLM call on a path that bypasses tracing as ineligible, so the exclusion is visible.
-
-    The integration normally stamps the span kind at finish, which these paths never reach; without
-    it LLMObs drops the span event and the exclusion would vanish with it.
-    """
-    _annotate_llmobs_span_data(span, kind="llm", model_name=model, model_provider=model_provider)
-    tag_eligibility(span, False, reason=eligibility.UNSUPPORTED_CODEPATH)
-
-
 def apply_assignment(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Optional[Assignment]:
     """Swap ``kwargs["model"]`` for the assigned variant and tag the span.
 

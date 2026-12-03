@@ -350,27 +350,35 @@ class TestWireProof:
 
         assert_model_ab_tags(one_llm_span(test_spans), ASSIGNED_TAGS)
 
-    def test_raw_response_streaming_is_not_silently_excluded(self, captured, model_ab_enabled, llmobs, test_spans):
-        """This path must not drop out of the experiment without saying so.
+    def test_raw_response_streaming_is_marked_ineligible_on_the_active_span(
+        self, captured, model_ab_enabled, llmobs, test_spans
+    ):
+        """This path must not drop out of the experiment without saying so, where something can say it.
 
-        Raw-response streaming takes a shortcut around the tracing path. A cohort that silently
-        stops being overridden unbalances the allocation, which corrupts the experiment's results
-        just as surely as a wrong model would - so the call is either overridden, or it is marked
-        ineligible where the UI can see it.
+        Raw-response streaming takes a shortcut around the tracing path, so a swap there could not be
+        attributed and none is made. Frameworks such as litellm stream this way and trace the call
+        themselves, so the active LLMObs span is marked ineligible; adding a span of our own would
+        record each call twice.
         """
+        deliver(swap_flag())
+        with llmobs.workflow("agent") as workflow:
+            response = openai_raw_response_stream(captured, model=ORIGINAL)
+            list(response.parse())
+
+        assert captured.models == [ORIGINAL]
+        assert llm_spans(test_spans) == [], "raw-response streams must not add an LLM span"
+        tags = get_llmobs_tags(workflow) or {}
+        assert tags.get(TAG_INELIGIBLE_REASON) == "unsupported_codepath"
+        assert TAG_BASE_MODEL not in tags
+
+    def test_raw_response_streaming_outside_llmobs_adds_nothing(self, captured, model_ab_enabled, llmobs, test_spans):
+        """With no active LLMObs span there is nothing to mark, and main records no span for this path."""
         deliver(swap_flag())
         response = openai_raw_response_stream(captured, model=ORIGINAL)
         list(response.parse())
 
-        spans = llm_spans(test_spans)
-        if captured.models == [ORIGINAL]:
-            assert spans, "an un-overridden call must still produce a span marking it ineligible"
-            tags = get_llmobs_tags(spans[0]) or {}
-            assert TAG_BASE_MODEL not in tags
-            assert tags.get(TAG_INELIGIBLE_REASON)
-        else:
-            assert captured.models == [REPLACEMENT]
-            assert_model_ab_tags(spans[0], ASSIGNED_TAGS)
+        assert captured.models == [ORIGINAL]
+        assert llm_spans(test_spans) == []
 
 
 # ---------------------------------------------------------------------------
