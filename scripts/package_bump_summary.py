@@ -108,33 +108,47 @@ def is_prerelease(version: str) -> bool:
 # --- supported_versions.json -------------------------------------------------------------------------------------
 
 
-def tested_versions(content: Optional[str]) -> dict[tuple[str, str], set[str]]:
-    """Map (integration, library) to the set of versions tested on any runtime."""
-    tested: dict[tuple[str, str], set[str]] = defaultdict(set)
+def latest_tested(content: Optional[str]) -> dict[tuple[str, str], dict[str, str]]:
+    """Map (integration, library) to {python version: latest tested version}.
+
+    Comparing the latest version per Python version, rather than the union of tested versions, keeps a version
+    that is still tested as the minimum on some runtimes from hiding the version it was bumped from.
+    """
+    latest: dict[tuple[str, str], dict[str, str]] = defaultdict(dict)
     if not content:
-        return tested
+        return latest
     for entry in json.loads(content):
         key = (entry.get("integrationName", ""), entry.get("libraryName", ""))
         for version_entry in entry.get("versions", []):
-            tested[key].update(version_entry.get("tested", []))
-    return tested
+            tested = sort_versions(version_entry.get("tested", []))
+            if not tested:
+                continue
+            for python in version_entry.get("testedRuntimes", {}).get("python", []):
+                latest[key][python] = tested[-1]
+    return latest
 
 
 def integration_changes(base: str, new: str) -> list[dict]:
-    before = tested_versions(read_file(base, SUPPORTED_VERSIONS))
-    after = tested_versions(read_file(new, SUPPORTED_VERSIONS))
+    """One change per (integration, library, previous, new), with the Python versions it applies to."""
+    before = latest_tested(read_file(base, SUPPORTED_VERSIONS))
+    after = latest_tested(read_file(new, SUPPORTED_VERSIONS))
     changes = []
     for key in sorted(set(before) | set(after)):
-        removed = before.get(key, set()) - after.get(key, set())
-        added = after.get(key, set()) - before.get(key, set())
-        if removed or added:
+        old_by_python, new_by_python = before.get(key, {}), after.get(key, {})
+        groups: dict[tuple[Optional[str], Optional[str]], list[str]] = defaultdict(list)
+        for python in sort_versions(set(old_by_python) | set(new_by_python)):
+            old, current = old_by_python.get(python), new_by_python.get(python)
+            if old != current:
+                groups[(old, current)].append(python)
+        for (old, current), pythons in groups.items():
             changes.append(
                 {
                     "integration": key[0],
                     "package": key[1],
-                    "previous": sort_versions(removed),
-                    "new": sort_versions(added),
-                    "latest_tested": (sort_versions(after.get(key, set())) or [None])[-1],
+                    "python": pythons,
+                    "previous": [old] if old else [],
+                    "new": [current] if current else [],
+                    "latest_tested": (sort_versions(new_by_python.values()) or [None])[-1],
                 }
             )
     return changes
@@ -230,19 +244,25 @@ def render(
             [
                 safe(c["package"]),
                 safe(c["integration"]),
+                versions_cell(c["python"]),
                 versions_cell(c["previous"]),
                 versions_cell(c["new"]),
                 date_cell(releases.get(c["package"], {}), c["new"]),
             ]
             for c in integrations
         ]
-        lines += table(["Package", "Integration", "Previous", "New", "Published"], rows)
+        lines += table(["Package", "Integration", "Python", "Previous", "New", "Published"], rows)
     else:
         lines.append("No tested integration version changed.")
     lines.append("")
 
     cooldown_rows = []
+    seen = set()
     for change in integrations:
+        # A package bumped differently on several Python versions has one row per group, but one cooldown entry.
+        if (change["integration"], change["package"]) in seen:
+            continue
+        seen.add((change["integration"], change["package"]))
         latest, package_releases = change["latest_tested"], releases.get(change["package"], {})
         if not latest:
             continue
