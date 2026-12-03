@@ -46,6 +46,7 @@ from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name  # noq
 from ddtrace.contrib.internal.trace_utils_base import _set_url_tag  # noqa:F401
 from ddtrace.contrib.internal.trace_utils_base import _store_security_testing_headers  # noqa:F401
 from ddtrace.contrib.internal.trace_utils_base import set_user  # noqa:F401
+from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal.compat import ensure_text
 from ddtrace.internal.constants import _WEB_REQUEST_STARTING_DISPATCHED
@@ -221,6 +222,22 @@ def _convert_to_string(attr):
         else:
             return ensure_text(attr)
     return attr
+
+
+def _normalize_db_tags(db_tags: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """Copy connection tags into the form they take on the span.
+
+    Database events apply their tags as raw span attributes, which skips the int conversion
+    Span.set_tag does for the target port, so it is converted here once per connection.
+    """
+    tags = dict(db_tags) if db_tags else {}
+    port = tags.get(net.TARGET_PORT)
+    if port is not None and type(port) is not int:
+        try:
+            tags[net.TARGET_PORT] = int(port)
+        except (ValueError, TypeError):
+            pass
+    return tags
 
 
 def check_module_path(module, attr_path):
