@@ -37,6 +37,48 @@ names_sorted(const Table& table)
     return true;
 }
 
+// Memory collector sample kinds whose stack truncation we track. The order
+// matches the names returned by frame_collector_name() and the Python telemetry code.
+enum class FrameCollector : std::uint8_t
+{
+    alloc = 0,
+    heap,
+    count_,
+};
+
+inline constexpr std::size_t kFrameCollectorCount = static_cast<std::size_t>(FrameCollector::count_);
+
+const char*
+frame_collector_name(FrameCollector collector);
+
+// Upper edges (inclusive) of the stack depth buckets. A last bucket holds
+// everything deeper than the final edge. 599 is the deepest stack the
+// backend accepts, so the buckets show what share each candidate limit covers.
+inline constexpr std::size_t kFrameDepthBucketEdges[] = { 64, 128, 256, 599 };
+inline constexpr std::size_t kFrameDepthBucketCount =
+  sizeof(kFrameDepthBucketEdges) / sizeof(kFrameDepthBucketEdges[0]) + 1;
+
+// Per-collector stack truncation counters for one profile.
+// "Depth" is kept frames plus omitted frames.
+struct FrameTruncationStats
+{
+    unsigned int max_frames = 0;
+    std::size_t samples = 0;
+    std::size_t samples_truncated = 0;
+    std::size_t frames_dropped = 0;
+    std::size_t max_depth = 0;
+    std::size_t depth_buckets[kFrameDepthBucketCount] = {};
+
+    void record(std::size_t kept_frames, std::size_t dropped_frames, unsigned int sample_max_frames);
+};
+
+// What Python reads after each upload to emit telemetry.
+struct FrameStats
+{
+    FrameTruncationStats collectors[kFrameCollectorCount] = {};
+    std::uint64_t memalloc_walk_ns = 0;
+};
+
 /*
 ProfilerStats holds statistics around Profiling to be sent along
 with the actual Profiles.
@@ -199,6 +241,10 @@ class ProfilerStats
     // cycle during the current profile period (see set_asyncio_task_count).
     std::optional<size_t> asyncio_task_count;
 
+    // Stack truncation counters for alloc and heap samples, plus the time memalloc spent walking stacks.
+    // Nested JSON and per-collector recording, so it stays a named field rather than a table row.
+    FrameStats frame_stats{};
+
   public:
     ProfilerStats() = default;
     ~ProfilerStats() = default;
@@ -243,6 +289,13 @@ class ProfilerStats
     void set_asyncio_loop_tracked(bool tracked);
 
     void set_asyncio_task_count(size_t count);
+
+    void record_frame_truncation(FrameCollector collector,
+                                 size_t kept_frames,
+                                 size_t dropped_frames,
+                                 unsigned int max_frames);
+    void add_memalloc_walk_ns(uint64_t walk_ns);
+    const FrameStats& get_frame_stats() const;
 
     // Returns a JSON string containing relevant Profiler Stats to be included
     // in the libdatadog payload.
