@@ -473,6 +473,7 @@ memalloc_heap_track_invokes_cpython(uint16_t max_nframe, void* ptr, size_t size,
         try {
             heap_tracker_t::instance->add_sample_no_cpython(ptr, std::move(tb));
         } catch (...) {
+            return;
         }
 #endif // defined(NDEBUG) && !defined(DONT_COMPILE_ABSEIL)
     }
