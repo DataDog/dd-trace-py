@@ -147,25 +147,36 @@ def _build_tags(query, instance, integration_name):
     return ret
 
 
-def _get_cluster_pipeline_command_stack(instance: object) -> list:
-    """Get the command stack from a ClusterPipeline, handling redis-py version differences.
+def _make_cluster_pipeline_accessor(is_async: bool = False) -> callable:
+    """Return a function that reads the command stack from a ClusterPipeline.
 
-    redis-py <8.x stored commands in instance.command_stack / instance._command_stack.
-    redis-py >=8.x stores them in instance._execution_strategy._command_queue.
+    The sync and async ClusterPipeline implementations switched to the
+    _execution_strategy pattern at different versions:
+      - sync:  >=6.1 uses _execution_strategy._command_queue, <6.1 uses command_stack
+      - async: >=6.2 uses _execution_strategy._command_queue, <6.2 uses _command_stack
+
+    Resolved once at patch time so the hot path is a single attribute lookup.
     """
-    for attr in ("command_stack", "_command_stack"):
-        stack = getattr(instance, attr, None)
-        if stack:
-            return stack
+    import redis as _redis
 
-    # redis-py >=8.x: commands are in the execution strategy's _command_queue
-    strategy = getattr(instance, "_execution_strategy", None)
-    if strategy is not None:
-        queue = getattr(strategy, "_command_queue", None)
-        if queue:
-            return queue
+    strategy_version = (6, 2) if is_async else (6, 1)
 
-    return []
+    if _redis.VERSION >= strategy_version:
+
+        def _get_commands(instance: object) -> list:
+            return instance._execution_strategy._command_queue  # type: ignore[attr-defined]
+
+    elif is_async:
+
+        def _get_commands(instance: object) -> list:
+            return instance._command_stack  # type: ignore[attr-defined]
+
+    else:
+
+        def _get_commands(instance: object) -> list:
+            return instance.command_stack  # type: ignore[attr-defined]
+
+    return _get_commands
 
 
 @contextmanager
@@ -184,7 +195,7 @@ def _instrument_redis_execute_pipeline(config_integration, cmds, instance):
         tags=_build_tags(cmd_string, instance, config_integration.integration_name),
         integration_config=config_integration,
     ) as ctx:
-        core.dispatch("redis.execute_pipeline", (ctx, config_integration, None, instance, cmd_string))
+        core.dispatch("redis.execute_pipeline", (ctx, config_integration, len(cmds), instance, cmd_string))
         yield span_from_context(ctx)
 
 

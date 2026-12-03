@@ -156,13 +156,14 @@ async def test_pipeline(traced_redis_cluster):
 @pytest.mark.skipif(PYTHON_VERSION_INFO >= (3, 14), reason="fails under Python 3.14")
 @pytest.mark.snapshot(
     wait_for_num_traces=1,
+    variants={
+        "redis8": redis.VERSION >= (8,),
+        "": redis.VERSION < (8,),
+    },
     ignores=[
-        # Cluster connection tags are version-dependent and contain dynamic values
-        # (container IPs, ports).
+        # Cluster node IPs are dynamic across environments
         "meta.out.host",
         "meta.server.address",
-        "metrics.network.destination.port",
-        "metrics.out.redis_db",
     ],
 )
 @pytest.mark.asyncio

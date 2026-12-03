@@ -961,26 +961,13 @@ def _on_redis_command_post(ctx: core.ExecutionContext, rowcount):
 
 def _on_redis_execute_pipeline(ctx: core.ExecutionContext, config_integration, args, instance, query):
     span = span_from_context(ctx)
-    if args is not None:
-        # PERF: avoid extra overhead from checks in Span.set_metric
+    if isinstance(args, int):
+        # Pipeline path: args is the pre-computed command count
+        if args:
+            span._set_attribute(redisx.PIPELINE_LEN, args)
+    elif args is not None:
+        # Single-command path: args is the command args tuple
         span._set_attribute(redisx.ARGS_LEN, len(args))
-    else:
-        pipeline_len = 0
-        for attr in ("command_stack", "_command_stack"):
-            stack = getattr(instance, attr, None)
-            if stack:
-                pipeline_len = len(stack)
-                break
-        # redis-py >=8.x stores commands in _execution_strategy._command_queue
-        if not pipeline_len:
-            strategy = getattr(instance, "_execution_strategy", None)
-            if strategy is not None:
-                queue = getattr(strategy, "_command_queue", None)
-                if queue:
-                    pipeline_len = len(queue)
-        if pipeline_len:
-            # PERF: avoid extra overhead from checks in Span.set_metric
-            span._set_attribute(redisx.PIPELINE_LEN, pipeline_len)
 
 
 def _on_valkey_command_post(ctx: core.ExecutionContext, rowcount):
