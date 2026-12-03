@@ -4,7 +4,7 @@ from typing import Callable
 
 from ddtrace import config
 from ddtrace.internal import core
-from ddtrace.internal.core.database import DbQueryEvent
+from ddtrace.internal.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value

@@ -14,10 +14,10 @@ from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
-from ddtrace.internal.core.database import DatabaseQueryAdapter
-from ddtrace.internal.core.database import DatabaseQueryPrepareEvent
-from ddtrace.internal.core.database import DbQueryEvent
-from ddtrace.internal.core.database import configure_database
+from ddtrace.internal.database import DatabaseQueryAdapter
+from ddtrace.internal.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.database import DbQueryEvent
+from ddtrace.internal.database import configure_database
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name

@@ -14,7 +14,7 @@ from ddtrace.contrib.internal.aiopg.patch import unpatch
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.constants import _SERVICE_SOURCE
-from ddtrace.internal.core.database import DbQueryEvent
+from ddtrace.internal.database import DbQueryEvent
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from ddtrace.internal.utils.version import parse_version
 from tests.contrib import shared_tests_async

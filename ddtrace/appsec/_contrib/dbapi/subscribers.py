@@ -5,8 +5,8 @@ from ddtrace.appsec._ddwaf import DDWafSqlTokenizer
 from ddtrace.appsec._rasp import _must_block
 from ddtrace.appsec._rasp import get_rasp_capability
 from ddtrace.internal._exceptions import BlockingException
-from ddtrace.internal.core.database import DbQueryEvent
 from ddtrace.internal.core.subscriber import Subscriber
+from ddtrace.internal.database import DbQueryEvent
 
 
 _SPAN_NAME_PREFIX_TO_SQL_TOKENIZER: dict[str, DDWafSqlTokenizer] = {

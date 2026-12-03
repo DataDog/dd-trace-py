@@ -15,9 +15,9 @@ from ddtrace.contrib.internal.psycopg.extensions import _patch_extensions
 from ddtrace.contrib.internal.psycopg.extensions import _unpatch_extensions
 from ddtrace.contrib.internal.psycopg.extensions import get_psycopg2_extensions
 from ddtrace.internal import integration_hooks
-from ddtrace.internal.core.database import DatabaseQueryAdapter
-from ddtrace.internal.core.database import configure_database
-from ddtrace.internal.core.database import prepend_query_comment as _default_sql_injector
+from ddtrace.internal.database import DatabaseQueryAdapter
+from ddtrace.internal.database import configure_database
+from ddtrace.internal.database import prepend_query_comment as _default_sql_injector
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env

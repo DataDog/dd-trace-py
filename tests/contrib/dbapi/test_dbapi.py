@@ -9,8 +9,8 @@ from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
-from ddtrace.internal.core.database import DatabaseQueryAdapter
-from ddtrace.internal.core.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.database import DatabaseQueryAdapter
+from ddtrace.internal.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.span_bus import find_span_on_context

@@ -18,7 +18,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.ext import db
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
-from ddtrace.internal.core.database import DbQueryEvent
+from ddtrace.internal.database import DbQueryEvent
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.trace import tracer
 
