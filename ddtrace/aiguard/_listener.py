@@ -35,6 +35,9 @@ from ddtrace.aiguard.integrations._langchain import _langchain_stream_started
 from ddtrace.aiguard.integrations._langchain import _langchain_unpatch
 from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_call_tool_before
 from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_invoke_tool_before
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_to_function_tool_after
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_run_before
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_run_finally
 from ddtrace.aiguard.integrations._openai_chat import _openai_chat_completion_after
 from ddtrace.aiguard.integrations._openai_chat import _openai_chat_completion_before
 from ddtrace.aiguard.integrations._openai_chat_streaming import reconstruct_openai_chat
@@ -142,6 +145,10 @@ def _openai_agents_listen(client: AIGuardClient) -> None:
         return
     core.on("openai_agents.mcp.invoke_tool.before", partial(_openai_agents_mcp_invoke_tool_before, client))
     core.on("openai_agents.mcp.call_tool.before", partial(_openai_agents_mcp_call_tool_before, client))
+    # The MCP tools of each run, so the OpenAI listeners check their calls with the model response.
+    core.on("openai_agents.run.before", _openai_agents_run_before)
+    core.on("openai_agents.run.finally", _openai_agents_run_finally)
+    core.on("openai_agents.mcp.to_function_tool.after", _openai_agents_mcp_to_function_tool_after)
 
 
 def _with_listed_tools(kwargs: dict[str, Any]) -> dict[str, Any]:
