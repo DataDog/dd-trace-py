@@ -30,6 +30,7 @@ from ddtrace.internal.rate_limiter import RateLimiter
 from ddtrace.internal.sampling import SpanSamplingRule
 from ddtrace.internal.sampling import get_span_sampling_rules
 from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless._microvm_lifecycle import sends_paused
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.standalone import standalone_config
@@ -703,6 +704,11 @@ class SpanAggregator(SpanProcessor):
         # A signal can interrupt a manual flush while another thread owns the retirement and
         # waits for this exporter lock. Leave cleanup pending so the flush can resume.
         if isinstance(retired_writer.writer, NativeWriter) and retired_writer.writer._exporter_lock._is_owned():  # type: ignore[attr-defined]
+            return
+        # While paused, a flush and a stop send nothing, so finishing now would only forget the writer with
+        # its buffered pre-snapshot spans. Keep it listed: the /run refresh drops its buffer, and shutdown
+        # stops it.
+        if sends_paused():
             return
         # Coordinate shutdown with the configuring thread without holding the identity lock across I/O.
         deadline = None if timeout is None else Time.monotonic() + max(timeout, 0)

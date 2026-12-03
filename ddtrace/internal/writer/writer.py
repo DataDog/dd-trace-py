@@ -1056,10 +1056,11 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
                 return
             exporter = getattr(self, "_exporter", None)
             if exporter is not None and not getattr(self, "_exporter_dropped", False):
-                if self._discarded_by_refresh:
-                    # The refresh's nonblocking drop can lose the lock to a non-send holder (e.g. a test
-                    # session token swap) that never retries. Shutting down would flush the old stats now;
-                    # the /run restore already dropped the exporter's native workers without a flush.
+                if self._discarded_by_refresh or sends_paused():
+                    # Shutting down would flush stats from before the snapshot. While paused, the /run
+                    # restore drops the exporter's native workers without a flush. After a refresh, it
+                    # already did, but its nonblocking drop can lose the lock to a non-send holder (e.g. a
+                    # test session token swap) that never retries.
                     self._drop_exporter()
                 else:
                     self._shutdown_exporter(exporter)
@@ -1943,8 +1944,11 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
         A forked child skips the shutdown. libdatadog already dropped the worker there, so the shutdown
         would report AlreadyStopped, and the flush it starts first would re-send spans that belong to
         the parent.
+
+        While paused the shutdown is skipped too: it flushes data from before the snapshot and waits
+        on the paused worker. The /run restore drops the paused worker.
         """
-        if os.getpid() != self._pid:
+        if os.getpid() != self._pid or sends_paused():
             return
         try:
             buffer.shutdown(3_000_000_000)

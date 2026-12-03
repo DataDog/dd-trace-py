@@ -211,10 +211,11 @@ class RuntimeWorker(periodic.PeriodicService):
         self._collectors_runtime_id: str = get_runtime_id()
         self._runtime_metrics: RuntimeMetrics = RuntimeMetrics()
         # A MicroVM /run transition rotates the runtime ID mid-process without a fork, so MicroVMs
-        # tagging runtime-id re-read their platform tags on every flush and reseed the collector
-        # baselines, which would otherwise report activity from before the snapshot under the new ID.
-        # Everyone else keeps a single identity for their lifetime and keeps the cached tags.
-        self._identity_refresh_enabled = in_aws_lambda_microvm() and config._runtime_metrics_runtime_id_enabled
+        # reseed the collector baselines, which would otherwise report activity from before the
+        # snapshot in the clone's first interval. MicroVMs tagging runtime-id also re-read their
+        # platform tags on every flush. Everyone else keeps a single identity for their lifetime
+        # and keeps the cached tags.
+        self._identity_refresh_enabled = in_aws_lambda_microvm()
         if self._identity_refresh_enabled:
             on_runtime_identity_refresh(self._reset_collectors)
             forksafe.register(self._on_fork)
@@ -317,8 +318,9 @@ class RuntimeWorker(periodic.PeriodicService):
                 except Exception:
                     log.debug("Failed to reset the runtime metric collectors", exc_info=True)
                 return
-            # PlatformTagsV2 reads the current runtime ID, which a MicroVM /run refresh rotates.
-            self._platform_tags = self._collect_platform_tags()
+            if config._runtime_metrics_runtime_id_enabled:
+                # PlatformTagsV2 reads the current runtime ID, which a MicroVM /run refresh rotates.
+                self._platform_tags = self._collect_platform_tags()
         self._flush_unlocked(self._runtime_metrics)
 
     def _flush_unlocked(self, runtime_metrics: Iterable[tuple[str, MetricValue]]) -> None:

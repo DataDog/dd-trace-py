@@ -299,7 +299,7 @@ def test_non_microvm_refresh_and_flush_leave_collectors_alone():
     env={"AWS_LAMBDA_MICROVM_IMAGE_ARN": "arn:test", "DD_RUNTIME_METRICS_RUNTIME_ID_ENABLED": "false"},
     err=None,
 )
-def test_microvm_without_runtime_id_tag_leaves_collectors_alone():
+def test_microvm_without_runtime_id_tag_reseeds_collectors_and_keeps_platform_tags():
     from unittest import mock
 
     from ddtrace.internal import runtime
@@ -307,14 +307,16 @@ def test_microvm_without_runtime_id_tag_leaves_collectors_alone():
 
     worker = RuntimeWorker()
     try:
-        assert not worker._identity_refresh_enabled
+        assert worker._identity_refresh_enabled
         with (
             mock.patch.object(worker._runtime_metrics, "reset") as reset,
             mock.patch.object(worker, "_flush_unlocked") as flush_unlocked,
+            mock.patch.object(worker, "_collect_platform_tags") as collect_platform_tags,
         ):
             runtime.refresh_identity()
             worker.flush()
-        reset.assert_not_called()
+        reset.assert_called_once_with()
+        collect_platform_tags.assert_not_called()
         flush_unlocked.assert_called_once_with(worker._runtime_metrics)
     finally:
         worker._runtime_metrics.stop()

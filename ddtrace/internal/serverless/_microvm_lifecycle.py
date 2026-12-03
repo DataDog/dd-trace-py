@@ -16,6 +16,7 @@ forked during /run, after the snapshot, is unique to its clone.
 
 import enum
 import logging
+import os
 import typing as t
 
 from ddtrace.internal import forksafe
@@ -41,6 +42,11 @@ class LifecycleState(enum.Enum):
 
 
 _state = LifecycleState.RUNNING
+# The process that paused. A child made by a native-only fork inherits PAUSED but no Python hook
+# runs there to clear it, so sends_paused() compares this with the current pid.
+_paused_pid = 0
+# Whether _pause() ran to the end. A pause that failed halfway is run again by the next /ready.
+_pause_complete = False
 # The runtime /ready paused, which /run resumes. None when it was never created or was inherited
 # through a fork and not rebuilt yet.
 _paused_runtime: t.Optional[NativeRuntime] = None
@@ -50,7 +56,7 @@ _before_restore: list[t.Callable[[], None]] = []
 
 def sends_paused() -> bool:
     """Return True while flush, shutdown and atexit paths must not send."""
-    return _state is LifecycleState.PAUSED
+    return _state is LifecycleState.PAUSED and os.getpid() == _paused_pid
 
 
 def on_before_restore(callback: t.Callable[[], None]) -> None:
@@ -61,22 +67,27 @@ def on_before_restore(callback: t.Callable[[], None]) -> None:
 
 def maybe_pause_for_snapshot(method: t.Optional[str], path: t.Optional[str]) -> None:
     """Pause ddtrace if this request is the AWS Lambda MicroVM /ready hook."""
-    if _state is not LifecycleState.RUNNING:
+    if _state is LifecycleState.RESTORED:
         return
     if method != MICROVM_READY_HOOK_METHOD or path != MICROVM_READY_HOOK_PATH:
         return
     if not in_aws_lambda_microvm():
         return
+    # A concurrent /ready waits here for the first one to finish pausing, because the platform
+    # snapshots as soon as any /ready returns. A pause that failed halfway runs again.
     with _lock:
-        if _state is LifecycleState.RUNNING:
-            _pause()
+        if _state is LifecycleState.RUNNING or (_state is LifecycleState.PAUSED and not _pause_complete):
+            # A failed pause must not fail the readiness request. /run resumes whatever was paused.
+            _call("pausing", _pause)
 
 
 def _pause() -> None:
-    global _state, _paused_runtime
+    global _state, _paused_pid, _pause_complete, _paused_runtime
 
     # Close the gate first, so a thread that is about to flush sends nothing.
     _state = LifecycleState.PAUSED
+    _paused_pid = os.getpid()
+    _pause_complete = False
     # A fork while paused must not restart the threads in the parent, or the snapshot would hold
     # running senders again. Held before the threads stop, so a fork on another thread in between
     # cannot restart them.
@@ -87,15 +98,18 @@ def _pause() -> None:
     # Do not create the runtime just to pause it. An inherited runtime that is not rebuilt yet has
     # no running workers.
     if get_native_runtime.cache_info().currsize == 0:
+        _pause_complete = True
         return
     runtime = get_native_runtime()
     if runtime.restart_pending():
+        _pause_complete = True
         return
     # Held and recorded before pausing, so a fork cannot restart the workers in between, and /run
     # resumes the runtime even if the pause fails halfway.
     runtime.hold_for_snapshot()
     _paused_runtime = runtime
     runtime.before_fork()
+    _pause_complete = True
 
 
 def _call(what: str, call: t.Callable[[], None]) -> None:
@@ -160,10 +174,11 @@ def _resume_after_fork_in_child() -> None:
     /ready and the snapshot is captured running in it, and every clone then holds a copy with the
     same runtime ID. A child forked during /run, after the snapshot, is unique to its clone.
     """
-    global _state, _paused_runtime
+    global _state, _pause_complete, _paused_runtime
 
     if _state is LifecycleState.PAUSED:
         _state = LifecycleState.RUNNING
+        _pause_complete = False
         if _paused_runtime is not None:
             # The native child handler clears the hold too, but a Python-managed fork can skip it.
             _paused_runtime.release_snapshot_hold()
