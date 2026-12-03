@@ -5,15 +5,78 @@ import os
 from typing import Any
 from typing import Optional
 
+from ddtrace.internal import core
+from ddtrace.internal import forksafe
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.security._constants import STACK_TRACE
 from ddtrace.internal.security._context import get_entry_span
+from ddtrace.internal.security._span_map import WeakSpanMap
 from ddtrace.internal.settings.asm import config as asm_config
+from ddtrace.internal.span_processor import SpanProcessor
 
 
 _INTERNAL_FRAMES = tuple(
     os.path.sep + "ddtrace" + os.path.sep + sub + os.path.sep for sub in ("contrib", "internal", "appsec")
 ) + (os.path.sep + "wrapt" + os.path.sep,)
+
+_pending_stacks: WeakSpanMap[dict[str, list[dict[str, Any]]]] = WeakSpanMap()
+_processor_lock = forksafe.Lock()
+_processor: Optional["StackTraceSpanProcessor"] = None
+_active_producers = 0
+
+
+class StackTraceSpanProcessor(SpanProcessor[SpanData]):
+    # Run after product processors (default _order = 0) so stack traces reported
+    # during on_span_finish are included in the single _dd.stack write.
+    _order = 100
+
+    def on_span_start(self, span: SpanData) -> None:
+        pass
+
+    def on_span_finish(self, span: SpanData) -> None:
+        flush_stack_traces(span)
+
+
+def flush_stack_traces(span: SpanData) -> None:
+    """Commit any buffered stack traces for span to _dd.stack in a single write."""
+    traces = _pending_stacks.pop(span)
+    if traces:
+        span._set_struct_tag(STACK_TRACE.TAG, traces)
+
+
+def discard_stack_traces(span: SpanData) -> None:
+    """Drop buffered stack traces for a discarded span without writing to it."""
+    _pending_stacks.pop(span)
+
+
+def _register_processor_locked() -> None:
+    global _processor
+    if _processor is None:
+        processor = StackTraceSpanProcessor()
+        processor.register()
+        core.on("trace.span_discard", discard_stack_traces)
+        _processor = processor
+
+
+def enable_stack_traces() -> None:
+    """Acquire the shared stack-trace processor for a producing security product."""
+    global _active_producers
+    with _processor_lock:
+        _active_producers += 1
+        _register_processor_locked()
+
+
+def disable_stack_traces() -> None:
+    """Release the shared stack-trace processor when a producing product disables."""
+    global _processor, _active_producers
+    with _processor_lock:
+        if _active_producers > 0:
+            _active_producers -= 1
+        if _active_producers == 0 and _processor is not None:
+            _processor.unregister()
+            core.reset_listeners("trace.span_discard", discard_stack_traces)
+            _pending_stacks.clear()
+            _processor = None
 
 
 def report_stack(
@@ -43,12 +106,16 @@ def report_stack(
 
     if span is None or stack_id is None:
         return False
-    appsec_traces = span._get_struct_tag(STACK_TRACE.TAG) or {}
-    current_list = appsec_traces.get(namespace, [])
-    total_length = len(current_list)
 
-    # Do not report more than the maximum number of stack traces
-    if asm_config._ep_max_stack_traces and total_length >= asm_config._ep_max_stack_traces:
+    max_traces = asm_config._ep_max_stack_traces
+    # Avoid capturing the Python stack when this span/namespace is already at its limit
+    # or the pending map is at capacity for a new span.
+    if (
+        max_traces
+        and _pending_stacks.read(span, lambda traces: len(traces.get(namespace, ())) if traces else 0) >= max_traces
+    ):
+        return False
+    if _pending_stacks.is_full_for(span):
         return False
 
     stack = inspect.stack(0)
@@ -90,7 +157,16 @@ def report_stack(
         for i in iterator
     ]
     res["frames"] = frames
-    current_list.append(res)
-    appsec_traces[namespace] = current_list
-    span._set_struct_tag(STACK_TRACE.TAG, appsec_traces)
-    return True
+
+    def _append(appsec_traces: dict[str, list[dict[str, Any]]]) -> bool:
+        current_list = appsec_traces.get(namespace)
+        if current_list is None:
+            current_list = []
+            appsec_traces[namespace] = current_list
+        if max_traces and len(current_list) >= max_traces:
+            return False
+        current_list.append(res)
+        return True
+
+    recorded = _pending_stacks.mutate(span, dict, _append)
+    return bool(recorded)

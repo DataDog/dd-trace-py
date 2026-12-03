@@ -4,11 +4,13 @@ from typing import Generic
 from typing import Optional
 from typing import TypeVar
 
+from ddtrace.internal import forksafe
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._native import SpanData
 
 
 log = get_logger(__name__)
+_processors_lock = forksafe.Lock()
 
 
 # Contravariant so the tracer's own processors can narrow the span type to Span while product processors, which
@@ -24,6 +26,9 @@ class SpanProcessor(Generic[SpanT], metaclass=abc.ABCMeta):
     """
 
     __processors__: list["SpanProcessor[Any]"] = []
+    # Lower values run first. Processors that commit state accumulated by other
+    # processors set a higher value so registration order does not matter.
+    _order: int = 0
 
     def __init__(self) -> None:
         """Default post initializer which logs the representation of the
@@ -61,11 +66,26 @@ class SpanProcessor(Generic[SpanT], metaclass=abc.ABCMeta):
 
     def register(self) -> None:
         """Register the processor with the global list of processors."""
-        SpanProcessor.__processors__.append(self)
+        with _processors_lock:
+            processors = SpanProcessor.__processors__
+            if any(p is self for p in processors):
+                return
+            # Replace the list rather than sorting in place: CPython clears a list's
+            # length during list.sort(), which would race with concurrent span iteration.
+            SpanProcessor.__processors__ = sorted(
+                [*processors, self],
+                key=lambda p: p._order,
+            )
 
     def unregister(self) -> None:
         """Unregister the processor from the global list of processors."""
-        try:
-            SpanProcessor.__processors__.remove(self)
-        except ValueError:
+        found = False
+        with _processors_lock:
+            processors = SpanProcessor.__processors__
+            for idx, p in enumerate(processors):
+                if p is self:
+                    SpanProcessor.__processors__ = processors[:idx] + processors[idx + 1 :]
+                    found = True
+                    break
+        if not found:
             log.warning("Span processor %r not registered", self)

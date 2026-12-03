@@ -8,6 +8,8 @@ from ddtrace.internal import core
 from ddtrace.internal.inferred_spans import is_inferred_span
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._native import SpanData
+from ddtrace.internal.security.stack_traces import disable_stack_traces
+from ddtrace.internal.security.stack_traces import enable_stack_traces
 from ddtrace.internal.span_processor import SpanProcessor
 
 from ._iast_env import _get_iast_env
@@ -29,6 +31,7 @@ class AppSecIastSpanProcessor(SpanProcessor[SpanData]):
         if cls._instance is None:
             instance = cls._instance = cls()
             instance.register()
+            enable_stack_traces()
             core.on("trace.span_discard", instance.on_span_discard)
 
     @classmethod
@@ -37,6 +40,7 @@ class AppSecIastSpanProcessor(SpanProcessor[SpanData]):
         if cls._instance is not None:
             cls._instance.unregister()
             core.reset_listeners("trace.span_discard", cls._instance.on_span_discard)
+            disable_stack_traces()
             cls._instance = None
 
     def __post_init__(self) -> None:

@@ -35,6 +35,8 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.rate_limiter import RateLimiter
 from ddtrace.internal.remoteconfig import PayloadType
+from ddtrace.internal.security.stack_traces import disable_stack_traces
+from ddtrace.internal.security.stack_traces import enable_stack_traces
 from ddtrace.internal.security.stack_traces import report_stack
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings.asm import config as asm_config
@@ -98,12 +100,17 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         if cls._instance is None:
             instance = cls._instance = cls()
             instance.register()
+            enable_stack_traces()
+            core.on("trace.span_discard", _asm_request_context.discard_waf_triggers)
 
     @classmethod
     def disable(cls) -> None:
         """Disable the AppSec span processor."""
         if cls._instance is not None:
             cls._instance.unregister()
+            core.reset_listeners("trace.span_discard", _asm_request_context.discard_waf_triggers)
+            _asm_request_context.clear_pending_waf_triggers()
+            disable_stack_traces()
             cls._instance = None
 
     @property
@@ -373,6 +380,8 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                     int_previous = -128
                 entry_span._set_attribute(error_tag, str(max(int_previous, waf_results.return_code)))
 
+        report_span = _asm_request_context.get_reporting_span(entry_span)
+
         blocked = {}
         for action, parameters in waf_results.actions.items():
             if action == WAF_ACTIONS.BLOCK_ACTION:
@@ -382,11 +391,11 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                 blocked[WAF_ACTIONS.TYPE] = "none"
             elif action == WAF_ACTIONS.STACK_ACTION:
                 stack_trace_id = parameters["stack_id"]
-                report_stack(
-                    "exploit detected", entry_span, crop_trace, stack_id=stack_trace_id, namespace=STACK_TRACE.RASP
-                )
-                for rule in waf_results.data:
-                    rule[EXPLOIT_PREVENTION.STACK_TRACE_ID] = stack_trace_id
+                if report_stack(
+                    "exploit detected", report_span, crop_trace, stack_id=stack_trace_id, namespace=STACK_TRACE.RASP
+                ):
+                    for rule in waf_results.data:
+                        rule[EXPLOIT_PREVENTION.STACK_TRACE_ID] = stack_trace_id
 
         # Trace tagging
         for key, value in waf_results.meta_tags.items():
@@ -415,21 +424,21 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         if waf_results.data:
             _asm_request_context.store_waf_results_data(waf_results.data)
             if blocked:
-                entry_span._set_attribute(APPSEC.BLOCKED, "true")
+                report_span._set_attribute(APPSEC.BLOCKED, "true")
 
             # Partial DDAS-011-00
-            entry_span._set_attribute(APPSEC.EVENT, "true")
+            report_span._set_attribute(APPSEC.EVENT, "true")
 
             remote_ip = _asm_request_context.get_waf_address(SPAN_DATA_NAMES.REQUEST_HTTP_IP)
             if remote_ip:
                 # Note that if the ip collection is disabled by the env var
                 # DD_TRACE_CLIENT_IP_HEADER_DISABLED actor.ip won't be sent
-                entry_span._set_attribute("actor.ip", remote_ip)
+                report_span._set_attribute("actor.ip", remote_ip)
 
             # Right now, we overwrite any value that could be already there. We need to reconsider when ASM/AppSec's
             # specs are updated.
-            if entry_span._get_str_attribute(_ORIGIN_KEY) is None:
-                entry_span._set_attribute(_ORIGIN_KEY, APPSEC.ORIGIN_VALUE)
+            if report_span._get_str_attribute(_ORIGIN_KEY) is None:
+                report_span._set_attribute(_ORIGIN_KEY, APPSEC.ORIGIN_VALUE)
 
         if waf_results.keep and allowed:
             _asm_manual_keep(entry_span)
@@ -440,17 +449,13 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         return address in self._addresses_to_keep
 
     def on_span_finish(self, span: SpanData) -> None:
-        if not isinstance(self._ddwaf, DDWaf):
-            return
-        if span.span_type not in asm_config._asm_processed_span_types:
-            return
-
-        asm_context = _asm_request_context.get_active_asm_context()
-        if asm_context is None or asm_context.span is not span:
-            return
-
-        _asm_request_context.call_waf_callback_no_instrumentation()
-        _asm_request_context.end_context(span)
+        overflow_triggers = None
+        if isinstance(self._ddwaf, DDWaf) and span.span_type in asm_config._asm_processed_span_types:
+            asm_context = _asm_request_context.get_active_asm_context()
+            if asm_context is not None and asm_context.span is span:
+                _asm_request_context.call_waf_callback_no_instrumentation()
+                overflow_triggers = _asm_request_context.end_context(span)
+        _asm_request_context.commit_waf_triggers(span, extra=overflow_triggers)
 
     @classmethod
     def _reset(cls) -> None:

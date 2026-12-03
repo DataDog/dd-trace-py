@@ -1,5 +1,6 @@
 """Backend-provided extra_tags and extra_metastruct from the evaluate response land on the ai_guard span."""
 
+from copy import deepcopy
 from unittest.mock import patch
 
 import pytest
@@ -358,3 +359,32 @@ def test_extra_tags_failure_inside_apply_does_not_fail_evaluation(mock_execute_r
 
     assert ai_guard_client.evaluate(PROMPT)["action"] == "ALLOW"
     assert find_ai_guard_span(test_spans).error == 0
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_meta_struct_is_committed_once_without_post_set_mutation(mock_execute_request, ai_guard_client, test_spans):
+    response = mock_evaluate_response("DENY")
+    attrs = response.get_json.return_value["data"]["attributes"]
+    attrs["tags"] = ["prompt_injection"]
+    attrs["sds_findings"] = [{"id": "rule-1"}]
+    attrs["tag_probs"] = {"prompt_injection": 0.99}
+    attrs["extra_metastruct"] = [{"key": "custom", "value": "val"}]
+    mock_execute_request.return_value = response
+
+    snapshots: list[dict] = []
+    original_set_struct_tag = Span._set_struct_tag
+
+    def spy_set_struct_tag(self, key, value):
+        if key == AI_GUARD.STRUCT:
+            snapshots.append(deepcopy(value))
+        return original_set_struct_tag(self, key, value)
+
+    with patch.object(Span, "_set_struct_tag", spy_set_struct_tag):
+        ai_guard_client.evaluate(PROMPT, options={"block": False})
+
+    assert len(snapshots) == 1
+    assert snapshots[0] == _get_meta_struct(test_spans)
+    assert snapshots[0]["attack_categories"] == ["prompt_injection"]
+    assert snapshots[0]["sds"] == [{"id": "rule-1"}]
+    assert snapshots[0]["tag_probs"] == {"prompt_injection": 0.99}
+    assert snapshots[0]["custom"] == "val"

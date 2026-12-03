@@ -22,7 +22,6 @@ from ddtrace.appsec._metrics import report_waf_truncation
 from ddtrace.appsec._metrics import set_waf_request_metrics
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import Telemetry_result
-from ddtrace.appsec._utils import get_triggers
 from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
@@ -35,6 +34,7 @@ import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.security._context import _ASM_CONTEXT
 from ddtrace.internal.security._context import get_entry_span as get_entry_span
+from ddtrace.internal.security._span_map import WeakSpanMap
 from ddtrace.internal.security._taint_sources import iast_suppress_context
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
@@ -361,27 +361,49 @@ def update_span_metrics(span: SpanData, name: str, value: Union[float, int]) -> 
     span._set_attribute(name, value + (span._get_numeric_attribute(name) or 0.0))
 
 
+_pending_triggers: WeakSpanMap[list["WafEvent"]] = WeakSpanMap()
+
+
+def _buffer_waf_triggers(span: SpanData, triggers: "list[WafEvent]") -> bool:
+    def _extend(existing: "list[WafEvent]") -> bool:
+        existing.extend(triggers)
+        return True
+
+    return bool(_pending_triggers.mutate(span, list, _extend))
+
+
+def commit_waf_triggers(span: SpanData, extra: "Optional[list[WafEvent]]" = None) -> None:
+    """Commit any buffered WAF triggers for span in a single write."""
+    report_list = _pending_triggers.pop(span)
+    if extra:
+        if report_list is None:
+            report_list = extra
+        else:
+            report_list.extend(extra)
+    if not report_list:
+        return
+    if asm_config._use_metastruct_for_triggers:
+        span._set_struct_tag(APPSEC.STRUCT, {"triggers": report_list})
+    else:
+        span._set_attribute(APPSEC.JSON, json.dumps({"triggers": report_list}, separators=(",", ":")))
+
+
+def discard_waf_triggers(span: SpanData) -> None:
+    """Drop buffered WAF triggers for a discarded span without writing to it."""
+    _pending_triggers.pop(span)
+
+
+def clear_pending_waf_triggers() -> None:
+    """Clear all buffered WAF triggers (used when AppSec is disabled)."""
+    _pending_triggers.clear()
+
+
 def flush_waf_triggers(env: ASM_Environment) -> None:
     entry_span = env.entry_span
     if env.waf_triggers:
-        report_list = get_triggers(entry_span)
-        if report_list is not None:
-            report_list.extend(env.waf_triggers)
-        else:
-            report_list = env.waf_triggers
-        if asm_config._use_metastruct_for_triggers:
-            entry_span._set_struct_tag(APPSEC.STRUCT, {"triggers": report_list})
-        else:
-            entry_span._set_attribute(APPSEC.JSON, json.dumps({"triggers": report_list}, separators=(",", ":")))
-
-        parent: Optional[SpanData] = entry_span._parent
-        if parent is not None and is_inferred_span(parent):
-            if asm_config._use_metastruct_for_triggers:
-                parent._set_struct_tag(APPSEC.STRUCT, {"triggers": report_list})
-            else:
-                parent._set_attribute(APPSEC.JSON, json.dumps({"triggers": report_list}, separators=(",", ":")))
-
-        env.waf_triggers = []
+        # Retry buffering any triggers that previously overflowed the bounded map.
+        if _buffer_waf_triggers(entry_span, env.waf_triggers):
+            env.waf_triggers = []
     telemetry_results: Telemetry_result = env.telemetry
 
     entry_span._set_attribute(APPSEC.WAF_VERSION, asm_config._ddwaf_version)
@@ -679,6 +701,14 @@ def get_waf_telemetry_results() -> Optional[Telemetry_result]:
     return None
 
 
+def get_reporting_span(entry_span: SpanData) -> SpanData:
+    """Return the live span that should receive triggers, event tags, and stacks."""
+    env = _get_asm_context()
+    if env is not None and env.entry_span is entry_span and entry_span is not env.span and entry_span.finished:
+        return env.span
+    return entry_span
+
+
 def store_waf_results_data(data: "list[WafEvent]") -> None:
     if not data:
         return
@@ -688,7 +718,16 @@ def store_waf_results_data(data: "list[WafEvent]") -> None:
         return
     for d in data:
         d["span_id"] = env.span.span_id
-    env.waf_triggers.extend(data)
+    target_span = get_reporting_span(env.entry_span)
+    # Buffer immediately against the target span so triggers are available even if
+    # the entry span finishes before a child span. If the bounded map is at
+    # capacity, retain them on env.waf_triggers so the owning span still commits
+    # them on finish.
+    if not _buffer_waf_triggers(target_span, data):
+        env.waf_triggers.extend(data)
+    parent: Optional[SpanData] = target_span._parent
+    if parent is not None and is_inferred_span(parent):
+        _buffer_waf_triggers(parent, data)
 
 
 def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_products: str) -> None:
@@ -714,10 +753,15 @@ def start_context(waf_callable: Optional[WafCallable], span: SpanData, rc_produc
         )
 
 
-def end_context(span: SpanData) -> None:
+def end_context(span: SpanData) -> "Optional[list[WafEvent]]":
     env = _get_asm_context()
     if env is not None and env.span is span:
         finalize_asm_env(env)
+        if env.waf_triggers and env.entry_span is span:
+            overflow = env.waf_triggers
+            env.waf_triggers = []
+            return overflow
+    return None
 
 
 def _on_context_ended(
