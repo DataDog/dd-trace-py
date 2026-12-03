@@ -777,7 +777,8 @@ class LLMObs(Service):
 
         if not span_event:
             # clear meta_struct if no event to export (dropped by user processor / error during preparation/assembly)
-            span._remove_struct_tag(LLMOBS_STRUCT.KEY)
+            # The encoded form, so the removed copy is not decoded only to be thrown away.
+            span._remove_encoded_struct_tag(LLMOBS_STRUCT.KEY)
             return
 
         if self._evaluator_runner and span_kind == "llm":
@@ -800,7 +801,8 @@ class LLMObs(Service):
             telemetry.record_span_created(span, export_mode)
             # Keep the LLMObs trace ID for export_span(), so evaluations join to the routed span.
             span._set_ctx_item(CACHED_LLMOBS_TRACE_ID_CTX_KEY, span_event.get("trace_id"))
-            span._remove_struct_tag(LLMOBS_STRUCT.KEY)
+            # The encoded form, so the removed copy is not decoded only to be thrown away.
+            span._remove_encoded_struct_tag(LLMOBS_STRUCT.KEY)
             span.set_tag(LLMOBS_SUBMITTED_TAG_KEY, "1")
             self._llmobs_span_writer.enqueue(span_event, targets)
             return

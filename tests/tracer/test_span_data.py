@@ -8,6 +8,7 @@ that wouldn't be caught by testing the higher-level Span class.
 import pytest
 
 from ddtrace._trace.sampling_rule import SamplingRule
+from ddtrace._trace.span import Span
 from ddtrace.constants import _SAMPLING_AGENT_DECISION
 from ddtrace.constants import _SAMPLING_LIMIT_DECISION
 from ddtrace.constants import _SAMPLING_RULE_DECISION
@@ -1097,94 +1098,54 @@ def test_span_api_invalid_utf8_falls_back_to_empty_string(invalid_bytes):
 
 
 # =============================================================================
-# meta_struct API tests
+# Encoded meta_struct tests
 # =============================================================================
+#
+# Span encodes and decodes struct tags (see test_span.py). The native span only
+# holds their msgpack encoding.
 
 
-def test_meta_struct_initially_empty():
-    """A new SpanData has no meta_struct entries."""
+def test_encoded_struct_tags_start_empty_and_round_trip():
+    """The native span stores the encoded form only, and keeps one entry per key."""
     span = SpanData(name="test")
-    assert not span._has_meta_structs()
-    assert span._get_meta_structs() == {}
+    assert not span._has_encoded_struct_tags()
+    assert span._get_encoded_struct_tags() == {}
+    assert span._get_encoded_struct_tag("k") is None
+    span._set_encoded_struct_tag("k", b"\x81\xa1v\x01")
+    span._set_encoded_struct_tag("k", b"\x81\xa1v\x02")
+    span._set_encoded_struct_tag("j", b"\xc0")
+    assert span._has_encoded_struct_tags()
+    assert span._get_encoded_struct_tag("k") == b"\x81\xa1v\x02"
+    assert span._get_encoded_struct_tags() == {"k": b"\x81\xa1v\x02", "j": b"\xc0"}
 
 
-def test_set_and_get_struct_tag():
-    """_set_struct_tag stores a value retrievable by _get_struct_tag."""
+def test_remove_encoded_struct_tag():
+    """Removal returns the stored bytes and keeps the other entries."""
     span = SpanData(name="test")
-    value = {"a": 1, "b": "hello"}
-    span._set_struct_tag("mykey", value)
-    assert span._get_struct_tag("mykey") == value
+    span._set_encoded_struct_tag("k", b"\x01")
+    span._set_encoded_struct_tag("j", b"\x02")
+    assert span._remove_encoded_struct_tag("k") == b"\x01"
+    assert span._remove_encoded_struct_tag("k") is None
+    assert span._get_encoded_struct_tags() == {"j": b"\x02"}
 
 
-def test_get_struct_tag_missing_key_returns_none():
-    """_get_struct_tag returns None for a key that was never set."""
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("k", {"v": 1}),
+        ("k", "text"),
+        ("k", bytearray(b"\x01")),
+        ("k", None),
+        (1, b"\x01"),
+        (None, b"\x01"),
+    ],
+)
+def test_set_encoded_struct_tag_rejects_non_bytes(key, value):
+    """Native storage holds `str -> bytes`, so anything else is a programming error."""
     span = SpanData(name="test")
-    assert span._get_struct_tag("nosuchkey") is None
-
-
-def test_has_meta_structs_true_after_set():
-    """_has_meta_structs returns True once a value is set."""
-    span = SpanData(name="test")
-    assert not span._has_meta_structs()
-    span._set_struct_tag("k", {"x": 1})
-    assert span._has_meta_structs()
-
-
-def test_get_meta_structs_returns_all_entries():
-    """_get_meta_structs returns a dict of all set entries."""
-    span = SpanData(name="test")
-    span._set_struct_tag("k1", {"a": 1})
-    span._set_struct_tag("k2", {"b": 2})
-    result = span._get_meta_structs()
-    assert result == {"k1": {"a": 1}, "k2": {"b": 2}}
-
-
-def test_set_struct_tag_overwrites_existing_key():
-    """Setting a key twice keeps the latest value."""
-    span = SpanData(name="test")
-    span._set_struct_tag("k", {"v": 1})
-    span._set_struct_tag("k", {"v": 2})
-    assert span._get_struct_tag("k") == {"v": 2}
-    assert len(span._get_meta_structs()) == 1
-
-
-def test_remove_struct_tag_returns_value_and_deletes():
-    """_remove_struct_tag returns the stored value and removes the key."""
-    span = SpanData(name="test")
-    span._set_struct_tag("k", {"data": 42})
-    removed = span._remove_struct_tag("k")
-    assert removed == {"data": 42}
-    assert span._get_struct_tag("k") is None
-    assert not span._has_meta_structs()
-
-
-def test_remove_struct_tag_missing_key_returns_none():
-    """_remove_struct_tag returns None when the key does not exist."""
-    span = SpanData(name="test")
-    assert span._remove_struct_tag("nosuchkey") is None
-
-
-def test_meta_struct_lazy_init():
-    """meta_struct storage is not allocated until first write."""
-    span = SpanData(name="test")
-    # Reads on an uninitialised meta_struct should not raise
-    assert span._get_struct_tag("k") is None
-    assert not span._has_meta_structs()
-    assert span._get_meta_structs() == {}
-    assert span._remove_struct_tag("k") is None
-    # First write triggers allocation
-    span._set_struct_tag("k", {"v": 1})
-    assert span._get_struct_tag("k") == {"v": 1}
-
-
-def test_span_repr_metastruct():
-    """Span __repr__ includes meta_struct key names."""
-    from ddtrace._trace.span import Span
-
-    span = Span("span_test")
-    assert "metastruct={}" in repr(span)
-    span._set_struct_tag("key1", {"a": 1, "b": 2})
-    assert "metastruct={'key1': dict_keys(['a', 'b'])}" in repr(span)
+    with pytest.raises(TypeError):
+        span._set_encoded_struct_tag(key, value)
+    assert not span._has_encoded_struct_tags()
 
 
 # =============================================================================
@@ -1232,39 +1193,6 @@ def test_span_event_is_gc_tracked():
     from ddtrace.internal.native._native import SpanEvent
 
     assert gc.is_tracked(SpanEvent(name="evt"))
-
-
-def test_meta_struct_cycle_is_collectable():
-    """Cycles formed via meta_struct must be reclaimed by `gc.collect()`.
-
-    Pre-fix: `SpanData` held `meta_struct: Option<Py<PyDict>>` without GC
-    traversal, so this cycle was uncollectable forever. The leak grew with
-    traced call volume in any service that wrote span-derived references into
-    `meta_struct` (AppSec/IAST/etc.).
-    """
-    import gc
-
-    initial = _count_objects_of_type("SpanData")
-    gc_was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        N = 200
-        for _ in range(N):
-            span = SpanData(name="cycle.via.meta_struct")
-            cycle_list = []
-            span._set_struct_tag("self_ref", {"holder": cycle_list})
-            cycle_list.append(span)
-            del span
-            del cycle_list
-        # All 200 cycles still alive (gc disabled, refcount can't break the cycle).
-        assert _count_objects_of_type("SpanData") - initial == N
-        # Single collect must reclaim them.
-        freed = gc.collect()
-        assert freed > 0, "gc.collect freed nothing — SpanData is not GC-tracked"
-        assert _count_objects_of_type("SpanData") == initial
-    finally:
-        if gc_was_enabled:
-            gc.enable()
 
 
 def test_span_link_attributes_cycle_is_collectable():
@@ -1327,11 +1255,12 @@ def test_span_event_attributes_cycle_is_collectable():
             gc.enable()
 
 
-def test_full_span_meta_struct_cycle_is_collectable():
+def test_full_span_meta_struct_self_reference_is_freed():
     """End-to-end test using the real Span class (which subclasses SpanData)
     with the tracer flow. Mirrors the regression seen in production where a
     cycle formed via meta_struct caused live-heap accumulation proportional
-    to traced call volume.
+    to traced call volume. meta_struct stores only bytes, so a value that
+    refers back to its span does not keep it alive.
 
     Uses weakrefs to the specific spans we create instead of a global object
     count so the assertion is immune to incidental Span instances created by
@@ -1339,8 +1268,6 @@ def test_full_span_meta_struct_cycle_is_collectable():
     """
     import gc
     import weakref
-
-    from ddtrace._trace.span import Span
 
     refs: list[weakref.ReferenceType] = []
     gc_was_enabled = gc.isenabled()
@@ -1356,15 +1283,13 @@ def test_full_span_meta_struct_cycle_is_collectable():
             refs.append(weakref.ref(span))
             del span
             del cycle_list
-        # All N spans are kept alive by the cycle (gc disabled, refcount alone
-        # cannot break the cycle).
-        alive = sum(1 for r in refs if r() is not None)
-        assert alive == N, f"expected {N} live spans before gc, got {alive}"
+        # meta_struct stores the encoding made at set time, so no cycle forms
+        # through it. Whatever else may hold a span, none may survive a collection.
         gc.collect()
         gc.collect()
         # All N must be reclaimed after a cyclic-GC pass.
         alive = sum(1 for r in refs if r() is not None)
-        assert alive == 0, f"{alive}/{N} cyclic spans uncollectable after gc.collect"
+        assert alive == 0, f"{alive}/{N} spans with a self-referencing struct tag survived gc.collect"
     finally:
         if gc_was_enabled:
             gc.enable()
@@ -1397,7 +1322,7 @@ def test_span_event_string_attribute_value_cycle_is_collectable():
         for _ in range(N):
             span = SpanData(name="cycle.via.event_value")
             value = CycleStr("v")
-            value.span = span  # type: ignore[attr-defined]
+            value.span = span
             span._add_event("evt", attributes={"k": value})
             del span
             del value
@@ -1430,7 +1355,7 @@ def test_span_event_string_attribute_value_in_array_cycle_is_collectable():
         for _ in range(N):
             span = SpanData(name="cycle.via.event_value_array")
             value = CycleStr("v")
-            value.span = span  # type: ignore[attr-defined]
+            value.span = span
             span._add_event("evt", attributes={"k": [value, value]})
             del span
             del value
@@ -1443,8 +1368,8 @@ def test_span_event_string_attribute_value_in_array_cycle_is_collectable():
             gc.enable()
 
 
-def test_tracer_trace_meta_struct_cycle_is_collectable():
-    """Production-shaped repro: drive the cycle through the public tracer API
+def test_tracer_trace_meta_struct_self_reference_is_freed():
+    """Production-shaped repro: drive a self-referencing struct tag through the public tracer API
     (``tracer.trace(...)``) rather than constructing Span instances directly.
     This is the exact pattern used by integrations writing per-request data
     into ``meta_struct`` (AppSec/IAST and similar) on a high-throughput
@@ -1477,12 +1402,12 @@ def test_tracer_trace_meta_struct_cycle_is_collectable():
         # span; clear it so the only remaining strong references are the
         # cycles we deliberately built.
         tracer.context_provider.activate(None)
-        alive = sum(1 for r in refs if r() is not None)
-        assert alive == N, f"expected {N} live spans before gc, got {alive}"
+        # meta_struct stores the encoding made at set time, so no cycle forms
+        # through it. Whatever else may hold a span, none may survive a collection.
         gc.collect()
         gc.collect()
         alive = sum(1 for r in refs if r() is not None)
-        assert alive == 0, f"{alive}/{N} cyclic spans uncollectable after gc.collect"
+        assert alive == 0, f"{alive}/{N} spans with a self-referencing struct tag survived gc.collect"
     finally:
         if gc_was_enabled:
             gc.enable()

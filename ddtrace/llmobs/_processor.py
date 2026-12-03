@@ -127,8 +127,9 @@ class LLMObsProcessor(TraceProcessor):
             _set_llmobs_data(span, data)
 
     def _scrub(self, span: _LLMObsSpan) -> None:
-        if not self._keep_meta_struct and span._get_struct_tag(LLMOBS_STRUCT.KEY) is not None:
-            span._remove_struct_tag(LLMOBS_STRUCT.KEY)
+        if not self._keep_meta_struct:
+            # The encoded form, so the removed copy is not decoded only to be thrown away.
+            span._remove_encoded_struct_tag(LLMOBS_STRUCT.KEY)
 
     def _predicted_drop(self, span: _LLMObsSpan) -> bool:
         # APM_AGENT only: the local agent drops traces whose root priority <= 0.
