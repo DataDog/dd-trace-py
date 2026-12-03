@@ -1244,8 +1244,8 @@ impl SpanData {
     // regression in 4.x where pure-Python span attributes were migrated to
     // native storage (libdatadog `Span<PyTraceData>`) without preserving the
     // implicit GC traversal that `__slots__` on the Python `Span` class used
-    // to provide. `meta_struct` holds only encoded bytes, so it needs none; the live
-    // meta_struct dicts sit in a `Span` slot, which CPython traverses itself.
+    // to provide. The live meta_struct dicts sit in a `Span` slot, which CPython
+    // traverses itself.
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         if let Some(o) = &self._trace_id_py {
             visit.call(o)?;
@@ -1282,6 +1282,10 @@ impl SpanData {
         for (k, v) in self.attributes.iter() {
             k.traverse(&visit)?;
             v.traverse(&visit)?;
+        }
+        // meta_struct values are encoded bytes with no Python references.
+        for (k, _) in self.meta_struct.iter() {
+            k.traverse(&visit)?;
         }
         for link in self.span_links.iter() {
             link.tracestate.traverse(&visit)?;
