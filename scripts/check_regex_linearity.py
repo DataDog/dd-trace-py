@@ -32,10 +32,11 @@ own body, or a method gets arguments through * or **. Calls that pass arguments 
 whose pattern, flags or function name is bound in several ways, are listed as unresolved, and
 re.DEBUG is ignored. A list bound to a name is only used when it holds no list itself, the name
 is the only target of its assignment, and every read of the name is a loop or comprehension over
-it, a join of it or a map over it, since anything else could change it. A tuple holding a list,
-and a generator or map bound to a name, which a read can exhaust, are never used. The check reads
-one module at a time: calls and changes made by other modules are not seen. Regexes under a
-vendor or _vendor directory are third-party code and are skipped.
+it, a str or bytes join of it, or the builtin map over it, since anything else could change it.
+A name bound to a tuple holding a list is never used either, nor a name bound to a generator or
+map, which a read can exhaust. The check reads one module at a time: calls and changes made by
+other modules are not seen. Regexes under a vendor or _vendor directory are third-party code and
+are skipped.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -333,10 +334,10 @@ class _Module:
                 break
             if not any(type(other) is type(value) and other == value for other in values):
                 values.append(value)
-        self._resolving.discard(name)
         value = values[0] if len(values) == 1 else _UNKNOWN
         if _mutable(value) and (any(_mutable(item) for item in value) or not self._read_in_place(name)):
             value = _UNKNOWN
+        self._resolving.discard(name)
         self._resolved[name] = value
         return value
 
@@ -353,8 +354,7 @@ class _Module:
             if isinstance(parent, ast.Call) and node in parent.args and not parent.keywords:
                 func = parent.func
                 if isinstance(func, ast.Attribute) and func.attr == "join" and len(parent.args) == 1:
-                    receiver = func.value
-                    if _name_of(receiver) != name and isinstance(self.value(receiver), (str, bytes)):
+                    if isinstance(self.value(func.value), (str, bytes)):
                         continue
                 if self._builtin_map(func) and parent.args[1:] == [node]:
                     continue

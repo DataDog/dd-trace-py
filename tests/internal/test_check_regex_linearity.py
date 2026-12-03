@@ -67,6 +67,8 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
             re.compile(loop_pattern)
         ONCE = map(re.escape, NAMES)
         EXHAUSTIBLE = re.compile("|".join(ONCE))
+        JOINS = ["s"]
+        re.sub("s+", "", "x", count=len("".join(JOINS).join(JOINS)))
         """,
     )
 
@@ -88,6 +90,7 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
             ("v+", 0, "finditer"),
             ("w+", 0, "finditer"),
             ("z+", 0, "finditer"),
+            ("s+", 0, "finditer"),
         ]
     )
 
