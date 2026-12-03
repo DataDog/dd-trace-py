@@ -100,13 +100,8 @@ def _finish_span(instance, exc_info=None):
 
 
 def _wrap_request(func, instance, args, kwargs):
-    if asm_config._asm_enabled and asm_config._ep_enabled:
-        func_to_call = functools.partial(_call_asm_wrap, func, instance)
-    else:
-        func_to_call = func
-
     if should_skip_request(instance):
-        return func_to_call(*args, **kwargs)
+        return func(*args, **kwargs)
 
     cfg = config.httplib
 
