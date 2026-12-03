@@ -278,9 +278,11 @@ class LazyTaintList:
         if _is_tainted_struct(other):
             other = other._obj
         self._obj += other
+        return self
 
     def __imul__(self, other):
         self._obj *= other
+        return self
 
     def __iter__(self):
         return (self[i] for i in range(len(self._obj)))
@@ -445,6 +447,7 @@ class LazyTaintDict:
         if _is_tainted_struct(other):
             other = other._obj
         self._obj |= other
+        return self
 
     def __iter__(self):
         return iter(self.keys())
@@ -480,7 +483,8 @@ class LazyTaintDict:
         return repr(self._obj)
 
     def __reversed__(self):
-        return reversed(self.keys())
+        # keys() is a generator, which reversed() cannot consume.
+        return reversed(list(self.keys()))
 
     def __setitem__(self, key, value):
         self._obj[key] = value

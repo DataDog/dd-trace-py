@@ -9,6 +9,7 @@ from ddtrace.internal import agent
 from ddtrace.internal import forksafe
 from ddtrace.internal import periodic
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native_exceptions import is_recoverable_error
 from ddtrace.internal.remoteconfig import RCCallback
 from ddtrace.internal.remoteconfig.client import RemoteConfigClient
 from ddtrace.internal.remoteconfig.client import config as rc_config
@@ -124,6 +125,17 @@ class RemoteConfigPoller(periodic.AwakeablePeriodicService):
         )
 
     def periodic(self) -> None:
+        # The thread ends for good if this raises, and the process then keeps the
+        # configuration it last applied, including removed probes, until it
+        # restarts. A Rust panic is not an Exception, so it is caught here too.
+        try:
+            self._poll()
+        except BaseException as e:
+            if not is_recoverable_error(e):
+                raise
+            log.error("[%d][P: %d] Remote Config poll cycle failed", os.getpid(), os.getppid(), exc_info=True)
+
+    def _poll(self) -> None:
         now = monotonic()
 
         # Wait until no new product has been enabled for a while, so that a
