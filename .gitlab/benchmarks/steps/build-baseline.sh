@@ -28,12 +28,13 @@ BASELINE_S3_WAIT_MAX_SECONDS="${BASELINE_S3_WAIT_MAX_SECONDS:-1800}"
 BASELINE_S3_WAIT_INTERVAL_SECONDS="${BASELINE_S3_WAIT_INTERVAL_SECONDS:-60}"
 
 download_from_s3() {
-  local index_url
+  local index_url err
   for index_url in "${S3_INDEX_URLS[@]}"; do
-    if python3.12 -m pip download --no-index --no-deps --find-links "${index_url}" --pre ddtrace 2>/dev/null; then
+    if err=$(python3.12 -m pip download --no-index --no-deps --find-links "${index_url}" --pre ddtrace 2>&1 >/dev/null); then
       echo "Successfully downloaded wheel from S3 (${index_url})"
       return 0
     fi
+    LAST_S3_ERROR="${err}"
   done
   return 1
 }
@@ -46,7 +47,7 @@ build_from_source() {
   # dd-trace-py build image as PACKAGE_IMAGE, which ships Rust pre-installed).
   if ! command -v cargo &>/dev/null; then
     for i in 1 2 3; do
-      curl -sSf https://sh.rustup.rs | sh -s -- -y && break
+      curl -sSf --retry 5 --retry-delay 2 --retry-connrefused https://sh.rustup.rs -o /tmp/rustup-init.sh && sh /tmp/rustup-init.sh -y && break
       echo "rustup install attempt $i failed, retrying..."
       sleep 5
       [ "$i" -eq 3 ] && { echo "Failed to install rustup after 3 attempts"; exit 1; }
@@ -81,6 +82,8 @@ else
       echo "s3" > wheel-source.txt
     elif (( $(date +%s) >= deadline )); then
       echo "No S3 wheel for ${BASELINE_COMMIT_SHA} after waiting ${BASELINE_S3_WAIT_MAX_SECONDS}s"
+      echo "Last pip download error:"
+      echo "${LAST_S3_ERROR:-<none recorded>}" | tail -n 5
       build_from_source
       echo "source" > wheel-source.txt
       break

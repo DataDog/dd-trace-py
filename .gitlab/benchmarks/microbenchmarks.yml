@@ -191,8 +191,7 @@ baseline:build:
     fi
 
     echo "BASELINE_WHL=$(ls baseline-wheel/*.whl scratch-wheel/*.whl 2>/dev/null | head -n 1)" | tee -a baseline.env
-  # v2: v1 entries may hold biased from-scratch wheels cached before the
-  # S3-wheel wait existed.
+  # Bump the v<N>- prefix to flush wheels cached by an older baseline:build scheme.
   cache:
     - key: v2-microbenchmarks-baseline-build-${BASELINE_COMMIT_SHA}
       paths:
