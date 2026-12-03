@@ -382,8 +382,14 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                 blocked[WAF_ACTIONS.TYPE] = "none"
             elif action == WAF_ACTIONS.STACK_ACTION:
                 stack_trace_id = parameters["stack_id"]
+                asm_env = _asm_request_context._get_asm_context()
                 report_stack(
-                    "exploit detected", entry_span, crop_trace, stack_id=stack_trace_id, namespace=STACK_TRACE.RASP
+                    "exploit detected",
+                    entry_span,
+                    crop_trace,
+                    stack_id=stack_trace_id,
+                    namespace=STACK_TRACE.RASP,
+                    stacks=asm_env.stacks if asm_env is not None else None,
                 )
                 for rule in waf_results.data:
                     rule[EXPLOIT_PREVENTION.STACK_TRACE_ID] = stack_trace_id
