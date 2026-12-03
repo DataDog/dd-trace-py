@@ -387,12 +387,31 @@ class TestContextEventsApi(unittest.TestCase):
         ctx = None
         with pytest.raises(FakeBlock):
             with core.context_with_event(BlockOnEndEvent()) as ctx:
-                assert core.current is ctx
+                current_in_ctx = core.current
+        assert current_in_ctx is ctx
         assert core.current.identifier == core.ROOT_CONTEXT_ID
         assert ctx is not None
         assert ctx._end_event_dispatched is True
         with pytest.raises(AttributeError):
             _ = ctx.event
+
+    def test_core_context_ended_base_exception_restores_parent_context(self):
+        from ddtrace.internal._exceptions import DDBlockException
+
+        class FakeBlock(DDBlockException):
+            pass
+
+        def on_ended(_ctx, _exc_info):
+            raise FakeBlock()
+
+        core.on("context.ended.my.block.on.end", on_ended)
+        with core.context_with_data("my.parent") as parent:
+            with pytest.raises(FakeBlock):
+                with core.context_with_data("my.block.on.end") as child:
+                    current_in_child = core.current
+            assert current_in_child is child
+            assert core.current is parent
+        assert core.current.identifier == core.ROOT_CONTEXT_ID
 
     def test_core_dispatch_ended_event_base_exception_marks_dispatched(self):
         from dataclasses import dataclass
