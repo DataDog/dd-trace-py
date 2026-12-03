@@ -13,6 +13,7 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import TimedOutError
 from ddtrace.internal.openfeature._configuration import FlagsConfiguration
 from ddtrace.internal.openfeature._configuration import _configuration_from_binary
+from ddtrace.internal.openfeature._configuration_selection import canonicalize_selection
 from ddtrace.version import __version__
 
 
@@ -28,10 +29,6 @@ _SITES = frozenset(
         "datadoghq.eu",
         "datad0g.com",
     )
-)
-_WHITE_SPACE = (
-    "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
-    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 )
 
 
@@ -60,27 +57,8 @@ def _diagnostic(logger: Any, reason: str) -> None:
 
 
 def _selection(selection: Any, logger: Any) -> list[tuple[str, str]]:
-    if selection is None:
-        return []
     try:
-        if not isinstance(selection, dict):
-            raise ValueError()
-        lists = []
-        for name in ("tags", "key_patterns"):
-            values = selection.get(name)
-            if values is None:
-                values = []
-            if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
-                raise ValueError()
-            normalized = sorted(
-                {value.strip(_WHITE_SPACE) for value in values} - {""}, key=lambda value: value.encode("utf-8")
-            )
-            if len(normalized) > 31 or any(len(value.encode("utf-8")) > 200 for value in normalized):
-                raise ValueError()
-            lists.append(normalized)
-        return [("selected_flag_tags", value) for value in lists[0]] + [
-            ("selected_flag_key_patterns", value) for value in lists[1]
-        ]
+        return canonicalize_selection(selection)
     except Exception:
         _diagnostic(logger, "invalid_or_over_limit_selection")
         return []

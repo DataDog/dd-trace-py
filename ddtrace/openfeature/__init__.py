@@ -27,6 +27,12 @@ if _HAS_OPENFEATURE:
         from ddtrace.internal.openfeature._fetch_precomputed import (
             fetch_precomputed_configuration as fetch_precomputed_configuration,
         )
+        from ddtrace.internal.openfeature._precompute import (
+            ConfigurationPrecomputeError as ConfigurationPrecomputeError,
+        )
+        from ddtrace.internal.openfeature._precompute import PrecomputeEvaluationError as PrecomputeEvaluationError
+        from ddtrace.internal.openfeature._precompute import PrecomputeFlagSelection as PrecomputeFlagSelection
+        from ddtrace.internal.openfeature._precompute import precompute_configuration as precompute_configuration
         from ddtrace.internal.openfeature._precomputed_context import get_precomputed_context as get_precomputed_context
         from ddtrace.internal.openfeature._provider import DataDogProvider as DataDogProvider
         from ddtrace.internal.openfeature._tracking import DatadogTrackingHooks as DatadogTrackingHooks

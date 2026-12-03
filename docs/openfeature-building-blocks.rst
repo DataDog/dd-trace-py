@@ -107,6 +107,45 @@ or ``future_experiments_only``. An effective opt-out requires a valid timestamp
 and a matching acknowledgement in the response. The receiving provider must
 use the same policy; the Python core provider currently uses disabled mode.
 
+Local precomputation
+--------------------
+
+``precompute_configuration()`` resolves rules once for a context and returns a
+precomputed-only configuration. It uses the same native evaluator as local
+provider reads and performs no requests, provider registration, or tracking.
+
+.. code-block:: python
+
+    from ddtrace.openfeature import precompute_configuration, configuration_to_string
+
+    precomputed = precompute_configuration(
+        rules_configuration,
+        context,
+        client_fingerprint=browser_fingerprint,
+        flag_selection={"key_patterns": ["checkout-*"]},
+    )
+    wire = configuration_to_string(precomputed)
+
+Omit ``client_fingerprint`` for plaintext keys. A fingerprint that advertises
+supported salted SHA-256 keys enables that encoding with a fresh random salt.
+Use client-distributed source rules before forwarding results to clients.
+Applications control which flags and context they expose; encoding and filtering
+are not authorization.
+
+Selection supports whole-key matching with ``*`` only. Tags, malformed patterns,
+and over-limit lists raise ``ConfigurationPrecomputeError`` with
+``code="invalid_options"``. Omitted or empty patterns select all flags.
+Disabled flags, no-assignment results, and failed flags remain absent: no code
+defaults are invented. ``on_evaluation_error`` receives each failed flag's
+``flag_key`` and ``error_code`` after the batch completes. Callback exceptions
+propagate. Invalid inputs produce fixed, sanitized top-level errors.
+
+The output binds a detached context without the reserved assignment token,
+retains successful assignment metadata, and does not copy the source ETag.
+Recompute when the context or rules change. The current native evaluator supports
+only ``experimentation_opt_out_mode="disabled"`` for local precomputation;
+other modes are rejected rather than ignored.
+
 Local evaluation
 ----------------
 
