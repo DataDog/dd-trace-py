@@ -5,6 +5,7 @@ that operators can enable/disable LLMObs and set the ml_app name at runtime
 without restarting the service.
 """
 
+import sys
 import typing as t
 
 from ddtrace.internal.native import RemoteConfigCapabilities
@@ -73,8 +74,6 @@ def apm_tracing_rc(lib_config: dict[str, t.Any], dd_config: t.Any) -> None:
     Config values are written via the standard remote_config source so they
     participate in the normal config precedence chain.
     """
-    from ddtrace.llmobs import LLMObs
-
     llmobs_config = lib_config.get("llmobs") or {}
 
     enabled_config = dd_config._config["_llmobs_enabled"]
@@ -83,4 +82,9 @@ def apm_tracing_rc(lib_config: dict[str, t.Any], dd_config: t.Any) -> None:
     ml_app_config = dd_config._config["_llmobs_ml_app"]
     ml_app_config.set_value(llmobs_config.get("ml_app_name"), "remote_config")
 
-    LLMObs._reconcile_enabled()
+    # Only load the LLMObs SDK when there is something to reconcile: LLMObs is being enabled, or it was
+    # already imported (and may need disabling). A payload that leaves LLMObs off stays cheap.
+    if dd_config._llmobs_enabled or "ddtrace.llmobs._llmobs" in sys.modules:
+        from ddtrace.llmobs import LLMObs
+
+        LLMObs._reconcile_enabled()
