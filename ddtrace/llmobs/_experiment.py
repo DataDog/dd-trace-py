@@ -7,6 +7,7 @@ from copy import copy
 from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field
+import importlib
 import inspect
 import re
 import sys
@@ -578,7 +579,9 @@ class RemoteEvaluator(BaseEvaluator):
         # ``LLMObs._instance`` replacements observable without importing the public package back.
         service = get_llmobs_service()
         if service is None:
-            import ddtrace.llmobs._llmobs  # noqa: F401  (registers the service)
+            # Imported by name on purpose: ``_llmobs`` depends on this module, so a static import
+            # here would be a circular dependency. Importing it registers the service.
+            importlib.import_module("ddtrace.llmobs._llmobs")
 
             service = get_llmobs_service()
         return service
