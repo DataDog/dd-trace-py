@@ -100,6 +100,42 @@ include:
   - local: ".gitlab/one-pipeline.locked.yml"
   - local: ".gitlab/services.yml" # Include early so others can use the definitions
   - local: ".gitlab/package.yml"
+  - local: ".gitlab/macos-intel-wheel-smoke.yml"
+    rules:
+      # Only branch pipelines for GitHub PRs can use the smaller matrix.
+      - if: >-
+          $CI_PIPELINE_SOURCE != "push" ||
+          $DDCI_REQUEST_KIND != "REQUEST_KIND_CHANGE_REQUEST" ||
+          $CI_COMMIT_BRANCH == null
+        when: never
+      - if: '$CI_COMMIT_REF_PROTECTED == "true" || $CI_COMMIT_BRANCH =~ /^(main$|staging$|[0-9]+\.[0-9]+$|gh-readonly-queue\/|mq-working-branch-|macos-cache-pilot\/)/'
+        when: never
+      - if: '$NIGHTLY_BUILD == "true" || $UNPIN_DEPENDENCIES == "true" || $CI_COMMIT_MESSAGE =~ /ci:(all|macos-intel-full)/'
+        when: never
+      # GitLab compares against the merge base with main. The last push can miss
+      # native/build changes made earlier on the branch.
+      - changes:
+          compare_to: "refs/heads/main"
+          paths:
+            - .gitlab-ci.yml
+            - .gitlab/**/*
+            - .github/workflows/**/*
+            - .gitmodules
+            - .uv/**/*
+            - MANIFEST.in
+            - pyproject.toml
+            - setup.cfg
+            - setup.py
+            - requirements.csv
+            - supported_versions.json
+            - cmake/**/*
+            - scripts/**/*
+            - src/**/*
+            - ddtrace/internal/datadog/profiling/**/*
+            - ddtrace/profiling/**/*
+            - "**/{CMakeLists.txt,Cargo.toml,Cargo.lock,*.cmake,*.c,*.cc,*.cpp,*.cxx,*.h,*.hh,*.hpp,*.hxx,*.rs,*.pyx,*.pxd,*.pxi,*.s,*.S,*.asm,*.m,*.mm}"
+        when: never
+      - when: always
   - local: ".gitlab/third-party-wheels.yml"
   - local: ".gitlab/release.yml"
   - local: ".gitlab/testrunner.yml"
@@ -358,6 +394,8 @@ speedlab-python-synthetic-profiling:
       fi
     - !reference [.speedlab-sdk-benchmark, before_script]
   rules:
+    - if: $MACOS_INTEL_WHEEL_SMOKE == "true"
+      when: never
     - when: manual
       allow_failure: true
 
@@ -792,6 +830,8 @@ prof-correctness:
   timeout: 60m
   allow_failure: true
   rules:
+    - if: $MACOS_INTEL_WHEEL_SMOKE == "true"
+      when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_COMMIT_REF_NAME == "main"
     # Bare rules:changes is true for web/API/tag pipelines; require a push.

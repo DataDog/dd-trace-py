@@ -416,6 +416,23 @@ and smoke-tests the final wheel.
 Use the ``macOS wheel cache`` messages in the job trace to identify hits and
 misses and measure artifact download and restore time.
 
+Intel macOS Wheels in PR CI
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Regular PR pipelines build one Intel macOS wheel for CPython 3.12. This reduces
+the number of jobs waiting for an Intel runner before packaging can finish.
+The package check still requires the source distribution and the full wheel
+matrix for every other platform.
+
+The full Intel matrix runs on protected branches, the merge queue, nightly
+and release pipelines, and PRs that change native code or build configuration.
+The PR check uses all changes since the branch split from ``main``.
+
+In the smaller pipeline, use the pipeline ID to find the combined wheel
+index. Add ``ci:macos-intel-full`` to the latest commit message to request the
+full matrix and the commit SHA index. Use a full run for private pre-release
+publishing, profiling benchmarks and checks, or reliability deployment.
+
 Key Files
 ^^^^^^^^^
 

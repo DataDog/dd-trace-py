@@ -1,0 +1,26 @@
+variables:
+  MACOS_INTEL_WHEEL_SMOKE: "true"
+
+"build macos amd64":
+  parallel:
+    matrix:
+      - PYTHON_VERSIONS: "3.12"
+
+"ddtrace package":
+  script:
+    - .gitlab/validate-ddtrace-package.py --mode=macos-amd64-smoke pywheels
+
+"upload all":
+  # A retry of this pipeline must not replace a full build's commit index.
+  script:
+    - |
+      set -euo pipefail
+      .gitlab/scripts/upload-wheels-to-s3.sh "${CI_PIPELINE_ID}" ${UPLOAD_SUFFIX:-}
+
+.patch_wheel_versions_base:
+  rules:
+    - when: never
+
+deploy_to_reliability_env:
+  rules:
+    - when: never

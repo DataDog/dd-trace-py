@@ -11,7 +11,7 @@ Expected artifacts:
   - 1 sdist: source distribution
 
 Usage:
-    python3 validate-ddtrace-package.py [wheels_dir]
+    python3 validate-ddtrace-package.py [--mode MODE] [wheels_dir]
 
 Environment:
     PACKAGE_VERSION: Version from pyproject.toml (set by "package version" job)
@@ -33,10 +33,12 @@ from packaging.version import Version
 # Configuration
 PYTHON_TAGS: list[str] = ["cp39", "cp310", "cp311", "cp312", "cp313", "cp314", "cp315"]
 WIN_ARM64_PYTHON_TAGS = ["cp311", "cp312", "cp313", "cp314"]
+MACOS_AMD64_PLATFORM = "macosx_14_0_x86_64"
+MACOS_AMD64_SMOKE_TAG = "cp312"
 
 BASE_PLATFORMS = [
     "macosx_14_0_arm64",
-    "macosx_14_0_x86_64",
+    MACOS_AMD64_PLATFORM,
     "manylinux2014_aarch64.manylinux_2_17_aarch64",
     "manylinux2014_x86_64.manylinux_2_17_x86_64",
     "musllinux_1_2_aarch64",
@@ -70,6 +72,12 @@ def build_expected_set(version: str, args: argparse.Namespace) -> set[tuple[str,
                 expected.add((version, py_tag, platform, "_serverless"))
         else:
             for platform in required_platforms(py_tag, BASE_PLATFORMS):
+                if (
+                    args.mode == "macos-amd64-smoke"
+                    and platform == MACOS_AMD64_PLATFORM
+                    and py_tag != MACOS_AMD64_SMOKE_TAG
+                ):
+                    continue
                 expected.add((version, py_tag, platform, ""))
             # Add win_arm64 for Python 3.11+
             if py_tag in WIN_ARM64_PYTHON_TAGS:
@@ -232,18 +240,9 @@ def main(args: argparse.Namespace) -> None:
     # Phase 4: Build Expected Set
     print("[Phase 4] Building Expected Set")
     expected_set = build_expected_set(package_version, args)
-    unrestricted_tags: list[str] = [t for t in PYTHON_TAGS if t not in REQUIRED_PLATFORMS]
-    summary_platforms: list[str] = SERVERLESS_PLATFORMS if args.mode == "serverless" else BASE_PLATFORMS
-    summary_kind: str = "serverless platforms" if args.mode == "serverless" else "base platforms"
-    print(f"Expected {len(expected_set)} wheels:")
-    print(
-        f"  - {len(unrestricted_tags)} Python versions ({unrestricted_tags[0]}-{unrestricted_tags[-1]})"
-        f" on {len(summary_platforms)} {summary_kind}"
-    )
-    print(f"  - {len(WIN_ARM64_PYTHON_TAGS)} Python versions with win_arm64")
-    for py_tag, platforms in sorted(REQUIRED_PLATFORMS.items()):
-        print(f"  - {py_tag} required on {len(platforms)} platform(s)")
-    print(f"  - {len(SERVERLESS_PLATFORMS)} platforms with ddtrace-serverless builds")
+    print(f"Expected {len(expected_set)} wheels (mode: {args.mode})")
+    if args.mode == "macos-amd64-smoke":
+        print(f"  {MACOS_AMD64_PLATFORM} required only for {MACOS_AMD64_SMOKE_TAG}")
     print()
 
     # Phase 5: Set Comparison
@@ -326,7 +325,7 @@ def main(args: argparse.Namespace) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="Validate DDTrace Package")
-    parser.add_argument("--mode", choices=["main", "serverless"], default="main")
+    parser.add_argument("--mode", choices=["main", "serverless", "macos-amd64-smoke"], default="main")
     parser.add_argument("wheels_dir", nargs="?", default="pywheels")
     args = parser.parse_args()
     main(args)
