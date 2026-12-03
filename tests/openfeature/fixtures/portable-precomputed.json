@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "precomputed": {
+    "response": "{\"data\":{\"attributes\":{\"createdAt\":\"2026-01-01T00:00:00Z\",\"format\":\"PRECOMPUTED\",\"observeFullEvaluationData\":true,\"flags\":{\"enabled\":{\"allocationKey\":\"allocation\",\"variationKey\":\"on\",\"variationType\":\"boolean\",\"variationValue\":true,\"reason\":\"TARGETING_MATCH\",\"doLog\":true,\"serialId\":0},\"title\":{\"allocationKey\":\"allocation\",\"variationKey\":\"title\",\"variationType\":\"string\",\"variationValue\":\"Datadog Flags\",\"reason\":\"TARGETING_MATCH\",\"doLog\":false},\"limit\":{\"allocationKey\":\"allocation\",\"variationKey\":\"five\",\"variationType\":\"integer\",\"variationValue\":5,\"reason\":\"SPLIT\",\"doLog\":true},\"ratio\":{\"allocationKey\":\"allocation\",\"variationKey\":\"half\",\"variationType\":\"float\",\"variationValue\":0.5,\"reason\":\"SPLIT\",\"doLog\":true},\"settings\":{\"allocationKey\":\"allocation\",\"variationKey\":\"config\",\"variationType\":\"object\",\"variationValue\":{\"showBanner\":true,\"colors\":[\"blue\",\"green\"]},\"reason\":\"TARGETING_MATCH\",\"doLog\":true}}}}}",
+    "context": {"targetingKey": "precomputed-user", "plan": "pro", "platform": "python"},
+    "fetchedAt": 1000,
+    "etag": "precomputed-fixture"
+  }
+}
