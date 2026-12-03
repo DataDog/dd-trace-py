@@ -19,13 +19,13 @@ report gives the input that reproduces it and a command to run it.
 Each regex is timed the way the code calls it: match, fullmatch or a single search, or every
 match of finditer for sub, findall, finditer and split. A sub, subn or split limited to one match
 is a single search, and a method given a constant endpos of at most 16 reads too little text to
-matter and is not timed. A compiled regex is timed with fullmatch when the code calls it through
-the same binding (or, for a class or instance attribute, through an attribute of that name), plus
-the costliest other method it is called with, and with finditer when it is used in a way the check
-cannot follow, since a compiled pattern can be passed anywhere. Calls that pass arguments with *
-or **, or whose pattern, flags or function name is bound in several ways, are listed as
-unresolved, and re.DEBUG is ignored. Regexes under a vendor or _vendor directory are third-party
-code and are skipped.
+matter and is not timed. A compiled regex is timed with fullmatch when the code may call it with
+fullmatch (through its name, unless that name reads a binding local to another function, or, for a
+class or instance attribute, through any attribute of that name), plus the costliest other method
+it may be called with, and with finditer when it is used in a way the check cannot follow, since a
+compiled pattern can be passed anywhere. Calls that pass arguments with * or **, or whose
+pattern, flags or function name is bound in several ways, are listed as unresolved, and re.DEBUG
+is ignored. Regexes under a vendor or _vendor directory are third-party code and are skipped.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -82,7 +82,7 @@ ENDPOS_METHODS = frozenset({"match", "fullmatch", "search", "findall", "finditer
 SHORT_ENDPOS = 16
 UNTIMED = "untimed"
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-SCOPES = (*FUNCTIONS, ast.ClassDef, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+SCOPES = (*FUNCTIONS, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 MODE_COST = {"match": 0, "fullmatch": 0, "search": 1, "finditer": 2}
 
 ALPHABET = (
@@ -412,17 +412,21 @@ class _Module:
         return {unanchored} | (methods & {"fullmatch"})
 
     def _uses(self, target: ast.expr) -> Optional[list[ast.AST]]:
-        """The loads that read what target binds, or None when the check cannot follow them.
+        """The loads that may read what target binds, or None when the check cannot follow them.
 
-        A class or instance attribute can be read through any object, so every load of an attribute
-        with its name counts.
+        A name load counts unless it reads a binding local to another function, lambda or
+        comprehension. A class or instance attribute can be read through any object, so every load
+        of an attribute with its name counts.
         """
         if isinstance(target, ast.Name):
             binding = self._binding(target)
             uses = _loads(
-                self.tree, target.id, lambda node: isinstance(node, ast.Name) and self._binding(node) is binding
+                self.tree,
+                target.id,
+                lambda node: isinstance(node, ast.Name) and self._binding(node) in (binding, self.tree),
             )
-            if isinstance(binding, ast.ClassDef):
+            statement = self.parents.get(target)
+            if statement is not None and isinstance(self.parents.get(statement), ast.ClassDef):
                 uses += _loads(self.tree, target.id, lambda node: isinstance(node, ast.Attribute))
             return uses
         if isinstance(target, ast.Attribute):
@@ -430,9 +434,10 @@ class _Module:
         return None
 
     def _scope(self, node: ast.AST) -> ast.AST:
-        """The function, lambda, class or comprehension whose names node sees, or the module.
+        """The function, lambda or comprehension whose local names node sees, or the module.
 
-        Defaults, annotations, decorators and base classes belong to the enclosing scope.
+        Defaults, annotations and decorators belong to the enclosing scope. Class bodies are not
+        scopes here: what they bind is followed as attributes.
         """
         child, parent = node, self.parents.get(node)
         while parent is not None:
@@ -442,17 +447,14 @@ class _Module:
         return self.tree
 
     def _binding(self, node: ast.Name) -> ast.AST:
-        """The scope whose binding of node's name node reads or writes, as Python resolves it."""
+        """The function, lambda or comprehension whose local binding node's name refers to, or the module."""
         scope = self._scope(node)
-        innermost = True
         while scope is not self.tree:
-            if innermost or not isinstance(scope, ast.ClassDef):
-                names, global_names = self._scope_names(scope)
-                if node.id in global_names:
-                    return self.tree
-                if node.id in names:
-                    return scope
-            innermost = False
+            names, global_names = self._scope_names(scope)
+            if node.id in global_names:
+                return self.tree
+            if node.id in names:
+                return scope
             scope = self._scope(scope)
         return self.tree
 
@@ -496,12 +498,11 @@ def _stores(node: ast.AST, name: str) -> bool:
 
 def _inside(scope: ast.AST, child: ast.AST, node: ast.AST) -> bool:
     """Whether node, reached through child, is evaluated in scope rather than around it."""
-    if isinstance(scope, FUNCTIONS):
-        in_body = child is scope.body if isinstance(scope, ast.Lambda) else child in scope.body
-        return in_body or (child is scope.args and isinstance(node, ast.arg))
-    if isinstance(scope, ast.ClassDef):
-        return child in scope.body
-    return True
+    if not isinstance(scope, FUNCTIONS):
+        return True
+    if child is scope.args:
+        return isinstance(node, ast.arg)
+    return child is not getattr(scope, "returns", None) and child not in getattr(scope, "decorator_list", ())
 
 
 def _name_of(node: ast.AST) -> Optional[str]:

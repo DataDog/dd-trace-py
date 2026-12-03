@@ -115,6 +115,7 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
 
         class Holder:
             PATTERN = re.compile("h+")
+            MATCHED = MATCHED
 
             def __init__(self):
                 self._rx = re.compile("u+")
@@ -129,6 +130,7 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             filter(lambda s, LEXICAL=LEXICAL: LEXICAL.search(s), value)
             [RENAMED.fullmatch(item) for RENAMED in other]
             Holder.PATTERN.search(value)
+            other._rx.search(value)
             LEXICAL.fullmatch(value)
             other.RENAMED.fullmatch(value)
             re.sub("i+", "", value, count=2)
@@ -161,7 +163,7 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
 
     assert _collect(tmp_path) == sorted(
         [
-            ("m+", 0, "match"),
+            ("m+", 0, "finditer"),
             ("a+", 0, "fullmatch"),
             ("a+", 0, "match"),
             ("s+", 0, "search"),
@@ -176,7 +178,7 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             ("j+", 0, "match"),
             ("h+", 0, "fullmatch"),
             ("h+", 0, "search"),
-            ("u+", 0, "match"),
+            ("u+", 0, "search"),
             ("i+", 0, "finditer"),
             ("t+", 0, "search"),
             ("q+", 0, "match"),
