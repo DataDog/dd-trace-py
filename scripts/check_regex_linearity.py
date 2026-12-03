@@ -21,14 +21,14 @@ match of finditer for sub, findall, finditer and split. A sub, subn or split lim
 is a single search, and a method given a constant endpos of at most 16 reads too little text to
 matter and is not timed. A compiled regex is timed with fullmatch when the code calls it with
 fullmatch, plus the costliest other method it is called with, and with finditer when it is used
-in a way the check cannot follow (stored in a container or on another object, or passed along),
-since a compiled pattern can be passed anywhere. A regex bound to a name, or to an attribute of
-self or cls, is listed as unresolved instead when a use could read another binding: the name or
-attribute is bound more than once in the module, an attribute is read outside its class, or a
-method gets arguments through * or **. Calls that pass arguments
-with * or **, or whose pattern, flags or function name is bound in several ways, are listed as
-unresolved, and re.DEBUG is ignored. Regexes under a vendor or _vendor directory are third-party
-code and are skipped.
+in a way the check cannot follow (stored in a container or on another object, passed along, or
+only used from another module), since a compiled pattern can be passed anywhere. A regex bound to
+a name, or to an attribute of self or cls, is listed as unresolved instead when a use could read
+another binding: the name or attribute is bound more than once in the module, an attribute is
+read through anything but its class or self or cls in that class's own body, or a method gets
+arguments through * or **. Calls that pass arguments with * or **, or whose pattern, flags or
+function name is bound in several ways, are listed as unresolved, and re.DEBUG is ignored.
+Regexes under a vendor or _vendor directory are third-party code and are skipped.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -422,7 +422,8 @@ class _Module:
     def modes_of_compiled(self, call: ast.Call) -> Optional[set[str]]:
         """The methods to time a compiled regex with, or None when a use could read another binding.
 
-        fullmatch when it is called, and the costliest other method it is called with.
+        fullmatch when it is called, and the costliest other method it is called with; finditer when
+        it is stored where the check cannot follow it, or has no use in its module.
         """
         direct = self._method_mode(call)
         if direct is not None:
@@ -452,7 +453,7 @@ class _Module:
         """The loads of what target binds, or None when one could read another binding.
 
         A name or attribute bound more than once in the module is ambiguous, and so is an attribute
-        read through an object other than self, cls or its class.
+        read through anything but its class, or self or cls in that class's own body.
         """
         key = _key(target)
         if key is None or key in self.re_names or key in self.from_re or len(self.assignments.get(key, [])) != 1:
@@ -479,12 +480,14 @@ class _Module:
         return uses + attributes
 
     def _reads_owner(self, node: ast.AST, owner: ast.ClassDef) -> bool:
-        """Whether an attribute load reads owner's attribute: through its name, or self or cls inside it."""
+        """Whether an attribute load reads owner's attribute: through its name, or self or cls in its own body."""
         base = _base(node)
         if base == owner.name:
             return True
+        if base not in ("self", "cls"):
+            return False
         parent = self.parents.get(node)
-        while base in ("self", "cls") and parent is not None and parent is not owner:
+        while parent is not None and not isinstance(parent, ast.ClassDef):
             parent = self.parents.get(parent)
         return parent is owner
 

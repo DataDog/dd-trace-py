@@ -199,6 +199,8 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         from re import VERBOSE
         from re import MULTILINE as FLAG
         from re import IGNORECASE as CASED
+        from re import search as find
+        from re import match as find
         import re as rx
         import string
 
@@ -264,6 +266,15 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         for REASSIGNED in ("v+",):
             REASSIGNED = re.escape(REASSIGNED)
             re.compile(REASSIGNED)
+        for DEFINED in ("df+",):
+            def DEFINED(): pass
+            re.compile(DEFINED)
+        for MODULE in ("md+",):
+            import MODULE
+            re.compile(MODULE)
+        FOUND = find("fd+", "x")
+        SPREAD = re.compile("sp+")
+        SPREAD.match(*REST)
 
 
         def build(SHADOWED, SHARED):
@@ -293,6 +304,15 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
             def check(self):
                 self.SLOT = None
                 return self.lone.search("x")
+
+
+        class Based(BASES.BASED):
+            BASED = re.compile("bs+")
+            NESTED = re.compile("ns+")
+
+            class Inner:
+                def check(self):
+                    return self.NESTED.match("x")
         """
     )
     _write(tmp_path, "pkg/dynamic.py", source)
@@ -302,12 +322,12 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     regexes, unresolved = _MODULE.collect_regexes(tmp_path, ["pkg"])
 
     assert regexes == []
-    calls = ("re.compile(", "rx.compile(", "re.search(", "fullmatch(")
+    calls = ("re.compile(", "rx.compile(", "re.search(", "fullmatch(", "find(")
     lines = [number for number, line in enumerate(source.splitlines(), 1) if any(call in line for call in calls)]
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 30
+    assert len(lines) == 36
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
