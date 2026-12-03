@@ -34,6 +34,7 @@ tests/requirements_locks/           @DataDog/apm-python
 .uv/                                @DataDog/apm-python-guild
 CHANGELOG.md                        @DataDog/apm-python
 ddtrace/internal/telemetry/         @DataDog/apm-python
+ddtrace/_error_attribution.py       @DataDog/apm-python
 tests/telemetry                     @DataDog/apm-core-python @DataDog/apm-python
 supported-configurations.json       @DataDog/apm-python
 ddtrace/internal/settings/_supported_configurations.py @DataDog/apm-python
@@ -317,6 +318,7 @@ tests/contrib/ray                                             @DataDog/ml-observ
 tests/contrib/mcp                                             @DataDog/ml-observability
 tests/contrib/typesafe                                        @DataDog/ml-observability
 tests/contrib/vllm                                            @DataDog/ml-observability
+tests/contrib/vllm_mocked                                     @DataDog/ml-observability
 tests/contrib/claude_agent_sdk                                @DataDog/ml-observability
 .gitlab/tests/llmobs.yml                                      @DataDog/ml-observability
 .agents/skills/llmobs-integrations/                           @DataDog/ml-observability
