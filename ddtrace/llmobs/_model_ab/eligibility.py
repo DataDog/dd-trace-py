@@ -31,8 +31,9 @@ NO_SUBJECT = "no_subject"
 
 # Hosts we can reason about. An OpenAI-compatible endpoint is not enough: we cannot know which
 # models a proxy actually serves, so swapping one in could break the call. Azure is excluded for v1:
-# its "model" is a deployment name, and a swapped-in deployment may not exist.
-KNOWN_PROVIDER_HOSTS: frozenset[str] = frozenset({"api.openai.com", "api.anthropic.com"})
+# its "model" is a deployment name, and a swapped-in deployment may not exist. Anthropic's
+# OpenAI-compatible endpoint is excluded too: the fallback only recognizes OpenAI's error codes.
+KNOWN_PROVIDER_HOSTS: frozenset[str] = frozenset({"api.openai.com"})
 
 
 class Eligibility(NamedTuple):

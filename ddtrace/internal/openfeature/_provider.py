@@ -168,9 +168,11 @@ class DataDogProvider(AbstractProvider):
     then set the new provider, both from application code rather than from a
     provider event handler, where shutdown can return before the selection is
     released. Remote Config delivery ignores the selection. LLM Observability
-    evaluates prompt flags through its own provider, which shares the process
-    selection: prompt flags outside the selection in use are not loaded, and if
-    that provider starts first, this provider's selection is not sent.
+    evaluates prompt and model flags through its own providers, which share the
+    process selection: prompt and model flags outside the selection in use are
+    not loaded, and if one of those providers starts first, this provider's
+    selection is not sent. The model provider starts when LLM Observability is
+    enabled, so under ddtrace-run it starts first.
     """
 
     def __init__(

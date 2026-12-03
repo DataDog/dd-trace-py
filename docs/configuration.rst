@@ -500,6 +500,10 @@ Traces
          Requires ``DD_ENV`` and is not available in agentless mode
          (``DD_LLMOBS_AGENTLESS_ENABLED=true``). Set to ``False`` to turn it off.
 
+         Model flags share the process's Feature Flags ``flag_selection``: model flags outside it
+         are not loaded, and if model evaluation starts first, which it does under ``ddtrace-run``,
+         the application's selection is not sent.
+
    DD_LLMOBS_SAMPLE_RATE:
      type: Float
      default: 1.0

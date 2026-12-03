@@ -561,7 +561,8 @@ class TestEligibility:
             # Azure's "model" is a deployment name, so a swapped-in value may name no deployment at
             # all. Ineligible for v1.
             ("https://test.openai.azure.com/openai", False),
-            ("https://api.anthropic.com", True),
+            # Anthropic is not supported: the fallback only recognizes OpenAI's error codes.
+            ("https://api.anthropic.com", False),
             # An OpenAI-compatible endpoint is not enough: we cannot know which models a proxy
             # actually serves, so substituting one could break the call outright.
             ("http://localhost:4000", False),
