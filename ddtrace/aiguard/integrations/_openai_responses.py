@@ -36,12 +36,15 @@ from ddtrace.aiguard._common import evaluate_auto
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import is_aiguard_context_active
 from ddtrace.aiguard._types import Action
+from ddtrace.aiguard._types import Evaluation
 from ddtrace.aiguard.integrations._mcp import ApprovalDecision
 from ddtrace.aiguard.integrations._mcp import approval_decisions
 from ddtrace.aiguard.integrations._mcp import mcp_reference
 from ddtrace.aiguard.integrations._mcp import mcp_server
 from ddtrace.aiguard.integrations._mcp import referenced_mcp_servers
 from ddtrace.aiguard.integrations._openai import _wrap_abort_error
+from ddtrace.aiguard.integrations._openai_agents import add_agent_mcp_servers
+from ddtrace.aiguard.integrations._openai_agents import mark_agent_mcp_calls
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.settings.aiguard import aiguard_config
 
@@ -236,8 +239,15 @@ def _hosted_mcp_servers(tools: Any) -> Optional[dict[str, MCPServer]]:
     return servers
 
 
-def _mcp_servers_payload(messages: list[Message], servers: Optional[dict[str, MCPServer]]) -> Optional[list[MCPServer]]:
-    return referenced_mcp_servers(messages, list(servers.values())) if servers else None
+def _mcp_servers_payload(
+    messages: list[Message], servers: Optional[dict[str, MCPServer]], tools: Any = None
+) -> Optional[list[MCPServer]]:
+    """The hosted servers the messages reference, then the servers of the openai-agents MCP tools in tools they call.
+
+    The references to the openai-agents servers are written in the messages.
+    """
+    hosted = referenced_mcp_servers(messages, list(servers.values())) if servers else None
+    return add_agent_mcp_servers(messages, hosted, len(servers or ()), tools)
 
 
 def may_request_mcp_approval(tools: Any) -> bool:
@@ -539,14 +549,15 @@ def _evaluate_mcp_approvals(
     messages: list[Message],
     approval_ids: list[str],
     mcp_servers: Optional[dict[str, MCPServer]],
-) -> None:
+    tools: Any = None,
+) -> Evaluation:
     """Evaluate the conversation ending in pending approval requests and record the decision per ID.
 
     A block is recorded before it propagates, so the approval sent back is not evaluated again.
     """
     try:
         evaluation = evaluate_auto(
-            client, messages, AI_GUARD.INTEGRATION_OPENAI, _mcp_servers_payload(messages, mcp_servers)
+            client, messages, AI_GUARD.INTEGRATION_OPENAI, _mcp_servers_payload(messages, mcp_servers, tools)
         )
     except AIGuardAbortError as e:
         # The client raises only for a validated non-ALLOW action; the error itself types it as str.
@@ -555,10 +566,11 @@ def _evaluate_mcp_approvals(
         raise
     decision = ApprovalDecision(False, evaluation["action"], evaluation["reason"], evaluation["tags"])
     approval_decisions.record(approval_ids, decision)
+    return evaluation
 
 
 def _authorize_mcp_approvals(
-    client: AIGuardClient, input_: Any, messages: list[Message], mcp_servers: dict[str, MCPServer]
+    client: AIGuardClient, input_: Any, messages: list[Message], mcp_servers: dict[str, MCPServer], tools: Any = None
 ) -> None:
     """Check approve: true responses: reuse a recorded decision, else evaluate the replayed request.
 
@@ -582,7 +594,7 @@ def _authorize_mcp_approvals(
             logger.debug("AI Guard openai responses: MCP approval with no recorded decision let through")
             continue
         try:
-            _evaluate_mcp_approvals(client, messages[: index + 1], [approval_id], mcp_servers)
+            _evaluate_mcp_approvals(client, messages[: index + 1], [approval_id], mcp_servers, tools)
         except AIGuardAbortError as e:
             raise _wrap_abort_error(e)
         except Exception:
@@ -609,7 +621,7 @@ def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]
             history = _convert_openai_response_input(
                 kwargs.get("instructions"), kwargs.get("input"), prompt=kwargs.get("prompt"), mcp_servers=mcp_servers
             )
-            _authorize_mcp_approvals(client, kwargs.get("input"), history, mcp_servers)
+            _authorize_mcp_approvals(client, kwargs.get("input"), history, mcp_servers, kwargs.get("tools"))
         except AIGuardAbortError:
             raise
         except Exception:
@@ -638,7 +650,12 @@ def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]
 
     logger.debug("AI Guard openai responses before-hook evaluating %d message(s)", len(messages))
     try:
-        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_OPENAI, _mcp_servers_payload(messages, mcp_servers))
+        evaluate_auto(
+            client,
+            messages,
+            AI_GUARD.INTEGRATION_OPENAI,
+            _mcp_servers_payload(messages, mcp_servers, kwargs.get("tools")),
+        )
     except AIGuardAbortError as e:
         raise _wrap_abort_error(e)
     except Exception:
@@ -658,8 +675,8 @@ def _openai_response_create_after(
         logger.debug("AI Guard openai responses after-hook skipped: framework context active")
         return None
 
+    tools = kwargs.get("tools")
     try:
-        tools = kwargs.get("tools")
         if not isinstance(tools, (list, tuple)):
             # A saved prompt resolves its tools server-side; the response echoes them.
             tools = _get(resp, "tools")
@@ -685,15 +702,20 @@ def _openai_response_create_after(
 
     all_messages = request_messages + response_messages
 
+    evaluation: Optional[Evaluation] = None
     try:
         if approval_ids:
-            _evaluate_mcp_approvals(client, all_messages, approval_ids, mcp_servers)
+            evaluation = _evaluate_mcp_approvals(client, all_messages, approval_ids, mcp_servers, tools)
         else:
-            evaluate_auto(
-                client, all_messages, AI_GUARD.INTEGRATION_OPENAI, _mcp_servers_payload(all_messages, mcp_servers)
+            evaluation = evaluate_auto(
+                client,
+                all_messages,
+                AI_GUARD.INTEGRATION_OPENAI,
+                _mcp_servers_payload(all_messages, mcp_servers, tools),
             )
     except AIGuardAbortError as e:
         raise _wrap_abort_error(e)
     except Exception:
         logger.debug("Failed to evaluate OpenAI responses response", exc_info=True)
+    mark_agent_mcp_calls(all_messages, evaluation)
     return None
