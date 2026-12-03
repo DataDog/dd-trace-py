@@ -108,9 +108,25 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         RENAMED = re.compile("n+")
         BOUNDED = re.compile("t+")
         FILTERED = re.compile("q+")
+        ENDED = re.compile("e+")
+        LEXICAL = re.compile("x+")
+
+
+        class Holder:
+            PATTERN = re.compile("h+")
+
+            def __init__(self):
+                self._rx = re.compile("u+")
+
+            def check(self, value):
+                return self.PATTERN.fullmatch(value), self._rx.match(value)
 
 
         def use(value, other):
+            ENDED.match(value, 0, 8)
+            LEXICAL.fullmatch(value)
+            other.RENAMED.fullmatch(value)
+            re.sub("i+", "", value, count=2)
             filter(FILTERED.match, value)
             filter(re.compile("l+").search, value)
             re.sub("z+", "", value, 0)
@@ -133,7 +149,7 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             re.sub("r+", "", value)
 
 
-        def unrelated(RENAMED, value):
+        def unrelated(RENAMED, value, LEXICAL):
             RENAMED.fullmatch(value)
         """,
     )
@@ -149,7 +165,11 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             ("p+", 0, "finditer"),
             ("k+", 0, "finditer"),
             ("k+", 0, "fullmatch"),
-            ("n+", 0, "finditer"),
+            ("n+", 0, "search"),
+            ("x+", 0, "fullmatch"),
+            ("h+", 0, "fullmatch"),
+            ("u+", 0, "match"),
+            ("i+", 0, "finditer"),
             ("t+", 0, "search"),
             ("q+", 0, "match"),
             ("l+", 0, "search"),
@@ -204,6 +224,9 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         EXPANDED = re.compile("g+", **{"flags": re.I})
         STARRED = re.search("y+", *REST)
         FALLBACK = fullmatch("w+", "x")
+        for REASSIGNED in ("v+",):
+            REASSIGNED = re.escape(REASSIGNED)
+            re.compile(REASSIGNED)
 
 
         def build(SHADOWED):
@@ -220,7 +243,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     calls = ("re.compile(", "re.search(", "fullmatch(")
     lines = [number for number, line in enumerate(source.splitlines(), 1) if any(call in line for call in calls)]
     assert unresolved == [f"pkg/dynamic.py:{number}" for number in lines]
-    assert len(lines) == 11
+    assert len(lines) == 12
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:

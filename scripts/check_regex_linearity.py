@@ -17,10 +17,14 @@ timeout twice. An input that reaches the maximum length without getting slow is 
 report gives the input that reproduces it and a command to run it.
 
 Each regex is timed the way the code calls it: match, fullmatch or a single search, or every
-match of finditer for sub, findall, finditer and split. A compiled regex is timed with fullmatch
-when its module calls it, plus the costliest other method it calls, and with finditer when it is
-used in a way the check cannot follow, since a compiled pattern can be passed anywhere. Regexes
-under a vendor or _vendor directory are third-party code and are skipped.
+match of finditer for sub, findall, finditer and split. A sub, subn or split limited to one match
+is a single search, and a method given a constant endpos reads a bounded text and is not timed. A
+compiled regex is timed with fullmatch when the code calls it through the same binding, plus the
+costliest other method it is called with, and with finditer when it is used in a way the check
+cannot follow, since a compiled pattern can be passed anywhere. Calls that pass arguments with *
+or **, or whose pattern, flags or function name is bound in several ways, are listed as
+unresolved, and re.DEBUG is ignored. Regexes under a vendor or _vendor directory are third-party
+code and are skipped.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -43,6 +47,7 @@ import subprocess
 import sys
 import time
 from typing import Any
+from typing import Callable
 from typing import Iterable
 from typing import Optional
 from typing import Union
@@ -71,7 +76,10 @@ RE_FUNCTIONS = {
 }
 PATTERN_METHODS = frozenset(RE_FUNCTIONS) - {"compile"}
 ANCHORED_MODES = frozenset({"match", "fullmatch"})
-BOUNDED = {"sub": ("count", 3), "subn": ("count", 3), "split": ("maxsplit", 2)}
+MATCH_LIMITS = {"sub": ("count", 3), "subn": ("count", 3), "split": ("maxsplit", 2)}
+ENDPOS_METHODS = frozenset({"match", "fullmatch", "search", "findall", "finditer"})
+UNTIMED = "untimed"
+SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 MODE_COST = {"match": 0, "fullmatch": 0, "search": 1, "finditer": 2}
 
 ALPHABET = (
@@ -170,6 +178,7 @@ class _Module:
         self.re_names = {"re"}
         self.from_re: dict[str, str] = {}
         self.assignments: dict[str, list[Optional[ast.expr]]] = {}
+        self._locals: dict[ast.AST, set[str]] = {}
         self._resolved: dict[str, Any] = {}
         self._resolving: set[str] = set()
         assigned: set[ast.AST] = set()
@@ -221,6 +230,8 @@ class _Module:
         if isinstance(node, ast.Name):
             for loop_name, iterable in self._enclosing_loops(node):
                 if node.id == loop_name:
+                    if len(self.assignments.get(node.id, [])) > 1:
+                        return []
                     items = self.value(iterable)
                     return list(items) if isinstance(items, (list, tuple)) else []
         value = self.value(node)
@@ -350,13 +361,21 @@ class _Module:
         return _UNKNOWN
 
     def mode(self, function: str, call: ast.Call, method: bool = False) -> str:
-        """How to time a call: a sub, subn or split with a constant positive bound searches only that many times."""
-        if function in BOUNDED:
-            keyword, position = BOUNDED[function]
+        """How to time a call.
+
+        A sub, subn or split limited to one match runs a single search, and a pattern method given a
+        constant endpos reads a bounded text, so it is UNTIMED.
+        """
+        if method and function in ENDPOS_METHODS:
+            node = call.args[2] if len(call.args) > 2 else _keyword(call, "endpos")
+            if isinstance(self.value(node), int):
+                return UNTIMED
+        if function in MATCH_LIMITS:
+            keyword, position = MATCH_LIMITS[function]
             position -= 1 if method else 0
             node = call.args[position] if len(call.args) > position else _keyword(call, keyword)
-            bound = self.value(node)
-            if isinstance(bound, int) and bound > 0:
+            limit = self.value(node)
+            if isinstance(limit, int) and limit == 1:
                 return "search"
         return _mode(function)
 
@@ -372,26 +391,89 @@ class _Module:
         """The methods to time a compiled regex with: fullmatch when called, and the costliest other one."""
         direct = self._method_mode(call)
         if direct is not None:
-            return {direct}
+            return {direct} - {UNTIMED}
         parent = self.parents.get(call)
-        name = None
+        target: Optional[ast.expr] = None
         if isinstance(parent, ast.Assign) and len(parent.targets) == 1:
-            name = _name_of(parent.targets[0])
+            target = parent.targets[0]
         elif isinstance(parent, ast.AnnAssign):
-            name = _name_of(parent.target)
-        if name is None or len(self.assignments.get(name, [])) > 1:
+            target = parent.target
+        uses = self._uses(target) if target is not None else None
+        if not uses:
             return {"finditer"}
-        methods = set()
-        for node in ast.walk(self.tree):
-            if _name_of(node) != name or not isinstance(getattr(node, "ctx", None), ast.Load):
-                continue
-            methods.add(self._method_mode(node) or "finditer")
-        if not methods:
-            return {"finditer"}
+        methods = {self._method_mode(use) or "finditer" for use in uses} - {UNTIMED}
         if methods <= ANCHORED_MODES:
             return methods
         unanchored = max(methods - {"fullmatch"}, key=MODE_COST.__getitem__)
         return {unanchored} | (methods & {"fullmatch"})
+
+    def _uses(self, target: ast.expr) -> Optional[list[ast.AST]]:
+        """The loads that read what target binds, or None when the check cannot follow them."""
+        if isinstance(target, ast.Name):
+            binding = self._binding(target)
+            uses = _loads(
+                self.tree, target.id, lambda node: isinstance(node, ast.Name) and self._binding(node) is binding
+            )
+            if isinstance(binding, ast.ClassDef):
+                uses += _loads(binding, target.id, lambda node: _base(node) in ("self", "cls", binding.name))
+            return uses
+        if _base(target) in ("self", "cls"):
+            owner = self._scope(self._scope(target))
+            if isinstance(owner, ast.ClassDef):
+                return _loads(owner, _name_of(target) or "", lambda node: _base(node) in ("self", "cls"))
+        return None
+
+    def _scope(self, node: ast.AST) -> ast.AST:
+        """The function, lambda or class that contains node, or the module."""
+        parent = self.parents.get(node)
+        while parent is not None and not isinstance(parent, SCOPES):
+            parent = self.parents.get(parent)
+        return parent if parent is not None else self.tree
+
+    def _binding(self, node: ast.Name) -> ast.AST:
+        """The scope whose binding of node's name node reads or writes, as Python resolves it."""
+        scope = self._scope(node)
+        innermost = True
+        while scope is not self.tree:
+            if (innermost or not isinstance(scope, ast.ClassDef)) and node.id in self._local_names(scope):
+                return scope
+            innermost = False
+            scope = self._scope(scope)
+        return self.tree
+
+    def _local_names(self, scope: ast.AST) -> set[str]:
+        """The names a function, lambda or class binds itself, except those declared global or nonlocal."""
+        if scope in self._locals:
+            return self._locals[scope]
+        names: set[str] = set()
+        declared: set[str] = set()
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            names.update(arg.arg for arg in ast.walk(scope.args) if isinstance(arg, ast.arg))
+        for node in ast.walk(scope):
+            if node is scope or self._scope(node) is not scope:
+                continue
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                names.add(node.id)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                names.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                names.add(node.name)
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                declared.update(node.names)
+        self._locals[scope] = names - declared
+        return self._locals[scope]
+
+
+def _loads(root: ast.AST, name: str, accept: Callable[[ast.AST], bool]) -> list[ast.AST]:
+    return [
+        n for n in ast.walk(root) if isinstance(getattr(n, "ctx", None), ast.Load) and _name_of(n) == name and accept(n)
+    ]
+
+
+def _base(node: ast.AST) -> Optional[str]:
+    return node.value.id if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) else None
 
 
 def _name_of(node: ast.AST) -> Optional[str]:
