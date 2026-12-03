@@ -19,11 +19,12 @@ report gives the input that reproduces it and a command to run it.
 Each regex is timed the way the code calls it: match, fullmatch or a single search, or every
 match of finditer for sub, findall, finditer and split. A sub, subn or split limited to one match
 is a single search, and a method given a constant endpos of at most 16 reads too little text to
-matter and is not timed. A compiled regex is timed with fullmatch when the code may call it with
-fullmatch (through its name, unless another function binds that name locally, or, for a class
-or instance attribute, through any attribute of that name), plus the
-costliest other method it may be called with, and with finditer when it is used in a way the
-check cannot follow, since a compiled pattern can be passed anywhere. Calls that pass arguments
+matter and is not timed. A compiled regex is timed with fullmatch when the code calls it with
+fullmatch, plus the costliest other method it is called with, and with finditer when it is used
+in a way the check cannot follow, since a compiled pattern can be passed anywhere. When a call
+could read another binding (the name or attribute it is bound to is bound more than once in the
+module, or an attribute is read through an object other than self, cls or its class), the regex
+is listed as unresolved instead. Calls that pass arguments
 with * or **, or whose pattern, flags or function name is bound in several ways, are listed as
 unresolved, and re.DEBUG is ignored. Regexes under a vendor or _vendor directory are third-party
 code and are skipped.
@@ -84,7 +85,6 @@ SHORT_ENDPOS = 16
 MUTATORS = frozenset({"append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse"})
 UNTIMED = "untimed"
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-SCOPES = (*FUNCTIONS, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 MODE_COST = {"match": 0, "fullmatch": 0, "search": 1, "finditer": 2}
 
 ALPHABET = (
@@ -183,7 +183,6 @@ class _Module:
         self.re_names = {"re"}
         self.from_re: dict[str, str] = {}
         self.assignments: dict[str, list[Optional[ast.expr]]] = {}
-        self._locals: dict[ast.AST, set[str]] = {}
         self._resolved: dict[str, Any] = {}
         self._resolving: set[str] = set()
         assigned: set[ast.AST] = set()
@@ -194,7 +193,7 @@ class _Module:
                     if key is not None:
                         self._assign(key, node.value)
                         assigned.add(target)
-                        if isinstance(target, ast.Name) and self._in_class_body(target):
+                        if isinstance(target, ast.Name) and self._owner_class(target) is not None:
                             self._assign("." + target.id, node.value)
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -213,13 +212,15 @@ class _Module:
                 self._assign(node.arg, None)
             elif isinstance(node, ast.ExceptHandler) and node.name:
                 self._assign(node.name, None)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self._assign(node.name, None)
             elif isinstance(node, ast.Subscript) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 if isinstance(node.value, ast.Name):
                     self._assign(node.value.id, None)
             elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in MUTATORS:
                 if isinstance(node.func.value, ast.Name):
                     self._assign(node.func.value.id, None)
-            elif isinstance(getattr(node, "ctx", None), ast.Store) and node not in assigned:
+            elif isinstance(getattr(node, "ctx", None), (ast.Store, ast.Del)) and node not in assigned:
                 key = _key(node)
                 if key is not None:
                     self._assign(key, None)
@@ -250,9 +251,7 @@ class _Module:
         if isinstance(node, ast.Name):
             for target, iterable, loop in self._enclosing_loops(node):
                 if node.id == target.id:
-                    own = self._scope(target)
-                    stores = (other for other in ast.walk(loop) if _stores(other, node.id) and other is not target)
-                    if any(self._scope(other) is own for other in stores):
+                    if any(_stores(other, node.id) and other is not target for other in ast.walk(loop)):
                         return []
                     items = self.value(iterable)
                     return list(items) if isinstance(items, (list, tuple)) else []
@@ -292,10 +291,9 @@ class _Module:
             re_name = self._re_name(node)
             if re_name is not None:
                 return _re_flag(re_name)
-            if isinstance(node, ast.Name) and node.id in self.from_re:
+            if isinstance(node, ast.Attribute) or node.id in self.from_re:
                 return _UNKNOWN
-            key = _key(node)
-            return self._lookup(key, depth) if key is not None else _UNKNOWN
+            return self._lookup(node.id, depth)
         if isinstance(node, (ast.ListComp, ast.GeneratorExp)):
             return self._comprehension(node, depth, env)
         if isinstance(node, ast.Call):
@@ -403,15 +401,20 @@ class _Module:
         return _mode(function)
 
     def _method_mode(self, node: ast.AST) -> Optional[str]:
-        """How to time a pattern node used as node.method(...) or passed as node.method, if it is."""
+        """How to time a pattern node read as node.method: called there, or kept to be called later."""
         method = self.parents.get(node)
-        use = self.parents.get(method) if method is not None else None
-        if not isinstance(method, ast.Attribute) or method.attr not in PATTERN_METHODS or not isinstance(use, ast.Call):
+        if not isinstance(method, ast.Attribute) or method.attr not in PATTERN_METHODS:
             return None
-        return self.mode(method.attr, use, method=True) if use.func is method else _mode(method.attr)
+        use = self.parents.get(method)
+        if isinstance(use, ast.Call) and use.func is method:
+            return self.mode(method.attr, use, method=True)
+        return _mode(method.attr)
 
-    def modes_of_compiled(self, call: ast.Call) -> set[str]:
-        """The methods to time a compiled regex with: fullmatch when called, and the costliest other one."""
+    def modes_of_compiled(self, call: ast.Call) -> Optional[set[str]]:
+        """The methods to time a compiled regex with, or None when a use could read another binding.
+
+        fullmatch when it is called, and the costliest other method it is called with.
+        """
         direct = self._method_mode(call)
         if direct is not None:
             return {direct} - {UNTIMED}
@@ -421,7 +424,11 @@ class _Module:
             target = parent.targets[0]
         elif isinstance(parent, ast.AnnAssign):
             target = parent.target
-        uses = self._uses(target) if target is not None else None
+        if target is None:
+            return {"finditer"}
+        uses = self._uses(target)
+        if uses is None:
+            return None
         if not uses:
             return {"finditer"}
         methods = {self._method_mode(use) or "finditer" for use in uses} - {UNTIMED}
@@ -431,93 +438,47 @@ class _Module:
         return {unanchored} | (methods & {"fullmatch"})
 
     def _uses(self, target: ast.expr) -> Optional[list[ast.AST]]:
-        """The loads that may read what target binds, or None when the check cannot follow them.
+        """The loads of what target binds, or None when one could read another binding.
 
-        A name load counts unless a function, lambda or comprehension it is evaluated in, other than
-        the one target is bound in, binds that name itself. A class or instance attribute can be read
-        through any object, so every load of an attribute with its name counts.
+        A name or attribute bound more than once in the module is ambiguous, and so is an attribute
+        read through an object other than self, cls or its class.
         """
+        key = _key(target)
+        if key is None or len(self.assignments.get(key, [])) != 1:
+            return None
+        uses: list[ast.AST] = []
         if isinstance(target, ast.Name):
-            home = self._scope(target)
-            uses = _loads(
-                self.tree, target.id, lambda node: isinstance(node, ast.Name) and not self._shadowed(node, home)
-            )
-            if self._in_class_body(target):
-                uses += _loads(self.tree, target.id, lambda node: isinstance(node, ast.Attribute))
-            return uses
-        if isinstance(target, ast.Attribute):
-            return _loads(self.tree, target.attr, lambda node: isinstance(node, ast.Attribute))
-        return None
+            uses = _loads(self.tree, target.id, lambda node: isinstance(node, ast.Name))
+            owner = self._owner_class(target)
+            if owner is None:
+                return uses
+            key = "." + target.id
+            if len(self.assignments.get(key, [])) != 1:
+                return None
+        else:
+            function = self.parents.get(target)
+            while function is not None and not isinstance(function, FUNCTIONS):
+                function = self.parents.get(function)
+            owner = self._owner_class(function) if function is not None and _base(target) in ("self", "cls") else None
+            if owner is None:
+                return None
+        attributes = _loads(self.tree, key[1:], lambda node: isinstance(node, ast.Attribute))
+        if any(_base(node) not in ("self", "cls", owner.name) for node in attributes):
+            return None
+        return uses + attributes
 
-    def _scope(self, node: ast.AST) -> ast.AST:
-        """The function, lambda or comprehension that node is evaluated in, or the module.
-
-        Defaults, annotations and decorators are evaluated around their function, and the first
-        iterable of a comprehension around the comprehension.
-        """
-        child, parent = node, self.parents.get(node)
-        outside: Optional[ast.AST] = None
-        while parent is not None:
-            if isinstance(parent, ast.comprehension) and child is parent.iter:
-                comprehension = self.parents.get(parent)
-                if getattr(comprehension, "generators", [None])[0] is parent:
-                    outside = comprehension
-            if isinstance(parent, SCOPES) and parent is not outside and _inside(parent, child, node):
-                return parent
-            child, parent = parent, self.parents.get(parent)
-        return self.tree
-
-    def _shadowed(self, node: ast.Name, home: ast.AST) -> bool:
-        """Whether node reads a name local to a scope it is evaluated in, inside home."""
-        scope = self._scope(node)
-        while scope is not self.tree and scope is not home:
-            if node.id in self._local_names(scope):
-                return True
-            scope = self._scope(scope)
-        return False
-
-    def _local_names(self, scope: ast.AST) -> set[str]:
-        """Parameters, comprehension variables and names a scope's own body binds, outside class bodies."""
-        if scope in self._locals:
-            return self._locals[scope]
-        names = _parameters(scope)
-        declared: set[str] = set()
-        for node in ast.walk(scope):
-            if node is scope or self._scope(node) is not scope or self._in_class_body(node):
-                continue
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                names.add(node.id)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                names.add(node.name)
-            elif isinstance(node, (ast.Import, ast.ImportFrom)):
-                names.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
-            elif isinstance(node, ast.ExceptHandler) and node.name:
-                names.add(node.name)
-            elif isinstance(node, (ast.Global, ast.Nonlocal)):
-                declared.update(node.names)
-        self._locals[scope] = names - declared
-        return self._locals[scope]
-
-    def _in_class_body(self, node: ast.AST) -> bool:
+    def _owner_class(self, node: ast.AST) -> Optional[ast.ClassDef]:
+        """The class whose body binds node, if node is not inside a function of its own."""
         parent = self.parents.get(node)
-        while parent is not None and not isinstance(parent, (ast.ClassDef, *SCOPES)):
+        while parent is not None and not isinstance(parent, (ast.ClassDef, *FUNCTIONS)):
             parent = self.parents.get(parent)
-        return isinstance(parent, ast.ClassDef)
+        return parent if isinstance(parent, ast.ClassDef) else None
 
 
 def _loads(root: ast.AST, name: str, accept: Callable[[ast.AST], bool]) -> list[ast.AST]:
     return [
         n for n in ast.walk(root) if isinstance(getattr(n, "ctx", None), ast.Load) and _name_of(n) == name and accept(n)
     ]
-
-
-def _parameters(scope: ast.AST) -> set[str]:
-    if isinstance(scope, FUNCTIONS):
-        arguments = scope.args
-        parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
-        return {parameter.arg for parameter in parameters if parameter is not None}
-    generators: list[ast.comprehension] = getattr(scope, "generators", [])
-    return {node.id for generator in generators for node in ast.walk(generator.target) if isinstance(node, ast.Name)}
 
 
 def _key(node: ast.AST) -> Optional[str]:
@@ -534,16 +495,7 @@ def _base(node: ast.AST) -> Optional[str]:
 
 
 def _stores(node: ast.AST, name: str) -> bool:
-    return isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)
-
-
-def _inside(scope: ast.AST, child: ast.AST, node: ast.AST) -> bool:
-    """Whether node, reached through child, is evaluated in scope rather than around it."""
-    if not isinstance(scope, FUNCTIONS):
-        return True
-    if child is scope.args:
-        return isinstance(node, ast.arg)
-    return child is not getattr(scope, "returns", None) and child not in getattr(scope, "decorator_list", ())
+    return isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
 
 
 def _name_of(node: ast.AST) -> Optional[str]:
@@ -661,6 +613,9 @@ def _collect_module(tree: ast.Module, path: str) -> tuple[list[Regex], list[str]
             continue
         flags = int(flags) & ~int(re.DEBUG)
         modes = module.modes_of_compiled(node) if function == "compile" else {module.mode(function, node)}
+        if modes is None:
+            unresolved.append(f"{path}:{node.lineno}")
+            continue
         for pattern in dict.fromkeys(patterns):
             for mode in sorted(modes):
                 regexes.append(Regex(path, node.lineno, pattern, flags, mode))
@@ -1207,7 +1162,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("paths", nargs="*", default=list(DEFAULT_PATHS), help="paths relative to --root")
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="regexes timed in parallel")
-    parser.add_argument("--verbose", action="store_true", help="list the calls whose pattern is not resolved")
+    parser.add_argument("--verbose", action="store_true", help="list the calls the check cannot resolve")
     args = parser.parse_args(argv)
 
     started = time.monotonic()
@@ -1217,12 +1172,12 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.verbose:
         for location in unresolved:
-            print(f"{location}: pattern or flags not resolved, not checked", file=sys.stderr)
+            print(f"{location}: not resolved, not checked", file=sys.stderr)
     for finding in findings:
         print(format_finding(finding) + "\n", file=sys.stderr)
     print(
         f"Checked {len(regexes)} regexes in {time.monotonic() - started:.0f} s, "
-        f"skipped {len(unresolved)} calls whose pattern is not resolved: {len(findings)} superlinear.",
+        f"skipped {len(unresolved)} calls it cannot resolve: {len(findings)} superlinear.",
         file=sys.stderr,
     )
     if findings:

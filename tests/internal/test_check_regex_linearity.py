@@ -59,16 +59,8 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         ALIASED = regex.compile("h+")
         IMPORTED = build("i+", IGNORECASE)
         COMPILED = [re.compile(p) for p in ("u+", "v+")]
-
-
-        class Patterns:
-            PREFIX = "o+"
-
-
-        CLASS_ATTRIBUTE = re.compile(Patterns.PREFIX)
         REBOUND = [p for p in ("t",)]
         for loop_pattern in ("w+", "z+"):
-            unused = [loop_pattern for loop_pattern in ("x",)]
             re.compile(loop_pattern)
         """,
     )
@@ -87,7 +79,6 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
             ("(['k+'])+", 0, "finditer"),
             ("h+", 0, "finditer"),
             ("i+", re.I, "finditer"),
-            ("o+", 0, "finditer"),
             ("u+", 0, "finditer"),
             ("v+", 0, "finditer"),
             ("w+", 0, "finditer"),
@@ -117,19 +108,15 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         BOTH = re.compile("b+")
         PASSED = re.compile("p+")
         KEPT = re.compile("k+")
-        RENAMED = re.compile("n+")
         BOUNDED = re.compile("t+")
         FILTERED = re.compile("q+")
         ENDED = re.compile("e+")
-        LEXICAL = re.compile("x+")
-        DECORATED = re.compile("y+")
+        STORED = re.compile("x+").fullmatch
         LIMIT = 8
-        ITERATED = re.compile("it+")
 
 
         class Holder:
             PATTERN = re.compile("h+")
-            MATCHED = MATCHED
             if True:
                 NESTED = re.compile("g+")
 
@@ -140,40 +127,18 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
                 return self.PATTERN.fullmatch(value), self._rx.match(value), self.NESTED.search(value)
 
 
-        @decorate(DECORATED.search)
-        def wrapped(DECORATED):
-            pass
-
-
-        def rebound(value, PARAM=None):
-            PARAM = re.compile("w+")
-            LOCAL = re.compile("lo+")
-            LOCAL.search(value)
-            return PARAM.fullmatch(value)
-
-
         def use(value, other):
             ENDED.match(value, endpos=8)
+            re.compile("y+").match(value, 0, 8)
             re.compile("en+").match(value, endpos=options.LIMIT)
             re.compile("j+").match(value, 0, 4096)
-            filter(lambda s, LEXICAL=LEXICAL: LEXICAL.search(s), value)
-            [RENAMED.fullmatch(item) for RENAMED in other]
             Holder.PATTERN.search(value)
-            [ITERATED for ITERATED in ITERATED.split(value, 1)]
-            other._rx.search(value)
-            LEXICAL.fullmatch(value)
-            other.RENAMED.fullmatch(value)
             re.sub("i+", "", value, count=2)
             filter(FILTERED.match, value)
             filter(re.compile("l+").search, value)
             re.sub("z+", "", value, 0)
             KEPT.fullmatch(value)
             other(KEPT)
-
-            class Local:
-                KEPT = KEPT
-
-            RENAMED.search(value)
             BOUNDED.split(value, 1)
             re.sub("o+", "", value, count=1)
             re.compile("d+", re.DEBUG).search(value)
@@ -188,42 +153,30 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             re.compile("c+").search(value)
             re.fullmatch("f+", value)
             re.sub("r+", "", value)
-
-
-        def unrelated(RENAMED, value, LEXICAL):
-            RENAMED.fullmatch(value)
-            LOCAL = value
-            LOCAL.fullmatch(value)
         """,
     )
 
     assert _collect(tmp_path) == sorted(
         [
-            ("m+", 0, "finditer"),
+            ("m+", 0, "match"),
             ("a+", 0, "fullmatch"),
             ("a+", 0, "match"),
-            ("y+", 0, "search"),
-            ("w+", 0, "fullmatch"),
-            ("lo+", 0, "search"),
-            ("en+", 0, "match"),
-            ("it+", 0, "search"),
-            ("g+", 0, "search"),
             ("s+", 0, "search"),
             ("b+", 0, "fullmatch"),
             ("b+", 0, "search"),
             ("p+", 0, "finditer"),
             ("k+", 0, "finditer"),
             ("k+", 0, "fullmatch"),
-            ("n+", 0, "search"),
-            ("x+", 0, "finditer"),
-            ("x+", 0, "fullmatch"),
-            ("j+", 0, "match"),
-            ("h+", 0, "fullmatch"),
-            ("h+", 0, "search"),
-            ("u+", 0, "search"),
-            ("i+", 0, "finditer"),
             ("t+", 0, "search"),
             ("q+", 0, "match"),
+            ("x+", 0, "fullmatch"),
+            ("h+", 0, "fullmatch"),
+            ("h+", 0, "search"),
+            ("g+", 0, "search"),
+            ("u+", 0, "match"),
+            ("en+", 0, "match"),
+            ("j+", 0, "match"),
+            ("i+", 0, "finditer"),
             ("l+", 0, "search"),
             ("z+", 0, "finditer"),
             ("o+", 0, "search"),
@@ -287,13 +240,23 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         APPENDED = ["k+"]
         APPENDED.append("l+")
         GROWN = re.compile("|".join(APPENDED))
+        DELETED = ["d+"]
+        del DELETED[0]
+        REMOVED = re.compile("|".join(DELETED))
+        SHARED = re.compile("sh+")
         for REASSIGNED in ("v+",):
             REASSIGNED = re.escape(REASSIGNED)
             re.compile(REASSIGNED)
 
 
-        def build(SHADOWED):
+        def build(SHADOWED, SHARED):
             return re.compile(SHADOWED)
+
+
+        class Box:
+            def __init__(self, other):
+                self.rx = re.compile("bx+")
+                other.rx.search("x")
         """
     )
     _write(tmp_path, "pkg/dynamic.py", source)
@@ -306,7 +269,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     calls = ("re.compile(", "rx.compile(", "re.search(", "fullmatch(")
     lines = [number for number, line in enumerate(source.splitlines(), 1) if any(call in line for call in calls)]
     assert unresolved == [f"pkg/dynamic.py:{number}" for number in lines]
-    assert len(lines) == 16
+    assert len(lines) == 19
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
