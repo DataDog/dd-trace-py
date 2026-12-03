@@ -238,7 +238,10 @@ suites:
           python: ['3.14', '3.15']
           dependencies: [pytest-asyncio, vcrpy, llama-index-core, llama-index-llms-openai, llama-index-embeddings-openai]
   langchain:
-    venvs_per_job: 5
+    # TODO(py-315): every variant pins greenlet==3.0.3, which requires python
+    # <3.15, so the 3.15 environments fail to build. Re-add 3.15 with a
+    # greenlet pin that supports it.
+    venvs_per_job: 4
     retry: 2
     paths:
       - '@bootstrap'
@@ -260,9 +263,6 @@ suites:
         - name: langchain
           python: ['3.10', '3.11', '3.12']
           dependencies: ['pytest-asyncio==0.23.7', tiktoken, huggingface-hub, ai21, exceptiongroup, psutil, 'pytest-randomly==3.10.1', 'numexpr==2.8.5', 'greenlet==3.0.3', respx, numpy, langchain-core, langchain-openai, langchain-anthropic, langchain-aws, langchain-cohere, langchain-google-genai]
-        - name: langchain
-          python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.23.7', tiktoken, huggingface-hub, ai21, exceptiongroup, psutil, 'pytest-randomly==3.10.1', numexpr, greenlet, respx, numpy, langchain-core, langchain-openai, langchain-anthropic, langchain-aws, langchain-cohere, langchain-google-genai]
   litellm:
     venvs_per_job: 3
     paths:
@@ -533,7 +533,7 @@ suites:
           # pydantic-ai-slim 2.x requires Python 3.11+. Its openai 3.x client sends requests through
           # httpx2, which vcrpy 7.0.0 does not intercept, so this row takes the latest vcrpy.
           python: ['3.11', '3.12', '3.13', '3.14', '3.15']
-          dependencies: [pytest-asyncio, vcrpy, typing_extensions, 'pydantic-ai-slim[openai]']
+          dependencies: [pytest-asyncio, vcrpy, typing_extensions, 'pydantic-ai-slim[openai]==2.71.0']
   vllm:
     # TODO(py-315): torch has no cp315 wheels yet (2.14.1 ships cp310–cp314t
     # only), and the pinned 'vllm~=0.10.2' row also resolves an onnxruntime
@@ -567,12 +567,15 @@ suites:
         # The CI image has no CUDA toolkit, so use the PyTorch sampler.
         VLLM_USE_FLASHINFER_SAMPLER: '0'
       variants:
+        # pytest-asyncio 0.21.1 reads pytest internals that pytest 9.2 removed, and every cell here
+        # runs Python 3.10+ and resolves pytest 9.2. pytest-asyncio 1.3 is the first release that
+        # supports pytest 9, so the cells take it as a floor.
         - name: vllm
           python: ['3.10', '3.11', '3.12', '3.13']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, torch, 'vllm~=0.10.2', 'transformers<5']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, torch, 'vllm~=0.10.2', 'transformers<5']
         - name: vllm
           python: ['3.12', '3.13', '3.14']
-          dependencies: [pytest-asyncio, pytest-randomly, torch, vllm]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, torch, vllm]
   vllm_mocked:
     paths:
       - '@vllm'

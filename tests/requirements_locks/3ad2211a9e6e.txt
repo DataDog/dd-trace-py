@@ -4,7 +4,11 @@ aiohttp==3.14.5
 aiosignal==1.4.0
 annotated-doc==0.0.7
 annotated-types==0.8.0
+<<<<<<<< HEAD:tests/requirements_locks/1f26937564a8.txt
 anthropic==2.14.0
+========
+anthropic==2.15.0
+>>>>>>>> origin/main:tests/requirements_locks/3ad2211a9e6e.txt
 anyio==4.16.0
 apache-tvm-ffi==0.1.11
 astor==0.8.1
@@ -43,6 +47,7 @@ flashinfer-python==0.7.3
 frozenlist==1.8.0
 fsspec==2026.9.0
 googleapis-common-protos==1.76.0
+<<<<<<<< HEAD:tests/requirements_locks/1f26937564a8.txt
 grpcio==1.85.4
 h11==0.16.0
 hf-xet==1.8.0
@@ -51,6 +56,16 @@ httpcore2==2.16.2
 httptools==0.9.0
 httpx==0.29.0
 httpx2==2.16.2
+========
+grpcio==1.86.0
+h11==0.16.0
+hf-xet==1.8.0
+httpcore==1.0.9
+httpcore2==2.17.0
+httptools==0.9.0
+httpx==0.29.0
+httpx2==2.17.0
+>>>>>>>> origin/main:tests/requirements_locks/3ad2211a9e6e.txt
 huggingface-hub==2.5.0
 humming-kernels[cu13]==0.1.19
 hypothesis==6.45.0
@@ -114,6 +129,7 @@ nvidia-nvshmem-cu13==3.4.5
 nvidia-nvtx==13.0.85
 nvidia-nvvm==13.5.37
 nvtx==0.2.15
+<<<<<<<< HEAD:tests/requirements_locks/1f26937564a8.txt
 openai==3.60.0
 opencv-python-headless==5.1.0.95
 opentelemetry-api==1.45.2
@@ -126,6 +142,20 @@ opentelemetry-exporter-otlp-proto-http==1.45.2
 opentelemetry-proto==1.45.2
 opentelemetry-sdk==1.45.2
 opentelemetry-semantic-conventions==0.66b2
+========
+openai==3.61.0
+opencv-python-headless==5.1.0.95
+opentelemetry-api==1.45.3
+opentelemetry-exporter-http-transport[requests]==0.66b3
+opentelemetry-exporter-otlp==1.45.3
+opentelemetry-exporter-otlp-common==0.66b3
+opentelemetry-exporter-otlp-proto-common==1.45.3
+opentelemetry-exporter-otlp-proto-grpc==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+opentelemetry-proto==1.45.3
+opentelemetry-sdk==1.45.3
+opentelemetry-semantic-conventions==0.66b3
+>>>>>>>> origin/main:tests/requirements_locks/3ad2211a9e6e.txt
 opentelemetry-semantic-conventions-ai==0.5.1
 orjson==3.13.0
 oss-harmony==0.0.12
@@ -163,7 +193,11 @@ pyyaml==6.0.4
 pyzmq==27.3.0
 quack-kernels==0.6.5
 referencing==0.37.0
+<<<<<<<< HEAD:tests/requirements_locks/1f26937564a8.txt
 regex==2026.11.25
+========
+regex==2026.11.30
+>>>>>>>> origin/main:tests/requirements_locks/3ad2211a9e6e.txt
 requests==2.34.2
 rich==15.0.0
 rich-toolkit==0.20.6
@@ -171,7 +205,11 @@ rignore==0.8.1
 rpds-py==2026.9.1
 safetensors==0.8.0
 sentencepiece==0.2.3
+<<<<<<<< HEAD:tests/requirements_locks/1f26937564a8.txt
 sentry-sdk==3.0.1
+========
+sentry-sdk==3.0.2
+>>>>>>>> origin/main:tests/requirements_locks/3ad2211a9e6e.txt
 setproctitle==1.3.8
 setuptools==80.10.2
 shellingham==1.5.4
