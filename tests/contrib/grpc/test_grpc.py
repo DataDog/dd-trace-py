@@ -338,6 +338,13 @@ class GrpcTestCase(GrpcBaseTestCase):
             del responses_iterator
             gc.collect()
 
+        # Dropping the iterator cancels the call. Both spans finish asynchronously (the client span
+        # in the channel's callback thread, the server span when the handler notices the cancellation),
+        # so wait for them to be flushed instead of reading spans right away.
+        deadline = time.monotonic() + 10
+        while len(self.get_spans()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
         spans = self.get_spans_with_sync_and_assert(size=2)
         client_span, server_span = spans
         assert client_span.duration is not None
