@@ -22,7 +22,7 @@ from ddtrace.testing.internal.test_data import TestSuite
 from ddtrace.testing.internal.test_data import TestTag
 from ddtrace.testing.internal.tracer_api import StopWatch
 from ddtrace.testing.internal.tracer_api import msgpack_packb
-from ddtrace.version import __version__
+from ddtrace.testing.internal.version import __version__
 
 
 log = logging.getLogger(__name__)
