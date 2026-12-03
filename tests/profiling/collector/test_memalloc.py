@@ -1281,6 +1281,8 @@ def test_stop_keeps_tracemalloc_tracing() -> None:
 @pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.start() saves its own hooks and recurses")
 def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(python_process: PythonProcess) -> None:
     code = (
+        "import resource\n"
+        "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # crashing on purpose, no core dump\n"
         "import tracemalloc\n"
         "from ddtrace.profiling.collector import _memalloc\n"
         "_memalloc.start(32, 512, False)\n"
