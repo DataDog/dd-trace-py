@@ -1,0 +1,5 @@
+features:
+  - |
+    openfeature: Adds local evaluation of portable precomputed configurations with
+    explicit context binding, typed reads, and optional tracking. Matching
+    precomputed assignments take precedence over rules in mixed configurations.
