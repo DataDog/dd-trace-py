@@ -198,7 +198,7 @@ from ddtrace.llmobs._utils import _get_nearest_llmobs_ancestor
 from ddtrace.llmobs._utils import _get_parent_prompt
 from ddtrace.llmobs._utils import _normalize_wire_trace_id_to_hex
 from ddtrace.llmobs._utils import _resolve_parent_agent
-from ddtrace.llmobs._utils import _sanitize_span_event_data
+from ddtrace.llmobs._utils import _set_llmobs_data
 from ddtrace.llmobs._utils import _stamp_agent_attribution
 from ddtrace.llmobs._utils import _trace_id_to_wire
 from ddtrace.llmobs._utils import _validate_prompt
@@ -828,17 +828,20 @@ class LLMObs(Service):
             ip_tags[net.CLIENT_IP] = network_client_ip
         _annotate_llmobs_span_data(span, tags=ip_tags)
 
-    def _apply_user_span_processor(self, span: Span, llmobs_span: LLMObsSpan) -> Optional[LLMObsSpan]:
+    def _apply_user_span_processor(
+        self, span: Span, llmobs_span: LLMObsSpan, tags: Optional[dict[str, str]] = None
+    ) -> Optional[LLMObsSpan]:
         """Run the user span processor.
 
         Returns the possibly mutated span, or None if the span should be dropped.
         On error, logs and returns the original span unchanged.
+        The processor edits tags in place, so the caller that stores them keeps its edits.
         """
         if self._user_span_processor is None:
             return llmobs_span
         error = False
         try:
-            llmobs_span._tags = get_llmobs_tags(span) or {}
+            llmobs_span._tags = tags if tags is not None else (get_llmobs_tags(span) or {})
             llmobs_span._tags["span.kind"] = get_llmobs_span_kind(span) or ""
             result = self._user_span_processor(llmobs_span)
             if result is None:
@@ -918,7 +921,7 @@ class LLMObs(Service):
                 # called everywhere else. A declared name has already won by this point.
                 if not merged.get("name"):
                     merged["name"] = get_llmobs_span_name(span) or span.name
-                _annotate_llmobs_span_data(span, agent_manifest=merged)
+                _annotate_llmobs_span_data(span, agent_manifest=merged, _into=llmobs_data)
         else:
             parent_agent_version = span._get_ctx_item(PARENT_AGENT_VERSION)
             if parent_agent_version:
@@ -928,7 +931,7 @@ class LLMObs(Service):
         # writes, and _normalize_llmobs_meta keeps _dd safe from the span processor.
         gateway = span._get_ctx_item(GATEWAY) if span_kind == "llm" else None
         if gateway:
-            _annotate_llmobs_span_data(span, gateway=gateway)
+            _annotate_llmobs_span_data(span, gateway=gateway, _into=llmobs_data)
 
         llmobs_meta = llmobs_data.setdefault(LLMOBS_STRUCT.META, _Meta())
         # Before the user processor and _normalize_llmobs_meta, either of which can strip values
@@ -945,7 +948,7 @@ class LLMObs(Service):
         if not isinstance(original_metadata, dict):
             original_metadata = {}
         llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
-        user_processed_span = self._apply_user_span_processor(span, llmobs_span)
+        user_processed_span = self._apply_user_span_processor(span, llmobs_span, llmobs_data.get(LLMOBS_STRUCT.TAGS))
         if user_processed_span is None:
             log.debug("LLMObs span %s dropped by user processor", span)
             return False
@@ -959,16 +962,22 @@ class LLMObs(Service):
             output_type,
             export_to_llmobs=export_mode != LLMObsExportMode.APM_AGENTLESS,
         )
-        llmobs_data[LLMOBS_STRUCT.META] = _sanitize_span_event_data(llmobs_meta)
-        config = llmobs_data.get(LLMOBS_STRUCT.CONFIG)
-        if config is not None:
-            llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
+        # _set_llmobs_data below sanitizes meta and config, after the user span processor.
         if export_mode == LLMObsExportMode.APM_AGENTLESS:
             # APM agentless ingestion treats dots in tag keys as nested-path separators;
             # replace them with underscores before encoding.
             tags = {k.replace(".", "_"): v for k, v in llmobs_data.get(LLMOBS_STRUCT.TAGS, {}).items()}
             llmobs_data[LLMOBS_STRUCT.TAGS] = tags
-        span._set_struct_tag(LLMOBS_STRUCT.KEY, cast(dict[str, Any], llmobs_data))
+        # Surface the agent attribution resolved at activation, but only on spans that
+        # actually have a resolved agent parent. Spans without one are left untouched.
+        agent_name = llmobs_data.get(LLMOBS_STRUCT.PARENT_AGENT_NAME)
+        agent_span_id = llmobs_data.get(LLMOBS_STRUCT.PARENT_AGENT_SPAN_ID)
+        if agent_name is not None or agent_span_id is not None:
+            llmobs_data[LLMOBS_STRUCT.META]["agent_attribution"] = {
+                "pagent_name": agent_name,
+                "pagent_span_id": agent_span_id,
+            }
+        _set_llmobs_data(span, llmobs_data)
         return True
 
     def _llmobs_span_event(
@@ -990,15 +999,6 @@ class LLMObs(Service):
             raise ValueError("Failed to extract LLMObs trace ID from span context.")
 
         meta = llmobs_data.get(LLMOBS_STRUCT.META) or _Meta()
-        # Surface the agent attribution resolved at activation, but only on spans that
-        # actually have a resolved agent parent. Spans without one are left untouched.
-        agent_name = llmobs_data.get(LLMOBS_STRUCT.PARENT_AGENT_NAME)
-        agent_span_id = llmobs_data.get(LLMOBS_STRUCT.PARENT_AGENT_SPAN_ID)
-        if agent_name is not None or agent_span_id is not None:
-            meta["agent_attribution"] = {
-                "pagent_name": agent_name,
-                "pagent_span_id": agent_span_id,
-            }
         metrics = llmobs_data.get(LLMOBS_STRUCT.METRICS) or {}
         tags = self._llmobs_tags(span, export_mode or self._export_mode)
         _dd_attrs = {
