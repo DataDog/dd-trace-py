@@ -229,3 +229,93 @@ def test_push_span_without_span_id() -> None:
     handle.push_span(None)
 
     ddup.upload()
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="UploaderBuilder::build() returns before the profile is reset, so a failed upload's samples carry over",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_failed_upload_discards_its_samples() -> None:
+    import os
+    import tempfile
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from tests.profiling.collector import pprof_utils
+
+    def push_samples(count: int) -> None:
+        for _ in range(count):
+            handle = ddup.SampleHandle()
+            handle.push_walltime(1, 1)
+            handle.push_frame("f", "f.py", 0, 1)
+            handle.flush_sample()
+
+    prefix = os.path.join(tempfile.mkdtemp(), "profile")
+    ddup.config(service="test", tags={"key": "bad:"}, output_filename=prefix)  # libdatadog rejects a trailing ":"
+    ddup.start()
+    for _ in range(3):
+        push_samples(10)
+        ddup.upload()
+
+    ddup.config(service="test", tags={"key": "good"}, output_filename=prefix)
+    push_samples(10)
+    ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(prefix + "." + str(os.getpid()))
+    wall_samples_idx = pprof_utils.get_sample_type_index(profile, "wall-samples")
+    uploaded = sum(sample.value[wall_samples_idx] for sample in profile.sample)
+    if uploaded != 10:
+        pytest.xfail(f"the uploaded profile has {uploaded} samples, expected only the last upload's 10")
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="ddup_upload() reports build failures through one static already_warned flag, so only the first is reported",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_each_upload_failure_is_reported() -> None:
+    import os
+    import tempfile
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+
+    class _Processor:
+        def reset(self) -> tuple[dict[str, int], dict[str, list[int]]]:
+            return {}, {}
+
+    class _Tracer:
+        """The tracer attributes ddup.upload() reads. The real tracer rejects a malformed agent URL itself."""
+
+        def __init__(self, agent_trace_url: str) -> None:
+            self.context_provider = None
+            self.agent_trace_url = agent_trace_url
+            self._endpoint_call_counter_span_processor = _Processor()
+
+    ddup.config(service="test", tags={"key": "bad:"})  # libdatadog rejects a trailing ":"
+    ddup.start()
+
+    with tempfile.TemporaryFile() as stderr:
+        # The failures are written to the C++ std::cerr, so capture file descriptor 2 rather than sys.stderr.
+        saved_fd = os.dup(2)
+        os.dup2(stderr.fileno(), 2)
+        try:
+            ddup.upload(tracer=_Tracer("http://localhost:8126"))  # fails: bad tag
+            ddup.config(service="test", tags={"key": "good"})
+            ddup.upload(tracer=_Tracer("http://[::1"))  # fails: the exporter rejects the URL
+        finally:
+            os.dup2(saved_fd, 2)
+            os.close(saved_fd)
+        stderr.seek(0)
+        reported = stderr.read().decode()
+
+    failures = reported.count("Failed to create uploader")
+    if failures != 2:
+        pytest.xfail(f"2 failed uploads, {failures} reported:\n{reported}")
