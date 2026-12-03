@@ -228,7 +228,8 @@ def _normalize_db_tags(db_tags: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     """Copy connection tags into the form they take on the span.
 
     Database events apply their tags as raw span attributes, which skips the int conversion
-    Span.set_tag does for the target port, so it is converted here once per connection.
+    Span.set_tag does for the target port, so it is converted when the tags are captured
+    (connection or cursor creation) rather than on every query.
     """
     tags = dict(db_tags) if db_tags else {}
     port = tags.get(net.TARGET_PORT)
