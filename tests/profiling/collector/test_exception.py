@@ -398,18 +398,44 @@ def test_exception_sampler_setup_failure_does_not_claim_tool():
         second.stop()
 
 
-def test_poisson_sampling_distribution() -> None:
+@pytest.mark.parametrize("lam", [5, 100])
+def test_poisson_sampling_distribution(lam: int) -> None:
     """Test that Poisson sampling mean is close to the configured lambda."""
     from ddtrace.profiling.collector._fast_poisson import PoissonSampler
 
     sampler = PoissonSampler()
-    samples = [sampler.sample(100) for _ in range(1000)]
+    n = 10_000
+    samples = [sampler.sample(lam) for _ in range(n)]
 
     assert all(s >= 0 for s in samples), "All samples should be non-negative"
 
-    mean = sum(samples) / len(samples)
-    # Mean of 1000 exponential(100) samples has std ≈ 3.16; use wide bounds to avoid flakes
-    assert 80 <= mean <= 120, f"Expected mean ~100, got {mean}"
+    mean = sum(samples) / n
+    # The sample mean has std sqrt(lam / n); 10 std keeps flakes out.
+    assert abs(mean - lam) <= 10 * (lam / n) ** 0.5, f"Expected mean ~{lam}, got {mean}"
+
+
+# NaN and +inf used to loop forever in the PTRS rejection loop; the timeout keeps a regression from hanging the suite.
+@pytest.mark.subprocess(timeout=30)
+def test_poisson_sampling_non_finite_lambda_returns_zero() -> None:
+    from ddtrace.profiling.collector._fast_poisson import PoissonSampler
+
+    sampler = PoissonSampler()
+    assert sampler.sample(float("nan")) == 0
+    assert sampler.sample(float("inf")) == 0
+    assert sampler.sample(float("-inf")) == 0
+
+
+@pytest.mark.subprocess(timeout=30)
+def test_poisson_sampling_huge_lambda_is_clamped_to_int_max() -> None:
+    import sys
+
+    from ddtrace.profiling.collector._fast_poisson import PoissonSampler
+
+    int_max = 2**31 - 1
+    sampler = PoissonSampler()
+    for lam in (int_max, sys.float_info.max):
+        samples = [sampler.sample(lam) for _ in range(1000)]
+        assert all(0 <= s <= int_max for s in samples), (lam, min(samples))
 
 
 @pytest.mark.parametrize("profiler_first", [False, True])
