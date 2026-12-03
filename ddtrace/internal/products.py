@@ -9,6 +9,7 @@ from ddtrace.internal import forksafe
 from ddtrace.internal.entry_points import get_entry_points
 from ddtrace.internal.entry_points import is_trusted
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.serverless import _deferred_start
 from ddtrace.internal.settings._core import DDConfig
 from ddtrace.internal.telemetry import report_configuration
 from ddtrace.internal.telemetry import telemetry_writer
@@ -209,7 +210,26 @@ class ProductManager:
             except Exception:
                 log.exception("Failed to post_preload product '%s'", name)
 
+    def instrument_products(self) -> None:
+        # A product start deferred to the MicroVM /run hook would install its hooks late and miss
+        # spans, so they are installed now. instrument() is idempotent: start() calls it again.
+        for name, product in self.products:
+            if (instrument := getattr(product, "instrument", None)) is None:
+                continue
+            try:
+                if product.enabled():
+                    instrument()
+                    log.debug("Instrumented product '%s'", name)
+            except Exception:
+                log.exception("Failed to instrument product '%s'", name)
+
     def _do_products(self) -> None:
+        if _deferred_start.is_deferred():
+            # A MicroVM snapshot must hold no started product. As in a uWSGI master, start them later.
+            self.instrument_products()
+            _deferred_start.defer_until_run(self._do_products)
+            return
+
         # Start all products
         self.start_products()
 

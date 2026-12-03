@@ -16,10 +16,14 @@ def enabled() -> bool:
     return bool(config.enabled)
 
 
-def start() -> None:
+def instrument() -> None:
     from ddtrace.errortracking._handled_exceptions.collector import HandledExceptionCollector
 
     HandledExceptionCollector.enable()
+
+
+def start() -> None:
+    instrument()
 
 
 def restart(join: bool = False) -> None:

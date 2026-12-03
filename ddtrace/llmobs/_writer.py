@@ -20,6 +20,7 @@ from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH
 from ddtrace.internal.evp_proxy.constants import EVP_SUBDOMAIN_HEADER_NAME
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.periodic import PeriodicService
+from ddtrace.internal.serverless import _deferred_start
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.threads import RLock
@@ -80,6 +81,11 @@ def should_use_agentless(user_defined_agentless_enabled: Optional[bool] = None) 
     if _SHOULD_USE_AGENTLESS is False:
         # perf: Agent with EVP proxy confirmed present; skip the network call on repeat invocations.
         return _SHOULD_USE_AGENTLESS
+
+    if _deferred_start.is_deferred():
+        # A MicroVM queries no agent before /run, and enable() waits for /run. Only the import-time
+        # instance, which enable() replaces, asks before then: answer without caching.
+        return False
 
     agent_info: Optional[dict[str, Any]]
 

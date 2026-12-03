@@ -58,6 +58,7 @@ from ddtrace.internal.native import store_metadata
 from ddtrace.internal.native_exceptions import is_panic_exception
 from ddtrace.internal.peer_service.processor import PeerServiceProcessor
 from ddtrace.internal.schema.processor import BaseServiceProcessor
+from ddtrace.internal.serverless import _deferred_start
 from ddtrace.internal.serverless import in_aws_lambda_microvm
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
@@ -193,7 +194,8 @@ class Tracer:
 
         # Ensure that tracer exit hooks are registered and unregistered once per instance
         forksafe.register_before_fork(self._sample_before_fork)
-        atexit.register(self._atexit)
+        # atexit runs LIFO, and the final flush needs the native runtime, which a MicroVM builds on /run.
+        _deferred_start.defer_until_run(functools.partial(atexit.register, self._atexit))
         atexit.register_on_exit_signal(self._atexit)
         forksafe.register(self._child_after_fork)
 

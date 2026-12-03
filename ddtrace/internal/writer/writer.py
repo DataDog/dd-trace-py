@@ -56,6 +56,7 @@ from ..dogstatsd import get_dogstatsd_client
 from ..encoding import JSONEncoderV2
 from ..gitmetadata import get_git_tags
 from ..logger import get_logger
+from ..serverless import _deferred_start
 from ..serverless import has_aws_lambda_agent_extension
 from ..serverless import in_aws_lambda
 from ..serverless import in_aws_lambda_microvm
@@ -2067,11 +2068,50 @@ def _drop_conflicting_otlp_metrics_endpoint(
     return otlp_metrics_endpoint
 
 
+class _DormantWriter(TraceWriter):
+    """The trace writer of a MicroVM process before /run.
+
+    It builds no exporter, so the boot starts no native runtime and sends nothing, and it drops the
+    spans it is given. The /run identity refresh calls recreate(), which builds the real writer.
+    """
+
+    def __init__(
+        self,
+        response_callback: Optional[Callable[[AgentResponse], None]],
+        agentless: bool,
+        resource_attributes: Optional[dict[str, str]],
+    ) -> None:
+        self._response_callback = response_callback
+        self.agentless = agentless
+        self._resource_attributes = resource_attributes
+
+    def recreate(
+        self,
+        appsec_enabled: Optional[bool] = None,
+        llmobs_enabled: Optional[bool] = None,
+        compute_stats_enabled: Optional[bool] = None,
+        stats_opt_out: Optional[bool] = None,
+    ) -> TraceWriter:
+        # The factory reads the AppSec, LLM Observability and stats configuration these flags mirror.
+        return create_trace_writer(self._response_callback, self.agentless, self._resource_attributes)
+
+    def stop(self, timeout: Optional[float] = None) -> None:
+        pass
+
+    def write(self, spans: Optional[Sequence[SpanData]] = None) -> None:
+        pass
+
+    def flush_queue(self) -> None:
+        pass
+
+
 def create_trace_writer(
     response_callback: Optional[Callable[[AgentResponse], None]] = None,
     agentless: bool = False,
     resource_attributes: Optional[dict[str, str]] = None,
 ) -> TraceWriter:
+    if _deferred_start.is_deferred():
+        return _DormantWriter(response_callback, agentless, resource_attributes)
     if _use_log_writer():
         return LogWriter()
 

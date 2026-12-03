@@ -4,6 +4,7 @@ import uuid
 
 from ddtrace.internal.serverless import MICROVM_RUN_HOOK_METHOD
 from ddtrace.internal.serverless import MICROVM_RUN_HOOK_PATH
+from ddtrace.internal.serverless import _deferred_start
 from ddtrace.internal.serverless import in_aws_lambda_microvm
 from ddtrace.internal.settings import env
 
@@ -145,8 +146,9 @@ def maybe_refresh_identity(method: t.Optional[str], path: t.Optional[str]) -> No
         if _IDENTITY_REFRESH_HOOK_REFRESHED.is_set():
             return
         # /run reaches a process once, so there is no retry: callback failures are logged and
-        # each consumer compares its state with get_runtime_id() to rebuild itself.
-        refresh_identity()
+        # each consumer compares its state with get_runtime_id() to rebuild itself. The tracer
+        # starts here, after the refresh, so nothing it starts carries the snapshot's identity.
+        _deferred_start.start(refresh_identity)
         _IDENTITY_REFRESH_HOOK_REFRESHED.set()
 
 

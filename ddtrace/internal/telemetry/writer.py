@@ -1,4 +1,5 @@
 from collections import deque
+from functools import partial
 import itertools
 import logging
 import os
@@ -35,6 +36,7 @@ from .._runtime_id import on_runtime_identity_refresh
 from .._runtime_id import remove_runtime_identity_refresh
 from ..native_exceptions import is_panic_exception
 from ..periodic import PeriodicService
+from ..serverless import _deferred_start
 from ..serverless import in_aws_lambda_microvm
 from ..utils.formats import get_test_session_token
 from .constants import TELEMETRY_LOG_LEVEL
@@ -247,7 +249,8 @@ class TelemetryWriter:
             # registers its OWN atexit shutdown. atexit runs LIFO, so registering ours last
             # makes app_shutdown's final flush run BEFORE the runtime is torn down — otherwise
             # the closing flush (app-closing, shutdown deps/endpoints) is lost on a dead runtime.
-            atexit.register(self.app_shutdown)
+            # A MicroVM builds the runtime on /run, so it registers this there.
+            _deferred_start.defer_until_run(partial(atexit.register, self.app_shutdown))
             # Rebuild the native worker in Python-managed forked children. The shared runtime
             # is marked abandoned in the child; the replacement worker starts lazily after
             # all child hooks have completed, without unparking the inherited Tokio runtime.
@@ -362,7 +365,8 @@ class TelemetryWriter:
         Enable the instrumentation telemetry collection service. If the service has already been
         activated before, this method does nothing. Use ``disable`` to turn off the telemetry collection service.
         """
-        if not self._enabled or forksafe.in_child_hook():
+        # A MicroVM builds no worker before /run. Its add_* calls record the state replayed into the worker built then.
+        if not self._enabled or forksafe.in_child_hook() or _deferred_start.is_deferred():
             return False
 
         if self._worker is not None:
