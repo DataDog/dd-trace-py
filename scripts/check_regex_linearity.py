@@ -21,10 +21,11 @@ match of finditer for sub, findall, finditer and split. A sub, subn or split lim
 is a single search, and a method given a constant endpos of at most 16 reads too little text to
 matter and is not timed. A compiled regex is timed with fullmatch when the code calls it with
 fullmatch, plus the costliest other method it is called with, and with finditer when it is used
-in a way the check cannot follow, since a compiled pattern can be passed anywhere. When a call
-could read another binding (the name or attribute it is bound to is bound more than once in the
-module, or an attribute is read through an object other than self, cls or its class), the regex
-is listed as unresolved instead. Calls that pass arguments
+in a way the check cannot follow (stored in a container or on another object, or passed along),
+since a compiled pattern can be passed anywhere. A regex bound to a name, or to an attribute of
+self or cls, is listed as unresolved instead when a use could read another binding: the name or
+attribute is bound more than once in the module, an attribute is read outside its class, or a
+method gets arguments through * or **. Calls that pass arguments
 with * or **, or whose pattern, flags or function name is bound in several ways, are listed as
 unresolved, and re.DEBUG is ignored. Regexes under a vendor or _vendor directory are third-party
 code and are skipped.
@@ -84,6 +85,7 @@ ENDPOS_METHODS = frozenset({"match", "fullmatch", "search", "findall", "finditer
 SHORT_ENDPOS = 16
 MUTATORS = frozenset({"append", "extend", "insert", "remove", "pop", "clear", "sort", "reverse"})
 UNTIMED = "untimed"
+UNRESOLVED = "unresolved"
 TYPE_FLAGS = int(re.ASCII | re.LOCALE | re.UNICODE)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 MODE_COST = {"match": 0, "fullmatch": 0, "search": 1, "finditer": 2}
@@ -182,7 +184,7 @@ class _Module:
         self.tree = tree
         self.parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
         self.re_names = {"re"}
-        self.from_re: dict[str, str] = {}
+        self.from_re: dict[str, Optional[str]] = {}
         self.assignments: dict[str, list[Optional[ast.expr]]] = {}
         self._resolved: dict[str, Any] = {}
         self._resolving: set[str] = set()
@@ -206,7 +208,8 @@ class _Module:
             elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:
                     if node.module == "re":
-                        self.from_re[alias.asname or alias.name] = alias.name
+                        name = alias.asname or alias.name
+                        self.from_re[name] = alias.name if self.from_re.get(name, alias.name) == alias.name else None
                     else:
                         self._assign(alias.asname or alias.name, None)
             elif isinstance(node, ast.arg):
@@ -236,7 +239,8 @@ class _Module:
     def lost_re_function(self, func: ast.expr) -> bool:
         """Whether func names a re function through an import of re that is also bound another way."""
         if isinstance(func, ast.Name):
-            return self.from_re.get(func.id) in RE_FUNCTIONS
+            original = self.from_re.get(func.id, "")
+            return original is None or original in RE_FUNCTIONS
         return isinstance(func, ast.Attribute) and _base(func) in self.re_names and func.attr in RE_FUNCTIONS
 
     def _re_name(self, node: ast.expr) -> Optional[str]:
@@ -252,7 +256,7 @@ class _Module:
         if isinstance(node, ast.Name):
             for target, iterable, loop in self._enclosing_loops(node):
                 if node.id == target.id:
-                    if any(_stores(other, node.id) and other is not target for other in ast.walk(loop)):
+                    if any(_binds(other, node.id) and other is not target for other in ast.walk(loop)):
                         return []
                     items = self.value(iterable)
                     return list(items) if isinstance(items, (list, tuple)) else []
@@ -352,7 +356,7 @@ class _Module:
         func = node.func
         if node.keywords:
             return _UNKNOWN
-        if isinstance(func, ast.Name) and func.id == "map" and len(node.args) == 2:
+        if isinstance(func, ast.Name) and func.id == "map" and "map" not in self.assignments and len(node.args) == 2:
             items = self.value(node.args[1], depth + 1, env)
             if self._re_name(node.args[0]) == "escape" and isinstance(items, (list, tuple)):
                 escaped = [_escape(item) for item in items]
@@ -408,6 +412,10 @@ class _Module:
             return None
         use = self.parents.get(method)
         if isinstance(use, ast.Call) and use.func is method:
+            if any(keyword.arg is None for keyword in use.keywords) or any(
+                isinstance(a, ast.Starred) for a in use.args
+            ):
+                return UNRESOLVED
             return self.mode(method.attr, use, method=True)
         return _mode(method.attr)
 
@@ -418,14 +426,14 @@ class _Module:
         """
         direct = self._method_mode(call)
         if direct is not None:
-            return {direct} - {UNTIMED}
+            return None if direct == UNRESOLVED else {direct} - {UNTIMED}
         parent = self.parents.get(call)
         target: Optional[ast.expr] = None
         if isinstance(parent, ast.Assign) and len(parent.targets) == 1:
             target = parent.targets[0]
         elif isinstance(parent, ast.AnnAssign):
             target = parent.target
-        if target is None:
+        if target is None or not (isinstance(target, ast.Name) or _base(target) in ("self", "cls")):
             return {"finditer"}
         uses = self._uses(target)
         if uses is None:
@@ -433,6 +441,8 @@ class _Module:
         if not uses:
             return {"finditer"}
         methods = {self._method_mode(use) or "finditer" for use in uses} - {UNTIMED}
+        if UNRESOLVED in methods:
+            return None
         if methods <= ANCHORED_MODES:
             return methods
         unanchored = max(methods - {"fullmatch"}, key=MODE_COST.__getitem__)
@@ -464,9 +474,19 @@ class _Module:
             if owner is None:
                 return None
         attributes = _loads(self.tree, key[1:], lambda node: isinstance(node, ast.Attribute))
-        if any(_base(node) not in ("self", "cls", owner.name) for node in attributes):
+        if not all(self._reads_owner(node, owner) for node in attributes):
             return None
         return uses + attributes
+
+    def _reads_owner(self, node: ast.AST, owner: ast.ClassDef) -> bool:
+        """Whether an attribute load reads owner's attribute: through its name, or self or cls inside it."""
+        base = _base(node)
+        if base == owner.name:
+            return True
+        parent = self.parents.get(node)
+        while base in ("self", "cls") and parent is not None and parent is not owner:
+            parent = self.parents.get(parent)
+        return parent is owner
 
     def _owner_class(self, node: ast.AST) -> Optional[ast.ClassDef]:
         """The class whose body binds node, if node is not inside a function of its own."""
@@ -495,8 +515,17 @@ def _base(node: ast.AST) -> Optional[str]:
     return node.value.id if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) else None
 
 
-def _stores(node: ast.AST, name: str) -> bool:
-    return isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
+def _binds(node: ast.AST, name: str) -> bool:
+    """Whether node binds name: a store or del, a parameter, a def or class, an import or an except."""
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, (ast.Store, ast.Del))
+    if isinstance(node, ast.arg):
+        return node.arg == name
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+        return node.name == name
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        return any((alias.asname or alias.name).split(".")[0] == name for alias in node.names)
+    return False
 
 
 def _name_of(node: ast.AST) -> Optional[str]:
@@ -562,7 +591,7 @@ def _binary(op: ast.operator, left: Any, right: Any) -> Any:
 
 
 def collect_regexes(root: Path, paths: Iterable[str]) -> tuple[list[Regex], list[str]]:
-    """Return the regexes found under paths, and the locations of calls whose pattern is unknown."""
+    """Return the regexes found under paths, and the locations of calls the check cannot resolve."""
     regexes: list[Regex] = []
     unresolved: list[str] = []
     for path in paths:

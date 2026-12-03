@@ -113,6 +113,8 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         ENDED = re.compile("e+")
         STORED = re.compile("x+").fullmatch
         LIMIT = 8
+        TABLE = {}
+        TABLE["key"] = re.compile("tb+")
 
 
         class Holder:
@@ -170,6 +172,7 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             ("t+", 0, "search"),
             ("q+", 0, "match"),
             ("x+", 0, "fullmatch"),
+            ("tb+", 0, "finditer"),
             ("h+", 0, "fullmatch"),
             ("h+", 0, "search"),
             ("g+", 0, "search"),
@@ -194,7 +197,10 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         import re
         from os import sep as SEP
         from re import VERBOSE
+        from re import MULTILINE as FLAG
+        from re import IGNORECASE as CASED
         import re as rx
+        import string
 
         try:
             from regex import fullmatch
@@ -247,19 +253,46 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         MIXED = 2
         MIXED = re.I
         FORMATTED = re.compile("%s+" % MIXED)
+        CONFLICT = re.compile("cf+", FLAG)
+        MAPPED = re.compile("|".join(map(re.escape, ["mp"])))
+        string = "st+"
+        IMPORT = re.compile(string)
+        DELETED_NAME = "dn+"
+        del DELETED_NAME
+        UNBOUND = re.compile(DELETED_NAME)
+        CASED = re.compile("cs+")
         for REASSIGNED in ("v+",):
             REASSIGNED = re.escape(REASSIGNED)
             re.compile(REASSIGNED)
 
 
         def build(SHADOWED, SHARED):
+            from re import VERBOSE as FLAG
             return re.compile(SHADOWED)
+
+
+        def map(function, items):
+            pass
+
+
+        for PARAMETER in ("pa+",):
+            check = lambda PARAMETER: re.compile(PARAMETER)
+        KWARGS = re.compile("kw+").match("x", **{"endpos": 8})
 
 
         class Box:
             def __init__(self, other):
                 self.rx = re.compile("bx+")
+                self.lone = re.compile("ln+")
                 other.rx.search("x")
+
+
+        class Peer:
+            SLOT = re.compile("sl+")
+
+            def check(self):
+                self.SLOT = None
+                return self.lone.search("x")
         """
     )
     _write(tmp_path, "pkg/dynamic.py", source)
@@ -271,8 +304,10 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert regexes == []
     calls = ("re.compile(", "rx.compile(", "re.search(", "fullmatch(")
     lines = [number for number, line in enumerate(source.splitlines(), 1) if any(call in line for call in calls)]
-    assert unresolved == [f"pkg/dynamic.py:{number}" for number in lines]
-    assert len(lines) == 21
+    assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
+        f"pkg/dynamic.py:{number}" for number in lines
+    ]
+    assert len(lines) == 30
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
