@@ -420,7 +420,7 @@ Intel macOS Wheel Matrix Pilot
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Use a branch under ``macos-intel-wheel-pilot/`` to measure the effect of requesting
-one Intel macOS runner. The package validator requires the CPython 3.12 Intel
+one Intel macOS runner. The package check requires the CPython 3.12 Intel
 macOS wheel alongside the usual wheels for all other platforms and the source
 distribution. Tagged, scheduled, and nightly runs use the full matrix.
 
