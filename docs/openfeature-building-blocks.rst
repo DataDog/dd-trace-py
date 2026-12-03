@@ -70,6 +70,43 @@ A backend-ignored selection also produces a fixed diagnostic. Filtering is
 not an access-control boundary. Unselected flags are absent, so select every
 flag the consumer needs.
 
+Standalone precomputed fetch
+----------------------------
+
+``fetch_precomputed_configuration()`` sends one bounded request for assignments
+for an OpenFeature ``EvaluationContext``. It does not start a provider, polling,
+or tracking. Client distribution must be explicit; API keys are not accepted.
+
+.. code-block:: python
+
+    from ddtrace.openfeature import fetch_precomputed_configuration
+
+    configuration = fetch_precomputed_configuration(
+        distribution_channel="client",
+        client_token=client_token,
+        env="production",
+        context=context,
+        client_fingerprint=browser_fingerprint,
+    )
+
+Pass the target client's fingerprint unchanged from its SDK getter. The helper
+uses it locally to validate response compatibility; it does not forward a
+capability header. Unknown capabilities are ignored. A capable client can still
+receive plaintext. Fingerprints and flag filtering are not authorization controls.
+
+The returned snapshot binds a detached copy of the context, without the reserved
+assignment token. Attributes must be plain JSON values; convert dates to strings.
+Context integers must be exactly representable by JavaScript numbers. Use
+``targeting_key``, not an attribute named ``targetingKey``, for the subject key.
+``site``, ``application_id``, ``flag_selection``, ``timeout_ms``, and ``logger``
+control the request. Selection diagnostics follow the rules-fetch helper.
+Retrieval time is captured before the request, and an ETag is retained when present.
+
+``experimentation_opt_out_mode`` accepts ``disabled`` (default), ``immediate``,
+or ``future_experiments_only``. An effective opt-out requires a valid timestamp
+and a matching acknowledgement in the response. The receiving provider must
+use the same policy; the Python core provider currently uses disabled mode.
+
 Local evaluation
 ----------------
 
