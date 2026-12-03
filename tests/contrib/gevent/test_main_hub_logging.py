@@ -6,8 +6,11 @@ Each test runs in a subprocess with module cloning enabled, and with a timeout s
 import pytest
 
 
-# Records logged from the same line are not rate limited.
-CLONING = dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true", DD_TRACE_LOGGING_RATE="0")
+# Records logged from the same line are not rate limited. Code origin starts a thread that logs when the agent
+# is not the expected one, which these tests would mistake for the records they check.
+CLONING = dict(
+    DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true", DD_TRACE_LOGGING_RATE="0", DD_CODE_ORIGIN_FOR_SPANS_ENABLED="false"
+)
 
 
 @pytest.mark.subprocess(env=CLONING, out=lambda out: "logged on shutdown" in out, err=None, timeout=30)
@@ -837,7 +840,7 @@ def test_ddtrace_loggers_are_patched_per_instance_and_unpatch_restores_them():
     assert own_enabled.isEnabledFor is enabled and "handle" not in vars(own_enabled), vars(own_enabled)
 
 
-@pytest.mark.subprocess(env=dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true"), err=None, timeout=30)
+@pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
 def test_thread_logging_does_not_wait_for_greenlet_holding_handler_lock():
     """A ddtrace thread that logs while a greenlet holds a handler lock can be joined from the main thread.
 
@@ -889,7 +892,7 @@ def test_thread_logging_does_not_wait_for_greenlet_holding_handler_lock():
     assert messages == ["logged from a ddtrace thread"], messages
 
 
-@pytest.mark.subprocess(env=dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true"), err=None, timeout=30)
+@pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
 def test_fork_while_restart_timer_logs_and_greenlet_holds_handler_lock():
     """A fork does not deadlock with the restart timer logging under _forking_lock while a greenlet holds a log lock.
 
