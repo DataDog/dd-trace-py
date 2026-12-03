@@ -368,7 +368,10 @@ def load_data_value(value: Any) -> Any:
         return value.__name__
     elif hasattr(value, "model_dump"):
         # model_dump() can leave non-primitive field values (datetime, Enum, ...) unconverted.
-        return load_data_value(value.model_dump(exclude_none=True))
+        dumped = value.model_dump(exclude_none=True)
+        # Anything that answers every attribute, like a mock, returns another such object here:
+        # following it never ends and keeps allocating, so it is stringified instead.
+        return load_data_value(dumped) if isinstance(dumped, dict) else str(value)
     elif is_dataclass(value) and not isinstance(value, type):
         # Dataclass types were already handled above; the isinstance check only narrows for asdict().
         # asdict() deep-copies non-dataclass field types as-is, leaving them unconverted.

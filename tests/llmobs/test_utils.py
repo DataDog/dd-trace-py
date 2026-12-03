@@ -685,6 +685,18 @@ class TestSanitizeSpanEventData:
         _sanitize_span_event_data(original)
         assert original == {"metadata": {1: "a"}}  # original keys untouched
 
+    def test_a_mock_leaf_is_stringified_without_following_model_dump(self):
+        """A mock answers model_dump with another mock. Following that chain never ends and
+        records every call on each ancestor, which exhausted the memory of the litellm tests.
+        """
+        from unittest.mock import MagicMock
+
+        leaf = MagicMock()
+        sanitized = _sanitize_span_event_data({"metadata": {"response": leaf}})
+        assert isinstance(sanitized["metadata"]["response"], str)
+        # model_dump once, then the str() fallback; no chain of nested calls.
+        assert len(leaf.mock_calls) <= 2
+
     def test_sanitizes_unserializable_leaves(self):
         """Raw objects stored by integrations are made JSON-safe at every nesting level. Left raw,
         they reach the agentless APM encoder, which has no fallback and drops the whole payload
