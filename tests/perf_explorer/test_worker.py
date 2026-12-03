@@ -46,8 +46,8 @@ def test_volume_grows_with_tag_count_and_length(worker):
     small = worker.measure_volume([_trace(2)], "v0.4")
     more = worker.measure_volume([_trace(8)], "v0.4")
     longer = worker.measure_volume([_trace(2, value_length=256)], "v0.4")
-    assert more["decoded_bytes_per_op"] > small["decoded_bytes_per_op"]
-    assert longer["decoded_bytes_per_op"] > small["decoded_bytes_per_op"] + 10 * 2 * 200
+    assert more["span_size_bytes_per_op"] > small["span_size_bytes_per_op"]
+    assert longer["span_size_bytes_per_op"] > small["span_size_bytes_per_op"] + 10 * 2 * 200
     assert sum(longer["breakdown"].values()) == pytest.approx(1.0, abs=0.01)
 
 
@@ -60,21 +60,22 @@ def test_volume_by_span_kind_and_root_or_child(worker):
 
 
 def test_sampling_rules_keep_every_trace(worker):
-    spec = workloads.workload("sampling-many-routes").spec
+    spec = {"sampling_rules": 8, "distinct_routes": 1000}
     rules = worker.sampling_rules(workloads.validate("request", spec)[0])
     assert len(rules) == 8 and all(r["sample_rate"] == 1.0 and r["resource"].endswith("*") for r in rules)
-    tag_rules = worker.sampling_rules(workloads.validate("request", workloads.workload("sampling-tag-rules").spec)[0])
+    tag_spec = {"sampling_rules": 8, "sampling_rule_kind": "tags", "custom_tags": 10}
+    tag_rules = worker.sampling_rules(workloads.validate("request", tag_spec)[0])
     assert all(r["sample_rate"] == 1.0 and len(r["tags"]) == 1 for r in tag_rules)
 
 
-def test_the_ten_workloads_are_valid_and_distinct():
-    assert len(workloads.WORKLOADS) == 10
+def test_the_eight_workloads_are_valid_and_distinct():
+    assert len(workloads.WORKLOADS) == 8
     ids = set()
     for w in workloads.WORKLOADS:
         full, errors = workloads.validate("request", w.spec)
         assert errors == [], w.name
         ids.add(workloads.spec_id("request", full))
-    assert len(ids) == 10
+    assert len(ids) == 8
 
 
 def test_inactive_fields_are_reset_and_size_is_bounded():

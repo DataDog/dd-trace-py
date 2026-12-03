@@ -1,8 +1,11 @@
-"""perf-explore: the tracer's cost on realistic request workloads, broken down.
+"""perf-explore: the tracer's cost on realistic request workloads.
 
-  perf-explore costs [<ref>]              one build (default: the newest release tag)
-  perf-explore costs <baseline> <candidate>
-  perf-explore workloads                  list the workloads
+  perf-explore costs [<ref>]                 what the tracer costs in one build, broken down
+                                             (default: the newest release tag)
+  perf-explore compare [<baseline>] <candidate>
+                                             is the candidate slower or bigger? (default baseline:
+                                             where the candidate branched from main)
+  perf-explore workloads                     list the workloads
 
 A ref is a wheel label, a branch, tag or SHA, or a PR as #<number>. Missing wheels are built (the
 first build of a commit takes several minutes; later runs reuse it).
@@ -21,6 +24,7 @@ from typing import Optional
 
 from . import build
 from . import calibrate
+from . import compare
 from . import costs
 from . import workloads
 
@@ -75,6 +79,12 @@ def wheel_for(root: Path, ref: str) -> str:
     return label
 
 
+def merge_base(root: Path, ref: str) -> str:
+    """Where ref branched from main: the baseline a PR review compares against."""
+    _git(root, "fetch", "-q", "origin", "main")
+    return _git(root, "merge-base", "origin/main", resolve_sha(root, ref))
+
+
 def latest_release_tag(root: Path) -> str:
     tags = _git(root, "tag", "--list", "v[0-9]*", "--sort=-v:refname").splitlines()
     if not tags:
@@ -87,14 +97,20 @@ def main(argv: Optional[list[str]] = None, root: Optional[Path] = None) -> int:
         prog="perf-explore", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    p_costs = sub.add_parser("costs", help="measure the tracer's cost on the request workloads")
-    p_costs.add_argument("refs", nargs="*", metavar="ref", help="one build, or a baseline and a candidate")
+    p_costs = sub.add_parser("costs", help="what the tracer costs in one build, broken down")
+    p_costs.add_argument("ref", nargs="?", help="the build (default: the newest release tag)")
     p_costs.add_argument("--workload", action="append", help="only this workload (repeatable; see workloads)")
     p_costs.add_argument("--rounds", type=int, default=10, help="rounds per condition (default 10)")
     p_costs.add_argument("--name", help="output name (default: the builds and a timestamp)")
     p_costs.add_argument("--agent", action="store_true", help="also measure bytes forwarded by a local Datadog Agent")
     p_costs.add_argument("--env-file", type=Path, default=calibrate.default_env_file(), help="Agent credentials")
     p_costs.add_argument("-v", "--verbose", action="store_true", help="print the full report, not the summary")
+    p_cmp = sub.add_parser("compare", help="is a candidate build slower or bigger than a baseline?")
+    p_cmp.add_argument("refs", nargs="+", metavar="ref", help="[baseline] candidate")
+    p_cmp.add_argument("--workload", action="append", help="only this workload (repeatable; see workloads)")
+    p_cmp.add_argument("--rounds", type=int, default=10, help="rounds per build (default 10)")
+    p_cmp.add_argument("--name", help="output name (default: the builds and a timestamp)")
+    p_cmp.add_argument("-v", "--verbose", action="store_true", help="print the full report, not the summary")
     sub.add_parser("workloads", help="list the workloads")
     sub.add_parser("schema", help="print the workload fields as JSON")
 
@@ -111,17 +127,27 @@ def main(argv: Optional[list[str]] = None, root: Optional[Path] = None) -> int:
         sys.stdout.write("\n")
         return 0
 
-    if len(args.refs) > 2:
-        parser.error("costs takes one build, or a baseline and a candidate")
-    refs = args.refs or [latest_release_tag(root)]
     try:
         selected = [workloads.workload(name) for name in args.workload] if args.workload else None
     except KeyError as e:
         raise SystemExit(f"perf-explore: {e.args[0]}") from None
-    labels = [wheel_for(root, ref) for ref in refs]
+
+    if args.command == "compare":
+        if len(args.refs) > 2:
+            parser.error("compare takes a baseline and a candidate, or just a candidate")
+        refs = args.refs if len(args.refs) == 2 else [merge_base(root, args.refs[0]), args.refs[0]]
+        base_label, cand_label = (wheel_for(root, ref) for ref in refs)
+        result = compare.run(
+            root, base_label, cand_label, selected=selected, rounds=args.rounds, name=args.name, progress=progress
+        )
+        if args.verbose:
+            sys.stdout.write(Path(result["report"]).read_text())
+        sys.stdout.write(compare.summarize(root, result))
+        return 0
+
     output = costs.run(
         root,
-        labels,
+        wheel_for(root, args.ref or latest_release_tag(root)),
         selected=selected,
         rounds=args.rounds,
         name=args.name,

@@ -421,7 +421,7 @@ def measure_volume(traces: list[list[Any]], encoding: str) -> dict[str, Any]:
         "spans_per_op": spans,
         "payload_bytes_per_op": payload,
         "bytes_per_span": round(payload / spans, 1) if spans else 0.0,
-        "decoded_bytes_per_op": analyzed_bytes if analyzed == spans else None,
+        "span_size_bytes_per_op": analyzed_bytes if analyzed == spans else None,
         "analyzed_spans": analyzed,
         "breakdown": _share(parts, analyzed_bytes),
         "by_kind": _share(by_kind, analyzed_bytes),

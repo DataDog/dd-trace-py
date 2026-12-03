@@ -1,4 +1,4 @@
-"""The request workload: its fields, and the ten workloads perf-explore costs measures.
+"""The request workload: its fields, and the eight workloads perf-explore costs measures.
 
 A spec is a flat JSON object. Every field is bounded and has a default, so a spec can only describe
 a workload that is safe to run, and the same spec always builds the same workload.
@@ -149,16 +149,6 @@ WORKLOADS: tuple[Workload, ...] = (
         "distributed",
         "incoming trace context and baggage, 4 span links",
         {"distributed": True, "span_links": 4},
-    ),
-    Workload(
-        "sampling-many-routes",
-        "8 glob sampling rules over 1,000 distinct routes, past the rule matcher's 256-entry cache",
-        {"requests": 20, "sampling_rules": 8, "distinct_routes": 1000},
-    ),
-    Workload(
-        "sampling-tag-rules",
-        "8 tag-matching sampling rules, 10 custom tags per request",
-        {"sampling_rules": 8, "sampling_rule_kind": "tags", "custom_tags": 10},
     ),
 )
 

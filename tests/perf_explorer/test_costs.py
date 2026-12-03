@@ -6,6 +6,7 @@ import json
 import random
 import subprocess
 
+from perf_explorer import compare
 from perf_explorer import costs
 from perf_explorer import explore_cli
 from perf_explorer import workloads
@@ -26,7 +27,7 @@ def _point(condition, noise=0.01, rounds=10, scale=1.0, rng=None):
         "volume": {
             "spans_per_op": 70,
             "payload_bytes_per_op": 5000,
-            "decoded_bytes_per_op": 21_000,
+            "span_size_bytes_per_op": 21_000,
             "analyzed_spans": 70,
             "span_kinds": {
                 "sqlite.query": {
@@ -50,7 +51,7 @@ def test_the_breakdown_recovers_known_costs_per_request():
         assert t[key]["seconds"] == pytest.approx(truth, rel=0.25), key
         assert t[key]["ci95"][0] <= t[key]["seconds"] <= t[key]["ci95"][1]
     assert s["memory"]["rss_bytes"] == pytest.approx(500)  # 50 KB held by 20 operations of 5 requests
-    assert s["spans"] == 14 and s["decoded_bytes"] == 4200 and s["wire_bytes"] == 1000
+    assert s["spans"] == 14 and s["span_size_bytes"] == 4200 and s["wire_bytes"] == 1000
 
 
 def test_two_builds_flag_slowdowns_only_past_the_threshold():
@@ -62,17 +63,14 @@ def test_two_builds_flag_slowdowns_only_past_the_threshold():
     assert costs.compare_sides(base, base)["volume_verdict"] == "same"
 
 
-def _output(tmp_path, two_builds=False):
+def _output(tmp_path):
     results = []
     for w in workloads.WORKLOADS[:3]:
         requests = workloads.validate("request", w.spec)[0]["requests"]
         entry = {"workload": w.name, "description": w.description, "spec": w.spec}
         entry["baseline"] = costs.analyze_side({c: _point(c) for c in costs.CONDITIONS}, requests)
-        if two_builds:
-            entry["candidate"] = costs.analyze_side({c: _point(c, scale=1.2) for c in costs.CONDITIONS}, requests)
-            entry["comparison"] = costs.compare_sides(entry["baseline"], entry["candidate"])
         results.append(entry)
-    labels = {"baseline": "v4.18.0rc1", "candidate": "main"} if two_builds else {"baseline": "v4.18.0rc1"}
+    labels = {"baseline": "v4.18.0rc1"}
     return {
         "costs": "t",
         "labels": labels,
@@ -86,19 +84,59 @@ def _output(tmp_path, two_builds=False):
 def test_report_and_summary_for_one_build(tmp_path):
     output = _output(tmp_path)
     text = costs.render(output)
-    for heading in ("# Tracer costs: `v4.18.0rc1`", "## Where the bytes go", "## How to read this"):
-        assert heading in text
+    headings = ["## Cost per span", "## Tags per span kind", "## Cost per request", "## Bytes by span kind"]
+    assert [text.index(h) for h in headings] == sorted(text.index(h) for h in headings)
+    assert "# Tracer costs: `v4.18.0rc1`" in text and "## How to read this" in text
+    # 200 µs of tracer time over 14 spans.
+    assert "| typical | 14 | 14.3 (" in text
+    assert "| `sqlite.query` | `db.system` | 100% | 17 |" in text
     assert "| typical | 14 | 200 (" in text
     lines = costs.summarize(tmp_path, output).splitlines()
     assert len(lines) == 2 + 3 + 1
     assert lines[-1] == "Report: .perf-explorer/costs/t/report.md"
 
 
-def test_report_and_summary_for_two_builds(tmp_path):
-    output = _output(tmp_path, two_builds=True)
-    assert "## Candidate against baseline" in costs.render(output)
-    summary = costs.summarize(tmp_path, output)
-    assert "SLOWER" in summary and summary.splitlines()[-2].startswith("Slower: typical")
+def _compare_output(tmp_path, scale=1.2, bigger=False):
+    results = []
+    for w in workloads.WORKLOADS[:3]:
+        requests = workloads.validate("request", w.spec)[0]["requests"]
+        base = compare._side(_point("put"), requests)
+        cand_point = _point("put", scale=scale, rng=random.Random(9))
+        if bigger:
+            cand_point["volume"] = dict(cand_point["volume"], payload_bytes_per_op=6000)
+            cand_point["volume"]["span_kinds"] = {
+                "sqlite.query": dict(cand_point["volume"]["span_kinds"]["sqlite.query"], bytes_per_span=420.0)
+            }
+        cand = compare._side(cand_point, requests)
+        results.append(
+            {
+                "workload": w.name, "description": w.description, "spec": w.spec,
+                "baseline": base, "candidate": cand, "comparison": costs.compare_sides(base, cand),
+                "span_kind_changes": compare.kind_changes(base, cand, requests),
+            }
+        )  # fmt: skip
+    labels = {"baseline": "v4.18.0rc1", "candidate": "main"}
+    return {
+        "compare": "c", "labels": labels, "rounds": 10, "results": results,
+        "provenance": {"labels": labels, "heads": {s: "a" * 40 for s in labels}},
+        "report": str(tmp_path / ".perf-explorer" / "compares" / "c" / "report.md"),
+    }  # fmt: skip
+
+
+def test_compare_flags_slower_and_bigger_workloads(tmp_path):
+    output = _compare_output(tmp_path, scale=1.2, bigger=True)
+    text = compare.render(output)
+    assert "**Slower:** typical" in text and "**bigger:** typical" in text
+    assert "## Span kinds whose bytes changed" in text and "| `sqlite.query` | 5 → 5 | 379 → 420 |" in text
+    lines = compare.summarize(tmp_path, output).splitlines()
+    assert len(lines) == 1 + 3 + 2 and "SLOWER" in lines[1] and "bytes +20.0%" in lines[1]
+    assert lines[-1] == "Report: .perf-explorer/compares/c/report.md"
+
+
+def test_compare_without_changes_says_so(tmp_path):
+    output = _compare_output(tmp_path, scale=1.0)
+    assert "No workload slower (5% threshold); data volume unchanged." in compare.summarize(tmp_path, output)
+    assert "None: every span kind" in compare.render(output)
 
 
 def _git(repo, *args):
@@ -142,8 +180,13 @@ def test_refs_reuse_existing_wheels_and_build_missing_ones(repo, monkeypatch):
 def test_cli_lists_workloads_and_rejects_bad_arguments(capsys, tmp_path):
     assert explore_cli.main(["workloads"], root=tmp_path) == 0
     out = capsys.readouterr().out
-    assert len(out.splitlines()) == 10 and out.startswith("typical")
+    assert len(out.splitlines()) == len(workloads.WORKLOADS) == 8 and out.startswith("typical")
+    # costs measures one build; compare takes a baseline and a candidate, or just a candidate.
     with pytest.raises(SystemExit):
-        explore_cli.main(["costs", "a", "b", "c"], root=tmp_path)
+        explore_cli.main(["costs", "a", "b"], root=tmp_path)
+    with pytest.raises(SystemExit):
+        explore_cli.main(["compare", "a", "b", "c"], root=tmp_path)
     with pytest.raises(SystemExit, match="unknown workload"):
         explore_cli.main(["costs", "x", "--workload", "nope"], root=tmp_path)
+    with pytest.raises(SystemExit, match="unknown workload"):
+        explore_cli.main(["compare", "a", "b", "--workload", "nope"], root=tmp_path)

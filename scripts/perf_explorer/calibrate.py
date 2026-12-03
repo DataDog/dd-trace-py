@@ -108,6 +108,7 @@ def calibrate(
     name: Optional[str] = None,
     image: Optional[str] = None,
     settle_s: float = 60,
+    env_tag: str = "perf-explorer",
 ) -> dict[str, Any]:
     root = root.resolve()
     image = image or build.ensure_image(root)
@@ -134,7 +135,7 @@ def calibrate(
             "-e", "DD_APM_ENABLED=true",
             "-e", "DD_APM_NON_LOCAL_TRAFFIC=true",
             "-e", "DD_HOSTNAME=perf-explorer",
-            "-e", "DD_ENV=perf-explorer",
+            "-e", f"DD_ENV={env_tag}",
             "-e", "DD_LOGS_ENABLED=false",
             "-e", "DD_PROCESS_AGENT_ENABLED=false",
             # Forwarded bytes are read from debug log lines, so the Agent must log at debug level.
@@ -174,7 +175,7 @@ def calibrate(
         before = _agent_stats()
         result = _docker(
             "run", "--rm", "--network", NETWORK, "-v", f"{root}:/src:ro",
-            "-e", f"DD_TRACE_AGENT_URL=http://{AGENT}:8126", "-e", f"WAIT={wait}",
+            "-e", f"DD_TRACE_AGENT_URL=http://{AGENT}:8126", "-e", f"WAIT={wait}", "-e", f"DD_ENV={env_tag}",
             "--entrypoint", "bash", image, "-c", script,
             check=False, timeout=1800,
         )  # fmt: skip
@@ -215,10 +216,12 @@ def calibrate(
         "spec": full,
         "operations": sent["operations"],
         "agent_image": AGENT_IMAGE,
+        "env_tag": env_tag,
         "tracer": {
             "encoding": tracer_volume["encoding"],
             "spans": tracer_volume["spans_per_op"],
             "payload_bytes": tracer_bytes,
+            "span_size_bytes": tracer_volume.get("span_size_bytes_per_op"),
             "bytes_per_span": tracer_volume["bytes_per_span"],
         },
         "agent_received": {
@@ -227,7 +230,7 @@ def calibrate(
             "bytes": delta(received, base_received, "TracesBytes"),
         },
         "agent_forwarded": forwarded,
-        "tracer_breakdown": {k: tracer_volume[k] for k in ("breakdown", "by_component", "by_kind", "top_tags")},
+        "tracer_breakdown": {k: tracer_volume.get(k) for k in ("breakdown", "by_kind", "span_kinds")},
     }
     sent_bytes = outcome["agent_received"]["bytes"]
     outcome["ratios"] = {
