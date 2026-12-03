@@ -1,5 +1,6 @@
 from typing import Optional
 
+from ddtrace.internal.utils.semver import pep440_to_semver
 import ddtrace.vendor.packaging.version as packaging_version
 from ddtrace.version import __version__
 
@@ -68,12 +69,10 @@ def _pep440_to_semver(version: Optional[str] = None) -> str:
     #
     # e.g. 1.7.1-rc2.dev3+gf258c7d9 is valid
 
-    tracer_version = version or __version__
-    if "rc" in tracer_version and "-rc" not in tracer_version:
-        tracer_version = tracer_version.replace("rc", "-rc", 1)
-    elif ".dev" in tracer_version:
-        tracer_version = tracer_version.replace(".dev", "-dev", 1)
-    return tracer_version
+    # The conversion itself lives in utils.semver, which is stdlib-only, so the split
+    # packages can format versions without importing the vendored packaging or
+    # ddtrace.version.
+    return pep440_to_semver(version or __version__)
 
 
 version = _pep440_to_semver()
