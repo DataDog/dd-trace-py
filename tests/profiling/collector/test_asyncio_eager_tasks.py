@@ -237,3 +237,73 @@ def test_asyncio_recursive_eager_tasks_are_sampled_as_the_innermost() -> None:
             pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
         )
         assert names["worker"] == depth + 1 and names["creator"] == 1, names
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="eager tasks require Python 3.12+")
+@pytest.mark.xfail(
+    sys.version_info >= (3, 14),
+    strict=True,
+    reason="3.14 native eager tasks are not in asyncio's eager task set, and nothing else marks a lone eager step",
+)
+@pytest.mark.subprocess(
+    env={
+        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_asyncio_eager_task_callback",
+        "_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0",
+    },
+    err=None,
+)
+def test_asyncio_eager_task_started_by_callback_keeps_the_thread_stack() -> None:
+    """Sample an eager task started by a plain callback, the only running task, with the callback's frame."""
+    import asyncio
+    from collections import Counter
+    import os
+    import time
+
+    from ddtrace.profiling import profiler
+    from tests.profiling.collector import pprof_utils
+
+    task_ids: list[int] = []
+
+    def eager_step_work() -> None:
+        deadline = time.thread_time_ns() + 400_000_000
+        while time.thread_time_ns() < deadline:
+            pass
+
+    async def eager_child() -> None:
+        task_ids.append(id(asyncio.current_task()))
+        eager_step_work()
+
+    async def main() -> None:
+        loop = asyncio.get_running_loop()
+        done = loop.create_future()
+
+        def callback() -> None:
+            loop.set_task_factory(asyncio.eager_task_factory)  # type: ignore[attr-defined]
+            try:
+                task = loop.create_task(eager_child())
+            finally:
+                loop.set_task_factory(None)
+            task.add_done_callback(lambda _: done.set_result(None))
+
+        loop.call_soon(callback)
+        await done
+
+    p = profiler.Profiler()
+    p.start()
+    asyncio.run(main())
+    p.stop()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
+    samples = pprof_utils.get_samples_with_function(profile, wall_samples, "eager_step_work")
+
+    assert samples
+    owners = Counter(pprof_utils.get_num_label(profile, sample, "task id") for sample in samples)
+    # The sampler reads the thread while it runs, so the sample at the end of the step may see the task as finished.
+    assert len(samples) - owners[task_ids[0]] <= 1, (owners, task_ids)
+    for sample in samples:
+        names = Counter(
+            pprof_utils.get_location_from_id(profile, location_id).function_name for location_id in sample.location_id
+        )
+        # The callback's frame is on the thread stack below the eager step. The eager coroutine must not repeat.
+        assert names["callback"] == 1 and names["eager_child"] == 1, names

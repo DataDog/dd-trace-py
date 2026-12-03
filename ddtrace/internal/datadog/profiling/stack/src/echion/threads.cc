@@ -286,22 +286,21 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
     };
 
     std::vector<TaskInfo*> eager_candidates;
-    if (running_task_frames.size() > 1) {
 #if PY_VERSION_HEX >= 0x030e0000
-        // On 3.14+, CPython records the innermost eager Task as running. Native Tasks do not enter the eager Task set.
-        if (maybe_running_task) {
-            for (auto& task : leaf_tasks) {
-                if (task.get().is_on_cpu && task.get().origin == *maybe_running_task) {
-                    eager_candidates.push_back(&task.get());
-                }
+    // On 3.14+, CPython records the innermost eager Task as running. Native Tasks do not enter the eager Task set.
+    if (maybe_running_task) {
+        for (auto& task : leaf_tasks) {
+            if (running_task_frames.size() > 1 && task.get().is_on_cpu && task.get().origin == *maybe_running_task) {
+                eager_candidates.push_back(&task.get());
             }
-        } else
+        }
+    } else
 #endif
-        {
-            for (auto& task : leaf_tasks) {
-                if (task.get().is_on_cpu && task.get().in_eager_step) {
-                    eager_candidates.push_back(&task.get());
-                }
+    {
+        // An eager Task started by a plain callback is the only running Task, and is still a candidate.
+        for (auto& task : leaf_tasks) {
+            if (task.get().is_on_cpu && task.get().in_eager_step) {
+                eager_candidates.push_back(&task.get());
             }
         }
     }
