@@ -304,6 +304,7 @@ Traces
      description: |
          Enables publication of OpenTelemetry thread context records for external readers such as the OpenTelemetry eBPF Profiler.
          These records describe the active traces running within the sampled process.
+         Records are published on Linux when the application is run with ``ddtrace-run`` or imports ``ddtrace.auto``.
 
    DD_TRACE_OTEL_ENABLED:
      type: Boolean
@@ -849,13 +850,18 @@ AI Guard
      default: False
      description: |
        When set to ``True`` and AI Guard is enabled, streamed responses from Anthropic and
-       OpenAI (Chat Completions, including the ``with_raw_response`` helper, and Responses)
-       are fully buffered before any chunk is returned to the caller. LangChain chat model and LLM
+       OpenAI (Chat Completions and Responses, including the streams returned by ``.parse()`` of the
+       ``with_raw_response`` and ``with_streaming_response`` helpers) are fully buffered before any chunk
+       is returned to the caller. Reading the raw body of those helpers (``read()``, ``iter_lines()``,
+       ``iter_text()``, ``iter_bytes()``, or ``aread()`` and the ``aiter_*`` methods for async clients)
+       bypasses this buffering. LangChain chat model and LLM
        streams (``stream()`` and ``astream()``) from any provider are buffered too, and the tokens
        LangChain reports to callbacks (for example ``astream_events()`` or LangGraph
        ``stream_mode="messages"``) are held until the response is evaluated. The complete response is
        evaluated; if the evaluation results in a block (DENY or ABORT), no chunks are delivered
-       and ``AIGuardAbortError`` is raised. When set to ``False`` (default), only request inputs
+       and ``AIGuardAbortError`` is raised. The SDK stream helpers never receive a blocked response:
+       after the block, or after a provider error during the stream, ``get_final_message()`` and
+       similar helpers have no message to return. When set to ``False`` (default), only request inputs
        are evaluated and streamed chunks are forwarded live.
 
        **Trade-offs**: enabling this flag increases time-to-first-token (all chunks must be
@@ -926,41 +932,51 @@ AI Guard
        Enabled by default; set to False to stop sending MCP server details, evaluating MCP approval
        requests and checking the calls of Anthropic SDK and LangChain MCP tools. When AI Guard is enabled,
        evaluations of remote MCP tools run by the OpenAI Responses API (tools of type ``mcp``)
-       identify the MCP server each call goes to: its configured name, the scheme, host and port of
-       its URL, and the tools called through it.
-       Credentials, headers, and the user information, path, query string and fragment of the server
-       URL are never sent. This setting does not change blocking, which still follows the evaluation
-       verdict and DD_AI_GUARD_BLOCK.
+       identify the MCP server each call goes to: its configured name, its URL, and the tools called
+       through it. Server URLs are sent with their scheme, host, port and path, normalized by the WHATWG
+       URL Standard, so a token in the URL path is sent with the path. The tool ``authorization`` value
+       and headers, and the user information, query string and fragment of the URL, are never sent. This
+       setting does not change blocking, which still follows the evaluation verdict and DD_AI_GUARD_BLOCK.
+
+       Evaluations of tool calls run by the Anthropic MCP connector (``mcp_servers`` of
+       ``client.beta.messages.create``) identify their MCP server the same way, from its name and URL;
+       its ``authorization_token`` is never sent. Anthropic has already run these calls when the response
+       arrives, so a blocking verdict withholds the response but cannot stop the call.
 
        Tools of MCP servers configured in the OpenAI Agents SDK (MCPServerStdio, MCPServerSse,
        MCPServerStreamableHttp) are evaluated before each call reaches the server, whether the
        agent runs the tool or the application calls ``server.call_tool`` directly; a blocking
-       verdict raises ``AIGuardAbortError`` and the call is not sent. For stdio servers only the
-       command and the package or module it launches are sent, never other arguments or the
-       environment.
+       verdict raises ``AIGuardAbortError`` and the call is not sent. When the agent runs on an
+       OpenAI model, the check is the evaluation of the model response that requests the call, with
+       the conversation and the call's MCP server; calls that evaluation does not cover, for example
+       those of a streamed response that AI Guard does not evaluate, are checked on their own. For
+       stdio servers only the command and the package or module it launches are sent, never other
+       arguments or the environment.
 
        MCP approval requests are evaluated before your application can approve them. Streamed
        responses of requests whose MCP tools can ask for approval are buffered until that
        evaluation completes, even when DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED is off. So
        are streamed responses of requests that use a reusable prompt, unless DD_AI_GUARD_BLOCK
        is false.
-       Responses read through ``with_raw_response`` or ``with_streaming_response`` are not evaluated.
+       Responses read through ``with_raw_response`` or ``with_streaming_response`` are not evaluated when
+       they are not streamed, or when their raw body is read without ``.parse()``.
 
-       MCP tools converted with the Anthropic SDK ``mcp_tool`` and ``async_mcp_tool`` helpers are
-       evaluated before each call is sent to the MCP server, unless the model response that requested
-       that call was already evaluated with its MCP server details. The server is identified from the
-       MCP SDK client transport of its session: the scheme, host and port of a streamable HTTP or SSE
-       URL, or the command and package or module name of a stdio server. Headers, environment variables
-       and other command arguments are never sent. Sessions on in-memory or unrecognized transports, or
-       on a transport opened before the Anthropic integration was patched, get no MCP server details and
-       no call check. The non-streaming tool runner calls ``messages.parse``, which is not instrumented,
-       so its MCP tool calls are checked without the conversation that requested them.
+       MCP tools converted with the Anthropic SDK ``mcp_tool`` and ``async_mcp_tool`` helpers are evaluated
+       before each call is sent to the MCP server, without the conversation that requested the call. The
+       model response is evaluated as for any other tool, except in the non-streaming
+       ``beta.messages.tool_runner`` of Anthropic SDK versions before 2.2.0: it calls
+       ``beta.messages.parse``, which is not instrumented, so only its MCP tool calls are checked. The
+       server is identified from the MCP SDK client transport of its session: the URL of a streamable HTTP
+       or SSE server, or the command and package or module name of a stdio server. Headers, environment
+       variables and other command arguments are never sent. Calls of sessions on in-memory or
+       unrecognized transports, or on a transport opened before the Anthropic integration was patched, are
+       checked as ordinary tool calls, without MCP server details.
 
        LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` (0.2.0 or later) are
-       evaluated with their MCP server: its configured name, transport, the scheme, host and port of
-       its URL or, for stdio servers, the command and package or module name, and the tools called
-       through it. Calls made outside an agent are evaluated before the MCP request is sent. Headers,
-       environment variables and other command arguments are never sent.
+       evaluated with their MCP server: its configured name, transport, its URL or, for stdio servers,
+       the command and package or module name, and the tools called through it. Calls made outside an
+       agent are evaluated before the MCP request is sent. Headers, environment variables and other
+       command arguments are never sent.
 
 Code Security
 -------------

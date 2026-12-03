@@ -2,7 +2,7 @@ import typing
 
 from ddtrace.internal import forksafe
 from ddtrace.internal import service
-from ddtrace.internal._threads import PERIODIC_STOP
+from ddtrace.internal.native._threads import PERIODIC_STOP
 from ddtrace.internal.threads import PeriodicThread
 
 
@@ -142,7 +142,7 @@ class Timer:
     def timeout(self) -> None:
         raise NotImplementedError()
 
-    def _periodic(self):
+    def _periodic(self) -> object:
         self.timeout()
         return PERIODIC_STOP
 
