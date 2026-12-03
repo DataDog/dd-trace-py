@@ -68,6 +68,8 @@ pub mod ffe {
         features: Option<Arc<[Feature]>>,
     }
 
+    type AssignmentBatch = (i64, Vec<(String, &'static str, ResolutionDetails)>);
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     #[pyclass(eq, eq_int)]
     enum Reason {
@@ -157,6 +159,55 @@ pub mod ffe {
                 .map_err(|_| PyValueError::new_err("invalid rules configuration"))
         }
 
+        #[getter]
+        fn flag_keys(&self) -> Vec<String> {
+            let mut keys: Vec<_> = self.inner.flag_keys().map(ToString::to_string).collect();
+            keys.sort();
+            keys
+        }
+
+        #[getter]
+        fn environment(&self) -> &str {
+            self.inner.environment()
+        }
+
+        /// Resolve selected keys against one configuration and evaluation instant.
+        fn resolve_assignments(
+            &self,
+            context: Bound<'_, PyAny>,
+            flag_keys: Vec<String>,
+        ) -> PyResult<AssignmentBatch> {
+            let context = context
+                .extract::<EvaluationContext>()
+                .map_err(|_| PyValueError::new_err("invalid precomputation context"))?;
+            let instant = now();
+            let results = flag_keys
+                .into_iter()
+                .map(|key| {
+                    match get_assignment(
+                        Some(&self.inner),
+                        &key,
+                        &context,
+                        ffe::ExpectedFlagType::Any,
+                        instant,
+                    ) {
+                        Ok(assignment) => {
+                            let kind = match &assignment.value {
+                                AssignmentValue::String(_) => "string",
+                                AssignmentValue::Integer(_) => "integer",
+                                AssignmentValue::Float(_) => "number",
+                                AssignmentValue::Boolean(_) => "boolean",
+                                AssignmentValue::Json { .. } => "object",
+                            };
+                            (key, kind, assignment.into())
+                        }
+                        Err(error) => (key, "", error.into()),
+                    }
+                })
+                .collect();
+            Ok((instant.timestamp_millis(), results))
+        }
+
         fn resolve_value<'py>(
             &self,
             flag_key: &str,
@@ -182,20 +233,7 @@ pub mod ffe {
             );
 
             let result = match assignment {
-                Ok(assignment) => ResolutionDetails {
-                    value: Some(assignment.value),
-                    error_code: None,
-                    error_message: None,
-                    reason: Some(assignment.reason.into()),
-                    variant: Some(assignment.variation_key),
-                    allocation_key: Some(assignment.allocation_key.clone()),
-                    flag_metadata: [("allocation_key".into(), assignment.allocation_key)]
-                        .into_iter()
-                        .collect(),
-                    do_log: assignment.do_log,
-                    serial_id: assignment.serial_id.map(|id| id as i64),
-                    features: assignment.features,
-                },
+                Ok(assignment) => assignment.into(),
                 Err(err) => err.into(),
             };
 
@@ -221,6 +259,25 @@ pub mod ffe {
                 })
                 .collect::<PyResult<Vec<_>>>()?;
             PyTuple::new(py, items).map(Some)
+        }
+    }
+
+    impl From<ffe::Assignment> for ResolutionDetails {
+        fn from(assignment: ffe::Assignment) -> Self {
+            Self {
+                value: Some(assignment.value),
+                error_code: None,
+                error_message: None,
+                reason: Some(assignment.reason.into()),
+                variant: Some(assignment.variation_key),
+                allocation_key: Some(assignment.allocation_key.clone()),
+                flag_metadata: [("allocation_key".into(), assignment.allocation_key)]
+                    .into_iter()
+                    .collect(),
+                do_log: assignment.do_log,
+                serial_id: assignment.serial_id.map(|id| id as i64),
+                features: assignment.features,
+            }
         }
     }
 
