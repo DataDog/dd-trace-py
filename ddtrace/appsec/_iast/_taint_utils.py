@@ -483,7 +483,8 @@ class LazyTaintDict:
         return repr(self._obj)
 
     def __reversed__(self):
-        return reversed(self.keys())
+        # keys() is a generator, which reversed() cannot consume.
+        return reversed(list(self.keys()))
 
     def __setitem__(self, key, value):
         self._obj[key] = value
