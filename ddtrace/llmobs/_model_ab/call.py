@@ -83,4 +83,4 @@ async def acall_with_assignment(
 
 def _fall_back(span: _LLMObsSpan, kwargs: dict[str, Any], assignment: Assignment, exc: Exception) -> None:
     kwargs["model"] = assignment.original_model
-    tag_assignment_error(span, getattr(exc, "code", None) or type(exc).__name__, assignment.original_model)
+    tag_assignment_error(span, getattr(exc, "code", None) or type(exc).__name__)

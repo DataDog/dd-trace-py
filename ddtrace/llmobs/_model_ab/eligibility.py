@@ -20,8 +20,7 @@ from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _get_nearest_llmobs_ancestor
 
 
-# Reasons a call is not eligible for model A/B. Tagged on the span so the UI can explain the exclusion.
-UNSUPPORTED_CODEPATH = "unsupported_codepath"
+# Reasons a call is not eligible for model A/B, logged at debug level.
 NO_MODEL = "no_model"
 UNKNOWN_PROVIDER = "unknown_provider"
 OFFLINE_EXPERIMENT = "offline_experiment"

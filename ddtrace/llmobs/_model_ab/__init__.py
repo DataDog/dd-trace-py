@@ -1,16 +1,14 @@
 """Online model A/B testing for LLM Observability, driven by Datadog Feature Flags.
 
 Lets a user compare models by running an Online Experiment against their live application without
-changing its code: an experiment on the ML app's model flag swaps the model on eligible LLM calls,
-and tags each span with the variant it was assigned so results can be grouped.
+changing its code: an experiment on the ML app's model flag swaps the model on eligible LLM calls.
 """
 
 from ddtrace.llmobs._model_ab.apply import MODEL_AB_TAGS
 from ddtrace.llmobs._model_ab.apply import TAG_BASE_MODEL
-from ddtrace.llmobs._model_ab.apply import TAG_INELIGIBLE_REASON
+from ddtrace.llmobs._model_ab.apply import TAG_ERROR
 from ddtrace.llmobs._model_ab.apply import apply_assignment
 from ddtrace.llmobs._model_ab.apply import tag_assignment_error
-from ddtrace.llmobs._model_ab.apply import tag_eligibility
 from ddtrace.llmobs._model_ab.call import acall_with_assignment
 from ddtrace.llmobs._model_ab.call import call_with_assignment
 from ddtrace.llmobs._model_ab.call import is_model_attributable_error
@@ -33,7 +31,7 @@ __all__ = [
     "MODEL_AB_TAGS",
     "Subject",
     "TAG_BASE_MODEL",
-    "TAG_INELIGIBLE_REASON",
+    "TAG_ERROR",
     "acall_with_assignment",
     "apply_assignment",
     "call_with_assignment",
@@ -43,5 +41,4 @@ __all__ = [
     "resolve_assignment",
     "resolve_subject",
     "tag_assignment_error",
-    "tag_eligibility",
 ]
