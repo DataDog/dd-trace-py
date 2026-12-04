@@ -36,6 +36,19 @@ already obtained. The tracer performs no polling or additional ElevenLabs
 requests. This API requires Datadog backend support and a released tracer version
 exposing the method.
 
+Managed Agents responses use conversation-level billing by default. Until a report
+arrives, their cost is unknown. Per-response estimates are diagnostic hints and are
+excluded from conversation totals and cost metrics, including when a webhook arrives later.
+
+To allow optional LLM-only estimates, set
+``ddtrace.config.elevenlabs["estimated_cost_enabled"] = True`` before starting
+the conversation. This requires supplied token usage and supported model pricing.
+The WebSocket ``context_usage`` event does not supply that usage; enabling this
+option alone does not produce an estimate. Available hints appear under
+``elevenlabs_llm_cost_estimate`` in span metadata and exclude platform charges.
+Explicit per-response cost annotations are also kept there as diagnostic hints.
+Use ``total_cost`` on the conversation submission API to override the charge owner.
+
 The reported conversation total includes the provider's LLM and platform prices.
 One dedicated workflow owns the charge. Missing provider amounts remain unknown;
 ``total_cost`` can supply a finite, nonnegative user override, including zero,

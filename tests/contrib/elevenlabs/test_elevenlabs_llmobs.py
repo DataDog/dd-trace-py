@@ -1696,3 +1696,25 @@ def test_streamed_response_duration_uses_last_accepted_observation(state, test_s
     assert span.duration_ns == expected_duration
     assert data["meta"]["output"]["messages"][0]["content"] == "Hello world"
     assert data["status"] == ("error" if ending == "transport_error" else "ok")
+
+
+@pytest.mark.parametrize(
+    "case",
+    json.loads((Path(__file__).parent / "fixtures" / "elevenlabs-agents-billing-policy.json").read_text())["cases"],
+    ids=lambda case: case["name"],
+)
+def test_conversation_billing_policy_is_serialized_and_frozen(case, monkeypatch, test_spans):
+    monkeypatch.setitem(config.elevenlabs, "estimated_cost_enabled", case["option"])
+    value = ConversationState(ElevenLabsIntegration(config.elevenlabs), SimpleNamespace(agent_id="test-agent"))
+    receive(value, metadata())
+    monkeypatch.setitem(config.elevenlabs, "estimated_cost_enabled", case["option"] is not True)
+    receive(value, event("agent_response", 1, agent_response="Hello"))
+    receive(value, event("context_usage", 1, model="gpt-4o", context_tokens=100, context_limit_tokens=1000))
+    value.close()
+    captured = llm_rows(test_spans)
+    assert len(captured) == 1
+    _, row = captured[0]
+    assert row["meta"]["metadata"]["configured_llm"] == "gpt-4o"
+    assert "elevenlabs_agents_billing:conversation" in row["tags"]
+    assert "elevenlabs_agents_estimates:" + case["expected"] in row["tags"]
+    assert row["metrics"] == {}
