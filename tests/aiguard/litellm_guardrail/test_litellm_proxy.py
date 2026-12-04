@@ -1002,6 +1002,30 @@ async def test_sdk_guardrails_split_by_hook_check_each_direction_once(
     assert not is_aiguard_context_active()
 
 
+@pytest.mark.parametrize("pre_call_block", [True, False])
+async def test_sdk_guardrails_split_by_hook_prompt_check_follows_the_pre_call_guardrail(
+    sdk_guardrail, openai_stub, evaluations, verdicts, pre_call_block
+):
+    """The guardrail does not check the prompt of a text completion; this check follows the pre_call guardrail."""
+    verdicts["prompt"] = "DENY"
+    with override_ai_guard_config(_AI_GUARD_CONFIG):
+        pre_call = DatadogAIGuardGuardrail(block=pre_call_block, event_hook="pre_call")
+        post_call = DatadogAIGuardGuardrail(block=not pre_call_block, event_hook="post_call")
+    others = [callback for callback in litellm.callbacks if not isinstance(callback, DatadogAIGuardGuardrail)]
+    litellm.callbacks[:] = others + [post_call, pre_call]
+
+    if pre_call_block:
+        with pytest.raises(AIGuardAbortError):
+            await _sdk_call("atext_completion")
+        assert openai_stub.requests == []
+    else:
+        assert await _sdk_call("atext_completion")
+        assert len(openai_stub.requests) == 1
+
+    assert evaluations[0] == ("litellm", "prompt")
+    assert not is_aiguard_context_active()
+
+
 @pytest.mark.parametrize(
     "call, guardrail_block, ai_guard_block, blocked",
     [
