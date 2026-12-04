@@ -1,5 +1,6 @@
 import gzip
 import os
+import sys
 from types import SimpleNamespace
 import zlib
 
@@ -232,6 +233,7 @@ def test_parse_response_body_matches_content_type_case_insensitively(content_typ
 
 
 _JSON_BODY = b'{"email": "john@example.com"}'
+_OVER_LIMIT_JSON_BODY_SIZE = 0x1000000 + 1
 
 
 def _deflate(data, wbits):
@@ -250,6 +252,8 @@ def _deflate(data, wbits):
         ("identity", _JSON_BODY),
         ("gzip, deflate", _deflate(gzip.compress(_JSON_BODY), zlib.MAX_WBITS)),
         ("identity, gzip", gzip.compress(_JSON_BODY)),
+        ("utf-8", _JSON_BODY),
+        ("none", _JSON_BODY),
     ],
 )
 def test_parse_response_body_decodes_content_encoding(content_encoding, body):
@@ -268,7 +272,73 @@ def test_parse_response_body_decodes_chunked_gzip_body():
     assert parse_response_body(chunks, headers) == {"email": "john@example.com"}
 
 
-def test_parse_response_body_decodes_zstd():
+@pytest.mark.parametrize(
+    "content_encoding,body",
+    [
+        ("br", b"\x1b\x1c\x00\xf8\xa5@"),
+        ("gzip", _JSON_BODY),
+        ("gzip", _JSON_BODY.decode()),
+    ],
+    ids=["unsupported-coding", "not-compressed", "str-body"],
+)
+def test_parse_response_body_skips_undecodable_body(content_encoding, body):
+    from ddtrace.appsec._utils import parse_response_body
+
+    headers = {"Content-Type": "application/json", "Content-Encoding": content_encoding}
+    assert parse_response_body(body, headers) is None
+
+
+@pytest.mark.parametrize(
+    "coding,body,error",
+    [
+        ("gzip", _JSON_BODY.decode(), "not bytes"),
+        ("gzip", gzip.compress(_JSON_BODY)[:-12], "truncated"),
+        ("gzip", gzip.compress(_JSON_BODY) + gzip.compress(_JSON_BODY), "trailing data"),
+        ("gzip", gzip.compress(_JSON_BODY) + b"junk", "trailing data"),
+        ("deflate", _deflate(_JSON_BODY, zlib.MAX_WBITS)[:-4], "truncated"),
+        ("br", b"\x1b\x1c\x00\xf8\xa5@", "unsupported"),
+    ],
+    ids=["str-body", "gzip-truncated", "gzip-multi-member", "gzip-trailing-junk", "deflate-truncated", "br"],
+)
+def test_decompress_body_rejects_invalid_input(coding, body, error):
+    from ddtrace.appsec._utils import _decompress_body
+
+    with pytest.raises(ValueError, match=error):
+        _decompress_body(body, coding)
+
+
+@pytest.mark.parametrize("coding", ["gzip", "deflate"])
+def test_decompress_body_caps_output_size(coding):
+    from ddtrace.appsec._utils import _decompress_body
+
+    raw = b"x" * _OVER_LIMIT_JSON_BODY_SIZE
+    body = gzip.compress(raw) if coding == "gzip" else _deflate(raw, zlib.MAX_WBITS)
+    with pytest.raises(ValueError, match="larger than"):
+        _decompress_body(body, coding)
+
+
+@pytest.fixture
+def clear_zstd_cache():
+    from ddtrace.appsec._utils import _get_zstd
+
+    _get_zstd.cache_clear()
+    yield
+    _get_zstd.cache_clear()
+
+
+def test_decompress_body_rejects_zstd_without_compression_zstd(monkeypatch, clear_zstd_cache):
+    from ddtrace.appsec._utils import _decompress_body
+    from ddtrace.appsec._utils import _get_zstd
+
+    monkeypatch.setitem(sys.modules, "compression", None)
+    monkeypatch.setitem(sys.modules, "compression.zstd", None)
+    _get_zstd.cache_clear()
+    assert _get_zstd() is None
+    with pytest.raises(ValueError, match="zstd content coding is not supported"):
+        _decompress_body(b"\x28\xb5\x2f\xfd", "zstd")
+
+
+def test_parse_response_body_decodes_zstd(clear_zstd_cache):
     zstd = pytest.importorskip("compression.zstd")
 
     from ddtrace.appsec._utils import parse_response_body
@@ -277,49 +347,17 @@ def test_parse_response_body_decodes_zstd():
     assert parse_response_body(zstd.compress(_JSON_BODY), headers) == {"email": "john@example.com"}
 
 
-@pytest.mark.parametrize(
-    "content_encoding,body",
-    [
-        ("br", b"\x1b\x1c\x00\xf8\xa5@"),
-        ("gzip", _JSON_BODY),
-        ("gzip", gzip.compress(_JSON_BODY)[:-12]),
-        ("gzip", None),
-    ],
-    ids=["unsupported", "not-compressed", "truncated", "over-limit"],
-)
-def test_parse_response_body_skips_undecodable_content_encoding(content_encoding, body):
-    from ddtrace.appsec._utils import parse_response_body
-
-    if body is None:
-        body = gzip.compress(b'{"a": "' + b"x" * 0x1000000 + b'"}')
-    headers = {"Content-Type": "application/json", "Content-Encoding": content_encoding}
-    assert parse_response_body(body, headers) is None
-
-
-def test_parse_response_body_skips_gzip_str_body():
-    from ddtrace.appsec._utils import parse_response_body
-
-    headers = {"Content-Type": "application/json", "Content-Encoding": "gzip"}
-    assert parse_response_body(_JSON_BODY.decode(), headers) is None
-
-
-def test_parse_response_body_skips_zstd_when_unavailable(monkeypatch):
-    import ddtrace.appsec._utils as appsec_utils
-
-    monkeypatch.setattr(appsec_utils, "_get_zstd", lambda: None)
-    headers = {"Content-Type": "application/json", "Content-Encoding": "zstd"}
-    assert appsec_utils.parse_response_body(b"\x28\xb5\x2f\xfd", headers) is None
-
-
-@pytest.mark.parametrize("case", ["truncated", "over-limit"])
-def test_parse_response_body_skips_undecodable_zstd(case):
+@pytest.mark.parametrize("case", ["truncated", "over-limit", "trailing-data"])
+def test_decompress_body_rejects_invalid_zstd(case, clear_zstd_cache):
     zstd = pytest.importorskip("compression.zstd")
 
-    from ddtrace.appsec._utils import parse_response_body
+    from ddtrace.appsec._utils import _decompress_body
 
     if case == "truncated":
-        body = zstd.compress(_JSON_BODY)[:-3]
+        body, error = zstd.compress(_JSON_BODY)[:-3], "truncated"
+    elif case == "over-limit":
+        body, error = zstd.compress(b"x" * _OVER_LIMIT_JSON_BODY_SIZE), "larger than"
     else:
-        body = zstd.compress(b'{"a": "' + b"x" * 0x1000000 + b'"}')
-    headers = {"Content-Type": "application/json", "Content-Encoding": "zstd"}
-    assert parse_response_body(body, headers) is None
+        body, error = zstd.compress(_JSON_BODY) + b"junk", "trailing data"
+    with pytest.raises(ValueError, match=error):
+        _decompress_body(body, "zstd")

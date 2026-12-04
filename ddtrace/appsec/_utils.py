@@ -245,10 +245,14 @@ def _get_zstd() -> Any:
     return zstd
 
 
+_SUPPORTED_CONTENT_CODINGS = frozenset(("gzip", "x-gzip", "deflate", "zstd"))
+
+
 def _decompress_body(data: Any, coding: str) -> bytes:
     if isinstance(data, str):
         raise ValueError("compressed response body is not bytes")
     limit = API_SECURITY.MAX_PAYLOAD_SIZE
+    decompressor: Any
     if coding in ("gzip", "x-gzip"):
         decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
         result = decompressor.decompress(data, limit)
@@ -262,17 +266,29 @@ def _decompress_body(data: Any, coding: str) -> bytes:
     elif coding == "zstd":
         zstd = _get_zstd()
         if zstd is None:
-            raise ValueError("zstd content coding is not supported on this Python version")
-        zstd_decompressor = zstd.ZstdDecompressor()
-        result = zstd_decompressor.decompress(data, max_length=limit)
-        if not zstd_decompressor.eof:
-            raise ValueError(_DECOMPRESSION_ERROR)
-        return result
+            raise ValueError("zstd content coding is not supported by this interpreter")
+        decompressor = zstd.ZstdDecompressor()
+        result = decompressor.decompress(data, max_length=limit)
     else:
         raise ValueError(f"unsupported response content coding: {coding}")
-    if decompressor.unconsumed_tail or not decompressor.eof:
+    if getattr(decompressor, "unconsumed_tail", b"") or not decompressor.eof:
         raise ValueError(_DECOMPRESSION_ERROR)
-    return result
+    if decompressor.unused_data:
+        raise ValueError("trailing data after the compressed response body")
+    return bytes(result)
+
+
+def _is_parsable_content_type(content_type: str) -> bool:
+    return "json" in content_type or "xml" in content_type
+
+
+def is_parsable_response(headers: Any) -> bool:
+    if not headers:
+        return False
+    content_type = _get_header_value_case_insensitive(
+        {str(k): str(v) for k, v in dict(headers).items()}, "content-type"
+    )
+    return content_type is not None and _is_parsable_content_type(content_type.lower())
 
 
 def parse_response_body(raw_body: Any, headers: Any) -> Optional[Any]:
@@ -290,6 +306,8 @@ def parse_response_body(raw_body: Any, headers: Any) -> Optional[Any]:
         return None
     # Media types are case-insensitive (RFC 9110).
     content_type = content_type.lower()
+    if not _is_parsable_content_type(content_type):
+        return None
     content_encoding = _get_header_value_case_insensitive(str_headers, "content-encoding") or ""
     codings = [c for c in (c.strip().lower() for c in content_encoding.split(",")) if c and c != "identity"]
 
@@ -297,6 +315,8 @@ def parse_response_body(raw_body: Any, headers: Any) -> Optional[Any]:
         if isinstance(bd, list) and isinstance(bd[0], (str, bytes)):
             bd = bd[0][:0].join(bd)
         for coding in reversed(codings):
+            if coding not in _SUPPORTED_CONTENT_CODINGS:
+                break
             bd = _decompress_body(bd, coding)
         if getattr(bd, "decode", False):
             bd = bd.decode("UTF-8", errors="ignore")

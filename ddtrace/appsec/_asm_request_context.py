@@ -13,6 +13,7 @@ from typing import Protocol
 from typing import Union
 from urllib import parse
 
+from ddtrace.appsec._constants import API_SECURITY
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
@@ -23,6 +24,7 @@ from ddtrace.appsec._metrics import set_waf_request_metrics
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import Telemetry_result
 from ddtrace.appsec._utils import get_triggers
+from ddtrace.appsec._utils import is_parsable_response
 from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
@@ -133,6 +135,8 @@ class ASM_Environment:
         self.downstream_requests: int = 0
         # Idempotency flag for ``_dd.appsec.normalized_route`` — Django's sync path dispatches twice.
         self.normalized_route_emitted: bool = False
+        self.response_body_chunks: Optional[list[Any]] = None
+        self.response_body_size: int = 0
 
 
 def _get_asm_context() -> Optional[ASM_Environment]:
@@ -743,6 +747,30 @@ def _set_headers_and_response(response: Any, headers: Any, *_: Any) -> None:
             set_headers_response(list_headers)
         if response and asm_config._api_security_parse_response_body:
             set_body_response(response)
+
+
+def _set_headers_and_response_chunk(body_chunk: Any, headers: Any, *_: Any) -> None:
+    if not asm_config._asm_enabled or not asm_config._api_security_feature_active:
+        return
+    if headers:
+        _set_headers_and_response(None, headers)
+    if not body_chunk or not asm_config._api_security_parse_response_body:
+        return
+    env = _get_asm_context()
+    if env is None or env.response_body_size < 0:
+        return
+    if env.response_body_chunks is None:
+        if not is_parsable_response(env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)):
+            env.response_body_size = -1
+            return
+        env.response_body_chunks = []
+        set_body_response(env.response_body_chunks)
+    env.response_body_size += len(body_chunk)
+    if env.response_body_size >= API_SECURITY.MAX_PAYLOAD_SIZE:
+        env.response_body_size = -1
+        env.response_body_chunks.clear()
+        return
+    env.response_body_chunks.append(body_chunk)
 
 
 def _call_waf_first(integration: Any, *_: Any) -> None:
