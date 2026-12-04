@@ -299,6 +299,8 @@ def gen_required_suites() -> None:
     suites = suitespec.get_suites()
 
     required_suites: list[str] = []
+    git_selections: set[str] = set()
+    commit_message = os.getenv("CI_COMMIT_MESSAGE", "")
 
     if args.suites:
         # --suite: explicit suite selection, bypass PR/file detection entirely
@@ -325,10 +327,11 @@ def gen_required_suites() -> None:
         from needs_testrun import extract_git_commit_selections
         from needs_testrun import for_each_testrun_needed
 
+        git_selections = extract_git_commit_selections(commit_message)
         for_each_testrun_needed(
             suites=sorted(suites.keys()),
             action=lambda suite: required_suites.append(suite),
-            git_selections=extract_git_commit_selections(os.getenv("CI_COMMIT_MESSAGE", "")),
+            git_selections=git_selections,
         )
 
     # If the ci_visibility suite is in the list of required suites, we need to run all suites
@@ -336,8 +339,43 @@ def gen_required_suites() -> None:
     if any(suite in required_suites for suite in ci_visibility_suites):
         required_suites = sorted(suites.keys())
 
+    if not args.suites:
+        required_suites = _apply_pr_paths(suites, required_suites, git_selections, commit_message)
+
     _gen_tests(suites, required_suites)
     _gen_benchmarks(suites, required_suites)
+
+
+def _apply_pr_paths(
+    suites: dict, required_suites: list[str], git_selections: set[str], commit_message: str
+) -> list[str]:
+    from needs_testrun import pr_matches_patterns
+
+    from tests.suitespec import get_test_environments
+
+    # Apply the narrower PR selection after broad dependency and CI Visibility expansion.
+    # Explicit full runs keep their existing coverage. A failed PR diff lookup also runs the suite.
+    full_run = not args.files and (
+        os.getenv("CI_COMMIT_REF_NAME") == "main"
+        or bool(os.getenv("CI_COMMIT_TAG"))
+        or _get_bool_env("NIGHTLY_BUILD") == "true"
+        or "all" in git_selections
+        or "itr:noskip" in commit_message.lower()
+    )
+    selected = set(required_suites)
+    for suite, config in suites.items():
+        pr_paths = config.get("pr_paths")
+        if pr_paths is None:
+            continue
+        if full_run or suite in git_selections or not pr_paths:
+            selected.add(suite)
+            continue
+        lock_paths = {env.lockfile.as_posix() for env in get_test_environments(nightly=False).get(suite, ())}
+        if pr_matches_patterns(set(pr_paths) | lock_paths, merge_queue_suite=suite):
+            selected.add(suite)
+        else:
+            selected.discard(suite)
+    return sorted(selected)
 
 
 def _gen_benchmarks(suites: dict, required_suites: list[str]) -> None:
@@ -447,18 +485,15 @@ def _gen_tests(suites: dict, required_suites: list[str]) -> None:
 
     required_suites = [a for a in required_suites if a in list(suites.keys())]
 
+    from tests.suitespec import suite_job
+
     # Copy the template file
     TESTS_GEN.write_text((GITLAB / "tests.yml").read_text())
     # Collect stages from suite configurations
     stages = {"setup"}  # setup is always needed
     for suite_name, suite_config in suites.items():
         # Extract stage from suite name prefix if present
-        suite_parts = suite_name.split("::")[-2:]
-        if len(suite_parts) == 2:
-            stage, clean_name = suite_parts
-        else:
-            stage = "core"
-            clean_name = suite_parts[-1]
+        stage, clean_name = suite_job(suite_name)
 
         stages.add(stage)
         # Store the stage in the suite config for later use
@@ -523,6 +558,7 @@ def _gen_tests(suites: dict, required_suites: list[str]) -> None:
             clean_name = suite_config.pop("_clean_name", suite)
             suite_config.pop("matrix", None)
             suite_config.pop("integration", None)
+            suite_config.pop("pr_paths", None)
             suite_config["suite"] = suite
 
             if suite_config.get("ddtest"):
