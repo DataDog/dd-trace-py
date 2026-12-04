@@ -132,7 +132,7 @@ Before you write a finding:
 3. Follow each callback, hook, or core event to its sink.
 4. Confirm the mechanism. A pattern that looks like a check is not a finding
    until the callers and callees show the cost
-   ([posture.md](references/posture.md#lessons-from-evaluation)).
+   ([posture.md](references/posture.md#core-rules)).
 
 Drop anything that resolves to benign. Then report in the format below.
 

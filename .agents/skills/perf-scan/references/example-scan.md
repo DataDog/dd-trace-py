@@ -4,7 +4,7 @@ One worked scan, end to end, on commit `19b9546c1a`, whose tracer code is
 upstream `main` as of `1481176660`. It walks from the grep seeds to one
 verified instance, `DDTelemetryErrorHandler.emit` in
 `ddtrace/internal/telemetry/logging.py`, and then finds that PR #22215
-already fixed it upstream. The point of the last step: a verified mechanism
+already fixed it upstream. The point: a verified mechanism
 is not a new finding until you have checked the fix state.
 
 The steps follow [../SKILL.md](../SKILL.md#workflow). perf-review's
@@ -26,7 +26,7 @@ a finding" list (a string pattern inside a function is not a compile per
 call; bounded input is fine). From [seeds.md](seeds.md), take the
 call-site seed, the shape seeds, and the advice on `re.compile(`.
 
-## Step 3: grep, then narrow
+## Steps 2 and 3: grep, then narrow
 
 ```bash
 SCOPE=(--glob '!ddtrace/contrib/**' --glob '!**/tests/**')
@@ -48,7 +48,7 @@ ddtrace/internal/telemetry/logging.py:20:                msg = re.sub(r"\s*\[\d+
 The lazy-group seed, `\.\*\?`, returns 25 hits. This example follows the
 first two seeds only; a full scan reads those 25 the same way and logs them.
 
-## Step 4: read the hits by shape
+## Step 3: read the hits by shape
 
 Sort the 29 call sites by pattern shape before you read any callers. Most
 fall away in one line each:
@@ -87,7 +87,7 @@ the handler to the `ddtrace` logger. Records reach it after `log_filter` in
 `ddtrace/internal/logger.py`, which `get_logger()` attaches to every ddtrace
 logger. The sibling sweep finds nothing else: the module has one method.
 
-## Step 6: verify
+## Step 5: verify
 
 Apply the four resolve steps from
 [perf-review's SKILL.md](../../perf-review/SKILL.md#step-6-resolve-then-report):
@@ -123,7 +123,7 @@ rate-limited and `record.msg` is a ddtrace format string. Both hold for
 most records. The product-log branch of `log_filter` is what makes the
 input unbounded, and only reading where the input is built shows it.
 
-## Step 7: check the fix state
+## Step 6: check the fix state
 
 ```bash
 gh api "repos/DataDog/dd-trace-py/commits?path=ddtrace/internal/telemetry/logging.py&per_page=3" \
@@ -196,7 +196,7 @@ None new.
 seed is unread and is the next step for this category.
 ```
 
-## Step 9: the log entry
+## Step 8, continued: the log entry
 
 The entry this scan appends to [findings-log.md](findings-log.md). It is
 shown here as an illustration; the log itself starts empty.

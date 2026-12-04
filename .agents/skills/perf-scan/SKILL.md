@@ -170,7 +170,7 @@ resolve step ([SKILL.md, Step 6](../perf-review/SKILL.md#step-6-resolve-then-rep
 2. Confirm that no guard upstream skips the code on that path.
 3. Follow each callback, hook, or core event to its sink.
 4. Confirm the mechanism, not the resemblance
-   ([posture.md](../perf-review/references/posture.md#lessons-from-evaluation)).
+   ([posture.md](../perf-review/references/posture.md#core-rules)).
    Drop by-design costs and real patterns on cold paths, unless one call on
    unbounded input makes the cost unbounded.
 

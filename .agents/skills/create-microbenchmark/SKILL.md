@@ -79,14 +79,12 @@ mechanism. Say which you chose and why, or why none fits.
 
 ## Write the configs and the scenario
 
-Imitate the nearest existing scenario's shape. For the general shape,
-see the internal Benchmarking Checklists (APMINT space) and
-[references/benchmark-design.md](references/benchmark-design.md).
+Imitate the nearest existing scenario's `config.yaml` and `scenario.py`.
 
 - **New configs on an existing scenario.** Add each field to the defaults
   block with a neutral value, so existing configs keep their behavior. Add
-  the new configs at the end of `config.yaml`. PR #22231 is the model: two
-  fields, four `with_baggage_*` configs, nothing else changed.
+  the new configs at the end of `config.yaml`. Do not change an existing
+  config.
 - **A new scenario.** Create `benchmarks/<name>/scenario.py` and
   `benchmarks/<name>/config.yaml`, plus `requirements_scenario.txt` when it
   needs pinned dependencies. Name the class for what it measures; the SLO

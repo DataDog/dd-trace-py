@@ -8,13 +8,13 @@ check text here; propose seed changes through the
 
 ## Contents
 
-- [Repeated work](#repeated-work-perf-reviewreferenceschecksrepeat-workmd): recompute, same-work-twice, revalidation
-- [Interpreter cost](#interpreter-cost-perf-reviewreferenceschecksinterpreter-hot-pathmd): interpreter-bound, copy, preallocation
-- [Critical path](#critical-path-perf-reviewreferencescheckscritical-pathmd): no-early-exit, blocking-hot-thread, eager-work
-- [State and scope](#state-and-scope-perf-reviewreferenceschecksstate-and-scopemd): state-never-shrinks, output-discarded, wide-scope-lookup
-- [Regex](#regex-perf-reviewreferenceschecksregexmd): regex-backtracking
-- [Lifecycle](#lifecycle-perf-reviewreferencescheckslifecyclemd): thread-fork-churn
-- [Patching](#patching-perf-reviewreferencescheckspatchingmd): instrument-everything
+- [Repeated work](#repeated-work-repeat-workmd): recompute, same-work-twice, revalidation
+- [Interpreter cost](#interpreter-cost-interpreter-hot-pathmd): interpreter-bound, copy, preallocation
+- [Critical path](#critical-path-critical-pathmd): no-early-exit, blocking-hot-thread, eager-work
+- [State and scope](#state-and-scope-state-and-scopemd): state-never-shrinks, output-discarded, wide-scope-lookup
+- [Regex](#regex-regexmd): regex-backtracking
+- [Lifecycle](#lifecycle-lifecyclemd): thread-fork-churn
+- [Patching](#patching-patchingmd): instrument-everything
 
 ## How to read an entry
 

@@ -24,7 +24,7 @@ no linear-time guarantee.
 
   A low call rate does not cap this cost. One call on one long input can take
   seconds. This is the exception to "a real pattern on a cold path is not a
-  finding" ([posture.md](../posture.md#lessons-from-evaluation)).
+  finding" ([posture.md](../posture.md#core-rules)).
 - **Confidence:** flag-with-confidence when both conditions hold and you can
   name an input that triggers the slow case. Verify with a timing test on a
   long input, as the fixes did (#22215 bounds 40,000 spaces followed by `x`
