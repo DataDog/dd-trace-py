@@ -2,5 +2,5 @@
 fixes:
   - |
     tracing: This fix resolves a crash on ``import ddtrace.auto`` that could occur when
-    ``importlib.metadata.version()`` returned ``None`` instead of a version
-    string.
+    the installed ddtrace package metadata did not report a version, for example when
+    leftover metadata from a previous ddtrace install was still present.
