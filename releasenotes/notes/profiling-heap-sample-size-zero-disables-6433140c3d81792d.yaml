@@ -3,5 +3,6 @@ fixes:
   - |
     profiling: Fixes an issue where disabling heap profiling with ``DD_PROFILING_HEAP_ENABLED=false`` or
     ``DD_PROFILING_HEAP_SAMPLE_SIZE=0``, while the memory profiler stayed enabled, made the profiler sample
-    nearly every allocation, which slowed down allocation-heavy code considerably. It also fixes the largest
-    accepted ``DD_PROFILING_HEAP_SAMPLE_SIZE`` value sampling every allocation instead of very few.
+    nearly every allocation, which slowed down allocation-heavy code considerably. The memory profiler is no
+    longer started in that case. It also fixes the largest accepted ``DD_PROFILING_HEAP_SAMPLE_SIZE`` value
+    sampling every allocation instead of very few.
