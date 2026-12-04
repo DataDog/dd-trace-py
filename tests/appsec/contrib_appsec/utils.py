@@ -1681,6 +1681,26 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
             else:
                 assert value is None
 
+    @pytest.mark.parametrize("content_type", ["application/json", "Application/JSON"])
+    def test_api_security_response_body_content_type_case(self, interface: Interface, get_entry_span_tag, content_type):
+        """The response body schema is collected whatever the casing of the response Content-Type."""
+        import base64
+        import gzip
+
+        from ddtrace.appsec._api_security.api_manager import APIManager
+
+        with override_global_config(
+            dict(_asm_enabled=True, _api_security_enabled=True, _api_security_sample_delay=0.0)
+        ):
+            assert APIManager._instance, "APIManager instance should be initialized"
+            APIManager._instance._hashtable.clear()
+            self.update_tracer(interface)
+            response = interface.client.get(f"/asm/?priority=keep&headers=Content-Type={content_type}")
+            assert self.status(response) == 200
+            value = get_entry_span_tag("_dd.appsec.s.res.body")
+            assert value, "response body schema missing"
+            assert json.loads(gzip.decompress(base64.b64decode(value)).decode())
+
     @pytest.mark.parametrize("apisec_enabled", [True, False])
     @pytest.mark.parametrize("priority", ["keep", "drop"])
     @pytest.mark.parametrize("delay", [0.0, 120.0])
