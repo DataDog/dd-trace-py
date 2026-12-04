@@ -146,11 +146,11 @@ def start_data_streams_processor() -> None:
     Registers the hook-module import hooks skipped at startup when DSM was off,
     then creates the processor, or wakes the dormant one left by an earlier disable.
     """
+    global _processor
     try:
         _register_integration_hooks()
     except Exception:  # noqa: BLE001 - DSM stays on; already loaded hook modules still record
         log.debug("failed to register data streams hook modules at runtime", exc_info=True)
-    global _processor
     try:
         # On the remote config worker, a ddtrace thread: application threads never create the processor.
         with _processor_lock:
@@ -184,7 +184,6 @@ def stop_data_streams_processor() -> None:
         log.debug("failed to disable data streams monitoring at runtime", exc_info=True)
 
 
-# Last: a client imported before ddtrace runs its hook immediately, against this fully initialized package.
 if config._data_streams_enabled:
     # Create, and so start, the processor when ddtrace is imported, rather than on the first
     # checkpoint: an application thread must not start ddtrace threads, as it might be holding
@@ -195,4 +194,5 @@ if config._data_streams_enabled:
         forksafe.register(_create_processor_in_worker)
     else:
         _processor = _create_processor()
+    # Last: a client imported before ddtrace runs its hook immediately, against this fully initialized package.
     _register_integration_hooks()

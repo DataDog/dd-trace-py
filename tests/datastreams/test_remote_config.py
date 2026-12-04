@@ -625,6 +625,36 @@ def test_rc_stop_waits_for_a_processor_being_created_and_flushes_it_unlocked(mon
     assert processor.dormant_while_locked is False
 
 
+def test_data_streams_processor_never_creates_the_processor():
+    # Application threads must not start ddtrace threads: only startup, reset or remote config create it.
+    config._config["_data_streams_enabled"]._rc_value = True
+
+    assert data_streams_processor() is None
+    assert datastreams._processor is None
+
+
+def test_uwsgi_worker_hook_creates_the_processor_once_and_unregisters():
+    config._config["_data_streams_enabled"]._rc_value = True
+    forksafe.register(datastreams._create_processor_in_worker)
+
+    datastreams._create_processor_in_worker()
+
+    assert datastreams._processor is not None
+    assert datastreams._create_processor_in_worker not in forksafe._registry
+
+
+def test_uwsgi_worker_hook_keeps_a_processor_remote_config_created_first():
+    _enable_dsm()
+    processor = datastreams._processor
+    assert processor is not None
+    forksafe.register(datastreams._create_processor_in_worker)
+
+    datastreams._create_processor_in_worker()
+
+    assert datastreams._processor is processor
+    assert datastreams._create_processor_in_worker not in forksafe._registry
+
+
 def test_processor_lock_is_fork_safe():
     assert isinstance(datastreams._processor_lock, forksafe.ResetObject)
 
