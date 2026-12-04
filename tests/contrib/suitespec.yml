@@ -408,6 +408,7 @@ suites:
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [sqlalchemy, pytest-randomly, aiopg]
   algoliasearch:
+    venvs_per_job: 11
     paths:
       - '@bootstrap'
       - '@contrib'
@@ -1927,7 +1928,7 @@ suites:
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [pytest-randomly, mysqlclient]
   opentelemetry:
-    venvs_per_job: 7
+    venvs_per_job: 4
     timeout: 30m
     paths:
       - '@bootstrap'
