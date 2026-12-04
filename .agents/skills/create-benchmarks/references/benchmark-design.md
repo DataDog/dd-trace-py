@@ -1,6 +1,6 @@
 # Benchmark design
 
-This file holds the design expertise for `create-microbenchmark`: the
+This file holds the design expertise for `create-benchmarks`: the
 qualities that make a scenario trustworthy, and the checklist that checks
 them.
 

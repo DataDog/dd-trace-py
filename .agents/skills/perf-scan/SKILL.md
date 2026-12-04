@@ -212,7 +212,7 @@ For each finding that is new or partly covered, write the fix from the
 remedy in [remedies.md](../perf-review/references/remedies.md). Then
 verify, in order: the tests covering the change pass (`run-tests`), the
 mechanism is gone, and the behavior is preserved. Pick the measurement
-with the first section of `create-microbenchmark`. At most 3 attempts.
+with the first section of `create-benchmarks`. At most 3 attempts.
 A fix that does not verify goes to the log with its reason, not to a
 fourth try.
 

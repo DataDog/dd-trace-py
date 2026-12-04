@@ -1,5 +1,5 @@
 ---
-name: create-microbenchmark
+name: create-benchmarks
 description: >
   Create or extend a dd-trace-py microbenchmark scenario under benchmarks/
   to isolate one performance mechanism, when no existing scenario covers it.
@@ -33,7 +33,7 @@ resort, not the default.
 3. **No scenario, and the fix needs a durable gate.** Create the scenario
    here. The rest of this skill is that case.
 
-`create-microbenchmark` creates scenarios. `run-benchmarks` executes them.
+`create-benchmarks` creates scenarios. `run-benchmarks` executes them.
 For every run, follow [run-benchmarks](../run-benchmarks/SKILL.md). Do not
 restate its options. Macrobenchmarks are out of scope.
 
