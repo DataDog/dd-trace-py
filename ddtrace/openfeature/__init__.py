@@ -3,6 +3,9 @@ from importlib.metadata import version
 import typing
 
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.openfeature._configuration import FlagsConfiguration as FlagsConfiguration
+from ddtrace.internal.openfeature._configuration import configuration_from_string as configuration_from_string
+from ddtrace.internal.openfeature._configuration import configuration_to_string as configuration_to_string
 
 
 log = get_logger(__name__)
