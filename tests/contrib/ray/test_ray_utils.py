@@ -1,3 +1,5 @@
+import time
+
 from ddtrace.contrib.internal.ray.constants import RAY_METADATA_PREFIX
 from ddtrace.contrib.internal.ray.constants import REDACTED_PATH
 from ddtrace.contrib.internal.ray.core.utils import flatten_metadata_dict
@@ -11,6 +13,16 @@ def test_get_dd_job_name_from_entrypoint():
     assert get_dd_job_name_from_entrypoint("/Users/bits/.pyenv/shims/python3 woof.py") == "woof"
     assert get_dd_job_name_from_entrypoint("python3 woof.py --breed mutt") == "woof"
     assert get_dd_job_name_from_entrypoint("perl meow.pl") is None
+    assert get_dd_job_name_from_entrypoint("python3 /jobs/woof.py") == "woof"
+    assert get_dd_job_name_from_entrypoint("python3 C:\\jobs\\woof.py") == "woof"
+    assert get_dd_job_name_from_entrypoint("python3 my.job.py") == "my.job"
+    assert get_dd_job_name_from_entrypoint("python3 .py woof.py") == "woof"
+
+
+def test_get_dd_job_name_from_entrypoint_takes_linear_time():
+    start = time.perf_counter()
+    get_dd_job_name_from_entrypoint("a" * 32_000)
+    assert time.perf_counter() - start < 1
 
 
 def test_redact_paths():

@@ -66,6 +66,9 @@ _TRANSIENT_DOWNSTREAM_ERRORS = frozenset(
     {
         "BrokenPipeError",
         "ChunkedEncodingError",
+        "ClientConnectorError",
+        "ClientOSError",
+        "ClientPayloadError",
         "CloseError",
         "ConnectError",
         "ConnectTimeout",
@@ -74,6 +77,7 @@ _TRANSIENT_DOWNSTREAM_ERRORS = frozenset(
         "ConnectionError",
         "ConnectionRefusedError",
         "ConnectionResetError",
+        "ConnectionTimeoutError",
         "IncompleteRead",
         "MaxRetryError",
         "NewConnectionError",
@@ -84,6 +88,9 @@ _TRANSIENT_DOWNSTREAM_ERRORS = frozenset(
         "ReadTimeoutError",
         "RemoteDisconnected",
         "RemoteProtocolError",
+        "ServerDisconnectedError",
+        "ServerTimeoutError",
+        "SocketTimeoutError",
         "Timeout",
         "TimeoutError",
         "URLError",
@@ -280,6 +287,7 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
     # Expected ep.path values (as stored in the endpoint collection) that must
     # be discovered. Each child class must override with framework-specific routes.
     ENDPOINT_DISCOVERY_EXPECTED_PATHS: ClassVar[set[str]] = set()
+    ENDPOINT_DISCOVERY_UNREQUESTED_PATHS: ClassVar[set[str]] = set()
 
     @staticmethod
     def endpoint_path_to_uri(path: str) -> str:
@@ -367,6 +375,8 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
                 if ep.method not in ("GET", "*", "POST") or "/static/" in ep.path:
                     continue
                 found.add(ep.path)
+                if ep.path in self.ENDPOINT_DISCOVERY_UNREQUESTED_PATHS:
+                    continue
                 uri = self.endpoint_path_to_uri(ep.path)
                 response = (
                     interface.client.post(uri, data=json.dumps({"data": "content"}), content_type="application/json")
@@ -380,6 +390,9 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
                 resource = "GET" + ep.resource_name[1:] if ep.resource_name.startswith("* ") else ep.resource_name
                 assert find_resource(resource)
         assert expected <= found, f"missing paths: {expected - found}"
+        assert self.ENDPOINT_DISCOVERY_UNREQUESTED_PATHS <= found, (
+            f"missing paths: {self.ENDPOINT_DISCOVERY_UNREQUESTED_PATHS - found}"
+        )
 
     @pytest.mark.parametrize("asm_enabled", [True, False])
     @pytest.mark.parametrize(
@@ -613,7 +626,7 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
             ("/files/some/deep/path", "/files/{file_path}"),
         ],
     )
-    @pytest.mark.xfail_interface("tornado", skip=True)
+    @pytest.mark.xfail_interface("tornado", "aiohttp", skip=True)
     def test_normalized_route(self, interface: Interface, get_entry_span_tag, asm_enabled, uri, expected):
         # RFC-1103: when API Security is active, every request span carrying http.route also carries
         # `_dd.appsec.normalized_route`. The tag is gated on `asm_config._api_security_feature_active`, which combines
@@ -629,7 +642,7 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
             else:
                 assert tag is None, f"normalized_route should be unset when ASM is disabled, got {tag!r}"
 
-    @pytest.mark.xfail_interface("tornado", skip=True)
+    @pytest.mark.xfail_interface("tornado", "aiohttp", skip=True)
     def test_normalized_route_disabled_when_api_security_off(self, interface: Interface, get_entry_span_tag):
         # _api_security_feature_active also requires _api_security_enabled. ASM may be on while the API Security
         # feature is independently disabled — in that configuration the normalized route tag must still be absent.
@@ -640,7 +653,7 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
             tag = get_entry_span_tag(asm_constants.API_SECURITY.NORMALIZED_ROUTE)
             assert tag is None, f"normalized_route should be unset when API Security is disabled, got {tag!r}"
 
-    @pytest.mark.xfail_interface("django", "flask", "tornado", skip=True)
+    @pytest.mark.xfail_interface("django", "flask", "tornado", "aiohttp", skip=True)
     def test_normalized_route_survives_request_span_name_override(
         self, interface: Interface, entry_span, get_entry_span_tag
     ):
@@ -733,6 +746,19 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
                 )
             else:
                 assert get_entry_span_tag(http.CLIENT_IP) is None
+
+    @pytest.mark.parametrize("ip_header", ["X-Use-This", "x-use-this"])
+    def test_request_ipblock_client_ip_header_set_by_env_var(
+        self, interface: Interface, get_entry_span_tag, entry_span, ip_header
+    ):
+        with override_global_config(
+            dict(_asm_enabled=True, _client_ip_header=ip_header, _asm_static_rule_file=rules.RULES_GOOD_PATH)
+        ):
+            self.update_tracer(interface)
+            response = interface.client.get("/", headers={"X-Use-This": rules._IP.BLOCKED})
+            assert (st := self.status(response)) == 403, f"status mismatch {st}"
+            assert get_entry_span_tag("actor.ip") == rules._IP.BLOCKED
+            self.check_single_rule_triggered("blk-001-001", entry_span)
 
     @pytest.mark.parametrize("asm_enabled", [True, False])
     @pytest.mark.parametrize(
@@ -1551,8 +1577,8 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
                 assert value, name
                 api = json.loads(gzip.decompress(base64.b64decode(value)).decode())
                 assert api, name
-                # all tornado path params are always strings
-                if interface.name == "tornado" and name == "_dd.appsec.s.req.params":
+                # all tornado and aiohttp path params are always strings
+                if interface.name in ("tornado", "aiohttp") and name == "_dd.appsec.s.req.params":
                     expected_value = [[{"param_int": [8], "param_str": [8]}], [[[8]], {"len": 2}]]
                 if expected_value is not None:
                     if name == "_dd.appsec.s.res.body" and blocked:
@@ -1654,6 +1680,26 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
                 }
             else:
                 assert value is None
+
+    @pytest.mark.parametrize("content_type", ["application/json", "Application/JSON"])
+    def test_api_security_response_body_content_type_case(self, interface: Interface, get_entry_span_tag, content_type):
+        """The response body schema is collected whatever the casing of the response Content-Type."""
+        import base64
+        import gzip
+
+        from ddtrace.appsec._api_security.api_manager import APIManager
+
+        with override_global_config(
+            dict(_asm_enabled=True, _api_security_enabled=True, _api_security_sample_delay=0.0)
+        ):
+            assert APIManager._instance, "APIManager instance should be initialized"
+            APIManager._instance._hashtable.clear()
+            self.update_tracer(interface)
+            response = interface.client.get(f"/asm/?priority=keep&headers=Content-Type={content_type}")
+            assert self.status(response) == 200
+            value = get_entry_span_tag("_dd.appsec.s.res.body")
+            assert value, "response body schema missing"
+            assert json.loads(gzip.decompress(base64.b64decode(value)).decode())
 
     @pytest.mark.parametrize("apisec_enabled", [True, False])
     @pytest.mark.parametrize("priority", ["keep", "drop"])
@@ -2030,7 +2076,7 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
                         == str(user == "testuuid").lower()
                     )
                     # check for manual instrumentation tag in manual instrumented frameworks
-                    if interface.name in ["flask", "fastapi", "tornado"]:
+                    if interface.name in ["flask", "fastapi", "tornado", "aiohttp"]:
                         assert get_entry_span_tag("_dd.appsec.events.users.login.failure.sdk") == "true"
                     else:
                         assert get_entry_span_tag("_dd.appsec.events.users.login.success.sdk") is None
@@ -2045,7 +2091,7 @@ class Contrib_TestClass_For_Threats(_Contrib_TestClass_Base):
                     if mode == "identification":
                         assert get_entry_span_tag("_dd.appsec.usr.login") == user
                     # check for manual instrumentation tag in manual instrumented frameworks
-                    if interface.name in ["flask", "fastapi", "tornado"]:
+                    if interface.name in ["flask", "fastapi", "tornado", "aiohttp"]:
                         assert get_entry_span_tag("_dd.appsec.events.users.login.success.sdk") == "true"
                     else:
                         assert get_entry_span_tag("_dd.appsec.events.users.login.success.sdk") is None

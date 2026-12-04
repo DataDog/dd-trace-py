@@ -1,6 +1,8 @@
+import contextvars
 import gzip
 import logging
 import os
+import signal
 import time
 from unittest import mock
 
@@ -162,6 +164,21 @@ def test_data_streams_loop_protection():
     assert child_hash == expected_child_hash
 
 
+def test_set_checkpoint_leaves_pathways_held_by_copied_contexts_unchanged():
+    p = DataStreamsProcessor("http://localhost:8126")
+    consume = p.set_checkpoint(["direction:in", "topic:topicA", "type:kafka"])
+    consume_hash = consume.hash
+    produce_b = contextvars.copy_context().run(p.set_checkpoint, ["direction:out", "topic:topicB", "type:kafka"])
+    produce_b_hash = produce_b.hash
+    produce_c = contextvars.copy_context().run(p.set_checkpoint, ["direction:out", "topic:topicC", "type:kafka"])
+
+    assert consume.hash == consume_hash
+    assert produce_b.hash == produce_b_hash
+    assert produce_b_hash == consume._compute_hash(["direction:out", "topic:topicB", "type:kafka"], consume_hash)
+    assert produce_c.hash == consume._compute_hash(["direction:out", "topic:topicC", "type:kafka"], consume_hash)
+    assert p._current_context.get() is consume
+
+
 def test_kafka_offset_monitoring():
     # Use a standalone processor to avoid shared-state races with the module-level processor's
     # background thread (which drains buckets every 10s) and cross-test contamination.
@@ -248,8 +265,10 @@ def test_kafka_offset_serialization_cluster_id_tag():
         assert all(not t.startswith("kafka_cluster_id:") for t in b["Tags"])
 
 
-def test_processor_atexit(ddtrace_run_python_code_in_subprocess):
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX SIGTERM handling")
+def test_processor_atexit(python_process, tmp_path):
     code = """
+import os
 import pytest
 import sys
 import time
@@ -258,7 +277,7 @@ from ddtrace.internal.datastreams.processor import DataStreamsProcessor
 from ddtrace.internal.atexit import register_on_exit_signal
 
 def fake_flush(*args, **kwargs):
-    print("Fake flush called")
+    print("Fake flush called", flush=True)
 
 _exit = False
 def set_exit():
@@ -277,6 +296,7 @@ def run_test():
     aggr_key = (",".join(["direction:out", "topic:topicA", "type:kafka"]), 1, 2)
     assert processor._buckets[bucket_time_ns].pathway_stats[aggr_key].full_pathway_latency.count == 1
 
+    open(os.environ["READY_FILE"], "w").close()
     counter = 0
     while counter < 500 and not _exit:
         counter += 1
@@ -288,8 +308,14 @@ run_test()
 
     env = os.environ.copy()
     env["DD_DATA_STREAMS_ENABLED"] = "True"
-    out, err, status, _ = ddtrace_run_python_code_in_subprocess(code, env=env, timeout=5)
-    assert out.decode().strip() == "Fake flush called"
+    ready = tmp_path / "ready"
+    env["READY_FILE"] = str(ready)
+    with python_process.start(code, env=env, ddtrace_run=True) as child:
+        child.wait_until(ready.exists)
+        child.process.terminate()
+        result = child.wait()
+    result.check_returncode(-signal.SIGTERM)
+    assert result.stdout.decode().strip() == "Fake flush called"
 
 
 def test_processor_flushes_on_sigint(ddtrace_run_python_code_in_subprocess):
@@ -440,3 +466,34 @@ def test_dsm_pathway_codec_decode_no_context():
     assert ctx.hash == processor.new_pathway().hash
     assert ctx.pathway_start_sec == mocked_time
     assert ctx.current_edge_start_sec == mocked_time
+
+
+def test_reset_shuts_down_the_replaced_processor():
+    from ddtrace.internal.datastreams import data_streams_processor
+    from tests.utils import override_global_config
+
+    with override_global_config(dict(_data_streams_enabled=True)):
+        replaced = data_streams_processor(reset=True)
+        assert replaced is not None
+        with mock.patch.object(replaced, "shutdown") as shutdown:
+            replacement = data_streams_processor(reset=True)
+        shutdown.assert_called_once_with(timeout=5)
+        assert replacement is not replaced
+        replaced.stop()
+        replacement.shutdown(timeout=5)
+
+
+def test_exit_hook_of_a_shut_down_processor_logs_nothing():
+    from tests.utils import override_global_config
+
+    """A reset shuts down the processor it replaces, whose exit hook still runs at exit."""
+    from ddtrace.internal.datastreams.processor import _atexit
+
+    processor = DataStreamsProcessor("http://localhost:8126")
+    processor.shutdown(timeout=5)
+    with (
+        override_global_config(dict(_data_streams_enabled=True)),
+        mock.patch("ddtrace.internal.datastreams.processor.log") as log,
+    ):
+        _atexit(obj=processor)
+    log.warning.assert_not_called()

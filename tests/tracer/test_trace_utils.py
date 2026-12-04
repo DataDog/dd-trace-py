@@ -1,5 +1,8 @@
+import asyncio
 from ipaddress import ip_network
+from types import SimpleNamespace
 from unittest import mock
+import wsgiref.headers
 
 from hypothesis import given
 from hypothesis.strategies import booleans
@@ -13,8 +16,9 @@ from hypothesis.strategies import tuples
 import pytest
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
+from ddtrace.contrib import trace_utils as public_trace_utils
 from ddtrace.contrib.internal import trace_utils
+from ddtrace.contrib.internal import trace_utils_async
 from ddtrace.contrib.internal.trace_utils import _get_request_header_client_ip
 from ddtrace.ext import http
 from ddtrace.internal.compat import ensure_text
@@ -385,57 +389,70 @@ class TestHeaders:
 
 
 @pytest.mark.parametrize(
-    "pin,config_val,default,global_service,expected",
+    "config_val,default,global_service,expected",
     [
-        (Pin(), None, None, None, "tests.tracer"),
-        (Pin(), None, None, "global-svc", "global-svc"),
-        (Pin(), None, "default-svc", None, "default-svc"),
+        (None, None, None, "tests.tracer"),
+        (None, None, "global-svc", "global-svc"),
+        (None, "default-svc", None, "default-svc"),
         # Global service should have higher priority than the integration default.
-        (Pin(), None, "default-svc", "global-svc", "global-svc"),
-        (Pin(), "config-svc", "default-svc", None, "config-svc"),
-        (Pin(service="pin-svc"), None, "default-svc", None, "pin-svc"),
-        (Pin(service="pin-svc"), "config-svc", "default-svc", None, "pin-svc"),
+        (None, "default-svc", "global-svc", "global-svc"),
+        ("config-svc", "default-svc", None, "config-svc"),
     ],
 )
-def test_int_service(int_config, pin, config_val, default, global_service, expected):
+def test_int_service(int_config, config_val, default, global_service, expected):
     if config_val:
         int_config.myint.service = config_val
 
     if global_service:
         int_config.service = global_service
 
-    assert trace_utils.int_service(pin, int_config.myint, default) in [expected, "pytest"]
+    assert trace_utils.int_service(None, int_config.myint, default) in [expected, "pytest"]
 
 
 def test_int_service_integration(int_config, tracer):
-    pin = Pin()
-    assert trace_utils.int_service(pin, int_config.myint) in ["tests.tracer", "pytest"]
+    assert trace_utils.int_service(None, int_config.myint) in ["tests.tracer", "pytest"]
 
     with override_global_config(dict(service="global-svc")):
         # ensure int config picks up overridden changes
         config.myint = int_config.myint
         config.myint.global_config = config
 
-        assert trace_utils.int_service(pin, config.myint) == "global-svc"
+        assert trace_utils.int_service(None, config.myint) == "global-svc"
 
-        with tracer.trace("something", service=trace_utils.int_service(pin, config.myint)) as s:
+        with tracer.trace("something", service=trace_utils.int_service(None, config.myint)) as s:
             assert s.service == "global-svc"
 
 
 @pytest.mark.parametrize(
-    "pin,config_val,default,expected",
+    "is_user_provided_service,expected",
     [
-        (Pin(), None, "default-svc", "default-svc"),
-        (Pin(), "config-svc", "default-svc", "config-svc"),
-        (Pin(service="pin-svc"), None, "default-svc", "pin-svc"),
-        (Pin(service="pin-svc"), "config-svc", "default-svc", "pin-svc"),
+        # DD_SERVICE was set and happens to equal the inferred base service: it must win.
+        (True, "app"),
+        # The service was only inferred: keep the integration default.
+        (False, "myint-default"),
     ],
 )
-def test_ext_service(int_config, pin, config_val, default, expected):
+def test_int_service_global_service_equal_to_inferred_base_service(int_config, is_user_provided_service, expected):
+    int_config.service = "app"
+    int_config._inferred_base_service = "app"
+    int_config._is_user_provided_service = is_user_provided_service
+    int_config.myint._default_service = "myint-default"
+
+    assert trace_utils.int_service(None, int_config.myint) == expected
+
+
+@pytest.mark.parametrize(
+    "config_val,default,expected",
+    [
+        (None, "default-svc", "default-svc"),
+        ("config-svc", "default-svc", "config-svc"),
+    ],
+)
+def test_ext_service(int_config, config_val, default, expected):
     if config_val:
         int_config.myint.service = config_val
 
-    assert trace_utils.ext_service(pin, int_config.myint, default) == expected
+    assert trace_utils.ext_service(None, int_config.myint, default) == expected
 
 
 @pytest.mark.subprocess(
@@ -529,7 +546,7 @@ def test_set_http_meta_custom_errors_via_env():
         assert span3.error == 0
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 def test_set_http_meta_no_headers(mock_store_headers, span, int_config):
     assert int_config.myint.is_header_tracing_configured is False
     trace_utils.set_http_meta(
@@ -544,7 +561,7 @@ def test_set_http_meta_no_headers(mock_store_headers, span, int_config):
     mock_store_headers.assert_not_called()
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 @pytest.mark.parametrize(
     "user_agent_key,user_agent_value,expected_keys,expected",
     [
@@ -556,7 +573,7 @@ def test_set_http_meta_no_headers(mock_store_headers, span, int_config):
         ("http-user-agent", {}, ["runtime-id"], None),
     ],
 )
-def test_set_http_meta_headers_useragent(
+def test_set_http_meta_headers_useragent_tracing_enabled(
     mock_store_headers, user_agent_key, user_agent_value, expected_keys, expected, span, int_config
 ):
     int_config.myint.http._header_tags = {"enabled": True}
@@ -573,7 +590,7 @@ def test_set_http_meta_headers_useragent(
     mock_store_headers.assert_called()
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 def test_set_http_meta_case_sensitive_headers(mock_store_headers, span, int_config):
     int_config.myint.http._header_tags = {"enabled": True}
     trace_utils.set_http_meta(
@@ -586,7 +603,7 @@ def test_set_http_meta_case_sensitive_headers(mock_store_headers, span, int_conf
     mock_store_headers.assert_called()
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 def test_set_http_meta_case_sensitive_headers_notfound(mock_store_headers, span, int_config):
     int_config.myint.http._header_tags = {"enabled": True}
     trace_utils.set_http_meta(
@@ -802,6 +819,37 @@ def test_get_request_header_client_ip_peer_ip_selection(headers_dict, peer_ip, e
     assert ip == expected
 
 
+@pytest.mark.parametrize(
+    "configured_header,header_lines,expected",
+    [
+        (None, [("X-Forwarded-For", "1.1.1.1"), ("x-forwarded-for", "10.0.0.1, 8.8.8.8")], "1.1.1.1"),
+        (
+            None,
+            [("X-Forwarded-For", "10.0.0.1"), ("X-Real-Ip", "4.4.4.4"), ("X-Forwarded-For", "10.0.0.2")],
+            "10.0.0.1",
+        ),
+        (
+            None,
+            [("X-Forwarded-For", "8.8.8.8"), ("X_Forwarded_For", "1.1.1.1"), ("x-forwarded-for", "4.4.4.4")],
+            "1.1.1.1",
+        ),
+        (
+            None,
+            [("X_Forwarded_For", "8.8.8.8"), ("X-Forwarded-For", "1.1.1.1"), ("x_forwarded_for", "4.4.4.4")],
+            "1.1.1.1",
+        ),
+        ("X-Use-This", [("X-Use-This", "8.8.8.8"), ("X-Forwarded-For", "1.1.1.1")], "8.8.8.8"),
+        ("X-Use-This", [("x_use_this", "8.8.8.8")], "8.8.8.8"),
+        ("X-Use-This", [("x_use_this", "8.8.8.8"), ("X-Use-This", "4.4.4.4")], "4.4.4.4"),
+        ("X-Use-This", [("x_use_this", "8.8.8.8"), ("X_Use_This", "1.1.1.1")], ""),
+    ],
+)
+def test_get_request_header_client_ip_repeated_and_respelled_header_lines(configured_header, header_lines, expected):
+    headers = wsgiref.headers.Headers(header_lines)
+    with override_global_config(dict(_client_ip_header=configured_header)):
+        assert _get_request_header_client_ip(headers, "127.0.0.1", True) == expected
+
+
 def test_set_http_meta_headers_ip_asm_disabled_env_default_false(span, int_config):
     with override_global_config(dict(_asm_enabled=False)):
         int_config.myint.http._header_tags = {"enabled": True}
@@ -859,7 +907,7 @@ def test_ip_subnet_regression():
     assert not ip_network(req_ip).subnet_of(ip_network(del_ip))
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils._store_headers")
+@mock.patch("ddtrace._trace.http_meta._store_headers")
 @pytest.mark.parametrize(
     "user_agent_value, expected_keys ,expected",
     [
@@ -867,7 +915,7 @@ def test_ip_subnet_regression():
         (b"", ["runtime-id"], None),
     ],
 )
-def test_set_http_meta_headers_useragent(  # noqa:F811
+def test_set_http_meta_headers_useragent_tracing_disabled(
     mock_store_headers, user_agent_value, expected_keys, expected, span, int_config
 ):
     assert int_config.myint.is_header_tracing_configured is False
@@ -884,7 +932,7 @@ def test_set_http_meta_headers_useragent(  # noqa:F811
     mock_store_headers.assert_not_called()
 
 
-@mock.patch("ddtrace.contrib.internal.trace_utils.log")
+@mock.patch("ddtrace._trace.http_meta.log")
 @pytest.mark.parametrize(
     "val, bad",
     [
@@ -1062,6 +1110,66 @@ def test_activate_distributed_headers_existing_context_different_trace_id(int_co
     assert new_ctx is not None
     assert new_ctx.trace_id == 678910
     assert new_ctx.span_id == 12345
+
+
+@pytest.mark.parametrize("otel_semantics", [False, True])
+@pytest.mark.parametrize("client", [False, True])
+@pytest.mark.parametrize("configured", [False, True])
+@pytest.mark.parametrize("capture_url_query", [False, True])
+@pytest.mark.parametrize("override", [None, False, True])
+@pytest.mark.parametrize("query_in_url", [False, True])
+def test_http_query_string_override(otel_semantics, client, configured, capture_url_query, override, query_in_url):
+    cfg = Config()
+    cfg._http.trace_query_string = not configured
+    integration_config = IntegrationConfig(cfg, "query_override")
+    integration_config.http.trace_query_string = configured
+    integration_config.http_tag_query_string = capture_url_query
+    span = Span("http.request", span_type="http" if client else "web")
+    span._set_attribute("span.kind", "client" if client else "server")
+    query = "page=2"
+    url = "http://example.com/search?" + query
+    enabled = configured if override is None else override
+
+    with override_global_config({"_otel_trace_semantics_enabled": otel_semantics}):
+        trace_utils.set_http_meta(
+            span,
+            integration_config,
+            url=url if query_in_url else "http://example.com/search",
+            query=query,
+            trace_query_string=override,
+        )
+
+    if not otel_semantics:
+        assert span.get_tag(http.QUERY_STRING) == (query if enabled else None)
+        assert span.get_tag(http.URL) == (url if capture_url_query else "http://example.com/search")
+    elif client:
+        expected_capture = capture_url_query or configured if override is None else override
+        assert span.get_tag("url.full") == (url if expected_capture else "http://example.com/search")
+        assert span.get_tag("url.query") is None
+    else:
+        expected_capture = capture_url_query or configured if override is None else override
+        assert span.get_tag("url.query") == (query if expected_capture else None)
+    assert integration_config.trace_query_string is configured
+    assert cfg._http.trace_query_string is not configured
+
+
+@pytest.mark.parametrize("query", [None, "", "page=3"])
+@pytest.mark.parametrize("tagged_separately", [False, True])
+def test_http_query_string_separate_tagging_preserves_url_fallback(query, tagged_separately):
+    cfg = Config()
+    integration_config = IntegrationConfig(cfg, "query_fallback")
+    integration_config.http_tag_query_string = True
+    span = Span("http.request", span_type="web")
+    with override_global_config({"_otel_trace_semantics_enabled": True}):
+        trace_utils.set_http_meta(
+            span,
+            integration_config,
+            url="http://example.com/search?page=2",
+            query=query,
+            query_tagged_separately=tagged_separately,
+        )
+    expected = None if query == "" or (query is None and tagged_separately) else query or "page=2"
+    assert span.get_tag("url.query") == expected
 
 
 def test_sanitized_url_in_http_meta(span, int_config):
@@ -1342,3 +1450,392 @@ def test_set_flattened_tags_exclude_policy():
 
     trace_utils.set_flattened_tags(span, d.items(), sep="_", exclude_policy=lambda tag: tag in {"C_A", "C_C"})
     assert span.get_metrics() == e
+
+
+_OTEL_SEMANTICS_SUBPROCESS_ENV = {
+    "DD_TRACE_OTEL_SEMANTICS_ENABLED": "true",
+    "DD_TRACE_128_BIT_TRACEID_GENERATION_ENABLED": None,
+}
+
+
+@pytest.mark.subprocess(env=_OTEL_SEMANTICS_SUBPROCESS_ENV)
+def test_otel_semantics_client_attributes():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from tests.utils import scoped_tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    with scoped_tracer() as tracer, tracer.start_span("http.request", span_type=SpanTypes.HTTP, activate=False) as span:
+        span._set_attribute("span.kind", "client")
+        set_http_meta(
+            span,
+            cfg.myint,
+            method="POST",
+            url="https://user:pass@api.example.com:8443/v1/items",
+            target_host="fallback.example.com",
+            status_code=201,
+            request_headers={"user-agent": "client/1.0"},
+        )
+
+        assert span.get_tag("http.request.method") == "POST"
+        assert span.get_tag("url.full") == "https://REDACTED:REDACTED@api.example.com:8443/v1/items"
+        assert span.get_tag("server.address") == "api.example.com"
+        assert span.get_metric("server.port") == 8443
+        assert span.get_metric("http.response.status_code") == 201
+        assert span.get_tag("user_agent.original") == "client/1.0"
+        assert span.error == 0
+
+        for datadog_tag in ("http.method", "http.url", "http.status_code", "http.useragent", "out.host"):
+            assert span.get_tag(datadog_tag) is None, datadog_tag
+
+
+@pytest.mark.subprocess(env=_OTEL_SEMANTICS_SUBPROCESS_ENV)
+def test_otel_semantics_client_trace_query_string_keeps_obfuscated_query():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from tests.utils import scoped_tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    cfg.myint.http_tag_query_string = False
+    cfg.myint.http.trace_query_string = True
+    with scoped_tracer() as tracer, tracer.start_span("http.request", span_type=SpanTypes.HTTP, activate=False) as span:
+        span._set_attribute("span.kind", "client")
+        set_http_meta(
+            span,
+            cfg.myint,
+            url="https://api.example.com/search?token=leaked&page=2",
+            query="token=leaked&page=2",
+        )
+
+        assert span.get_tag("url.full") == "https://api.example.com/search?<redacted>&page=2"
+
+
+@pytest.mark.subprocess(env=_OTEL_SEMANTICS_SUBPROCESS_ENV)
+def test_otel_semantics_client_url_redacts_password_containing_at_sign():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from tests.utils import scoped_tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    with scoped_tracer() as tracer, tracer.start_span("http.request", span_type=SpanTypes.HTTP, activate=False) as span:
+        span._set_attribute("span.kind", "client")
+        set_http_meta(span, cfg.myint, url="https://user:p@ssword@api.example.com/v1/items")
+
+        assert span.get_tag("url.full") == "https://REDACTED:REDACTED@api.example.com/v1/items"
+        assert span.get_tag("server.address") == "api.example.com"
+
+
+@pytest.mark.subprocess(env=_OTEL_SEMANTICS_SUBPROCESS_ENV)
+def test_otel_semantics_client_default_port_from_scheme():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from tests.utils import scoped_tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    with scoped_tracer() as tracer, tracer.start_span("http.request", span_type=SpanTypes.HTTP, activate=False) as span:
+        span._set_attribute("span.kind", "client")
+        set_http_meta(span, cfg.myint, url="https://api.example.com/v1/items")
+
+        assert span.get_tag("server.address") == "api.example.com"
+        assert span.get_metric("server.port") == 443
+
+
+@pytest.mark.subprocess(env=_OTEL_SEMANTICS_SUBPROCESS_ENV)
+def test_otel_semantics_client_method_normalization():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from tests.utils import scoped_tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    cases = [
+        ("GET", "GET", None),
+        ("get", "GET", "get"),
+        ("Patch", "PATCH", "Patch"),
+        ("QUERY", "QUERY", None),
+        ("FOO", "_OTHER", "FOO"),
+        ("", "_OTHER", ""),
+    ]
+    for raw, expected, expected_original in cases:
+        with (
+            scoped_tracer() as tracer,
+            tracer.start_span("http.request", span_type=SpanTypes.HTTP, activate=False) as span,
+        ):
+            span._set_attribute("span.kind", "client")
+            set_http_meta(span, cfg.myint, method=raw)
+            assert span.get_tag("http.request.method") == expected, raw
+            assert span.get_tag("http.request.method_original") == expected_original, raw
+
+
+@pytest.mark.subprocess(
+    env={**_OTEL_SEMANTICS_SUBPROCESS_ENV, "DD_TRACE_HTTP_SERVER_ERROR_STATUSES": "500-501"},
+)
+def test_otel_semantics_client_uses_fixed_error_statuses():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from tests.utils import scoped_tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    for status_code, expected in ((399, (0, None)), (400, (1, "400")), (599, (1, "599")), (600, (1, "600"))):
+        with (
+            scoped_tracer() as tracer,
+            tracer.start_span("http.request", span_type=SpanTypes.HTTP, activate=False) as span,
+        ):
+            span._set_attribute("span.kind", "client")
+            set_http_meta(span, cfg.myint, status_code=status_code)
+            assert (span.error, span.get_tag("error.type")) == expected
+
+
+@pytest.mark.subprocess(env=_OTEL_SEMANTICS_SUBPROCESS_ENV, err=None)
+def test_otel_semantics_error_statuses_defaults():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from ddtrace.trace import tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+
+    def tag(span_type, status_code):
+        with tracer.start_span("request", span_type=span_type, activate=False) as span:
+            if span_type == SpanTypes.HTTP:
+                span._set_attribute("span.kind", "client")
+            set_http_meta(span, cfg.myint, status_code=status_code)
+            return span.error, span.get_tag("error.type")
+
+    assert tag(SpanTypes.WEB, 404) == (0, None)
+    assert tag(SpanTypes.WEB, 499) == (0, None)
+    assert tag(SpanTypes.WEB, 500) == (1, "500")
+    assert tag(SpanTypes.HTTP, 399) == (0, None)
+    assert tag(SpanTypes.HTTP, 404) == (1, "404")
+    assert tag(SpanTypes.HTTP, 503) == (1, "503")
+    assert tag(SpanTypes.HTTP, 302) == (0, None)
+    for status_code in (599, 600, 999):
+        assert tag(SpanTypes.WEB, status_code) == (1, str(status_code))
+        assert tag(SpanTypes.HTTP, status_code) == (1, str(status_code))
+
+
+@pytest.mark.subprocess(
+    env={**_OTEL_SEMANTICS_SUBPROCESS_ENV, "DD_TRACE_HTTP_SERVER_ERROR_STATUSES": "404-412"}, err=None
+)
+def test_otel_semantics_server_error_statuses_configured():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from ddtrace.trace import tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    for status_code, expected_error, expected_type in ((405, 1, "405"), (500, 0, None), (600, 0, None)):
+        with tracer.start_span("web.request", span_type=SpanTypes.WEB, activate=False) as span:
+            set_http_meta(span, cfg.myint, status_code=status_code)
+            assert span.error == expected_error
+            assert span.get_tag("error.type") == expected_type
+
+
+@pytest.mark.subprocess(env=_OTEL_SEMANTICS_SUBPROCESS_ENV)
+def test_otel_semantics_client_status_does_not_overwrite_exception_error_type():
+    import sys
+
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from tests.utils import scoped_tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    with scoped_tracer() as tracer, tracer.start_span("http.request", span_type=SpanTypes.HTTP, activate=False) as span:
+        span._set_attribute("span.kind", "client")
+        try:
+            raise ValueError("boom")
+        except ValueError:
+            span.set_exc_info(*sys.exc_info())
+        set_http_meta(span, cfg.myint, status_code=500)
+
+        assert span.error == 1
+        assert span.get_tag("error.type") == "builtins.ValueError"
+
+
+@pytest.mark.subprocess(env=dict(_OTEL_SEMANTICS_SUBPROCESS_ENV, DD_TRACE_CLIENT_IP_ENABLED="true"), err=None)
+def test_otel_semantics_client_addresses_are_only_reported_on_server_spans():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from ddtrace.trace import tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    with tracer.start_span("web.request", span_type=SpanTypes.WEB, activate=False) as server_span:
+        set_http_meta(server_span, cfg.myint, peer_ip="203.0.113.7")
+    assert server_span.get_tag("client.address") == "203.0.113.7"
+    assert server_span.get_tag("network.peer.address") == "203.0.113.7"
+
+    with tracer.start_span("http.request", span_type=SpanTypes.HTTP, activate=False) as client_span:
+        client_span._set_attribute("span.kind", "client")
+        set_http_meta(client_span, cfg.myint, peer_ip="203.0.113.7")
+    assert client_span.get_tag("client.address") is None
+    assert client_span.get_tag("network.peer.address") is None
+    # The legacy attributes are not written either, since OTel semantics replace them.
+    assert client_span.get_tag("http.client_ip") is None
+    assert client_span.get_tag("network.client.ip") is None
+
+
+@pytest.mark.subprocess(env=_OTEL_SEMANTICS_SUBPROCESS_ENV, err=None)
+def test_otel_semantics_server_url_query_falls_back_to_url():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from ddtrace.trace import tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    with tracer.start_span("web.request", span_type=SpanTypes.WEB, activate=False) as span:
+        set_http_meta(span, cfg.myint, url="http://localhost/login?token=leaked&page=2", query=None)
+        assert span.get_tag("url.query") == "<redacted>&page=2"
+
+    with tracer.start_span("web.request", span_type=SpanTypes.WEB, activate=False) as span:
+        set_http_meta(span, cfg.myint, url="http://localhost/login", query=None)
+        assert span.get_tag("url.query") is None
+
+    with tracer.start_span("web.request", span_type=SpanTypes.WEB, activate=False) as span:
+        set_http_meta(span, cfg.myint, url="http://localhost/login?a=1", query="")
+        assert span.get_tag("url.query") is None
+
+
+@pytest.mark.subprocess(
+    env={**_OTEL_SEMANTICS_SUBPROCESS_ENV, "OTEL_TRACES_EXPORTER": "otlp"},
+)
+def test_otel_semantics_client_numeric_attributes_typed_for_otlp():
+    from ddtrace.contrib.internal.trace_utils import set_http_meta
+    from ddtrace.ext import SpanTypes
+    from ddtrace.internal.settings._config import Config
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from tests.utils import scoped_tracer
+
+    cfg = Config()
+    cfg.myint = IntegrationConfig(cfg, "myint")
+    with scoped_tracer() as tracer, tracer.start_span("http.request", span_type=SpanTypes.HTTP, activate=False) as span:
+        span._set_attribute("span.kind", "client")
+        set_http_meta(span, cfg.myint, url="http://localhost:8080/x", status_code=200)
+
+        assert span.get_tag("http.response.status_code") is None
+        assert span.get_metric("http.response.status_code") == 200
+        assert span.get_tag("server.port") is None
+        assert span.get_metric("server.port") == 8080
+
+
+def test_otel_client_semantics_flag_is_read_per_call(int_config):
+    span = Span("http.request", span_type="http")
+
+    with override_global_config(dict(_otel_trace_semantics_enabled=False)):
+        trace_utils.set_http_meta(span, int_config.myint, method="get")
+        assert span.get_tag("http.method") == "get"
+
+    span = Span("http.request", span_type="http")
+    span._set_attribute("span.kind", "client")
+    with override_global_config(dict(_otel_trace_semantics_enabled=True)):
+        trace_utils.set_http_meta(span, int_config.myint, method="get")
+        assert span.get_tag("http.request.method") == "GET"
+
+
+def test_otel_client_semantics_disabled_by_default(int_config):
+    span = Span("http.request", span_type="http")
+    trace_utils.set_http_meta(
+        span,
+        int_config.myint,
+        method="GET",
+        url="http://localhost:8080/users/1",
+        status_code=500,
+    )
+    assert span.get_tag("http.method") == "GET"
+    assert span.get_tag("http.url") == "http://localhost:8080/users/1"
+    assert span.get_tag("http.status_code") == "500"
+    for otel_name in (
+        "http.request.method",
+        "url.full",
+        "http.response.status_code",
+        "server.port",
+        "error.type",
+    ):
+        assert span.get_tag(otel_name) is None, otel_name
+
+
+@pytest.mark.parametrize("public", [False, True])
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("enabled,standalone", [(True, False), (False, False), (False, True)])
+def test_with_traced_module(public, is_async, enabled, standalone, tracer):
+    module = object()
+    instance = object()
+    calls = []
+
+    def wrapped(value, *, extra):
+        return value + extra
+
+    def callback(*callback_args):
+        calls.append(callback_args)
+        return wrapped(*callback_args[-2], **callback_args[-1])
+
+    async def wrapped_async(*args, **kwargs):
+        return wrapped(*args, **kwargs)
+
+    async def callback_async(*callback_args):
+        return callback(*callback_args)
+
+    if public:
+        decorator = public_trace_utils.with_traced_module_async if is_async else public_trace_utils.with_traced_module
+    else:
+        decorator = trace_utils_async.with_traced_module if is_async else trace_utils.with_traced_module
+
+    original = wrapped_async if is_async else wrapped
+    wrapper = decorator(callback_async if is_async else callback)(module)
+    with (
+        mock.patch.object(tracer, "enabled", enabled),
+        mock.patch.object(trace_utils, "standalone_config", SimpleNamespace(apm_opt_out=standalone)),
+    ):
+        result = wrapper(original, instance, (2,), {"extra": 3})
+        if is_async:
+            result = asyncio.run(result)
+    assert result == 5
+    expected = (
+        (module, None, original, instance, (2,), {"extra": 3})
+        if public
+        else (module, original, instance, (2,), {"extra": 3})
+    )
+    assert calls == ([expected] if enabled or standalone else [])
+
+
+@pytest.mark.parametrize("helper", [trace_utils.int_service, trace_utils.ext_service])
+def test_service_name_and_integration_default(helper, int_config):
+    int_config.myint._default_service = "integration-default"
+    assert helper(None, int_config.myint, "fallback") == "integration-default"
+    int_config.myint.service_name = "configured-service"
+    assert helper(None, int_config.myint, "fallback") == "configured-service"
+
+
+@pytest.mark.parametrize("helper", [trace_utils.int_service, trace_utils.ext_service])
+@pytest.mark.parametrize("service,expected", [("override", "override"), ("", "configured"), (None, "configured")])
+def test_service_override_compatibility(helper, int_config, service, expected):
+    int_config.myint.service = "configured"
+    assert helper(pin=SimpleNamespace(service=service), int_config=int_config.myint, default="fallback") == expected

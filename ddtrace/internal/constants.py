@@ -2,14 +2,27 @@ from collections.abc import Generator
 from collections.abc import Iterator
 from typing import Any
 
-from ddtrace.constants import AUTO_KEEP
-from ddtrace.constants import AUTO_REJECT
-from ddtrace.constants import USER_KEEP
-from ddtrace.constants import USER_REJECT
 
+# Sampling priorities. ddtrace.constants re-exports them as public API; they are defined here so that this module
+# does not import it.
+# Use this to explicitly inform the backend that a trace should be rejected and not stored.
+USER_REJECT = -1
+# Used by the builtin sampler to inform the backend that a trace should be rejected and not stored.
+AUTO_REJECT = 0
+# Used by the builtin sampler to inform the backend that a trace should be kept and stored.
+AUTO_KEEP = 1
+# Use this to explicitly inform the backend that a trace should be kept and stored.
+USER_KEEP = 2
+
+# Tag keys that the shared settings need. ddtrace.constants re-exports them.
+ENV_KEY = "env"
+VERSION_KEY = "version"
 
 WEB_REQUEST_STARTING_EVENT = "web.request.starting"
 _WEB_REQUEST_STARTING_DISPATCHED = "_ddtrace_web_request_starting_dispatched"
+# core.root item kept current by RuntimeWorker, so shared code can tell whether runtime metrics
+# are running without importing the runtime metrics package.
+RUNTIME_METRICS_ENABLED_KEY = "runtime_metrics_enabled"
 
 
 class Constant_Class(type):
@@ -94,7 +107,6 @@ SPAN_LINKS_KEY = "_dd.span_links"
 SPAN_EVENTS_KEY = "events"
 SPAN_API_DATADOG = "datadog"
 SPAN_API_OTEL = "otel"
-SPAN_API_OPENTRACING = "opentracing"
 DEFAULT_BUFFER_SIZE = 20 << 20  # 20 MB
 DEFAULT_MAX_PAYLOAD_SIZE = 20 << 20  # 20 MB
 DEFAULT_PROCESSING_INTERVAL = 1.0
@@ -134,6 +146,15 @@ MESSAGING_OPERATION = "messaging.operation"
 MESSAGING_SYSTEM = "messaging.system"
 
 USER_AGENT_HEADER = "user-agent"
+OTLP_HTTP_EXPORT_HEADER = "dd-otlp-export"
+OTLP_HTTP_EXPORT_HEADER_VALUE = "true"
+OTLP_GRPC_EXPORT_METHODS = frozenset(
+    {
+        "/opentelemetry.proto.collector.logs.v1.LogsService/Export",
+        "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export",
+        "/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+    }
+)
 FLASK_ENDPOINT = "flask.endpoint"
 FLASK_VIEW_ARGS = "flask.view_args"
 FLASK_URL_RULE = "flask.url_rule"

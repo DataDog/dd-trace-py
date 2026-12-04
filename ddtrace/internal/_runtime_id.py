@@ -2,6 +2,7 @@ import logging
 import typing as t
 import uuid
 
+from ddtrace.internal.logger import logger_name
 from ddtrace.internal.serverless import MICROVM_RUN_HOOK_METHOD
 from ddtrace.internal.serverless import MICROVM_RUN_HOOK_PATH
 from ddtrace.internal.serverless import in_aws_lambda_microvm
@@ -10,7 +11,7 @@ from ddtrace.internal.settings import env
 from . import forksafe
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 __all__ = [
@@ -60,6 +61,11 @@ def on_runtime_identity_refresh(cb: t.Callable[[str], None]) -> None:
     """
     global _ON_RUNTIME_IDENTITY_REFRESH
     _ON_RUNTIME_IDENTITY_REFRESH.add(cb)
+
+
+def remove_runtime_identity_refresh(cb: t.Callable[[str], None]) -> None:
+    """Unregister a callback for explicit runtime identity refreshes."""
+    _ON_RUNTIME_IDENTITY_REFRESH.discard(cb)
 
 
 def _notify_runtime_id_callbacks(callbacks: t.Set[t.Callable[[str], None]]) -> None:  # noqa: UP006

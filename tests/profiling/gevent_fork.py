@@ -1,7 +1,16 @@
+# ddtrace must be imported before gevent patches anything, as with ddtrace-run.
+import ddtrace.auto  # noqa: F401  # isort: skip
+
+import faulthandler
 import os
 import sys
 
 import gevent.monkey
+
+
+# On a hang, test_fork_gevent sends SIGABRT to this process and its child: dump every thread's stack (the child
+# inherits the handler).
+faulthandler.enable()
 
 
 gevent.monkey.patch_all()

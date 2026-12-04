@@ -57,8 +57,8 @@ is passed to header-setting APIs without proper sanitization.
 
 import typing
 
-from ddtrace.appsec._constants import IAST
-from ddtrace.appsec._constants import IAST_SPAN_TAGS
+from ddtrace.appsec._iast._constants import IAST
+from ddtrace.appsec._iast._constants import IAST_SPAN_TAGS
 from ddtrace.appsec._iast._iast_request_context_base import is_iast_request_enabled
 from ddtrace.appsec._iast._logs import iast_error
 from ddtrace.appsec._iast._metrics import _set_metric_iast_executed_sink
@@ -185,14 +185,15 @@ class HeaderInjection(VulnerabilityBase):
 
 
 def _iast_django_response(wrapped, instance, args, kwargs):
+    # Let Django's validation errors propagate to the caller.
+    wrapped.__func__(instance, *args, **kwargs)
     try:
-        wrapped.__func__(instance, *args, **kwargs)
         if hasattr(instance, "_headers"):
             instance._headers = HeaderInjectionDict(instance._headers)
         elif hasattr(instance, "_store"):
             instance._store = HeaderInjectionDict(instance._store)
     except Exception as e:
-        iast_error("propagation::sink_point::Error in _iast_django_response", e)
+        iast_error("propagation::sink_point::Error in _iast_django_response", exc=e)
 
 
 class HeaderInjectionDict(dict):
@@ -264,7 +265,7 @@ def _iast_report_header_injection(headers_args, check_header_injection=True, che
             # Report Telemetry Metrics
             _set_metric_iast_executed_sink(HeaderInjection.vulnerability_type)
     except Exception as e:
-        iast_error("propagation::sink_point::Error in _iast_report_header_injection", e)
+        iast_error("propagation::sink_point::Error in _iast_report_header_injection", exc=e)
 
 
 def _check_type_headers_and_report_header_injection(

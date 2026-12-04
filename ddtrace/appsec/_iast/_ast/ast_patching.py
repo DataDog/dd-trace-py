@@ -4,14 +4,15 @@ import textwrap
 from types import ModuleType
 from typing import Optional
 
-from ddtrace.appsec._constants import IAST
 from ddtrace.appsec._iast._ast import iastpatch
+from ddtrace.appsec._iast._constants import IAST
 from ddtrace.appsec._iast._logs import iast_ast_debug_log
 from ddtrace.appsec._iast._logs import iast_compiling_debug_log
 from ddtrace.appsec._iast._logs import iast_instrumentation_ast_patching_debug_log
-from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import origin
+from ddtrace.internal.packages import get_package_distributions
+from ddtrace.internal.packages import is_querying_finders
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.utils.formats import asbool
@@ -27,7 +28,7 @@ IAST_PATCHING_LAZY_LOADED = True
 log = get_logger(__name__)
 
 
-def initialize_iast_lists():
+def initialize_iast_lists() -> None:
     """Initialize IAST module lists safely from Python.
 
     This function initializes the user allowlist and denylist for IAST module patching.
@@ -57,28 +58,39 @@ def initialize_iast_lists():
     The function specifically:
     1. Builds the user allowlist from _DD_IAST_PATCH_MODULES environment variable
     2. Builds the user denylist from _DD_IAST_DENY_MODULES environment variable
-    3. Imports and sets the packages_distributions function for first-party package detection
+    3. Sets the top-level names of the installed packages for first-party package detection
 
     This approach is safer than C-level initialization in init_globals() which can
     lead to inconsistent state or crashes due to GIL-related issues.
     """
-    # Import and set the packages_distributions function for the C extension
+    # Set the top-level names of the installed packages for the C extension
     try:
-        if not is_at_least_py(3, 10):
-            import importlib_metadata as metadata
-        else:
-            import importlib.metadata as metadata
-        result = set(metadata.packages_distributions())
-        iastpatch.set_packages_distributions(result)
-    except (ImportError, AttributeError):
-        # If metadata module is not available, the C extension will handle
-        # first-party detection gracefully by returning False
-        log.debug("Could not import metadata module for first-party detection")
+        iastpatch.set_packages_distributions(set(get_package_distributions()))
     except Exception:
         log.debug("Failed to set packages in C extension", exc_info=True)
 
+    _initialize_user_lists()
+
+
+def _initialize_user_lists() -> None:
     iastpatch.build_list_from_env(IAST.PATCH_MODULES)
     iastpatch.build_list_from_env(IAST.DENY_MODULES)
+
+
+def _initial_patch_result(module_name: str) -> int:
+    global IAST_PATCHING_LAZY_LOADED
+    if is_querying_finders():
+        # The finder has not returned its metadata. Honor name-based rules, but
+        # don't infer ownership from an incomplete inventory and bypass its loader.
+        _initialize_user_lists()
+        result = iastpatch.should_iast_patch(module_name)
+        if result == iastpatch.ALLOWED_FIRST_PARTY_ALLOWLIST:
+            return iastpatch.DENIED_NOT_FOUND
+        return result
+
+    initialize_iast_lists()
+    IAST_PATCHING_LAZY_LOADED = False
+    return iastpatch.should_iast_patch(module_name)
 
 
 def _should_iast_patch(module_name: str) -> bool:
@@ -113,13 +125,12 @@ def _should_iast_patch(module_name: str) -> bool:
         When asm_config._iast_debug is True, the function will log detailed information about
         why a module was allowed or denied patching.
     """
-    global IAST_PATCHING_LAZY_LOADED
-    if IAST_PATCHING_LAZY_LOADED:
-        initialize_iast_lists()
-        IAST_PATCHING_LAZY_LOADED = False
-    result = False
     try:
-        result = iastpatch.should_iast_patch(module_name)
+        result = (
+            _initial_patch_result(module_name)
+            if IAST_PATCHING_LAZY_LOADED
+            else iastpatch.should_iast_patch(module_name)
+        )
         if asm_config._iast_debug:
             if result == iastpatch.DENIED_BUILTINS_DENYLIST:
                 iast_ast_debug_log(f"denying {module_name}. it's in the python_stdlib")
@@ -139,6 +150,7 @@ def _should_iast_patch(module_name: str) -> bool:
         iast_instrumentation_ast_patching_debug_log(
             f"An error occurred while attempting to patch the {module_name} module. Error: {e}"
         )
+        return False
     return result >= iastpatch.ALLOWED_USER_ALLOWLIST
 
 
@@ -174,7 +186,7 @@ def visit_ast(
     """
     parsed_ast = ast.parse(source_text, module_path)
     _VISITOR.update_location(filename=module_path, module_name=module_name)
-    modified_ast = _VISITOR.visit(parsed_ast)
+    modified_ast = _VISITOR.visit_Module(parsed_ast)
 
     if not _VISITOR.ast_modified:
         return None

@@ -1,6 +1,8 @@
+from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from functools import partial
+import json
 from typing import Any
 from typing import Callable
 from typing import Optional
@@ -10,14 +12,16 @@ from typing import Union
 from ddtrace.aiguard import AIGuardClient
 from ddtrace.aiguard import new_ai_guard_client
 from ddtrace.aiguard._constants import AI_GUARD
-from ddtrace.aiguard._streaming import BufferedAIGuardAsyncStream
-from ddtrace.aiguard._streaming import BufferedAIGuardStream
-from ddtrace.aiguard._streaming import _is_async_plain_stream
-from ddtrace.aiguard._streaming import _is_async_traced_stream
-from ddtrace.aiguard._streaming import _is_plain_stream
-from ddtrace.aiguard._streaming import _is_traced_stream
+from ddtrace.aiguard._context import is_aiguard_context_active
+from ddtrace.aiguard._streaming import EnabledFn
+from ddtrace.aiguard._streaming import EvaluateFn
+from ddtrace.aiguard._streaming import ReconstructFn
+from ddtrace.aiguard._streaming import _stream_analysis_enabled
+from ddtrace.aiguard._streaming import buffered_events
 from ddtrace.aiguard.integrations._anthropic import _anthropic_messages_create_after
 from ddtrace.aiguard.integrations._anthropic import _anthropic_messages_create_before
+from ddtrace.aiguard.integrations._anthropic_mcp import install_anthropic_mcp
+from ddtrace.aiguard.integrations._anthropic_mcp import uninstall_anthropic_mcp
 from ddtrace.aiguard.integrations._langchain import _langchain_chatmodel_generate_after
 from ddtrace.aiguard.integrations._langchain import _langchain_chatmodel_generate_before
 from ddtrace.aiguard.integrations._langchain import _langchain_chatmodel_stream_before
@@ -26,13 +30,27 @@ from ddtrace.aiguard.integrations._langchain import _langchain_llm_generate_afte
 from ddtrace.aiguard.integrations._langchain import _langchain_llm_generate_before
 from ddtrace.aiguard.integrations._langchain import _langchain_llm_stream_before
 from ddtrace.aiguard.integrations._langchain import _langchain_patch
+from ddtrace.aiguard.integrations._langchain import _langchain_stream_finally
 from ddtrace.aiguard.integrations._langchain import _langchain_stream_started
 from ddtrace.aiguard.integrations._langchain import _langchain_unpatch
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_call_tool_before
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_invoke_tool_before
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_to_function_tool_after
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_run_before
+from ddtrace.aiguard.integrations._openai_agents import _openai_agents_run_finally
 from ddtrace.aiguard.integrations._openai_chat import _openai_chat_completion_after
 from ddtrace.aiguard.integrations._openai_chat import _openai_chat_completion_before
+from ddtrace.aiguard.integrations._openai_chat_streaming import reconstruct_openai_chat
 from ddtrace.aiguard.integrations._openai_responses import _openai_response_create_after
 from ddtrace.aiguard.integrations._openai_responses import _openai_response_create_before
+from ddtrace.aiguard.integrations._openai_responses import may_request_mcp_approval
+from ddtrace.aiguard.integrations._openai_responses_streaming import reconstruct_openai_responses
+from ddtrace.contrib.internal._sdk_streams import ANTHROPIC_STREAM_CREATED
+from ddtrace.contrib.internal._sdk_streams import OPENAI_STREAM_CREATED
+from ddtrace.contrib.internal._sdk_streams import StreamEvents
 from ddtrace.contrib.internal.trace_utils import _get_request_header_client_ip
+from ddtrace.contrib.internal.trace_utils import unwrap
+from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 import ddtrace.internal.logger as ddlogger
@@ -42,19 +60,16 @@ from ddtrace.internal.settings.aiguard import aiguard_config
 logger = ddlogger.get_logger(__name__)
 
 # Records the (owner_object, attr_name) pairs we actually wrapped, so uninstall
-# only ever peels OUR layer -- mirrors ``_anthropic_wrapped_targets``.
-_openai_wrapped_targets: list[tuple[Any, str]] = []
-
-# Records the (owner_object, attr_name) pairs we actually wrapped, so uninstall
 # only ever peels OUR layer -- never a contrib wrapper on a target we skipped or
 # that failed mid-install.
-_anthropic_wrapped_targets: list[tuple[Any, str]] = []
+_openai_wrapped_targets: list[tuple[Any, str]] = []
 
 
 def ai_guard_listen() -> None:
     client = new_ai_guard_client()
     _langchain_listen(client)
     _openai_listen(client)
+    _openai_agents_listen(client)
     _anthropic_listen(client)
     core.on("set_http_meta_for_asm", _on_set_http_meta_for_ai_guard)
 
@@ -81,8 +96,8 @@ def _langchain_listen(client: AIGuardClient) -> None:
     # LangChain marks the AI Guard context active for the whole model call, which
     # makes the OpenAI / Anthropic listeners skip their own response evaluation.
     # These listeners are what replaces it -- without them a LangChain model
-    # response reaches the caller unevaluated (APPSEC-70274). Streaming has no
-    # matching after event and is still uncovered; see the follow-up ticket.
+    # response reaches the caller unevaluated (APPSEC-70274). Streams have no after
+    # event: AI Guard's stream wrapper evaluates them instead (_langchain_buffered_stream).
     core.on("langchain.chatmodel.generate.after", partial(_langchain_chatmodel_generate_after, client))
     core.on("langchain.chatmodel.agenerate.after", partial(_langchain_chatmodel_generate_after, client))
     core.on("langchain.llm.generate.after", partial(_langchain_llm_generate_after, client))
@@ -91,25 +106,20 @@ def _langchain_listen(client: AIGuardClient) -> None:
     # ``.stream.started`` is dispatched lazily from
     # ``BaseLangchainStreamHandler.start_stream`` (called by
     # ``TracedStream.__iter__`` / ``__aiter__`` on iteration entry), so a
-    # stream created but never consumed cannot leak the counter into the
+    # stream created but never consumed cannot leak a claim into the
     # next call in the same task. The matching reset happens via
     # ``.stream.finally`` below (dispatched from ``finalize_stream``).
     core.on("langchain.chatmodel.stream.started", _langchain_stream_started)
     core.on("langchain.llm.stream.started", _langchain_stream_started)
 
-    # ``.finally`` listeners release the AI Guard active-context
-    # counter. For non-streaming ``*.generate.*`` paths the counter is bumped
-    # by the matching ``.before`` listener (``func(...)`` runs synchronously
-    # so set + reset wrap the SDK call). For streaming the counter is bumped
-    # by ``.stream.started`` above, and reset here once iteration ends. We
-    # listen on ``.finally`` rather than ``.after`` so the reset still fires
-    # when the underlying LLM call raises mid-iteration.
+    # The .finally listeners release the claim of the matching .before or .stream.started
+    # listener; .finally rather than .after, so the release also runs when the call raises.
     core.on("langchain.chatmodel.generate.finally", _langchain_generate_finally)
     core.on("langchain.chatmodel.agenerate.finally", _langchain_generate_finally)
     core.on("langchain.llm.generate.finally", _langchain_generate_finally)
     core.on("langchain.llm.agenerate.finally", _langchain_generate_finally)
-    core.on("langchain.chatmodel.stream.finally", _langchain_generate_finally)
-    core.on("langchain.llm.stream.finally", _langchain_generate_finally)
+    core.on("langchain.chatmodel.stream.finally", _langchain_stream_finally)
+    core.on("langchain.llm.stream.finally", _langchain_stream_finally)
 
 
 def _openai_listen(client: AIGuardClient) -> None:
@@ -123,76 +133,62 @@ def _openai_listen(client: AIGuardClient) -> None:
     core.on("openai.chat.completions.create.after", partial(_openai_chat_completion_after, client))
     core.on("openai.responses.create.before", partial(_openai_response_create_before, client))
     core.on("openai.responses.create.after", partial(_openai_response_create_after, client))
-    core.on("openai.patch", partial(_install_openai_wrappers, client))
+    core.on(OPENAI_STREAM_CREATED, partial(_openai_stream_created, client))
+    core.on("openai.patch", _install_openai_wrappers)
     core.on("openai.unpatch", _uninstall_openai_wrappers)
 
 
-def _make_openai_stream_wrappers(
-    client: AIGuardClient, reconstruct: Callable[..., Any], evaluate_after: Callable[..., Any]
-) -> tuple[Callable[..., Any], Callable[..., Any]]:
-    """Build the (sync, async) buffer wrappers for one OpenAI surface; ``evaluate_after`` is the
-    reused after-listener. Split needed: async ``create`` returns a coroutine a sync wrapper can't await.
+def _openai_agents_listen(client: AIGuardClient) -> None:
+    # openai-agents MCP server tools run whatever the model provider, so only DD_AI_GUARD_MCP_ENABLED
+    # gates them. Without listeners the contrib dispatches nothing, so disabled MCP costs no thread hop.
+    if not aiguard_config._ai_guard_mcp_enabled:
+        return
+    core.on("openai_agents.mcp.invoke_tool.before", partial(_openai_agents_mcp_invoke_tool_before, client))
+    core.on("openai_agents.mcp.call_tool.before", partial(_openai_agents_mcp_call_tool_before, client))
+    # The MCP tools of each run, so the OpenAI listeners check their calls with the model response.
+    core.on("openai_agents.run.before", _openai_agents_run_before)
+    core.on("openai_agents.run.finally", _openai_agents_run_finally)
+    core.on("openai_agents.mcp.to_function_tool.after", _openai_agents_mcp_to_function_tool_after)
 
-    Both TracedStream results (OpenAI SDK >=1.6) and raw (async) generators (SDK <1.6, which never
-    produce a TracedStream) are buffered; otherwise older streams would forward chunks unevaluated.
+
+def _with_listed_tools(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """kwargs with an iterable tools argument turned into a list, so the SDK and every AI Guard hook
+    see the same tools instead of an iterator the SDK consumes first.
     """
-
-    def sync_wrapper(func: Callable[..., Any], instance: Any, args: Any, kwargs: Any) -> Any:
-        result = func(*args, **kwargs)
-        if not (_is_traced_stream(result) or _is_plain_stream(result)):
-            return result
-
-        def evaluate(resp: Any) -> Any:
-            return evaluate_after(client, kwargs, resp)
-
-        if _is_async_traced_stream(result) or _is_async_plain_stream(result):
-            return BufferedAIGuardAsyncStream(result, reconstruct=reconstruct, evaluate=evaluate)
-        return BufferedAIGuardStream(result, reconstruct=reconstruct, evaluate=evaluate)
-
-    async def async_wrapper(func: Callable[..., Any], instance: Any, args: Any, kwargs: Any) -> Any:
-        result = await func(*args, **kwargs)
-        if not (_is_traced_stream(result) or _is_plain_stream(result)):
-            return result
-
-        def evaluate(resp: Any) -> Any:
-            return evaluate_after(client, kwargs, resp)
-
-        return BufferedAIGuardAsyncStream(result, reconstruct=reconstruct, evaluate=evaluate)
-
-    return sync_wrapper, async_wrapper
+    tools = kwargs.get("tools")
+    if tools is None or isinstance(tools, (list, tuple, str, bytes, Mapping)) or not isinstance(tools, Iterable):
+        return kwargs
+    return {**kwargs, "tools": list(tools)}
 
 
-def _install_openai_wrappers(client: AIGuardClient) -> None:
-    """Install outermost streaming buffer wrappers on Chat/Responses ``create`` (raw helpers go to
-    ``_install_openai_raw_wrappers``). Fires on ``openai.patch``; only when the flag is on.
-    """
-    if not aiguard_config._ai_guard_analyze_stream_responses_enabled:
+def _listed_tools_wrapper(func: Callable[..., Any], instance: Any, args: Any, kwargs: Any) -> Any:
+    return func(*args, **_with_listed_tools(kwargs))
+
+
+async def _async_listed_tools_wrapper(func: Callable[..., Any], instance: Any, args: Any, kwargs: Any) -> Any:
+    return await func(*args, **_with_listed_tools(kwargs))
+
+
+def _mcp_enabled() -> bool:
+    return bool(aiguard_config._ai_guard_mcp_enabled)
+
+
+def _install_openai_wrappers() -> None:
+    """List iterable Responses tools on openai.patch, so the SDK and the MCP checks of AI Guard see the same tools."""
+    if not aiguard_config._ai_guard_mcp_enabled:
         return
 
     import openai
 
-    from ddtrace.aiguard.integrations._openai_chat_streaming import reconstruct_openai_chat
-    from ddtrace.aiguard.integrations._openai_responses_streaming import reconstruct_openai_responses
-    from ddtrace.contrib.internal.trace_utils import wrap
     from ddtrace.internal.utils.formats import deep_getattr
 
-    chat_sync, chat_async = _make_openai_stream_wrappers(client, reconstruct_openai_chat, _openai_chat_completion_after)
-    resp_sync, resp_async = _make_openai_stream_wrappers(
-        client, reconstruct_openai_responses, _openai_response_create_after
-    )
-
-    # this wrap-target list MUST stay in sync with the contrib's own
-    # wrap() calls in ddtrace/contrib/internal/openai/patch.py::patch() (the
-    # ``_RESOURCES`` loop). ``parse`` is intentionally skipped: it is non-streaming
-    # in the inspected SDKs. If the contrib adds/renames a streaming target, that
-    # surface silently goes unbuffered here.
     targets = [
-        ("chat.Completions", "create", chat_sync),
-        ("chat.AsyncCompletions", "create", chat_async),
-        ("responses.Responses", "create", resp_sync),
-        ("responses.AsyncResponses", "create", resp_async),
+        ("responses.Responses", "create", _listed_tools_wrapper),
+        ("responses.AsyncResponses", "create", _async_listed_tools_wrapper),
+        # parse consumes tools and posts directly, bypassing create.
+        ("responses.Responses", "parse", _listed_tools_wrapper),
+        ("responses.AsyncResponses", "parse", _async_listed_tools_wrapper),
     ]
-
     for path, attr, wrapper in targets:
         owner = deep_getattr(openai.resources, path)
         if owner is None or not hasattr(owner, attr):
@@ -200,141 +196,137 @@ def _install_openai_wrappers(client: AIGuardClient) -> None:
         try:
             wrap(owner, attr, wrapper)
         except Exception:
-            logger.debug("AI Guard openai: failed to install streaming wrapper on %s.%s", path, attr)
+            logger.debug("AI Guard openai: failed to install tools wrapper on %s.%s", path, attr)
             continue
         _openai_wrapped_targets.append((owner, attr))
 
-    _install_openai_raw_wrappers(client)
-
-
-def _inject_parse_cache(api_response: Any, value: Any) -> None:
-    """Cache *value* as the parse result so repeated ``.parse()`` calls reuse the buffered stream.
-
-    Touches private SDK internals: >=2.0 uses ``_parsed_by_type``, 1.x uses ``_parsed``.
-    """
-    try:
-        if hasattr(api_response, "_parsed_by_type"):
-            api_response._parsed_by_type[api_response._cast_to] = value
-        elif hasattr(api_response, "_parsed"):
-            api_response._parsed = value
-    except Exception:  # nosec B110
-        pass
-
-
-def _install_openai_raw_wrappers(client: AIGuardClient) -> None:
-    """Buffer streamed ``chat.completions.with_raw_response`` results (a contrib streaming bypass).
-
-    Wraps ``*WithRawResponse.__init__`` then the instance ``parse``. Chat Completions only;
-    ``with_streaming_response`` and Responses raw helpers are unsupported (see docs/configuration.rst).
-    """
-    import asyncio
-
-    import openai
-
-    from ddtrace.aiguard.integrations._openai_chat_streaming import reconstruct_openai_chat
-    from ddtrace.contrib.internal.trace_utils import wrap
-    from ddtrace.internal.utils.formats import deep_getattr
-
-    def _wrap_raw_create(api_response: Any, kwargs: dict[str, Any], is_async: bool) -> None:
-        if not kwargs.get("stream") or not hasattr(api_response, "parse"):
-            return
-
-        original_parse = api_response.parse
-
-        def evaluate(resp: Any) -> Any:
-            return _openai_chat_completion_after(client, kwargs, resp)
-
-        buffered_parse: Callable[..., Any]
-        if is_async:
-
-            async def buffered_parse_async(*pa: Any, **pk: Any) -> Any:
-                stream = original_parse(*pa, **pk)
-                if asyncio.iscoroutine(stream):
-                    stream = await stream
-                if isinstance(stream, BufferedAIGuardAsyncStream):
-                    return stream
-                buffered = BufferedAIGuardAsyncStream(stream, reconstruct=reconstruct_openai_chat, evaluate=evaluate)
-                _inject_parse_cache(api_response, buffered)
-                return buffered
-
-            buffered_parse = buffered_parse_async
-        else:
-
-            def buffered_parse_sync(*pa: Any, **pk: Any) -> Any:
-                stream = original_parse(*pa, **pk)
-                if isinstance(stream, BufferedAIGuardStream):
-                    return stream
-                buffered = BufferedAIGuardStream(stream, reconstruct=reconstruct_openai_chat, evaluate=evaluate)
-                _inject_parse_cache(api_response, buffered)
-                return buffered
-
-            buffered_parse = buffered_parse_sync
-
-        try:
-            api_response.parse = buffered_parse
-        except Exception:
-            logger.debug("AI Guard openai: failed to wrap raw-response parse", exc_info=True)
-
-    def raw_init_sync(func: Callable[..., Any], instance: Any, args: Any, kwargs: Any) -> None:
-        func(*args, **kwargs)  # runs the contrib __init__ wrapper (wraps instance.create)
-        if not hasattr(instance, "create"):
-            return
-
-        def raw_create(
-            create_func: Callable[..., Any], create_instance: Any, create_args: Any, create_kwargs: Any
-        ) -> Any:
-            api_response = create_func(*create_args, **create_kwargs)
-            _wrap_raw_create(api_response, create_kwargs, is_async=False)
-            return api_response
-
-        wrap(instance, "create", raw_create)
-
-    def raw_init_async(func: Callable[..., Any], instance: Any, args: Any, kwargs: Any) -> None:
-        func(*args, **kwargs)
-        if not hasattr(instance, "create"):
-            return
-
-        def raw_create(
-            create_func: Callable[..., Any], create_instance: Any, create_args: Any, create_kwargs: Any
-        ) -> Any:
-            async def _await_and_wrap() -> Any:
-                api_response = await create_func(*create_args, **create_kwargs)
-                _wrap_raw_create(api_response, create_kwargs, is_async=True)
-                return api_response
-
-            return _await_and_wrap()
-
-        wrap(instance, "create", raw_create)
-
-    raw_targets = [
-        ("chat.CompletionsWithRawResponse", raw_init_sync),
-        ("chat.AsyncCompletionsWithRawResponse", raw_init_async),
-    ]
-    for path, init_wrapper in raw_targets:
-        owner = deep_getattr(openai.resources, path)
-        if owner is None or not hasattr(owner, "__init__"):
-            continue
-        try:
-            wrap(owner, "__init__", init_wrapper)
-        except Exception:
-            logger.debug("AI Guard openai: failed to install raw-response wrapper on %s", path)
-            continue
-        _openai_wrapped_targets.append((owner, "__init__"))
-
 
 def _uninstall_openai_wrappers() -> None:
-    """Unwrap the targets recorded in ``_openai_wrapped_targets`` (no-op if none).
-
-    Fires on ``openai.unpatch``, before the contrib's own unwrap calls.
-    """
-    from ddtrace.contrib.internal.trace_utils import unwrap
-
+    """Unwrap the targets recorded in _openai_wrapped_targets, before the contrib's own unwrap calls."""
     while _openai_wrapped_targets:
         owner, attr = _openai_wrapped_targets.pop()
         try:
             unwrap(owner, attr)
         except Exception:
-            logger.debug("AI Guard openai: failed to uninstall streaming wrapper on %s.%s", owner, attr)
+            logger.debug("AI Guard openai: failed to uninstall tools wrapper on %s.%s", owner, attr)
+
+
+_OPENAI_CHAT = "chat"
+_OPENAI_RESPONSES = "responses"
+# Messages streams of the Anthropic API, Amazon Bedrock and Google Vertex AI clients; all send the Messages body.
+_ANTHROPIC_STREAM_PATHS = {
+    "/v1/messages": "messages",
+    "/invoke-with-response-stream": "messages",
+    ":streamRawPredict": "messages",
+}
+
+
+def _stream_request(events: StreamEvents, operations_by_path: dict[str, str]) -> Optional[tuple[str, Any]]:
+    """Return the operation and the request the SDK sent for a new stream, or None when AI Guard skips it."""
+    try:
+        response = events.response
+        # After a redirect the SDK's own request, the one with a readable body, is the first of the history.
+        history = getattr(response, "history", None)
+        request = history[0].request if history else response.request
+        if request.method != "POST":
+            return None
+        path = request.url.path.rstrip("/")
+    except Exception:
+        logger.debug("AI Guard: could not read the request of a stream", exc_info=True)
+        return None
+    operation = next((op for suffix, op in operations_by_path.items() if path.endswith(suffix)), None)
+    return None if operation is None else (operation, request)
+
+
+def _request_body(request: Any) -> Optional[dict[str, Any]]:
+    """The JSON body the SDK sent, or None when it cannot be read."""
+    try:
+        body = json.loads(request.content)
+    except Exception:
+        logger.debug("AI Guard: could not read the request of a stream", exc_info=True)
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _evaluate_sent_request(after: Callable[..., Any], client: AIGuardClient, request: Any) -> EvaluateFn:
+    """Evaluate a stream with the body the SDK sent, decoded only when the stream is evaluated.
+
+    The buffer decided on its first read that no framework owns the call, so the hook does not check again.
+    """
+
+    def evaluate(response: Any) -> None:
+        body = _request_body(request)
+        if body is not None:
+            after(client, body, response, buffered=True)
+
+    return evaluate
+
+
+# A body without these bytes has no hosted MCP tool nor reusable prompt; an escaped one is decoded to be sure.
+_APPROVAL_MARKERS = (b'"mcp"', b'"prompt"', b"\\u")
+
+
+def _approval_request_body(request: Any) -> Optional[dict[str, Any]]:
+    """The sent body of a Responses stream that may carry MCP approval requests, or None without decoding it."""
+    try:
+        content = request.content
+    except Exception:
+        logger.debug("AI Guard: could not read the request of a stream", exc_info=True)
+        return None
+    if not any(marker in content for marker in _APPROVAL_MARKERS):
+        return None
+    return _request_body(request)
+
+
+def _may_request_approval(kwargs: dict[str, Any]) -> bool:
+    # A reusable prompt can configure hosted MCP tools without a tools argument; buffering it
+    # only matters when a verdict can block, so monitor mode streams it untouched.
+    try:
+        return (bool(kwargs.get("prompt")) and aiguard_config._ai_guard_block) or may_request_mcp_approval(
+            kwargs.get("tools")
+        )
+    except Exception:
+        logger.debug("AI Guard openai: stream buffering decision failed, not buffering", exc_info=True)
+        return False
+
+
+def _openai_stream_created(client: AIGuardClient, events: StreamEvents) -> None:
+    """Buffer a Chat Completions or Responses stream until AI Guard evaluates it.
+
+    Every stream with stream analysis on; else, with MCP enabled, the Responses streams that can
+    carry MCP approval requests.
+    """
+    analyze_streams = _stream_analysis_enabled()
+    # Only stream analysis buffers chat streams; with it off, only MCP approvals can buffer Responses streams.
+    operations_by_path = {"/responses": _OPENAI_RESPONSES} if analyze_streams or _mcp_enabled() else {}
+    if analyze_streams:
+        operations_by_path["/chat/completions"] = _OPENAI_CHAT
+    if not operations_by_path:
+        return
+    stream_request = _stream_request(events, operations_by_path)
+    if stream_request is None:
+        return
+    operation, request = stream_request
+    enabled: EnabledFn = _stream_analysis_enabled
+    if operation == _OPENAI_CHAT and analyze_streams:
+        reconstruct: ReconstructFn = reconstruct_openai_chat
+        evaluate: EvaluateFn = _evaluate_sent_request(_openai_chat_completion_after, client, request)
+    elif operation == _OPENAI_RESPONSES and (analyze_streams or _mcp_enabled()):
+        if analyze_streams:
+            evaluate = _evaluate_sent_request(_openai_response_create_after, client, request)
+        else:
+            # Buffering depends on the tools of the request, so this body is read when the stream is created.
+            kwargs = None if is_aiguard_context_active() else _approval_request_body(request)
+            if kwargs is None or not _may_request_approval(kwargs):
+                return
+            evaluate = partial(_openai_response_create_after, client, kwargs, approvals_only=True, buffered=True)
+            enabled = _mcp_enabled
+        reconstruct = reconstruct_openai_responses
+    else:
+        return
+    events.iterator = buffered_events(
+        events.iterator, events.is_async, reconstruct=reconstruct, evaluate=evaluate, enabled=enabled
+    )
 
 
 def _anthropic_listen(client: AIGuardClient) -> None:
@@ -347,105 +339,27 @@ def _anthropic_listen(client: AIGuardClient) -> None:
 
     core.on("anthropic.messages.create.before", partial(_anthropic_messages_create_before, client))
     core.on("anthropic.messages.create.after", partial(_anthropic_messages_create_after, client))
-    core.on("anthropic.patch", partial(_install_anthropic_wrappers, client))
-    core.on("anthropic.unpatch", _uninstall_anthropic_wrappers)
+    core.on(ANTHROPIC_STREAM_CREATED, partial(_anthropic_stream_created, client))
+    core.on("anthropic.patch", partial(install_anthropic_mcp, client))
+    core.on("anthropic.unpatch", uninstall_anthropic_mcp)
 
 
-def _install_anthropic_wrappers(client: AIGuardClient) -> None:
-    """Install outermost streaming buffer wrappers on all Anthropic message methods.
-
-    Called when the Anthropic contrib fires ``anthropic.patch`` (at the end of
-    its own ``patch()``), so our wrappers sit outermost in the chain.  The sync
-    and async paths are separate because ``AsyncMessages.create`` is an
-    ``async def`` — a sync wrapper would capture a coroutine object and never
-    await the contrib's result.
-
-    Wrappers are only installed when
-    ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED=true`` so there is zero
-    overhead on the default (flag-off) code path.
-    """
-    if not aiguard_config._ai_guard_analyze_stream_responses_enabled:
+def _anthropic_stream_created(client: AIGuardClient, events: StreamEvents) -> None:
+    """Buffer a Messages stream until AI Guard evaluates it, when stream analysis is on."""
+    if not _stream_analysis_enabled():
         return
-
-    import anthropic
-
+    stream_request = _stream_request(events, _ANTHROPIC_STREAM_PATHS)
+    if stream_request is None:
+        return
+    # Lazy: the reconstructor imports the anthropic SDK through its contrib (LA-3).
     from ddtrace.aiguard.integrations._anthropic_streaming import reconstruct_anthropic
-    from ddtrace.contrib.internal.trace_utils import wrap
-    from ddtrace.internal.utils.version import parse_version
 
-    def sync_wrapper(func: Callable[..., Any], instance: Any, args: Any, kwargs: Any) -> Any:
-        result = func(*args, **kwargs)
-        if not _is_traced_stream(result):
-            return result
-
-        def evaluate(resp: Any) -> Any:
-            return _anthropic_messages_create_after(client, kwargs, resp)
-
-        if _is_async_traced_stream(result):
-            return BufferedAIGuardAsyncStream(result, reconstruct=reconstruct_anthropic, evaluate=evaluate)
-        return BufferedAIGuardStream(result, reconstruct=reconstruct_anthropic, evaluate=evaluate)
-
-    async def async_wrapper(func: Callable[..., Any], instance: Any, args: Any, kwargs: Any) -> Any:
-        result = await func(*args, **kwargs)
-        if not _is_traced_stream(result):
-            return result
-
-        def evaluate(resp: Any) -> Any:
-            return _anthropic_messages_create_after(client, kwargs, resp)
-
-        return BufferedAIGuardAsyncStream(result, reconstruct=reconstruct_anthropic, evaluate=evaluate)
-
-    # this wrap-target list MUST stay in sync with the contrib's own
-    # wrap() calls in ddtrace/contrib/internal/anthropic/patch.py::patch(). If the
-    # contrib adds/renames a streaming target or changes the >= (0, 37) beta gate,
-    # that surface silently goes unbuffered here -- a security gap with no failing
-    # test. Keep them aligned. ``_uninstall_anthropic_wrappers`` derives its unwrap
-    # list from ``_anthropic_wrapped_targets`` below, so it stays correct automatically.
-    msgs = anthropic.resources.messages
-    targets = [
-        (msgs.Messages, "create", sync_wrapper),
-        (msgs.Messages, "stream", sync_wrapper),
-        # AsyncMessages.stream is a sync method (returns a manager); the TracedStream it
-        # produces has an AsyncStreamHandler, so sync_wrapper dispatches to BufferedAIGuardAsyncStream.
-        (msgs.AsyncMessages, "stream", sync_wrapper),
-        (msgs.AsyncMessages, "create", async_wrapper),
-    ]
-    if parse_version(getattr(anthropic, "__version__", "0")) >= (0, 37):
-        beta = anthropic.resources.beta.messages.messages
-        targets += [
-            (beta.Messages, "create", sync_wrapper),
-            (beta.Messages, "stream", sync_wrapper),
-            (beta.AsyncMessages, "stream", sync_wrapper),
-            (beta.AsyncMessages, "create", async_wrapper),
-        ]
-
-    for owner, attr, wrapper in targets:
-        try:
-            wrap(owner, attr, wrapper)
-        except Exception:
-            logger.debug("AI Guard anthropic: failed to install streaming wrapper on %s.%s", owner, attr)
-            continue
-        _anthropic_wrapped_targets.append((owner, attr))
-
-
-def _uninstall_anthropic_wrappers() -> None:
-    """Remove AI Guard streaming buffer wrappers from Anthropic message methods.
-
-    Called when the Anthropic contrib fires ``anthropic.unpatch`` (at the start
-    of its own ``unpatch()``, before the contrib does its own unwrap calls).
-    Peeling our outermost layer first lets the contrib's own ``unwrap`` calls
-    correctly reach their inner wrappers.  Only unwraps the targets we recorded
-    in ``_anthropic_wrapped_targets`` -- no-ops if none were installed (e.g. the
-    flag was off at patch time, or a partial install wrapped nothing).
-    """
-    from ddtrace.contrib.internal.trace_utils import unwrap
-
-    while _anthropic_wrapped_targets:
-        owner, attr = _anthropic_wrapped_targets.pop()
-        try:
-            unwrap(owner, attr)
-        except Exception:
-            logger.debug("AI Guard anthropic: failed to uninstall streaming wrapper on %s.%s", owner, attr)
+    events.iterator = buffered_events(
+        events.iterator,
+        events.is_async,
+        reconstruct=reconstruct_anthropic,
+        evaluate=_evaluate_sent_request(_anthropic_messages_create_after, client, stream_request[1]),
+    )
 
 
 class _SpanTypeCarrier(Protocol):

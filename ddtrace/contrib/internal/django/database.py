@@ -6,8 +6,12 @@ from typing import Optional
 from typing import cast
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
 from ddtrace.contrib import dbapi
+from ddtrace.contrib.internal.mysql.cursor import MySQLTracedCursor
+from ddtrace.contrib.internal.mysqldb.cursor import MySQLdbTracedCursor
+from ddtrace.contrib.internal.psycopg.cursor import Psycopg2TracedCursor
+from ddtrace.contrib.internal.psycopg.cursor import Psycopg3TracedCursor
+from ddtrace.contrib.internal.pymysql.cursor import PyMySQLTracedCursor
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
 from ddtrace.ext import db
 from ddtrace.ext import net
@@ -43,15 +47,15 @@ def get_traced_cursor_cls(cursor_type: type[Any]) -> type[dbapi.TracedCursor]:
     traced_cursor_cls = dbapi.TracedCursor
     try:
         if cursor_type.__module__.startswith("psycopg2.") or cursor_type.__name__ == "Psycopg2TracedCursor":
-            # Import lazily to avoid importing psycopg if not already imported.
-            from ddtrace.contrib.internal.psycopg.cursor import Psycopg2TracedCursor
-
             traced_cursor_cls = Psycopg2TracedCursor
         elif cursor_type.__module__.startswith("psycopg.") or cursor_type.__name__ == "Psycopg3TracedCursor":
-            # Import lazily to avoid importing psycopg if not already imported.
-            from ddtrace.contrib.internal.psycopg.cursor import Psycopg3TracedCursor
-
             traced_cursor_cls = Psycopg3TracedCursor
+        elif cursor_type.__module__.startswith("MySQLdb.") or issubclass(cursor_type, MySQLdbTracedCursor):
+            traced_cursor_cls = MySQLdbTracedCursor
+        elif cursor_type.__module__.startswith("pymysql.") or issubclass(cursor_type, PyMySQLTracedCursor):
+            traced_cursor_cls = PyMySQLTracedCursor
+        elif cursor_type.__module__.startswith("mysql.connector.") or issubclass(cursor_type, MySQLTracedCursor):
+            traced_cursor_cls = MySQLTracedCursor
     except AttributeError:
         pass
     return traced_cursor_cls
@@ -65,7 +69,7 @@ def cursor(func: FunctionType, args: tuple[Any], kwargs: dict[str, Any]) -> Any:
 
     # Don't double wrap Django database cursors:
     #   If the underlying cursor is already wrapped (e.g. by another library),
-    #   we just add the Django tags to the existing Pin (if any) and return
+    #   we add the Django tags to the existing wrapper and return
     if is_wrapted(cursor.cursor):
         tags = {
             "django.db.vendor": vendor,
@@ -86,20 +90,20 @@ def cursor(func: FunctionType, args: tuple[Any], kwargs: dict[str, Any]) -> Any:
     #   This allows us to get Database spans for any query executed where we don't
     #   have an integration for the database library in use, or in the case that
     #   the user has disabled the integration for the database library in use.
-    pin = Pin.get_from(instance)
-    if not pin:
-        pin = get_conn_pin(instance)
-        pin.onto(instance)
+    metadata = getattr(instance, "_datadog_django_db_metadata", None)
+    if metadata is None:
+        metadata = _snapshot_conn_metadata(instance)
+    service, conn_tags = metadata
+    cfg = get_conn_config(vendor, service or get_conn_service_name(alias))
 
-    service = pin.service or get_conn_service_name(alias)
-    cfg = get_conn_config(vendor, service)
-
-    traced_cursor_cls = get_traced_cursor_cls(type(cursor.cursor))
+    # The MySQL backend adds its own cursor wrapper to translate driver errors.
+    backend_cursor = getattr(cursor.cursor, "cursor", cursor.cursor)
+    traced_cursor_cls = get_traced_cursor_cls(type(backend_cursor))
     traced_cursor = traced_cursor_cls(
         cursor,
         cfg=cfg,
         db_tags={
-            **pin.tags,
+            **conn_tags,
             "django.db.vendor": vendor,
             "django.db.alias": alias,
         },
@@ -109,9 +113,7 @@ def cursor(func: FunctionType, args: tuple[Any], kwargs: dict[str, Any]) -> Any:
 
 
 def get_new_connection(func: FunctionType, args: tuple[Any], kwargs: dict[str, Any]) -> Any:
-    """Db tags now pass through _self_db_tags and not through pin so we have to instrument
-    the creation of the connection.
-    """
+    """Add Django metadata to connections wrapped by a database integration."""
     instance = args[0]
     db_conn = func(*args, **kwargs)
     conn_tags = getattr(db_conn, "_self_db_tags", None)
@@ -153,7 +155,7 @@ def get_conn_config(vendor: str, service: Optional[str]) -> IntegrationConfig:
     )
 
 
-def get_conn_pin(conn: Any) -> Pin:
+def get_conn_tags(conn: Any) -> dict[str, str]:
     vendor = getattr(conn, "vendor", "db")
     alias = getattr(conn, "alias", "default")
     tags = {
@@ -168,9 +170,18 @@ def get_conn_pin(conn: Any) -> Pin:
             except Exception:
                 tags[tag] = str(conn.settings_dict.get(attr))
 
-    service = get_conn_service_name(alias)
-    pin = Pin(service, tags=tags)
-    return pin
+    return tags
+
+
+def _snapshot_conn_metadata(conn: Any) -> tuple[Optional[str], dict[str, str]]:
+    tags = get_conn_tags(conn)
+    service = get_conn_service_name(getattr(conn, "alias", "default"))
+    metadata = (service, tags)
+    try:
+        conn._datadog_django_db_metadata = metadata
+    except AttributeError:
+        log.debug("Cannot store Django database metadata on connection", exc_info=True)
+    return metadata
 
 
 def patch_conn(conn: Any) -> Any:
@@ -178,10 +189,7 @@ def patch_conn(conn: Any) -> Any:
         log.debug("Connection class %r does not have a cursor method, skipping instrumentation", conn.__class__)
         return conn
 
-    # We want to be sure to pin the instance of the connection, not the base class
-    # since multiple connections can have different service names, tags, etc
-    pin = get_conn_pin(conn)
-    pin.onto(conn)
+    _snapshot_conn_metadata(conn)
 
     # DEV: `conn` is an instance, and so `conn.cursor` is a bound method
     #      we want to wrap the unbound method on the class once

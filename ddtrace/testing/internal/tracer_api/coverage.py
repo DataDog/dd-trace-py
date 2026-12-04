@@ -11,22 +11,22 @@ import logging
 from pathlib import Path
 import typing as t
 
-from ddtrace.contrib.internal.coverage.patch import get_coverage_percentage as _get_coverage_percentage
-from ddtrace.contrib.internal.coverage.patch import patch as patch_coverage
-from ddtrace.contrib.internal.coverage.patch import run_coverage_report
-from ddtrace.contrib.internal.coverage.patch import unpatch as unpatch_coverage
-from ddtrace.contrib.internal.coverage.utils import _is_coverage_invoked_by_coverage_run
-from ddtrace.contrib.internal.coverage.utils import _is_coverage_patched
 from ddtrace.internal.coverage.code import ModuleCodeCollector
 from ddtrace.internal.coverage.coverage_lines import CoverageLines
 import ddtrace.internal.coverage.installer
+from ddtrace.internal.coverage.util import resolved_path
+from ddtrace.internal.logger import logger_name
+from ddtrace.internal.utils.paths import relative_path
+from ddtrace.testing.internal.coverage_py.patch import get_coverage_percentage as _get_coverage_percentage
+from ddtrace.testing.internal.coverage_py.patch import patch as patch_coverage
+from ddtrace.testing.internal.coverage_py.patch import run_coverage_report
+from ddtrace.testing.internal.coverage_py.patch import unpatch as unpatch_coverage
+from ddtrace.testing.internal.coverage_py.utils import _is_coverage_invoked_by_coverage_run
+from ddtrace.testing.internal.coverage_py.utils import _is_coverage_patched
 from ddtrace.testing.internal.logging import catch_and_log_exceptions
 
 
-log = logging.getLogger(__name__)
-
-
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 def install_coverage(workspace_path: Path, file_level_coverage: bool = False) -> None:
@@ -44,10 +44,10 @@ def uninstall_coverage() -> None:
 
 @functools.lru_cache(maxsize=65536)
 def _relative_coverage_path(absolute_path: str, relative_to: str) -> t.Optional[str]:
-    try:
-        return f"/{Path(absolute_path).relative_to(relative_to)}"
-    except ValueError:
+    relative = relative_path(Path(absolute_path), Path(relative_to))
+    if relative is None:
         return None  # covered file does not belong to current repo
+    return f"/{relative}"
 
 
 _FILE_LEVEL_BITMAP = bytes(CoverageLines.from_list([0]).to_bytes())
@@ -59,7 +59,12 @@ class CoverageData:
         self._covered_file_paths: t.Optional[t.Iterable[str]] = None
 
     def get_coverage_bitmaps(self, relative_to: Path) -> t.Iterable[tuple[str, bytes]]:
-        relative_to_str = str(relative_to)
+        # Canonicalize the workspace: instrumentation records covered paths under
+        # realpath(co_filename), so a symlinked CI workspace (e.g. Jenkins
+        # WORKSPACE) must be resolved to match, or files recorded under the real
+        # path are silently dropped from uploads. Memoized because this runs per
+        # test with the same workspace.
+        relative_to_str = resolved_path(str(relative_to))
 
         if self._covered_file_paths is not None:
             for absolute_path in self._covered_file_paths:
@@ -78,8 +83,10 @@ class CoverageData:
 
 
 @contextlib.contextmanager
-def coverage_collection() -> t.Generator[CoverageData, None, None]:
-    with ModuleCodeCollector.CollectInContext() as coverage_collector:
+def coverage_collection(
+    test_file: t.Optional[Path] = None,
+) -> t.Generator[CoverageData, None, None]:
+    with ModuleCodeCollector.CollectInContext(test_file=test_file) as coverage_collector:
         coverage_data = CoverageData()
         yield coverage_data
         if ModuleCodeCollector.file_level_coverage_enabled():

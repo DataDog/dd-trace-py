@@ -1,9 +1,9 @@
 import contextlib
 import http.client as httplib
+import io
 import socket
 import sys
 from unittest import mock
-import urllib.error
 from urllib.request import Request
 from urllib.request import build_opener
 from urllib.request import urlopen
@@ -62,6 +62,16 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         conn = httplib.HTTPSConnection(*args, **kwargs)
         return conn
 
+    @contextlib.contextmanager
+    def https_over_plain_tcp(self):
+        """Send HTTPSConnection traffic to the local plain-HTTP httpbin.
+
+        The integration derives the https scheme from the connection class, not from TLS, so
+        skipping the handshake keeps the test off third-party hosts, which can stall the job.
+        """
+        with mock.patch.object(httplib.HTTPSConnection, "connect", httplib.HTTPConnection.connect):
+            yield
+
     def test_patch(self):
         """
         When patching httplib
@@ -84,6 +94,105 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         self.assertEqual(httplib.HTTPConnection.__init__, original_init)
         self.assertEqual(httplib.HTTPConnection.request, original_request)
         self.assertEqual(httplib.HTTPConnection.getresponse, original_getresponse)
+
+    def _request_without_network(self, conn: httplib.HTTPConnection, direct: bool = False) -> bytes:
+        sock = mock.Mock()
+        sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        conn.sock = sock
+        if direct:
+            conn.putrequest("GET", "/")
+            conn.endheaders()
+        else:
+            conn.request("GET", "/")
+        response = conn.getresponse()
+        assert response.status == 200
+        assert response.read() == b""
+        return b"".join(call.args[0] for call in sock.sendall.call_args_list)
+
+    def test_connection_creation_controls_tracing_eligibility(self) -> None:
+        class HTTPSubclass(httplib.HTTPConnection):
+            pass
+
+        class HTTPSSubclass(httplib.HTTPSConnection):
+            pass
+
+        for connection_class in (httplib.HTTPConnection, httplib.HTTPSConnection, HTTPSubclass, HTTPSSubclass):
+            for direct in (False, True):
+                with self.subTest(connection_class=connection_class, direct=direct):
+                    unpatch()
+                    raw = connection_class("example.com")
+                    patch()
+                    traced = connection_class("example.com")
+                    with contextlib.closing(raw), contextlib.closing(traced):
+                        raw_request = self._request_without_network(raw, direct=direct)
+                        assert self.pop_spans() == []
+                        assert b"x-datadog-trace-id:" not in raw_request.lower()
+                        traced_request = self._request_without_network(traced, direct=direct)
+                        spans = self.pop_spans()
+                        assert len(spans) == 1
+                        assert spans[0].name == self.SPAN_NAME
+                        assert spans[0].duration is not None
+                        assert_span_http_status_code(spans[0], 200)
+                        if not direct:
+                            assert b"x-datadog-trace-id:" in traced_request.lower()
+
+    def test_connection_created_while_disabled_traces_after_enabling(self) -> None:
+        self.tracer.enabled = False
+        with contextlib.closing(self.get_http_connection("example.com")) as conn:
+            raw_request = self._request_without_network(conn)
+            assert self.pop_spans() == []
+            assert b"x-datadog-trace-id:" not in raw_request.lower()
+            self.tracer.enabled = True
+            traced_request = self._request_without_network(conn)
+            spans = self.pop_spans()
+            assert len(spans) == 1
+            assert spans[0].duration is not None
+            assert b"x-datadog-trace-id:" in traced_request.lower()
+
+    def test_connection_construction_resets_only_the_existing_service_name(self) -> None:
+        for direct in (False, True):
+            with self.subTest(direct=direct), self.override_config("httplib", dict(service_name="before-construction")):
+                with contextlib.closing(self.get_http_connection("example.com")) as conn:
+                    assert config.httplib.service_name is None
+                    self._request_without_network(conn, direct=direct)
+                    before = self.pop_spans()
+                    assert len(before) == 1
+                    assert before[0].service != "before-construction"
+                    config.httplib.service_name = "after-construction"
+                    self._request_without_network(conn, direct=direct)
+                    after = self.pop_spans()
+                    assert len(after) == 1
+                    assert config.httplib.service_name == "after-construction"
+                    assert after[0].service == before[0].service
+                    assert after[0].service != "after-construction"
+
+    def test_connection_eligibility_survives_unpatch_and_repatch(self) -> None:
+        with contextlib.closing(self.get_http_connection("example.com")) as traced:
+            self._request_without_network(traced)
+            assert len(self.pop_spans()) == 1
+            unpatch()
+            self._request_without_network(traced)
+            assert self.pop_spans() == []
+            with contextlib.closing(self.get_http_connection("example.com")) as raw:
+                patch()
+                patch()
+                self._request_without_network(raw)
+                assert self.pop_spans() == []
+                self._request_without_network(traced)
+                assert len(self.pop_spans()) == 1
+
+    def test_eligible_connection_still_honors_request_suppression(self) -> None:
+        for suppress_agent in (False, True):
+            with self.subTest(suppress_agent=suppress_agent):
+                with contextlib.closing(self.get_http_connection("example.com")) as conn:
+                    if not suppress_agent:
+                        setattr(conn, _HTTPLIB_NO_TRACE_REQUEST, True)
+                    agent_url = "http://example.com:80" if suppress_agent else "http://other.example.com:80"
+                    with mock.patch.object(type(self.tracer), "agent_trace_url", new_callable=mock.PropertyMock) as url:
+                        url.return_value = agent_url
+                        request = self._request_without_network(conn)
+                    assert self.pop_spans() == []
+                    assert b"x-datadog-trace-id:" not in request.lower()
 
     def test_httplib_request_get_request_no_ddtrace(self):
         """
@@ -145,14 +254,40 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
 
     def test_resource_with_otel_semantics(self):
         conn = self.get_http_connection(SOCKET)
-        with mock.patch.object(config, "_otel_trace_semantics_enabled", True), contextlib.closing(conn):
+        with self.override_global_config(dict(_otel_trace_semantics_enabled=True)), contextlib.closing(conn):
             conn.request("GET", "/status/200")
             resp = conn.getresponse()
             resp.read()
 
         spans = self.pop_spans()
         self.assertEqual(len(spans), 1)
-        self.assertEqual(spans[0].resource, "GET")
+        span = spans[0]
+        self.assertEqual(span.resource, "GET")
+        assert span.get_tag("http.request.method") == "GET"
+        assert span.get_tag("url.full") == URL_200
+        assert span.get_tag("http.method") is None
+        assert span.get_tag("http.url") is None
+
+    def _putrequest_tags(self, conn, target):
+        with self.override_global_config(dict(_otel_trace_semantics_enabled=True)):
+            conn.putrequest("GET", target)
+        span = conn._datadog_span
+        tags = {**span.get_tags(), **span.get_metrics()}
+        span.finish()
+        return tags
+
+    def test_otel_semantics_ipv6_host(self):
+        tags = self._putrequest_tags(self.get_http_connection("[::1]"), "/x")
+        assert tags["url.full"] == "http://[::1]/x"
+        assert tags["server.address"] == "::1"
+        assert tags["server.port"] == 80
+
+    def test_otel_semantics_absolute_form_target(self):
+        conn = self.get_http_connection("proxy.local", 3128)
+        tags = self._putrequest_tags(conn, "http://origin.example/x")
+        assert tags["url.full"] == "http://origin.example/x"
+        assert tags["server.address"] == "origin.example"
+        assert tags["server.port"] == 80
 
     def test_httplib_request_get_request_multiqs(self):
         with self.override_http_config("httplib", dict(trace_query_string=True)):
@@ -166,17 +301,11 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
                 we capture a span for the request
         """
         # TODO: figure out how to use https in our local httpbin container
-        conn = self.get_https_connection("icanhazdadjoke.com")
-        with contextlib.closing(conn):
-            conn.request(
-                "GET",
-                "/j/R7UfaahVfFd",
-                headers={"Accept": "text/plain", "User-Agent": "ddtrace-test"},
-            )
+        conn = self.get_https_connection(SOCKET)
+        with self.https_over_plain_tcp(), contextlib.closing(conn):
+            conn.request("GET", "/status/200")
             resp = conn.getresponse()
-            # DEV: We don't care if the result was successful or not, just that we successfully
-            #   traced an HTTPS request. Relying on third party services is not ideal and can be flaky
-            status = resp.status
+            self.assertEqual(resp.status, 200)
 
         spans = self.pop_spans()
         self.assertEqual(len(spans), 1)
@@ -185,13 +314,13 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         self.assertEqual(span.span_type, "http")
         self.assertEqual(span.service, "tests.contrib.httplib")
         self.assertEqual(span.name, self.SPAN_NAME)
-        self.assertEqual(span.error, status not in (200, 404))
+        self.assertEqual(span.error, 0)
         assert span.get_tag("http.method") == "GET"
         assert span.get_tag("component") == "httplib"
         assert span.get_tag("span.kind") == "client"
-        assert span.get_tag("out.host") == "icanhazdadjoke.com"
-        assert_span_http_status_code(span, status)
-        assert span.get_tag("http.url") == "https://icanhazdadjoke.com/j/R7UfaahVfFd"
+        assert span.get_tag("out.host") == "localhost"
+        assert_span_http_status_code(span, 200)
+        assert span.get_tag("http.url") == f"https://{SOCKET}/status/200"
 
     def test_httplib_request_post_request(self):
         """
@@ -410,19 +539,10 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
                we capture a span for the request
         """
         # TODO: figure out how to use https in our local httpbin container
-        url = "https://icanhazdadjoke.com/j/R7UfaahVfFd"
-        req = Request(
-            url,
-            headers={"Accept": "text/plain", "User-Agent": "ddtrace-test"},
-        )
-        # DEV: We don't care if the result was successful or not, just that we successfully
-        #   traced an HTTPS request. Relying on third party services is not ideal and can be flaky
-        with override_global_tracer(self.tracer):
-            try:
-                resp = urlopen(req)
-                status = resp.getcode()
-            except urllib.error.HTTPError as e:
-                status = e.code
+        url = f"https://{SOCKET}/status/200"
+        with override_global_tracer(self.tracer), self.https_over_plain_tcp():
+            resp = urlopen(url)
+            self.assertEqual(resp.getcode(), 200)
 
         spans = self.pop_spans()
         self.assertEqual(len(spans), 1)
@@ -431,12 +551,12 @@ class HTTPLibTestCase(HTTPLibBaseMixin, TracerTestCase):
         self.assertEqual(span.span_type, "http")
         self.assertEqual(span.service, "tests.contrib.httplib")
         self.assertEqual(span.name, self.SPAN_NAME)
-        self.assertEqual(span.error, status not in (200, 404))
+        self.assertEqual(span.error, 0)
         self.assertEqual(span.get_tag("http.method"), "GET")
         self.assertEqual(span.get_tag("component"), "httplib")
         self.assertEqual(span.get_tag("span.kind"), "client")
-        self.assertEqual(span.get_tag("out.host"), "icanhazdadjoke.com")
-        assert_span_http_status_code(span, status)
+        self.assertEqual(span.get_tag("out.host"), "localhost")
+        assert_span_http_status_code(span, 200)
         self.assertEqual(span.get_tag("http.url"), url)
 
     def test_urllib_request_object(self):

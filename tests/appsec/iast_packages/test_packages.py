@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from ddtrace.appsec._constants import IAST
+from ddtrace.appsec._iast._constants import IAST
 from tests.appsec.appsec_utils import flask_server
 from tests.appsec.iast_packages import clonevirtualenv
 from tests.utils import DDTRACE_PATH
@@ -118,6 +118,7 @@ class PackageForTesting:
     name = ""
     import_name = ""
     package_version = ""
+    latest_version = ""
     url_to_test = ""
     expected_param = "test1234"
     expected_result1 = ""
@@ -141,13 +142,16 @@ class PackageForTesting:
         skip_python_version=None,
         test_e2e=True,
         import_name=None,
+        # A module name, or module:attribute to validate the submodule that defines the attribute.
         import_module_to_validate=None,
         test_propagation=False,
         fixme_propagation_fails=None,
         expect_no_change=False,
+        latest_version="",
     ):
         self.name = name
         self.package_version = version
+        self.latest_version = latest_version
         self.test_import = test_import
         self.test_import_python_versions_to_skip = skip_python_version if skip_python_version else []
         self.test_e2e = test_e2e
@@ -227,7 +231,7 @@ class PackageForTesting:
                 self._install(python_cmd, package_name, package_version)
 
     def install_latest(self, python_cmd, install_extra=True):
-        self._install(python_cmd, self.name)
+        self._install(python_cmd, self.name, self.latest_version)
         if install_extra:
             for package_name, package_version in self.extra_packages:
                 self._install(python_cmd, package_name, package_version)
@@ -350,6 +354,10 @@ _PACKAGES = [
         import_module_to_validate="cryptography.fernet",
         test_propagation=True,
         fixme_propagation_fails=False,
+        # TODO: cryptography>=51.0.0 moved Fernet to Rust, leaving cryptography.fernet
+        # as a re-export stub with nothing for IAST AST patching to transform.
+        # Pin latest to 50.0.2 to unblock CI until import_module_to_validate is updated.
+        latest_version="50.0.2",
     ),
     PackageForTesting(
         "distlib", "0.3.8", "", "Name: example-package\nVersion: 0.1", "", import_module_to_validate="distlib.util"
@@ -370,7 +378,7 @@ _PACKAGES = [
         "foobar",
         "Lock acquired for file: foobar",
         "",
-        import_module_to_validate="filelock._api",
+        import_module_to_validate="filelock:BaseFileLock",
     ),
     PackageForTesting("flask", "2.3.3", "", "", "", test_e2e=False, import_module_to_validate="flask.app"),
     PackageForTesting("fsspec", "2024.5.0", "", "/", ""),
@@ -478,7 +486,7 @@ _PACKAGES = [
     ),
     PackageForTesting(
         "lxml",
-        "6.0.2",
+        "6.1.3" if PYTHON_VERSION >= (3, 15) else "6.0.2",
         "<root><element>foobar</element></root>",
         "Element text: foobar",
         "",
@@ -537,7 +545,9 @@ _PACKAGES = [
     #     "specifier": ">=1.0.0", "version": "1.2.3"},
     #     "",
     # ),
-    PackageForTesting("pandas", "2.3.3", "foobar", "Written value: foobar", ""),
+    PackageForTesting(
+        "pandas", "3.1.0" if PYTHON_VERSION >= (3, 15) else "2.3.3", "foobar", "Written value: foobar", ""
+    ),
     PackageForTesting(
         "platformdirs",
         "4.2.2",
@@ -568,18 +578,18 @@ _PACKAGES = [
     ),
     ## Skip due to pygments added to the denylist
     # PackageForTesting("pycparser", "2.22", "", "", ""),
-    # Pydantic fails for py314 installation with error: failed to run custom build command for `pyo3-ffi v0.21.1`
+    # Pydantic 2.14 adds Python 3.15 support; preserve the older baseline on earlier interpreters.
     PackageForTesting(
         "pydantic",
-        "2.12.5",
+        "2.14.1" if PYTHON_VERSION >= (3, 15) else "2.12.5",
         '{"name": "foobar", "description": "A test item"}',
         "Validated item: name=foobar, description=A test item",
         "",
     ),
-    # Pydantic fails for py314 installation with error: failed to run custom build command for `pyo3-ffi v0.21.1`
+    # Keep this pin aligned with the pydantic-core version required by Pydantic above.
     PackageForTesting(
         "pydantic-core",
-        "2.41.5",
+        "2.50.1" if PYTHON_VERSION >= (3, 15) else "2.41.5",
         "",
         "",
         "",
@@ -604,7 +614,7 @@ _PACKAGES = [
         "d8b5635eb590e078a608e083351288a0",
         "",
         import_module_to_validate="multipart.multipart",
-        # This test is failing in CircleCI with the latest version
+        # This test is failing in CI with the latest version
         test_import=False,
         test_e2e=False,
         test_propagation=False,
@@ -685,7 +695,7 @@ _PACKAGES = [
         "Parsed TOML data: {'key': 'value'}",
         "",
         import_module_to_validate="tomli._parser",
-        # This test is failing in CircleCI with the latest version
+        # This test is failing in CI with the latest version
         test_import=False,
         test_propagation=False,
     ),
@@ -760,7 +770,7 @@ _PACKAGES = [
     ## Skip due to typing-extensions added to the denylist
     PackageForTesting(
         "typing-extensions",
-        "4.11.0",
+        "4.16.0" if PYTHON_VERSION >= (3, 15) else "4.11.0",
         "",
         "",
         "",
@@ -857,7 +867,7 @@ _PACKAGES = [
     # ),
     PackageForTesting(
         "scipy",
-        "1.16.3",
+        "1.18.1" if PYTHON_VERSION >= (3, 15) else "1.16.3",
         "1,2,3,4,5",
         "Mean: 3.0, Standard Deviation: 1.581",
         "",
@@ -899,7 +909,7 @@ _PACKAGES = [
     ),
     PackageForTesting(
         "grpcio",
-        "1.76.0",
+        "1.84.1" if PYTHON_VERSION >= (3, 15) else "1.76.0",
         "",
         "",
         "",
@@ -1022,6 +1032,7 @@ def _template_venv_locked():
                 "cattrs",
                 "pytest",
                 "charset_normalizer",
+                "urllib3",
                 this_dd_trace_py_path,
             ]
             subprocess.check_call([PIP_EXECUTABLE, "install", *deps_to_install])
@@ -1144,7 +1155,7 @@ def test_packages_patched(package):
     if package.test_import:
         # TODO: create fixtures with exported patched code and compare it with the generated in the test
         # (only for non-latest versions)
-        with override_env({IAST.ENV: "true"}):
+        with override_env({"DD_IAST_ENABLED": "true"}):
             # 1. Try with the specified version
             cmdlist = [
                 python_bin,

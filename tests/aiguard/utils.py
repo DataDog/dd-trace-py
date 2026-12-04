@@ -51,6 +51,8 @@ def mock_evaluate_response(
     sds_findings: Optional[list[Any]] = None,
     tag_probs: Optional[dict[str, float]] = None,
     redaction_replacements: Optional[Any] = None,
+    extra_tags: Optional[Any] = None,
+    extra_metastruct: Optional[Any] = None,
 ) -> Mock:
     mock_response = Mock()
     mock_response.status = 200
@@ -66,7 +68,24 @@ def mock_evaluate_response(
         attributes["tag_probs"] = tag_probs
     if redaction_replacements is not None:
         attributes["redaction_replacements"] = redaction_replacements
+    if extra_tags is not None:
+        attributes["extra_tags"] = extra_tags
+    if extra_metastruct is not None:
+        attributes["extra_metastruct"] = extra_metastruct
     mock_response.get_json.return_value = {"data": {"attributes": attributes}}
+    return mock_response
+
+
+def mock_evaluate_policies_response(
+    action: str, reason: str = "", block: bool = True, policy: Optional[dict[str, Any]] = None
+) -> Mock:
+    """A 200 response of the policies evaluation endpoint, with the result for the first target."""
+    result: dict[str, Any] = {"target_index": 0, "action": action, "reason": reason, "is_blocking_enabled": block}
+    if policy is not None:
+        result["policy"] = policy
+    mock_response = Mock()
+    mock_response.status = 200
+    mock_response.get_json.return_value = {"data": {"attributes": {"results": [result]}}}
     return mock_response
 
 

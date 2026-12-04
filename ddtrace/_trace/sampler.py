@@ -10,14 +10,11 @@ from typing import Optional
 
 from ddtrace._trace.span import Span
 from ddtrace.constants import _SAMPLING_LIMIT_DECISION
-from ddtrace.internal.native._native import SpanData
+from ddtrace.internal.rate_sampler import RateSampler
 from ddtrace.internal.settings._config import config
 
 from ..constants import ENV_KEY
-from ..internal.constants import MAX_UINT_64BITS
 from ..internal.constants import PROBABILISTIC_SAMPLING_MECHANISMS
-from ..internal.constants import SAMPLING_HASH_MODULO
-from ..internal.constants import SAMPLING_KNUTH_FACTOR
 from ..internal.constants import SamplingMechanism
 from ..internal.logger import get_logger
 from ..internal.rate_limiter import RateLimiter
@@ -30,30 +27,6 @@ PROVENANCE_ORDER = ["customer", "dynamic", "default"]
 
 
 log = get_logger(__name__)
-
-
-class RateSampler:
-    """Sampler based on a rate
-
-    Keep (100 * `sample_rate`)% of the traces.
-    It samples randomly, its main purpose is to reduce the instrumentation footprint.
-    """
-
-    def __init__(self, sample_rate: float = 1.0) -> None:
-        """sample_rate is clamped between 0 and 1 inclusive"""
-        sample_rate = min(1, max(0, sample_rate))
-        self.set_sample_rate(sample_rate)
-
-    def set_sample_rate(self, sample_rate: float) -> None:
-        self.sample_rate = float(sample_rate)
-        self.sampling_id_threshold = self.sample_rate * MAX_UINT_64BITS
-
-    def sample(self, span: SpanData) -> bool:
-        sampled = ((span._trace_id_64bits * SAMPLING_KNUTH_FACTOR) % SAMPLING_HASH_MODULO) <= self.sampling_id_threshold
-        return sampled
-
-    def __repr__(self):
-        return f"RateSampler(sample_rate={self.sample_rate})"
 
 
 class DatadogSampler:
@@ -144,27 +117,25 @@ class DatadogSampler:
     def set_sampling_rules(self, rules: str) -> None:
         """Sets the trace sampling rules from a JSON string"""
         sampling_rules = []
-        # An empty value means no rules, e.g. after remote configuration unsets them.
-        if rules and rules.strip():
-            try:
-                json_rules = json.loads(rules)
-                for rule in json_rules:
-                    if "sample_rate" not in rule:
-                        log.error(
-                            "No sample_rate provided for sampling rule: %s. Skipping.",
-                            rule,
-                            extra={"send_to_telemetry": False},
-                        )
-                        continue
-                    sampling_rules.append(SamplingRule(**rule))
-            except (JSONDecodeError, ValueError):
-                log.error(
-                    "Failed to apply all sampling rules. Rules=%s, Applied=%s",
-                    rules,
-                    sampling_rules,
-                    exc_info=True,
-                    extra={"send_to_telemetry": False},
-                )
+        try:
+            json_rules = json.loads(rules) if rules else []
+            for rule in json_rules:
+                if "sample_rate" not in rule:
+                    log.error(
+                        "No sample_rate provided for sampling rule: %s. Skipping.",
+                        rule,
+                        extra={"send_to_telemetry": False},
+                    )
+                    continue
+                sampling_rules.append(SamplingRule(**rule))
+        except (JSONDecodeError, ValueError):
+            log.error(
+                "Failed to apply all sampling rules. Rules=%s, Applied=%s",
+                rules,
+                sampling_rules,
+                exc_info=True,
+                extra={"send_to_telemetry": False},
+            )
         self.rules = sorted(sampling_rules, key=lambda rule: PROVENANCE_ORDER.index(rule.provenance))
 
     def sample(self, span: Span) -> bool:
@@ -190,7 +161,7 @@ class DatadogSampler:
                 agent_sampler = self._agent_based_samplers.get(self._default_key)
             if agent_sampler is not None:
                 # Agent service based sampling
-                sampled = agent_sampler.sample(span)
+                sampled = agent_sampler.sample(span._trace_id_64bits)
                 sample_rate = agent_sampler.sample_rate
 
         if matched_rule or self._rate_limit_always_on:

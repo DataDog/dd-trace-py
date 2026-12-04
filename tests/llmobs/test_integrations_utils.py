@@ -6,6 +6,8 @@ import pytest
 
 from ddtrace.ext import SpanTypes
 from ddtrace.internal.evp_proxy.constants import DEFAULT_EVP_EVENT_SIZE_LIMIT
+from ddtrace.internal.utils.openai import openai_construct_message_from_streamed_chunks
+from ddtrace.internal.utils.openai import openai_construct_tool_call_from_streamed_chunk
 from ddtrace.llmobs._constants import IMAGE_FALLBACK_MARKER
 from ddtrace.llmobs._constants import IMAGE_TOO_LARGE_MARKER
 from ddtrace.llmobs._constants import PROMPT_MULTIMODAL
@@ -37,11 +39,11 @@ from ddtrace.llmobs._integrations.utils import _openai_parse_output_response_mes
 from ddtrace.llmobs._integrations.utils import capture_plain_text_tool_usage
 from ddtrace.llmobs._integrations.utils import format_image_part
 from ddtrace.llmobs._integrations.utils import format_image_part_with_guard
+from ddtrace.llmobs._integrations.utils import get_final_message_converse_stream_message
 from ddtrace.llmobs._integrations.utils import get_messages_from_anthropic_content
+from ddtrace.llmobs._integrations.utils import get_openai_server_tool_usage_metrics
 from ddtrace.llmobs._integrations.utils import get_tool_definitions_from_anthropic_tools
 from ddtrace.llmobs._integrations.utils import is_renderable_image_mime
-from ddtrace.llmobs._integrations.utils import openai_construct_message_from_streamed_chunks
-from ddtrace.llmobs._integrations.utils import openai_construct_tool_call_from_streamed_chunk
 from ddtrace.llmobs._integrations.utils import openai_get_metadata_from_response
 from ddtrace.llmobs._integrations.utils import openai_set_meta_tags_from_chat
 from ddtrace.llmobs._integrations.utils import openai_set_meta_tags_from_completion
@@ -838,6 +840,128 @@ def test_output_computer_call_screenshot_does_not_leak_base64():
     assert remote == [{"content": "https://example.com/shot.png", "role": "user"}]
 
 
+_HOSTED_TOOL_ITEMS = [
+    (
+        {
+            "id": "ws_1",
+            "type": "web_search_call",
+            "status": "completed",
+            "action": {
+                "type": "search",
+                "query": "JFK to LIS nonstop",
+                "queries": ["JFK to LIS nonstop", "JFK LIS December"],
+                "sources": [
+                    {"type": "url", "url": "https://a.example", "title": "A"},
+                    {"type": "url", "url": "https://b.example"},
+                ],
+            },
+        },
+        "web_search",
+        {"type": "search", "query": "JFK to LIS nonstop", "queries": ["JFK to LIS nonstop", "JFK LIS December"]},
+        {"status": "completed", "sources": [{"url": "https://a.example", "title": "A"}, {"url": "https://b.example"}]},
+    ),
+    (
+        {"id": "ws_2", "type": "web_search_call", "status": "failed", "action": {"type": "search", "query": "q"}},
+        "web_search",
+        {"type": "search", "query": "q"},
+        {"status": "failed"},
+    ),
+    (
+        {
+            "id": "fs_1",
+            "type": "file_search_call",
+            "status": "completed",
+            "queries": ["refund policy"],
+            "results": [{"file_id": "file_1", "filename": "policy.pdf", "score": 0.9, "text": "full chunk text"}],
+        },
+        "file_search",
+        {"queries": ["refund policy"]},
+        {"status": "completed", "results": [{"file_id": "file_1", "filename": "policy.pdf", "score": 0.9}]},
+    ),
+    (
+        {"id": "fs_2", "type": "file_search_call", "status": "failed", "queries": ["q"], "results": None},
+        "file_search",
+        {"queries": ["q"]},
+        {"status": "failed"},
+    ),
+    (
+        {
+            "id": "ci_1",
+            "type": "code_interpreter_call",
+            "status": "completed",
+            "code": "print(1)",
+            "container_id": "cntr_1",
+            "outputs": [{"type": "logs", "logs": "1\n"}, {"type": "image", "url": "https://img.example"}],
+        },
+        "code_interpreter",
+        {"code": "print(1)", "container_id": "cntr_1"},
+        {"status": "completed", "outputs": ["1\n", IMAGE_FALLBACK_MARKER]},
+    ),
+    (
+        {"id": "ci_2", "type": "code_interpreter_call", "status": "failed", "code": "1/0", "container_id": "cntr_1"},
+        "code_interpreter",
+        {"code": "1/0", "container_id": "cntr_1"},
+        {"status": "failed"},
+    ),
+    (
+        # Unknown action keys (e.g. a future page-text field) are dropped, not recorded.
+        {
+            "id": "ws_3",
+            "type": "web_search_call",
+            "status": "completed",
+            "action": {"type": "open_page", "url": "https://a.example", "page_text": "full page body"},
+        },
+        "web_search",
+        {"type": "open_page", "url": "https://a.example"},
+        {"status": "completed"},
+    ),
+    (
+        # Large stdout is capped so an oversized event cannot drop the span's whole input and output.
+        {
+            "id": "ci_3",
+            "type": "code_interpreter_call",
+            "status": "completed",
+            "code": "print('x' * 10000)",
+            "container_id": "cntr_1",
+            "outputs": [{"type": "logs", "logs": "x" * 10000}],
+        },
+        "code_interpreter",
+        {"code": "print('x' * 10000)", "container_id": "cntr_1"},
+        {"status": "completed", "outputs": ["x" * 4096]},
+    ),
+]
+
+
+@pytest.mark.parametrize("item,name,arguments,result", _HOSTED_TOOL_ITEMS)
+@pytest.mark.parametrize("direction", ["output", "input"])
+def test_openai_hosted_tool_call_and_result(item, name, arguments, result, direction):
+    """Hosted tool items become a tool call plus its result, on output and when passed back as input."""
+    if direction == "output":
+        processed, tool_call_outputs, _ = _openai_parse_output_response_messages([item])
+        assert tool_call_outputs == []  # no client-side tool span will consume a span link
+    else:
+        processed, tool_call_ids = _openai_parse_input_response_messages([item])
+        assert tool_call_ids == []
+    assert processed == [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"name": name, "arguments": arguments, "tool_id": item["id"], "type": item["type"]}],
+            "tool_results": [{"name": name, "result": safe_json(result), "tool_id": item["id"], "type": "tool_result"}],
+        }
+    ]
+
+
+def test_openai_hosted_tool_call_from_sdk_object():
+    """SDK response objects parse the same as the dict form."""
+    from openai.types.responses import ResponseFunctionWebSearch
+
+    item = ResponseFunctionWebSearch.model_validate(_HOSTED_TOOL_ITEMS[0][0])
+    processed, _, _ = _openai_parse_output_response_messages([item])
+    assert processed[0]["tool_calls"][0]["arguments"] == _HOSTED_TOOL_ITEMS[0][2]
+    assert processed[0]["tool_results"][0]["result"] == safe_json(_HOSTED_TOOL_ITEMS[0][3])
+
+
 def test_normalize_prompt_variables_inline_image_degrades_to_marker():
     """A prompt variable holding an inline data URL must not put base64 on the span.
 
@@ -1325,6 +1449,74 @@ class TestOpenAIConstructToolCallFromStreamedChunk:
             stored, tool_call_chunk=SimpleNamespace(index=0, id=None, type=None, function=later, custom=None)
         )
         assert stored[0]["function"]["arguments"] == '{"city": "NYC"}'
+
+
+def _tool_call_choice(index, call_id, name, arguments):
+    function = SimpleNamespace(name=name, arguments=arguments)
+    tool_call = SimpleNamespace(
+        index=index, id=call_id, type="function" if call_id else None, function=function, custom=None
+    )
+    delta = SimpleNamespace(role="assistant", content=None, tool_calls=[tool_call], function_call=None)
+    return SimpleNamespace(index=0, delta=delta, finish_reason=None)
+
+
+class TestOpenAIConstructMessageWithUnindexedToolCalls:
+    """Gemini's OpenAI-compatible endpoint streams each parallel tool call whole in its own chunk and
+    leaves tool_calls[].index unset, so every call arrives with index=None.
+    """
+
+    def test_parallel_calls_without_index_stay_separate(self):
+        chunks = [
+            _tool_call_choice(None, "call_1", "get_weather", '{"city":"Paris"}'),
+            _tool_call_choice(None, "call_2", "get_weather", '{"city":"Tokyo"}'),
+            SimpleNamespace(index=0, delta=SimpleNamespace(role=None, content=None), finish_reason="stop"),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert [(tc["id"], tc["function"]["arguments"]) for tc in message["tool_calls"]] == [
+            ("call_1", '{"city":"Paris"}'),
+            ("call_2", '{"city":"Tokyo"}'),
+        ]
+
+    def test_unindexed_fragment_without_id_or_name_continues_latest_call(self):
+        chunks = [
+            _tool_call_choice(None, "call_1", "get_weather", '{"city":'),
+            _tool_call_choice(None, None, None, '"Paris"}'),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert len(message["tool_calls"]) == 1
+        assert message["tool_calls"][0]["function"]["arguments"] == '{"city":"Paris"}'
+
+    def test_unindexed_fragments_repeating_the_name_without_an_id_continue_the_call(self):
+        chunks = [
+            _tool_call_choice(None, None, "get_weather", '{"city":'),
+            _tool_call_choice(None, None, "get_weather", '"Paris"}'),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert len(message["tool_calls"]) == 1
+        assert message["tool_calls"][0]["function"]["arguments"] == '{"city":"Paris"}'
+
+    def test_unindexed_interleaved_fragments_rejoin_their_call_by_id(self):
+        chunks = [
+            _tool_call_choice(None, "call_1", "get_weather", '{"city":'),
+            _tool_call_choice(None, "call_2", "get_weather", '{"city":'),
+            _tool_call_choice(None, "call_1", None, '"Paris"}'),
+            _tool_call_choice(None, "call_2", None, '"Tokyo"}'),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert [(tc["id"], tc["function"]["arguments"]) for tc in message["tool_calls"]] == [
+            ("call_1", '{"city":"Paris"}'),
+            ("call_2", '{"city":"Tokyo"}'),
+        ]
+
+    def test_unindexed_fragments_repeating_the_same_id_continue_the_call(self):
+        chunks = [
+            _tool_call_choice(None, "call_1", "get_weather", '{"city":'),
+            _tool_call_choice(None, "call_1", None, '"Paris"}'),
+        ]
+        message = openai_construct_message_from_streamed_chunks(chunks)
+        assert len(message["tool_calls"]) == 1
+        assert message["tool_calls"][0]["id"] == "call_1"
+        assert message["tool_calls"][0]["function"]["arguments"] == '{"city":"Paris"}'
 
 
 class TestAgentManifestPrimitives:
@@ -1987,3 +2179,112 @@ class TestAnthropicToolDefinitions:
         assert get_tool_definitions_from_anthropic_tools(tools) == [
             {"name": "deferred", "description": "", "schema": {}}
         ]
+
+
+def _web_search_call(status="completed", action_type="search"):
+    return {"type": "web_search_call", "id": "ws_1", "status": status, "action": {"type": action_type}}
+
+
+def _file_search_call(status="completed", queries=("company holiday policy",)):
+    return {"type": "file_search_call", "id": "fs_1", "status": status, "queries": list(queries), "results": None}
+
+
+_MESSAGE_ITEM = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "hi"}]}
+
+
+class TestOpenAIServerToolUsageMetrics:
+    """Server-side web/file search calls are counted from tool_usage or the Responses output array."""
+
+    def test_no_tool_calls_omits_metrics(self):
+        assert get_openai_server_tool_usage_metrics({"output": [_MESSAGE_ITEM]}) == {}
+        assert get_openai_server_tool_usage_metrics({"output": []}) == {}
+        assert get_openai_server_tool_usage_metrics({}) == {}
+        assert get_openai_server_tool_usage_metrics(None) == {}
+
+    def test_chat_completion_has_no_output(self):
+        assert get_openai_server_tool_usage_metrics({"choices": [{"message": {"content": "hi"}}]}) == {}
+
+    def test_both_tools_interleaved_with_messages(self):
+        # Observed real-world order: tool calls are not grouped ahead of the messages.
+        resp = {"output": [_web_search_call(), _MESSAGE_ITEM, _file_search_call(), _MESSAGE_ITEM]}
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 1, "storage_search_count": 1}
+
+    def test_only_search_actions_counted(self):
+        # Only search actions incur a tool call cost; reasoning models' open_page / find_in_page
+        # steps are free. Observed: 2 search + 3 open_page reported tool_usage num_requests=2.
+        resp = {
+            "output": [
+                _web_search_call(action_type="search"),
+                _web_search_call(action_type="open_page"),
+                _web_search_call(action_type="open_page"),
+                _web_search_call(action_type="find_in_page"),
+                _web_search_call(action_type="search"),
+            ]
+        }
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 2}
+
+    def test_only_non_search_actions_omits_metric(self):
+        resp = {"output": [_web_search_call(action_type="open_page"), _web_search_call(action_type="find_in_page")]}
+        assert get_openai_server_tool_usage_metrics(resp) == {}
+
+    def test_web_search_without_action_counted(self):
+        resp = {"output": [{"type": "web_search_call", "id": "ws_1", "status": "completed"}]}
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 1}
+
+    def test_multiple_queries_count_as_one_call(self):
+        resp = {"output": [_file_search_call(queries=("a", "b", "c"))]}
+        assert get_openai_server_tool_usage_metrics(resp) == {"storage_search_count": 1}
+
+    @pytest.mark.parametrize("status", ["in_progress", "searching", "incomplete", "failed", None])
+    def test_non_completed_not_counted(self, status):
+        resp = {"output": [_web_search_call(status=status), _file_search_call(status=status)]}
+        assert get_openai_server_tool_usage_metrics(resp) == {}
+
+    def test_sdk_response_objects(self):
+        # _get_attr reads both dicts and SDK model attributes.
+        resp = SimpleNamespace(
+            output=[
+                SimpleNamespace(type="web_search_call", status="completed"),
+                SimpleNamespace(type="message", status="completed"),
+                SimpleNamespace(type="file_search_call", status="completed"),
+            ]
+        )
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 1, "storage_search_count": 1}
+
+    def test_tool_usage_web_search_takes_precedence(self):
+        resp = {
+            "output": [_web_search_call(), _file_search_call()],
+            "tool_usage": {"image_gen": {"total_tokens": 0}, "web_search": {"num_requests": 3}},
+        }
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 3, "storage_search_count": 1}
+
+    def test_tool_usage_zero_web_search_omits_metric(self):
+        resp = {"output": [_web_search_call()], "tool_usage": {"web_search": {"num_requests": 0}}}
+        assert get_openai_server_tool_usage_metrics(resp) == {}
+
+    @pytest.mark.parametrize(
+        "tool_usage", [None, {}, {"image_gen": {"total_tokens": 0}}, {"web_search": {}}, {"web_search": None}]
+    )
+    def test_tool_usage_without_web_search_count_falls_back(self, tool_usage):
+        resp = {"output": [_web_search_call(), _web_search_call(action_type="open_page")], "tool_usage": tool_usage}
+        assert get_openai_server_tool_usage_metrics(resp) == {"web_search_count": 1}
+
+
+@pytest.mark.parametrize(
+    "tool_input,expected_arguments",
+    [
+        ('{"city": "Paris"}', {"city": "Paris"}),
+        ({"city": "Paris"}, {"city": "Paris"}),
+        ("not json", {"input": "not json"}),
+        (["Paris"], {"input": ["Paris"]}),
+    ],
+)
+def test_get_final_message_converse_stream_message_tool_input(tool_input, expected_arguments):
+    message = {"role": "assistant", "content_block_indicies": [0]}
+    tool_blocks = {0: {"toolUseId": "tool-1", "name": "get_weather", "input": tool_input}}
+
+    result = get_final_message_converse_stream_message(message, {}, tool_blocks)
+
+    assert result["tool_calls"] == [
+        {"name": "get_weather", "tool_id": "tool-1", "arguments": expected_arguments, "type": "toolUse"}
+    ]

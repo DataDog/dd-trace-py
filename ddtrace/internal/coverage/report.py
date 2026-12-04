@@ -7,6 +7,7 @@ import re
 import typing as t
 
 from ddtrace.internal.coverage.util import collapse_ranges
+from ddtrace.internal.utils.paths import relative_path
 
 
 try:
@@ -14,7 +15,21 @@ try:
 except OSError:
     w = 80
 
-NOCOVER_PRAGMA_RE = re.compile(r"^\s*(?P<command>.*)\s*#.*\s+pragma\s*:\s*no\s?cover.*$")
+NOCOVER_PRAGMA_RE = re.compile(r"\spragma\s*:\s*no\s?cover")
+
+
+def _nocover_command(text: str) -> t.Optional[str]:
+    pragma_start = -1
+    # Matches cannot overlap, so the last one is the last pragma; the command ends at the last "#" before it.
+    for pragma in NOCOVER_PRAGMA_RE.finditer(text):
+        pragma_start = pragma.start()
+    if pragma_start < 0:
+        return None
+    hash_index = text.rfind("#", 0, pragma_start)
+    if hash_index < 0:
+        return None
+    return text[:hash_index]
+
 
 ast_cache: dict[str, t.Any] = {}
 
@@ -24,8 +39,8 @@ def _get_relative_path_strings(executable_lines, workspace_path: Path) -> dict[s
 
     for path in executable_lines:
         path_obj = Path(path)
-        path_str = str(path_obj.relative_to(workspace_path) if path_obj.is_relative_to(workspace_path) else path_obj)
-        relative_path_strs[path] = path_str
+        relative = relative_path(path_obj, workspace_path)
+        relative_path_strs[path] = relative if relative is not None else str(path_obj)
 
     return relative_path_strs
 
@@ -65,9 +80,9 @@ def no_cover(path, src_line) -> t.Optional[tuple[int, int]]:
     If the line ends with a :, parse the AST and return the block the line belongs to.
     """
     text = linecache.getline(path, src_line).strip()
-    matches = NOCOVER_PRAGMA_RE.match(text)
-    if matches:
-        if matches["command"].strip().endswith(":"):
+    command = _nocover_command(text)
+    if command is not None:
+        if command.strip().endswith(":"):
             parsed = _get_ast_for_path(path)
             statement = find_statement_for_line(parsed, src_line)
             if statement is not None:
@@ -181,61 +196,3 @@ def gen_json_report(
         }
 
     return json.dumps(output)
-
-
-def compare_coverage_reports(coverage_py_filename: str, dd_coverage_filename: str) -> dict[str, t.Any]:
-    """Compare two JSON-formatted coverage reports and return a dictionary of the differences."""
-    with open(coverage_py_filename) as coverage_py_f:
-        coverage_py_data = json.load(coverage_py_f)
-
-    with open(dd_coverage_filename) as dd_coverage_f:
-        dd_coverage_data = json.load(dd_coverage_f)
-
-    compared_data: dict[str, t.Any] = {
-        "coverage_py_missed_files": [f for f in dd_coverage_data["files"] if f not in coverage_py_data["files"]],
-        "coverage_py_missed_executed_lines": {},
-        "coverage_py_missed_missing_lines": {},
-        "dd_coverage_missed_files": [
-            f
-            for f in coverage_py_data["files"]
-            if len(coverage_py_data["files"][f]["executed_lines"]) > 0 and f not in dd_coverage_data["files"]
-        ],
-        "dd_coverage_missed_executed_lines": {},
-        "dd_coverage_missed_missing_lines": {},
-    }
-
-    # Treat coverage.py as "source of truth" when comparing lines
-    for path in coverage_py_data["files"].keys() & dd_coverage_data["files"].keys():
-        dd_coverage_missed_executed_lines = sorted(
-            set(coverage_py_data["files"][path]["executed_lines"])
-            - set(coverage_py_data["files"][path]["excluded_lines"])  # Lines not covered because of pragma nocover
-            - set(dd_coverage_data["files"][path]["executed_lines"])
-        )
-        dd_coverage_missed_missing_lines = sorted(
-            set(coverage_py_data["files"][path]["missing_lines"])
-            - set(dd_coverage_data["files"][path]["missing_lines"])
-        )
-
-        coverage_py_missed_executed_lines = sorted(
-            set(dd_coverage_data["files"][path]["executed_lines"])
-            - set(coverage_py_data["files"][path]["executed_lines"])
-        )
-        coverage_py_missed_missing_lines = sorted(
-            set(dd_coverage_data["files"][path]["missing_lines"])
-            - set(coverage_py_data["files"][path]["missing_lines"])
-        )
-
-        if dd_coverage_missed_executed_lines:
-            compared_data["dd_coverage_missed_executed_lines"][path] = collapse_ranges(
-                dd_coverage_missed_executed_lines
-            )
-        if dd_coverage_missed_missing_lines:
-            compared_data["dd_coverage_missed_missing_lines"][path] = collapse_ranges(dd_coverage_missed_missing_lines)
-        if coverage_py_missed_executed_lines:
-            compared_data["coverage_py_missed_executed_lines"][path] = collapse_ranges(
-                coverage_py_missed_executed_lines
-            )
-        if coverage_py_missed_missing_lines:
-            compared_data["coverage_py_missed_missing_lines"][path] = collapse_ranges(coverage_py_missed_missing_lines)
-
-    return compared_data

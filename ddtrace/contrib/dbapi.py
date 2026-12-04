@@ -2,29 +2,31 @@
 Generic dbapi tracing code.
 """
 
+from collections.abc import Iterator
 from collections.abc import Mapping
+from contextlib import contextmanager
+from typing import Any
+from typing import Callable
 from typing import Optional
+from typing import cast
 
 import wrapt
 
 from ddtrace import config
-from ddtrace._trace.pin import Pin
+from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
+from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
+from ddtrace.contrib._events.dbapi import DatabaseResultEvent
 from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.internal import core
-from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
-from ddtrace.trace import tracer
 
-from ..constants import _SPAN_MEASURED_KEY
-from ..constants import SPAN_KIND
-from ..ext import SpanKind
-from ..ext import SpanTypes
-from ..ext import db
 from ..ext import sql
+from .internal.trace_utils import _normalize_db_tags
 from .internal.trace_utils import ext_service
 from .internal.trace_utils import is_tracing_enabled
 from .internal.trace_utils import iswrapped
@@ -53,7 +55,7 @@ class TracedCursor(wrapt.ObjectProxy):
     def __init__(
         self,
         cursor,
-        pin: Optional[Pin] = None,
+        pin: Optional[Any] = None,
         cfg: Optional[Mapping[str, str]] = None,
         db_tags: Optional[Mapping[str, str]] = None,
     ):
@@ -81,9 +83,10 @@ class TracedCursor(wrapt.ObjectProxy):
         self._self_datadog_name = span_name
         self._self_dbapi_span_name_prefix = span_name_prefix
         self._self_last_execute_operation = None
-        self._self_config = cfg or config.dbapi2
+        self._self_config = cast(IntegrationConfig, cfg or config.dbapi2)
+        # Retain the legacy cursor extension interface; propagation remains listener-owned.
         self._self_dbm_propagator = getattr(self._self_config, "_dbm_propagator", None)
-        self._self_db_tags = dict(db_tags) if db_tags else {}
+        self._self_db_tags = _normalize_db_tags(db_tags)
 
     def __iter__(self):
         return self.__wrapped__.__iter__()
@@ -91,59 +94,78 @@ class TracedCursor(wrapt.ObjectProxy):
     def __next__(self):
         return self.__wrapped__.__next__()
 
-    def _trace_method(self, method, name, resource, extra_tags, dbm_propagator, *args, **kwargs):
-        """
-        Internal function to trace the call to the underlying cursor method
-        :param method: The callable to be wrapped
-        :param name: The name of the resulting span.
-        :param resource: The sql query. Sql queries are obfuscated on the agent side.
-        :param extra_tags: A dict of tags to store into the span's meta
-        :param dbm_propagator: _DBM_Propagator, prepends dbm comments to sql statements
-        :param args: The args that will be passed as positional args to the wrapped method
-        :param kwargs: The args that will be passed as kwargs to the wrapped method
-        :return: The result of the wrapped method invocation
-        """
+    def _trace_method(
+        self,
+        method: Callable[..., Any],
+        name: str,
+        resource: Any,
+        extra_tags: dict[str, Any],
+        dbm_propagator: Any,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
         if not is_tracing_enabled():
             return method(*args, **kwargs)
-        measured = name == self._self_datadog_name
+        with self._trace_method_context(method, name, resource, extra_tags, dbm_propagator, args, kwargs) as (
+            args,
+            kwargs,
+        ):
+            return method(*args, **kwargs)
 
-        with tracer.trace(
-            name, service=ext_service(None, self._self_config), resource=resource, span_type=SpanTypes.SQL
-        ) as s:
-            if measured:
-                s._set_attribute(_SPAN_MEASURED_KEY, 1)
-            # No reason to tag the query since it is set as the resource by the agent. See:
-            # https://github.com/DataDog/datadog-trace-agent/blob/bda1ebbf170dd8c5879be993bdd4dbae70d10fda/obfuscate/sql.go#L232
-            s.set_tags(self._self_db_tags)
-            s.set_tags(extra_tags)
-
-            s._set_attribute(COMPONENT, self._self_config.integration_name)
-
-            # set span.kind to the type of request being performed
-            s._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-            # Security and IAST validations
+    @contextmanager
+    def _trace_method_context(
+        self,
+        method: Callable[..., Any],
+        name: str,
+        resource: Any,
+        extra_tags: dict[str, Any],
+        dbm_propagator: Any,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> Iterator[tuple[tuple[Any, ...], dict[str, Any]]]:
+        """Share query preparation and result publication around sync and async driver calls."""
+        with core.context_with_event(
+            DatabaseOperationEvent(
+                component=self._self_config.integration_name,
+                integration_config=self._self_config,
+                operation_name=name,
+                service=ext_service(None, self._self_config),
+                resource=resource,
+                measured=name == self._self_datadog_name,
+                tags={**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
+            )
+        ) as ctx:
+            # Security and IAST validations run against the original query.
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
-            # dispatch DBM
-            if dbm_propagator:
-                # this check is necessary to prevent fetch methods from trying to add dbm propagation
-                result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                    f"{self._self_config.integration_name}.execute", (self._self_config, s, args, kwargs)
-                ).result
-                if result:
-                    s, args, kwargs = result.value
+            if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
+                prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+                core.dispatch_event(prepare)
+                args, kwargs = prepare.args, prepare.kwargs
 
             try:
-                return method(*args, **kwargs)
+                yield args, kwargs
             finally:
-                # Try to fetch custom properties that were passed by the specific Database implementation
-                self._set_post_execute_tags(s)
+                try:
+                    ctx.event.result = self._get_post_execute_result(ctx)
+                except Exception:
+                    log.debug("Error publishing database result metadata", exc_info=True)
+
+    def _dbapi_query_encoding(self) -> Optional[str]:
+        """Return the connection's Python codec, or None when it is unknown."""
+        return None
 
     def executemany(self, query, *args, **kwargs):
         """Wraps the cursor.executemany method"""
         self._self_last_execute_operation = query
-        if isinstance(query, str):
-            core.dispatch_event(DbQueryEvent(query=query, span_name_prefix=self._self_dbapi_span_name_prefix))
+        if isinstance(query, (str, bytes, bytearray, memoryview)):
+            core.dispatch_event(
+                DbQueryEvent(
+                    query=query,
+                    span_name_prefix=self._self_dbapi_span_name_prefix,
+                    get_encoding=self._dbapi_query_encoding,
+                )
+            )
         # Always return the result as-is
         # DEV: Some libraries return `None`, others `int`, and others the cursor objects
         #      These differences should be overridden at the integration specific layer (e.g. in `sqlite3/patch.py`)
@@ -163,8 +185,14 @@ class TracedCursor(wrapt.ObjectProxy):
     def execute(self, query, *args, **kwargs):
         """Wraps the cursor.execute method"""
         self._self_last_execute_operation = query
-        if isinstance(query, str):
-            core.dispatch_event(DbQueryEvent(query=query, span_name_prefix=self._self_dbapi_span_name_prefix))
+        if isinstance(query, (str, bytes, bytearray, memoryview)):
+            core.dispatch_event(
+                DbQueryEvent(
+                    query=query,
+                    span_name_prefix=self._self_dbapi_span_name_prefix,
+                    get_encoding=self._dbapi_query_encoding,
+                )
+            )
 
         # Always return the result as-is
         # DEV: Some libraries return `None`, others `int`, and others the cursor objects
@@ -185,20 +213,8 @@ class TracedCursor(wrapt.ObjectProxy):
         self._self_last_execute_operation = proc
         return self._trace_method(self.__wrapped__.callproc, self._self_datadog_name, proc, {}, None, proc, *args)
 
-    def _set_post_execute_tags(self, span):
-        # rowcount is in the dbapi specification (https://peps.python.org/pep-0249/#rowcount)
-        # but some database drivers (cassandra-driver specifically) don't implement it.
-        row_count = getattr(self.__wrapped__, "rowcount", None)
-        if row_count is None:
-            return
-        span._set_attribute(db.ROWCOUNT, row_count)
-        # Necessary for django integration backward compatibility. Django integration used to provide its own
-        # implementation of the TracedCursor, which used to store the row count into a tag instead of
-        # as a metric. Such custom implementation has been replaced by this generic dbapi implementation and
-        # this tag has been added since.
-        # Check row count is an integer type to avoid comparison type error
-        if isinstance(row_count, int) and row_count >= 0:
-            span.set_tag(db.ROWCOUNT, row_count)
+    def _get_post_execute_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> DatabaseResultEvent:
+        return DatabaseResultEvent(context=context, row_count=getattr(self.__wrapped__, "rowcount", None))
 
     def __enter__(self):
         # previous versions of the dbapi didn't support context managers. let's
@@ -274,7 +290,7 @@ class TracedConnection(wrapt.ObjectProxy):
         # proxy (since some of our source objects will use `__slots__`)
         self._self_cursor_cls = cursor_cls
         self._self_config = cfg
-        self._self_db_tags = dict(db_tags) if db_tags else {}
+        self._self_db_tags = _normalize_db_tags(db_tags)
 
     def __enter__(self):
         """Context management is not defined by the dbapi spec.
@@ -314,19 +330,24 @@ class TracedConnection(wrapt.ObjectProxy):
             # of the original.
             return r
 
-    def _trace_method(self, method, name, extra_tags, *args, **kwargs):
+    def _trace_method(
+        self, method: Callable[..., Any], name: str, extra_tags: dict[str, Any], *args: Any, **kwargs: Any
+    ) -> Any:
         if not is_tracing_enabled():
             return method(*args, **kwargs)
 
-        with tracer.trace(name, service=ext_service(None, self._self_config)) as s:
-            s._set_attribute(COMPONENT, self._self_config.integration_name)
-
-            # set span.kind to the type of request being performed
-            s._set_attribute(SPAN_KIND, SpanKind.CLIENT)
-            s.set_tags(self._self_db_tags)
-            s.set_tags(extra_tags)
-
+        with core.context_with_event(self._trace_event(name, extra_tags)):
             return method(*args, **kwargs)
+
+    def _trace_event(self, name: str, extra_tags: dict[str, Any]) -> DatabaseOperationEvent:
+        return DatabaseOperationEvent(
+            component=self._self_config.integration_name,
+            integration_config=self._self_config,
+            operation_name=name,
+            service=ext_service(None, self._self_config),
+            measured=False,
+            tags={**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
+        )
 
     def cursor(self, *args, **kwargs):
         cursor = self.__wrapped__.cursor(*args, **kwargs)
