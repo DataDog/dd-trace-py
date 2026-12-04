@@ -152,7 +152,7 @@ converted in `_anthropic.py`:
   `extra_body` dict (the caller's stays intact). Nested content (tool result, document source,
   web search result) is read only when it is a list or tuple: any other iterable may be single-use, so it
   is left unread (`_may_be_single_use`), the SDK still sends it, and AI Guard does not evaluate it.
-  Buffered streams evaluate with the contrib stream handler's `request_kwargs`, that same dict.
+  Buffered streams evaluate with the request body the SDK sent (`stream.response.request`).
 - The contrib stream rebuild drops `server_name` and renames `mcp_tool_result` to `tool_result`;
   `reconstruct_anthropic` restores both from the `content_block_start` chunks and leaves the contrib
   shape that LLM Obs reads unchanged.
