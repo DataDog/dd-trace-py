@@ -375,6 +375,16 @@ async def test_proxy_requests_are_left_to_the_guardrail(provider, evaluations, i
     assert not is_aiguard_context_active()
 
 
+@pytest.mark.parametrize("is_async", [False, True])
+@pytest.mark.parametrize("proxy_request", [None, {}])
+async def test_empty_proxy_request_is_an_sdk_call(provider, evaluations, is_async, proxy_request):
+    await _completion(is_async, messages=MESSAGES, proxy_server_request=proxy_request, **OPENAI)
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert provider.claimed == [True]
+    assert not is_aiguard_context_active()
+
+
 async def test_listen_registers_the_litellm_events():
     # Restore the real client, so the next tests do not evaluate through the mock.
     with (
