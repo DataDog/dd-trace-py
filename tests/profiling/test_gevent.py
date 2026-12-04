@@ -62,7 +62,7 @@ def test_untrack_parent_before_child_no_keyerror() -> None:
     not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
-@pytest.mark.subprocess()
+@pytest.mark.subprocess(ddtrace_run=True)
 def test_untrack_parent_before_child_no_keyerror_real_greenlets() -> None:
     """Regression test: no KeyError when a timed-out joiner is untracked before the joined greenlet.
 
@@ -418,7 +418,7 @@ def test_unpatch_then_patch_with_tracer_installed_on_top() -> None:
     raises=(),
     reason="join, joinall and wait link finished greenlets, and those parent links are never removed",
 )
-@pytest.mark.subprocess(out=None, err=None)
+@pytest.mark.subprocess(ddtrace_run=True, out=None, err=None)
 def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
     import gevent.monkey
 
