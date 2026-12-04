@@ -73,7 +73,7 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         re.sub("s+", "", "x", count=len("".join(JOINS).join(JOINS)))
         for header in ("hd+",):
             if found := re.search(header, "x"):
-                pass
+                break
         """,
     )
 
@@ -329,6 +329,9 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         KEYWORD_POSITIONED = re.compile("kp+")
         KEYWORD_POSITIONED.match("x", pos=1)
         TWICE = [re.compile(p) for p in ("tw+",) for p in ("tx+",)]
+        for EARLY in ("ea+",):
+            re.compile(EARLY)
+            break
         for WHILE in ("wh+",):
             while not re.fullmatch(WHILE, "x"):
                 WHILE = "wi+"
@@ -409,7 +412,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 66
+    assert len(lines) == 67
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
@@ -646,11 +649,11 @@ def test_errors_of_the_check_are_reported_and_never_fail(
     assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
     assert "pkg/calls.py:3: internal error (TypeError" in capsys.readouterr().err
 
-    monkeypatch.setattr(_MODULE, "_collect_module", lambda tree, path: 1 / 0)
+    monkeypatch.setattr(_MODULE, "_collect_module", lambda *args: 1 / 0)
     assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
     assert "pkg/calls.py: internal error (ZeroDivisionError" in capsys.readouterr().err
 
-    monkeypatch.setattr(_MODULE, "collect_regexes", lambda root, paths: 1 / 0)
+    monkeypatch.setattr(_MODULE, "collect_regexes", lambda *args: 1 / 0)
     assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
     assert "stopped on an internal error" in capsys.readouterr().err
 
@@ -665,25 +668,39 @@ def test_stops_at_its_time_limit_and_fails_only_on_what_it_measured(
     def analyze(regex: object) -> object:
         if getattr(regex, "pattern") == "b+":
             time.sleep(2)
-        return types.SimpleNamespace(regex=regex, growth="polynomial") if getattr(regex, "pattern") == "a+" else None
+            return None
+        attack = _MODULE.Attack("", "a", "!")
+        return _MODULE.Finding(regex, attack, "polynomial (time grows as n**2.0)", ((100, 0.01), (200, 0.04)), 200)
 
     monkeypatch.setattr(_MODULE, "analyze", analyze)
     assert _MODULE.main(["--root", str(tmp_path), "--time-limit", "0.5", "--jobs", "2", "pkg"]) == 1
     errors = capsys.readouterr().err
     assert "pkg/two.py:4: not timed before the time limit, not checked" in errors
     assert "Stopped at the time limit of 0.5 s." in errors
-    assert "pkg/two.py:3: polynomial" in errors
+    assert "pkg/two.py:3: polynomial (time grows as n**2.0)" in errors
+    assert "Traceback" not in errors
+    assert _MODULE.screen(_MODULE.Regex("pkg/two.py", 3, "a", 0, "search"), []) is None
 
 
 def test_a_call_and_a_module_have_a_budget(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    pairs = 'PAIRS = (("a", "b"), ("c", "d"), ("e", "f"), ("g", "h"))\nSMALL = "s+"\nLARGE = "llllllllllllllllllll+"\n'
-    calls = 're.search("|".join(a + b for a, b in PAIRS), "")\nre.search(SMALL, "")\nre.search(LARGE, "")\n'
-    _write(tmp_path, "pkg/bounds.py", "import re\n\n" + pairs + calls)
+    pairs = (
+        'PAIRS = (("a", "b"), ("c", "d"), ("e", "f"), ("g", "h"))\nre.search("|".join(a + b for a, b in PAIRS), "")\n'
+    )
+    _write(tmp_path, "pkg/steps.py", "import re\n\n" + pairs)
+    values = 'A = "aaaaaaaaaaaa+"\nB = "bbbbbbbbbbbb+"\nre.search(A, "")\nre.search(B, "")\n'
+    _write(tmp_path, "pkg/values.py", "import re\n\n" + values)
     monkeypatch.setattr(_MODULE, "MAX_STEPS", 60)
     monkeypatch.setattr(_MODULE, "MAX_CACHED", 20)
     regexes, unresolved = _MODULE.collect_regexes(tmp_path, ["pkg"])
-    assert [regex.pattern for regex in regexes] == ["s+"]
-    assert unresolved == ["pkg/bounds.py:6", "pkg/bounds.py:8"]
+    assert [regex.pattern for regex in regexes] == ["aaaaaaaaaaaa+"]
+    assert unresolved == ["pkg/steps.py:4", "pkg/values.py:6"]
+
+
+def test_a_regex_with_too_many_attack_inputs_is_not_timed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_MODULE, "MAX_ATTACKS", 10)
+    finding, error = _MODULE._analyze(_MODULE.Regex("pkg/a.py", 3, "(a+)+$", 0, "search"))
+    assert finding is None
+    assert error.startswith("pkg/a.py:3: ") and error.endswith(" attack inputs, more than 10")
 
 
 @pytest.mark.skipif(sys.version_info < (3, 10), reason="match statements need Python 3.10")
@@ -691,11 +708,20 @@ def test_a_match_capture_rebinds_a_name(tmp_path: pathlib.Path) -> None:
     source = """
         import re
 
-        PATTERN = r"^(a+)+$"
+        PATTERN = STARRED = MAPPED = r"^(a+)+$"
         match "a+":
+            case [*STARRED]:
+                pass
+            case {**MAPPED}:
+                pass
             case PATTERN:
                 pass
         re.search(PATTERN, "")
+        re.search(STARRED, "")
+        re.search(MAPPED, "")
         """
     _write(tmp_path, "pkg/capture.py", source)
-    assert _MODULE.collect_regexes(tmp_path, ["pkg"]) == ([], ["pkg/capture.py:8"])
+    assert _MODULE.collect_regexes(tmp_path, ["pkg"]) == (
+        [],
+        ["pkg/capture.py:12", "pkg/capture.py:13", "pkg/capture.py:14"],
+    )

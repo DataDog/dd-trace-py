@@ -53,9 +53,10 @@ An error of the check itself skips the file, call or regex it happened on, which
 and never fails the check: only a superlinear regex does. So that it cannot exhaust memory or
 time either, a value of more than 16,384 characters or items, a module whose resolved values
 exceed a million, a pattern of more than 4,096 characters, and a call that takes more than
-100,000 evaluations and visited items to resolve are left unresolved. A run that reaches its time
-limit of 480 s kills its timing children, which also limit their own CPU time, reports the
-findings measured so far, lists what it did not check, and fails only if it found one.
+100,000 evaluations and visited items to resolve are left unresolved, and a regex that would get
+more than 20,000 attack inputs is not timed. A run that reaches its time
+limit of 480 s kills its timing children, reports the findings measured so far, lists what it did
+not check, and fails only if it found one.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -115,6 +116,7 @@ SHORT_ENDPOS = 16
 MAX_SIZE = 16_384
 MAX_PATTERN = 4_096
 MAX_STEPS = 100_000
+MAX_ATTACKS = 20_000
 MAX_CACHED = 1_048_576
 TIME_LIMIT = 480
 UNTIMED = "untimed"
@@ -326,7 +328,8 @@ class _Module:
         """Whether node is evaluated once for every item of loop, holding that item.
 
         It must be the element of a list or set comprehension with one for clause and no filter, or
-        in the first statement of a for loop where no walrus rebinds it, and evaluated whenever that
+        in the first statement of a for loop where no walrus rebinds it and that no break, return or
+        raise ends early except under an if testing the call itself, and evaluated whenever that
         statement or element is: in the test of an if, the first operand of and or or, or a part of an
         expression that is always evaluated.
         """
@@ -347,7 +350,25 @@ class _Module:
             child, parent = parent, self.parents.get(parent)
         if isinstance(loop, ast.For):
             rebound = any(isinstance(n, ast.NamedExpr) and _name_of(n.target) == node.id for n in ast.walk(child))
-            return child is loop.body[0] and not rebound
+            exits = any(self._leaves(jump, loop, node) for statement in loop.body for jump in ast.walk(statement))
+            return child is loop.body[0] and not rebound and not exits
+        return parent is loop
+
+    def _leaves(self, jump: ast.AST, loop: ast.For, node: ast.AST) -> bool:
+        """Whether jump is a break, return or raise that ends loop before its last item, which only
+        input can decide when an if whose test holds node guards it.
+        """
+        if not isinstance(jump, (ast.Break, ast.Return, ast.Raise)):
+            return False
+        parent = self.parents.get(jump)
+        while parent is not None and parent is not loop:
+            if isinstance(parent, (*FUNCTIONS, ast.ClassDef)):
+                return False
+            if isinstance(jump, ast.Break) and isinstance(parent, (ast.For, ast.AsyncFor, ast.While)):
+                return False
+            if isinstance(parent, ast.If) and any(n is node for n in ast.walk(parent.test)):
+                return False
+            parent = self.parents.get(parent)
         return parent is loop
 
     def _enclosing_loops(self, node: ast.AST) -> Iterable[tuple[ast.Name, ast.expr, ast.AST]]:
@@ -442,6 +463,8 @@ class _Module:
                     break
                 if not any(_same(other, value) for other in values):
                     values.append(value)
+                    if len(values) > 1:
+                        break
             value = values[0] if len(values) == 1 else _UNKNOWN
             if _holds_iterator(value) or (
                 _mutable(value) and (any(_mutable(item) for item in value) or not self._read_in_place(name))
@@ -720,6 +743,10 @@ def _size(value: Any) -> tuple[int, int]:
     return total, visits
 
 
+class _TooManyAttacks(Exception):
+    """A regex would get more than MAX_ATTACKS attack inputs."""
+
+
 class _OutOfSteps(Exception):
     """Resolving one call took more than MAX_STEPS evaluations."""
 
@@ -851,7 +878,7 @@ def collect_regexes(root: Path, paths: Iterable[str], deadline: float = math.inf
                 unresolved.append(_internal_error(relative.as_posix(), error))
                 continue
             try:
-                found, missing = _collect_module(tree, relative.as_posix())
+                found, missing = _collect_module(tree, relative.as_posix(), deadline)
             except Exception as error:
                 found, missing = [], [_internal_error(relative.as_posix(), error)]
             regexes.extend(found)
@@ -863,13 +890,16 @@ def _internal_error(location: str, error: Exception) -> str:
     return f"{location}: {INTERNAL_ERROR} ({type(error).__name__}: {error})"
 
 
-def _collect_module(tree: ast.Module, path: str) -> tuple[list[Regex], list[str]]:
+def _collect_module(tree: ast.Module, path: str, deadline: float = math.inf) -> tuple[list[Regex], list[str]]:
     module = _Module(tree)
     regexes: list[Regex] = []
     unresolved: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
+        if time.monotonic() > deadline:
+            unresolved.append(f"{path}:{node.lineno}: {NOT_READ}")
+            break
         module.steps = 0
         try:
             found, missed = _collect_call(module, node, path)
@@ -1066,7 +1096,10 @@ class _Analysis:
         openers = list(dict.fromkeys(self.openers + self.segments))[:OPENERS]
         pumps += [a + "x" + b for a in openers for b in literal_chars + openers if not b.startswith(a)]
         pairs += [("", pump) for pump in pumps]
-        attacks = (Attack(start, pump, end) for start, pump in dict.fromkeys(pairs) for end in self.suffixes)
+        unique = list(dict.fromkeys(pairs))
+        if len(unique) * len(self.suffixes) > MAX_ATTACKS:
+            raise _TooManyAttacks(len(unique) * len(self.suffixes))
+        attacks = (Attack(start, pump, end) for start, pump in unique for end in self.suffixes)
         return [a for a in attacks if not self.is_bytes or all(ord(c) < 256 for c in a.prefix + a.pump + a.suffix)]
 
 
@@ -1141,11 +1174,6 @@ def has_unbounded_repeat(pattern: Any) -> bool:
 _SETUP = r"""
 import gc, json, re, sys, time
 spec = json.loads(sys.stdin.readline())
-try:
-    import resource
-    resource.setrlimit(resource.RLIMIT_CPU, (spec["cpu_limit"], spec["cpu_limit"]))
-except (ImportError, OSError, ValueError):
-    pass
 pattern = spec["pattern"].encode("latin-1") if spec["bytes"] else spec["pattern"]
 rx = re.compile(pattern, spec["flags"])
 if spec["mode"] == "finditer":
@@ -1204,7 +1232,6 @@ def _spec(regex: Regex, **extra: Any) -> str:
             "bytes": isinstance(regex.pattern, bytes),
             "flags": regex.flags,
             "mode": regex.mode,
-            "cpu_limit": TIME_LIMIT,
         }
         | extra
     )
@@ -1229,43 +1256,58 @@ def screen(regex: Regex, attacks: list[Attack], start: int = 0) -> Optional[int]
         _end_child(process)
 
 
-def _start_child(code: str, bufsize: int = -1) -> subprocess.Popen[bytes]:
-    """Start a timing child, unless the run has stopped. A stopped run kills the children it started."""
-    with _CHILDREN_LOCK:
-        if _STOPPED.is_set():
-            raise _Stopped
-        process = subprocess.Popen(
-            [sys.executable, "-I", "-c", code],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            bufsize=bufsize,
-        )
-        _CHILDREN.add(process)
-    return process
+class _Run:
+    """The timing children of one run, which a stop kills and prevents from starting again."""
 
+    def __init__(self) -> None:
+        self.stopped = threading.Event()
+        self.children: set[subprocess.Popen[bytes]] = set()
+        self.lock = threading.Lock()
 
-def _end_child(process: subprocess.Popen[bytes]) -> None:
-    process.kill()
-    process.wait()
-    with _CHILDREN_LOCK:
-        _CHILDREN.discard(process)
-
-
-def _stop_children() -> None:
-    with _CHILDREN_LOCK:
-        _STOPPED.set()
-        for process in _CHILDREN:
-            process.kill()
+    def stop(self) -> None:
+        with self.lock:
+            self.stopped.set()
+            for process in self.children:
+                process.kill()
 
 
 class _Stopped(Exception):
     """The run reached its time limit, so no child starts."""
 
 
-_CHILDREN: set[subprocess.Popen[bytes]] = set()
-_CHILDREN_LOCK = threading.Lock()
-_STOPPED = threading.Event()
+_WORKER = threading.local()
+
+
+def _start_child(code: str, bufsize: int = -1) -> subprocess.Popen[bytes]:
+    """Start a timing child, registered with the run of the calling worker thread, if any."""
+    run: Optional[_Run] = getattr(_WORKER, "run", None)
+    if run is None:
+        return _popen(code, bufsize)
+    with run.lock:
+        if run.stopped.is_set():
+            raise _Stopped
+        process = _popen(code, bufsize)
+        run.children.add(process)
+    return process
+
+
+def _popen(code: str, bufsize: int) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [sys.executable, "-I", "-c", code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        bufsize=bufsize,
+    )
+
+
+def _end_child(process: subprocess.Popen[bytes]) -> None:
+    process.kill()
+    process.wait()
+    run: Optional[_Run] = getattr(_WORKER, "run", None)
+    if run is not None:
+        with run.lock:
+            run.children.discard(process)
 
 
 def _read_screen(fd: int) -> Optional[int]:
@@ -1508,6 +1550,8 @@ def _analyze(regex: Regex) -> tuple[Optional[Finding], Optional[str]]:
     except re.error as error:
         version = f"{sys.version_info.major}.{sys.version_info.minor}"
         return None, f"{regex.path}:{regex.line}: does not compile on Python {version} ({error})"
+    except _TooManyAttacks as error:
+        return None, f"{regex.path}:{regex.line}: {error.args[0]:,} attack inputs, more than {MAX_ATTACKS:,}"
     except Exception as error:
         return None, _internal_error(f"{regex.path}:{regex.line}", error)
 
@@ -1523,7 +1567,6 @@ def _run(argv: Optional[list[str]]) -> int:
 
     started = time.monotonic()
     deadline = started + args.time_limit
-    _STOPPED.clear()
     regexes, unresolved = collect_regexes(args.root, args.paths, deadline)
     results, missed = _analyze_all(regexes, args.jobs, deadline)
     findings = [finding for finding, _ in results if finding is not None]
@@ -1549,16 +1592,18 @@ def _analyze_all(
     queue = list(range(len(regexes)))
     lock = threading.Lock()
     finished = threading.Event()
+    run = _Run()
 
     def work() -> None:
-        while not _STOPPED.is_set():
+        _WORKER.run = run
+        while not run.stopped.is_set():
             with lock:
                 if not queue:
                     return
                 index = queue.pop(0)
             result = _analyze(regexes[index])
             with lock:
-                if not _STOPPED.is_set():
+                if not run.stopped.is_set():
                     results[index] = result
                 if len(results) == len(regexes):
                     finished.set()
@@ -1569,7 +1614,7 @@ def _analyze_all(
         finished.wait(max(0.0, deadline - time.monotonic()))
     with lock:
         if len(results) < len(regexes):
-            _stop_children()
+            run.stop()
         done = [results[index] for index in sorted(results)]
         missed = [regex for index, regex in enumerate(regexes) if index not in results]
     return done, missed
