@@ -1,0 +1,4 @@
+fixes:
+  - |
+    tracing: Fixes an issue where span processors cannot access attributes and
+    span kind supplied when creating a span through the OpenTelemetry API.

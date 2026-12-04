@@ -32,6 +32,7 @@ from ddtrace.ext import user
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
+from ddtrace.internal.span_processor import SpanProcessor
 from ddtrace.internal.writer import AgentWriterInterface
 from ddtrace.trace import Context
 from ddtrace.trace import tracer as global_tracer
@@ -40,6 +41,47 @@ from tests.utils import TracerTestCase
 from tests.utils import override_global_config
 
 from ..utils import override_env
+
+
+@pytest.mark.parametrize("activate", [False, True])
+def test_start_span_attributes_before_activation_and_processors(tracer, activate):
+    observations = []
+
+    def observe(span):
+        observations.append((span.get_tag("initial"), span.get_metric("number"), span.get_tag("span.kind")))
+
+    processor = mock.Mock(spec=SpanProcessor)
+    processor.on_span_start.side_effect = observe
+    original_activate = tracer.context_provider.activate
+
+    def activate_span(span):
+        if span is not None:
+            observe(span)
+        original_activate(span)
+
+    with (
+        mock.patch.object(SpanProcessor, "__processors__", [processor]),
+        mock.patch.object(tracer.context_provider, "activate", side_effect=activate_span),
+    ):
+        span = tracer.start_span(
+            "request", activate=activate, attributes={"initial": "ready", "number": 42}, span_kind="server"
+        )
+        try:
+            assert observations == [("ready", 42, "server")] * (2 if activate else 1)
+            processor.on_span_start.assert_called_once_with(span)
+            assert (tracer.current_span() is span) is activate
+        finally:
+            span.finish()
+
+
+def test_start_span_creation_attributes_after_shutdown(tracer):
+    tracer.shutdown()
+    span = tracer.start_span("after-shutdown", attributes={"initial": "ready"}, span_kind="client")
+    try:
+        assert span.get_tag("initial") == "ready"
+        assert span.get_tag("span.kind") == "client"
+    finally:
+        span.finish()
 
 
 class TracerTestCases(TracerTestCase):

@@ -133,7 +133,15 @@ class Tracer(OtelTracer):
             return INVALID_SPAN
 
         # Create a new Datadog span (not activated), then return a valid OTel span
-        dd_span = ddtracer._start_span(name, child_of=dd_active, activate=False, span_api=SPAN_API_OTEL)
+        dd_span = ddtracer._start_span(
+            name,
+            child_of=dd_active,
+            activate=False,
+            span_api=SPAN_API_OTEL,
+            attributes=attributes,
+            span_kind=kind.name.lower() if kind is not OtelSpanKind.INTERNAL else None,
+            _attribute_setter=Span._set_creation_attributes,
+        )
 
         if links:
             for link in links:
@@ -146,8 +154,6 @@ class Tracer(OtelTracer):
                 )
         return Span(
             dd_span,
-            kind=kind,
-            attributes=attributes,
             start_time=start_time,
             record_exception=record_exception,
             set_status_on_exception=set_status_on_exception,

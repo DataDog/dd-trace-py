@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from collections.abc import Mapping
 from contextlib import contextmanager
 import functools
 import inspect
@@ -32,6 +33,7 @@ from ddtrace._trace.span import Span
 from ddtrace.constants import _HOSTNAME_KEY
 from ddtrace.constants import ENV_KEY
 from ddtrace.constants import PID
+from ddtrace.constants import SPAN_KIND
 from ddtrace.constants import VERSION_KEY
 from ddtrace.internal import atexit
 from ddtrace.internal import core
@@ -574,6 +576,10 @@ class Tracer:
         span_type: Optional[str] = None,
         activate: bool = False,
         span_api: str = SPAN_API_DATADOG,
+        *,
+        attributes: Optional[Mapping[str, Any]] = None,
+        span_kind: Optional[str] = None,
+        _attribute_setter: Optional[Callable[[Span, Mapping[str, Any]], None]] = None,
     ) -> Span:
         """Return a span that represents an operation called ``name``.
 
@@ -587,6 +593,8 @@ class Tracer:
         :param str resource: an optional name of the resource being tracked.
         :param str span_type: an optional operation type.
         :param activate: activate the span once it is created.
+        :param attributes: scalar span attributes applied before activation and span start processors.
+        :param str span_kind: the span kind, such as ``server`` or ``client``.
 
         To start a new root span::
 
@@ -762,6 +770,18 @@ class Tracer:
             ):
                 span._set_attribute(VERSION_KEY, config.version)
 
+        if span_kind is not None:
+            span._set_attribute(SPAN_KIND, span_kind)
+        if attributes:
+            if _attribute_setter is not None:
+                _attribute_setter(span, attributes)
+            else:
+                for key, value in attributes.items():
+                    if isinstance(value, (int, float)):
+                        span._set_attribute(key, value)
+                    else:
+                        span.set_tag(key, value)
+
         if activate:
             self.context_provider.activate(span)
 
@@ -788,8 +808,23 @@ class Tracer:
         span_type: Optional[str] = None,
         activate: bool = False,
         span_api: str = SPAN_API_DATADOG,
+        *,
+        attributes: Optional[Mapping[str, Any]] = None,
+        span_kind: Optional[str] = None,
+        _attribute_setter: Optional[Callable[[Span, Mapping[str, Any]], None]] = None,
     ) -> Span:
-        span = self._start_span(name, child_of, service, resource, span_type, activate, span_api)
+        span = self._start_span(
+            name,
+            child_of,
+            service,
+            resource,
+            span_type,
+            activate,
+            span_api,
+            attributes=attributes,
+            span_kind=span_kind,
+            _attribute_setter=_attribute_setter,
+        )
         log.warning(
             "Spans started after the tracer has been shut down will not be sent to the Datadog Agent: %s.", span
         )
