@@ -1,6 +1,0 @@
----
-other:
-  - |
-    tracing: The WSGI, Django and ASGI integrations now read distributed tracing headers directly from the
-    request's WSGI environ or lower case header mapping instead of copying and lower casing every request
-    header first, reducing per-request overhead. ``HTTPPropagator.extract`` and ``HTTPPropagator.inject`` are unchanged.
