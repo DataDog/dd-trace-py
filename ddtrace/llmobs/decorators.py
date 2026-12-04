@@ -1,5 +1,6 @@
 from collections import OrderedDict
 from functools import wraps
+from inspect import Signature
 from inspect import isasyncgenfunction
 from inspect import iscoroutinefunction
 from inspect import isgeneratorfunction
@@ -284,6 +285,17 @@ def _llmobs_decorator(operation_kind: str) -> _LLMObsDecorator:
         version_kwargs = {"version": version} if operation_kind == "agent" and version is not None else {}
 
         def inner(func: Callable[..., Any]) -> Callable[..., Any]:
+            # PERF: inspect.signature is too slow for the per-call path of a decorated function.
+            # Compute it on first use and only when automatic I/O annotation will read it. The
+            # cached signature is never refreshed: decorating a function whose __signature__
+            # changes at runtime is not supported.
+            func_signature_cache: list[Signature] = []
+
+            def _get_func_signature() -> Signature:
+                if not func_signature_cache:
+                    func_signature_cache.append(signature(func))
+                return func_signature_cache[0]
+
             if iscoroutinefunction(func) or isasyncgenfunction(func):
 
                 @wraps(func)
@@ -301,10 +313,10 @@ def _llmobs_decorator(operation_kind: str) -> _LLMObsDecorator:
                         _decorator=True,
                         **version_kwargs,
                     )
-                    func_signature = signature(func)
-                    bound_args = func_signature.bind_partial(*args, **kwargs)
-                    if _automatic_io_annotation and bound_args.arguments:
-                        LLMObs.annotate(span=span, input_data=_get_span_inputs(bound_args.arguments))
+                    if _automatic_io_annotation:
+                        bound_args = _get_func_signature().bind_partial(*args, **kwargs)
+                        if bound_args.arguments:
+                            LLMObs.annotate(span=span, input_data=_get_span_inputs(bound_args.arguments))
                     return yield_from_async_gen(func, span, args, kwargs)
 
                 @wraps(func)
@@ -322,10 +334,10 @@ def _llmobs_decorator(operation_kind: str) -> _LLMObsDecorator:
                         _decorator=True,
                         **version_kwargs,
                     ) as span:
-                        func_signature = signature(func)
-                        bound_args = func_signature.bind_partial(*args, **kwargs)
-                        if _automatic_io_annotation and bound_args.arguments:
-                            LLMObs.annotate(span=span, input_data=_get_span_inputs(bound_args.arguments))
+                        if _automatic_io_annotation:
+                            bound_args = _get_func_signature().bind_partial(*args, **kwargs)
+                            if bound_args.arguments:
+                                LLMObs.annotate(span=span, input_data=_get_span_inputs(bound_args.arguments))
                         resp = await func(*args, **kwargs)
                         if _automatic_io_annotation and resp is not None and operation_kind != "retrieval":
                             if get_llmobs_output_value(span) is None:
@@ -350,10 +362,10 @@ def _llmobs_decorator(operation_kind: str) -> _LLMObsDecorator:
                             _decorator=True,
                             **version_kwargs,
                         )
-                        func_signature = signature(func)
-                        bound_args = func_signature.bind_partial(*args, **kwargs)
-                        if _automatic_io_annotation and bound_args.arguments:
-                            LLMObs.annotate(span=span, input_data=_get_span_inputs(bound_args.arguments))
+                        if _automatic_io_annotation:
+                            bound_args = _get_func_signature().bind_partial(*args, **kwargs)
+                            if bound_args.arguments:
+                                LLMObs.annotate(span=span, input_data=_get_span_inputs(bound_args.arguments))
                         try:
                             yield from func(*args, **kwargs)
                         except (StopIteration, GeneratorExit):
@@ -380,10 +392,10 @@ def _llmobs_decorator(operation_kind: str) -> _LLMObsDecorator:
                         _decorator=True,
                         **version_kwargs,
                     ) as span:
-                        func_signature = signature(func)
-                        bound_args = func_signature.bind_partial(*args, **kwargs)
-                        if _automatic_io_annotation and bound_args.arguments:
-                            LLMObs.annotate(span=span, input_data=_get_span_inputs(bound_args.arguments))
+                        if _automatic_io_annotation:
+                            bound_args = _get_func_signature().bind_partial(*args, **kwargs)
+                            if bound_args.arguments:
+                                LLMObs.annotate(span=span, input_data=_get_span_inputs(bound_args.arguments))
                         resp = func(*args, **kwargs)
                         if _automatic_io_annotation and resp is not None and operation_kind != "retrieval":
                             if get_llmobs_output_value(span) is None:
