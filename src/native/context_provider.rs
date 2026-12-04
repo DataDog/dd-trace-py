@@ -164,9 +164,7 @@ impl DefaultContextProvider {
     #[new]
     #[pyo3(signature = (*, product_key=ProductKey::Apm))]
     fn new(product_key: ProductKey) -> PyClassInitializer<Self> {
-        PyClassInitializer::from(BaseContextProvider).add_subclass(Self {
-            key: product_key,
-        })
+        PyClassInitializer::from(BaseContextProvider).add_subclass(Self { key: product_key })
     }
 
     /// Returns whether there is an active context in the current execution.

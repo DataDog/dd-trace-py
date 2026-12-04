@@ -359,4 +359,4 @@ a CPython token and reset restores only that variable.
 Storage is silent; products own span selection and activation notifications.
 Integration-local state such as routing, suppression, and request guards retains
 its typed ContextVars in the owning module. The tracing storage API does not
-capture or restore a complete OTel Context.
+capture or restore a complete OpenTelemetry Context.
