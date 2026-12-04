@@ -419,6 +419,8 @@ def test_get_logger_normalizes_package_module_names(name, expected):
         "ddtrace.internal.native_runtime",
         "ddtrace.internal.packages",
         "ddtrace.internal.utils.formats",
+        "ddtrace.internal.test_visibility.coverage_report_utils",
+        "ddtrace.internal.utils.entry_points",
     ],
 )
 def test_stdlib_logger_modules_use_logger_name(module_name):
