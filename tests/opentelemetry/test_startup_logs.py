@@ -6,11 +6,6 @@ import sys
 import pytest
 
 
-# These tests bind fixed local ports (OTLP/DogStatsD capture servers, flask), so they must not run
-# concurrently under pytest-xdist; the group runs serially on one worker.
-pytestmark = pytest.mark.xdist_group("otel-fixed-ports")
-
-
 _MARKER = "- DATADOG TRACER CONFIGURATION - "
 
 # Keys every startup configuration reports, whether or not the corresponding setting is configured.
