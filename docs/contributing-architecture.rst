@@ -347,3 +347,16 @@ LA-8 Public contracts keep their owner
 Do not move public types such as ``Tracer`` or ``Span`` into shared code to satisfy the
 detector. Preserve the public import paths (``ddtrace/trace/__init__.py``) and give other
 products a narrower interface or an event instead.
+
+
+Tracing context storage
+-----------------------
+
+APM, CI Visibility, and LLMObs share native context storage through
+``core.get_current_value``, ``core.set_current_value``, and ``core.reset_current_value``
+with ``ContextVarKey`` members. Each key selects a separate ContextVar; set returns
+a CPython token and reset restores only that variable.
+Storage is silent; products own span selection and activation notifications.
+Integration-local state such as routing, suppression, and request guards retains
+its typed ContextVars in the owning module. The tracing storage API does not
+capture or restore a complete OTel Context.

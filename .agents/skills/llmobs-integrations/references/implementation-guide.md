@@ -338,3 +338,7 @@ emitting turns. Keep audio retention limits separate from timing validity.
 
 See [Nova Sonic](nova-sonic.md) for its turn boundaries, context propagation,
 audio budgets, interruption handling, tool metadata, and cumulative usage rules.
+
+
+For active-span selection, silent storage scopes, and deferred restoration, follow
+the [LLMObs execution-context guide](../../../../ddtrace/llmobs/README.md#execution-context).

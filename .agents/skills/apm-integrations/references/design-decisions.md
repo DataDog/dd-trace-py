@@ -123,3 +123,7 @@ workflow; LLMObs lifecycle and extraction details belong in that skill.
 | `ddtrace/internal/core/events.py` | Event + event_field() primitives |
 | `tests/*/suitespec.yml` | Test environment matrix |
 | `scripts/run-tests` | Test execution interface |
+
+
+Tracing contexts use core current-value functions and ContextVarKey members, with
+separate ContextVars per product. See docs/contributing-architecture.rst.
