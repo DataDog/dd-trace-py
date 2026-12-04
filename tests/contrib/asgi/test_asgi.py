@@ -1263,3 +1263,115 @@ def test_otel_semantics_server_span_attributes():
             assert span.get_metric("server.port") == 8080
 
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+async def test_http_request_avoids_redundant_per_request_work(test_spans):
+    from ddtrace.contrib.internal.asgi import middleware as asgi_middleware
+
+    received_receive = None
+
+    async def app(scope, receive, send):
+        nonlocal received_receive
+        received_receive = receive
+        await _send_complete_http_response(receive, send)
+
+    scope: dict[str, Any] = {
+        **_http_scope(),
+        "headers": [
+            (b"host", b"example.com"),
+            (http_propagation.HTTP_HEADER_TRACE_ID.encode(), b"5678"),
+            (http_propagation.HTTP_HEADER_PARENT_ID.encode(), b"1234"),
+        ],
+        "http_version": "1.1",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+    }
+
+    original_receive = mock.AsyncMock(return_value={"type": "http.request", "body": b""})
+    send = mock.AsyncMock()
+    mw = TraceMiddleware(app)
+
+    scope_header_extractions = 0
+    real_extract_headers = asgi_middleware.extract_headers
+
+    def counting_extract_headers(mapping):
+        nonlocal scope_header_extractions
+        if mapping is scope:
+            scope_header_extractions += 1
+        return real_extract_headers(mapping)
+
+    with (
+        mock.patch.object(
+            asgi_middleware.trace_utils,
+            "activate_distributed_headers",
+            wraps=asgi_middleware.trace_utils.activate_distributed_headers,
+        ) as mock_activate,
+        mock.patch.object(asgi_middleware, "extract_headers", side_effect=counting_extract_headers),
+        mock.patch.object(asgi_middleware.parse, "parse_qs", wraps=asgi_middleware.parse.parse_qs) as mock_parse_qs,
+        mock.patch.object(
+            asgi_middleware,
+            "_extract_versions_from_scope",
+            wraps=asgi_middleware._extract_versions_from_scope,
+        ) as mock_extract_versions,
+        mock.patch.object(mw, "_make_blocked_send", wraps=mw._make_blocked_send) as mock_make_blocked_send,
+    ):
+        await mw(scope, original_receive, send)
+
+    assert mock_activate.call_count == 1
+    assert scope_header_extractions == 1
+    assert mock_parse_qs.call_count == 0
+    assert mock_extract_versions.call_count == 0
+    assert mock_make_blocked_send.call_count == 0
+    assert received_receive is original_receive
+
+    spans = test_spans.pop_traces()
+    assert len(spans) == 1
+    assert len(spans[0]) == 1
+    request_span = spans[0][0]
+    assert request_span.trace_id == 5678
+    assert request_span.parent_id == 1234
+    assert request_span.get_tag("http.url") == "http://example.com/"
+    assert request_span.get_tag("http.version") == "1.1"
+    assert request_span.get_tag("asgi.version") == "3.0"
+    assert request_span.get_tag("asgi.spec_version") == "2.3"
+
+
+@pytest.mark.asyncio
+async def test_nested_subapp_skips_redundant_activation_and_query_parsing(test_spans):
+    from ddtrace.contrib.internal.asgi import middleware as asgi_middleware
+
+    async def app(scope, receive, send):
+        await _send_complete_http_response(receive, send)
+
+    scope = _http_scope()
+    scope["query_string"] = b"foo=bar&baz=1"
+    scope["headers"] = [
+        (b"host", b"example.com"),
+        (http_propagation.HTTP_HEADER_TRACE_ID.encode(), b"9012"),
+        (http_propagation.HTTP_HEADER_PARENT_ID.encode(), b"3456"),
+    ]
+
+    receive = mock.AsyncMock(return_value={"type": "http.request", "body": b""})
+    send = mock.AsyncMock()
+    mw = TraceMiddleware(TraceMiddleware(app))
+
+    with (
+        mock.patch.object(
+            asgi_middleware.trace_utils,
+            "activate_distributed_headers",
+            wraps=asgi_middleware.trace_utils.activate_distributed_headers,
+        ) as mock_activate,
+        mock.patch.object(asgi_middleware.parse, "parse_qs", wraps=asgi_middleware.parse.parse_qs) as mock_parse_qs,
+    ):
+        await mw(scope, receive, send)
+
+    assert mock_activate.call_count == 1
+    assert mock_parse_qs.call_count == 1
+
+    spans = test_spans.pop_traces()
+    assert len(spans) == 1
+    assert len(spans[0]) == 2
+    assert spans[0][0].trace_id == 9012
+    assert spans[0][0].parent_id == 3456
+    assert spans[0][0].get_tag("http.url") == "http://example.com/?foo=bar&baz=1"
+    assert spans[0][1].get_tag("http.url") == "http://example.com/?foo=bar&baz=1"

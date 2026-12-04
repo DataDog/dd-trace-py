@@ -269,7 +269,7 @@ class TraceMiddleware:
                 span_type=SpanTypes.WEB,
                 service=trace_utils.int_service(None, self.integration_config),
                 distributed_headers=headers,
-                activate_distributed_headers=True,
+                activate_distributed_headers=False,
                 scope=scope,
                 integration_config=self.integration_config,
                 is_subapp=is_subapp,
@@ -279,21 +279,22 @@ class TraceMiddleware:
             if self.span_modifier:
                 self.span_modifier(span, scope)
 
-            host_header = None
-            for key, value in extract_headers(scope).items():
-                if key.encode() == b"host":
-                    try:
-                        host_header = value
-                    except UnicodeDecodeError:
-                        log.warning(
-                            "failed to decode host header, host from http headers will not be considered", exc_info=True
-                        )
-                    break
+            host_header = headers.get("host")
             method = scope.get("method")
             server = scope.get("server")
             scheme = scope.get("scheme", "http")
 
-            parsed_query = parse.parse_qs(bytes_to_str(scope.get("query_string", b"")))
+            raw_query = scope.get("query_string")
+            if raw_query:
+                query_string = bytes_to_str(raw_query)
+                parsed_query = (
+                    parse.parse_qs(query_string)
+                    if (query_string and not is_subapp)
+                    else ({} if not is_subapp else None)
+                )
+            else:
+                query_string = raw_query
+                parsed_query = {} if not is_subapp else None
             full_path = scope.get("path", "")
             # Use raw_path for WAF evaluation — scope["path"] may have path
             # traversal sequences resolved (e.g. /waf/../ becomes /) which
@@ -312,9 +313,7 @@ class TraceMiddleware:
             else:
                 url = None
                 raw_url = None
-            query_string = scope.get("query_string")
-            if query_string:
-                query_string = bytes_to_str(query_string)
+            if raw_query:
                 if url:
                     url = f"{url}?{query_string}"
                 if raw_url:
@@ -349,75 +348,85 @@ class TraceMiddleware:
                 query=query_string,
                 request_headers=headers,
                 raw_uri=raw_url if not is_subapp else None,
-                parsed_query=parsed_query if not is_subapp else None,
+                parsed_query=parsed_query,
                 request_body=body,
                 peer_ip=peer_ip,
                 headers_are_case_sensitive=True,
             )
-            tags = _extract_versions_from_scope(scope, self.integration_config)
-            for name, value in tags.items():
-                span._set_attribute(name, value)
+            if http_version := scope.get("http_version"):
+                span._set_attribute(http.VERSION, http_version)
+            if scope_asgi := scope.get("asgi"):
+                if "version" in scope_asgi:
+                    span._set_attribute(ASGI_VERSION, scope_asgi["version"])
+                if "spec_version" in scope_asgi:
+                    span._set_attribute(ASGI_SPEC_VERSION, scope_asgi["spec_version"])
 
-            @wraps(receive)
-            async def wrapped_receive():
-                """
-                Wrapped receive function that instruments websocket message reception.
+            if scope["type"] == "websocket":
 
-                Intercepts websocket receive operations to create ExecutionContexts for:
-                - Message receive timing and metadata
-                - Message type (text/binary)
-                - Message length measurement
-                - Connection close events
+                @wraps(receive)
+                async def wrapped_receive():
+                    """
+                    Wrapped receive function that instruments websocket message reception.
 
-                When websocket instrumentation is enabled, creates ExecutionContexts for:
-                - websocket.receive: For incoming messages
-                - websocket.close: For peer disconnect events
+                    Intercepts websocket receive operations to create ExecutionContexts for:
+                    - Message receive timing and metadata
+                    - Message type (text/binary)
+                    - Message length measurement
+                    - Connection close events
 
-                Note:
-                    - Spans are linked to the handshake span
-                    - Receive spans are finished exactly when the next receive operation starts
-                """
+                    When websocket instrumentation is enabled, creates ExecutionContexts for:
+                    - websocket.receive: For incoming messages
+                    - websocket.close: For peer disconnect events
 
-                if not self.integration_config.trace_asgi_websocket_messages:
-                    return await receive()
+                    Note:
+                        - Spans are linked to the handshake span
+                        - Receive spans are finished exactly when the next receive operation starts
+                    """
 
-                current_receive_span = scope.get("datadog", {}).get("current_receive_span")
+                    if not self.integration_config.trace_asgi_websocket_messages:
+                        return await receive()
 
-                with core.context_with_data(
-                    "asgi.websocket.receive.message",
-                    integration_config=self.integration_config,
-                    span_name="websocket.receive",
-                    service=span.service,
-                    resource=f"websocket {scope.get('path', '')}",
-                    span_type=SpanTypes.WEBSOCKET,
-                    child_of=span if not self.integration_config.websocket_messages_separate_traces else None,
-                    call_trace=False,
-                    activate=True,
-                ) as ctx:
-                    if current_receive_span:
-                        current_receive_span.finish()
-                        scope["datadog"].pop("current_receive_span", None)
+                    current_receive_span = scope.get("datadog", {}).get("current_receive_span")
 
-                    recv_span = span_from_context(ctx)
-                    try:
-                        message = await receive()
+                    with core.context_with_data(
+                        "asgi.websocket.receive.message",
+                        integration_config=self.integration_config,
+                        span_name="websocket.receive",
+                        service=span.service,
+                        resource=f"websocket {scope.get('path', '')}",
+                        span_type=SpanTypes.WEBSOCKET,
+                        child_of=span if not self.integration_config.websocket_messages_separate_traces else None,
+                        call_trace=False,
+                        activate=True,
+                    ) as ctx:
+                        if current_receive_span:
+                            current_receive_span.finish()
+                            scope["datadog"].pop("current_receive_span", None)
 
-                        if scope["type"] == "websocket" and message["type"] == "websocket.receive":
-                            self._handle_websocket_receive_message(ctx, scope, message, recv_span, span)
+                        recv_span = span_from_context(ctx)
+                        try:
+                            message = await receive()
 
-                        elif message["type"] == "websocket.disconnect":
-                            self._handle_websocket_disconnect_message(scope, message, span)
+                            if scope["type"] == "websocket" and message["type"] == "websocket.receive":
+                                self._handle_websocket_receive_message(ctx, scope, message, recv_span, span)
 
-                        return message
-                    except Exception:
-                        recv_span.set_exc_info(*sys.exc_info())
-                        recv_span.finish()
-                        raise
-                    finally:
-                        # Ensure the recv_span is finished if it wasn't stored in scope
-                        # handles cases where the message type is not websocket.receive or websocket.disconnect
-                        if "datadog" not in scope or "current_receive_span" not in scope["datadog"]:
+                            elif message["type"] == "websocket.disconnect":
+                                self._handle_websocket_disconnect_message(scope, message, span)
+
+                            return message
+                        except Exception:
+                            recv_span.set_exc_info(*sys.exc_info())
                             recv_span.finish()
+                            raise
+                        finally:
+                            # Ensure the recv_span is finished if it wasn't stored in scope
+                            # handles cases where the message type is not websocket.receive or websocket.disconnect
+                            if "datadog" not in scope or "current_receive_span" not in scope["datadog"]:
+                                recv_span.finish()
+
+                wrapped_recv = wrapped_receive
+            else:
+                wrapped_recv = receive
 
             @wraps(send)
             async def wrapped_send(message: Mapping[str, Any]):
@@ -495,34 +504,6 @@ class TraceMiddleware:
                         # traceback and exception message is available
                         _finish_request_span(scope, span)
 
-            async def wrapped_blocked_send(message: Mapping[str, Any]):
-                result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-                    "asgi.block.started", (ctx, url)
-                ).status_headers_content
-                if result:
-                    status, headers, content = result.value
-                else:
-                    status, headers, content = 403, [], b""
-                if span and message.get("type") == "http.response.start":
-                    message["headers"] = headers
-                    message["status"] = int(status)
-                    core.dispatch("asgi.finalize_response", (None, headers))
-                elif message.get("type") == "http.response.body":
-                    message["body"] = (
-                        content if isinstance(content, bytes) else content.encode("utf-8", errors="ignore")
-                    )
-                    message["more_body"] = False
-                    core.dispatch("asgi.finalize_response", (content, None))
-                try:
-                    return await send(message)
-                finally:
-                    trace_utils.set_http_meta(
-                        span, self.integration_config, status_code=status, response_headers=dict(headers)
-                    )
-                    if message.get("type") == "http.response.body" and span.error == 0:
-                        _finish_request_span(scope, span)
-
-            wrapped_recv = wrapped_receive if scope["type"] == "websocket" else receive
             try:
                 if not is_subapp:
                     core.dispatch("asgi.start_request", ("asgi",))
@@ -530,7 +511,7 @@ class TraceMiddleware:
                 return await self.app(scope, wrapped_recv, wrapped_send)
             except BlockingException as e:
                 set_blocked(e.args[0])
-                return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
+                return await _blocked_asgi_app(scope, receive, self._make_blocked_send(ctx, scope, span, url, send))
             except Exception as exc:
                 (exc_type, exc_val, exc_tb) = sys.exc_info()
                 span.set_exc_info(exc_type, exc_val, exc_tb)
@@ -540,7 +521,7 @@ class TraceMiddleware:
                 # managing python 3.11+ BaseExceptionGroup with compatible code for 3.10 and below
                 if exc := find_exception(exception, BlockingException):
                     set_blocked(exc.args[0])
-                    return await _blocked_asgi_app(scope, receive, wrapped_blocked_send)
+                    return await _blocked_asgi_app(scope, receive, self._make_blocked_send(ctx, scope, span, url, send))
                 span.set_exc_info(*sys.exc_info())
                 raise
             finally:
@@ -564,6 +545,41 @@ class TraceMiddleware:
                 # Safety mechanism: finish any remaining receive spans to ensure no spans are unfinished
                 if scope["type"] == "websocket" and "datadog" in scope:
                     _cleanup_previous_receive(scope)
+
+    def _make_blocked_send(
+        self,
+        ctx: core.ExecutionContext,
+        scope: Mapping[str, Any],
+        span: Span,
+        url: Optional[str],
+        send: Callable,
+    ) -> Callable:
+        async def wrapped_blocked_send(message: Mapping[str, Any]):
+            result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
+                "asgi.block.started", (ctx, url)
+            ).status_headers_content
+            if result:
+                status, headers, content = result.value
+            else:
+                status, headers, content = 403, [], b""
+            if span and message.get("type") == "http.response.start":
+                message["headers"] = headers
+                message["status"] = int(status)
+                core.dispatch("asgi.finalize_response", (None, headers))
+            elif message.get("type") == "http.response.body":
+                message["body"] = content if isinstance(content, bytes) else content.encode("utf-8", errors="ignore")
+                message["more_body"] = False
+                core.dispatch("asgi.finalize_response", (content, None))
+            try:
+                return await send(message)
+            finally:
+                trace_utils.set_http_meta(
+                    span, self.integration_config, status_code=status, response_headers=dict(headers)
+                )
+                if message.get("type") == "http.response.body" and span.error == 0:
+                    _finish_request_span(scope, span)
+
+        return wrapped_blocked_send
 
     def _handle_websocket_send_message(self, scope: Mapping[str, Any], message: Mapping[str, Any], request_span: Span):
         current_receive_span = scope.get("datadog", {}).get("current_receive_span")
