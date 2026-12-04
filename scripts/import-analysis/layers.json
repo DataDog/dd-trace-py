@@ -93,6 +93,11 @@
         "from_zone": "contrib",
         "to_zone": "product:tracing",
         "//": "contrib/* are tracer integrations; they attach to the Tracer/Pin/Span API by design"
+      },
+      {
+        "from_zone": "product:llmobs",
+        "to_zone": "product:openfeature",
+        "//": "LLM Observability evaluates its own __llmobs__.* flags (managed prompts, model A/B) with the Datadog OpenFeature provider on private domains, including when LLMObs.enable() runs without ddtrace-run, where the openfeature product is never loaded. openfeature never depends on llmobs, so the edge is one-way."
       }
     ]
   }

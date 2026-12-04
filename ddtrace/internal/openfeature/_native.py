@@ -73,7 +73,10 @@ def process_ffe_configuration(config: Any) -> bool:
                 )
         # Notifies registered providers as part of setting the snapshot; see
         # ddtrace.internal.openfeature._config for why the registry lives there.
-        _set_ffe_config(_FfeSnapshot(native_config, observe_full_evaluation_data, identity))
+        raw_flags = config.get("flags") if isinstance(config, dict) else None
+        if not isinstance(raw_flags, dict):
+            raw_flags = {}
+        _set_ffe_config(_FfeSnapshot(native_config, observe_full_evaluation_data, identity, raw_flags))
         return True
     except ValueError as e:
         log.debug(

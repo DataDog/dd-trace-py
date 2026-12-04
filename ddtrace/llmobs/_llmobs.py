@@ -32,6 +32,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.ext import git
 from ddtrace.ext import http
 from ddtrace.ext import net
+from ddtrace.ext import user
 from ddtrace.internal import atexit
 from ddtrace.internal import core
 from ddtrace.internal import forksafe
@@ -124,6 +125,7 @@ from ddtrace.llmobs._constants import PROPAGATED_SESSION_ID_KEY
 from ddtrace.llmobs._constants import ROOT_PARENT_ID
 from ddtrace.llmobs._constants import SESSION_ID
 from ddtrace.llmobs._constants import SPAN_START_WHILE_DISABLED_WARNING
+from ddtrace.llmobs._constants import SUBJECT_IDENTIFIER_TAG
 from ddtrace.llmobs._constants import SUPPORTED_LLMOBS_INTEGRATIONS
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_NAME
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_PROVIDER
@@ -169,6 +171,7 @@ from ddtrace.llmobs._integration_api import register_llmobs_service
 from ddtrace.llmobs._integrations.agent_manifest import build_manual_agent_manifest
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime import on_bidirectional_stream
 from ddtrace.llmobs._integrations.elevenlabs import create_conversation_state
+from ddtrace.llmobs._model_ab import resolve as model_ab_resolve
 from ddtrace.llmobs._processor import LLMObsProcessor
 from ddtrace.llmobs._prompt_optimization import PromptOptimization
 from ddtrace.llmobs._prompt_optimization import validate_dataset
@@ -251,6 +254,14 @@ from ddtrace.version import __version__
 
 
 log = get_logger(__name__)
+
+
+def start_model_ab() -> None:
+    try:
+        model_ab_resolve.start()
+    except Exception:
+        log.debug("model A/B: failed to start the Feature Flags provider", exc_info=True)
+
 
 _F = TypeVar("_F", bound=Callable[..., None])
 
@@ -963,6 +974,12 @@ class LLMObs(Service):
         config = llmobs_data.get(LLMOBS_STRUCT.CONFIG)
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
+        # Read at finish: set_user writes usr.id on the local root, often after this span started.
+        user_id = (span._local_root or span).get_tag(user.ID)
+        if user_id:
+            llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
+            # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
+            llmobs_data.setdefault(LLMOBS_STRUCT.TAGS, {}).setdefault(SUBJECT_IDENTIFIER_TAG, user_id)
         if export_mode == LLMObsExportMode.APM_AGENTLESS:
             # APM agentless ingestion treats dots in tag keys as nested-path separators;
             # replace them with underscores before encoding.
@@ -1028,6 +1045,9 @@ class LLMObs(Service):
         session_id = get_llmobs_session_id(span)
         if session_id:
             llmobs_span_event["session_id"] = session_id
+        usr = llmobs_data.get(LLMOBS_STRUCT.USR)
+        if usr:
+            llmobs_span_event["usr"] = usr
         span_links = get_llmobs_span_links(span) or []
         if span_links:
             llmobs_span_event["span_links"] = span_links
@@ -1274,6 +1294,10 @@ class LLMObs(Service):
                 sampling_resolver=cls._instance._sampling_resolver,
             )
             cls._instance.start()
+            # Automatic enables run in ddtrace-run's preload, before module cloning, or on the Remote Config
+            # thread; neither may import openfeature. The product's post_preload starts it under ddtrace-run.
+            if not _auto:
+                start_model_ab()
             LLM_SUBSCRIBERS.register()
 
             core.on("aws_sdk_bedrock_runtime.bidirectional_stream", cls._instance._on_bidirectional_stream)
@@ -2127,6 +2151,12 @@ class LLMObs(Service):
         telemetry_writer.product_activated(TELEMETRY_APM_PRODUCT.LLMOBS, False)
 
         log.debug("%s disabled", cls.__name__)
+
+    @classmethod
+    def _start_model_ab(cls) -> None:
+        """Start model A/B's Feature Flags provider if LLMObs is enabled. Called from the product's post_preload."""
+        if cls.enabled:
+            start_model_ab()
 
     @classmethod
     @_serialized

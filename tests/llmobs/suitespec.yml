@@ -294,6 +294,10 @@ suites:
     paths:
       - '@bootstrap'
       - '@llmobs'
+      # The model A/B tests drive the real feature-flag provider and the real openai patch point,
+      # so a change to either must re-run this suite.
+      - '@openfeature'
+      - '@openai'
       - tests/llmobs/*
       - tests/cassettes/anthropic/*
       - tests/cassettes/azure_openai/*

@@ -1,0 +1,89 @@
+"""Apply a model A/B assignment to an outgoing request and record it on the span."""
+
+from typing import Any
+from typing import Optional
+
+from ddtrace import config
+from ddtrace.ext import SpanTypes
+from ddtrace.internal.logger import get_logger
+from ddtrace.llmobs._model_ab import eligibility
+from ddtrace.llmobs._model_ab import resolve
+from ddtrace.llmobs._model_ab.resolve import Assignment
+from ddtrace.llmobs._span import _LLMObsSpan
+from ddtrace.llmobs._utils import _annotate_llmobs_span_data
+from ddtrace.llmobs._utils import _get_nearest_llmobs_ancestor
+from ddtrace.llmobs._utils import get_llmobs_ml_app
+
+
+log = get_logger(__name__)
+
+# The model the application itself asked for, written on every span whose call is eligible for model
+# A/B, whether or not an experiment is running. The UI reads it to tell which ML apps can run one.
+TAG_BASE_MODEL = "_dd.ab_base_model"
+
+# Why the assigned model could not be used and the call fell back to the original one.
+TAG_ERROR = "_dd.ab_error"
+
+# Every tag this module writes. Tests assert against this tuple rather than string literals, so a
+# rename cannot leave a negative assertion silently matching nothing.
+MODEL_AB_TAGS = (TAG_BASE_MODEL, TAG_ERROR)
+
+# Per-trace assignment cache, held on the LLMObs root span so it lives exactly as long as the trace.
+_ASSIGNMENTS_CTX_KEY = "_ml_obs.model_ab.assignments"
+
+
+def apply_assignment(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Optional[Assignment]:
+    """Swap ``kwargs["model"]`` for the assigned variant.
+
+    Tags an eligible LLM span with the model the application asked for, so the UI can offer the
+    one-click experience. Only the LLM span is tagged, as model_name and model_provider are.
+
+    Mutates ``kwargs`` in place; the caller passes that same dict to the provider. Returns the
+    assignment that was applied, or None if the request was left untouched.
+
+    Never raises: a failure here must not break the application's LLM call.
+    """
+    try:
+        if not config._llmobs_model_ab_enabled or span.span_type != SpanTypes.LLM:
+            return None
+        result = eligibility.check_eligibility(span, kwargs)
+        if not result.eligible:
+            log.debug("model A/B: call is not eligible: %s", result.reason)
+            return None
+        _annotate_llmobs_span_data(span, tags={TAG_BASE_MODEL: kwargs["model"]})
+        assignment = _assignment_for_trace(span, kwargs["model"])
+        if assignment is None:
+            return None
+        kwargs["model"] = assignment.model
+        return assignment
+    except Exception:
+        log.debug("model A/B: failed to apply an assignment", exc_info=True)
+        return None
+
+
+def _assignment_for_trace(span: _LLMObsSpan, model: str) -> Optional[Assignment]:
+    """Resolve once per LLMObs trace and (ml_app, model), so a flag change never reassigns a running trace.
+
+    Held on the topmost LLMObs span, not the APM local root: one web request can run many LLMObs
+    traces for different subjects, and they must not share an assignment.
+    """
+    root = span
+    while (parent := _get_nearest_llmobs_ancestor(root)) is not None:
+        root = parent
+    cache: Optional[dict[tuple[Optional[str], str], Optional[Assignment]]] = root._get_ctx_item(_ASSIGNMENTS_CTX_KEY)
+    if cache is None:
+        cache = {}
+        root._set_ctx_item(_ASSIGNMENTS_CTX_KEY, cache)
+    key = (get_llmobs_ml_app(span), model)
+    if key not in cache:
+        try:
+            cache[key] = resolve.resolve_assignment(span, model)
+        except Exception:
+            log.debug("model A/B: flag evaluation raised", exc_info=True)
+            cache[key] = None
+    return cache[key]
+
+
+def tag_assignment_error(span: _LLMObsSpan, reason: str) -> None:
+    """Record that the assigned model could not be used, so the call fell back to the original one."""
+    _annotate_llmobs_span_data(span, tags={TAG_ERROR: reason})
