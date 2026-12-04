@@ -76,6 +76,7 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
         """,
     )
 
+    (tmp_path / "pkg" / "latin.py").write_bytes(b'# -*- coding: latin-1 -*-\nimport re\nre.compile("\xe9t\xe9+")\n')
     assert _collect(tmp_path) == sorted(
         [
             (r"[a-z]+\d", re.I | re.M, "finditer"),
@@ -96,6 +97,7 @@ def test_resolves_patterns_built_from_constants(tmp_path: pathlib.Path) -> None:
             ("z+", 0, "finditer"),
             ("s+", 0, "finditer"),
             ("hd+", 0, "search"),
+            ("\xe9t\xe9+", 0, "finditer"),
         ]
     )
 
@@ -289,8 +291,20 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         JOINED_ELSEWHERE = re.compile("|".join(HANDED_ON))
         OVERFLOW = re.compile(b"%c" % 256)
         WIDE = re.compile("%0100000d" % 1)
-        STAR = re.compile("%*d" % (100000, 1))
+        STAR = re.compile("%*d" % (2000, 1))
         ATTRIBUTE_FIELD = re.compile("{0.real}+".format(5))
+        WIDE_FORMAT = re.compile("{:01000}".format(1))
+        NESTED_FIELD = re.compile("{:{}}".format(1, "0999"))
+        G1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        G2 = "{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}".format(G1)
+        G3 = G2 + G2 + G2 + G2 + G2 + G2 + G2 + G2 + G2 + G2 + G2 + G2 + G2 + G2 + G2 + G2
+        LONG = re.compile(G3)
+        ADDED = re.compile(G3 + G3)
+        FORMATTED_LARGE = re.compile("{0}{0}{0}{0}".format(G2))
+        JOINED_LARGE = re.compile("".join([G3, G3]))
+        LISTED_LARGE = [re.compile(p) for p in (G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2)]
+        Q = ("", "", "", "", "", "", "", "", "", "")
+        STEPS = re.compile("".join(["".join(["".join(["".join(["" for a in Q]) for b in Q]) for c in Q]) for d in Q]))
         GENERATED = re.compile("(%s)+$" % (p for p in ["f"]))
         FORMATTED_GENERATOR = re.compile("({})+$".format(p for p in ["g"]))
         FILTERED = [re.fullmatch(p, "v") for p in ("fi+",) if p]
@@ -307,6 +321,8 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         KEYWORD_POSITIONED = re.compile("kp+")
         KEYWORD_POSITIONED.match("x", pos=1)
         KEPT_MATCH = re.compile("km+").match
+        MAPPED_ROWS = re.compile("mr+")
+        filter(MAPPED_ROWS.match, *ROWS)
         TWICE = [re.compile(p) for p in ("tw+",) for p in ("tx+",)]
         for WHILE in ("wh+",):
             while not re.fullmatch(WHILE, "x"):
@@ -388,7 +404,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 59
+    assert len(lines) == 68
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
@@ -602,7 +618,7 @@ def test_main_fails_only_on_superlinear_regexes(tmp_path: pathlib.Path, capsys: 
 def test_errors_of_the_check_are_reported_and_never_fail(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    source = 'import re\n\nre.search("a+", "")\nre.compile("b+")\nre.sub(r"\\s+$", "", "")\n'
+    source = 'import re\n\nre.search("a+", "")\nre.compile("b+")\nre.sub(r"\\s+$", "", "")\nre.search("(?<=a+)b", "")\n'
     _write(tmp_path, "pkg/calls.py", source)
     (tmp_path / "pkg" / "folder.py").mkdir()
     analyze = _MODULE.analyze
@@ -615,6 +631,15 @@ def test_errors_of_the_check_are_reported_and_never_fail(
     assert "pkg/calls.py:4: internal error (KeyError: 'x'), not checked" in errors
     assert "pkg/calls.py:5: polynomial" in errors
     assert "pkg/folder.py: internal error (IsADirectoryError" in errors
+    assert "pkg/calls.py:6: does not compile on Python" in errors
+
+    monkeypatch.setattr(_MODULE, "analyze", lambda regex: 1 / 0)
+    assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
+    capsys.readouterr()
+
+    monkeypatch.setattr(_MODULE._Module, "values", lambda self, node: int([]))
+    assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
+    assert "pkg/calls.py:3: internal error (TypeError" in capsys.readouterr().err
 
     monkeypatch.setattr(_MODULE, "_collect_module", lambda tree, path: 1 / 0)
     assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
@@ -623,3 +648,11 @@ def test_errors_of_the_check_are_reported_and_never_fail(
     monkeypatch.setattr(_MODULE, "collect_regexes", lambda root, paths: 1 / 0)
     assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
     assert "stopped on an internal error" in capsys.readouterr().err
+
+
+def test_stops_and_passes_at_its_time_limit(tmp_path: pathlib.Path) -> None:
+    _write(tmp_path, "pkg/slow.py", 'import re\n\nre.sub(r"\\s+$", "", "")\n')
+    command = [sys.executable, str(_SCRIPT_PATH), "--root", str(tmp_path), "--time-limit", "0", "pkg"]
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 0
+    assert "reached its time limit of 0 s and passes" in result.stderr

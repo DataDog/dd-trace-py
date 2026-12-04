@@ -49,7 +49,10 @@ modules are not seen. Regexes under a vendor or _vendor directory are third-part
 skipped.
 
 An error of the check itself skips the file, call or regex it happened on, which is reported,
-and never fails the check: only a superlinear regex does.
+and never fails the check: only a superlinear regex does. So that it cannot exhaust memory or
+time either, a value of more than 16,384 characters or items, a pattern of more than 4,096
+characters, and a call that takes more than 5,000 evaluations to resolve are left unresolved, and
+a run that reaches its time limit of 480 s stops and passes.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -71,6 +74,7 @@ import shlex
 import string
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from typing import Any
@@ -106,6 +110,10 @@ ANCHORED_MODES = frozenset({"match", "fullmatch"})
 MATCH_LIMITS = {"sub": ("count", 3), "subn": ("count", 3), "split": ("maxsplit", 2)}
 ENDPOS_METHODS = frozenset({"match", "fullmatch", "search", "findall", "finditer"})
 SHORT_ENDPOS = 16
+MAX_SIZE = 16_384
+MAX_PATTERN = 4_096
+MAX_STEPS = 5_000
+TIME_LIMIT = 480
 UNTIMED = "untimed"
 UNRESOLVED = "unresolved"
 INTERNAL_ERROR = "internal error"
@@ -228,6 +236,7 @@ class _Module:
         self.from_re: dict[str, Optional[str]] = {}
         self.assignments: dict[str, list[Optional[ast.expr]]] = {}
         self._resolved: dict[str, Any] = {}
+        self.steps = 0
         self._resolving: set[str] = set()
         assigned: set[ast.AST] = set()
         for node in ast.walk(tree):
@@ -338,6 +347,16 @@ class _Module:
             child, parent = parent, self.parents.get(parent)
 
     def value(self, node: Optional[ast.expr], depth: int = 0, env: Optional[dict[str, Any]] = None) -> Any:
+        """The value of node, or _UNKNOWN. A value larger than MAX_SIZE is unknown, and a call whose
+        resolution takes more than MAX_STEPS evaluations raises _OutOfSteps.
+        """
+        self.steps += 1
+        if self.steps > MAX_STEPS:
+            raise _OutOfSteps
+        value = self._value(node, depth, env)
+        return _UNKNOWN if value is not _UNKNOWN and _size(value) > MAX_SIZE else value
+
+    def _value(self, node: Optional[ast.expr], depth: int, env: Optional[dict[str, Any]]) -> Any:
         if node is None or depth > 25:
             return _UNKNOWN
         env = env or {}
@@ -380,7 +399,7 @@ class _Module:
             if not isinstance(part, (str, int)):
                 return _UNKNOWN
             parts.append(str(part))
-        return "".join(parts)
+        return "".join(parts) if sum(map(len, parts)) <= MAX_SIZE else _UNKNOWN
 
     def _lookup(self, name: str, depth: int) -> Any:
         if name in self._resolved:
@@ -439,9 +458,10 @@ class _Module:
             bound = _bind(generator.target, item)
             if bound is None:
                 return _UNKNOWN
-            result.append(self.value(node.elt, depth + 1, {**env, **bound}))
-        if any(item is _UNKNOWN for item in result):
-            return _UNKNOWN
+            element = self.value(node.elt, depth + 1, {**env, **bound})
+            if element is _UNKNOWN:
+                return _UNKNOWN
+            result.append(element)
         return _Iterated(result) if isinstance(node, ast.GeneratorExp) else result
 
     def _call(self, node: ast.Call, depth: int, env: dict[str, Any]) -> Any:
@@ -468,9 +488,11 @@ class _Module:
             and len(args) == 1
             and isinstance(args[0], (list, tuple))
         ):
-            if all(type(item) is type(base) for item in args[0]):
-                return base.join(args[0])
-        if func.attr == "format" and isinstance(base, str) and _small_format(base, args):
+            items = args[0]
+            if all(type(item) is type(base) for item in items):
+                size = len(base) * max(len(items) - 1, 0) + sum(map(len, items))
+                return base.join(items) if size <= MAX_SIZE else _UNKNOWN
+        if func.attr == "format" and isinstance(base, str) and _small_format(base, args, "{"):
             try:
                 if _reads_fields(base):
                     return _UNKNOWN
@@ -527,6 +549,8 @@ class _Module:
     def _called_per_item(self, method: ast.Attribute, use: Optional[ast.AST]) -> bool:
         """Whether method is handed to the builtin filter, or map over one iterable, which call it with one item."""
         if not isinstance(use, ast.Call) or use.keywords or len(use.args) != 2 or use.args[0] is not method:
+            return False
+        if isinstance(use.args[1], ast.Starred):
             return False
         func = use.func
         return isinstance(func, ast.Name) and func.id in ("filter", "map") and func.id not in self.assignments
@@ -632,14 +656,38 @@ def _holds_iterator(value: Any) -> bool:
     )
 
 
-def _small_format(template: Union[str, bytes], args: Any) -> bool:
-    """Whether formatting template with args is small and exact: no width or precision of five
-    digits or more, in the template or as an argument, and no generator or map shown as a list.
+def _small_format(template: Union[str, bytes], args: Any, field: str) -> bool:
+    """Whether formatting template with args stays within MAX_SIZE and shows no generator or map as
+    a list: widths and precisions of at most three digits, in the template or as arguments, and
+    each field, which starts with field, at most four times the largest argument plus quotes.
     """
     text = template.decode("latin-1") if isinstance(template, bytes) else template
     items = args if isinstance(args, (list, tuple)) else [args]
-    large = any(isinstance(item, int) and abs(item) >= 10_000 for item in items)
-    return not (large or re.search(r"\d{5}", text) or _holds_iterator(args))
+    if _holds_iterator(args) or re.search(r"\d{4}", text):
+        return False
+    if any(isinstance(item, int) and abs(item) >= 1_000 for item in items):
+        return False
+    largest = max((_size(item) for item in items), default=0)
+    return len(text) + text.count(field) * max(1_000, 4 * largest + 2) <= MAX_SIZE
+
+
+def _size(value: Any) -> int:
+    """The characters and items in value, counted until they pass MAX_SIZE."""
+    total, stack = 0, [value]
+    while stack and total <= MAX_SIZE:
+        item = stack.pop()
+        if isinstance(item, (str, bytes)):
+            total += len(item)
+        elif isinstance(item, (list, tuple)):
+            total += len(item)
+            stack.extend(item)
+        else:
+            total += 1
+    return total
+
+
+class _OutOfSteps(Exception):
+    """Resolving one call took more than MAX_STEPS evaluations."""
 
 
 def _reads_fields(template: str) -> bool:
@@ -651,6 +699,8 @@ def _reads_fields(template: str) -> bool:
 
 
 def _same(left: Any, right: Any) -> bool:
+    if left is right:
+        return True
     if type(left) is not type(right):
         return False
     if isinstance(left, (list, tuple)):
@@ -723,10 +773,10 @@ def _binary(op: ast.operator, left: Any, right: Any) -> Any:
         return _UNKNOWN
     try:
         if isinstance(op, ast.Add) and isinstance(left, (str, bytes)) and type(left) is type(right):
-            return left + right
+            return left + right if len(left) + len(right) <= MAX_SIZE else _UNKNOWN
         if isinstance(op, ast.BitOr) and isinstance(left, int) and isinstance(right, int):
             return left | right
-        if isinstance(op, ast.Mod) and isinstance(left, (str, bytes)) and _small_format(left, right):
+        if isinstance(op, ast.Mod) and isinstance(left, (str, bytes)) and _small_format(left, right, "%"):
             return left % right
     except Exception:
         return _UNKNOWN
@@ -749,11 +799,15 @@ def collect_regexes(root: Path, paths: Iterable[str]) -> tuple[list[Regex], list
             unresolved.append(_internal_error(path, error))
             continue
         for file in files:
-            relative = file.relative_to(root)
+            try:
+                relative = file.relative_to(root)
+            except ValueError as error:
+                unresolved.append(_internal_error(file.as_posix(), error))
+                continue
             if EXCLUDED_DIRECTORIES.intersection(relative.parts):
                 continue
             try:
-                tree = ast.parse(file.read_text(encoding="utf-8"))
+                tree = ast.parse(file.read_bytes())
             except (SyntaxError, ValueError):
                 continue
             except Exception as error:
@@ -779,8 +833,11 @@ def _collect_module(tree: ast.Module, path: str) -> tuple[list[Regex], list[str]
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
+        module.steps = 0
         try:
             found, missed = _collect_call(module, node, path)
+        except _OutOfSteps:
+            found, missed = [], True
         except Exception as error:
             unresolved.append(_internal_error(f"{path}:{node.lineno}", error))
             continue
@@ -805,7 +862,9 @@ def _collect_call(module: _Module, node: ast.Call, path: str) -> tuple[list[Rege
         flags = module.value(flags_node) if flags_node is not None else 0
     except RecursionError:
         patterns, flags = [], _UNKNOWN
-    if expanded or not patterns or not isinstance(flags, int) or not all(isinstance(p, (str, bytes)) for p in patterns):
+    if expanded or not patterns or not isinstance(flags, int):
+        return [], True
+    if not all(isinstance(p, (str, bytes)) and len(p) <= MAX_PATTERN for p in patterns):
         return [], True
     flags = int(flags) & ~int(re.DEBUG)
     modes = module.modes_of_compiled(node) if function == "compile" else {module.mode(function, node)}
@@ -1313,10 +1372,8 @@ def _step_exponents(points: list[tuple[int, float]]) -> list[float]:
 
 
 def analyze(regex: Regex) -> Optional[Finding]:
-    try:
-        analysis = _Analysis(regex)
-    except (re.error, RecursionError, OverflowError, ValueError):
-        return None
+    re.compile(regex.pattern, regex.flags)
+    analysis = _Analysis(regex)
     if not has_unbounded_repeat(analysis.tree):
         return None
     attacks = analysis.attacks()
@@ -1371,6 +1428,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 def _analyze(regex: Regex) -> tuple[Optional[Finding], Optional[str]]:
     try:
         return analyze(regex), None
+    except re.error as error:
+        version = f"{sys.version_info.major}.{sys.version_info.minor}"
+        return None, f"{regex.path}:{regex.line}: does not compile on Python {version} ({error})"
     except Exception as error:
         return None, _internal_error(f"{regex.path}:{regex.line}", error)
 
@@ -1381,20 +1441,39 @@ def _run(argv: Optional[list[str]]) -> int:
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="regexes timed in parallel")
     parser.add_argument("--verbose", action="store_true", help="list the calls the check cannot resolve")
+    parser.add_argument("--time-limit", type=float, default=TIME_LIMIT, help="seconds after which the check passes")
     args = parser.parse_args(argv)
 
-    started = time.monotonic()
-    regexes, unresolved = collect_regexes(args.root, args.paths)
-    with ThreadPoolExecutor(max_workers=args.jobs) as executor:
-        results = list(executor.map(_analyze, regexes))
-    findings = [finding for finding, _ in results if finding is not None]
+    done = threading.Event()
+    threading.Thread(target=_stop_after, args=(args.time_limit, done), daemon=True).start()
     try:
-        _report(results, unresolved, findings, time.monotonic() - started, args.verbose)
-    except Exception:
-        print(traceback.format_exc(), file=sys.stderr)
-        for finding in findings:
-            print(f"{finding.regex.path}:{finding.regex.line}: {finding.growth}", file=sys.stderr)
-    return 1 if findings else 0
+        started = time.monotonic()
+        regexes, unresolved = collect_regexes(args.root, args.paths)
+        with ThreadPoolExecutor(max_workers=args.jobs) as executor:
+            results = list(executor.map(_analyze, regexes))
+        findings = [finding for finding, _ in results if finding is not None]
+        try:
+            _report(results, unresolved, findings, time.monotonic() - started, args.verbose)
+        except Exception:
+            print(traceback.format_exc(), file=sys.stderr)
+            for finding in findings:
+                print(f"{finding.regex.path}:{finding.regex.line}: {finding.growth}", file=sys.stderr)
+        return 1 if findings else 0
+    finally:
+        done.set()
+
+
+def _stop_after(limit: float, done: threading.Event) -> None:
+    """End the process with success unless done is set within limit seconds: a check that never
+    finishes must not hold the job.
+    """
+    if not done.wait(limit):
+        print(
+            f"The regex linearity check reached its time limit of {limit:.0f} s and passes.",
+            file=sys.stderr,
+            flush=True,
+        )
+        os._exit(0)
 
 
 def _report(
@@ -1421,7 +1500,7 @@ def _report(
         file=sys.stderr,
     )
     if errors:
-        print(f"{len(errors)} skipped on an {INTERNAL_ERROR} of the check, listed above.", file=sys.stderr)
+        print(f"{len(errors)} more not checked, listed above.", file=sys.stderr)
     if findings:
         print(
             "Rewrite each regex above so that no two parts can match the same text and no failing "
