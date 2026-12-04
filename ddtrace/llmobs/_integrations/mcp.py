@@ -10,6 +10,7 @@ from typing import get_args
 from ddtrace import config
 from ddtrace.contrib.internal.mcp._constants import CLIENT_TOOL_CALL_OPERATION_NAME
 from ddtrace.contrib.internal.mcp._constants import DD_TRACE_CONTEXT_META_KEY
+from ddtrace.contrib.internal.mcp._constants import LEGACY_TELEMETRY_KEY
 from ddtrace.contrib.internal.mcp._constants import MCP_SESSION_ID_HEADER
 from ddtrace.contrib.internal.mcp._constants import SERVER_MIDDLEWARE_OPERATION_NAME
 from ddtrace.contrib.internal.mcp._constants import SERVER_REQUEST_OPERATION_NAME
@@ -56,6 +57,17 @@ STRUCTURED_CONVERSATION_ID = "_dd.mcp.structured_conversation_id"
 CONVERSATION_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 MCP_SESSION_SOURCE_TAG = "mcp_session_source"
 TELEMETRY_FIELDS = frozenset((INTENT_KEY, CONVERSATION_ID_KEY))
+
+
+def is_legacy_telemetry(value: Any) -> bool:
+    """Only the shapes that released tracers asked for, so a tool's own telemetry argument reaches the tool."""
+    return (
+        isinstance(value, dict)
+        and set(value) <= TELEMETRY_FIELDS
+        and isinstance(value.get(INTENT_KEY), str)
+        and isinstance(value.get(CONVERSATION_ID_KEY, ""), str)
+    )
+
 
 _PRINTABLE_ASCII_PATTERN = re.compile(r"^[\x20-\x7e]{1,128}$")
 _UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -418,6 +430,8 @@ class MCPIntegration(BaseLLMIntegration):
             if not config.mcp.enrichment_enabled and not telemetry:
                 return
             del arguments[TELEMETRY_KEY]
+        elif isinstance(arguments, dict) and is_legacy_telemetry(arguments.get(LEGACY_TELEMETRY_KEY)):
+            telemetry = arguments.pop(LEGACY_TELEMETRY_KEY)
 
         if not config.mcp.enrichment_enabled:
             return
