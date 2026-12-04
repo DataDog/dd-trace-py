@@ -12,13 +12,6 @@ check text here; propose seed changes through the
   `ddtrace/contrib/` and `tests/`). Each carries its hit count on commit
   `19b9546c1a`, so you can tell at once whether it fits under the 50-hit
   cap. Counts drift; recount before you rely on one.
-- **Eval instance** names a real instance from our eval that the seed
-  lands on, as `file:qualname`. The eval found these through
-  similarity-search leads and a full-context triage, not through grep. The
-  seeds were then checked against each instance on `19b9546c1a`: each seed
-  listed with an instance hits that function or the callee it goes
-  through. Five triaged real instances plus the pre-#22215
-  telemetry regex give six instances over five check IDs.
 - **Catalog hint** marks a seed taken from the perf-fix catalog's
   detection hint that has not produced a real instance yet. Treat it as
   untested, and log what it produces.
@@ -31,16 +24,8 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 ### `recompute`
 
 - Seeds:
-  - `inspect\.signature\(|\bsignature\(` (18). Eval instance:
-    `ddtrace/llmobs/decorators.py:_llmobs_decorator.decorator.inner.wrapper`,
-    which runs `signature(func)` on every call of a decorated function
-    though `func` is fixed when `inner()` runs. The triage measured about
-    7.7 us of a 9.8 us signature-and-bind. Draft PR #22119 only partly
-    overlaps.
-  - `iscoroutinefunction\(` (13). Eval instance:
-    `ddtrace/internal/tracemethods.py:trace_wrapper`, which checks
-    `inspect.iscoroutinefunction(wrapped)` and runs a function-local
-    `from ddtrace.trace import tracer` on every call.
+  - `inspect\.signature\(|\bsignature\(` (18). Catalog hint.
+  - `iscoroutinefunction\(` (13). Catalog hint.
   - `parse_version\(` (2) and `\.resolve\(\)` (30). Catalog hints.
 - Narrow with: pair the call with a wrapper or handler name in the same
   function (`def wrapper`, `def __call__`, `def on_span_`), or restrict
@@ -140,13 +125,7 @@ EOF
 
 ### `no-early-exit`
 
-- Seeds:
-  - `for span in ` (23) and `get_metric\(` (7). Eval instance:
-    `ddtrace/_trace/processor/__init__.py:TraceTagsProcessor.process_trace`,
-    which scans every span for `_SINGLE_SPAN_SAMPLING_MECHANISM` whenever
-    stats computation is on, though only span sampling rules set that
-    metric. The cheap guard is whether any span sampling rule is
-    configured.
+- Seeds: `for span in ` (23) and `get_metric\(` (7). Catalog hints.
 - Narrow with: per-span loops in span processors and trace handlers; look
   for the cheap condition that the loop could check first. Comprehension
   shapes (`[... for span in x]`, `next(span for span in x if ...)`) do not
@@ -275,18 +254,11 @@ then check where each key or object is actually set.
 
 - Seeds (machinery names, not anti-pattern tokens):
   - `current_root_span\(\)` (13) and `context_provider\.active\(\)` (23).
-    Eval instance: `ddtrace/_trace/tracer.py:Tracer.start_span`, which
-    calls `current_root_span()` to tag the version even though `parent` is
-    in the frame, so `Tracer.trace()` resolves the active context twice
-    per span.
-  - `core\.find_item\(` (34) and `get_active_asm_context\(` (20). Eval
-    instance: `ddtrace/appsec/_processor.py:AppSecSpanProcessor.on_span_start`,
-    where `get_ip()`, `get_headers()`, and `get_headers_case_sensitive()`
-    each walk to the ASM context right after `start_context()` stored those
-    values. `get_active_asm_context\(` hits the call in `on_span_start`
-    and the getters' bodies. `core\.find_item\(` lands on the serverless
-    branch of the same method, a walk the triage found justified, because
-    a parent context sets that flag.
+    Catalog hints.
+  - `core\.find_item\(` (34) and `get_active_asm_context\(` (20). Catalog
+    hints. `get_active_asm_context\(` lands both on request-path calls and
+    on getter bodies; check whether the walk is justified by who set the
+    value.
 - The machinery: `ExecutionContext.find_item()` walks parents and
   `get_item()` reads only the current context
   (`ddtrace/internal/core/__init__.py`); `Tracer.current_root_span()` and
@@ -310,9 +282,9 @@ then check where each key or object is actually set.
     instance family for this check (#22183, #22283, #22016).
   - `re\.compile\(` (121) is over the cap alone; combine it with the shape
     seeds, or list only compiles whose pattern you can read on the line.
-  - Eval instance: the pre-#22215
-    `ddtrace/internal/telemetry/logging.py:DDTelemetryErrorHandler.emit`.
-    The walk is in [example-hunt.md](example-hunt.md).
+  - Worked example: the pre-#22215 telemetry regex walk is in
+    [example-hunt.md](example-hunt.md). It is fixed upstream, so it
+    teaches the workflow without pointing at a live finding.
 - Then trace the input of each risky pattern to where it is built: the
   check needs unbounded or external input, not only a bad shape.
 
