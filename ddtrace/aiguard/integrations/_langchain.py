@@ -743,6 +743,7 @@ def _langchain_mcp_convert_tool(
         if aiguard_config._ai_guard_mcp_enabled:
             mcp_tool = get_argument_value(args, kwargs, 1, "tool")
             server = _mcp_client_server(kwargs.get("connection"), kwargs.get("server_name"))
+            # The keywords hold the langgraph runtime that ToolNode injects, so they are not copied.
             _guard_mcp_tool(client, tool, server, getattr(mcp_tool, "name", None), "runtime", copy_arguments=False)
     except Exception:
         logger.debug("AI Guard langchain: failed to read the MCP tool metadata", exc_info=True)
@@ -873,6 +874,7 @@ async def _langchain_fastmcp_convert_tool(f: Callable[..., Any], args: tuple[Any
             get_argument_value(args, kwargs, 1, "client"), get_argument_value(args, kwargs, 0, "tool")
         )
         if mcp is not None:
+            # langchain.mcp tools take only the tool arguments (no langgraph runtime), so all their keywords are copied.
             _guard_mcp_tool(client, tool, mcp[0], mcp[1], None, copy_arguments=True)
     except Exception:
         logger.debug("AI Guard langchain: failed to read the server of a langchain.mcp tool", exc_info=True)

@@ -1,7 +1,6 @@
 """AI Guard evaluation of the MCP tools that the beta langchain.mcp namespace converts from fastmcp clients."""
 
 import contextlib
-import importlib
 import json
 import sys
 from typing import Any
@@ -43,11 +42,14 @@ from tests.aiguard.langchain._agent_helpers import mcp_requests  # noqa: E402
 from tests.aiguard.langchain._agent_helpers import rewriting_agent  # noqa: E402
 from tests.aiguard.langchain._agent_helpers import scripted_agent  # noqa: E402
 from tests.aiguard.langchain._agent_helpers import tool_call_reply  # noqa: E402
+from tests.aiguard.langchain._fastmcp_subprocess import ENTRY_POINTS  # noqa: E402
+from tests.aiguard.langchain._fastmcp_subprocess import EXECUTE_REQUEST  # noqa: E402
+from tests.aiguard.langchain._fastmcp_subprocess import convert_tools  # noqa: E402
+from tests.aiguard.langchain._fastmcp_subprocess import search_server  # noqa: E402
 from tests.aiguard.utils import mock_evaluate_response  # noqa: E402
 from tests.aiguard.utils import override_ai_guard_config  # noqa: E402
 
 
-EXECUTE_REQUEST = "ddtrace.aiguard._api_client.AIGuardClient._execute_request"
 # The endpoint that tests/aiguard/langchain/conftest.py configures.
 EVALUATE_URL = "https://api.example.com/ai-guard/evaluate"
 REMOTE_URL = "https://url-user:url-pass@MCP.example.com:8443/mcp/path?token=qs-secret#frag-secret"
@@ -72,8 +74,6 @@ SECRETS = (
     "handshake-",
     "version-secret",
 )
-# The three bindings of as_langchain_tool: MCPAdapter.list_tools, langchain.mcp and langchain.mcp.tools.
-ENTRY_POINTS = ("adapter", "langchain.mcp", "langchain.mcp.tools")
 SEARCH = MCPTool(
     name="search",
     description="Search the docs.",
@@ -103,19 +103,6 @@ ALPHA_SERVER = _entry("in_process", {"alpha_search": "search"}, name="alpha")
 BETA_SERVER = _entry("streamable_http", {"beta_search": "search"}, name="beta", url=REMOTE_SENT_URL)
 
 
-def _server(name: str, runs: list[Any]) -> FastMCP:
-    """An in-process server whose search tool records each run."""
-    server = FastMCP(f"handshake-{name}", version="version-secret")
-
-    @server.tool
-    def search(query: str) -> str:
-        """Search the docs."""
-        runs.append((name, query))
-        return f"{name}:{query}"
-
-    return server
-
-
 def _routed(transport: Any, server: FastMCP) -> Any:
     """Connect a remote or stdio transport to an in-process server: no network or subprocess, same transport type."""
     transport.connect_session = FastMCPTransport(server).connect_session
@@ -137,20 +124,11 @@ def _transport(kind: str, server: FastMCP) -> Any:
 
 
 def _http_client(name: str, runs: list[Any]) -> Client:
-    return Client(_transport("streamable_http", _server(name, runs)))
+    return Client(_transport("streamable_http", search_server(name, runs)))
 
 
 def _group(runs: list[Any]) -> ClientGroup:
-    return ClientGroup({"alpha": Client(_server("alpha", runs)), "beta": _http_client("beta", runs)})
-
-
-async def _convert(entry_point: str, client: Any) -> list[Any]:
-    """The LangChain tools of a fastmcp client or group, converted through one binding of as_langchain_tool."""
-    if entry_point == "adapter":
-        return await MCPAdapter(client).list_tools()
-    convert = importlib.import_module(entry_point).as_langchain_tool
-    async with client:
-        return [await convert(mcp_tool, client) for mcp_tool in await client.list_tools()]
+    return ClientGroup({"alpha": Client(search_server("alpha", runs)), "beta": _http_client("beta", runs)})
 
 
 def _text(content: Any) -> str:
@@ -206,7 +184,7 @@ async def test_direct_call_reports_the_server(mock_execute_request, langchain, e
     """A call outside ToolNode is evaluated alone, with the server of its transport and none of its credentials."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    (search,) = await _convert(entry_point, Client(_transport(kind, _server("alpha", runs))))
+    (search,) = await convert_tools(entry_point, Client(_transport(kind, search_server("alpha", runs))))
 
     assert _text(await search.ainvoke({"query": "aiguard"})) == "alpha:aiguard"
 
@@ -228,7 +206,7 @@ async def test_direct_call_reports_the_server(mock_execute_request, langchain, e
 async def test_ordinary_tool_has_no_mcp(mock_execute_request, langchain):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    (search,) = await _convert("adapter", _http_client("alpha", runs))
+    (search,) = await convert_tools("adapter", _http_client("alpha", runs))
     agent = scripted_agent([search, add], [tool_call_reply("add", {"a": 1, "b": 2}), AIMessage(content="3")])
 
     await agent.ainvoke({"messages": [HumanMessage(content="add")]})
@@ -250,7 +228,7 @@ async def test_direct_call_block_prevents_the_mcp_request(mock_execute_request, 
     mock_execute_request.return_value = mock_evaluate_response(decision)
     runs: list[Any] = []
     # MCPAdapter arms its clients for elicitation; a tool converted by as_langchain_tool alone calls call_tool.
-    tools = await _convert("adapter" if path == "elicitation" else "langchain.mcp", _group(runs))
+    tools = await convert_tools("adapter" if path == "elicitation" else "langchain.mcp", _group(runs))
     calls: list[str] = []
 
     with _mcp_calls_recorded(calls):
@@ -270,7 +248,7 @@ async def test_direct_call_block_prevents_the_mcp_request(mock_execute_request, 
 async def test_direct_call_decision_without_blocking_executes(mock_execute_request, langchain, decision, path):
     mock_execute_request.return_value = mock_evaluate_response(decision, block=False)
     runs: list[Any] = []
-    tools = await _convert("adapter" if path == "elicitation" else "langchain.mcp", _group(runs))
+    tools = await convert_tools("adapter" if path == "elicitation" else "langchain.mcp", _group(runs))
     calls: list[str] = []
 
     with _mcp_calls_recorded(calls):
@@ -293,7 +271,7 @@ async def test_create_agent_block_prevents_the_mcp_request(mock_execute_request,
 
     mock_execute_request.side_effect = evaluate
     runs: list[Any] = []
-    (search,) = await _convert("adapter", _http_client("alpha", runs))
+    (search,) = await convert_tools("adapter", _http_client("alpha", runs))
     agent = scripted_agent([search], [tool_call_reply("search", {"query": "drop"}), AIMessage(content="done")])
     calls: list[str] = []
 
@@ -314,7 +292,7 @@ async def test_create_agent_mcp_call_gets_one_mcp_aware_check(mock_execute_reque
     """ToolNode evaluates the MCP call with the conversation and its server; the tool adds no second check."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    (search,) = await _convert(entry_point, _http_client("alpha", runs))
+    (search,) = await convert_tools(entry_point, _http_client("alpha", runs))
     agent = scripted_agent([search, add], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")])
     inputs = {"messages": [HumanMessage(content="look it up")]}
 
@@ -342,7 +320,7 @@ async def test_create_agent_in_process_member_gets_one_mcp_aware_check(mock_exec
     """The copy of the arguments for an in-process server still matches ToolNode's check, so none is added."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    tools = {mcp_tool.name: mcp_tool for mcp_tool in await _convert("adapter", _group(runs))}
+    tools = {mcp_tool.name: mcp_tool for mcp_tool in await convert_tools("adapter", _group(runs))}
     reply = tool_call_reply("alpha_search", {"query": "aiguard"})
     agent = scripted_agent([tools["alpha_search"]], [reply, AIMessage(content="done")])
 
@@ -360,7 +338,7 @@ async def test_create_agent_in_process_member_gets_one_mcp_aware_check(mock_exec
 async def test_create_agent_arguments_rewritten_by_middleware_are_checked_again(mock_execute_request, langchain):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    (search,) = await _convert("adapter", _http_client("alpha", runs))
+    (search,) = await convert_tools("adapter", _http_client("alpha", runs))
     agent = rewriting_agent(
         [search], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")], {"query": "rewritten"}
     )
@@ -381,7 +359,7 @@ async def test_create_agent_block_of_rewritten_arguments_prevents_the_mcp_reques
 
     mock_execute_request.side_effect = evaluate
     runs: list[Any] = []
-    (search,) = await _convert("adapter", _http_client("alpha", runs))
+    (search,) = await convert_tools("adapter", _http_client("alpha", runs))
     agent = rewriting_agent(
         [search], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")], {"query": "rewritten"}
     )
@@ -401,7 +379,7 @@ async def test_create_agent_copied_mcp_tool_gets_one_mcp_aware_check(mock_execut
     """A copy shares the guarded coroutine, so ToolNode's check still exempts it from the in-tool check."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    (search,) = await _convert("adapter", _http_client("alpha", runs))
+    (search,) = await convert_tools("adapter", _http_client("alpha", runs))
     agent = scripted_agent(
         [search.model_copy()], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")]
     )
@@ -419,7 +397,7 @@ async def test_create_agent_copied_mcp_tool_gets_one_mcp_aware_check(mock_execut
 async def test_create_agent_parallel_mcp_calls_each_get_one_check(mock_execute_request, langchain):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    (search,) = await _convert("adapter", _http_client("alpha", runs))
+    (search,) = await convert_tools("adapter", _http_client("alpha", runs))
     reply = AIMessage(
         content="",
         tool_calls=[
@@ -445,7 +423,7 @@ async def test_wrapper_tool_named_like_the_mcp_tool_keeps_the_inner_check(mock_e
     """ToolNode running a non-MCP tool of the same name does not exempt the MCP call it makes."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    (mcp_search,) = await _convert("adapter", _http_client("alpha", runs))
+    (mcp_search,) = await convert_tools("adapter", _http_client("alpha", runs))
 
     @tool("search")
     async def wrapper(query: str) -> str:
@@ -485,7 +463,7 @@ async def test_agent_executor_mcp_call_gets_the_in_tool_check(
         ChatResult(generations=[ChatGeneration(message=AIMessage(content="done"))]),
     ]
     runs: list[Any] = []
-    (search,) = await _convert("adapter", _http_client("alpha", runs))
+    (search,) = await convert_tools("adapter", _http_client("alpha", runs))
     prompt = ChatPromptTemplate.from_messages([("human", "{input}"), MessagesPlaceholder("agent_scratchpad")])
     llm = langchain_openai.ChatOpenAI(temperature=0, n=1, base_url=openai_url)
     executor = AgentExecutor(agent=create_openai_functions_agent(llm, [search], prompt), tools=[search])
@@ -507,7 +485,7 @@ async def test_group_members_with_the_same_tool_stay_distinct(mock_execute_reque
     """Each ClientGroup member reports its key as the name, its own transport and the tool's upstream name."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    tools = {mcp_tool.name: mcp_tool for mcp_tool in await _convert(entry_point, _group(runs))}
+    tools = {mcp_tool.name: mcp_tool for mcp_tool in await convert_tools(entry_point, _group(runs))}
 
     await tools["alpha_search"].ainvoke({"query": "a"})
     await tools["beta_search"].ainvoke({"query": "b"})
@@ -526,10 +504,10 @@ async def test_group_members_with_the_same_tool_stay_distinct(mock_execute_reque
 async def test_separate_clients_with_the_same_tool_stay_distinct(mock_execute_request, langchain):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    alpha_transport = _routed(StreamableHttpTransport("https://alpha.example.com/mcp"), _server("alpha", runs))
-    beta_transport = _routed(SSETransport("https://beta.example.com/sse"), _server("beta", runs))
-    (alpha,) = await _convert("adapter", Client(alpha_transport))
-    (beta,) = await _convert("langchain.mcp", Client(beta_transport))
+    alpha_transport = _routed(StreamableHttpTransport("https://alpha.example.com/mcp"), search_server("alpha", runs))
+    beta_transport = _routed(SSETransport("https://beta.example.com/sse"), search_server("beta", runs))
+    (alpha,) = await convert_tools("adapter", Client(alpha_transport))
+    (beta,) = await convert_tools("langchain.mcp", Client(beta_transport))
     assert alpha.name == beta.name == "search"
 
     await alpha.ainvoke({"query": "a"})
@@ -546,7 +524,7 @@ async def test_separate_clients_with_the_same_tool_stay_distinct(mock_execute_re
 async def test_direct_call_of_a_renamed_tool_reports_the_new_name(mock_execute_request, langchain):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    (search,) = await _convert("adapter", _http_client("alpha", runs))
+    (search,) = await convert_tools("adapter", _http_client("alpha", runs))
     search.name = "docs_search"
 
     await search.ainvoke({"query": "aiguard"})
@@ -597,7 +575,7 @@ async def test_transport_entries(mock_execute_request, langchain, tmp_path, case
     runs: list[Any] = []
     client = MCPAdapter(_target(case, tmp_path)).client
     # A call that is not blocked reaches this server, never a subprocess or the network.
-    _routed(client.transport, _server("alpha", runs))
+    _routed(client.transport, search_server("alpha", runs))
     search = await as_langchain_tool(SEARCH, client)
 
     with pytest.raises(AIGuardAbortError):
@@ -616,13 +594,15 @@ async def test_secrets_never_reach_ai_guard(mock_execute_request, langchain, tes
     """Headers, auth, env, cwd, unsafe args, URL secrets, the Client name and the serverInfo are never sent."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    http = Client(_transport("streamable_http", _server("alpha", runs)), name="client-name-secret", auth="auth-secret")
-    sse = Client(_transport("sse", _server("beta", runs)), name="client-name-secret")
-    stdio = Client(_transport("stdio", _server("gamma", runs)), name="client-name-secret")
-    group = ClientGroup({"delta": Client(_server("delta", runs), name="client-name-secret")})
+    http = Client(
+        _transport("streamable_http", search_server("alpha", runs)), name="client-name-secret", auth="auth-secret"
+    )
+    sse = Client(_transport("sse", search_server("beta", runs)), name="client-name-secret")
+    stdio = Client(_transport("stdio", search_server("gamma", runs)), name="client-name-secret")
+    group = ClientGroup({"delta": Client(search_server("delta", runs), name="client-name-secret")})
     tools = []
     for client in (http, sse, stdio, group):
-        tools.extend(await _convert("adapter", client))
+        tools.extend(await convert_tools("adapter", client))
 
     for mcp_tool in tools:
         await mcp_tool.ainvoke({"query": "aiguard"})
@@ -644,7 +624,7 @@ async def test_single_in_process_client_is_an_ordinary_tool(mock_execute_request
     """Nothing tells a lone in-process server apart, so its tool stays ordinary; agents still check its calls."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    (search,) = await _convert(entry_point, Client(_server("alpha", runs)))
+    (search,) = await convert_tools(entry_point, Client(search_server("alpha", runs)))
 
     assert not hasattr(search.coroutine, "_dd_ai_guard_mcp")
     assert _text(await search.ainvoke({"query": "aiguard"})) == "alpha:aiguard"
@@ -683,7 +663,7 @@ async def test_one_server_mcp_config_reports_its_server(mock_execute_request, la
     client = MCPAdapter({"mcpServers": {"docs": config}}).client
     assert isinstance(client.transport, MCPConfigTransport)
     # The configured server is reached in process: no network or subprocess.
-    _routed(client.transport.transport, _server("alpha", runs))
+    _routed(client.transport.transport, search_server("alpha", runs))
     search = await as_langchain_tool(SEARCH, client)
 
     assert _text(await search.ainvoke({"query": "aiguard"})) == "alpha:aiguard"
@@ -721,24 +701,9 @@ class _UnknownTransport(ClientTransport):
 
 @pytest.mark.asyncio
 @patch(EXECUTE_REQUEST)
-async def test_group_member_on_an_unknown_transport(mock_execute_request, langchain):
-    """A member whose transport is of no known kind reports the unknown transport, named by its key."""
-    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    runs: list[Any] = []
-    (search,) = await _convert("adapter", ClientGroup({"gamma": Client(_UnknownTransport(_server("gamma", runs)))}))
-
-    assert _text(await search.ainvoke({"query": "aiguard"})) == "gamma:aiguard"
-
-    assert runs == [("gamma", "aiguard")]
-    (request,) = evaluate_requests(mock_execute_request)
-    assert request["mcp_servers"] == [_entry("unknown", {"gamma_search": "search"}, name="gamma")]
-
-
-@pytest.mark.asyncio
-@patch(EXECUTE_REQUEST)
 async def test_meta_struct_holds_the_mcp_servers(mock_execute_request, langchain, test_spans):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    tools = {mcp_tool.name: mcp_tool for mcp_tool in await _convert("adapter", _group([]))}
+    tools = {mcp_tool.name: mcp_tool for mcp_tool in await convert_tools("adapter", _group([]))}
 
     await tools["beta_search"].ainvoke({"query": "b"})
 
@@ -758,7 +723,7 @@ async def test_connect_list_and_convert_make_no_request(
 ):
     """Only tool calls are evaluated; connecting, listing and converting send nothing to AI Guard."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    tools = await _convert(entry_point, _group([]))
+    tools = await convert_tools(entry_point, _group([]))
 
     assert mock_execute_request.call_count == 0
     for mcp_tool in tools:
@@ -778,7 +743,7 @@ async def test_mcp_disabled_leaves_tools_untouched(mock_execute_request, langcha
 
     runs: list[Any] = []
     with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
-        tools = await _convert("adapter", _group(runs))
+        tools = await convert_tools("adapter", _group(runs))
         assert not any(hasattr(mcp_tool.coroutine, "_dd_ai_guard_mcp") for mcp_tool in tools)
         for mcp_tool in tools:
             await mcp_tool.ainvoke({"query": "q"})
@@ -802,7 +767,7 @@ async def test_create_agent_mcp_disabled(mock_execute_request, langchain):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
     with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
-        (search,) = await _convert("adapter", _http_client("alpha", runs))
+        (search,) = await convert_tools("adapter", _http_client("alpha", runs))
         agent = scripted_agent([search], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")])
         await agent.ainvoke({"messages": [HumanMessage(content="look it up")]})
 
@@ -828,13 +793,13 @@ async def test_unpatch_restores_as_langchain_tool(langchain):
     langchain_unpatch()
     try:
         assert not wrapping.is_wrapped(function)
-        (search,) = await _convert("adapter", _http_client("alpha", []))
+        (search,) = await convert_tools("adapter", _http_client("alpha", []))
         assert not hasattr(search.coroutine, "_dd_ai_guard_mcp")
     finally:
         langchain_patch()
 
     assert wrapping.is_wrapped_with(function, _langchain_fastmcp_convert_tool)
-    (search,) = await _convert("adapter", _http_client("alpha", []))
+    (search,) = await convert_tools("adapter", _http_client("alpha", []))
     assert search.coroutine._dd_ai_guard_mcp[1] == "search"
 
 
@@ -909,7 +874,10 @@ MEMBER_TRANSPORTS = {
 @pytest.mark.parametrize("kind", MEMBER_TRANSPORTS)
 @patch(EXECUTE_REQUEST)
 async def test_server_gets_the_evaluated_arguments(mock_execute_request, langchain, kind):
-    """The request is serialized after the evaluation, so every transport is sent a copy of the evaluated arguments."""
+    """Each member reports its transport under its key, and is sent a copy of the evaluated arguments.
+
+    Every transport serializes the request after the evaluation, so each one needs the copy.
+    """
     received: list[Any] = []
     server = FastMCP("handshake-alpha")
 
@@ -928,7 +896,7 @@ async def test_server_gets_the_evaluated_arguments(mock_execute_request, langcha
 
     mock_execute_request.side_effect = evaluate
     group = ClientGroup({"alpha": Client(MEMBER_TRANSPORTS[kind](server))})
-    (lookup_tool,) = await _convert("adapter", group)
+    (lookup_tool,) = await convert_tools("adapter", group)
 
     assert _text(await lookup_tool.ainvoke({"filters": filters})) == "found"
 
@@ -946,16 +914,20 @@ async def test_tool_fields_and_results_are_unchanged(mock_execute_request, langc
     """A guarded tool keeps the fields, results and error results of the tool that langchain.mcp built."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     runs: list[Any] = []
-    server = _server("alpha", runs)
+    server = search_server("alpha", runs)
 
     @server.tool
     def fail(query: str) -> str:
         """Always fails."""
         raise ToolError(f"cannot search {query}")
 
-    guarded = {mcp_tool.name: mcp_tool for mcp_tool in await _convert("adapter", Client(_transport("sse", server)))}
+    guarded = {
+        mcp_tool.name: mcp_tool for mcp_tool in await convert_tools("adapter", Client(_transport("sse", server)))
+    }
     with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
-        plain = {mcp_tool.name: mcp_tool for mcp_tool in await _convert("adapter", Client(_transport("sse", server)))}
+        plain = {
+            mcp_tool.name: mcp_tool for mcp_tool in await convert_tools("adapter", Client(_transport("sse", server)))
+        }
 
     assert sorted(guarded) == sorted(plain) == ["fail", "search"]
     for name, plain_tool in plain.items():

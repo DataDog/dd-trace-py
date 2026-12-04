@@ -1013,7 +1013,7 @@ AI Guard
        converted before the LangChain integration was patched carry no MCP server details: agents evaluate
        their calls as ordinary tool calls, and calls made outside an agent are not checked.
 
-       MCP checks are not applied yet to stdio servers that run neither a package with ``npx`` or ``uvx``
+       MCP checks are not applied to stdio servers that run neither a package with ``npx`` or ``uvx``
        nor a module with ``python -m``, for example a script run by ``python`` or ``node``. This includes
        a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock`` on, its default, which passes
        ``--prefer-offline`` before the package.
