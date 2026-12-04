@@ -4,6 +4,11 @@ from opentelemetry import version
 import pytest
 
 
+# These tests bind fixed local ports (OTLP/DogStatsD capture servers, flask), so they must not run
+# concurrently under pytest-xdist; the group runs serially on one worker.
+pytestmark = pytest.mark.xdist_group("otel-fixed-ports")
+
+
 OTEL_VERSION = tuple(int(x) for x in version.__version__.split(".")[:3])
 
 

@@ -11,6 +11,11 @@ from tests.contrib.flask.test_flask_snapshot import flask_client  # noqa:F401
 from tests.contrib.flask.test_flask_snapshot import flask_default_env  # noqa:F401
 
 
+# These tests bind fixed local ports (OTLP/DogStatsD capture servers, flask), so they must not run
+# concurrently under pytest-xdist; the group runs serially on one worker.
+pytestmark = pytest.mark.xdist_group("otel-fixed-ports")
+
+
 def test_otel_compatible_tracer_is_returned_by_tracer_provider():
     ddtrace_traceprovider = opentelemetry.trace.get_tracer_provider()
     otel_compatible_tracer = ddtrace_traceprovider.get_tracer("some_tracer")
