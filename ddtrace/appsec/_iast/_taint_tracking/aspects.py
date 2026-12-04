@@ -50,12 +50,14 @@ from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import is_pyobject_tainted
 from ddtrace.appsec._iast._taint_utils import _taint_structure_eager
 from ddtrace.appsec._iast._taint_utils import taint_structure
+from ddtrace.appsec._iast_context import IAST_CONTEXT
 from ddtrace.appsec._iast_context import is_iast_request_enabled
 
 
 TEXT_TYPES = Union[str, bytes, bytearray]
 _FROZENDICT_TYPE = getattr(builtins, "frozendict", None)
 _DICT_TYPES = (dict,) if _FROZENDICT_TYPE is None else (dict, _FROZENDICT_TYPE)
+_get_iast_context_id = IAST_CONTEXT.get
 
 _extend_aspect = aspects.extend_aspect
 _join_aspect = aspects.join_aspect
@@ -1079,35 +1081,47 @@ def empty_func(*args, **kwargs):
     pass
 
 
-def re_findall_aspect(
-    orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any
-) -> Union[TEXT_TYPES, tuple[TEXT_TYPES, int]]:
+def re_findall_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].findall
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        n = len(args)
+        if n == 2:
+            result = self.findall(args[1])
+        elif n == 3:
+            result = self.findall(args[1], args[2])
+        else:
+            result = self.findall(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.findall
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
+
+    if _get_iast_context_id() is None:
+        return result
 
     try:
-        if not isinstance(self, (Pattern, ModuleType)):
-            # This is not the sub we're looking for
-            return result
+        if isinstance(self, Pattern):
+            if not isinstance(result, list) or not result:
+                return result
+            arg_idx = offset
         elif isinstance(self, ModuleType):
             if self.__name__ != "re" or self.__package__ not in ("", "re"):
                 return result
             # In this case, the first argument is the pattern
             # which we don't need to check for tainted ranges
-            args = args[1:]
-        elif not isinstance(result, list) or not len(result):
+            arg_idx = offset + 1
+        else:
+            # This is not the findall we're looking for
             return result
 
-        if len(args) >= 1:
-            string = args[0]
+        if len(args) > arg_idx:
+            string = args[arg_idx]
             ranges = get_tainted_ranges(string)
             if ranges:
                 result = copy_ranges_to_iterable_with_strings(result, ranges)
@@ -1131,29 +1145,43 @@ def re_finditer_aspect(orig_function: Optional[Callable], flag_added_args: int, 
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].finditer
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        n = len(args)
+        if n == 2:
+            result = self.finditer(args[1])
+        elif n == 3:
+            result = self.finditer(args[1], args[2])
+        else:
+            result = self.finditer(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.finditer
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
+
+    if _get_iast_context_id() is None:
+        return result
+
     try:
-        if not isinstance(self, (Pattern, ModuleType)):
-            # This is not the sub we're looking for
-            return result
+        if isinstance(self, Pattern):
+            if not isinstance(result, Iterator):
+                return result
+            arg_idx = offset
         elif isinstance(self, ModuleType):
             if self.__name__ != "re" or self.__package__ not in ("", "re"):
                 return result
             # In this case, the first argument is the pattern
             # which we don't need to check for tainted ranges
-            args = args[1:]
-
-        elif not isinstance(result, Iterator):
+            arg_idx = offset + 1
+        else:
+            # This is not the finditer we're looking for
             return result
 
-        if len(args) >= 1:
-            string = args[0]
+        if len(args) > arg_idx:
+            string = args[arg_idx]
             if is_pyobject_tainted(string):
                 ranges = get_ranges(string)
                 # Wrap the iterator in a lazy generator so each Match is tainted as the
@@ -1169,27 +1197,41 @@ def re_sub_aspect(orig_function: Optional[Callable], flag_added_args: int, *args
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].sub
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        n = len(args)
+        if n == 3:
+            result = self.sub(args[1], args[2])
+        elif n == 4:
+            result = self.sub(args[1], args[2], args[3])
+        else:
+            result = self.sub(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.sub
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
 
-    if not isinstance(self, (Pattern, ModuleType)):
-        # This is not the sub we're looking for
+    if _get_iast_context_id() is None:
         return result
+
+    if isinstance(self, Pattern):
+        arg_idx = offset
     elif isinstance(self, ModuleType):
         if self.__name__ != "re" or self.__package__ not in ("", "re"):
             return result
         # In this case, the first argument is the pattern
         # which we don't need to check for tainted ranges
-        args = args[1:]
+        arg_idx = offset + 1
+    else:
+        # This is not the sub we're looking for
+        return result
 
-    if len(args) >= 2 and len(result):
-        repl = args[0]
-        string = args[1]
+    if len(args) >= arg_idx + 2 and result:
+        repl = args[arg_idx]
+        string = args[arg_idx + 1]
         if is_pyobject_tainted(string):
             # Taint result
             copy_and_shift_ranges_from_strings(string, result, 0, len(result))
@@ -1206,31 +1248,45 @@ def re_subn_aspect(
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].subn
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        n = len(args)
+        if n == 3:
+            result = self.subn(args[1], args[2])
+        elif n == 4:
+            result = self.subn(args[1], args[2], args[3])
+        else:
+            result = self.subn(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.subn
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
 
-    if not isinstance(self, (Pattern, ModuleType)):
-        # This is not the sub we're looking for
+    if _get_iast_context_id() is None:
         return result
+
+    if isinstance(self, Pattern):
+        arg_idx = offset
     elif isinstance(self, ModuleType):
         if self.__name__ != "re" or self.__package__ not in ("", "re"):
             return result
         # In this case, the first argument is the pattern
         # which we don't need to check for tainted ranges
-        args = args[1:]
-    elif not isinstance(result, tuple) and not len(result) == 2:
+        arg_idx = offset + 1
+    else:
+        # This is not the subn we're looking for
         return result
 
-    new_string, number = result
+    if not isinstance(result, tuple) or len(result) != 2:
+        return result
 
-    if len(args) >= 2:
-        repl = args[0]
-        string = args[1]
+    if len(args) >= arg_idx + 2:
+        new_string = result[0]
+        repl = args[arg_idx]
+        string = args[arg_idx + 1]
         if is_pyobject_tainted(string):
             # Taint result
             copy_and_shift_ranges_from_strings(string, new_string, 0, len(new_string))
@@ -1238,30 +1294,42 @@ def re_subn_aspect(
             # Taint result
             copy_and_shift_ranges_from_strings(repl, new_string, 0, len(new_string))
 
-    return (new_string, number)
+    return result
 
 
 def re_match_aspect(orig_function: Optional[Callable], flag_added_args: int, *args: Any, **kwargs: Any) -> Any:
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].match
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        n = len(args)
+        if n == 2:
+            result = self.match(args[1])
+        elif n == 3:
+            result = self.match(args[1], args[2])
+        else:
+            result = self.match(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.match
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
 
-    offset = 0
-    if isinstance(self, ModuleType):
+    if result is None or _get_iast_context_id() is None:
+        return result
+
+    arg_idx = offset + 1
+    if isinstance(self, Pattern):
+        arg_idx = offset
+    elif isinstance(self, ModuleType):
         if self.__name__ != "re" or self.__package__ not in ("", "re") or not isinstance(result, Match):
             return result
-    elif isinstance(self, Pattern):
-        offset = -1
 
-    if len(args) >= 2 + offset and is_pyobject_tainted(args[1 + offset]):
-        taint_pyobject_with_ranges(result, get_ranges(args[1 + offset]))
+    if len(args) > arg_idx and is_pyobject_tainted(args[arg_idx]):
+        taint_pyobject_with_ranges(result, get_ranges(args[arg_idx]))
 
     return result
 
@@ -1270,23 +1338,35 @@ def re_fullmatch_aspect(orig_function: Optional[Callable], flag_added_args: int,
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].fullmatch
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        n = len(args)
+        if n == 2:
+            result = self.fullmatch(args[1])
+        elif n == 3:
+            result = self.fullmatch(args[1], args[2])
+        else:
+            result = self.fullmatch(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.fullmatch
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
 
-    offset = 0
-    if isinstance(self, ModuleType):
+    if result is None or _get_iast_context_id() is None:
+        return result
+
+    arg_idx = offset + 1
+    if isinstance(self, Pattern):
+        arg_idx = offset
+    elif isinstance(self, ModuleType):
         if self.__name__ != "re" or self.__package__ not in ("", "re") or not isinstance(result, Match):
             return result
-    elif isinstance(self, Pattern):
-        offset = -1
 
-    if len(args) >= 2 + offset and is_pyobject_tainted(args[1 + offset]):
-        taint_pyobject_with_ranges(result, get_ranges(args[1 + offset]))
+    if len(args) > arg_idx and is_pyobject_tainted(args[arg_idx]):
+        taint_pyobject_with_ranges(result, get_ranges(args[arg_idx]))
 
     return result
 
@@ -1295,23 +1375,35 @@ def re_search_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].search
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        n = len(args)
+        if n == 2:
+            result = self.search(args[1])
+        elif n == 3:
+            result = self.search(args[1], args[2])
+        else:
+            result = self.search(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.search
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
 
-    offset = 0
-    if isinstance(self, ModuleType):
+    if result is None or _get_iast_context_id() is None:
+        return result
+
+    arg_idx = offset + 1
+    if isinstance(self, Pattern):
+        arg_idx = offset
+    elif isinstance(self, ModuleType):
         if self.__name__ != "re" or self.__package__ not in ("", "re") or not isinstance(result, Match):
             return result
-    elif isinstance(self, Pattern):
-        offset = -1
 
-    if len(args) >= 2 + offset and is_pyobject_tainted(args[1 + offset]):
-        taint_pyobject_with_ranges(result, get_ranges(args[1 + offset]))
+    if len(args) > arg_idx and is_pyobject_tainted(args[arg_idx]):
+        taint_pyobject_with_ranges(result, get_ranges(args[arg_idx]))
 
     return result
 
@@ -1320,15 +1412,24 @@ def re_groups_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].groups
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        n = len(args)
+        if n == 1:
+            result = self.groups()
+        elif n == 2:
+            result = self.groups(args[1])
+        else:
+            result = self.groups(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.groups
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
 
-    if not result or not isinstance(self, Match) or not is_pyobject_tainted(self):
+    if _get_iast_context_id() is None or not isinstance(self, Match) or not result or not is_pyobject_tainted(self):
         return result
 
     try:
@@ -1342,15 +1443,24 @@ def re_group_aspect(orig_function: Optional[Callable], flag_added_args: int, *ar
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].group
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        n = len(args)
+        if n == 1:
+            result = self.group()
+        elif n == 2:
+            result = self.group(args[1])
+        else:
+            result = self.group(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.group
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
 
-    if not result or not isinstance(self, Match) or not is_pyobject_tainted(self):
+    if _get_iast_context_id() is None or not isinstance(self, Match) or not result or not is_pyobject_tainted(self):
         return result
 
     try:
@@ -1368,27 +1478,29 @@ def re_expand_aspect(orig_function: Optional[Callable], flag_added_args: int, *a
     if orig_function is not None and (not flag_added_args or not args):
         # This patch is unexpected, so we fallback
         # to executing the original function
-        return orig_function(*args, **kwargs)
-    elif orig_function is None:
-        orig_function = args[0].expand
+        return orig_function(*args, **kwargs) if kwargs else orig_function(*args)
 
     self = args[0]
-    args = args[(flag_added_args or 1) :]
-    result = orig_function(*args, **kwargs)
+    offset = flag_added_args or 1
+    if orig_function is None and offset == 1 and not kwargs:
+        if len(args) == 2:
+            result = self.expand(args[1])
+        else:
+            result = self.expand(*args[1:])
+    else:
+        if orig_function is None:
+            orig_function = self.expand
+        result = orig_function(*args[offset:], **kwargs) if kwargs else orig_function(*args[offset:])
 
-    if not result or not isinstance(self, Match):
+    if _get_iast_context_id() is None or not isinstance(self, Match) or not result:
         # No need to taint the result
         return result
 
     try:
-        if not is_pyobject_tainted(self) and len(args) and not is_pyobject_tainted(args[0]):
-            # Nothing tainted, no need to taint the result either
-            return result
-
         if is_pyobject_tainted(self):
             result = copy_ranges_to_string(result, get_ranges(self))
-        elif is_pyobject_tainted(args[0]):
-            result = copy_ranges_to_string(result, get_ranges(args[0]))
+        elif len(args) > offset and is_pyobject_tainted(args[offset]):
+            result = copy_ranges_to_string(result, get_ranges(args[offset]))
     except Exception as e:
         iast_propagation_error_log("re_expand_aspect", e)
 
