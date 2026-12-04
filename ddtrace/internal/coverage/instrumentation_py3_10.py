@@ -1,22 +1,23 @@
-import dis
+"""Bridge: this module *is* ``_ddtrace_coverage.instrumentation_py3_10``.
+
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
+
+from importlib import import_module
 import sys
-from types import CodeType
-
-from ddtrace.internal.bytecode_injection import HookType
-from ddtrace.internal.bytecode_injection.core import InjectionContext
-from ddtrace.internal.bytecode_injection.core import inject_invocation
-from ddtrace.internal.coverage.coverage_lines import CoverageLines
+from typing import TYPE_CHECKING
 
 
-assert sys.version_info[:2] == (3, 10)  # nosec
+if TYPE_CHECKING:  # pragma: no cover
+    from types import CodeType as CodeType  # noqa: F401
 
+    from _ddtrace_coverage.coverage_lines import CoverageLines as CoverageLines  # noqa: F401
+    from _ddtrace_internal.bytecode_injection import HookType as HookType  # noqa: F401
+    from _ddtrace_internal.bytecode_injection.core import InjectionContext as InjectionContext  # noqa: F401
+    from _ddtrace_internal.bytecode_injection.core import inject_invocation as inject_invocation  # noqa: F401
 
-def instrument_all_lines(code: CodeType, hook: HookType, path: str, package: str) -> tuple[CodeType, CoverageLines]:
-    injection_context = InjectionContext(code, hook, lambda _s: [o for o, _ in dis.findlinestarts(_s.original_code)])
-    new_code, lines = inject_invocation(injection_context, path, package)
-
-    coverage_lines = CoverageLines()
-    for line in lines:
-        coverage_lines.add(line)
-
-    return new_code, coverage_lines
+    if sys.version_info[:2] == (3, 10):
+        from _ddtrace_coverage.instrumentation_py3_10 import instrument_all_lines as instrument_all_lines  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_coverage.instrumentation_py3_10")
