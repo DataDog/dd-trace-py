@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    CI Visibility: Logs submitted by the Test Optimization pytest plugin and ``DDTestLogsHandler`` now
+    include the exception traceback in the message when the record carries exception information.
+fixes:
+  - |
+    CI Visibility: A single log record too large for a request no longer makes the Test Optimization
+    pytest plugin and ``DDTestLogsHandler`` drop the other logs sent with it. Only that record is
+    dropped, with a warning, and non-ASCII messages take less of the request size limit.

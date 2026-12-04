@@ -10,11 +10,14 @@ so logs appear correlated on the Test Run page in Test Optimization.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import socket
 
-from ddtrace.internal.constants import LOG_ATTR_VALUE_ZERO
+from ddtrace.internal.log_intake import MAX_BUFFER_EVENTS
+from ddtrace.internal.log_intake import LogsIntakeHandler
+from ddtrace.internal.log_intake import encode_batches
 from ddtrace.testing.internal.http import BackendConnectorSetup
 from ddtrace.testing.internal.http import Subdomain
 from ddtrace.testing.internal.writer import BaseWriter
@@ -23,26 +26,16 @@ from ddtrace.testing.internal.writer import Event
 
 _log = logging.getLogger(__name__)
 
-_TRUNCATION_SUFFIX = "... [truncated]"
-
 
 class LogsWriter(BaseWriter):
     """Sends batches of log events to the Datadog logs intake as JSON."""
-
-    # Cap the in-memory buffer to avoid OOM when tests produce very large volumes of logs.
-    # Events beyond this limit are dropped with a warning.
-    _MAX_BUFFER_EVENTS = 10_000
 
     # Flush more aggressively than the default 60 s so that the buffer drains continuously
     # during long-running tests and the teardown flush has less work to do.
     _FLUSH_INTERVAL_SECONDS = 5
 
-    # The Datadog logs intake accepts at most 1000 entries per POST request.
-    # See https://docs.datadoghq.com/api/latest/logs/#send-logs
-    _MAX_EVENTS_PER_REQUEST = 1000
-
     def __init__(self, connector_setup: BackendConnectorSetup, service: str) -> None:
-        super().__init__(max_buffer_events=self._MAX_BUFFER_EVENTS)
+        super().__init__(max_buffer_events=MAX_BUFFER_EVENTS)
         self.flush_interval_seconds = self._FLUSH_INTERVAL_SECONDS
         self.connector = connector_setup.get_connector_for_subdomain(Subdomain.LOGS)
         self._connectors = [self.connector]
@@ -50,30 +43,27 @@ class LogsWriter(BaseWriter):
         self.hostname = socket.gethostname()
 
     def _encode_events(self, events: list[Event]) -> bytes:
+        # Required by BaseWriter; requests are built by encode_batches(), as for the other logs writers.
         return json.dumps(events).encode("utf-8")
 
     def _send_events(self, events: list[Event]) -> bool:
-        # Split into chunks of at most _MAX_EVENTS_PER_REQUEST, then further
-        # split each chunk by byte size via _split_pack_events.
-        for offset in range(0, len(events), self._MAX_EVENTS_PER_REQUEST):
-            chunk = events[offset : offset + self._MAX_EVENTS_PER_REQUEST]
-            packs = self._split_pack_events(chunk)
-            for pack in packs:
+        with contextlib.closing(encode_batches(events, max_bytes=self.max_payload_size)) as batches:
+            for batch, count in batches:
                 result = self.connector.request(
                     "POST",
                     "/api/v2/logs",
-                    data=pack,
+                    data=batch,
                     headers={"Content-Type": "application/json"},
                     send_gzip=True,
                 )
                 if result.error_type:
                     _log.warning("Failed to submit logs to Datadog logs intake: %s", result.error_description)
                     return False
-            _log.debug("Submitted %d log event(s) to Datadog logs intake", len(chunk))
+                _log.debug("Submitted %d log event(s) to Datadog logs intake", count)
         return True
 
 
-class LogsHandler(logging.Handler):
+class LogsHandler(LogsIntakeHandler):
     """Logging handler that forwards records to the Datadog logs intake.
 
     Records are enriched with dd.trace_id/dd.span_id (present when the logging patch
@@ -81,11 +71,8 @@ class LogsHandler(logging.Handler):
     async delivery.
     """
 
-    # Truncate individual log messages at the Datadog logs intake per-entry limit of 1 MB.
-    _MAX_MESSAGE_BYTES = 1 * 1024 * 1024  # 1 MB
-
     def __init__(self, writer: LogsWriter) -> None:
-        super().__init__()
+        super().__init__(service=writer.service, ddtags="datadog.product:citest", hostname=writer.hostname)
         self._writer = writer
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -95,27 +82,7 @@ class LogsHandler(logging.Handler):
         root_level = logging.getLogger().level
         if root_level != logging.NOTSET and record.levelno < root_level:
             return
+        super().emit(record)
 
-        try:
-            message = record.getMessage()
-            if len(message) > self._MAX_MESSAGE_BYTES:
-                message = message[: self._MAX_MESSAGE_BYTES - len(_TRUNCATION_SUFFIX)] + _TRUNCATION_SUFFIX
-
-            # Use the log record's creation time rather than the current time so that
-            # events buffered before a flush carry an accurate timestamp.
-            timestamp_ms = int(record.created * 1000)
-
-            event: Event = {
-                "date": timestamp_ms,
-                "ddsource": "python",
-                "ddtags": "datadog.product:citest",
-                "hostname": self._writer.hostname,
-                "message": message,
-                "service": self._writer.service,
-                "status": record.levelname.lower(),
-                "dd.trace_id": getattr(record, "dd.trace_id", LOG_ATTR_VALUE_ZERO),
-                "dd.span_id": getattr(record, "dd.span_id", LOG_ATTR_VALUE_ZERO),
-            }
-            self._writer.put_event(event)
-        except Exception:
-            self.handleError(record)
+    def _submit(self, event: Event) -> None:
+        self._writer.put_event(event)
