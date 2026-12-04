@@ -40,6 +40,7 @@ RUN apt-get update \
       jq \
       libbz2-dev \
       libc6-dbg \
+      libclang-dev \
       libenchant-2-dev \
       libffi-dev \
       libjemalloc2 \
