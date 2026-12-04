@@ -102,11 +102,13 @@ def _create_processor() -> DataStreamsProcessor:
 def _create_processor_in_worker() -> None:
     global _processor
 
-    with _processor_lock:
-        # Recheck: remote config may have created the processor, or disabled DSM, first.
-        if config._data_streams_enabled and _processor is None:
-            _processor = _create_processor()
-    forksafe.unregister(_create_processor_in_worker)
+    try:
+        with _processor_lock:
+            # Recheck: remote config may have created the processor, or disabled DSM, first.
+            if config._data_streams_enabled and _processor is None:
+                _processor = _create_processor()
+    finally:
+        forksafe.unregister(_create_processor_in_worker)
 
 
 def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor]:
