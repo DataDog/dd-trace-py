@@ -1,0 +1,6 @@
+features:
+  - |
+    elevenlabs: Adds ``LLMObs.submit_conversation_cost`` for verified post-call webhook
+    data and completed conversation details. Agents use reported conversation billing
+    by default; set ``ddtrace.config.elevenlabs["estimated_cost_enabled"] = True`` to
+    allow diagnostic LLM-only estimates from supplied usage, excluded from billed totals.
