@@ -1289,23 +1289,38 @@ suites:
       command: pytest {cmdargs} tests/contrib/fastapi
       variants:
         - name: fastapi
-          python: ['3.9', '3.10']
+          python: ['3.9']
           dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.64.0']
         - name: fastapi
-          python: ['3.9', '3.10']
+          python: ['3.9']
           dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.90.0']
         - name: fastapi
-          python: ['3.9', '3.10']
+          python: ['3.9']
           dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi]
+        # pytest-asyncio 0.21.1 reads pytest internals that pytest 9.2 removed, and the 3.10+ cells
+        # resolve pytest 9.2. pytest-asyncio 1.3 is the first release that supports pytest 9 and it
+        # requires Python 3.10, so the 3.10+ cells take it as a floor while the 3.9 cells, which
+        # resolve pytest 8, keep 0.21.1. fastapi 0.64 pins starlette 0.13, whose TestClient calls
+        # asyncio.get_event_loop(); pytest-asyncio>=1.0 leaves no loop set after an async test, so
+        # that cell keeps 0.21.1 and caps pytest<9.2 instead, as the starlette suite's 3.10+ rows do.
+        - name: fastapi
+          python: ['3.10']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', 'pytest<9.2', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.64.0']
+        - name: fastapi
+          python: ['3.10']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.90.0']
+        - name: fastapi
+          python: ['3.10']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi]
         - name: fastapi
           python: ['3.11', '3.12', '3.13']
-          dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.86.0', 'anyio>=3.4.0,<4.0']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, 'fastapi~=0.86.0', 'anyio>=3.4.0,<4.0']
         - name: fastapi
           python: ['3.11', '3.12', '3.13']
-          dependencies: ['httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi, 'anyio>=3.4.0,<4.0']
+          dependencies: ['httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi, 'anyio>=3.4.0,<4.0']
         - name: fastapi
           python: ['3.14', '3.15']
-          dependencies: [hypothesis, 'httpx<=0.27.2', 'pytest-asyncio==0.21.1', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi]
+          dependencies: [hypothesis, 'httpx<=0.27.2', 'pytest-asyncio>=1.3', python-multipart, pytest-randomly, requests, aiofiles, cloudpickle, fastapi]
   flask:
     venvs_per_job: 9
     env:
@@ -1607,23 +1622,36 @@ suites:
       command: pytest {cmdargs} tests/contrib/httpx
       variants:
         - name: httpx
-          python: ['3.9', '3.10', '3.11', '3.12']
+          python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.25.0']
         - name: httpx
-          python: ['3.9', '3.10', '3.11', '3.12']
+          python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.27.0']
         - name: httpx
-          python: ['3.9', '3.10', '3.11', '3.12']
+          python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, httpx]
+        # pytest-asyncio 0.21.1 reads pytest internals that pytest 9.2 removed, and the 3.10+ cells
+        # resolve pytest 9.2. pytest-asyncio 1.3 is the first release that supports pytest 9 and it
+        # requires Python 3.10, so the 3.10+ cells take it as a floor while the 3.9 cells, which
+        # resolve pytest 8, keep 0.21.1.
+        - name: httpx
+          python: ['3.10', '3.11', '3.12']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.25.0']
+        - name: httpx
+          python: ['3.10', '3.11', '3.12']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.27.0']
+        - name: httpx
+          python: ['3.10', '3.11', '3.12']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, httpx]
         - name: httpx
           python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.25.0', legacy-cgi]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.25.0', legacy-cgi]
         - name: httpx
           python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.27.0', legacy-cgi]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.27.0', legacy-cgi]
         - name: httpx
           python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, httpx, legacy-cgi]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, httpx, legacy-cgi]
   httpx2:
     venvs_per_job: 7
     paths:
