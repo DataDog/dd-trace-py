@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Print file:start-end qualname for every function and class in a file or
-directory. Used by the perf-find skill when grep stalls, to navigate by
+directory. Used by the perf-scan skill when grep stalls, to navigate by
 symbol instead of text. Qualnames drop the `<locals>` segments that
 __qualname__ adds."""
 

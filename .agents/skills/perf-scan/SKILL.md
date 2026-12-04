@@ -1,5 +1,5 @@
 ---
-name: perf-find
+name: perf-scan
 description: >
   Scan the dd-trace-py tree for existing instances of the perf-review
   anti-patterns, category by category: grep the check's seeds, read hits
@@ -7,7 +7,7 @@ description: >
   verify-first findings. Use whenever the user asks to find perf issues,
   scan for perf, look for existing instances of a pattern, or asks "where
   else do we do this?" after a perf fix, even if they never say
-  "perf-find". For a diff, branch, or PR, use perf-review instead. Read
+  "perf-scan". For a diff, branch, or PR, use perf-review instead. Read
   only; never edits code, never opens PRs.
 allowed-tools:
   - Bash
@@ -20,7 +20,7 @@ allowed-tools:
 
 This skill scans existing instances of the performance anti-patterns that
 `perf-review` checks for, across the tree instead of in one diff. Same
-rubric, different trigger: `perf-review` reacts to a change, `perf-find`
+rubric, different trigger: `perf-review` reacts to a change, `perf-scan`
 goes looking.
 
 It reports findings and stops. It never edits tracer code, never opens a PR,
@@ -231,7 +231,7 @@ is a valid result, and its log entry still records the seeds.
 Write-back is a proposal, never a silent edit. The skill appends what it
 learns (new instances found, pattern variants the checks missed, hints that
 produced too much noise) to
-[`.agents/skills/perf-find/references/findings-log.md`](references/findings-log.md),
+[`.agents/skills/perf-scan/references/findings-log.md`](references/findings-log.md),
 one entry per scan, in a fixed format (date, category, query hints used,
 instances found with `file:qualname`, false leads with why they failed,
 proposed check-file updates). A human reviews the log and folds accepted
@@ -241,7 +241,7 @@ Append with a heredoc, so the write cannot touch another file or an
 earlier entry. The full entry template is at the top of the log.
 
 ```bash
-cat >> .agents/skills/perf-find/references/findings-log.md <<'EOF'
+cat >> .agents/skills/perf-scan/references/findings-log.md <<'EOF'
 
 ## <YYYY-MM-DD>, <check ID>, commit <short SHA>
 ...

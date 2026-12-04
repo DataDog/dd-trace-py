@@ -10,7 +10,7 @@ description: >
   checklist (representative, repeatable, robust, setup correct) before it
   calls the scenario done. Use this skill whenever the user asks to create
   a benchmark, add a scenario, add a benchmark config, benchmark this
-  finding, measure a perf-find or perf-review finding, or says no scenario
+  finding, measure a perf-scan or perf-review finding, or says no scenario
   exists for a code path, even if they never say "microbenchmark". Also use
   it when run-benchmarks finds no scenario that covers a runtime change.
   Microbenchmarks only; macrobenchmark scenarios are out of scope. Running
@@ -27,7 +27,7 @@ allowed-tools:
 # Create a microbenchmark
 
 This skill turns a performance mechanism into a microbenchmark scenario
-that isolates it. The input is a finding (from `perf-find`, `perf-review`,
+that isolates it. The input is a finding (from `perf-scan`, `perf-review`,
 or a profile), a hot path, or a fix to validate. The output is a scenario
 under `benchmarks/`, its SLO entries, its suitespec entry, and a completed
 checklist.
@@ -85,7 +85,7 @@ Write down three things before you touch `benchmarks/`:
    body size, unsafe characters), and which branch a fix would add. Each
    side of that branch needs a config.
 
-If the finding came from `perf-find` or `perf-review`, its **Fix / verify
+If the finding came from `perf-scan` or `perf-review`, its **Fix / verify
 with** field often names the scenario to use. Check that claim in Step 2;
 do not trust it.
 

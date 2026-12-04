@@ -8,7 +8,7 @@ what should move out of it.
 Benchmarks catch measured regressions on the operations they cover. This
 skill catches unmeasured anti-patterns in any diff, and routes each one to a
 benchmark or a profile. To find existing instances across the whole tree,
-use the `perf-find` skill, which applies these same check files.
+use the `perf-scan` skill, which applies these same check files.
 
 The skill is advisory, not blocking. A nondeterministic check with false
 positives that blocks merges gets ignored, or it gives false confidence.

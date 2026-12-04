@@ -382,8 +382,8 @@ cannot say anything about. The full CI procedure is in
 
 ## Backlog
 
-Known gaps from the perf-find hunts (see the
-[findings log](../../perf-find/references/findings-log.md)). Each entry
+Known gaps from the perf-scan hunts (see the
+[findings log](../../perf-scan/references/findings-log.md)). Each entry
 names the mechanism to isolate, the nearest scenario, and the configs that
 would show it. Check the fix state again before you start: a fix can land
 and change what the scenario must show.
