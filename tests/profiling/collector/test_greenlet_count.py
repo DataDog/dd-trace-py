@@ -14,6 +14,7 @@ GEVENT_COMPATIBLE_WITH_PYTHON_VERSION = os.getenv("DD_PROFILE_TEST_GEVENT", Fals
     reason="gevent is not available or not compatible with this Python version",
 )
 @pytest.mark.subprocess(
+    ddtrace_run=True,
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_greenlet_count",
         DD_PROFILING_UPLOAD_INTERVAL="1",

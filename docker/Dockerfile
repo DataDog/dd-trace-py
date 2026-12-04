@@ -30,14 +30,6 @@ RUN useradd -ms /bin/bash -u 1000 bits \
 # Install system dependencies
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
-    && curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 2 --retry-connrefused https://mariadb.org/mariadb_release_signing_key.pgp -o /tmp/mariadb_key.pgp \
-    && gpg --no-default-keyring --keyring /tmp/mariadb_keyring.gpg --import /tmp/mariadb_key.pgp 2>/dev/null \
-    && gpg --no-default-keyring --keyring /tmp/mariadb_keyring.gpg --with-colons --fingerprint 2>/dev/null \
-       | grep -qi "^fpr:.*:177F4010FE56CA3336300305F1656F24C74CD1D8:$" \
-    && gpg --no-default-keyring --keyring /tmp/mariadb_keyring.gpg --export > /etc/apt/trusted.gpg.d/mariadb.gpg \
-    && rm -f /tmp/mariadb_key.pgp /tmp/mariadb_keyring.gpg /tmp/mariadb_keyring.gpg~ \
-    && echo "deb [arch=amd64,arm64] https://mirror.mariadb.org/repo/11.rolling/debian/ trixie main" > /etc/apt/sources.list.d/mariadb.list \
-    && apt-get update \
     && apt-get install -y --no-install-recommends \
       apt-transport-https \
       autoconf \
@@ -47,6 +39,7 @@ RUN apt-get update \
       git \
       jq \
       libbz2-dev \
+      libc6-dbg \
       libenchant-2-dev \
       libffi-dev \
       libjemalloc2 \
@@ -74,6 +67,7 @@ RUN apt-get update \
     # Install azure-functions-core-tools-4, only supported on amd64 architecture for Linux
     # https://github.com/Azure/azure-functions-core-tools/issues/3112
     # Note: Using bookworm repo as trixie is not yet available
+    # The func host is .NET and aborts on startup without ICU (libicu76).
     && if [ "$TARGETARCH" = "amd64" ]; \
     then \
       curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 2 --retry-connrefused https://packages.microsoft.com/keys/microsoft.asc -o /tmp/microsoft_key.asc \
@@ -84,7 +78,7 @@ RUN apt-get update \
       && rm -f /tmp/microsoft_key.asc /tmp/ms_keyring.gpg /tmp/ms_keyring.gpg~ \
       && echo "deb [arch=amd64] https://packages.microsoft.com/repos/microsoft-debian-bookworm-prod bookworm main" > /etc/apt/sources.list.d/dotnetdev.list \
       && apt-get update \
-      && apt-get install -y --no-install-recommends azure-functions-core-tools-4=4.1.0-1; \
+      && apt-get install -y --no-install-recommends azure-functions-core-tools-4=4.1.0-1 libicu76; \
     fi \
     # Cleaning up apt cache space
     && rm -rf /var/lib/apt/lists/*
