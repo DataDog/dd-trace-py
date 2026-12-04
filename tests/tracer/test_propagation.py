@@ -23,6 +23,7 @@ from ddtrace.internal.constants import PROPAGATION_STYLE_B3_SINGLE
 from ddtrace.internal.constants import PROPAGATION_STYLE_DATADOG
 from ddtrace.internal.constants import W3C_TRACEPARENT_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_KEY
+from ddtrace.internal.settings._config import config
 from ddtrace.propagation._utils import get_wsgi_header
 from ddtrace.propagation.http import _HTTP_BAGGAGE_PREFIX
 from ddtrace.propagation.http import _HTTP_HEADER_B3_FLAGS
@@ -3713,3 +3714,257 @@ def test_tracestate_does_not_import_under_restricted_builtins():
 
     assert isinstance(ts, str)
     assert "dd=" in ts
+
+
+def test_extract_mixed_case_and_untraced_headers():
+    untraced = {
+        "Host": "example.com",
+        "User-Agent": "test-client",
+        "Accept": "*/*",
+        "X-Forwarded-For": "10.0.0.1",
+        "HTTP_HOST": "example.com",
+        "": "empty-key",
+        b"x-datadog-trace-id": "12345",
+    }
+    ctx = HTTPPropagator.extract(untraced)
+    assert ctx.trace_id is None
+    assert ctx.span_id is None
+    assert ctx._meta == {}
+    assert ctx.get_all_baggage_items() == {}
+
+    mixed_headers = {
+        "Host": "example.com",
+        "X-DaTaDoG-TrAcE-Id": "11762101301279977463",
+        "X-DaTaDoG-PaReNt-Id": "67667974448284343",
+        "X-DaTaDoG-SaMpLiNg-PrIoRiTy": "1",
+        "X-DaTaDoG-OrIgIn": "rum",
+        "X-DaTaDoG-TaGs": "_dd.p.dm=-1,_dd.p.tid=6612345600000000",
+        "TrAcEpArEnT": "00-6612345600000000a33b60d0b2f3eff7-00f067aa0ba902b7-01",
+        "TrAcEsTaTe": "dd=s:1;o:rum;t.dm:-1,congo=t61rcWkgMzE",
+        "BaGgAgE": "foo=bar",
+    }
+    ctx = HTTPPropagator.extract(mixed_headers)
+    expected_trace_id = (
+        int("6612345600000000a33b60d0b2f3eff7", 16) if config._128_bit_trace_id_enabled else 11762101301279977463
+    )
+    assert ctx.trace_id == expected_trace_id
+    assert ctx.span_id == 67667974448284343
+    assert ctx.sampling_priority == 1
+    assert ctx.dd_origin == "rum"
+    assert ctx._meta["_dd.p.dm"] == "-1"
+    assert ctx.get_baggage_item("foo") == "bar"
+
+    # All-lowercase and all-uppercase (WSGI) untraced and traced dicts.
+    assert HTTPPropagator.extract({"host": "example.com", "accept": "*/*"}).trace_id is None
+    assert HTTPPropagator.extract({"HTTP_HOST": "example.com", "HTTP_ACCEPT": "*/*"}).trace_id is None
+    ctx_wsgi = HTTPPropagator.extract(
+        {
+            "HTTP_HOST": "example.com",
+            "HTTP_X_DATADOG_TRACE_ID": "12345",
+            "HTTP_X_DATADOG_PARENT_ID": "67890",
+            "HTTP_X_DATADOG_SAMPLING_PRIORITY": "1",
+        }
+    )
+    assert ctx_wsgi.trace_id == 12345
+    assert ctx_wsgi.span_id == 67890
+    assert ctx_wsgi.sampling_priority == 1
+
+    # Mixed WSGI environ containing lowercase wsgi.* keys alongside uppercase HTTP_* headers.
+    ctx_wsgi_environ = HTTPPropagator.extract(
+        {
+            "wsgi.version": (1, 0),
+            "HTTP_HOST": "example.com",
+            "HTTP_X_DATADOG_TRACE_ID": "54321",
+            "HTTP_X_DATADOG_PARENT_ID": "9876",
+        }
+    )
+    assert ctx_wsgi_environ.trace_id == 54321
+    assert ctx_wsgi_environ.span_id == 9876
+
+    # Case-insensitive duplicate keys preserve last-key-wins semantics.
+    dup_headers = {
+        "X-Datadog-Trace-Id": "111",
+        "x-datadog-trace-id": "222",
+        "X-Datadog-Parent-Id": "333",
+    }
+    ctx_dup = HTTPPropagator.extract(dup_headers)
+    assert ctx_dup.trace_id == 222
+    assert ctx_dup.span_id == 333
+
+    # Non-dict mappings (e.g. multi-dict style header objects) preserve last-value-wins.
+    class _CustomHeaders:
+        def __init__(self, pairs):
+            self._pairs = pairs
+
+        def __bool__(self):
+            return bool(self._pairs)
+
+        def items(self):
+            return iter(self._pairs)
+
+    custom = _CustomHeaders(
+        [
+            ("Host", "example.com"),
+            ("X-Datadog-Trace-Id", "111"),
+            ("x-datadog-trace-id", "444"),
+            ("X-Datadog-Parent-Id", "555"),
+        ]
+    )
+    ctx_custom = HTTPPropagator.extract(custom)
+    assert ctx_custom.trace_id == 444
+    assert ctx_custom.span_id == 555
+
+    # Legacy ot-baggage-* headers work with all-lowercase, all-uppercase, and mixed case when enabled.
+    with override_global_config(dict(_propagation_http_baggage_enabled=True)):
+        ctx_ot = HTTPPropagator.extract(
+            {
+                "X-Datadog-Trace-Id": "123",
+                "X-Datadog-Parent-Id": "456",
+                "OT-Baggage-User": "alice",
+                "HTTP_OT_BAGGAGE_TEAM": "core",
+            }
+        )
+        assert ctx_ot.get_baggage_item("user") == "alice"
+        assert ctx_ot.get_baggage_item("team") == "core"
+
+        ctx_ot_upper = HTTPPropagator.extract(
+            {
+                "HTTP_X_DATADOG_TRACE_ID": "123",
+                "HTTP_X_DATADOG_PARENT_ID": "456",
+                "HTTP_OT_BAGGAGE_TEAM": "platform",
+            }
+        )
+        assert ctx_ot_upper.get_baggage_item("team") == "platform"
+
+
+@pytest.mark.parametrize(
+    "invalid_tp",
+    [
+        "",
+        "00-",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0",
+        "0A-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e473A-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902bA-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0A",
+        "00-4bf9 2f3577b34da6a3ce929d0e0e473-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f0 67aa0ba902b-01",
+        "00-0x000000000000000000000000000001-00f067aa0ba902b7-01",
+        "00-4bf9_2f3577b34da6a3ce929d0e0e473-00f067aa0ba902b7-01",
+        "00-+bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-",
+        "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-",
+        "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-foo\nbar",
+        "00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    ],
+)
+def test_traceparent_validation_edge_cases(invalid_tp):
+    with pytest.raises(ValueError):
+        _TraceContext._get_traceparent_values(invalid_tp)
+
+
+def test_traceparent_future_version_allows_uppercase_trailing_values():
+    trace_id, span_id, flag = _TraceContext._get_traceparent_values(
+        "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-FutureUPPER"
+    )
+    assert trace_id == int("4bf92f3577b34da6a3ce929d0e0e4736", 16)
+    assert span_id == int("00f067aa0ba902b7", 16)
+    assert flag == 1
+
+
+def test_x_datadog_tags_passthrough_and_invalidation():
+    raw_tags = "_dd.p.dm=-1,_dd.p.tid=6612345600000000,_dd.p.custom=abc"
+    inbound = {
+        HTTP_HEADER_TRACE_ID: "11762101301279977463",
+        HTTP_HEADER_PARENT_ID: "67667974448284343",
+        HTTP_HEADER_SAMPLING_PRIORITY: "1",
+        HTTP_HEADER_ORIGIN: "rum",
+        _HTTP_HEADER_TAGS: raw_tags,
+        _HTTP_HEADER_TRACEPARENT: "00-6612345600000000a33b60d0b2f3eff7-00f067aa0ba902b7-01",
+        _HTTP_HEADER_TRACESTATE: "dd=s:1;o:rum;t.dm:-1",
+    }
+    ctx = HTTPPropagator.extract(inbound)
+    if config._128_bit_trace_id_enabled:
+        assert W3C_TRACEPARENT_KEY in ctx._meta
+        assert W3C_TRACESTATE_KEY in ctx._meta
+    child_ctx = ctx.copy(ctx.trace_id, 987654321)
+
+    with mock.patch("ddtrace.propagation.http.encode_tagset_values", side_effect=AssertionError("should use cache")):
+        out = {}
+        HTTPPropagator.inject(child_ctx, out)
+        assert out[_HTTP_HEADER_TAGS] == raw_tags
+
+        # Mutating non-_dd.p.* keys must not invalidate the cached raw header.
+        child_ctx._meta["non_propagated_key"] = "value"
+        out2 = {}
+        HTTPPropagator.inject(child_ctx, out2)
+        assert out2[_HTTP_HEADER_TAGS] == raw_tags
+
+    # Adding a _dd.p.* key invalidates the cache and re-encodes, then re-caches for subsequent injects.
+    child_ctx._meta["_dd.p.extra"] = "1"
+    out3 = {}
+    HTTPPropagator.inject(child_ctx, out3)
+    assert "_dd.p.extra=1" in out3[_HTTP_HEADER_TAGS]
+    assert "_dd.p.custom=abc" in out3[_HTTP_HEADER_TAGS]
+
+    with mock.patch("ddtrace.propagation.http.encode_tagset_values", side_effect=AssertionError("should re-cache")):
+        out4 = {}
+        HTTPPropagator.inject(child_ctx, out4)
+        assert out4[_HTTP_HEADER_TAGS] == out3[_HTTP_HEADER_TAGS]
+
+    # Updating and deleting _dd.p.* keys invalidate cleanly.
+    child_ctx._meta["_dd.p.custom"] = "xyz"
+    out5 = {}
+    HTTPPropagator.inject(child_ctx, out5)
+    assert "_dd.p.custom=xyz" in out5[_HTTP_HEADER_TAGS]
+
+    del child_ctx._meta["_dd.p.extra"]
+    out6 = {}
+    HTTPPropagator.inject(child_ctx, out6)
+    assert "_dd.p.extra=" not in out6[_HTTP_HEADER_TAGS]
+
+    # C-API / Rust PyDict mutations (dd_user_id sets/deletes _dd.p.usr.id) must also invalidate.
+    child_ctx.dd_user_id = "alice"
+    out7 = {}
+    HTTPPropagator.inject(child_ctx, out7)
+    assert "_dd.p.usr.id=" in out7[_HTTP_HEADER_TAGS]
+
+    child_ctx.dd_user_id = None
+    out8 = {}
+    HTTPPropagator.inject(child_ctx, out8)
+    assert "_dd.p.usr.id=" not in out8[_HTTP_HEADER_TAGS]
+
+    # Lowering max length below cached length must still enforce inject_max_size.
+    ctx_limit = HTTPPropagator.extract(inbound)
+    with override_global_config(dict(_x_datadog_tags_max_length=10)):
+        out_limit = {}
+        HTTPPropagator.inject(ctx_limit, out_limit)
+        assert _HTTP_HEADER_TAGS not in out_limit
+        assert ctx_limit._meta["_dd.propagation_error"] == "inject_max_size"
+
+    # Pickling contexts with cached _MetaDict round-trips cleanly.
+    restored = pickle.loads(pickle.dumps(ctx))
+    assert restored == ctx
+
+
+@pytest.mark.parametrize(
+    "raw_tags,expected_tags",
+    [
+        ("_dd.p.a=1,_dd.p.a=2", "_dd.p.a=2"),
+        ("_dd.p.a=1,_dd.p.upstream_services=foo", "_dd.p.a=1"),
+        ("_dd.p.a=1,other=2", "_dd.p.a=1"),
+        ("_dd.p.a= 1 ", "_dd.p.a=1"),
+    ],
+)
+def test_x_datadog_tags_non_canonical_reencodes(raw_tags, expected_tags):
+    ctx = HTTPPropagator.extract(
+        {
+            HTTP_HEADER_TRACE_ID: "12345",
+            HTTP_HEADER_PARENT_ID: "67890",
+            HTTP_HEADER_SAMPLING_PRIORITY: "1",
+            _HTTP_HEADER_TAGS: raw_tags,
+        }
+    )
+    out = {}
+    HTTPPropagator.inject(ctx, out)
+    assert out[_HTTP_HEADER_TAGS] == expected_tags
