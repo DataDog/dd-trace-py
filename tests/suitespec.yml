@@ -125,6 +125,7 @@ components:
     - ddtrace/internal/settings/symbol_db.py
   telemetry:
     - ddtrace/internal/telemetry/*
+    - ddtrace/_error_attribution.py
   tracing:
     - ddtrace/internal/logger/setup.py
     - ddtrace/_monkey.py
@@ -416,6 +417,7 @@ suites:
         - name: runtime
           dependencies: [msgpack, pytest-randomly]
   openfeature:
+    venvs_per_job: 7
     paths:
       - '@openfeature'
       - '@core'

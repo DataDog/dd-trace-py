@@ -34,6 +34,7 @@ tests/requirements_locks/           @DataDog/apm-python
 .uv/                                @DataDog/apm-python-guild
 CHANGELOG.md                        @DataDog/apm-python
 ddtrace/internal/telemetry/         @DataDog/apm-python
+ddtrace/_error_attribution.py       @DataDog/apm-python
 tests/telemetry                     @DataDog/apm-core-python @DataDog/apm-python
 supported-configurations.json       @DataDog/apm-python
 ddtrace/internal/settings/_supported_configurations.py @DataDog/apm-python
@@ -318,6 +319,7 @@ tests/contrib/ray                                             @DataDog/ml-observ
 tests/contrib/mcp                                             @DataDog/ml-observability
 tests/contrib/typesafe                                        @DataDog/ml-observability
 tests/contrib/vllm                                            @DataDog/ml-observability
+tests/contrib/vllm_mocked                                     @DataDog/ml-observability
 tests/contrib/claude_agent_sdk                                @DataDog/ml-observability
 .gitlab/tests/llmobs.yml                                      @DataDog/ml-observability
 .agents/skills/llmobs-integrations/                           @DataDog/ml-observability
@@ -373,6 +375,7 @@ ddtrace/internal/metrics.py                        @DataDog/apm-sdk-capabilities
 ddtrace/internal/rate_limiter.py                   @DataDog/apm-sdk-capabilities
 ddtrace/runtime/                                   @DataDog/apm-sdk-capabilities
 ddtrace/internal/runtime/                          @DataDog/apm-sdk-capabilities
+ddtrace/internal/runtime/gc_monitor.py             @DataDog/profiling-python @DataDog/apm-sdk-capabilities
 ddtrace/internal/container.py                      @DataDog/apm-sdk-capabilities
 ddtrace/internal/settings/_otel_remapper.py        @DataDog/apm-sdk-capabilities
 ddtrace/internal/settings/env.py                   @DataDog/apm-sdk-capabilities
@@ -387,6 +390,7 @@ tests/test_sampling.py                             @DataDog/apm-sdk-capabilities
 tests/test_tracemethods.py                         @DataDog/apm-sdk-capabilities
 tests/opentelemetry/                               @DataDog/apm-sdk-capabilities
 tests/tracer/                                      @DataDog/apm-sdk-capabilities
+tests/tracer/runtime/test_gc_monitor.py            @DataDog/profiling-python @DataDog/apm-sdk-capabilities
 # This file covers both core subscriber machinery and tracing subscriber behavior.
 tests/internal/test_subscribers.py                 @DataDog/apm-core-python @DataDog/apm-python-guild @DataDog/apm-idm-python
 tests/tracer/test_otel_thread_context.py            @DataDog/apm-sdk-capabilities @DataDog/apm-core-python @DataDog/k9-appsec-python

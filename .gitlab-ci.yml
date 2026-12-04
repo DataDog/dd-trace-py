@@ -8,6 +8,7 @@ stages:
   - benchmarks
   - release
   - shared-pipeline-publish
+  - speedlab-benchmarks
 
 variables:
   REPO_LANG: python # "python" is used everywhere rather than "py"
@@ -21,7 +22,7 @@ variables:
   DD_VPA_TEMPLATE: "vpa-template-cpu-p70-10percent-2x-oom-min-cap"
   # CI_DEBUG_SERVICES: "true"
   # Automatically managed, use scripts/update-system-tests-version to update
-  SYSTEM_TESTS_REF: "7beb580eafaab6d2f388a109d4c7ebb7b3f95ca3"
+  SYSTEM_TESTS_REF: "f991b4321e2fa9604a979b38b8723c517f0bf32c"
 
   # Profiling native build image (built from dd/images/dd-trace-py/profiling_native)
   PROFILING_NATIVE_IMAGE: "registry.ddbuild.io/dd-trace-py:v148356102-1e18d4b-profiling_native"
@@ -52,6 +53,9 @@ variables:
   # index first. Thus, uv would not find the PyPI wheels of a package that the extra index
   # has for one Python version only. This strategy compares the versions of all indexes.
   UV_INDEX_STRATEGY: "unsafe-best-match"
+
+  # Speedlab checkout ref — must match the include ref below.
+  SPEEDLAB_REF: 'main'
 
 default:
   interruptible: true
@@ -84,7 +88,7 @@ workflow:
 
 include:
   - project: 'ddoghq/llm-validation-platform'
-    ref: 67d266eebd5d89bf53c06879ffe12d759253d9bd  # v0.1.7
+    ref: fefb77b8fd046dc73e64a0696860c08d63b272b0  # v0.1.8
     file: '/ci/llm-validation.gitlab-ci.yml'
   - local: ".gitlab/ci-templates.yml" # Reusable templates (setup_ci_deps, etc.)
   - local: ".gitlab/retry-policies.yml"
@@ -106,6 +110,11 @@ include:
   - local: ".gitlab/system-tests.yml"
   - local: ".gitlab/fuzz.yml"
   - local: ".gitlab/config-registry.yml"
+  # Speedlab synthetic profiling benchmark on a dedicated m7i.metal-24xl host.
+  # ref and SPEEDLAB_REF must name the same speedlab ref.
+  - project: 'DataDog/apm-reliability/speedlab'
+    file: '.gitlab/ci-sdk-python-synthetic-profiling.yml'
+    ref: 'main'
 
 "pipeline variables":
   stage: .pre
@@ -321,6 +330,34 @@ apm-sdks-benchmarks:
     # No $NIGHTLY_BUILD rule here: apm-sdks-benchmarks already runs its own nightly
     # schedule in that project's own CI, independent of dd-trace-py's pipeline.
     # Otherwise, run manually
+    - when: manual
+      allow_failure: true
+
+# Speedlab profiling: dedicated bare-metal benchmarks measuring the CPU
+# overhead of ddtrace's profiler on the synthetic workload app. Provisions an
+# m7i.metal-24xl instance with pinned CPUs and SMT off. The included job is
+# manual by default; override needs so it waits for the wheel upload, and
+# rules so it auto-runs on main and releases.
+speedlab-python-synthetic-profiling:
+  needs: ["upload all"]
+  variables:
+    GIT_DEPTH: "0"
+  before_script:
+    - |
+      # Compute the merge base so the baseline build matches the branch point,
+      # not the target branch's tip. Uses resolve-base-branch.sh to find the
+      # correct target (main, a release branch, etc.) instead of hardcoding main.
+      if [ "$CI_PROJECT_NAME" = "dd-trace-py" ] && [ -n "${CI_COMMIT_BRANCH:-}" ]; then
+        BASE_BRANCH=$(.gitlab/scripts/resolve-base-branch.sh)
+        if [ "$CI_COMMIT_BRANCH" != "$BASE_BRANCH" ]; then
+          git fetch origin "$BASE_BRANCH"
+          MERGE_BASE=$(git merge-base "origin/${BASE_BRANCH}" HEAD)
+          export SPEEDLAB_BASELINE="commit:${MERGE_BASE}"
+          echo "Baseline set to merge base with ${BASE_BRANCH}: ${MERGE_BASE}"
+        fi
+      fi
+    - !reference [.speedlab-sdk-benchmark, before_script]
+  rules:
     - when: manual
       allow_failure: true
 
@@ -989,7 +1026,7 @@ publishing-gate:
   variables:
     LLMVAL_PLATFORM_PROJECT: "ddoghq/llm-validation-platform"  # canonical mirror; the DataDog/ mirror is stale (frozen ~v0.1.1)
     LLMVAL_BASE_REF: "main"
-    LLMVAL_PLATFORM_REF: "67d266eebd5d89bf53c06879ffe12d759253d9bd"  # v0.1.7 (keep identical to the include ref above)
+    LLMVAL_PLATFORM_REF: "fefb77b8fd046dc73e64a0696860c08d63b272b0"  # v0.1.8 (keep identical to the include ref above)
 
 # A GitLab monthly schedule selects setup-full and sets LLMVAL_SETUP_ENABLED=true.
 # Other pipelines can opt in with the same enable flag.

@@ -9,14 +9,14 @@ from typing import Any
 from typing import Optional
 
 from ddtrace.internal import atexit
-from ddtrace.internal.forksafe import Lock
+from ddtrace.internal import forksafe
+from ddtrace.internal import uwsgi
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
+from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.threads import is_main_thread
-from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
-from ddtrace.internal.utils.deprecations import deprecate
 
 
 if TYPE_CHECKING:
@@ -34,7 +34,7 @@ required_module_to_integration = {
 _processor: Optional[DataStreamsProcessor] = None
 # Serializes processor creation and RC stop, so neither orphans a running processor.
 # Fork-safe: a child must not inherit a lock held by a parent thread.
-_processor_lock = Lock()
+_processor_lock = forksafe.Lock()
 # Set once the import hooks are registered; startup and remote config both register.
 _integration_hooks_registered = False
 # SIGTERM and SIGINT handlers in place after DSM last registered its exit-signal handler.
@@ -44,7 +44,7 @@ _exit_signal_handlers: Optional[tuple[Any, Any]] = None
 def _on_exit_signal() -> None:
     """Shut down and flush the processor on SIGTERM/SIGINT, also when dormant."""
     processor = _processor
-    # Same shutdown as at exit. A chained second call sends nothing (buckets empty) and ignores the stopped service.
+    # Same shutdown as at exit. A chained second call sends nothing (buckets empty); _atexit ignores the stopped service.
     if processor is not None:
         processor._atexit_func()
 
@@ -86,31 +86,49 @@ def _register_integration_hooks() -> None:
         ModuleWatchdog.register_module_hook(integrated_library, partial(_on_messaging_client_imported, integration))
 
 
-def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor]:
+def _create_processor() -> DataStreamsProcessor:
+    """Create, and so start, a processor. Callers hold _processor_lock or run at import."""
+    # Imported here so that processes without data streams monitoring do not load the
+    # processor and its dependencies (startup cost).
+    from . import processor
+
+    created = processor.DataStreamsProcessor()
+    # Covers processors created on the main thread after the app replaced the handlers.
+    _register_exit_signal_handler()
+    return created
+
+
+def _create_processor_in_worker() -> None:
     global _processor
-    if reset:
-        # Replacing the processor would orphan the running one and the exit-signal handler's target.
-        deprecate(
-            prefix="The reset parameter of data_streams_processor is deprecated",
-            message="It is ignored and the current processor is returned.",
-            removal_version="5.0.0",
-            category=DDTraceDeprecationWarning,
-        )
+
+    with _processor_lock:
+        # Recheck: remote config may have created the processor, or disabled DSM, first.
+        if config._data_streams_enabled and _processor is None:
+            _processor = _create_processor()
+    forksafe.unregister(_create_processor_in_worker)
+
+
+def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor]:
+    """Return the data streams processor, which exists when data streams monitoring is enabled.
+
+    reset creates a new processor, e.g. for tests that enable data streams monitoring at runtime.
+    """
+    global _processor
+    if reset and config._data_streams_enabled:
+        with _processor_lock:
+            replaced, _processor = _processor, _create_processor()
+        if replaced is not None:
+            # Do not leave the replaced processor running.
+            try:
+                replaced.shutdown(timeout=5)
+            except ServiceStatusError:
+                # Already shut down, e.g. by a test that owned it.
+                pass
     # Hot path: one config lookup per hook dispatch. The processor left dormant by a
     # remote-config disable must not record: the handlers treat None as inactive.
     if not config._data_streams_enabled:
         return None
-    if _processor:
-        return _processor
-    with _processor_lock:
-        # Recheck: an RC disable or another thread's creation may have landed while waiting for the lock.
-        if config._data_streams_enabled and not _processor:
-            from . import processor
-
-            _processor = processor.DataStreamsProcessor()
-            # Covers processors created on the main thread after the app replaced the handlers.
-            _register_exit_signal_handler()
-    return _processor if config._data_streams_enabled else None
+    return _processor
 
 
 def _report_product_activated(status: bool) -> None:
@@ -132,7 +150,13 @@ def start_data_streams_processor() -> None:
         _register_integration_hooks()
     except Exception:  # noqa: BLE001 - DSM stays on; already loaded hook modules still record
         log.debug("failed to register data streams hook modules at runtime", exc_info=True)
+    global _processor
     try:
+        # On the remote config worker, a ddtrace thread: application threads never create the processor.
+        with _processor_lock:
+            # Recheck: a racing disable may have landed while waiting for the lock.
+            if config._data_streams_enabled and _processor is None:
+                _processor = _create_processor()
         processor = data_streams_processor()
         if processor is not None:
             processor.wake()
@@ -162,4 +186,13 @@ def stop_data_streams_processor() -> None:
 
 # Last: a client imported before ddtrace runs its hook immediately, against this fully initialized package.
 if config._data_streams_enabled:
+    # Create, and so start, the processor when ddtrace is imported, rather than on the first
+    # checkpoint: an application thread must not start ddtrace threads, as it might be holding
+    # locks of its own.
+    if uwsgi.will_fork_without_fork_hooks():
+        # A worker forked while a thread of the master holds the GIL hangs. Create the processor
+        # in each worker instead, from the fork hooks that uwsgi runs after the fork.
+        forksafe.register(_create_processor_in_worker)
+    else:
+        _processor = _create_processor()
     _register_integration_hooks()

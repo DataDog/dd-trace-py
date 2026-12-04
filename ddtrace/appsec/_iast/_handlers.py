@@ -328,7 +328,7 @@ def _patch_protobuf_class(cls):
             pass
 
 
-def _on_grpc_response(message):
+def _on_grpc_response(message: object) -> None:
     if asm_config._iast_enabled:
         msg_cls = type(message)
         _patch_protobuf_class(msg_cls)

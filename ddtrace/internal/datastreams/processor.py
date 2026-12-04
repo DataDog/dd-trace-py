@@ -18,6 +18,7 @@ from ddtrace.internal import compat
 from ddtrace.internal import process_tags
 from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
 from ddtrace.internal.native import DDSketch
+from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._config import config
@@ -579,6 +580,9 @@ def _atexit(obj=None) -> None:
         # the application for example.
         if obj is not None:
             obj.shutdown(SHUTDOWN_TIMEOUT)
+    except ServiceStatusError:
+        # Already shut down, e.g. a processor that data_streams_processor(reset=True) replaced.
+        pass
     except Exception as e:
         if config._data_streams_enabled:
             log.warning("Failed to shutdown data streams processor: %s", repr(e))

@@ -475,8 +475,8 @@ def test_dsm_pathway_codec_decode_no_context():
     out="flushed\n",
     err=_ignore_dsm_flush_err,
 )
-def test_processor_created_after_package_import_flushes_once_on_sigterm():
-    """A processor created after the package and processor module load is flushed once by SIGTERM."""
+def test_processor_created_at_import_flushes_once_on_sigterm():
+    """The processor created when the package is imported is flushed once by SIGTERM."""
     import os
     import signal
 
@@ -496,7 +496,7 @@ def test_processor_created_after_package_import_flushes_once_on_sigterm():
     err=_ignore_dsm_flush_err,
 )
 def test_processor_created_on_main_thread_reregisters_after_app_replaces_sigterm():
-    """A main-thread processor creation re-registers the handler the app replaced, chaining the app's one."""
+    """A main-thread reset re-registers the handler the app replaced, chaining the app's one."""
     import os
     import signal
 
@@ -511,7 +511,7 @@ def test_processor_created_on_main_thread_reregisters_after_app_replaces_sigterm
         signal.raise_signal(sig)
 
     signal.signal(signal.SIGTERM, app_handler)
-    processor = datastreams.data_streams_processor()
+    processor = datastreams.data_streams_processor(reset=True)
     processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
     processor.set_checkpoint(["direction:out", "topic:sigterm-topic", "type:kafka"])
     os.kill(os.getpid(), signal.SIGTERM)
@@ -666,3 +666,34 @@ def test_wake_on_active_processor_keeps_live_pathways():
             proc.shutdown(timeout=1)
 
     contextvars.copy_context().run(run)
+
+
+def test_reset_shuts_down_the_replaced_processor():
+    from ddtrace.internal.datastreams import data_streams_processor
+    from tests.utils import override_global_config
+
+    with override_global_config(dict(_data_streams_enabled=True)):
+        replaced = data_streams_processor(reset=True)
+        assert replaced is not None
+        with mock.patch.object(replaced, "shutdown") as shutdown:
+            replacement = data_streams_processor(reset=True)
+        shutdown.assert_called_once_with(timeout=5)
+        assert replacement is not replaced
+        replaced.stop()
+        replacement.shutdown(timeout=5)
+
+
+def test_exit_hook_of_a_shut_down_processor_logs_nothing():
+    from tests.utils import override_global_config
+
+    """A reset shuts down the processor it replaces, whose exit hook still runs at exit."""
+    from ddtrace.internal.datastreams.processor import _atexit
+
+    processor = DataStreamsProcessor("http://localhost:8126")
+    processor.shutdown(timeout=5)
+    with (
+        override_global_config(dict(_data_streams_enabled=True)),
+        mock.patch("ddtrace.internal.datastreams.processor.log") as log,
+    ):
+        _atexit(obj=processor)
+    log.warning.assert_not_called()
