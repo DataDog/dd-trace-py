@@ -157,8 +157,6 @@ baseline:build:
   tags: [ "arch:amd64" ]
   needs: [ "baseline:detect" ]
   stage: build
-  # The S3 wait plus a worst-case from-scratch build need more than the default timeout.
-  timeout: 2h
   variables:
     CMAKE_BUILD_PARALLEL_LEVEL: 12
     CARGO_BUILD_JOBS: 12

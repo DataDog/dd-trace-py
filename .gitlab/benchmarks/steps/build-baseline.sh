@@ -17,8 +17,8 @@ S3_INDEX_URLS=(
   "https://${S3_BUCKET}.s3.amazonaws.com/${BASELINE_COMMIT_SHA}/index-manylinux2014_x86_64.html"
   "https://${S3_BUCKET}.s3.amazonaws.com/${BASELINE_COMMIT_SHA}/index.html"
 )
-# 30 minutes is generous: build + upload on main takes ~6 minutes (pc95).
-BASELINE_S3_WAIT_MAX_SECONDS="${BASELINE_S3_WAIT_MAX_SECONDS:-1800}"
+# Build + upload on main takes ~5 minutes, so cap the wait at 6.
+BASELINE_S3_WAIT_MAX_SECONDS="${BASELINE_S3_WAIT_MAX_SECONDS:-360}"
 BASELINE_S3_WAIT_INTERVAL_SECONDS="${BASELINE_S3_WAIT_INTERVAL_SECONDS:-60}"
 
 download_from_s3() {
