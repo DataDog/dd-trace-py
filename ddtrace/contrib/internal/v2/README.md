@@ -56,7 +56,83 @@ tracing's `patch_all()`.
 | Postgres / psycopg2 | `opentelemetry-instrumentation-psycopg2` | Existing SQL sink checks before existing DBM propagation. |
 | Kafka / confluent-kafka | `opentelemetry-instrumentation-confluent-kafka` | Existing DSM checkpoints, pathway headers, delivery offsets, and commit tracking. |
 | Redis | `opentelemetry-instrumentation-redis` | Native span classification through the upstream request hook. |
-| OpenAI | `opentelemetry-instrumentation-genai-openai` | Existing AI Guard before/after events for Chat Completions and Responses `create`. |
+| OpenAI | `opentelemetry-instrumentation-genai-openai` | Native LLMObs extraction/submission and AI Guard before/after events for Chat Completions and Responses `create`. |
+
+### Subfeature coverage
+
+These statuses describe this draft, not general Datadog product support.
+**Demonstrated** means the local demo exercised the path and captured its native
+payload or observable effect. **Not validated** means code is reused or wired,
+but the demo does not establish support. **Not implemented** means the v2 product
+adapter does not provide the feature. None of these statuses implies backend or
+production qualification.
+
+| Product / integration | Subfeature | Status | Scope or remaining gap |
+| --- | --- | --- | --- |
+| Core / all five | OTel operation creation with native spans and MessagePack encoding | Demonstrated | Uses the existing Datadog provider and lifecycle. |
+| Bootstrap | Explicit enablement, installed-package discovery, unpatch/repatch | Demonstrated | Only the five adapters listed above are discovered. |
+| DBM / Postgres | Service and full trace correlation comments on `execute` | Demonstrated | SQL contains the native query span ID; backend correlation is not validated. |
+| DBM / Postgres | Composable SQL, cursor factories, batch/prepared operations | Not validated | Existing injector is reused; demo uses one ordinary synchronous cursor. |
+| DSM / Kafka | Produce/consume checkpoints and pathway header propagation | Demonstrated | Uses a librdkafka mock cluster and the existing DSM handlers. |
+| DSM / Kafka | Delivery offsets and synchronous explicit commit tracking | Demonstrated | Local offset statistics are captured. |
+| DSM / Kafka | Auto-commit, retries, failures, rebalances, serializing clients | Not validated | Real-broker and alternate-client qualification remains. |
+| AppSec / Flask | Header-based WAF detection and inbound request blocking | Demonstrated | A synthetic rule returns 403 before the handler runs. |
+| AppSec / Flask | URL/query, cookies, path parameters, response status/headers | Not validated | Metadata is wired; inspection of each address is not demonstrated. |
+| AppSec / Flask | Request/response body inspection, response replacement, RASP parity | Not implemented | Requires additional lifecycle and product hooks. |
+| IAST / Flask + Postgres | Automatic HTTP query source, string propagation, SQL-injection sink | Demonstrated | The existing IAST machinery reports a finding on the request span. |
+| IAST | Other sources, sinks, vulnerability types, async drivers | Not validated | This is not an IAST parity audit. |
+| Redis | Native cache span classification | Demonstrated | No additional DBM, DSM, or security adapter is provided for Redis. |
+| AI Guard / OpenAI | Prompt evaluation, output evaluation, prompt/output DENY enforcement | Demonstrated | Nonstreaming Chat and Responses `create` are wired; DENY examples use Chat. |
+| AI Guard / OpenAI | Async calls | Demonstrated | Evaluation still blocks synchronously in the async method. |
+| AI Guard / OpenAI | Streaming enforcement | Not implemented | Streaming `create` is rejected. Other streaming APIs are outside the product adapter. |
+| AI Guard / OpenAI | Hosted tools/MCP approval flows | Not validated | Existing event handlers are reused; no v2 parity claim for these flows. |
+| LLMObs / OpenAI | Nonstreaming Chat Completions and Responses `create`, sync and async | Demonstrated | Annotates the upstream operation's existing native span. |
+| LLMObs / OpenAI | Other APIs, richer content, alternate providers, transport options | See below | Upstream tracing alone does not imply LLMObs support. |
+
+### OpenAI LLMObs details
+
+Enable LLMObs through its existing configuration before calling v2 `patch()`:
+
+```sh
+DD_LLMOBS_ENABLED=true DD_SERVICE=my-model-app python app.py
+```
+
+Use the existing LLMObs Agent or agentless configuration for delivery. Bootstrap
+prevents LLMObs from also auto-patching a library selected for v2. Enabling LLMObs
+may still activate its existing hooks for other libraries. With LLMObs disabled,
+OTel operation spans and AI Guard continue to work, without LLMObs payloads.
+
+LLMObs captures message content using its native extraction rules when enabled.
+This is independent of upstream OTel's message-content capture setting. Review
+LLMObs data capture settings before enabling it for real traffic.
+
+| LLMObs subfeature | Status | Details |
+| --- | --- | --- |
+| Chat input/output messages and roles | Demonstrated | Nonstreaming `chat.completions.create`, sync and async. |
+| Responses input/output messages | Demonstrated | Nonstreaming `responses.create`, sync and async. |
+| Requested and returned model names | Demonstrated | Returned model wins when available. |
+| Model provider detection | Not validated | Reuses native URL-based detection. The loopback fixture correctly reports `unknown`; OpenAI/Azure endpoints are not exercised. |
+| Input, output, and total tokens | Demonstrated | Reuses native usage extraction for Chat and Responses. |
+| Cached input and reasoning output tokens | Demonstrated | Synthetic Chat usage supplies both breakdowns. |
+| Request metadata and response finish reason | Demonstrated | Chat temperature and `finish_reason` are captured; other parameters use the native extractor. |
+| Tool definitions and returned function calls | Demonstrated | Chat fixture includes a tool schema, name, ID, and parsed arguments. Tool execution is not instrumented by this adapter. |
+| Tool results in input, Responses tools, media content | Not validated | Native extraction is reused; these payload shapes are not exercised. |
+| Parent correlation to an LLMObs workflow | Demonstrated | Child payloads share the workflow trace ID and refer to its span ID. |
+| Model exceptions and denied output | Demonstrated | Native error status is preserved. Inputs remain available on failures; a denied response retains output and usage. Full exception-detail parity is not established. |
+| Denied prompt | Demonstrated | The model is never called and no model LLMObs span is submitted. The AI Guard evaluation span remains. |
+| Native payload preparation and encoding | Demonstrated | LLMObs data rides the same native APM span through the existing processor and encoder. |
+| Agentless delivery, backend ingestion, sampling/routing policies, sessions and evaluations | Not validated | Existing LLMObs services are reused; no new transport or policy implementation is added. |
+| Proxy model classification, Azure OpenAI, other OpenAI-compatible providers | Not validated | Reuses native classification rules; provider-specific behavior needs qualification. |
+| Streaming `create` | Not implemented | Explicitly raises `NotImplementedError` before the model call. |
+| `parse`, streaming convenience methods, raw-response clients, background/retrieved Responses | Not implemented | No dedicated v2 LLMObs lifecycle adapter. Do not infer support from an upstream span. |
+| Embeddings, legacy Completions, Realtime, image/audio APIs | Not implemented | Outside the v2 product adapter's two operation families. Upstream may still trace some of these APIs. |
+
+The OpenAI adapter installs a product hook inside the upstream request wrapper.
+It classifies the existing backing span after OTel starts it, then reuses native
+OpenAI LLMObs extraction before OTel finishes it. Native finish processing prepares
+and routes the payload. It does not create or finish a second model span. AI Guard
+output evaluation also runs before the upstream span ends, so a denied output
+marks that operation as failed while preserving its response data.
 
 Span processors alone cannot rewrite an outgoing query, mutate message headers,
 or block a model call. Those operations use product-specific wrappers inside or
@@ -82,8 +158,9 @@ product conformance suite.
   The existing provider's context and naming differences remain. Upstream span
   creation and messaging parent/link choices are preserved.
 - The product proof uses synchronous Flask, psycopg2, confluent-kafka, Redis, and
-  nonstreaming OpenAI Chat Completions. Async OpenAI and Responses adapters exist,
-  but need separate qualification. Streaming `create` calls explicitly raise;
+  nonstreaming OpenAI Chat Completions and Responses, including async OpenAI calls.
+  Concurrent tasks, cancellation, and provider-specific behavior need qualification.
+  Streaming `create` calls explicitly raise;
   streaming convenience APIs, raw-response clients, tools, and embeddings do not
   have a qualified AI Guard enforcement path in this draft. AI Guard evaluation
   is synchronous even when an async model method is used.

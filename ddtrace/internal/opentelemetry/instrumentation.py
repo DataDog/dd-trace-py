@@ -8,6 +8,7 @@ import sys
 from types import ModuleType
 from typing import Any
 
+from ddtrace.internal import core
 from ddtrace.internal.products import manager
 from ddtrace.internal.settings import env
 
@@ -62,16 +63,17 @@ def patch(*integrations: str) -> None:
     elif not isinstance(provider, provider_type):
         raise RuntimeError("A different OpenTelemetry tracer provider is already configured")
 
-    if not _products_started:
-        manager.run_protocol()
-        # Tracing post-preload enables legacy patch_all; only IAST needs its import hooks here.
-        for name, product in manager.products:
-            if name == "iast" and product.enabled():
-                product.post_preload()
-        _products_started = True
-
     enabled = []
+    # Product startup must not auto-patch libraries selected for the v2 adapters.
+    core.root.set_item("v2.integrations", set(_active).union(selected))
     try:
+        if not _products_started:
+            manager.run_protocol()
+            # Tracing post-preload enables legacy patch_all; only IAST needs its import hooks here.
+            for name, product in manager.products:
+                if name == "iast" and product.enabled():
+                    product.post_preload()
+            _products_started = True
         for name in selected:
             if name in _active:
                 continue
@@ -83,8 +85,11 @@ def patch(*integrations: str) -> None:
             _active[name] = module
             enabled.append(name)
     except BaseException:
-        unpatch(*reversed(enabled))
+        if enabled:
+            unpatch(*reversed(enabled))
         raise
+    finally:
+        core.root.set_item("v2.integrations", set(_active))
 
 
 def unpatch(*integrations: str) -> None:
@@ -93,3 +98,4 @@ def unpatch(*integrations: str) -> None:
         module = _active.pop(name, None)
         if module is not None:
             module.unpatch()
+    core.root.set_item("v2.integrations", set(_active))

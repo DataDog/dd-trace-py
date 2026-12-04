@@ -35,7 +35,9 @@ Redis, and OpenAI adapters. Bootstrap is `ddtrace.internal.opentelemetry.instrum
 these are not registered with native `patch_all()`. Upstream instrumentations own
 operation span creation through the existing Datadog OTel provider. Product hooks
 emit core events and reuse native processors; they do not create duplicate operation
-spans. The OpenAI sample wires AI Guard, not LLMObs. Read the v2 README for its
+spans. The OpenAI sample wires AI Guard and LLMObs through request events inside
+the upstream wrapper, so extraction and output enforcement precede span finish.
+Read the v2 README for its
 experimental limits before applying this pattern elsewhere.
 
 ## LLM / Generative AI Detail

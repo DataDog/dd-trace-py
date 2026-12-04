@@ -336,3 +336,16 @@ emitting turns. Keep audio retention limits separate from timing validity.
 
 See [Nova Sonic](nova-sonic.md) for its turn boundaries, context propagation,
 audio budgets, interruption handling, tool metadata, and cumulative usage rules.
+
+## Experimental OTel-backed OpenAI adapter
+
+The opt-in adapter under `ddtrace/contrib/internal/v2/openai/` preserves upstream
+span creation and finish. Its inner request wrapper emits `v2.openai.request.started`
+and `v2.openai.request.finished`; the product's OpenAI hook classifies and annotates
+the existing native span. Do not introduce a second `LlmRequestEvent` span on this
+path. A deferred `v2.llmobs.span.start` admits it after classification, and ordinary
+native finish processing prepares and routes the payload. Finish listeners keep
+the request's integration instance through unpatch. Bootstrap advertises selected
+v2 integrations before product startup so LLMObs does not auto-patch them natively.
+Only nonstreaming Chat and Responses `create` are adapted; see the v2 README's
+support tables before extending this sample.
