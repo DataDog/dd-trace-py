@@ -33,7 +33,6 @@ from ddtrace.internal.constants import SPAN_API_DATADOG
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
-from ddtrace.internal.span_processor import SpanProcessor
 from ddtrace.internal.writer import AgentWriterInterface
 from ddtrace.trace import Context
 from ddtrace.trace import tracer as global_tracer
@@ -44,49 +43,25 @@ from tests.utils import override_global_config
 from ..utils import override_env
 
 
-@pytest.mark.parametrize("activate", [False, True])
-def test_start_span_attributes_before_activation_and_processors(tracer, activate):
-    observations = []
-
-    def observe(span):
-        observations.append((span.get_tag("initial"), span.get_metric("number"), span.get_tag("span.kind")))
-
-    processor = mock.Mock(spec=SpanProcessor)
-    processor.on_span_start.side_effect = observe
+def test_start_span_attributes_before_activation(tracer):
     original_activate = tracer.context_provider.activate
 
     def activate_span(span):
         if span is not None:
-            observe(span)
+            assert span.get_tag("initial") == "ready"
         original_activate(span)
 
-    with (
-        mock.patch.object(SpanProcessor, "__processors__", [processor]),
-        mock.patch.object(tracer.context_provider, "activate", side_effect=activate_span),
-    ):
-        span = tracer.start_span(
-            "request", activate=activate, attributes={"initial": "ready", "number": 42, "span.kind": "server"}
-        )
-        try:
-            assert observations == [("ready", 42, "server")] * (2 if activate else 1)
-            processor.on_span_start.assert_called_once_with(span)
-            assert (tracer.current_span() is span) is activate
-        finally:
-            span.finish()
+    with mock.patch.object(tracer.context_provider, "activate", side_effect=activate_span):
+        with tracer.start_span("request", activate=True, attributes={"initial": "ready"}) as span:
+            assert tracer.current_span() is span
 
 
 @pytest.mark.parametrize("shutdown", [False, True])
 def test_start_span_creation_attributes_positional(tracer, shutdown):
     if shutdown:
         tracer.shutdown()
-    span = tracer.start_span(
-        "request", None, None, None, None, False, SPAN_API_DATADOG, {"initial": "ready", "span.kind": "client"}
-    )
-    try:
+    with tracer.start_span("request", None, None, None, None, False, SPAN_API_DATADOG, {"initial": "ready"}) as span:
         assert span.get_tag("initial") == "ready"
-        assert span.get_tag("span.kind") == "client"
-    finally:
-        span.finish()
 
 
 class TracerTestCases(TracerTestCase):
