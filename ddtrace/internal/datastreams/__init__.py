@@ -2,15 +2,19 @@ from __future__ import annotations
 
 from functools import partial
 import importlib
+import signal
 from types import ModuleType
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import Optional
 
+from ddtrace.internal import atexit
 from ddtrace.internal.forksafe import Lock
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.telemetry import telemetry_writer
+from ddtrace.internal.threads import is_main_thread
 
 
 if TYPE_CHECKING:
@@ -31,6 +35,30 @@ _processor: Optional[DataStreamsProcessor] = None
 _processor_lock = Lock()
 # Set once the import hooks are registered; startup and remote config both register.
 _integration_hooks_registered = False
+# SIGTERM and SIGINT handlers in place after DSM last registered its exit-signal handler.
+_exit_signal_handlers: Optional[tuple[Any, Any]] = None
+
+
+def _on_exit_signal() -> None:
+    """Shut down and flush the processor on SIGTERM/SIGINT, also when dormant."""
+    processor = _processor
+    # Same shutdown as at exit; a chained second call finds the buckets empty and sends nothing.
+    if processor is not None:
+        processor._atexit_func()
+
+
+def _register_exit_signal_handler() -> None:
+    """Register _on_exit_signal on the main thread, again only if the app replaced the handlers."""
+    global _exit_signal_handlers
+    # Signal handlers can only be installed on the main thread; elsewhere this is a no-op.
+    if not is_main_thread():
+        return
+    if _exit_signal_handlers is not None and _exit_signal_handlers == (
+        signal.getsignal(signal.SIGTERM),
+        signal.getsignal(signal.SIGINT),
+    ):
+        return
+    _exit_signal_handlers = atexit.register_on_exit_signal(_on_exit_signal)
 
 
 def _on_messaging_client_imported(integration: str, module: ModuleType) -> None:
@@ -56,20 +84,22 @@ def _register_integration_hooks() -> None:
         ModuleWatchdog.register_module_hook(integrated_library, partial(_on_messaging_client_imported, integration))
 
 
-def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor]:
+def data_streams_processor() -> Optional[DataStreamsProcessor]:
     global _processor
     # Hot path: one config lookup per hook dispatch. The processor left dormant by a
     # remote-config disable must not record: the handlers treat None as inactive.
     if not config._data_streams_enabled:
         return None
-    if _processor and not reset:
+    if _processor:
         return _processor
     with _processor_lock:
-        # Recheck: an RC disable may have landed while waiting for the lock.
-        if config._data_streams_enabled and (not _processor or reset):
+        # Recheck: an RC disable or another thread's creation may have landed while waiting for the lock.
+        if config._data_streams_enabled and not _processor:
             from . import processor
 
             _processor = processor.DataStreamsProcessor()
+            # Covers processors created on the main thread after the app replaced the handlers.
+            _register_exit_signal_handler()
     return _processor if config._data_streams_enabled else None
 
 

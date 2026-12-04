@@ -7,9 +7,9 @@ Owns the ``data_streams_enabled`` remote config toggle.
 
 import typing as t
 
+from ddtrace.internal.datastreams import _register_exit_signal_handler
 from ddtrace.internal.datastreams import start_data_streams_processor
 from ddtrace.internal.datastreams import stop_data_streams_processor
-from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import RemoteConfigCapabilities
 from ddtrace.internal.settings._config import config
@@ -39,7 +39,7 @@ def activated() -> bool:
 
 def start() -> None:
     # Signal handlers can only be installed on the main thread.
-    exit_signal_callbacks.install()
+    _register_exit_signal_handler()
 
 
 def restart(join: bool = False) -> None:

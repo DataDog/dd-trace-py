@@ -273,7 +273,7 @@ import pytest
 import sys
 import time
 
-from ddtrace.internal.datastreams.processor import DataStreamsProcessor
+from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.atexit import register_on_exit_signal
 
 def fake_flush(*args, **kwargs):
@@ -285,7 +285,8 @@ def set_exit():
     _exit = True
 
 def run_test():
-    processor = DataStreamsProcessor("http://localhost:8126")
+    # The exit-signal handler flushes the process processor.
+    processor = data_streams_processor()
     processor._flush_stats_with_backoff = fake_flush
     processor.stop(5)  # Stop period processing/flushing
 
@@ -324,12 +325,12 @@ def test_processor_flushes_on_sigint(ddtrace_run_python_code_in_subprocess):
 import os
 import signal
 import time
-from ddtrace.internal.datastreams.processor import DataStreamsProcessor
+from ddtrace.internal.datastreams import data_streams_processor
 
 def fake_flush(*args, **kwargs):
     print("Fake flush called", flush=True)
 
-processor = DataStreamsProcessor("http://localhost:8126")
+processor = data_streams_processor()
 processor._flush_stats_with_backoff = fake_flush
 now = time.time()
 processor.on_checkpoint_creation(1, 2, ["direction:out", "topic:test", "type:kafka"], now, 1, 1)
@@ -468,17 +469,52 @@ def test_dsm_pathway_codec_decode_no_context():
     assert ctx.current_edge_start_sec == mocked_time
 
 
-@pytest.mark.subprocess(env={"DD_DATA_STREAMS_ENABLED": "true"}, err=_ignore_dsm_flush_err)
-def test_processor_registers_exit_callback_after_package_import():
-    """A processor created after the package and processor module load registers, then discards, its exit callback."""
+@pytest.mark.subprocess(
+    env={"DD_DATA_STREAMS_ENABLED": "true", "_DD_TRACE_STATS_WRITER_INTERVAL": "1000"},
+    status=-15,
+    out="flushed\n",
+    err=_ignore_dsm_flush_err,
+)
+def test_processor_created_after_package_import_flushes_once_on_sigterm():
+    """A processor created after the package and processor module load is flushed once by SIGTERM."""
+    import os
+    import signal
+
     from ddtrace.internal import datastreams
-    from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
     import ddtrace.internal.datastreams.processor  # noqa: F401
 
-    processor = datastreams.data_streams_processor(reset=True)
-    assert processor._atexit_func in exit_signal_callbacks._callbacks
-    processor.shutdown(timeout=1)
-    assert processor._atexit_func not in exit_signal_callbacks._callbacks
+    processor = datastreams.data_streams_processor()
+    processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
+    processor.set_checkpoint(["direction:out", "topic:sigterm-topic", "type:kafka"])
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+@pytest.mark.subprocess(
+    env={"DD_DATA_STREAMS_ENABLED": "true", "_DD_TRACE_STATS_WRITER_INTERVAL": "1000"},
+    status=-15,
+    out="flushed\napp handler\n",
+    err=_ignore_dsm_flush_err,
+)
+def test_processor_created_on_main_thread_reregisters_after_app_replaces_sigterm():
+    """A main-thread processor creation re-registers the handler the app replaced, chaining the app's one."""
+    import os
+    import signal
+
+    from ddtrace.internal import datastreams
+    from ddtrace.internal.datastreams import product
+
+    product.start()
+
+    def app_handler(sig, frame):
+        print("app handler", flush=True)
+        signal.signal(sig, signal.SIG_DFL)
+        signal.raise_signal(sig)
+
+    signal.signal(signal.SIGTERM, app_handler)
+    processor = datastreams.data_streams_processor()
+    processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
+    processor.set_checkpoint(["direction:out", "topic:sigterm-topic", "type:kafka"])
+    os.kill(os.getpid(), signal.SIGTERM)
 
 
 def test_dormant_processor_flushes_once_then_skips_periodic_and_exit_work():

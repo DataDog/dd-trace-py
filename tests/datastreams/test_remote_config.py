@@ -28,7 +28,6 @@ from ddtrace.internal.datastreams import botocore as botocore_dsm
 from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.datastreams import google_cloud_pubsub as pubsub_dsm
 from ddtrace.internal.datastreams import kombu as kombu_dsm
-from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DataStreamsCtx
 from ddtrace.internal.datastreams.product import APMCapabilities
@@ -903,19 +902,14 @@ def test_rc_reenable_keeps_one_exit_signal_handler():
     _enable_dsm()
     processor = data_streams_processor()
     handlers = _exit_signal_handlers()
-    callbacks = set(exit_signal_callbacks._callbacks)
-    assert processor._atexit_func in callbacks
 
-    # The dormant processor stays registered so a real exit still shuts it down.
     _disable_dsm()
-    assert set(exit_signal_callbacks._callbacks) == callbacks
     _enable_dsm()
     assert data_streams_processor() is processor
     _disable_dsm()
 
-    # No handler was chained and no callback added.
+    # Reusing the dormant processor chains no handler.
     assert _exit_signal_handlers() == handlers
-    assert set(exit_signal_callbacks._callbacks) == callbacks
 
 
 @pytest.mark.skipif(os.name == "nt", reason="requires POSIX SIGTERM handling")
@@ -941,8 +935,9 @@ apm_tracing_rc({"data_streams_enabled": True}, config)
 processor = data_streams_processor()
 processor.label = "only"
 processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
-apm_tracing_rc({"data_streams_enabled": False}, config)
-apm_tracing_rc({"data_streams_enabled": True}, config)
+for _ in range(3):
+    apm_tracing_rc({"data_streams_enabled": False}, config)
+    apm_tracing_rc({"data_streams_enabled": True}, config)
 assert data_streams_processor() is processor
 processor.set_checkpoint(["direction:out", "topic:rc-topic", "type:kafka"])
 

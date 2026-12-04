@@ -1,5 +1,8 @@
 """The data-streams product plugin: enablement and the exit-signal handler installed at startup."""
 
+import os
+import signal
+
 import pytest
 
 
@@ -23,44 +26,77 @@ def test_enabled_and_activated():
 
 
 @pytest.mark.subprocess
-def test_start_installs_exit_signal_handler_on_main_thread():
+def test_start_installs_one_exit_signal_handler_on_main_thread():
     import signal
 
     from ddtrace.internal.datastreams import product
-    from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
 
-    assert exit_signal_callbacks._installed_handlers is None
     original_sigterm_handler = signal.getsignal(signal.SIGTERM)
 
     product.start()
+    handlers = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    assert handlers[0] is not original_sigterm_handler
 
-    assert signal.getsignal(signal.SIGTERM) is not original_sigterm_handler
-    assert exit_signal_callbacks._installed_handlers == (
-        signal.getsignal(signal.SIGTERM),
-        signal.getsignal(signal.SIGINT),
-    )
+    # Unchanged handlers are not chained again.
+    product.start()
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == handlers
 
 
-@pytest.mark.subprocess(
-    parametrize={
-        "DD_TRACE_ENABLED": ["true", "false"],
-        "DD_REMOTE_CONFIGURATION_ENABLED": ["true", "false"],
-        "DD_DATA_STREAMS_ENABLED": ["true", "false"],
-    },
-)
-def test_product_manager_installs_exit_signal_handler_at_startup():
-    import os
+@pytest.mark.subprocess
+def test_start_off_main_thread_is_a_noop():
+    import signal
+    import threading
 
-    import ddtrace.auto  # noqa: F401
-    from ddtrace.internal import datastreams
-    from ddtrace.internal.datastreams._exit_signal import exit_signal_callbacks
-    from ddtrace.internal.products import manager
+    from ddtrace.internal.datastreams import product
 
-    rc_enabled = os.environ["DD_REMOTE_CONFIGURATION_ENABLED"] == "true"
-    dsm_enabled = os.environ["DD_DATA_STREAMS_ENABLED"] == "true"
+    handlers = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    worker = threading.Thread(target=product.start)
+    worker.start()
+    worker.join()
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == handlers
 
-    assert "data-streams" in manager.__products__
-    if not dsm_enabled:
-        # No processor exists, so only the product start could have installed the handler.
-        assert datastreams._processor is None
-    assert (exit_signal_callbacks._installed_handlers is not None) is (rc_enabled or dsm_enabled)
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX SIGTERM handling")
+@pytest.mark.parametrize("trace_enabled", [None, "false"])
+@pytest.mark.parametrize("rc_enabled", [True, False])
+@pytest.mark.parametrize("dsm_enabled", [True, False])
+def test_product_manager_startup_handler_flushes_on_sigterm(
+    run_python_code_in_subprocess, trace_enabled, rc_enabled, dsm_enabled
+):
+    """The startup handler covers a processor created off the main thread when RC or DSM is on."""
+    code = """
+import os
+import signal
+import threading
+
+import ddtrace.auto  # noqa: F401
+from ddtrace.internal import datastreams
+from ddtrace.internal.products import manager
+from ddtrace.internal.settings._config import config
+
+assert "data-streams" in manager.__products__
+
+def create_off_main_thread():
+    # What a remote config enable does on its worker thread.
+    config._config["_data_streams_enabled"].set_value(True, "remote_config")
+    datastreams.start_data_streams_processor()
+    processor = datastreams.data_streams_processor()
+    processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
+    processor.set_checkpoint(["direction:out", "topic:startup-topic", "type:kafka"])
+
+worker = threading.Thread(target=create_off_main_thread)
+worker.start()
+worker.join()
+os.kill(os.getpid(), signal.SIGTERM)
+"""
+    env = os.environ.copy()
+    env["DD_REMOTE_CONFIGURATION_ENABLED"] = str(rc_enabled).lower()
+    env["DD_DATA_STREAMS_ENABLED"] = str(dsm_enabled).lower()
+    env["_DD_TRACE_STATS_WRITER_INTERVAL"] = "1000"
+    env.pop("DD_TRACE_ENABLED", None)
+    if trace_enabled is not None:
+        env["DD_TRACE_ENABLED"] = trace_enabled
+    out, err, status, _ = run_python_code_in_subprocess(code, env=env, timeout=30)
+    assert status == -signal.SIGTERM, (out, err)
+    expected = ["flushed"] if rc_enabled or dsm_enabled else []
+    assert out.decode().split("\n")[:-1] == expected, (out, err)
