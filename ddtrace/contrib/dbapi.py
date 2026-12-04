@@ -92,11 +92,14 @@ class TracedCursor(wrapt.ObjectProxy):
 
     @property
     def _self_dbm_propagator(self) -> Any:
-        if self._self_dbm_propagator_override is not _UNSET:
-            return self._self_dbm_propagator_override
+        # Configure the shared connection config even when this cursor overrides propagation, so other cursors
+        # on the same config still receive it. This is the only per-query configuration attempt.
         if "_dbm_propagator" not in self._self_config:
             configure_database(self._self_config)
-        return getattr(self._self_config, "_dbm_propagator", None)
+        if self._self_dbm_propagator_override is not _UNSET:
+            return self._self_dbm_propagator_override
+        # dict.get, not getattr: a missing key makes AttrDict.__getattr__ raise, which costs ~0.9 µs per query.
+        return self._self_config.get("_dbm_propagator")
 
     @_self_dbm_propagator.setter
     def _self_dbm_propagator(self, value: Any) -> None:
@@ -153,8 +156,6 @@ class TracedCursor(wrapt.ObjectProxy):
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
             if core.has_listeners(DatabaseQueryPrepareEvent.event_name):
-                if "_dbm_propagator" not in self._self_config:
-                    configure_database(self._self_config)
                 if dbm_propagator:
                     prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
                     core.dispatch_event(prepare)

@@ -177,7 +177,7 @@ class _DBM_Propagator:
 def handle_dbm_injection(int_config, span, args, kwargs):
     if "_dbm_propagator" not in int_config and (adapter := int_config.get("_query_adapter")) is not None:
         _configure_integration(DatabaseIntegrationConfigEvent(int_config, adapter))
-    dbm_propagator = getattr(int_config, "_dbm_propagator", None)
+    dbm_propagator = int_config.get("_dbm_propagator")
     if dbm_propagator:
         args, kwargs = dbm_propagator.inject(span, args, kwargs)
 
