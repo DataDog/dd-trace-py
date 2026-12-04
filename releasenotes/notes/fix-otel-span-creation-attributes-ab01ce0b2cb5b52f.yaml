@@ -2,3 +2,4 @@ fixes:
   - |
     tracing: Fixes an issue where span processors cannot access attributes and
     span kind supplied when creating a span through the OpenTelemetry API.
+    Creation attributes use native storage without legacy OpenTelemetry attribute remapping.

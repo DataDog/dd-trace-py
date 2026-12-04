@@ -29,6 +29,7 @@ from ddtrace.constants import USER_REJECT
 from ddtrace.constants import VERSION_KEY
 from ddtrace.contrib.internal.trace_utils import set_user
 from ddtrace.ext import user
+from ddtrace.internal.constants import SPAN_API_DATADOG
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
@@ -64,7 +65,7 @@ def test_start_span_attributes_before_activation_and_processors(tracer, activate
         mock.patch.object(tracer.context_provider, "activate", side_effect=activate_span),
     ):
         span = tracer.start_span(
-            "request", activate=activate, attributes={"initial": "ready", "number": 42}, span_kind="server"
+            "request", activate=activate, attributes={"initial": "ready", "number": 42, "span.kind": "server"}
         )
         try:
             assert observations == [("ready", 42, "server")] * (2 if activate else 1)
@@ -74,9 +75,13 @@ def test_start_span_attributes_before_activation_and_processors(tracer, activate
             span.finish()
 
 
-def test_start_span_creation_attributes_after_shutdown(tracer):
-    tracer.shutdown()
-    span = tracer.start_span("after-shutdown", attributes={"initial": "ready"}, span_kind="client")
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_start_span_creation_attributes_positional(tracer, shutdown):
+    if shutdown:
+        tracer.shutdown()
+    span = tracer.start_span(
+        "request", None, None, None, None, False, SPAN_API_DATADOG, {"initial": "ready", "span.kind": "client"}
+    )
     try:
         assert span.get_tag("initial") == "ready"
         assert span.get_tag("span.kind") == "client"

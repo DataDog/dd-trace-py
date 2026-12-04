@@ -148,12 +148,6 @@ class Span(OtelSpan):
         if attributes:
             self.set_attributes(attributes)
 
-    @staticmethod
-    def _set_creation_attributes(datadog_span: _DDSpanProtocol, attributes: Mapping[str, Any]) -> None:
-        """Reuse attribute conversions before the native span start callbacks run."""
-        for key, value in attributes.items():
-            Span._set_attribute_on_native_span(datadog_span, key, value)
-
     @property
     def _record_exception(self) -> bool:
         # default value is True, if record exception key is not set return True
@@ -221,32 +215,28 @@ class Span(OtelSpan):
         if not self.is_recording():
             return
 
-        self._set_attribute_on_native_span(self._ddspan, key, value)
-
-    @staticmethod
-    def _set_attribute_on_native_span(datadog_span: _DDSpanProtocol, key: str, value: Any) -> None:
         # Override reserved OTel span attributes unless OTel trace semantics is enabled
         if not config._otel_trace_semantics_enabled:
             ddattribute = _OTelDatadogMapping.get(key)
             if ddattribute is not None:
-                _ddmap(datadog_span, ddattribute, value)
+                _ddmap(self._ddspan, ddattribute, value)
                 return
 
         if is_sequence(value):
             for k, v in flatten_key_value(key, value).items():
-                datadog_span.set_tag(k, v)
+                self._ddspan.set_tag(k, v)
             return
         if key == "http.status_code":
             if isinstance(value, (int, float)):
                 value = str(value)
         if isinstance(value, (str, bytes)):
             value = ensure_text(value)
-            datadog_span.set_tag(key, value)
+            self._ddspan.set_tag(key, value)
         elif isinstance(value, (int, float)):
-            datadog_span._set_attribute(key, value)
+            self._ddspan._set_attribute(key, value)
         else:
             # TODO: get rid of this usage, `set_tag` only takes str values
-            datadog_span.set_tag(key, value)
+            self._ddspan.set_tag(key, value)
 
     def add_event(self, name: str, attributes: Optional[Attributes] = None, timestamp: Optional[int] = None) -> None:
         """Records an event"""
