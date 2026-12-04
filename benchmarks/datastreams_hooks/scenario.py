@@ -52,8 +52,9 @@ class _FakeMessage:
 
 
 def _stub_processor_network(processor):
-    if processor is not None:
-        processor._flush_stats_with_backoff = lambda payload: None
+    # A missing processor would make the hooks return early and measure nothing.
+    assert processor is not None
+    processor._flush_stats_with_backoff = lambda payload: None
 
 
 def _enable_dsm():
@@ -64,7 +65,8 @@ def _enable_dsm():
     from ddtrace.internal.datastreams import data_streams_processor
     import ddtrace.internal.datastreams.kafka  # noqa: F401
 
-    _stub_processor_network(data_streams_processor())
+    # DSM was off at import, and handlers never create the processor: create it here, outside the timing.
+    _stub_processor_network(data_streams_processor(reset=True))
 
 
 def _enable_then_rc_disable_dsm():
