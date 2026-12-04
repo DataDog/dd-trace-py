@@ -11,18 +11,17 @@ import os as _os
 
 
 cdef class GeometricSampler:
-    """Geometric sampling-gap generator with per-instance RNG state.
+    """Geometric sampling-gap generator for the exception collector.
 
     sample(mean) returns the number of events until the next sampled one when
-    each event is sampled independently with probability 1 / mean.
+    each event is sampled independently with probability 1 / mean, clamped to
+    INT_MAX. The draw itself lives in _sampling_gap.h, which other collectors
+    use directly.
 
-    Each instance owns its RNG state, seeded from os.urandom at construction.
-    This ensures that separate callers get independent sequences, and that
-    state is fresh after fork (when the profiler is restarted and a new
-    instance is created).
-
-    This sampler is only intended to be used with the exception profile
-    collector
+    Each instance owns its RNG state, seeded from os.urandom at construction, so
+    separate instances give independent sequences and a profiler restarted after
+    fork starts fresh. sample() updates that state without locking: calls on one
+    instance must not run concurrently (the GIL serializes them on default builds).
     """
     cdef dd_sampling_rng_t _rng
 
