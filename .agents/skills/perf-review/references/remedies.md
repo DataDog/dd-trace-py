@@ -8,7 +8,7 @@ change.
 Cite only what exists. Before you name a helper, confirm it is in the tree
 with `grep`. The paths below were current when this file was written.
 
-| Remedy | Routes from check | Where it lives | Landed | Watch for |
+| Remedy | Check ID | Where it lives | Landed | Watch for |
 |---|---|---|---|---|
 | Module-level constant | `recompute` | the module that uses it | #17473 | Moves the cost to import time; say so. |
 | Module-level compiled regex | `regex-backtracking`, `recompute` | `re.compile(...)` at module level | #22215 | Compile moves to startup; the fix must anchor the pattern first. |
