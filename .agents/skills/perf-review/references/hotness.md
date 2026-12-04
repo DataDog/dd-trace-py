@@ -44,13 +44,13 @@ before you assume cold. `grep` for the callers.
 ## Hot-path map
 
 The table seeds the map from the `profile` skill's list of hot paths and from
-where the perf-fix ledger clusters. By the first path in each entry's
-`hot_path` field, the 182 ledger entries fall into: profiling 47, tracing
+where merged perf fixes cluster. By the first path in each fix's hot
+path, 182 fixes fall into: profiling 47, tracing
 core 25 (`ddtrace/_trace/` and `src/native/span*`), AppSec and IAST 22, Test
 Optimization 22, contrib 11, core events 9, telemetry 7,
 `ddtrace/internal/packages.py` 7.
 
-| Path | Code | Multiplier | Ledger examples | Benchmark scenarios |
+| Path | Code | Multiplier | Fix examples | Benchmark scenarios |
 |---|---|---|---|---|
 | Span lifecycle | `ddtrace/_trace/tracer.py`, `span.py`, `context.py`, `provider.py`, `src/native/span*` | per span x spans per request x requests per second | #20367, #17473, #19211, #14773 | `span`, `tracer`, `otel_span` |
 | Tags and attributes | `Span.set_tag`, `set_metric`, `_set_str_attribute`, `ddtrace/_trace/trace_handlers.py` | per tag x tags per span x spans | #20367, #14130 | `span`, `set_http_meta` |
@@ -127,7 +127,7 @@ memory (large prompts, accumulated output, per-test reports) becomes SEV-1.
 
 Test Optimization still has a hot loop. The pytest plugin runs hooks for each
 phase of each test, and xdist multiplies once-per-session work by the number
-of workers. The ledger has 22 Test Optimization fixes, including #19230
+of workers. 22 of those fixes are Test Optimization work, including #19230
 (about 10.7% plugin overhead removed) and #19452 part 1 (session work done
 once in the controller instead of in every worker).
 

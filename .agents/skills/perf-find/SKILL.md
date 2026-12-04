@@ -3,10 +3,10 @@ name: perf-find
 description: >
   Proactive, read-only scan for performance anti-patterns across the
   dd-trace-py tree, the repo-wide sibling of perf-review. Takes one or more
-  check IDs from the perf-review catalog (recompute, no-early-exit,
+  check IDs from the perf-review checks (recompute, no-early-exit,
   wide-scope-lookup, state-never-shrinks, regex-backtracking,
   thread-fork-churn, instrument-everything, and the rest), greps the
-  catalog's seed patterns over ddtrace/, reads each hit with its callers and
+  check files' seed patterns over ddtrace/, reads each hit with its callers and
   callees, verifies reachability from a hot path, and reports ranked,
   verify-first findings plus a findings-log entry. Use this skill whenever
   the user asks to find perf issues, scan anti-patterns, scan for perf,

@@ -12,9 +12,6 @@ check text here; propose seed changes through the
   `ddtrace/contrib/` and `tests/`). Each carries its hit count on commit
   `19b9546c1a`, so you can tell at once whether it fits under the 50-hit
   cap. Counts drift; recount before you rely on one.
-- **Catalog hint** marks a seed taken from the perf-fix catalog's
-  detection hint that has not produced a real instance yet. Treat it as
-  untested, and log what it produces.
 - **Narrow with** says how to cut a seed that is over the cap.
 
 The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
@@ -24,9 +21,9 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 ### `recompute`
 
 - Seeds:
-  - `inspect\.signature\(|\bsignature\(` (18). Catalog hint.
-  - `iscoroutinefunction\(` (13). Catalog hint.
-  - `parse_version\(` (2) and `\.resolve\(\)` (30). Catalog hints.
+  - `inspect\.signature\(|\bsignature\(` (18).
+  - `iscoroutinefunction\(` (13).
+  - `parse_version\(` (2) and `\.resolve\(\)` (30).
 - Known instances a scan should re-find and report with their fix state:
   `ddtrace/llmobs/decorators.py`, the four decorator wrappers (per-call
   `signature(func)`, partly covered by open #22119) and
@@ -41,7 +38,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 ### `same-work-twice`
 
 - Seeds: `is_wrapped_with\(|is_wrapped\(` (25), `forksafe\.register`
-  (30), `_queue\.put\(` (3). Catalog hints.
+  (30), `_queue\.put\(` (3).
 - The strongest instances of this check live in `ddtrace/contrib/`
   (two integrations wrapping one call). scan it with contrib included when
   the user allows it.
@@ -49,7 +46,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 ### `revalidation`
 
 - Seeds: `_get_str_attributes\(|_get_numeric_attributes\(` (19), then read
-  for an `isinstance` chain right after the getter. Catalog hint.
+  for an `isinstance` chain right after the getter.
 - Do not seed on `isinstance\(` alone (over 1,500 hits) or on
   `set_tag\(` for measured spans: the `span-set-tag-measured` ast-grep rule
   already covers that.
@@ -65,7 +62,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
   (42: every one is a wrapt ObjectProxy around a per-operation lock; read
   the callers for per-span or per-firing frequency),
   `_cache\s*(:\s*[^=]+)?=\s*\{\}` (6, a
-  hand-written cache), `\.format\(` (103). Catalog hints.
+  hand-written cache), `\.format\(` (103).
 - Narrow with: `--glob` on the hot-path directories. `ddtrace/_trace/` and
   `ddtrace/propagation/` have one `.format(` hit between them, so the
   remaining hits are mostly off the span path. Include
@@ -79,7 +76,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
   instance lived in `_trace/utils_botocore/`), `copy\.copy\(|\.copy\(\)`
   (55, over the cap; narrow from the start with the hot-path `--glob`
   list, since most hits are proxy `def copy(self)` mirrors, testing
-  modules, and per-session report paths). Catalog hints.
+  modules, and per-session report paths).
 - Known instance to re-find and report:
   `ddtrace/_trace/utils_botocore/span_pointers/dynamodb.py:_identify_dynamodb_batch_write_item_processed_items`
   deepcopies the whole BatchWriteItem payload. Fix in flight: #22300.
@@ -91,7 +88,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 - Seeds: native code under `ddtrace/internal/datadog/profiling/` and
   `src/native/`: `std::unordered_map|HashMap::new\(\)` (53 under
   `ddtrace/`), and `\.reserve\(` (35) to see which maps already reserve.
-  Catalog hints. The base scope command covers only `ddtrace/`; run both
+  The base scope command covers only `ddtrace/`; run both
   seeds over `src/native/` separately or the native instances are
   invisible. Python has no reserve call, so Python hits are containers
   built empty and grown inside a loop; grep cannot see a loop, so use this
@@ -136,7 +133,7 @@ EOF
 
 ### `no-early-exit`
 
-- Seeds: `for span in ` (23) and `get_metric\(` (7). Catalog hints.
+- Seeds: `for span in ` (23) and `get_metric\(` (7).
 - Known instance to re-find and report: `ddtrace/_trace/processor/__init__.py:TraceTagsProcessor.process_trace`
   scans every span for a metric only span-sampling rules set. Fix in
   flight: #22296.
@@ -150,7 +147,7 @@ EOF
 
 - Seeds: `\.getresponse\(|conn\.request\(` (17; `urlopen\(` produced 0
   hits on 2026-12-02, dropped), `time\.sleep\(` (7), `\.flush\(\)` (24),
-  `with self\._lock` (113). Catalog hints.
+  `with self\._lock` (113).
 - Narrow with: for `with self\._lock`, read only the lock sections whose
   body has I/O, a flush, or a join. For the join, use a shape token:
   `\.join\(timeout|_thread\.join|\.join\(\s*\d`; plain `\.join\(`
@@ -164,7 +161,7 @@ EOF
   `^(import (json|subprocess|http\.client|importlib\.metadata|inspect|ipaddress|pathlib)|from (json|subprocess|importlib\.metadata|inspect|ipaddress|pathlib|dataclasses) import)`
   (112 with the bare-`import` half alone; the `from` spellings catch the
   real hits, and `dataclasses` pulls the inspect/ast/dis chain),
-  `when_imported` (9). Catalog hints.
+  `when_imported` (9).
 - Narrow with: the default import graph, not text. Two caveats on
   `python -X importtime -c "import ddtrace"`: it fails in a source
   checkout without built native artifacts and installed deps, and it
@@ -252,7 +249,7 @@ not a lead. The unbounded spellings are `lru_cache(maxsize=None)` and
 ### `output-discarded`
 
 - Seeds: `max_depth|max_frames|max_nframes` (105) and
-  `\[:[A-Za-z_]+\]` (69, a truncation after the work). Catalog hints.
+  `\[:[A-Za-z_]+\]` (69, a truncation after the work).
 - The `recompute` eval instance in `llmobs/decorators.py` is also an
   instance of this check: the signature is computed even when automatic
   I/O annotation is off and the result is dropped.
@@ -268,9 +265,8 @@ then check where each key or object is actually set.
 
 - Seeds (machinery names, not anti-pattern tokens):
   - `current_root_span\(\)` (13) and `context_provider\.active\(\)` (23).
-    Catalog hints.
-  - `core\.find_item\(` (34) and `get_active_asm_context\(` (20). Catalog
-    hints. `get_active_asm_context\(` lands both on request-path calls and
+   
+  - `core\.find_item\(` (34) and `get_active_asm_context\(` (20). `get_active_asm_context\(` lands both on request-path calls and
     on getter bodies; check whether the walk is justified by who set the
     value.
 - Known instances to re-find and report:
@@ -314,7 +310,7 @@ then check where each key or object is actually set.
 - Seeds: `def periodic\(self\)` (19, read for an empty or no-op body),
   `forksafe\.register` (30, read each child hook for a join, a wait, or
   I/O). `PeriodicService|PeriodicThread` (126) is over the cap; narrow it
-  to subclasses with `class \w+\(.*Periodic` (21). Catalog hints.
+  to subclasses with `class \w+\(.*Periodic` (21).
 - Restarting threads after a fork is by design. The eval triage cleared
   four fork hooks in `ddtrace/internal/threads.py` on that ground.
 
@@ -326,6 +322,6 @@ then check where each key or object is actually set.
   once contrib is included, so pair it with a rate token for the wrapped
   target, e.g. `builtins|"open"` for global targets), `when_imported`
   (9), `allocate_lock|_ProfiledLock` (22), `get_rasp_capability\(|_must_block\(`
-  (18, the RASP per-call guard family). Catalog hints.
+  (18, the RASP per-call guard family).
 - Most patching lives in `ddtrace/contrib/`, which the default scope
   excludes. Include contrib when the user asks for this category.

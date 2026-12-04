@@ -76,7 +76,7 @@ construct can avoid.
 
 - **Pattern:** per-item work builds a fresh container each iteration, or a
   hash map starts empty and rehashes many times while it grows to a known
-  working-set size. Most ledger cases are native code in the profiler
+  working-set size. Most cases here are native code in the profiler
   (`ddtrace/internal/datadog/profiling/`, `ddtrace/profiling/collector/`) and
   in `src/native/`.
 - **Expensive when:** the container is built per sample, per frame, per

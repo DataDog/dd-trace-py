@@ -15,9 +15,9 @@ positives that blocks merges gets ignored, or it gives false confidence.
 Blocking must wait until precision is proven, and then it is likely to apply
 only to a deterministic lint subset.
 
-## Ledger entries with no check
+## Categories with no check
 
-Every catalog category maps to a check except `misc`: five one-off
+Every category maps to a check except `misc`: five one-off
 mechanisms with no shared pattern. If more entries with the same mechanism
 arrive, promote them to a check.
 
