@@ -428,6 +428,24 @@ class TestSubjectIdentity:
 
         assert sent == [REPLACEMENT, REPLACEMENT]
 
+    def test_evals_carry_the_same_user_the_assignment_was_keyed_on(
+        self, captured, model_ab_enabled, llmobs, tracer, test_spans
+    ):
+        """The backend turns subject_identifier into the eval's @usr.id, which must join to the exposure."""
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+        from ddtrace.llmobs._utils import get_llmobs_tags
+
+        deliver(swap_flag(subject_type="@usr.id"))
+        with mock.patch.object(
+            resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context
+        ) as context:
+            with tracer.trace("web.request"):
+                set_user(tracer, "user-1")
+                openai_chat(captured, model=ORIGINAL)
+
+        targeting_key = context.call_args.kwargs["targeting_key"]
+        assert get_llmobs_tags(one_llm_span(test_spans))["subject_identifier"] == targeting_key == "user-1"
+
     @pytest.mark.parametrize("subject_type", ["@usr.id", "@session_id", None, "@session.id"])
     def test_no_subject_means_no_override_and_no_evaluation(
         self, captured, model_ab_enabled, llmobs, test_spans, subject_type

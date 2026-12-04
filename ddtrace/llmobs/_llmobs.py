@@ -32,6 +32,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.ext import git
 from ddtrace.ext import http
 from ddtrace.ext import net
+from ddtrace.ext import user
 from ddtrace.internal import atexit
 from ddtrace.internal import core
 from ddtrace.internal import forksafe
@@ -124,6 +125,7 @@ from ddtrace.llmobs._constants import PROPAGATED_SESSION_ID_KEY
 from ddtrace.llmobs._constants import ROOT_PARENT_ID
 from ddtrace.llmobs._constants import SESSION_ID
 from ddtrace.llmobs._constants import SPAN_START_WHILE_DISABLED_WARNING
+from ddtrace.llmobs._constants import SUBJECT_IDENTIFIER_TAG
 from ddtrace.llmobs._constants import SUPPORTED_LLMOBS_INTEGRATIONS
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_NAME
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_PROVIDER
@@ -972,6 +974,12 @@ class LLMObs(Service):
         config = llmobs_data.get(LLMOBS_STRUCT.CONFIG)
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
+        # Read at finish: set_user writes usr.id on the local root, often after this span started.
+        user_id = (span._local_root or span).get_tag(user.ID)
+        if user_id:
+            llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
+            # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
+            llmobs_data.setdefault(LLMOBS_STRUCT.TAGS, {}).setdefault(SUBJECT_IDENTIFIER_TAG, user_id)
         if export_mode == LLMObsExportMode.APM_AGENTLESS:
             # APM agentless ingestion treats dots in tag keys as nested-path separators;
             # replace them with underscores before encoding.
@@ -1037,6 +1045,9 @@ class LLMObs(Service):
         session_id = get_llmobs_session_id(span)
         if session_id:
             llmobs_span_event["session_id"] = session_id
+        usr = llmobs_data.get(LLMOBS_STRUCT.USR)
+        if usr:
+            llmobs_span_event["usr"] = usr
         span_links = get_llmobs_span_links(span) or []
         if span_links:
             llmobs_span_event["span_links"] = span_links

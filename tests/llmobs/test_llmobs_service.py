@@ -4173,3 +4173,100 @@ def test_agent_bound_llmobs_leaves_remote_configuration_on_the_agent():
 
     assert remoteconfig_poller._client.agentless is False
     assert remoteconfig_poller._state == remoteconfig_poller._agent_check
+
+
+class TestSubjectIdentifierFromApmUser:
+    """The APM user becomes the span's usr field and, unless the user set one, its subject_identifier tag.
+
+    The backend derives @usr.id on spans and evals from the tag today, so evaluations join to user-keyed
+    experiment exposures. The usr field is what replaces that mapping later; a subject_identifier the user
+    set themselves always wins.
+    """
+
+    @staticmethod
+    def subject_identifiers(events):
+        return [
+            [tag.split(":", 1)[1] for tag in event["tags"] if tag.startswith("subject_identifier:")] for event in events
+        ]
+
+    def test_the_apm_user_is_the_subject_identifier(self, llmobs, llmobs_events, tracer):
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with tracer.trace("web.request"):
+            set_user(tracer, "user-1")
+            with llmobs.workflow("agent"):
+                with llmobs.llm(model_name="test_model"):
+                    pass
+
+        assert self.subject_identifiers(llmobs_events) == [["user-1"], ["user-1"]]
+
+    def test_the_tag_rides_the_apm_trace(self, llmobs, tracer):
+        """In APM modes the meta_struct ships with the trace instead of the event, so it needs the tag too."""
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.workflow("agent") as span:
+            set_user(tracer, "user-1")
+        with llmobs.workflow("agent") as span_with_own:
+            set_user(tracer, "user-1")
+            llmobs.annotate(span=span_with_own, tags={"subject_identifier": "my-subject"})
+
+        assert get_llmobs_tags(span)["subject_identifier"] == "user-1"
+        assert get_llmobs_tags(span_with_own)["subject_identifier"] == "my-subject"
+
+    def test_the_apm_user_is_the_usr_field_on_both_paths(self, llmobs, llmobs_events, tracer):
+        """The usr field always carries the APM user, even when the user set their own subject_identifier."""
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.workflow("agent") as span:
+            set_user(tracer, "user-1")
+            llmobs.annotate(span=span, tags={"subject_identifier": "my-subject"})
+
+        assert llmobs_events[0]["usr"] == {"id": "user-1"}
+        assert _get_llmobs_data_metastruct(span)["usr"] == {"id": "user-1"}
+
+    def test_no_apm_user_means_no_usr_field(self, llmobs, llmobs_events):
+        with llmobs.workflow("agent") as span:
+            pass
+
+        assert "usr" not in llmobs_events[0]
+        assert "usr" not in _get_llmobs_data_metastruct(span)
+
+    def test_a_user_set_after_the_span_started_still_counts(self, llmobs, llmobs_events, tracer):
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.workflow("agent"):
+            set_user(tracer, "user-1")
+
+        assert self.subject_identifiers(llmobs_events) == [["user-1"]]
+
+    def test_no_apm_user_means_no_subject_identifier(self, llmobs, llmobs_events):
+        with llmobs.workflow("agent"):
+            pass
+
+        assert self.subject_identifiers(llmobs_events) == [[]]
+
+    @pytest.mark.parametrize("how", ["annotate", "annotation_context", "start_tags"])
+    def test_a_subject_identifier_the_user_set_is_kept(self, llmobs, llmobs_events, tracer, how):
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        mine = {"subject_identifier": "my-subject"}
+        context = llmobs.annotation_context(tags=mine) if how == "annotation_context" else contextlib.nullcontext()
+        with context:
+            with llmobs.workflow("agent") as span:
+                set_user(tracer, "user-1")
+                if how == "annotate":
+                    llmobs.annotate(span=span, tags=mine)
+                elif how == "start_tags":
+                    _annotate_llmobs_span_data(span, tags=mine)
+
+        assert self.subject_identifiers(llmobs_events) == [["my-subject"]]
+
+    def test_an_empty_subject_identifier_the_user_set_is_kept(self, llmobs, llmobs_events, tracer):
+        """Setting the tag at all is the user's choice, even to an empty value."""
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.workflow("agent") as span:
+            set_user(tracer, "user-1")
+            llmobs.annotate(span=span, tags={"subject_identifier": ""})
+
+        assert self.subject_identifiers(llmobs_events) == [[""]]
