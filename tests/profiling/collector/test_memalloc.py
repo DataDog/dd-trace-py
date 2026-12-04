@@ -965,6 +965,9 @@ _OPERATOR_NEW_FAILURE_SHIM_SOURCE = """
 #include <cstdlib>
 #include <new>
 
+// Only fail allocations of at least this size: they cover the traceback and sample buffers, but not
+// a heap-tracker map node, so the uncaught map insert is never the one that fails.
+static const std::size_t min_failing_size = 64;
 static bool operator_new_fails = false;
 static int operator_new_failures = 0;
 
@@ -973,7 +976,7 @@ extern "C" int get_operator_new_failures() { return operator_new_failures; }
 
 void* operator new(std::size_t size)
 {
-    if (operator_new_fails) {
+    if (operator_new_fails && size >= min_failing_size) {
         ++operator_new_failures;
         throw std::bad_alloc();
     }
@@ -985,9 +988,7 @@ void* operator new(std::size_t size)
 """
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="LD_PRELOAD operator new shim is Linux only")
-@pytest.mark.skipif(not shutil.which("g++"), reason="g++ required to compile the operator new shim")
-def test_memalloc_survives_bad_alloc_in_allocator_hook(tmp_path: Path, python_process: PythonProcess) -> None:
+def _compile_operator_new_failure_shim(tmp_path: Path) -> Path:
     source = tmp_path / "operator_new_shim.cpp"
     shim = tmp_path / "operator_new_shim.so"
     source.write_text(_OPERATOR_NEW_FAILURE_SHIM_SOURCE)
@@ -996,6 +997,13 @@ def test_memalloc_survives_bad_alloc_in_allocator_hook(tmp_path: Path, python_pr
     )
     if compiled.returncode != 0:
         pytest.fail(f"Could not compile the operator new shim: {compiled.stderr}")
+    return shim
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="LD_PRELOAD operator new shim is Linux only")
+@pytest.mark.skipif(not shutil.which("g++"), reason="g++ required to compile the operator new shim")
+def test_memalloc_survives_bad_alloc_in_allocator_hook(tmp_path: Path, python_process: PythonProcess) -> None:
+    shim = _compile_operator_new_failure_shim(tmp_path)
 
     code = """
 import ctypes
@@ -1017,6 +1025,36 @@ print(shim.get_operator_new_failures(), len(objects))
     failures, allocated = map(int, result.stdout.split())
     assert failures > 0, "The heap tracker never called operator new while it was failing"
     assert allocated == 100
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="LD_PRELOAD operator new shim is Linux only")
+@pytest.mark.skipif(not shutil.which("g++"), reason="g++ required to compile the operator new shim")
+def test_memalloc_resets_sampling_after_bad_alloc(tmp_path: Path, python_process: PythonProcess) -> None:
+    shim = _compile_operator_new_failure_shim(tmp_path)
+
+    # Each 1 MiB allocation crosses the 256 KiB sampling threshold, and building its sample fails.
+    # The small objects that follow add up to far less than the threshold, so they are only sampled
+    # if a failed sample leaves the sampler armed.
+    code = """
+import ctypes
+import os
+
+from ddtrace.profiling.collector import _memalloc
+
+shim = ctypes.CDLL(os.environ["LD_PRELOAD"])
+_memalloc.start(64, 256 * 1024, False)
+shim.set_operator_new_fails(1)
+large = [bytes(1 << 20) for _ in range(8)]
+small = [object() for _ in range(2000)]
+shim.set_operator_new_fails(0)
+_memalloc.stop()
+print(shim.get_operator_new_failures())
+"""
+    result = python_process(code, env={**os.environ, "LD_PRELOAD": str(shim)})
+
+    result.check_returncode()
+    failures = int(result.stdout)
+    assert 0 < failures < 200, f"{failures} sample attempts failed for 8 large and 2000 small allocations"
 
 
 def test_memory_collector_allocation_during_shutdown() -> None:

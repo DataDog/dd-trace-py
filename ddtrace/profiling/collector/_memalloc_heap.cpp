@@ -115,6 +115,12 @@ class heap_tracker_t
      * is deleted internally. */
     void add_sample_no_cpython(void* ptr, std::unique_ptr<traceback_t> tb);
 
+    /* Give up on an allocation we decided to sample because building or exporting its
+     * sample threw (e.g. std::bad_alloc). Counts the drop and arms the next sample, so a
+     * failure doesn't make every following allocation try to sample. Same requirements
+     * as add_sample_no_cpython(). */
+    void abandon_failed_sample_no_cpython();
+
     void export_heap_no_cpython();
 
     /* Global instance of the heap tracker */
@@ -161,6 +167,10 @@ class heap_tracker_t
      * Accumulated across the lifetime of this tracker instance and surfaced
      * via ProfilerStats so the backend / user can detect data loss. */
     size_t cap_drops{ 0 };
+
+    /* Number of samples dropped because building or exporting them threw (e.g.
+     * std::bad_alloc). Surfaced via ProfilerStats like cap_drops. */
+    size_t failed_drops{ 0 };
 
     /* Debug guard to assert that GIL-protected critical sections are maintained
      * while accessing the profiler's state */
@@ -290,6 +300,15 @@ heap_tracker_t::add_sample_no_cpython(void* ptr, std::unique_ptr<traceback_t> tb
 }
 
 void
+heap_tracker_t::abandon_failed_sample_no_cpython()
+{
+    memalloc_gil_debug_guard_t guard(gil_guard);
+
+    ++failed_drops;
+    reset_sampling_state_no_cpython();
+}
+
+void
 heap_tracker_t::export_heap_no_cpython()
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
@@ -304,6 +323,7 @@ heap_tracker_t::export_heap_no_cpython()
     auto& stats = borrow.stats();
     stats.set_heap_tracker_size(allocs_m.size());
     stats.set_heap_tracker_cap_drops(cap_drops);
+    stats.set_heap_tracker_failed_drops(failed_drops);
 }
 
 void
@@ -332,6 +352,7 @@ heap_tracker_t::postfork_child()
     allocs_m.clear();
 
     cap_drops = 0;
+    failed_drops = 0;
 
     // Reset the sampling state to start fresh after fork.
     reset_sampling_state_no_cpython();
@@ -458,24 +479,20 @@ memalloc_heap_track_invokes_cpython(uint16_t max_nframe, void* ptr, size_t size,
         int64_t heap_count = static_cast<int64_t>(1.0 / p);
         tb->sample.push_heap(static_cast<int64_t>(allocated_memory_val), heap_count);
     } catch (...) {
+        if (heap_tracker_t::instance) {
+            heap_tracker_t::instance->abandon_failed_sample_no_cpython();
+        }
         return;
     }
 
     // Check that instance is still valid after GIL release in constructor
     if (heap_tracker_t::instance) {
-#if defined(NDEBUG) && !defined(DONT_COMPILE_ABSEIL)
-        // Not caught: absl's raw_hash_set resize is not exception-safe, so catching a
-        // bad_alloc from the insert would leave allocs_m corrupted.
+        // Deliberately not caught: an exception from the insert terminates the process. In release builds
+        // the map is absl's flat_hash_map, whose insert only allocates when it grows the table, and a
+        // growth that throws leaves the map inconsistent, so dropping the sample and carrying on could
+        // corrupt the heap tracker. Debug and DD_FAST_BUILD builds use std::unordered_map, which could
+        // recover, but behave the same so they don't hide this failure.
         heap_tracker_t::instance->add_sample_no_cpython(ptr, std::move(tb));
-#else
-        // std::unordered_map allocates a node on every insert, and a failed insert
-        // leaves the map unchanged, so the sample can be dropped safely.
-        try {
-            heap_tracker_t::instance->add_sample_no_cpython(ptr, std::move(tb));
-        } catch (...) {
-            return;
-        }
-#endif // defined(NDEBUG) && !defined(DONT_COMPILE_ABSEIL)
     }
     // If instance is gone, tb's unique_ptr automatically deletes the traceback
 }
