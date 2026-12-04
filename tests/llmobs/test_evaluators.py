@@ -717,8 +717,10 @@ def test_remote_evaluator_loads_sdk_when_service_unregistered():
 
 
 def test_sdk_import_does_not_load_unsafe_stdlib_modules():
-    """Importing the SDK may run on the Remote Config thread, where module cloning forbids importing
-    ``uuid``/``threading``-dependent stdlib modules (see AGENTS.md)."""
+    """Importing the SDK may run on the Remote Config thread.
+
+    Module cloning forbids importing ``uuid``/``threading``-dependent stdlib modules there (see AGENTS.md).
+    """
     result = _run_isolated(
         "import sys\n"
         "import ddtrace.auto\n"
