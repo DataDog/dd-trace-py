@@ -245,3 +245,4 @@ profile-artifacts/
 
 # Dependency direction report written by scripts/import-analysis/layers.py analyze
 /layers.json
+.perf-explorer/

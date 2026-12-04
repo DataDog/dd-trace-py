@@ -34,6 +34,11 @@ components:
     - scripts/package-split
     - scripts/package_split/*
     - tests/package_split/*
+  perf_explorer:
+    - scripts/perf-oracle
+    - scripts/perf-explore
+    - scripts/perf_explorer/*
+    - tests/perf_explorer/*
   crashtracker:
     - ddtrace/internal/core/crashtracking.py
     - ddtrace/internal/settings/crashtracker.py
@@ -165,6 +170,15 @@ suites:
       command: pytest -v {cmdargs} tests/package_split/
       variants:
         - name: package_split
+          python: ['3.12']
+          dependencies: [pytest-randomly]
+  perf_explorer:
+    paths:
+      - '@perf_explorer'
+    matrix:
+      command: pytest -v {cmdargs} tests/perf_explorer/
+      variants:
+        - name: perf_explorer
           python: ['3.12']
           dependencies: [pytest-randomly]
   smoke_test:
