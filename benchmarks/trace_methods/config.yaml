@@ -1,0 +1,16 @@
+# Measures the per-call overhead of a method wrapped by trace_method()
+# (what DD_TRACE_METHODS installs): one loop iteration is one call to a
+# traced method, which goes through the wrapt wrapper and creates and
+# finishes one "trace.annotation" span.
+#
+# sync: call a traced sync method (sync wrapper branch of the fix)
+# async: await a traced coroutine method (async wrapper branch of the fix)
+# plain: call an untraced method (control; no wrapper, no span)
+sync: &base
+  call: "sync"
+async:
+  <<: *base
+  call: "async"
+plain:
+  <<: *base
+  call: "plain"

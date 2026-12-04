@@ -1,0 +1,5 @@
+---
+other:
+  - |
+    tracing: Reduces the overhead of methods traced with
+    ``DD_TRACE_METHODS``.
