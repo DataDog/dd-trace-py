@@ -3,27 +3,21 @@ set -e -o pipefail
 
 # Obtains the baseline wheel, in order of preference:
 #   1. PyPI, when the baseline is a tag (e.g. v2.21.1).
-#   2. The dd-trace-py-builds S3 bucket, by commit SHA. A fresh merge-base's
-#      wheel may still be building, so retry for up to
-#      BASELINE_S3_WAIT_MAX_SECONDS before giving up.
-#   3. A from-scratch source build. This is a last resort: it produces
-#      unstripped wheels built with different flags than the release ones,
-#      which biases short microbenchmarks by 5-9%.
+#   2. The dd-trace-py-builds S3 bucket by commit SHA, waiting for the upload
+#      if the merge-base is fresh on main (up to BASELINE_S3_WAIT_MAX_SECONDS).
+#   3. A from-scratch build. Last resort: unstripped wheels with different
+#      flags bias short (<=100us) microbenchmarks by 5-9%.
 #
-# Writes the provenance of the wheel (pypi|s3|source) to wheel-source.txt so
-# the caller can avoid caching biased from-scratch wheels.
+# Writes the wheel provenance (pypi|s3|source) to wheel-source.txt.
 
 S3_BUCKET="dd-trace-py-builds"
-# The suffixed index is uploaded by the pipeline's own "build linux" jobs and
-# shows up within minutes of a main merge; the plain index.html additionally
-# waits on the GitHub Actions build and lags further behind.
+# The suffixed index is uploaded by the pipeline's own "build linux" jobs
+# within minutes of a main merge; index.html waits on GitHub Actions and lags behind.
 S3_INDEX_URLS=(
   "https://${S3_BUCKET}.s3.amazonaws.com/${BASELINE_COMMIT_SHA}/index-manylinux2014_x86_64.html"
   "https://${S3_BUCKET}.s3.amazonaws.com/${BASELINE_COMMIT_SHA}/index.html"
 )
-# pc95 of build + upload on main is ~6 minutes; 30 minutes covers queueing
-# delays without stalling the benchmark stage for too long when the wheel
-# never comes (e.g. the baseline commit's pipeline failed).
+# 30 minutes is generous: build + upload on main takes ~6 minutes (pc95).
 BASELINE_S3_WAIT_MAX_SECONDS="${BASELINE_S3_WAIT_MAX_SECONDS:-1800}"
 BASELINE_S3_WAIT_INTERVAL_SECONDS="${BASELINE_S3_WAIT_INTERVAL_SECONDS:-60}"
 
@@ -41,7 +35,7 @@ download_from_s3() {
 
 build_from_source() {
   echo "Building wheel from scratch for ${BASELINE_BRANCH}:${BASELINE_COMMIT_SHA}"
-  echo "WARNING: from-scratch baseline builds are biased (5-9% slower on short scenarios) and skew benchmark results"
+  echo "WARNING: from-scratch baseline builds bias short microbenchmarks by 5-9%"
   ulimit -c unlimited
   # Skip rustup install if Rust is already available (e.g. when using the
   # dd-trace-py build image as PACKAGE_IMAGE, which ships Rust pre-installed).

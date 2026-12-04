@@ -157,8 +157,7 @@ baseline:build:
   tags: [ "arch:amd64" ]
   needs: [ "baseline:detect" ]
   stage: build
-  # Waiting for the baseline's S3 wheel (BASELINE_S3_WAIT_MAX_SECONDS) plus a
-  # worst-case from-scratch build needs more than the default job timeout.
+  # The S3 wait plus a worst-case from-scratch build need more than the default timeout.
   timeout: 2h
   variables:
     CMAKE_BUILD_PARALLEL_LEVEL: 12
@@ -177,10 +176,8 @@ baseline:build:
       .gitlab/benchmarks/steps/build-baseline.sh
       if [ "$(cat wheel-source.txt)" = "source" ];
       then
-        # From-scratch builds are biased (unstripped, different flags) and must
-        # not be cached: a cached one would keep biasing every later pipeline
-        # for this SHA even after its S3 wheel exists. Keep it out of the
-        # cached path but still pass it to the benchmark jobs as an artifact.
+        # From-scratch wheels are biased: keep them out of the cache but still
+        # pass them to the benchmark jobs as artifacts.
         mkdir -p scratch-wheel
         mv *.whl scratch-wheel/
       else
