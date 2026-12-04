@@ -4,15 +4,14 @@ import os
 from opentelemetry import version
 import pytest
 
+from tests.opentelemetry.utils import worker_port
 
-pytestmark = [
-    pytest.mark.xdist_group("otel-fixed-ports"),
-    pytest.mark.skipif(
-        os.getenv("SDK_EXPORTER_INSTALLED", "").lower() not in ("true", "1")
-        or tuple(int(x) for x in version.__version__.split(".")[:3]) < (1, 15, 0),
-        reason="OpenTelemetry exporters and API version 1.15 or higher are required",
-    ),
-]
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("SDK_EXPORTER_INSTALLED", "").lower() not in ("true", "1")
+    or tuple(int(x) for x in version.__version__.split(".")[:3]) < (1, 15, 0),
+    reason="OpenTelemetry exporters and API version 1.15 or higher are required",
+)
 
 
 OTLP_EXPORT_PROBE = "otlp.configuration.probe"
@@ -47,7 +46,9 @@ def _otlp_test_env(signal, protocol):
             "DD_TRACE_LOGGING_RATE": "0",
             "DD_INSTRUMENTATION_TELEMETRY_ENABLED": "false",
             "OTEL_EXPORTER_OTLP_ENDPOINT": (
-                "http://127.0.0.1:14317" if protocol == "grpc" else "http://127.0.0.1:14319"
+                f"http://127.0.0.1:{worker_port(14317)}"
+                if protocol == "grpc"
+                else f"http://127.0.0.1:{worker_port(14319)}"
             ),
         }
     )

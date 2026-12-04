@@ -1938,7 +1938,7 @@ suites:
       - tests/snapshots/tests.opentelemetry.*
     snapshot: true
     matrix:
-      command: pytest -n auto --dist=loadgroup {cmdargs} tests/opentelemetry
+      command: pytest -n auto --dist=worksteal {cmdargs} tests/opentelemetry
       env:
         DD_TRACE_OTEL_ENABLED: 'true'
       variants:
