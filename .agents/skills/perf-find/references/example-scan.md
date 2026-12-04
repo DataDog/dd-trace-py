@@ -1,6 +1,6 @@
-# Example hunt: `regex-backtracking`
+# Example scan: `regex-backtracking`
 
-One worked hunt, end to end, on commit `19b9546c1a`, whose tracer code is
+One worked scan, end to end, on commit `19b9546c1a`, whose tracer code is
 upstream `main` as of `1481176660`. It walks from the grep seeds to one
 verified instance, `DDTelemetryErrorHandler.emit` in
 `ddtrace/internal/telemetry/logging.py`, and then finds that PR #22215
@@ -23,7 +23,7 @@ joined by `.+` or `.*`, a lazy group that crosses a separator, an
 unanchored greedy run before a literal), the two conditions that make a
 shape expensive (unbounded or external input, and the shape), and the "not
 a finding" list (a string pattern inside a function is not a compile per
-call; bounded input is fine). From [hunt-seeds.md](hunt-seeds.md), take the
+call; bounded input is fine). From [seeds.md](seeds.md), take the
 call-site seed, the shape seeds, and the advice on `re.compile(`.
 
 ## Step 3: grep, then narrow
@@ -46,7 +46,7 @@ ddtrace/internal/telemetry/logging.py:20:                msg = re.sub(r"\s*\[\d+
 ```
 
 The lazy-group seed, `\.\*\?`, returns 25 hits. This example follows the
-first two seeds only; a full hunt reads those 25 the same way and logs them.
+first two seeds only; a full scan reads those 25 the same way and logs them.
 
 ## Step 4: read the hits by shape
 
@@ -154,7 +154,7 @@ git merge-base --is-ancestor 6aa4f3b69c HEAD; echo $?   # 1
   Reading the diff, not the title, is what tells you that.
 
 So the instance is fixed upstream. Report it under **Correctly
-suppressed**, not as a finding. Had the hunt run while #22215 was still
+suppressed**, not as a finding. Had the scan run while #22215 was still
 open, the instance would have been in flight: still suppressed, with the PR
 link, because reporting a fix that is already in review as new sends a
 second person to do the same work.
@@ -162,11 +162,11 @@ second person to do the same work.
 ## Step 8: the report
 
 ```markdown
-# Perf hunt: regex-backtracking, 19b9546c1a
+# Perf scan: regex-backtracking, 19b9546c1a
 
-**Scope hunted:** ddtrace/ without contrib and tests.
+**Scope scaned:** ddtrace/ without contrib and tests.
 **Seeds:** `re\.(sub|search|match|fullmatch|findall|finditer|split)\(` (29, read in full);
-`re\.compile\(` (121, over the cap, narrowed by shape); `\\s\*\\\[` (1); `\.\*\?` (25, not read in this hunt).
+`re\.compile\(` (121, over the cap, narrowed by shape); `\\s\*\\\[` (1); `\.\*\?` (25, not read in this scan).
 **Fix state checked:** upstream commits for the candidate's file, and a PR search for its class name.
 
 ## Confirmed findings
@@ -198,7 +198,7 @@ seed is unread and is the next step for this category.
 
 ## Step 9: the log entry
 
-The entry this hunt appends to [findings-log.md](findings-log.md). It is
+The entry this scan appends to [findings-log.md](findings-log.md). It is
 shown here as an illustration; the log itself starts empty.
 
 ```markdown
@@ -207,5 +207,5 @@ shown here as an illustration; the log itself starts empty.
 - **Query hints used:** `re\.(sub|search|match|fullmatch|findall|finditer|split)\(` (29, read in full); `re\.compile\(` (121, over the cap, not listed); `\\s\*\\\[` (1, led to the instance); `\.\*\?` (25, not read).
 - **Instances found:** `ddtrace/internal/telemetry/logging.py:DDTelemetryErrorHandler.emit` (SEV-3, flag-with-confidence, fixed upstream #22215).
 - **False leads:** `ddtrace/llmobs/_evaluators/llm_judge.py:LLMJudge._render`: lazy group, but the input is the developer's prompt template; `ddtrace/appsec/_asm_request_context.py:278`: the caller skips content-type parts over 128 characters.
-- **Proposed check-file updates:** `hunt-seeds.md`: `re\.compile\(` alone is over the cap at 121 hits; propose listing only compiles whose pattern matches a shape seed. `checks/regex.md`: none; #22215 is already its cited fix.
+- **Proposed check-file updates:** `seeds.md`: `re\.compile\(` alone is over the cap at 121 hits; propose listing only compiles whose pattern matches a shape seed. `checks/regex.md`: none; #22215 is already its cited fix.
 ```

@@ -1,7 +1,7 @@
 ---
 name: perf-find
 description: >
-  Proactive, read-only hunt for performance anti-patterns across the
+  Proactive, read-only scan for performance anti-patterns across the
   dd-trace-py tree, the repo-wide sibling of perf-review. Takes one or more
   check IDs from the perf-review catalog (recompute, no-early-exit,
   wide-scope-lookup, state-never-shrinks, regex-backtracking,
@@ -9,7 +9,7 @@ description: >
   catalog's seed patterns over ddtrace/, reads each hit with its callers and
   callees, verifies reachability from a hot path, and reports ranked,
   verify-first findings plus a findings-log entry. Use this skill whenever
-  the user asks to find perf issues, hunt anti-patterns, scan for perf,
+  the user asks to find perf issues, scan anti-patterns, scan for perf,
   look for existing instances of a performance pattern, audit a package or
   the whole tree for overhead, or asks "where else do we do this?" after a
   perf fix, even if they never say "perf-find". For a diff, branch, or PR,
@@ -21,9 +21,9 @@ allowed-tools:
   - Glob
 ---
 
-# Performance hunt
+# Performance scan
 
-This skill hunts existing instances of the performance anti-patterns that
+This skill scans existing instances of the performance anti-patterns that
 `perf-review` checks for, across the tree instead of in one diff. Same
 rubric, different trigger: `perf-review` reacts to a change, `perf-find`
 goes looking.
@@ -37,18 +37,18 @@ and `profile` to explain it.
 
 The check files are the single source of expertise. Do not restate them
 here or in a report; cite the check ID and link the file. Read these before
-the first hunt in a session:
+the first scan in a session:
 
 - [posture.md](../perf-review/references/posture.md): assume hot, precision
   over recall, verify-don't-verdict, confidence, severity, and the lessons
   from evaluation.
 - [hotness.md](../perf-review/references/hotness.md): the hot-path map,
   the multipliers, and what counts as evidence of cold. Its "the scope is
-  the diff" rule is perf-review's; in a hunt the scope is the grep set, and
+  the diff" rule is perf-review's; in a scan the scope is the grep set, and
   the map tells you which hits are hot.
 - [remedies.md](../perf-review/references/remedies.md): route each finding
   to a fix that exists.
-- The check file for the category you hunt:
+- The check file for the category you scan:
 
 | Check file | Check IDs |
 |---|---|
@@ -60,41 +60,41 @@ the first hunt in a session:
 | [checks/lifecycle.md](../perf-review/references/checks/lifecycle.md) | `thread-fork-churn` |
 | [checks/patching.md](../perf-review/references/checks/patching.md) | `instrument-everything` |
 
-This skill's own references hold only hunt material:
+This skill's own references hold only scan material:
 
-- [references/hunt-seeds.md](references/hunt-seeds.md): the grep seeds for
+- [references/seeds.md](references/seeds.md): the grep seeds for
   each check ID, which seeds found real instances in the eval, and where to
   start for the grep-poor categories. Read the entry for each category you
-  hunt.
-- [references/example-hunt.md](references/example-hunt.md): one worked
-  hunt, from grep seeds to a verified instance and its PR state. Read it
-  before your first hunt.
+  scan.
+- [references/example-scan.md](references/example-scan.md): one worked
+  scan, from grep seeds to a verified instance and its PR state. Read it
+  before your first scan.
 - [references/findings-log.md](references/findings-log.md): the
-  append-only log. Every hunt ends with one entry there.
+  append-only log. Every scan ends with one entry there.
 
 ## Why a grep loop works here
 
 Grep finds code when the searcher knows the identifier, and it fails on
-symptom queries such as "why is span start slow". Hunt queries are not
+symptom queries such as "why is span start slow". scan queries are not
 symptom queries. Every check carries a pattern, a detection shape, and a
 before example from a merged fix, so the identifier is known
 (`inspect.signature(`, `re.sub(`, `core.find_item(`). That is the strong
 case for grep, and it is why this skill searches text first and reasons
 second. In our eval, an embedding search over the tree put 0 of 14 planted
 instances in its top 10 and filled half of each top 10 with surface
-look-alikes. The grep seeds in [hunt-seeds.md](references/hunt-seeds.md)
+look-alikes. The grep seeds in [seeds.md](references/seeds.md)
 land on each real instance that the eval's triage confirmed.
 
 Two categories are the exception. `state-never-shrinks` and
 `wide-scope-lookup` are semantic: the anti-pattern is a missing removal or
 a lookup wider than the data, and neither has a token. For those, start
 from the hot-path map's known state containers and the context machinery,
-as [hunt-seeds.md](references/hunt-seeds.md) describes.
+as [seeds.md](references/seeds.md) describes.
 
 ## Search interface rules
 
 The quality of an agentic search comes from its interface more than from
-the model. Keep these rules on every hunt:
+the model. Keep these rules on every scan:
 
 - **Cap every result list at 50.** Count first, list second. Over 50 hits,
   narrow before you read: add a shape token, restrict `--glob` to the
@@ -111,7 +111,7 @@ the model. Keep these rules on every hunt:
   narrowing, say in the report exactly what you read and what you did
   not. Never sample silently.
 - **Write nothing but the log.** No edits to `ddtrace/`, to the check
-  files, or to [hunt-seeds.md](references/hunt-seeds.md). Proposed changes
+  files, or to [seeds.md](references/seeds.md). Proposed changes
   go into the log entry.
 
 The base commands, from the repository root:
@@ -127,23 +127,23 @@ rg -n "${SCOPE[@]}" -e '<pattern>' ddtrace | head -50                          #
 
 ### Step 1: Pick the categories
 
-Hunt the check IDs the user names. If the user names a symptom or a
+scan the check IDs the user names. If the user names a symptom or a
 package instead, map it to check IDs with the check-file table and say
-which you chose. If the user asks for everything, hunt one category at a
+which you chose. If the user asks for everything, scan one category at a
 time, starting with the checks whose severity reaches SEV-1:
 `state-never-shrinks`, `regex-backtracking`, `blocking-hot-thread`,
 `thread-fork-churn`, then the rest. Each category
-is its own hunt, with its own verification pass, report section, and log
+is its own scan, with its own verification pass, report section, and log
 entry.
 
-Note the commit you hunt (`git rev-parse --short HEAD`). A local checkout
+Note the commit you scan (`git rev-parse --short HEAD`). A local checkout
 can trail upstream `main` by hundreds of commits.
 
 ### Step 2: Read the check, then the seeds
 
 Read the check's **pattern**, **expensive when**, and **not a finding**
 in its check file, and its entry in
-[hunt-seeds.md](references/hunt-seeds.md). The check file decides what is a
+[seeds.md](references/seeds.md). The check file decides what is a
 finding. The seeds only decide where to look.
 
 ### Step 3: Grep, then widen or narrow
@@ -199,7 +199,7 @@ It takes a file or a directory and prints `file:start-end qualname` for
 every function and class, including functions nested in `if` blocks, which
 gives the qualname for the log and the window for `read`. Qualnames in
 this skill drop the `<locals>` segments that `__qualname__` adds.
-[hunt-seeds.md](references/hunt-seeds.md) carries a second `ast` query for
+[seeds.md](references/seeds.md) carries a second `ast` query for
 `state-never-shrinks`.
 
 ### Step 6: Verify each candidate
@@ -224,7 +224,7 @@ through [remedies.md](../perf-review/references/remedies.md).
 
 ### Step 7: Check whether someone already fixed it
 
-A hunt over an old checkout re-finds fixed code, and a hunt over a busy
+A scan over an old checkout re-finds fixed code, and a scan over a busy
 area finds code with a fix in review. Before you report a verified
 instance as new, check upstream and open PRs:
 
@@ -254,9 +254,9 @@ Rank confirmed findings by severity, then confidence
 changes:
 
 ```markdown
-# Perf hunt: <check IDs>, <commit>
+# Perf scan: <check IDs>, <commit>
 
-**Scope hunted:** <directories, and whether contrib was included>
+**Scope scaned:** <directories, and whether contrib was included>
 **Seeds:** <each pattern with its hit count, and how it was narrowed>
 **Fix state checked:** <upstream commits and PR search per finding, or "not available">
 ```
@@ -264,11 +264,11 @@ changes:
 Each finding cites `file:qualname`, keeps perf-review's fields
 (confidence, reachability, check, severity, fix and verify with), and adds
 **Fix state:** new, in flight (#PR), or partly covered by #PR. Keep the
-**Correctly suppressed** and **Checked, no issue** sections: in a hunt they
+**Correctly suppressed** and **Checked, no issue** sections: in a scan they
 show which hits the seeds produced and why each one fell away.
 
 If nothing passes the confidence bar, say so: "No high-confidence
-instances of <check ID>. Here is what I searched and cleared." A clean hunt
+instances of <check ID>. Here is what I searched and cleared." A clean scan
 is a valid result, and its log entry still records the seeds.
 
 ### Step 9: Append the log entry
@@ -277,7 +277,7 @@ Write-back is a proposal, never a silent edit. The skill appends what it
 learns (new instances found, pattern variants the checks missed, hints that
 produced too much noise) to
 [`.agents/skills/perf-find/references/findings-log.md`](references/findings-log.md),
-one entry per hunt, in a fixed format (date, category, query hints used,
+one entry per scan, in a fixed format (date, category, query hints used,
 instances found with `file:qualname`, false leads with why they failed,
 proposed check-file updates). A human reviews the log and folds accepted
 updates into the check files; the skill never edits check files itself.
@@ -293,4 +293,4 @@ cat >> .agents/skills/perf-find/references/findings-log.md <<'EOF'
 EOF
 ```
 
-End the hunt with the ranked findings and the log entry, and stop.
+End the scan with the ranked findings and the log entry, and stop.

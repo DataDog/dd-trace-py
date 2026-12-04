@@ -1,4 +1,4 @@
-# Hunt seeds
+# scan seeds
 
 Where to start grepping for each check ID. The check files in
 [../../perf-review/references/checks/](../../perf-review/references/checks/)
@@ -27,6 +27,11 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
   - `inspect\.signature\(|\bsignature\(` (18). Catalog hint.
   - `iscoroutinefunction\(` (13). Catalog hint.
   - `parse_version\(` (2) and `\.resolve\(\)` (30). Catalog hints.
+- Known instances a scan should re-find and report with their fix state:
+  `ddtrace/llmobs/decorators.py`, the four decorator wrappers (per-call
+  `signature(func)`, partly covered by open #22119) and
+  `ddtrace/internal/tracemethods.py:trace_wrapper` (per-call import and
+  `iscoroutinefunction`, new).
 - Narrow with: pair the call with a wrapper or handler name in the same
   function (`def wrapper`, `def __call__`, `def on_span_`), or restrict
   `--glob` to the hot-path map's directories.
@@ -38,7 +43,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 - Seeds: `is_wrapped_with\(|is_wrapped\(` (25), `forksafe\.register`
   (30), `_queue\.put\(` (3). Catalog hints.
 - The strongest instances of this check live in `ddtrace/contrib/`
-  (two integrations wrapping one call). Hunt it with contrib included when
+  (two integrations wrapping one call). scan it with contrib included when
   the user allows it.
 
 ### `revalidation`
@@ -48,6 +53,9 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 - Do not seed on `isinstance\(` alone (over 1,500 hits) or on
   `set_tag\(` for measured spans: the `span-set-tag-measured` ast-grep rule
   already covers that.
+- Known instance to re-find and report: `ddtrace/internal/_encoding.pyx:MsgpackEncoderV04._pack_meta`
+  and `_pack_metrics` re-check tag types the native getters guarantee. Fix
+  in flight: #22302.
 
 ## Interpreter cost ([interpreter-hot-path.md](../../perf-review/references/checks/interpreter-hot-path.md))
 
@@ -72,6 +80,9 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
   (55, over the cap; narrow from the start with the hot-path `--glob`
   list, since most hits are proxy `def copy(self)` mirrors, testing
   modules, and per-session report paths). Catalog hints.
+- Known instance to re-find and report:
+  `ddtrace/_trace/utils_botocore/span_pointers/dynamodb.py:_identify_dynamodb_batch_write_item_processed_items`
+  deepcopies the whole BatchWriteItem payload. Fix in flight: #22300.
 - Narrow with: functions reached per span or per context; read the callers
   for aliasing before you call a copy needless.
 
@@ -126,6 +137,9 @@ EOF
 ### `no-early-exit`
 
 - Seeds: `for span in ` (23) and `get_metric\(` (7). Catalog hints.
+- Known instance to re-find and report: `ddtrace/_trace/processor/__init__.py:TraceTagsProcessor.process_trace`
+  scans every span for a metric only span-sampling rules set. Fix in
+  flight: #22296.
 - Narrow with: per-span loops in span processors and trace handlers; look
   for the cheap condition that the loop could check first. Comprehension
   shapes (`[... for span in x]`, `next(span for span in x if ...)`) do not
@@ -259,6 +273,11 @@ then check where each key or object is actually set.
     hints. `get_active_asm_context\(` lands both on request-path calls and
     on getter bodies; check whether the walk is justified by who set the
     value.
+- Known instances to re-find and report:
+  `ddtrace/_trace/tracer.py:Tracer.start_span` re-resolves the active
+  context though the parent is in the frame (new), and
+  `ddtrace/appsec/_processor.py:AppSecSpanProcessor.on_span_start`
+  re-reads values `start_context()` just stored (new).
 - The machinery: `ExecutionContext.find_item()` walks parents and
   `get_item()` reads only the current context
   (`ddtrace/internal/core/__init__.py`); `Tracer.current_root_span()` and
@@ -283,7 +302,7 @@ then check where each key or object is actually set.
   - `re\.compile\(` (121) is over the cap alone; combine it with the shape
     seeds, or list only compiles whose pattern you can read on the line.
   - Worked example: the pre-#22215 telemetry regex walk is in
-    [example-hunt.md](example-hunt.md). It is fixed upstream, so it
+    [example-scan.md](example-scan.md). It is fixed upstream, so it
     teaches the workflow without pointing at a live finding.
 - Then trace the input of each risky pattern to where it is built: the
   check needs unbounded or external input, not only a bad shape.
