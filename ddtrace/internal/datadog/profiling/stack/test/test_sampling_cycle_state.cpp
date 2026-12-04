@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <tuple>
 
 #include <sys/mman.h>
 #include <unistd.h>
@@ -40,6 +41,15 @@ capture_stack(PyObject* capsule, PyObject* Py_UNUSED(args))
 
     context->unwind_result = *unwind_result;
     Py_RETURN_NONE;
+}
+
+// (cycle_count, uninitialised_count, limit_count), so a mismatch is reported at the asserting line.
+using WalkCounts = std::tuple<size_t, size_t, size_t>;
+
+WalkCounts
+walk_counts(const InterpreterWalkStats& stats)
+{
+    return { stats.cycle_count, stats.uninitialised_count, stats.limit_count };
 }
 
 } // namespace
@@ -134,6 +144,23 @@ TEST(SamplingCycleState, UnwindReplacesTaskAndGreenletStacksFromPriorCycle)
     EXPECT_TRUE(thread.current_greenlets.empty());
 }
 
+TEST(SamplingCycleState, WellFormedInterpreterListLeavesWalkStatsAtZero)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState newer{};
+    PyInterpreterState main_interpreter{};
+    newer.id = 1;
+    newer.next = &main_interpreter;
+    runtime.interpreters.head = &newer;
+
+    std::vector<PyInterpreterState*> visited;
+    InterpreterWalkStats stats;
+    EXPECT_TRUE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }, stats));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &newer, &main_interpreter }));
+    EXPECT_EQ(walk_counts(stats), (WalkCounts{ 0, 0, 0 }));
+}
+
 TEST(SamplingCycleState, InterpreterCycleStopsAtFirstRepeatedInterpreter)
 {
     _set_pid(getpid());
@@ -147,8 +174,10 @@ TEST(SamplingCycleState, InterpreterCycleStopsAtFirstRepeatedInterpreter)
     runtime.interpreters.head = &first;
 
     std::vector<PyInterpreterState*> visited;
-    EXPECT_FALSE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }));
+    InterpreterWalkStats stats;
+    EXPECT_FALSE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }, stats));
     EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &second }));
+    EXPECT_EQ(walk_counts(stats), (WalkCounts{ 1, 0, 0 }));
 }
 
 TEST(SamplingCycleState, InterpreterIdNotBelowPreviousStopsWalk)
@@ -169,16 +198,19 @@ TEST(SamplingCycleState, InterpreterIdNotBelowPreviousStopsWalk)
     first.id = 2;
     second.id = 2;
     third.id = 1;
-    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    InterpreterWalkStats stats;
+    EXPECT_FALSE(for_each_interp(&runtime, visit, stats));
     EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first }));
+    EXPECT_EQ(walk_counts(stats), (WalkCounts{ 1, 0, 0 }));
 
-    // An id that increases along the list.
+    // An id that increases along the list. Stats accumulate across walks.
     visited.clear();
     first.id = 2;
     second.id = 1;
     third.id = 3;
-    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_FALSE(for_each_interp(&runtime, visit, stats));
     EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &second }));
+    EXPECT_EQ(walk_counts(stats), (WalkCounts{ 2, 0, 0 }));
 }
 
 TEST(SamplingCycleState, InterpreterWithZeroIdAndNextIsSkipped)
@@ -195,8 +227,10 @@ TEST(SamplingCycleState, InterpreterWithZeroIdAndNextIsSkipped)
     runtime.interpreters.head = &initialising;
 
     std::vector<PyInterpreterState*> visited;
-    EXPECT_FALSE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }));
+    InterpreterWalkStats stats;
+    EXPECT_FALSE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }, stats));
     EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &older, &main_interpreter }));
+    EXPECT_EQ(walk_counts(stats), (WalkCounts{ 0, 1, 0 }));
 }
 
 namespace {
@@ -259,16 +293,19 @@ TEST(SamplingCycleState, UnreadableInterpreterIdKeepsPreviousBound)
     std::vector<PyInterpreterState*> visited;
     auto visit = [&](InterpreterInfo& info) { visited.push_back(info.interp); };
 
-    // The walk continues past the unreadable id.
+    // The walk continues past the unreadable id. The failed read is only counted as a copy_memory error.
     last.id = 1;
-    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    InterpreterWalkStats stats;
+    EXPECT_FALSE(for_each_interp(&runtime, visit, stats));
     EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &last }));
+    EXPECT_EQ(walk_counts(stats), (WalkCounts{ 0, 0, 0 }));
 
     // The interpreter after it is still checked against the last id that was read.
     visited.clear();
     last.id = 2;
-    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_FALSE(for_each_interp(&runtime, visit, stats));
     EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first }));
+    EXPECT_EQ(walk_counts(stats), (WalkCounts{ 1, 0, 0 }));
 }
 
 #if PY_VERSION_HEX >= 0x030e0000
@@ -283,7 +320,8 @@ TEST(SamplingCycleState, ReadsCodeObjectGenerationFromRuntimeOffset)
       offsetof(InterpreterWithAlternateGeneration, generation);
 
     InterpreterInfo result;
-    ASSERT_TRUE(for_each_interp(&runtime, [&](InterpreterInfo& info) { result = info; }));
+    InterpreterWalkStats stats;
+    ASSERT_TRUE(for_each_interp(&runtime, [&](InterpreterInfo& info) { result = info; }, stats));
     EXPECT_EQ(result.interp, &node.interpreter);
     EXPECT_EQ(result.code_object_generation, 42);
 }
@@ -305,9 +343,11 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
     EchionSampler echion(2);
     constexpr Frame::Key key = 42;
     std::vector<InterpreterInfo> captured;
+    InterpreterWalkStats walk_stats;
     auto capture = [&]() {
         captured.clear();
-        bool success = for_each_interp(&runtime, [&](InterpreterInfo& info) { captured.push_back(info); });
+        walk_stats = {};
+        bool success = for_each_interp(&runtime, [&](InterpreterInfo& info) { captured.push_back(info); }, walk_stats);
         EXPECT_TRUE(success);
         EXPECT_EQ(captured.size(), 256);
         return echion.validate_code_object_generations(captured, success);
@@ -315,6 +355,7 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
 
     ASSERT_TRUE(capture());
     EXPECT_EQ(captured.back().interp, &nodes[255].interpreter);
+    EXPECT_EQ(walk_counts(walk_stats), (WalkCounts{ 0, 0, 1 }));
     cache_frame(echion, key);
     ASSERT_TRUE(capture());
     EXPECT_TRUE(frame_is_cached(echion, key));
@@ -333,6 +374,8 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
     runtime.interpreters.head = &nodes[1].interpreter;
     ASSERT_TRUE(capture());
     EXPECT_EQ(captured.back().interp, &nodes[256].interpreter);
+    // All 256 interpreters fit within the limit, so the walk reaches the end of the list.
+    EXPECT_EQ(walk_counts(walk_stats), (WalkCounts{ 0, 0, 0 }));
     EXPECT_FALSE(frame_is_cached(echion, key));
 }
 

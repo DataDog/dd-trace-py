@@ -71,6 +71,9 @@ Datadog::ProfilerStats::reset_state()
     sampling_interval_us = std::nullopt;
     string_table_count = std::nullopt;
     copy_memory_error_count = 0;
+    interpreter_walk_cycle_count = 0;
+    interpreter_walk_uninitialised_count = 0;
+    interpreter_walk_limit_count = 0;
     intern_failed_count = 0;
     // This profile is being discarded, so pending skips go with it.
     (void)take_pending_intern_failed_count();
@@ -177,6 +180,42 @@ size_t
 Datadog::ProfilerStats::get_copy_memory_error_count() const
 {
     return copy_memory_error_count;
+}
+
+void
+Datadog::ProfilerStats::add_interpreter_walk_cycle_count(size_t count)
+{
+    interpreter_walk_cycle_count += count;
+}
+
+size_t
+Datadog::ProfilerStats::get_interpreter_walk_cycle_count() const
+{
+    return interpreter_walk_cycle_count;
+}
+
+void
+Datadog::ProfilerStats::add_interpreter_walk_uninitialised_count(size_t count)
+{
+    interpreter_walk_uninitialised_count += count;
+}
+
+size_t
+Datadog::ProfilerStats::get_interpreter_walk_uninitialised_count() const
+{
+    return interpreter_walk_uninitialised_count;
+}
+
+void
+Datadog::ProfilerStats::add_interpreter_walk_limit_count(size_t count)
+{
+    interpreter_walk_limit_count += count;
+}
+
+size_t
+Datadog::ProfilerStats::get_interpreter_walk_limit_count() const
+{
+    return interpreter_walk_limit_count;
 }
 
 void
@@ -422,6 +461,18 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
 
     internal_metadata_json += R"("copy_memory_error_count": )";
     append_to_string(internal_metadata_json, copy_memory_error_count);
+    internal_metadata_json += ",";
+
+    internal_metadata_json += R"("interpreter_walk_cycle_count": )";
+    append_to_string(internal_metadata_json, interpreter_walk_cycle_count);
+    internal_metadata_json += ",";
+
+    internal_metadata_json += R"("interpreter_walk_uninitialised_count": )";
+    append_to_string(internal_metadata_json, interpreter_walk_uninitialised_count);
+    internal_metadata_json += ",";
+
+    internal_metadata_json += R"("interpreter_walk_limit_count": )";
+    append_to_string(internal_metadata_json, interpreter_walk_limit_count);
     internal_metadata_json += ",";
 
     internal_metadata_json += R"("intern_failed_count": )";

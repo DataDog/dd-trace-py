@@ -51,3 +51,34 @@ TEST(ProfilerStatsTest, SnapshotKeepsInternFailedCount)
     EXPECT_EQ(snapshot.get_intern_failed_count(), 3u);
     EXPECT_EQ(next_profile.get_intern_failed_count(), 2u);
 }
+
+TEST(ProfilerStatsTest, InterpreterWalkCountsAccumulateAndReset)
+{
+    Datadog::ProfilerStats stats;
+    const std::string empty_metadata = stats.get_internal_metadata_json();
+    EXPECT_NE(empty_metadata.find("\"interpreter_walk_cycle_count\": 0,"), std::string::npos) << empty_metadata;
+    EXPECT_NE(empty_metadata.find("\"interpreter_walk_uninitialised_count\": 0,"), std::string::npos) << empty_metadata;
+    EXPECT_NE(empty_metadata.find("\"interpreter_walk_limit_count\": 0,"), std::string::npos) << empty_metadata;
+
+    stats.add_interpreter_walk_cycle_count(1);
+    stats.add_interpreter_walk_cycle_count(2);
+    stats.add_interpreter_walk_uninitialised_count(4);
+    stats.add_interpreter_walk_limit_count(5);
+    EXPECT_EQ(stats.get_interpreter_walk_cycle_count(), 3u);
+    EXPECT_EQ(stats.get_interpreter_walk_uninitialised_count(), 4u);
+    EXPECT_EQ(stats.get_interpreter_walk_limit_count(), 5u);
+
+    const std::string metadata = stats.get_internal_metadata_json();
+    EXPECT_NE(metadata.find("\"interpreter_walk_cycle_count\": 3,"), std::string::npos) << metadata;
+    EXPECT_NE(metadata.find("\"interpreter_walk_uninitialised_count\": 4,"), std::string::npos) << metadata;
+    EXPECT_NE(metadata.find("\"interpreter_walk_limit_count\": 5,"), std::string::npos) << metadata;
+
+    stats.reset_state();
+    EXPECT_EQ(stats.get_interpreter_walk_cycle_count(), 0u);
+    EXPECT_EQ(stats.get_interpreter_walk_uninitialised_count(), 0u);
+    EXPECT_EQ(stats.get_interpreter_walk_limit_count(), 0u);
+    const std::string reset_metadata = stats.get_internal_metadata_json();
+    EXPECT_NE(reset_metadata.find("\"interpreter_walk_cycle_count\": 0,"), std::string::npos) << reset_metadata;
+    EXPECT_NE(reset_metadata.find("\"interpreter_walk_uninitialised_count\": 0,"), std::string::npos) << reset_metadata;
+    EXPECT_NE(reset_metadata.find("\"interpreter_walk_limit_count\": 0,"), std::string::npos) << reset_metadata;
+}
