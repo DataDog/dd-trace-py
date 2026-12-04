@@ -15,6 +15,7 @@ import sys
 EXCEPTIONS = {
     # only constant message can be log.error()
     "ddtrace/internal/telemetry/logging.py:34",
+    "_ddtrace_internal/telemetry/logging.py:38",  # final-state e2e: the vendored copy of the line above
     # log.exception calls use constant messages
     "ddtrace/contrib/internal/aws_lambda/patch.py:34",
     # log.error in _probe/registry.py ends up with a log.debug()

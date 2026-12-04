@@ -4,6 +4,11 @@
 ddtrace/internal/                   @DataDog/apm-core-python
 ddtrace/errortracking/              @DataDog/apm-core-python
 src/native/                         @DataDog/apm-core-python
+# Final-state e2e: vendored split packages (owned like the ddtrace paths they came from).
+_ddtrace_internal/                  @DataDog/apm-core-python
+_ddtrace_native/                    @DataDog/apm-core-python
+_ddtrace_coverage/                  @DataDog/ci-app-libraries
+_ddtrace_testing/                   @DataDog/ci-app-libraries
 lib-injection/                      @DataDog/apm-core-python
 tests/wrapping/                     @DataDog/apm-core-python
 tests/lib_injection/                @DataDog/apm-core-python

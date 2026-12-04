@@ -610,6 +610,7 @@ def gen_build_docs() -> None:
         {
             "docs/*",
             "ddtrace/*",
+            "_ddtrace_*/*",
             "scripts/docs/*",
             "scripts/gen_gitlab_config.py",
             ".uv/build-docs--py310--*.txt",
@@ -667,7 +668,7 @@ def gen_pre_checks() -> None:
     check(
         name="Security",
         command="scripts/lint security",
-        paths={"docker*", "ddtrace/*", "pyproject.toml", "scripts/lint"},
+        paths={"docker*", "ddtrace/*", "_ddtrace_*/*", "pyproject.toml", "scripts/lint"},
     )
     check(
         name="Style: Test snapshots",
@@ -707,7 +708,7 @@ def gen_pre_checks() -> None:
     check(
         name="Check ddtrace error logs",
         command="scripts/lint error-log-check",
-        paths={"ddtrace/*", "scripts/check_constant_log_message.py", "scripts/lint"},
+        paths={"ddtrace/*", "_ddtrace_*/*", "scripts/check_constant_log_message.py", "scripts/lint"},
     )
     check(
         name="Check profiling native coverage",

@@ -48,13 +48,14 @@ extract_test_artifacts:
       python -m zipfile -e "$wheel" "$extracted"
       (
         cd "$extracted"
-        find ddtrace -type f -name '*.so*' -exec cp --parents --target-directory="$CI_PROJECT_DIR" {} +
+        find ddtrace _ddtrace_native -type f -name '*.so*' -exec cp --parents --target-directory="$CI_PROJECT_DIR" {} +
       )
     done
   artifacts:
     name: test_wheels
     paths:
       - ddtrace/**/*.so*
+      - _ddtrace_native/*.so*
       - .cache/ddtrace-test-wheels/
     expire_in: 1 week
 
@@ -84,7 +85,8 @@ extract_test_artifacts:
       # The native IAST suite compiles repository C++ sources and does not import ddtrace.
       # Other test jobs remove the checkout packages so Python imports use the wheel.
       if [[ "${TEST_SUITE:-}" != "appsec::appsec_iast_native" ]]; then
-        rm -r "$CI_PROJECT_DIR/ddtrace" "$CI_PROJECT_DIR/ddtrace_commands"
+        rm -r "$CI_PROJECT_DIR/ddtrace" "$CI_PROJECT_DIR/ddtrace_commands" "$CI_PROJECT_DIR"/_ddtrace_internal \
+          "$CI_PROJECT_DIR"/_ddtrace_coverage "$CI_PROJECT_DIR"/_ddtrace_testing "$CI_PROJECT_DIR"/_ddtrace_native
       fi
     # Keep repository test helpers importable; library packages resolve from the installed wheel.
     - export PYTHONPATH="$CI_PROJECT_DIR"
