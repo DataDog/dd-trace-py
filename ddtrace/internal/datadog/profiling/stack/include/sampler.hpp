@@ -117,8 +117,9 @@ class Sampler
     bool snapshot_interpreters();
 
     // Captures one sampling cycle across the threads of interpreter_candidates (or a reservoir-sampled subset
-    // thereof when max_threads_per_sample is set).
-    void capture_samples(microsecond_t wall_time_us, bool include_wall_sampler_cpu_time);
+    // thereof when max_threads_per_sample is set). Returns the number of threads sampled successfully;
+    // the caller records it with the other end-of-cycle stats.
+    size_t capture_samples(microsecond_t wall_time_us, bool include_wall_sampler_cpu_time);
 
     // Rolling window for p_stable: ring buffer of process_delta values (us CPU per adapt window).
     // p_stable is the p-th percentile of this buffer, giving a stable estimate of app CPU usage

@@ -291,9 +291,11 @@ Sampler::snapshot_interpreters()
 #endif
 }
 
-void
+size_t
 Sampler::capture_samples(const microsecond_t wall_time_us, const bool include_wall_sampler_cpu_time)
 {
+    size_t sampled_thread_count = 0;
+
     // When max_threads_per_sample is set, we collect all threads first, then apply
     // reservoir sampling (Algorithm R) to select a uniform random subset, and only
     // sample the selected threads. This caps the O(n_threads) stack-unwinding cost.
@@ -304,7 +306,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us, const bool include_wa
                 auto gc_frame_scope = echion->use_gc_frame(gc_frame);
                 auto success = thread.sample(*echion, tstate, wall_time_us, include_wall_sampler_cpu_time);
                 if (success) {
-                    Sample::profile_borrow().stats().increment_sample_count();
+                    sampled_thread_count++;
                 }
             });
         }
@@ -385,10 +387,12 @@ Sampler::capture_samples(const microsecond_t wall_time_us, const bool include_wa
             auto success = it->second->sample(
               *echion, &thread_candidates[i].tstate, effective_wall_time_us, include_wall_sampler_cpu_time);
             if (success) {
-                Sample::profile_borrow().stats().increment_sample_count();
+                sampled_thread_count++;
             }
         }
     }
+
+    return sampled_thread_count;
 }
 
 void
@@ -480,6 +484,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
         size_t cpu_timer_drain_cpu_time_us = 0;
         size_t greenlet_count = 0;
         size_t copy_errors = 0;
+        size_t sampled_thread_count = 0;
 
         // Foreign-handler checks; faulthandler swaps are paused around (see notes above).
         if (fast_copy_handler_ops_enabled()) {
@@ -553,7 +558,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 echion->reset_asyncio_counts();
 
                 if (interpreter_snapshot_usable) {
-                    capture_samples(wall_time_us, include_wall_sampler_cpu_time);
+                    sampled_thread_count = capture_samples(wall_time_us, include_wall_sampler_cpu_time);
                 }
 
                 // Collect greenlet count before acquiring the profile lock to avoid
@@ -598,6 +603,9 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 auto borrow = Sample::profile_borrow();
 
                 if (wall_sample_due) {
+                    // Record this cycle's sample count with its sampling event, so both land in the same upload
+                    // window.
+                    borrow.stats().increment_sample_count(sampled_thread_count);
                     borrow.stats().increment_sampling_event_count();
                     borrow.stats().set_string_table_count(echion->string_table().size());
                     update_fast_copy_stats(borrow.stats());

@@ -66,6 +66,7 @@ TEST(AsyncioDebugOffsets, ValidatesAndStoresTaskListHeads)
     EXPECT_EQ(echion.asyncio_interpreter_tasks_head_offset(), 128);
     EXPECT_EQ(echion.asyncio_thread_tasks_head_offset(), 256);
     EXPECT_EQ(offsets->thread_running_task, 16);
+    EXPECT_EQ(echion.asyncio_thread_running_task_offset(), 16);
 }
 
 TEST(AsyncioDebugOffsets, ReportsTaskLayout)
