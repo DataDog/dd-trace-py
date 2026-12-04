@@ -347,6 +347,8 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             try:
                 if rule_type is None:
                     # Request-related data -> main per-request context.
+                    # No SQL statement skips its check until the next reset: the new data can change the result.
+                    _asm_request_context.suspend_sqli_no_match()
                     waf_results = self._ddwaf.run(ctx, data, timeout_ms=asm_config._waf_timeout)
                 else:
                     # RASP data is non-persisting -> subcontext (per guarded operation; shared across
@@ -360,6 +362,9 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             except Exception:
                 log.debug("appsec::processor::waf::run", exc_info=True)
                 waf_results = Binding_error
+            if rule_type is None:
+                # After the run, so that a check that starts after the reset sees the new data.
+                _asm_request_context.reset_sqli_no_match()
         _asm_request_context.set_waf_info(lambda: self._ddwaf.info)  # type: ignore
         if waf_results.return_code < 0:
             error_tag = APPSEC.RASP_ERROR if rule_type else APPSEC.WAF_ERROR

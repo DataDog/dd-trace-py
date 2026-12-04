@@ -125,6 +125,9 @@ class ASM_Environment:
         self.block_callable: Optional[Callable[[], None]] = None
         self.telemetry: Telemetry_result = Telemetry_result()
         self.addresses_sent: set[str] = set()
+        # (statement, dialect) pairs whose RASP SQLi check found nothing, as the same inputs give the same result.
+        # None from an evaluation of new request data until the next reset: the new data can change the results.
+        self.sqli_no_match: Optional[set[tuple[bytes, str]]] = set()
         self.waf_triggers: list[WafEvent] = []
         self.blocked: Optional[Block_config] = None
         self.finalized: bool = False
@@ -611,6 +614,27 @@ def get_data_sent() -> set[str]:
         logger.warning(WARNING_TAGS.GET_DATA_SENT_NO_ASM_CONTEXT, extra=log_extra, stack_info=True)
         return set()
     return env.addresses_sent
+
+
+def get_sqli_no_match() -> set[tuple[bytes, str]]:
+    env = _get_asm_context()
+    no_match = None if env is None else env.sqli_no_match
+    # Read once, as another thread can suspend it meanwhile. Without a set to share, the check is not skipped and
+    # its result is not kept.
+    return set() if no_match is None else no_match
+
+
+def suspend_sqli_no_match() -> None:
+    env = _get_asm_context()
+    if env is not None:
+        env.sqli_no_match = None
+
+
+def reset_sqli_no_match() -> None:
+    env = _get_asm_context()
+    if env is not None:
+        # A new set, so that a check that started before the reset adds its result to the old one.
+        env.sqli_no_match = set()
 
 
 def asm_request_context_set(

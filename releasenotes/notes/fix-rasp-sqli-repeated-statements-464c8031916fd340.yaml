@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where Exploit Prevention SQL injection checks add high latency, which can
+    lead to worker timeouts, when a request with a large payload runs the same SQL statement many times.
