@@ -396,19 +396,21 @@ class TestRangeRedactionEdgeCases:
 
     @pytest.mark.parametrize("reverse_order", [False, True])
     @pytest.mark.parametrize(
-        "evidence,taint_specs,expected_parts",
+        "evidence,taint_specs,expected_parts,expected_redacted",
         [
             # Equal start: shorter ordinary taint must not shadow sensitive taint.
             (
                 "PINX",
                 [(0, 4, "password", "PIN"), (0, 3, "q", "tag")],
                 [{"redacted": True, "source": 0, "pattern": "****"}],
+                {0},
             ),
             # Partial overlap (as produced by decoded byte strings): sensitive suffix stays redacted.
             (
                 "tagPINX",
                 [(0, 7, "q", "tag"), (3, 7, "password", "PINX")],
                 [{"value": "tag", "source": 0}, {"redacted": True, "source": 1, "pattern": "abcd"}],
+                {1},
             ),
             # Complete containment of sensitive taint inside ordinary taint.
             (
@@ -419,11 +421,43 @@ class TestRangeRedactionEdgeCases:
                     {"redacted": True, "source": 1, "pattern": "ab"},
                     {"value": "cd", "source": 0},
                 ],
+                {0, 1},
+            ),
+            # Transformed evidence where outer ordinary source retains the inner sensitive raw value (str/bytes).
+            (
+                "ABPWCD",
+                [(0, 6, "q", "abpwcd"), (2, 4, "password", "pw")],
+                [
+                    {"value": "AB", "source": 0},
+                    {"redacted": True, "source": 1, "pattern": "**"},
+                    {"value": "CD", "source": 0},
+                ],
+                {0, 1},
+            ),
+            (
+                "ABPWCD",
+                [(0, 6, "q", "abpwcd"), (2, 4, "password", b"pw")],
+                [
+                    {"value": "AB", "source": 0},
+                    {"redacted": True, "source": 1, "pattern": "**"},
+                    {"value": "CD", "source": 0},
+                ],
+                {0, 1},
+            ),
+            (
+                "ABPWCD",
+                [(0, 6, "q", b"abpwcd"), (2, 4, "password", "pw")],
+                [
+                    {"value": "AB", "source": 0},
+                    {"redacted": True, "source": 1, "pattern": "**"},
+                    {"value": "CD", "source": 0},
+                ],
+                {0, 1},
             ),
         ],
     )
     def test_overlapping_tainted_ranges_preserve_sensitive_redaction(
-        self, evidence, taint_specs, expected_parts, reverse_order
+        self, evidence, taint_specs, expected_parts, expected_redacted, reverse_order
     ):
         handler = SensitiveHandler()
         sources = [_make_source(name=name, value=val) for _, _, name, val in taint_specs]
@@ -434,9 +468,8 @@ class TestRangeRedactionEdgeCases:
         result = handler.to_redacted_json(evidence, [], tainted_ranges, sources)
 
         assert result["redacted_value_parts"] == expected_parts
-        pwd_idx = next(i for i, src in enumerate(sources) if src.name == "password")
-        assert pwd_idx in result["redacted_sources"]
-        assert sources[pwd_idx].redacted is True
+        assert set(result["redacted_sources"]) == expected_redacted
+        assert all(bool(src.redacted) is (i in expected_redacted) for i, src in enumerate(sources))
 
     @pytest.mark.parametrize("reverse_order", [False, True])
     def test_overlapping_shadowed_sources_are_all_marked_redacted(self, reverse_order):
@@ -551,6 +584,22 @@ class TestRangeRedactionEdgeCases:
                 id="containing-outer",
             ),
             pytest.param(
+                "SELECT * FROM BLUECRIMSONRED ORDER BY id",
+                [
+                    ("color", "bluecrimsonred", OriginType.PARAMETER, 14, 14),
+                    ("password", "crimson", OriginType.PARAMETER, 18, 7),
+                ],
+                True,
+                [
+                    {"value": "SELECT * FROM "},
+                    {"value": "BLUE", "source": "color"},
+                    {"redacted": True, "source": "password", "pattern": "*******"},
+                    {"value": "RED", "source": "color"},
+                    {"value": " ORDER BY id"},
+                ],
+                id="containing-outer-transformed",
+            ),
+            pytest.param(
                 "SELECT 'amber' FROM bluecrimsonred ORDER BY amber",
                 [
                     ("label", "amber", OriginType.PARAMETER, 8, 5),
@@ -598,8 +647,8 @@ class TestRangeRedactionEdgeCases:
 
         dict_report = report.build_and_scrub_value_parts()
         json_report = report._to_str(dict_report)
-        assert "crimson" not in json.dumps(dict_report, default=str)
-        assert "crimson" not in json_report
+        assert "crimson" not in json.dumps(dict_report, default=str).lower()
+        assert "crimson" not in json_report.lower()
 
         for payload in (dict_report, json.loads(json_report)):
             sources = {src["name"]: (idx, src) for idx, src in enumerate(payload["sources"])}

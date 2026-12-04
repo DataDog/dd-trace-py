@@ -83,7 +83,14 @@ class SensitiveHandler:
         Returns:
         - bool: True if the value is sensible, False otherwise.
         """
-        return len(value) > MAX_REDACTION_VALUE_LENGTH or bool(self._value_pattern.search(value))
+        if len(value) > MAX_REDACTION_VALUE_LENGTH:
+            return True
+        if isinstance(value, bytes):
+            try:
+                value = value.decode("utf-8")
+            except UnicodeDecodeError:
+                return True
+        return bool(self._value_pattern.search(value))
 
     def is_query_string_source(self, source):
         """
@@ -235,12 +242,23 @@ class SensitiveHandler:
         if not fragment or source_value is None:
             return False
         if isinstance(source_value, str):
-            return fragment in source_value
+            if isinstance(fragment, str):
+                return fragment in source_value
+            if isinstance(fragment, bytes):
+                try:
+                    return fragment.decode("utf-8") in source_value
+                except UnicodeDecodeError:
+                    return True
+            return True
         if isinstance(source_value, bytes):
-            try:
-                return fragment.encode("utf-8") in source_value
-            except UnicodeEncodeError:
-                return True
+            if isinstance(fragment, bytes):
+                return fragment in source_value
+            if isinstance(fragment, str):
+                try:
+                    return fragment.encode("utf-8") in source_value
+                except UnicodeEncodeError:
+                    return True
+            return True
         return True
 
     def _emit_untainted_segment(self, value_parts, evidence_value, seg_start, seg_end, slices):
@@ -265,26 +283,29 @@ class SensitiveHandler:
             source_index = _get_source_index(sources, tr_source)
             if not (0 <= source_index < len(sources)):
                 # Priority 1: unresolved tainted ranges fail closed and cannot be shadowed by ordinary taints.
-                resolved.append((clipped_start, clipped_end, 1, order, -1, None))
+                resolved.append((clipped_start, clipped_end, 1, order, -1, None, getattr(tr_source, "value", None)))
             else:
                 source = sources[source_index]
                 # Priority 0: sensitive sources take precedence; priority 2: ordinary tainted sources.
                 if source.value is None:
                     if self.is_sensible_source(source) or self.is_sensible_source(tr_source):
                         priority = 0
+                        protected_value = getattr(tr_source, "value", None)
                     elif getattr(tr_source, "value", None) is None:
                         # Cleared canonical source without a range value cannot be verified safe; fail closed.
-                        resolved.append((clipped_start, clipped_end, 1, order, -1, None))
+                        resolved.append((clipped_start, clipped_end, 1, order, -1, None, None))
                         continue
                     else:
                         priority = 2
+                        protected_value = None
                 else:
                     priority = 0 if self.is_sensible_source(source) else 2
-                resolved.append((clipped_start, clipped_end, priority, order, source_index, source))
+                    protected_value = source.value if priority == 0 else None
+                resolved.append((clipped_start, clipped_end, priority, order, source_index, source, protected_value))
 
         resolved.sort(key=lambda item: (item[0], item[2], item[1], item[3]))
         if len(resolved) <= 1 or all(resolved[i - 1][1] <= resolved[i][0] for i in range(1, len(resolved))):
-            return [(s, e, p, idx, src) for s, e, p, _, idx, src in resolved], ()
+            return [(s, e, p, idx, src) for s, e, p, _, idx, src, _ in resolved], ()
 
         # Overlapping tainted ranges can occur (for example, decoded byte strings); partition by
         # elementary intervals so sensitive or unresolved ranges are never shadowed by ordinary ones.
@@ -293,7 +314,7 @@ class SensitiveHandler:
         for k in range(len(coords) - 1):
             c_start, c_end = coords[k], coords[k + 1]
             best = None
-            for s, e, priority, order, source_index, source in resolved:
+            for s, e, priority, order, source_index, source, _ in resolved:
                 if s <= c_start and c_end <= e:
                     key = (priority, s, order)
                     if best is None or key < best[0]:
@@ -312,7 +333,7 @@ class SensitiveHandler:
             else:
                 segments.append((c_start, c_end, priority, source_index, source))
 
-        return segments, [(s, e, p, idx, src) for s, e, p, _, idx, src in resolved]
+        return segments, [(s, e, p, idx, src, pv) for s, e, p, _, idx, src, pv in resolved]
 
     def to_redacted_json(self, evidence_value, sensitive, tainted_ranges, sources):
         """
@@ -369,11 +390,11 @@ class SensitiveHandler:
 
         if ranges_to_recheck_for_source_redaction:
             protected_ranges = [
-                (p_start, p_end)
-                for p_start, p_end, p_priority, _, _ in ranges_to_recheck_for_source_redaction
+                (p_start, p_end, p_value)
+                for p_start, p_end, p_priority, _, _, p_value in ranges_to_recheck_for_source_redaction
                 if p_priority in (0, 1)
             ]
-            for s_start, s_end, priority, source_index, source in ranges_to_recheck_for_source_redaction:
+            for s_start, s_end, priority, source_index, source, _ in ranges_to_recheck_for_source_redaction:
                 if source_index == -1 or source_index in redacted_sources:
                     continue
                 if priority == 0 or self._has_nonempty_sensitive_overlap(
@@ -381,11 +402,12 @@ class SensitiveHandler:
                 ):
                     self._mark_source_redacted(source_index, source, redacted_sources)
                 elif protected_ranges:
-                    for p_start, p_end in protected_ranges:
+                    for p_start, p_end, p_value in protected_ranges:
                         ov_start = max(s_start, p_start)
                         ov_end = min(s_end, p_end)
-                        if ov_start < ov_end and self._source_contains_fragment(
-                            source.value, evidence_value[ov_start:ov_end]
+                        if ov_start < ov_end and (
+                            self._source_contains_fragment(source.value, evidence_value[ov_start:ov_end])
+                            or self._source_contains_fragment(source.value, p_value)
                         ):
                             self._mark_source_redacted(source_index, source, redacted_sources)
                             break
