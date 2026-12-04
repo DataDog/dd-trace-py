@@ -32,8 +32,13 @@ OpenCode, and Pi discover this directory directly. Claude Code uses the relative
 symlink ``.claude/skills`` pointing to ``../.agents/skills``.
 
 Add and edit skills and their supporting files under ``.agents/skills``. Keep the
-compatibility symlink intact so all assistants use the same skills. Repository-wide
-instructions live in ``AGENTS.md``.
+compatibility symlink intact so all assistants use the same skills.
+
+Repository-wide instructions live in ``AGENTS.md``, which every assistant and sub-agent loads at the start of
+a session. Keep it to the engineering standards and the rules that apply to every change, plus a short index
+of where task-specific guidance lives. Put procedures and domain detail in a skill or in these contributor
+documents, where an assistant reads them when the task needs them. Coding-agent guidance is evaluated in CI;
+see ``.llm-validation/README.md``.
 
 .. _change_process:
 
@@ -66,6 +71,9 @@ When submitting a pull request, ensure the following requirements are met:
 * **The change includes or references documentation updates if necessary** - Update user-facing documentation when adding new features or changing behavior.
 * **Backport labels are set if applicable** - Apply appropriate backport labels for critical fixes as described in the `Backporting`_ section.
 * **Avoids breaking API changes** - Follow the :doc:`versioning policy <versioning>` to maintain backward compatibility.
+* **PR text, commit messages and release notes describe the change itself** - This repository is public. Keep internal
+  discussions, other teams' tickets, backend or data-pipeline names, internal URLs and open internal questions out of
+  them. Linking the PR's own Jira ticket is fine.
 * **The PR description includes an overview of the change** - Clearly describe what the change does and why it's needed.
 * **The PR description articulates the motivation for the change** - Explain the problem being solved or the improvement being made.
 * **The PR description notes risks associated with the change, if any** - Document any potential impacts or considerations.
@@ -205,6 +213,28 @@ Python's documentation inventory to ``docs/_build/python3.inv`` before starting 
 five times with a two-second delay. If all attempts fail, the build stops. Use the same script for
 local builds to get this retry behavior.
 
+Docstrings and Comments
+-----------------------
+
+Choose the docstring style by whether Sphinx renders the docstring, not by whether the symbol or module is
+private. Check the directives and member options under ``docs/`` when unsure; a leading underscore alone does
+not establish that a docstring is unrendered. Integration ``__init__.py`` docstrings under
+``ddtrace/contrib/internal/`` are rendered through ``docs/integrations.rst`` despite their private path.
+
+Rendered docstrings use reStructuredText, including parameter and exception fields when useful::
+
+    def enable(self, flush_interval: float = 1.0) -> None:
+        """Start the writer, flushing every ``flush_interval`` seconds.
+
+        :param flush_interval: Seconds between flushes.
+        :raises RuntimeError: If the writer is already running.
+        """
+
+Unrendered docstrings (for example a ``_flush()`` helper that the docs do not include) and inline comments
+use plain prose: write parameter names as they are, without emphasis or double backticks. A short summary is
+usually enough, and field lists are optional. Explain non-obvious invariants rather than restating the next
+line of code. Do not add ``AIDEV-*`` anchors; ``scripts/check_no_new_aidev_anchors.py`` enforces this.
+
 Logging
 -------
 
@@ -236,6 +266,22 @@ call is ``add_integration``, which generates telemetry data about the integratio
 
 Read the docstrings in ``ddtrace/internal/telemetry/writer.py`` for more comprehensive usage information
 about Instrumentation Telemetry.
+
+CI Scripts
+----------
+
+Automatic retries on ``main`` are for infrastructure failures only. Jobs that need retries on other branches
+extend ``.gitlab/retry-policies.yml``; do not add a job-level ``retry:`` or duplicate jobs per branch. Manual
+retries are unaffected.
+
+``curl`` calls in CI use ``--fail`` and retry transient errors (``--retry 5 --retry-delay 2
+--retry-connrefused``, or an explicit loop). Download to a file before extracting or executing it; never pipe
+a retried download into ``tar`` or ``sh``, and never merge stderr into a captured response. Status-aware
+polling and best-effort lookups may use other approaches, as long as failures stay visible and the choice is
+justified.
+
+``gh`` calls in GitLab CI go through ``gh_retry`` from ``.gitlab/scripts/gh-retry.sh``, unless a polling loop
+already retries the call. Export ``GH_TOKEN`` rather than running ``gh auth login``, which calls the API.
 
 Configuration Registry
 ----------------------
