@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    App and API Protection: API Security now analyzes response bodies compressed with ``gzip`` or
+    ``deflate``, such as responses compressed by a GZip middleware. On Python 3.14 and later,
+    ``zstd`` compressed response bodies are also analyzed.

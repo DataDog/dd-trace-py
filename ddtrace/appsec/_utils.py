@@ -2,6 +2,7 @@
 
 import collections
 import contextlib
+import functools
 import json
 import logging
 import typing
@@ -9,6 +10,7 @@ from typing import Any
 from typing import Optional
 from typing import TypedDict
 from typing import Union
+import zlib
 
 from ddtrace.appsec._constants import API_SECURITY
 from ddtrace.appsec._constants import APPSEC
@@ -231,6 +233,48 @@ class Telemetry_result:
         self.error = 0
 
 
+_DECOMPRESSION_ERROR = f"decompressed response body larger than {API_SECURITY.MAX_PAYLOAD_SIZE} bytes or truncated"
+
+
+@functools.lru_cache(maxsize=1)
+def _get_zstd() -> Any:
+    try:
+        from compression import zstd
+    except ImportError:
+        return None
+    return zstd
+
+
+def _decompress_body(data: Any, coding: str) -> bytes:
+    if isinstance(data, str):
+        raise ValueError("compressed response body is not bytes")
+    limit = API_SECURITY.MAX_PAYLOAD_SIZE
+    if coding in ("gzip", "x-gzip"):
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        result = decompressor.decompress(data, limit)
+    elif coding == "deflate":
+        decompressor = zlib.decompressobj(zlib.MAX_WBITS)
+        try:
+            result = decompressor.decompress(data, limit)
+        except zlib.error:
+            decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+            result = decompressor.decompress(data, limit)
+    elif coding == "zstd":
+        zstd = _get_zstd()
+        if zstd is None:
+            raise ValueError("zstd content coding is not supported on this Python version")
+        zstd_decompressor = zstd.ZstdDecompressor()
+        result = zstd_decompressor.decompress(data, max_length=limit)
+        if not zstd_decompressor.eof:
+            raise ValueError(_DECOMPRESSION_ERROR)
+        return result
+    else:
+        raise ValueError(f"unsupported response content coding: {coding}")
+    if decompressor.unconsumed_tail or not decompressor.eof:
+        raise ValueError(_DECOMPRESSION_ERROR)
+    return result
+
+
 def parse_response_body(raw_body: Any, headers: Any) -> Optional[Any]:
     if not raw_body:
         return None
@@ -240,18 +284,20 @@ def parse_response_body(raw_body: Any, headers: Any) -> Optional[Any]:
 
     if not headers:
         return None
-    content_type = _get_header_value_case_insensitive(
-        {str(k): str(v) for k, v in dict(headers).items()},
-        "content-type",
-    )
+    str_headers = {str(k): str(v) for k, v in dict(headers).items()}
+    content_type = _get_header_value_case_insensitive(str_headers, "content-type")
     if not content_type:
         return None
     # Media types are case-insensitive (RFC 9110).
     content_type = content_type.lower()
+    content_encoding = _get_header_value_case_insensitive(str_headers, "content-encoding") or ""
+    codings = [c for c in (c.strip().lower() for c in content_encoding.split(",")) if c and c != "identity"]
 
     def access_body(bd: Any) -> Any:
         if isinstance(bd, list) and isinstance(bd[0], (str, bytes)):
             bd = bd[0][:0].join(bd)
+        for coding in reversed(codings):
+            bd = _decompress_body(bd, coding)
         if getattr(bd, "decode", False):
             bd = bd.decode("UTF-8", errors="ignore")
         if len(bd) >= API_SECURITY.MAX_PAYLOAD_SIZE:
