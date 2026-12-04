@@ -21,11 +21,11 @@ from ddtrace.aiguard._common import evaluate_auto
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._mcp import client_session_server
+from ddtrace.aiguard.integrations._mcp import local_tool_call_id
 from ddtrace.aiguard.integrations._mcp import mcp_reference
 from ddtrace.aiguard.integrations._mcp import release_mcp_transports
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.module import ModuleWatchdog
-from ddtrace.internal.native import uuid4
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.wrapping import is_wrapped_with
 from ddtrace.internal.wrapping import unwrap
@@ -48,7 +48,7 @@ def _evaluate_tool_call(server: Optional[MCPServer], name: str, original_name: s
     try:
         # The tool runner and direct calls do not pass the tool_use ID.
         tool_call = ToolCall(
-            id=f"call_{uuid4().replace('-', '')}",
+            id=local_tool_call_id(),
             function=Function(name=name, arguments=json.dumps(tool_input, default=str)),
         )
         servers: Optional[list[MCPServer]] = None

@@ -201,27 +201,32 @@ openai-agents client-managed MCP (`MCPServerStdio`, `MCPServerSse`, `MCPServerSt
   calls of streamed runs get the lone check.
 
 LangChain client-managed MCP (`managed_by: client`) is captured in `_langchain.py` by wrapping
-`langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool` with a plain `wrap()` on
-`langchain.patch` (skipped when the package is missing). Known gap: when an app imports
-`langchain_mcp_adapters.tools` before any other LangChain module, the patch fires while that module is
-half-imported and the converter stays unwrapped (no MCP checks). Supported: `langchain-mcp-adapters`
->= 0.2.0 (first release with `connection`, `server_name` and `tool_name_prefix`; `load_mcp_tools` and
-`MultiServerMCPClient.get_tools` reach the converter through the module global). Not supported yet:
-`langchain.mcp.MCPAdapter` (FastMCP). Keep these rules:
+`langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool` from a ModuleWatchdog hook that
+`langchain.patch` registers and `langchain.unpatch` removes. The hook never imports the module: when an
+app imports `langchain_mcp_adapters.tools` before any other LangChain module, the patch fires while that
+module is half-imported, and the hook wraps the converter when the import ends (the bootstrap installs
+the watchdog before the app's imports). Supported: `langchain-mcp-adapters` >= 0.2.0 (first release with
+`connection`, `server_name` and `tool_name_prefix`; `load_mcp_tools` and `MultiServerMCPClient.get_tools`
+reach the converter through the module global), tested by a Python 3.10 `ai_guard_langchain` variant
+pinned to 0.2.0. Not supported yet: `langchain.mcp.MCPAdapter` (FastMCP). Keep these rules:
 - The server and original tool name ride on the converted tool's own `coroutine` (wrapped with
   `functools.wraps` so runtime injection is unchanged); never on `metadata` or in a name-keyed map.
 - Server fields: url (sse, streamable HTTP, websocket), stdio `command` plus `safe_stdio_args` (the
   package or module of `npx`/`uvx`/`python -m`-style launchers, never other `args`, `env`, `headers` or
-  `auth`), and `server_name`. A session-only tool with no server name stays ordinary. Use the same
-  `_mcp.py` helpers as Anthropic so both report the same fields.
+  `auth`), and `server_name`. A tool converted from a session without a connection
+  (`load_mcp_tools(session)`, `MultiServerMCPClient.session()`) takes the entry of the MCP SDK transport
+  that opened the session (`capture_mcp_transports`, shared with Anthropic and reference counted), named
+  by `server_name` when one is given. Without a recorded transport it has its server name alone, and with
+  neither it stays ordinary. Use the same `_mcp.py` helpers as Anthropic so both report the same fields.
 - In a `create_agent` run the model-response evaluation runs as before, without MCP metadata (it
   cannot tell MCP tools apart). The `ToolNode._arun_one` check is the MCP-aware tool-permission
   check: it evaluates the call with the conversation and `mcp_servers` even when the response
-  evaluation already covered it, then sets `_TOOLNODE_MCP_TOOL` to that tool's guarded coroutine and
+  evaluation already covered it. Every call of the conversation to an MCP tool of that ToolNode gets
+  its `mcp` reference, with one entry per server numbered in order of first use. It then sets `_TOOLNODE_MCP_TOOL` to that tool's guarded coroutine and
   the evaluated arguments. The tool skips its own check only when both match (identity, never name),
   so arguments rewritten by `awrap_tool_call` middleware are checked again.
 - Outside ToolNode the converted tool evaluates a single assistant tool call, with no conversation
-  context and a generated id unless a runtime carries one, before the MCP session is used. Legacy
+  context and a `local_tool_call_id()` unless a runtime carries one, before the MCP session is used. Legacy
   `AgentExecutor` (langchain-classic) MCP tools therefore get the response check plus this in-tool
   check. MCP tools are async only.
 - Known gap: the adapter's own `tool_interceptors` run inside the converted tool, after the check, and

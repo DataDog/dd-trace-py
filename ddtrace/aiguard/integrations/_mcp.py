@@ -359,6 +359,8 @@ _TRANSPORTS = {
 # Server of the read stream a transport yielded, which the ClientSession built on it keeps.
 _servers_by_stream: "WeakKeyDictionary[Any, MCPServer]" = WeakKeyDictionary()
 _wrapped_transports: list[tuple[Any, Any]] = []
+# Integrations that use the capture (Anthropic, LangChain): the last one to stop releases it.
+_capture_users = 0
 
 
 def _stream_key(stream: Any) -> Any:
@@ -450,12 +452,25 @@ def _wrap_transports(module: ModuleType) -> None:
 
 
 def capture_mcp_transports() -> None:
-    """Record the server reached by the MCP SDK client transports when their modules are imported."""
+    """Record the server reached by the MCP SDK client transports when their modules are imported.
+
+    Each call needs its own release_mcp_transports.
+    """
+    global _capture_users
+    _capture_users += 1
+    if _capture_users > 1:
+        return
     for module in _TRANSPORTS:
         ModuleWatchdog.register_module_hook(module, _wrap_transports)
 
 
 def release_mcp_transports() -> None:
+    global _capture_users
+    if _capture_users == 0:
+        return
+    _capture_users -= 1
+    if _capture_users:
+        return
     for module in _TRANSPORTS:
         ModuleWatchdog.unregister_module_hook(module, _wrap_transports)
     while _wrapped_transports:

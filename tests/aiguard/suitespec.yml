@@ -24,6 +24,7 @@ suites:
       - '@bootstrap'
       - '@ai_guard'
       - tests/aiguard/langchain/*
+      - tests/aiguard/anthropic/mcp_echo_server.py
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     retry: 2
@@ -44,6 +45,11 @@ suites:
         - name: ai_guard_langchain
           python: ['3.14', '3.15']
           dependencies: ['pytest-asyncio==0.23.7', 'langchain>=1,<2', 'langchain-classic>=1,<2', langchain-core, langchain-mcp-adapters, langchain-openai, openai]
+        # langchain-mcp-adapters 0.2.0, the oldest supported release, needs Python 3.10, langchain-core 1.x and mcp 1.x.
+        - name: ai_guard_langchain
+          python: ['3.10']
+          dependencies: ['pytest-asyncio==0.23.7', 'langchain>=1,<2', 'langchain-classic>=1,<2', langchain-core, 'langchain-mcp-adapters==0.2.0', 'mcp<2', langchain-openai, openai]
+          command: pytest {cmdargs} tests/aiguard/langchain/test_langchain_mcp.py
   ai_guard_openai:
     paths:
       - '@bootstrap'
