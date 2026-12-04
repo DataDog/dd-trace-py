@@ -923,3 +923,52 @@ def test_child_context_id_capture_is_lazy_root_is_eager():
     r.span_id = 555
     assert r.context.span_id == orig
     assert r.context.span_id != 555
+
+
+def _raise_at_depth(depth):
+    if depth == 0:
+        raise ValueError("deep")
+    _raise_at_depth(depth - 1)
+
+
+@pytest.mark.parametrize("depth", [0, 5, 100])
+@pytest.mark.parametrize("limit", [None, 1, 3])
+def test_get_traceback_matches_print_exception(depth, limit):
+    """The cached formatting must produce exactly what traceback.print_exception produces, cold and cached."""
+    import io
+
+    s = Span("test.span")
+    for _ in range(2):
+        try:
+            _raise_at_depth(depth)
+        except ValueError as e:
+            actual = s._get_traceback(type(e), e, e.__traceback__, limit=limit)
+            buff = io.StringIO()
+            from ddtrace.internal.settings._config import config
+
+            traceback.print_exception(
+                type(e),
+                e,
+                e.__traceback__,
+                file=buff,
+                limit=-abs(config._span_traceback_max_size if limit is None else limit),
+            )
+            assert actual == buff.getvalue()
+
+
+def test_get_traceback_halves_limit_when_too_long():
+    from ddtrace.internal._limits import MAX_SPAN_META_VALUE_LEN
+
+    s = Span("test.span")
+    for _ in range(2):
+        try:
+            _raise_at_depth(2)
+        except ValueError as e:
+            e.args = ("x" * (MAX_SPAN_META_VALUE_LEN // 4),)
+            with_all = s._get_traceback(type(e), e, e.__traceback__, limit=30)
+            # the message alone fits, the whole text only after dropping frames when it is too long
+            e.args = ("x" * MAX_SPAN_META_VALUE_LEN,)
+            truncated = s._get_traceback(type(e), e, e.__traceback__, limit=30)
+            assert len(with_all) <= MAX_SPAN_META_VALUE_LEN
+            assert "Traceback (most recent call last)" in truncated
+            assert truncated.count('File "') <= 1
