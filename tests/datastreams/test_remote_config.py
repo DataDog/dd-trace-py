@@ -655,6 +655,61 @@ def test_uwsgi_worker_hook_keeps_a_processor_remote_config_created_first():
     assert datastreams._create_processor_in_worker not in forksafe._registry
 
 
+def test_uwsgi_master_defers_the_processor_to_the_worker_hook(run_python_code_in_subprocess):
+    # A uwsgi master that forks without fork hooks must not start the processor thread at import.
+    code = """
+import os
+import sys
+import types
+
+
+class FakeUwsgi(types.ModuleType):
+    def __init__(self):
+        super().__init__("uwsgi")
+        self.opt = {"enable-threads": True, "master": True}
+        self.numproc = 2
+        self.version_info = (2, 0, 30)
+
+    def worker_id(self):
+        return 0
+
+    def masterpid(self):
+        return os.getpid()
+
+
+sys.modules["uwsgi"] = FakeUwsgi()
+
+import ddtrace  # noqa: E402,F401
+from ddtrace.internal import datastreams  # noqa: E402
+from ddtrace.internal import forksafe  # noqa: E402
+
+assert datastreams._processor is None
+assert datastreams._create_processor_in_worker in forksafe._registry
+
+created = []
+create_processor = datastreams._create_processor
+datastreams._create_processor = lambda: created.append(create_processor()) or created[-1]
+
+datastreams._create_processor_in_worker()
+processor = datastreams._processor
+assert processor is not None
+assert created == [processor]
+assert datastreams._create_processor_in_worker not in forksafe._registry
+
+datastreams._create_processor_in_worker()
+assert datastreams._processor is processor
+assert created == [processor]
+assert datastreams._create_processor_in_worker not in forksafe._registry
+processor.shutdown(timeout=5)
+print("OK")
+"""
+    env = os.environ.copy()
+    env["DD_DATA_STREAMS_ENABLED"] = "true"
+    out, err, status, _ = run_python_code_in_subprocess(code, env=env, timeout=30)
+    assert status == 0, (out, err)
+    assert b"OK" in out
+
+
 def test_processor_lock_is_fork_safe():
     assert isinstance(datastreams._processor_lock, forksafe.ResetObject)
 
