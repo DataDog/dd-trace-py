@@ -417,6 +417,14 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
             class Inner:
                 def check(self):
                     return self.NESTED.match("x")
+
+
+        class Owned:
+            OWNED = re.compile("ow+")
+
+
+        def borrow(Owned):
+            return Owned.OWNED.search("x")
         """
     )
     _write(tmp_path, "pkg/dynamic.py", source)
@@ -432,7 +440,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 71
+    assert len(lines) == 72
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
@@ -682,6 +690,8 @@ def test_stops_at_its_time_limit_and_fails_only_on_what_it_measured(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _write(tmp_path, "pkg/two.py", 'import re\n\nre.search("a+", "")\nre.search("b+", "")\n')
+    assert _MODULE.main(["--root", str(tmp_path), "--time-limit", "inf", "pkg"]) == 0
+    assert "Checked 2 regexes" in capsys.readouterr().err
     assert _MODULE.main(["--root", str(tmp_path), "--time-limit", "0", "pkg"]) == 0
     assert "pkg/two.py: not read before the time limit, not checked" in capsys.readouterr().err
 
@@ -721,13 +731,24 @@ def test_a_regex_with_too_many_attack_inputs_is_not_timed(monkeypatch: pytest.Mo
     finding, error = _MODULE._analyze(_MODULE.Regex("pkg/a.py", 3, "(a+)+$", 0, "search"))
     assert finding is None
     assert error.startswith("pkg/a.py:3: ") and error.endswith(" attack inputs, more than 10")
-    monkeypatch.setattr(_MODULE, "MAX_DISTINCT", 3)
+
+
+def test_a_regex_with_too_many_distinct_characters_is_not_timed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_MODULE, "MAX_DISTINCT", 20)
+    escaped = "".join(f"\\u{0x4E00 + index:04x}" for index in range(30)) + "+"
+    finding, error = _MODULE._analyze(_MODULE.Regex("pkg/a.py", 3, escaped, 0, "search"))
+    assert error == "pkg/a.py:3: 30 distinct characters, more than 20"
+
+
+def test_a_screening_child_that_fails_is_an_internal_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_MODULE, "_SCREEN", "import sys; sys.stdin.read(); sys.exit(3)")
     finding, error = _MODULE._analyze(_MODULE.Regex("pkg/a.py", 3, "(a+)+$", 0, "search"))
-    assert error == "pkg/a.py:3: 5 distinct characters, more than 3"
+    assert error == "pkg/a.py:3: internal error (_ChildFailed: a screening child exited with status 3)"
 
 
 def test_a_stopped_run_kills_its_children_and_starts_no_more(monkeypatch: pytest.MonkeyPatch) -> None:
-    run = _MODULE._Run()
+    run = _MODULE._Run(time.monotonic() + 60)
+    assert 110 < _MODULE._alarm(run) <= 120
     monkeypatch.setattr(_MODULE._WORKER, "run", run, raising=False)
     child = _MODULE._start_child("import time; time.sleep(60)")
     run.stop()
@@ -741,8 +762,19 @@ def test_a_child_ends_itself_after_its_alarm() -> None:
     regex = _MODULE.Regex("pkg/a.py", 3, "(a+)+$", 0, "match")
     spec = json.loads(_MODULE._spec(regex, prefix="", pump="a", suffix="!", count=40)) | {"alarm": 1}
     child = _MODULE._start_child(_MODULE._TIME)
-    child.communicate((json.dumps(spec) + "\n").encode(), timeout=30)
+    try:
+        child.communicate((json.dumps(spec) + "\n").encode(), timeout=30)
+    finally:
+        _MODULE._end_child(child)
     assert child.returncode == -signal.SIGALRM
+
+
+def test_a_partly_read_module_stops_the_report(capsys: pytest.CaptureFixture[str]) -> None:
+    unresolved = ["pkg/late.py: not fully read before the time limit"]
+    _MODULE._report([], unresolved, [], 1.0, types.SimpleNamespace(verbose=False, time_limit=1.0))
+    errors = capsys.readouterr().err
+    assert "pkg/late.py: not fully read before the time limit, not checked" in errors
+    assert "Stopped at the time limit of 1 s." in errors
 
 
 def test_a_module_read_past_the_time_limit_is_listed() -> None:

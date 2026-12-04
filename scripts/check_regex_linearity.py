@@ -53,8 +53,9 @@ An error of the check itself skips the file, call or regex it happened on, which
 and never fails the check: only a superlinear regex does. So that it cannot exhaust memory or
 time either, a value of more than 16,384 characters or items, a module whose resolved values
 exceed a million, a pattern of more than 4,096 characters, and a call that takes more than
-100,000 evaluations and visited items to resolve are left unresolved, and a regex with more than
-256 distinct characters, or that would get more than 20,000 attack inputs, is not timed. A run that reaches its time
+100,000 evaluations and visited items to resolve are left unresolved, and a regex whose pattern
+names more than 256 distinct characters, or that would get more than 20,000 attack inputs, is
+not timed. A run that reaches its time
 limit of 480 s kills its timing children, reports the findings measured so far, lists what it did
 not check, and fails only if it found one; each child also ends itself a minute after that limit.
 
@@ -695,10 +696,12 @@ class _Module:
         return uses + attributes
 
     def _reads_owner(self, node: ast.AST, owner: ast.ClassDef) -> bool:
-        """Whether an attribute load reads owner's attribute: through its name, or self or cls in its own body."""
+        """Whether an attribute load reads owner's attribute: through its name, bound only by the class,
+        or self or cls in its own body.
+        """
         base = _base(node)
         if base == owner.name:
-            return True
+            return len(self.assignments.get(owner.name, [])) == 1
         if base not in ("self", "cls"):
             return False
         parent = self.parents.get(node)
@@ -852,7 +855,8 @@ def collect_regexes(root: Path, paths: Iterable[str], deadline: float = math.inf
     """Return the regexes found under paths, and the locations of calls the check cannot resolve.
 
     A location followed by INTERNAL_ERROR and the error is a file or call skipped on an error of the
-    check itself. Files not read by deadline, a time.monotonic() value, are listed as NOT_READ.
+    check itself. Files not read by deadline, a time.monotonic() value, are listed as NOT_READ, and
+    one whose reading it interrupts as NOT_FULLY_READ.
     """
     regexes: list[Regex] = []
     unresolved: list[str] = []
@@ -1107,6 +1111,21 @@ class _Analysis:
         return [a for a in attacks if not self.is_bytes or all(ord(c) < 256 for c in a.prefix + a.pump + a.suffix)]
 
 
+def _distinct_characters(tree: Any) -> int:
+    """The distinct characters a parsed pattern names, as literals or in its character sets."""
+    seen: set[int] = set()
+    stack: list[tuple[Any, int]] = [(tree, 0)]
+    while stack:
+        items, flags = stack.pop()
+        for op, av in items:
+            if op in (_c.LITERAL, _c.NOT_LITERAL):
+                seen.add(av)
+            elif op is _c.IN:
+                seen.update(member for kind, member in av if kind in (_c.LITERAL, _c.NOT_LITERAL))
+            stack.extend(_children(op, av, flags))
+    return len(seen)
+
+
 def _scoped_flags(flags: int, av: Any) -> int:
     """The flags inside a (?flags:...) group: a type flag it adds replaces the inherited one, as in CPython."""
     if av[1] & TYPE_FLAGS:
@@ -1239,7 +1258,7 @@ def _spec(regex: Regex, **extra: Any) -> str:
             "bytes": isinstance(regex.pattern, bytes),
             "flags": regex.flags,
             "mode": regex.mode,
-            "alarm": getattr(_WORKER, "run", _Run()).alarm,
+            "alarm": _alarm(getattr(_WORKER, "run", None)),
         }
         | extra
     )
@@ -1258,7 +1277,11 @@ def screen(regex: Regex, attacks: list[Attack], start: int = 0) -> Optional[int]
     try:
         process.stdin.write(spec.encode() + b"\n")
         process.stdin.close()
-        index = _read_screen(process.stdout.fileno())
+        try:
+            index = _read_screen(process.stdout.fileno())
+        except EOFError:
+            process.wait()
+            raise _ChildFailed(f"a screening child exited with status {process.returncode}") from None
         return None if index is None else start + index
     finally:
         _end_child(process)
@@ -1267,13 +1290,13 @@ def screen(regex: Regex, attacks: list[Attack], start: int = 0) -> Optional[int]
 class _Run:
     """The timing children of one run, which a stop kills and prevents from starting again.
 
-    Each child also ends itself alarm seconds after it starts, past the run's time limit, so that
-    none outlives a run that was killed. A CPU-time limit would do the same, but it made timing
-    several times slower on Linux.
+    Each child also ends itself a minute after deadline, a time.monotonic() value, so that none
+    outlives a run that was killed. A CPU-time limit would do the same, but it made timing several
+    times slower on Linux.
     """
 
-    def __init__(self, time_limit: float = TIME_LIMIT) -> None:
-        self.alarm = math.ceil(time_limit) + 60
+    def __init__(self, deadline: float) -> None:
+        self.deadline = deadline
         self.stopped = threading.Event()
         self.children: set[subprocess.Popen[bytes]] = set()
         self.lock = threading.Lock()
@@ -1287,6 +1310,16 @@ class _Run:
 
 class _Stopped(Exception):
     """The run reached its time limit, so no child starts."""
+
+
+class _ChildFailed(Exception):
+    """A timing child exited before it finished."""
+
+
+def _alarm(run: Optional[_Run]) -> int:
+    """Seconds until a child of run, or of no run, ends itself: a minute past the deadline."""
+    deadline = run.deadline if run is not None else time.monotonic() + TIME_LIMIT
+    return math.ceil(min(max(deadline - time.monotonic(), 0.0) + 60, 2**31 - 1))
 
 
 _WORKER = threading.local()
@@ -1335,7 +1368,7 @@ def _read_screen(fd: int) -> Optional[int]:
                 return started
             chunk = os.read(fd, 1 << 16)
             if not chunk:
-                return None
+                raise EOFError
             *lines, pending = (pending + chunk).split(b"\n")
             for line in lines:
                 word, *rest = line.split()
@@ -1505,7 +1538,7 @@ def _step_exponents(points: list[tuple[int, float]]) -> list[float]:
 
 
 def analyze(regex: Regex) -> Optional[Finding]:
-    distinct = len(set(regex.pattern))
+    distinct = _distinct_characters(sre_parse.parse(regex.pattern, regex.flags))
     if distinct > MAX_DISTINCT:
         raise _TooLarge(f"{distinct:,} distinct characters, more than {MAX_DISTINCT:,}")
     re.compile(regex.pattern, regex.flags)
@@ -1609,7 +1642,7 @@ def _analyze_all(
     queue = list(range(len(regexes)))
     lock = threading.Lock()
     finished = threading.Event()
-    run = _Run(deadline - time.monotonic())
+    run = _Run(deadline)
 
     def work() -> None:
         _WORKER.run = run
@@ -1628,7 +1661,7 @@ def _analyze_all(
     if regexes:
         for _ in range(max(1, jobs)):
             threading.Thread(target=work, daemon=True).start()
-        finished.wait(max(0.0, deadline - time.monotonic()))
+        finished.wait(min(max(0.0, deadline - time.monotonic()), threading.TIMEOUT_MAX))
     with lock:
         if len(results) < len(regexes):
             run.stop()
