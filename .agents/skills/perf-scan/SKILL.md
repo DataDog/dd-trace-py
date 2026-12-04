@@ -3,15 +3,16 @@ name: perf-scan
 description: >
   Scan the dd-trace-py tree for existing instances of the perf-review
   anti-patterns, category by category: grep the check's seeds, read hits
-  with callers and callees, verify reachability, and report ranked,
-  verify-first findings. Use whenever the user asks to find perf issues,
+  with callers and callees, verify reachability, then fix the top findings
+  and verify each fix. The output is a draft PR per verified fix. Use whenever the user asks to find perf issues,
   scan for perf, look for existing instances of a pattern, or asks "where
   else do we do this?" after a perf fix, even if they never say
-  "perf-scan". For a diff, branch, or PR, use perf-review instead. Read
-  only; never edits code, never opens PRs.
+  "perf-scan". For a diff, branch, or PR, use perf-review instead.
 allowed-tools:
   - Bash
   - Read
+  - Edit
+  - Write
   - Grep
   - Glob
 ---
@@ -23,10 +24,10 @@ This skill scans existing instances of the performance anti-patterns that
 rubric, different trigger: `perf-review` reacts to a change, `perf-scan`
 goes looking.
 
-It reports findings and stops. It never edits tracer code, never opens a PR,
-never pushes, and never runs a benchmark or a profile. The only file it
-writes is its own findings log. Use `run-benchmarks` to measure a finding
-and `profile` to explain it.
+The output is a fix. Each verified fix becomes a draft PR, and the PR body
+is the report: the finding, the diff, the tests, and the measurement. A
+finding without a verified fix goes to the findings log. The skill never
+edits check files and never merges.
 
 ## The rubric lives in perf-review
 
@@ -202,22 +203,27 @@ git merge-base --is-ancestor <fix-sha> HEAD; echo $?   # 1: the fix is not in th
 Read the PR diff before you decide. A PR that touches the same function can
 leave the mechanism alone.
 
-### Step 7: Hypothesize and verify the fix, at most 3 times
+### Step 7: Rank, then fix and verify, at most 3 times
 
-For each confirmed finding that is new or partly covered, propose the fix
-from the remedy in [remedies.md](../perf-review/references/remedies.md).
-Then verify, in order: the tests covering the change pass, the mechanism
-is gone, and the behavior is preserved. Measure per the rule: an existing
-scenario goes through `run-benchmarks`; an effect large enough to sample
-goes through a before and after `profile` compare; a fix that needs a
-durable gate goes to `create-microbenchmark`. At most 3 attempts.
+Rank confirmed findings by severity, then confidence
+(flag-with-confidence first), then multiplier. Take them in that order.
+
+For each finding that is new or partly covered, write the fix from the
+remedy in [remedies.md](../perf-review/references/remedies.md). Then
+verify, in order: the tests covering the change pass (`run-tests`), the
+mechanism is gone, and the behavior is preserved. Pick the measurement
+with the first section of `create-microbenchmark`. At most 3 attempts.
 A fix that does not verify goes to the log with its reason, not to a
 fourth try.
 
-### Step 8: Rank, report, resolve, and log
+### Step 8: Open the PRs, report, and log
 
-Rank confirmed findings by severity, then confidence
-(flag-with-confidence first), then multiplier. Report in perf-review's
+Before each PR, run `sdk-review` and a self review on the committed fix,
+as the repo AGENTS.md requires. Then open it with `gh pr create --draft`.
+The PR body is the finding's report: its perf-review fields, the tests,
+and the measurement.
+
+End the scan with a summary in perf-review's
 [output format](../perf-review/SKILL.md#output-format), with these header
 changes:
 
@@ -239,9 +245,8 @@ If nothing passes the confidence bar, say so: "No high-confidence
 instances of <check ID>. Here is what I searched and cleared." A clean scan
 is a valid result, and its log entry still records the seeds.
 
-**Resolve verified fixes into draft PRs.** When a fix verifies in Step 7,
-open a draft PR with `gh pr create --draft` and link it in the finding.
-Everything else stays in the log.
+Link each finding to its PR. Findings without a verified fix stay in the
+log.
 
 **Then append the log entry.** 
 Write-back is a proposal, never a silent edit. The skill appends what it
