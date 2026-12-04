@@ -4,8 +4,8 @@ from typing import Callable
 from typing import Optional
 
 from ddtrace.contrib._events.aws_sdk_bedrock_runtime import BedrockBidirectionalStreamEvent
+from ddtrace.internal.core import ContextVarKey
 from ddtrace.internal.native._native import Context
-from ddtrace.llmobs._context import LLMObsContextProvider
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime_utils import SonicState
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
 from ddtrace.llmobs._routing import get_routing_context
@@ -47,7 +47,6 @@ class AwsSdkBedrockRuntimeIntegration(BaseLLMIntegration):
 
 def on_bidirectional_stream(
     event: BedrockBidirectionalStreamEvent,
-    context_provider: LLMObsContextProvider,
     capture_context: Callable[[], Optional[Context]],
 ) -> None:
     integration = AwsSdkBedrockRuntimeIntegration(event.integration_config)
@@ -57,4 +56,6 @@ def on_bidirectional_stream(
             # Propagated contexts can be shared with the caller; never retain mutable metadata.
             context = Context(trace_id=context.trace_id, span_id=context.span_id, meta=dict(context._meta))
         routing_context = deepcopy(get_routing_context())
-        event.observer = SonicState(integration, event.model, event.parent, context_provider, context, routing_context)
+        event.observer = SonicState(
+            integration, event.model, event.parent, ContextVarKey.LLMOBS, context, routing_context
+        )

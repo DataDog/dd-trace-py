@@ -19,6 +19,7 @@ from websockets.sync.server import serve
 from ddtrace import config
 from ddtrace.contrib.internal.elevenlabs import patch as patch_module
 from ddtrace.contrib.internal.elevenlabs._state import _CURRENT_STATE
+from ddtrace.internal.core import ContextVarKey
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.llmobs import LLMObs
 from ddtrace.llmobs._constants import CACHED_LLMOBS_EVENT_CTX_KEY
@@ -28,6 +29,7 @@ from ddtrace.llmobs._integrations.elevenlabs import ElevenLabsIntegration
 from ddtrace.llmobs._integrations.elevenlabs_agents import ConversationState
 from ddtrace.llmobs._routing import get_routing_context
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from ddtrace.llmobs._utils import activate_llmobs_context
 from ddtrace.llmobs._utils import get_llmobs_trace_id
 from tests.llmobs._utils import assert_llmobs_span_data
 
@@ -1014,7 +1016,7 @@ def test_captured_parent_is_independent_of_event_processing_context(monkeypatch,
     if parent_kind == "finished_workflow":
         parent.finish()
     tracer.context_provider.activate(None)
-    LLMObs._instance._llmobs_context_provider.activate(None)
+    activate_llmobs_context(ContextVarKey.LLMOBS, None)
     with LLMObs.workflow(name="unrelated-workflow") as unrelated:
         receive(value, metadata())
         input_audio(value)
