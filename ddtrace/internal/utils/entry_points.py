@@ -18,8 +18,9 @@ if t.TYPE_CHECKING:
     from importlib.metadata import Distribution
     from importlib.metadata import EntryPoint
 
-# Stdlib logging, like the other imports: this module loads before the ddtrace logger does.
-log = logging.getLogger(__name__)
+# Stdlib logging, like the other imports: this module loads before the ddtrace logger does, so it can't import it.
+# The name is spelled out because the module moves into ddtrace-internal, where __name__ leaves the ddtrace hierarchy.
+log = logging.getLogger("ddtrace.internal.utils.entry_points")
 
 # EntryPoint.dist was added in Python 3.10. Annotated as a plain bool so type checkers keep both paths.
 _ENTRY_POINT_HAS_DIST: bool = sys.version_info >= (3, 10)
