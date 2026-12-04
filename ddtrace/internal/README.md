@@ -63,7 +63,10 @@ object that implements the product protocol. This consists of a Python object
 
 The product object needs to be made available to the Python plugin system by
 defining an entry point in the `project.entry-points.'ddtrace.products'` section
-of the `pyproject.toml` file.
+of the `pyproject.toml` file. Then run `python scripts/entry_points_snapshot.py` to
+regenerate `ddtrace/internal/_entry_points_snapshot.py`, which lets ddtrace find its
+own products and integration hooks where package metadata is missing or stale;
+`scripts/lint checks` fails if the snapshot is out of date.
 
 > [!NOTE]
 > The `post_preload` method is part of the gevent support via module cloning.

@@ -86,8 +86,8 @@ def test_failing_hook_does_not_break_patching():
 
 
 def test_anthropic_hook_is_registered():
-    # Guards the pyproject.toml declaration: without it, a direct patch() never
-    # registers the LLMObs subscribers and Anthropic spans lose their shadow tags.
+    # Guards the pyproject.toml declaration, which _entry_points_snapshot mirrors: without it, a direct
+    # patch() never registers the LLMObs subscribers and Anthropic spans lose their shadow tags.
     plugins = integration_hooks.get_entry_points(integration_hooks.GROUP)
     assert any(p.name == "anthropic" and p.value == "ddtrace.llmobs._contrib.anthropic" for p, _ in plugins)
 

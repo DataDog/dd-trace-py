@@ -130,13 +130,16 @@ Declare the subscriber module in `pyproject.toml`, substituting the integration'
 <name> = "ddtrace.llmobs._contrib.<name>"
 ```
 
+Then regenerate the snapshot of ddtrace's entry points, which keeps the hook working where package
+metadata is missing or stale (frozen apps, vendored copies, old editable installs):
+`python scripts/entry_points_snapshot.py`. `scripts/lint checks` fails if you forget.
+
 The contrib's `patch()` calls `integration_hooks.on_patch("<name>")` after wrapping;
 `unpatch()` calls `integration_hooks.on_unpatch("<name>")` before unwrapping.
 The helper in `ddtrace/internal/integration_hooks.py` loads the registered module only when
 that integration is patched. This supports `ddtrace-run`, `import ddtrace.auto`, and direct
 patch calls; do not add registration to `ddtrace.patch()` or `ddtrace/_monkey.py`.
-Rebuild the selected test environment with `scripts/run-tests -r --venv <hash>` after adding
-an entry point, since discovery uses installed package metadata.
+Because ddtrace's own entry points come from that snapshot, a new hook works without reinstalling.
 
 ## Streaming
 
