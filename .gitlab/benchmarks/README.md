@@ -126,8 +126,9 @@ For microbenchmarks, on every pipeline:
 5. **`check-slo-breaches`** compares the results against the filtered SLO file and fails on a
    breach — this is the PR gate. It runs only if the benchmark job succeeded, because a benchmark
    failure already blocks the pull request on its own.
-6. **`benchmarks-pr-comment`** uploads to the Benchmarking API and posts the results table as a
-   pull request comment. It is `allow_failure: true` and never blocks.
+6. **`benchmarks-upload`** uploads the results to the Benchmarking API, and
+   **`benchmarks-pr-comment`** posts the results table as a pull request comment. Both are
+   `allow_failure: true`. The comment job does not run on `main` or merge queue pipelines.
 
 For macrobenchmarks, the `macrobenchmarks` job triggers `macrobenchmarks.yml`, which builds a
 candidate wheel, runs each application configuration, gates on

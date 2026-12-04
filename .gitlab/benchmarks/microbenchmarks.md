@@ -41,7 +41,8 @@ Execution, once per pipeline:
    pipeline.
 3. Each `microbenchmarks` matrix job runs its scenarios against both wheels and uploads results.
 4. `check-slo-breaches` scores the results against the filtered SLO file;
-   `benchmarks-pr-comment` posts the table on the pull request.
+   `benchmarks-upload` sends them to the Benchmarking API and `benchmarks-pr-comment` posts the
+   table on the pull request.
 
 ## Adding a benchmark
 
