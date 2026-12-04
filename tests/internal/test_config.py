@@ -206,7 +206,9 @@ def test_x_datadog_tags(env, expected):
 
 
 def test_parse_propagation_styles_unknown_style_logs_warning(caplog):
-    with caplog.at_level(logging.WARNING, logger="ddtrace.internal.settings._config"):
+    # DEBUG on the ddtrace logger turns off ddtrace's log rate limiter, so an
+    # earlier identical warning in the same process can't swallow this record.
+    with caplog.at_level(logging.DEBUG, logger="ddtrace.internal.settings._config"):
         styles = _parse_propagation_styles("datadog,not-a-style")
 
     assert styles == ["datadog"]
