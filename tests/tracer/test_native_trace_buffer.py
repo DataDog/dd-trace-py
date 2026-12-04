@@ -192,8 +192,6 @@ def test_write_stamps_the_client_keep_rate(agent):
     [
         # Context.dd_origin does not validate what it stores, so write() can be handed any object.
         pytest.param(lambda span: setattr(span.context, "dd_origin", 5), id="non_string_origin"),
-        # packb rejects a value it cannot serialize.
-        pytest.param(lambda span: span._set_struct_tag("k", {"v": object()}), id="unpackable_meta_struct"),
     ],
 )
 def test_write_never_raises_into_user_code(sabotage, agent):
@@ -1882,6 +1880,70 @@ def test_write_sets_the_otlp_trace_context(make_writer, agent):
     for span in (root, child):
         assert span.get_metric("_sampling_priority_v1") == 1
         assert "ot=rv:ef284ace7a91e1;th:e6666666666668" in span.get_tag("tracestate")
+
+
+# Both writers must put the same bytes on the wire for one span, so one decoded payload is pinned here.
+_STRUCT_TAGS = {
+    "appsec": {"triggers": [{"rule": {"id": "r1"}, "matches": [{"v": 1}, {}]}], "blocked": True},
+    "stack": {"frames": [1, 2, 3], "note": "x"},
+}
+_STRUCT_TAGS_WIRE = {
+    "appsec": msgpack.packb(_STRUCT_TAGS["appsec"]),
+    "stack": msgpack.packb(_STRUCT_TAGS["stack"]),
+}
+
+
+def _struct_tag_span():
+    span = Span(name="op", trace_id=1, span_id=1)
+    for key, value in _STRUCT_TAGS.items():
+        span._set_struct_tag(key, value)
+    span.finish()
+    return span
+
+
+def test_write_encodes_the_struct_tags():
+    # write() encodes, so a caller that skips the aggregator, like the Ray partial-span emitter,
+    # still ships meta_struct.
+    span = _struct_tag_span()
+
+    with capture_server() as handler:
+        with buffer_writer(handler.port, api_version="v0.4") as writer:
+            writer.write([span])
+            writer.flush_queue()
+            body = _wait_for_payload(handler)
+
+    [[wire_span]] = msgpack.unpackb(body, raw=False, strict_map_key=False)
+    assert wire_span["meta_struct"] == _STRUCT_TAGS_WIRE
+
+
+def test_meta_struct_wire_matches_the_cython_encoder():
+    from ddtrace.internal.encoding import MSGPACK_ENCODERS
+
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    encoder.put([_struct_tag_span()])
+    [(payload, _)] = encoder.encode()
+
+    [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert wire_span["meta_struct"] == _STRUCT_TAGS_WIRE
+
+
+def test_meta_struct_not_encoded_is_not_sent():
+    # The native span carries only encoded struct tags. A live one that was never encoded is not on
+    # the wire, which is why NativeTraceBuffer.write() encodes before it hands spans to the buffer.
+    span = Span(name="op", trace_id=1, span_id=1)
+    span._set_struct_tag("k", {"v": 1})
+    span.set_tag("kept", "yes")
+    span.finish()
+
+    with capture_server() as handler:
+        with buffer_writer(handler.port, api_version="v0.4") as writer:
+            assert writer._buffer.write([span], None) is None
+            writer.flush_queue()
+            body = _wait_for_payload(handler)
+
+    [[wire_span]] = msgpack.unpackb(body, raw=False, strict_map_key=False)
+    assert not wire_span.get("meta_struct")
+    assert wire_span["meta"]["kept"] == "yes"
 
 
 def test_a_buffer_writer_stopped_before_building_its_buffer_never_builds_it():
