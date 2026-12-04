@@ -135,7 +135,6 @@ def test_flush_reports_frame_stats_to_telemetry() -> None:
     assert writer.add_count_metric.call_args_list == [
         mock.call(namespace, "frames.samples", 10, tags),
         mock.call(namespace, "frames.samples_truncated", 4, tags),
-        mock.call(namespace, "frames.dropped", 144, tags),
         mock.call(namespace, "frames.stack_depth", 6, tags + (("depth", "le_64"),)),
         mock.call(namespace, "frames.stack_depth", 4, tags + (("depth", "le_128"),)),
     ]

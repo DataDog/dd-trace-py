@@ -26,7 +26,8 @@ def _report_frame_stats(frame_stats: dict[str, Any]) -> None:
         telemetry_writer.add_count_metric(
             TELEMETRY_NAMESPACE.PROFILER, "frames.samples_truncated", stats["samples_truncated"], tags
         )
-        telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.PROFILER, "frames.dropped", stats["frames_dropped"], tags)
+        # frames_dropped stays in profile metadata; intake registers
+        # frames.samples_truncated, not a frames.dropped metric.
         telemetry_writer.add_distribution_metric(
             TELEMETRY_NAMESPACE.PROFILER, "frames.max_depth", stats["max_depth"], tags
         )
