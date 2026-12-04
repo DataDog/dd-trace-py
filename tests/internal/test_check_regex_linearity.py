@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import json
 import pathlib
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import textwrap
@@ -332,6 +335,17 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         for EARLY in ("ea+",):
             re.compile(EARLY)
             break
+        for RAISED in ("ra+",):
+            re.compile(RAISED)
+            raise ValueError
+        for OUTER in ("ou+",):
+            re.compile(OUTER)
+            for _ in ():
+                pass
+            else:
+                break
+        from .re import VERBOSE as RELATIVE
+        RELATIVE_FLAGS = re.compile("rl+", RELATIVE)
         for WHILE in ("wh+",):
             while not re.fullmatch(WHILE, "x"):
                 WHILE = "wi+"
@@ -359,6 +373,12 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         FOUND = find("fd+", "x")
         SPREAD = re.compile("sp+")
         SPREAD.match(*REST)
+
+
+        def first():
+            for RETURNED in ("rt+",):
+                re.compile(RETURNED)
+                return None
 
 
         def build(SHADOWED, SHARED):
@@ -412,7 +432,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 67
+    assert len(lines) == 71
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
@@ -701,6 +721,36 @@ def test_a_regex_with_too_many_attack_inputs_is_not_timed(monkeypatch: pytest.Mo
     finding, error = _MODULE._analyze(_MODULE.Regex("pkg/a.py", 3, "(a+)+$", 0, "search"))
     assert finding is None
     assert error.startswith("pkg/a.py:3: ") and error.endswith(" attack inputs, more than 10")
+    monkeypatch.setattr(_MODULE, "MAX_DISTINCT", 3)
+    finding, error = _MODULE._analyze(_MODULE.Regex("pkg/a.py", 3, "(a+)+$", 0, "search"))
+    assert error == "pkg/a.py:3: 5 distinct characters, more than 3"
+
+
+def test_a_stopped_run_kills_its_children_and_starts_no_more(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _MODULE._Run()
+    monkeypatch.setattr(_MODULE._WORKER, "run", run, raising=False)
+    child = _MODULE._start_child("import time; time.sleep(60)")
+    run.stop()
+    assert child.wait(timeout=10) != 0
+    with pytest.raises(_MODULE._Stopped):
+        _MODULE._start_child("pass")
+    _MODULE._end_child(child)
+
+
+def test_a_child_ends_itself_after_its_alarm() -> None:
+    regex = _MODULE.Regex("pkg/a.py", 3, "(a+)+$", 0, "match")
+    spec = json.loads(_MODULE._spec(regex, prefix="", pump="a", suffix="!", count=40)) | {"alarm": 1}
+    child = _MODULE._start_child(_MODULE._TIME)
+    child.communicate((json.dumps(spec) + "\n").encode(), timeout=30)
+    assert child.returncode == -signal.SIGALRM
+
+
+def test_a_module_read_past_the_time_limit_is_listed() -> None:
+    tree = ast.parse('import re\n\nre.search("a+", "")\n')
+    assert _MODULE._collect_module(tree, "pkg/late.py", 0.0) == (
+        [],
+        ["pkg/late.py: not fully read before the time limit"],
+    )
 
 
 @pytest.mark.skipif(sys.version_info < (3, 10), reason="match statements need Python 3.10")

@@ -53,10 +53,10 @@ An error of the check itself skips the file, call or regex it happened on, which
 and never fails the check: only a superlinear regex does. So that it cannot exhaust memory or
 time either, a value of more than 16,384 characters or items, a module whose resolved values
 exceed a million, a pattern of more than 4,096 characters, and a call that takes more than
-100,000 evaluations and visited items to resolve are left unresolved, and a regex that would get
-more than 20,000 attack inputs is not timed. A run that reaches its time
+100,000 evaluations and visited items to resolve are left unresolved, and a regex with more than
+256 distinct characters, or that would get more than 20,000 attack inputs, is not timed. A run that reaches its time
 limit of 480 s kills its timing children, reports the findings measured so far, lists what it did
-not check, and fails only if it found one.
+not check, and fails only if it found one; each child also ends itself a minute after that limit.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -117,6 +117,7 @@ MAX_SIZE = 16_384
 MAX_PATTERN = 4_096
 MAX_STEPS = 100_000
 MAX_ATTACKS = 20_000
+MAX_DISTINCT = 256
 MAX_CACHED = 1_048_576
 TIME_LIMIT = 480
 UNTIMED = "untimed"
@@ -124,6 +125,7 @@ UNRESOLVED = "unresolved"
 INTERNAL_ERROR = "internal error"
 NOT_READ = "not read before the time limit"
 NOT_TIMED = "not timed before the time limit"
+NOT_FULLY_READ = "not fully read before the time limit"
 TYPE_FLAGS = int(re.ASCII | re.LOCALE | re.UNICODE)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 ALWAYS_EVALUATED = (
@@ -270,7 +272,7 @@ class _Module:
                         self._assign(alias.asname or alias.name.split(".")[0], None)
             elif isinstance(node, ast.ImportFrom):
                 for alias in node.names:
-                    if node.module == "re":
+                    if node.module == "re" and node.level == 0:
                         name = alias.asname or alias.name
                         self.from_re[name] = alias.name if self.from_re.get(name, alias.name) == alias.name else None
                     else:
@@ -360,15 +362,17 @@ class _Module:
         """
         if not isinstance(jump, (ast.Break, ast.Return, ast.Raise)):
             return False
+        child: ast.AST = jump
         parent = self.parents.get(jump)
         while parent is not None and parent is not loop:
             if isinstance(parent, (*FUNCTIONS, ast.ClassDef)):
                 return False
             if isinstance(jump, ast.Break) and isinstance(parent, (ast.For, ast.AsyncFor, ast.While)):
-                return False
+                if any(child is statement for statement in parent.body):
+                    return False
             if isinstance(parent, ast.If) and any(n is node for n in ast.walk(parent.test)):
                 return False
-            parent = self.parents.get(parent)
+            child, parent = parent, self.parents.get(parent)
         return parent is loop
 
     def _enclosing_loops(self, node: ast.AST) -> Iterable[tuple[ast.Name, ast.expr, ast.AST]]:
@@ -743,8 +747,8 @@ def _size(value: Any) -> tuple[int, int]:
     return total, visits
 
 
-class _TooManyAttacks(Exception):
-    """A regex would get more than MAX_ATTACKS attack inputs."""
+class _TooLarge(Exception):
+    """A regex would take too long to analyze: too many distinct characters, or attack inputs."""
 
 
 class _OutOfSteps(Exception):
@@ -898,7 +902,7 @@ def _collect_module(tree: ast.Module, path: str, deadline: float = math.inf) -> 
         if not isinstance(node, ast.Call):
             continue
         if time.monotonic() > deadline:
-            unresolved.append(f"{path}:{node.lineno}: {NOT_READ}")
+            unresolved.append(f"{path}: {NOT_FULLY_READ}")
             break
         module.steps = 0
         try:
@@ -1098,7 +1102,7 @@ class _Analysis:
         pairs += [("", pump) for pump in pumps]
         unique = list(dict.fromkeys(pairs))
         if len(unique) * len(self.suffixes) > MAX_ATTACKS:
-            raise _TooManyAttacks(len(unique) * len(self.suffixes))
+            raise _TooLarge(f"{len(unique) * len(self.suffixes):,} attack inputs, more than {MAX_ATTACKS:,}")
         attacks = (Attack(start, pump, end) for start, pump in unique for end in self.suffixes)
         return [a for a in attacks if not self.is_bytes or all(ord(c) < 256 for c in a.prefix + a.pump + a.suffix)]
 
@@ -1174,6 +1178,9 @@ def has_unbounded_repeat(pattern: Any) -> bool:
 _SETUP = r"""
 import gc, json, re, sys, time
 spec = json.loads(sys.stdin.readline())
+import signal
+if hasattr(signal, "alarm"):
+    signal.alarm(spec["alarm"])
 pattern = spec["pattern"].encode("latin-1") if spec["bytes"] else spec["pattern"]
 rx = re.compile(pattern, spec["flags"])
 if spec["mode"] == "finditer":
@@ -1232,6 +1239,7 @@ def _spec(regex: Regex, **extra: Any) -> str:
             "bytes": isinstance(regex.pattern, bytes),
             "flags": regex.flags,
             "mode": regex.mode,
+            "alarm": getattr(_WORKER, "run", _Run()).alarm,
         }
         | extra
     )
@@ -1257,9 +1265,15 @@ def screen(regex: Regex, attacks: list[Attack], start: int = 0) -> Optional[int]
 
 
 class _Run:
-    """The timing children of one run, which a stop kills and prevents from starting again."""
+    """The timing children of one run, which a stop kills and prevents from starting again.
 
-    def __init__(self) -> None:
+    Each child also ends itself alarm seconds after it starts, past the run's time limit, so that
+    none outlives a run that was killed. A CPU-time limit would do the same, but it made timing
+    several times slower on Linux.
+    """
+
+    def __init__(self, time_limit: float = TIME_LIMIT) -> None:
+        self.alarm = math.ceil(time_limit) + 60
         self.stopped = threading.Event()
         self.children: set[subprocess.Popen[bytes]] = set()
         self.lock = threading.Lock()
@@ -1491,6 +1505,9 @@ def _step_exponents(points: list[tuple[int, float]]) -> list[float]:
 
 
 def analyze(regex: Regex) -> Optional[Finding]:
+    distinct = len(set(regex.pattern))
+    if distinct > MAX_DISTINCT:
+        raise _TooLarge(f"{distinct:,} distinct characters, more than {MAX_DISTINCT:,}")
     re.compile(regex.pattern, regex.flags)
     analysis = _Analysis(regex)
     if not has_unbounded_repeat(analysis.tree):
@@ -1550,8 +1567,8 @@ def _analyze(regex: Regex) -> tuple[Optional[Finding], Optional[str]]:
     except re.error as error:
         version = f"{sys.version_info.major}.{sys.version_info.minor}"
         return None, f"{regex.path}:{regex.line}: does not compile on Python {version} ({error})"
-    except _TooManyAttacks as error:
-        return None, f"{regex.path}:{regex.line}: {error.args[0]:,} attack inputs, more than {MAX_ATTACKS:,}"
+    except _TooLarge as error:
+        return None, f"{regex.path}:{regex.line}: {error}"
     except Exception as error:
         return None, _internal_error(f"{regex.path}:{regex.line}", error)
 
@@ -1592,7 +1609,7 @@ def _analyze_all(
     queue = list(range(len(regexes)))
     lock = threading.Lock()
     finished = threading.Event()
-    run = _Run()
+    run = _Run(deadline - time.monotonic())
 
     def work() -> None:
         _WORKER.run = run
@@ -1627,7 +1644,9 @@ def _report(
     elapsed: float,
     args: argparse.Namespace,
 ) -> None:
-    stopped = [location for location in unresolved if NOT_READ in location or NOT_TIMED in location]
+    stopped = [
+        location for location in unresolved if any(note in location for note in (NOT_READ, NOT_FULLY_READ, NOT_TIMED))
+    ]
     errors = [location for location in unresolved if INTERNAL_ERROR in location] + stopped
     errors += [error for _, error in results if error is not None]
     skipped = [location for location in unresolved if location not in errors]
