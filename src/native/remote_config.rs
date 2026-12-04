@@ -16,9 +16,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use libdd_capabilities_impl::{HttpClientCapability, NativeCapabilities};
-use libdd_common::{parse_uri, Endpoint};
+#[cfg(feature = "rc-agentless")]
+use libdd_common::parse_uri;
+use libdd_common::Endpoint;
+#[cfg(feature = "rc-agentless")]
+use libdd_remote_config::fetch::AgentlessConfig;
 use libdd_remote_config::fetch::{
-    AgentlessConfig, ConfigApplyState, ConfigInvariants, ConfigOptions, SingleFetcher,
+    ConfigApplyState, ConfigInvariants, ConfigOptions, SingleFetcher,
 };
 use libdd_remote_config::file_change_tracker::{Change, ChangeTracker, FilePath, UpdatedFiles};
 use libdd_remote_config::{
@@ -177,6 +181,7 @@ impl RemoteConfigClient {
         endpoint.timeout_ms = timeout_ms;
         endpoint.test_token = test_token.clone();
 
+        #[cfg(feature = "rc-agentless")]
         let agentless = match api_key {
             Some(api_key) => {
                 let site = site.ok_or_else(|| {
@@ -208,6 +213,14 @@ impl RemoteConfigClient {
                 Some(agentless)
             }
             None => None,
+        };
+        // Built without agentless support (serverless builds, where Remote Config
+        // is disabled by default): the agentless arguments are ignored and the
+        // client talks to the agent.
+        #[cfg(not(feature = "rc-agentless"))]
+        let agentless: Option<std::convert::Infallible> = {
+            let _ = (site, api_key, hostname, config_root, director_root);
+            None
         };
         let is_agentless = agentless.is_some();
 
