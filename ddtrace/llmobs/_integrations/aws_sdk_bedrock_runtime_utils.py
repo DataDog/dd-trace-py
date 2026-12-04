@@ -9,7 +9,6 @@ from typing import Any
 from typing import Optional
 
 from ddtrace import config
-from ddtrace.internal.core import ProductKey
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.native._native import Context
@@ -201,14 +200,14 @@ class SonicState:
         integration: Any,
         model: str,
         parent: Any,
-        context_key: Optional[ProductKey] = None,
+        activate_context: bool = False,
         llmobs_context: Optional[Context] = None,
         routing_context: Optional[RoutingContextType] = None,
     ) -> None:
         self.integration = integration
         self.model = model
         self.parent = parent
-        self.context_key = context_key
+        self.activate_context = activate_context
         self.llmobs_context = llmobs_context
         self.routing_context = routing_context
         self.session_id = uuid4()
@@ -622,19 +621,19 @@ class SonicState:
         if turn.emitted:
             return
         turn.emitted = True
-        previous_context = get_llmobs_context(self.context_key) if self.context_key is not None else None
+        previous_context = get_llmobs_context() if self.activate_context else None
         # An unrouted invocation must not inherit the receiver's destination either.
         routing_token = _ROUTING_CONTEXTVAR.set(self.routing_context)
         try:
-            if self.context_key is not None:
-                activate_llmobs_context(self.context_key, self.llmobs_context)
+            if self.activate_context:
+                activate_llmobs_context(self.llmobs_context)
             self._emit_turn(turn, now, error)
         except Exception:
             log.debug("Cannot emit Nova Sonic turn", exc_info=True)
         finally:
             _ROUTING_CONTEXTVAR.reset(routing_token)
-            if self.context_key is not None:
-                activate_llmobs_context(self.context_key, previous_context)
+            if self.activate_context:
+                activate_llmobs_context(previous_context)
 
     def _emit_turn(self, turn: Turn, now: int, error: Any = None) -> None:
         unknown = turn.missing_metrics | {key for key, owner in self.usage_gaps.items() if owner is turn}
@@ -657,8 +656,8 @@ class SonicState:
         )
         spans = [(root, end)]
         try:
-            if self.context_key is not None:
-                activate_llmobs_context(self.context_key, root)
+            if self.activate_context:
+                activate_llmobs_context(root)
             response = self.integration.start_span(
                 "nova sonic response", "llm", self.model, self.session_id, root, llm_start
             )
@@ -703,8 +702,8 @@ class SonicState:
                     continue
                 if name == "agent speech" and not turn.output_timing_valid:
                     continue
-                if self.context_key is not None:
-                    activate_llmobs_context(self.context_key, root)
+                if self.activate_context:
+                    activate_llmobs_context(root)
                 phase = self.integration.start_span(name, "workflow", self.model, self.session_id, root, begin)
                 spans.append((phase, finish))
         finally:

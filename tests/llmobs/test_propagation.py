@@ -10,7 +10,6 @@ from ddtrace.contrib.internal.asyncio.patch import patch as patch_asyncio
 from ddtrace.contrib.internal.asyncio.patch import unpatch as unpatch_asyncio
 from ddtrace.contrib.internal.futures.patch import patch as patch_futures
 from ddtrace.contrib.internal.futures.patch import unpatch as unpatch_futures
-from ddtrace.internal.core import ProductKey
 from ddtrace.internal.utils.formats import format_trace_id
 from ddtrace.llmobs._constants import BAGGAGE_AGENT_NAME_MAX_ENCODED_BYTES
 from ddtrace.llmobs._constants import BAGGAGE_LLMOBS_TRACE_ID_KEY
@@ -759,14 +758,14 @@ def test_activate_distributed_context_stores_propagated_sample_rate(llmobs):
     ctx._meta[PROPAGATED_SAMPLE_RATE] = "0.5"
     ctx._meta[PROPAGATED_SAMPLING_DECISION] = LLMObsSamplingDecision.SAMPLED
     llmobs._instance._activate_llmobs_distributed_context({}, ctx)
-    active_ctx = get_llmobs_context(ProductKey.LLMOBS)
+    active_ctx = get_llmobs_context()
     assert active_ctx._meta.get(PROPAGATED_SAMPLE_RATE) == "0.5"
 
 
 def test_activate_distributed_context_without_sample_rate(llmobs):
     ctx = _make_upstream_llmobs_context(_DECIMAL_TRACE_ID)
     llmobs._instance._activate_llmobs_distributed_context({}, ctx)
-    active_ctx = get_llmobs_context(ProductKey.LLMOBS)
+    active_ctx = get_llmobs_context()
     assert PROPAGATED_SAMPLE_RATE not in active_ctx._meta
 
 
@@ -861,7 +860,7 @@ def test_activate_distributed_context_stores_propagated_sampling_decision(llmobs
     ctx._meta[PROPAGATED_SAMPLE_RATE] = "0.5"
     ctx._meta[PROPAGATED_SAMPLING_DECISION] = LLMObsSamplingDecision.DROPPED
     llmobs._instance._activate_llmobs_distributed_context({}, ctx)
-    active_ctx = get_llmobs_context(ProductKey.LLMOBS)
+    active_ctx = get_llmobs_context()
     assert active_ctx._meta.get(PROPAGATED_SAMPLING_DECISION) == LLMObsSamplingDecision.DROPPED
 
 

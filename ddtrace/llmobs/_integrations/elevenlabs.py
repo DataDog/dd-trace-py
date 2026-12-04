@@ -6,7 +6,7 @@ from typing import cast
 
 from ddtrace import config
 from ddtrace.internal import core
-from ddtrace.internal.core import ProductKey
+from ddtrace.internal.core import Product
 from ddtrace.internal.native._native import Context
 from ddtrace.llmobs._integration_api import get_llmobs_service
 from ddtrace.llmobs._integration_api import is_enabled
@@ -32,20 +32,20 @@ class ElevenLabsIntegration(BaseLLMIntegration):
             return super().trace(operation_id, submit_to_llmobs=submit_to_llmobs, **kwargs)
         # LLMObs activates every new LLM span even when APM activate=False. Scope
         # both its parent and activation to this call, preserving caller context.
-        token = core.set_current_value(ProductKey.LLMOBS, kwargs.pop("llmobs_parent"))
+        token = core.set_current_value(Product.LLMOBS, kwargs.pop("llmobs_parent"))
         routing_token = _ROUTING_CONTEXTVAR.set(kwargs.pop("routing_context", None))
         try:
             return super().trace(operation_id, submit_to_llmobs=submit_to_llmobs, **kwargs)
         finally:
             _ROUTING_CONTEXTVAR.reset(routing_token)
-            core.reset_current_value(ProductKey.LLMOBS, token)
+            core.reset_current_value(Product.LLMOBS, token)
 
     @contextmanager
     def activate_tool(
         self, span: Any, context_provider: Any, routing_context: Optional[RoutingContextType] = None
     ) -> Iterator[None]:
         previous = context_provider.active()
-        token = core.set_current_value(ProductKey.LLMOBS, span)
+        token = core.set_current_value(Product.LLMOBS, span)
         routing_token = _ROUTING_CONTEXTVAR.set(routing_context)
         try:
             context_provider.activate(span)
@@ -55,7 +55,7 @@ class ElevenLabsIntegration(BaseLLMIntegration):
                 context_provider.activate(previous)
             finally:
                 _ROUTING_CONTEXTVAR.reset(routing_token)
-                core.reset_current_value(ProductKey.LLMOBS, token)
+                core.reset_current_value(Product.LLMOBS, token)
 
     def _set_base_span_tags(self, span: Any, **kwargs: Any) -> None:
         span.set_tag("elevenlabs.agent_id", kwargs.get("agent_id", ""))

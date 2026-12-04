@@ -1,7 +1,6 @@
 from ddtrace.contrib._events.llm import LlmRequestEvent
 from ddtrace.contrib.internal.claude_agent_sdk.utils import LLMOBS_ENABLED_QUERY_EVENT
 from ddtrace.internal import core
-from ddtrace.internal.core import ProductKey
 from ddtrace.internal.core.span_lifecycle import SpanLifecycleEvents
 from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.llmobs._contrib._subscribers import register
@@ -31,7 +30,7 @@ class _ClaudeAgentSdkInactiveSpanStartingSubscriber(Subscriber):
     def on_event(cls, ctx: core.ExecutionContext[LlmRequestEvent]) -> None:
         if ctx.event.component != COMPONENT or ctx.event.activate or not LLMObs.enabled:
             return
-        ctx.set_item(_PREVIOUS_LLMOBS_ACTIVE_KEY, get_llmobs_context(ProductKey.LLMOBS))
+        ctx.set_item(_PREVIOUS_LLMOBS_ACTIVE_KEY, get_llmobs_context())
 
 
 class _ClaudeAgentSdkInactiveSpanStartedSubscriber(Subscriber):
@@ -46,7 +45,7 @@ class _ClaudeAgentSdkInactiveSpanStartedSubscriber(Subscriber):
         previous = ctx.get_item(_PREVIOUS_LLMOBS_ACTIVE_KEY, _NOT_STASHED)
         if previous is _NOT_STASHED or not LLMObs.enabled:
             return
-        activate_llmobs_context(ProductKey.LLMOBS, previous)
+        activate_llmobs_context(previous)
 
 
 def _on_llmobs_enabled_query(state: dict[str, bool]) -> None:

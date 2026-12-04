@@ -76,5 +76,6 @@ The combined audio/text delta must fit within its aggregate delta. Preserve vali
 audio and omit conflicting text for that turn, while continuing to track baselines.
 
 
-For captured context and receiver restoration during turn serialization, follow
-the [LLMObs execution-context guide](../../../../ddtrace/llmobs/README.md#execution-context).
+Capture `get_llmobs_context()` at invocation and activate it only during turn serialization.
+Restore the receiver context with `activate_llmobs_context(previous)` in `finally`; see
+[tracing context storage](../../../../docs/contributing-architecture.rst#tracing-context-storage).

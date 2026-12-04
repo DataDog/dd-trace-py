@@ -341,5 +341,6 @@ See [Nova Sonic](nova-sonic.md) for its turn boundaries, context propagation,
 audio budgets, interruption handling, tool metadata, and cumulative usage rules.
 
 
-For active-span selection, silent storage scopes, and deferred restoration, follow
-the [LLMObs execution-context guide](../../../../ddtrace/llmobs/README.md#execution-context).
+Use `get_llmobs_context()` and `activate_llmobs_context(value)` for product activation.
+Use Core storage functions for silent token scopes; see
+[tracing context storage](../../../../docs/contributing-architecture.rst#tracing-context-storage).

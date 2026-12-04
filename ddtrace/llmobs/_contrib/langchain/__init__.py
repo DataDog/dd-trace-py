@@ -5,7 +5,6 @@ from ddtrace.contrib.internal.langchain.constants import STREAM_PULL_AFTER_EVENT
 from ddtrace.contrib.internal.langchain.constants import STREAM_PULL_BEFORE_EVENT
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
-from ddtrace.internal.core import ProductKey
 from ddtrace.llmobs._contrib._subscribers import get_integration
 from ddtrace.llmobs._contrib._subscribers import register
 from ddtrace.llmobs._contrib._subscribers import unregister
@@ -40,15 +39,15 @@ def _on_stream_pull_before(span: Any, state: dict[str, Any]) -> None:
     # The tracer activates the stream's span for each pull; mirror it on the LLMObs context so spans
     # started while pulling the chunk keep the stream's span as their LLMObs parent.
     if span.span_type == SpanTypes.LLM and not span.finished and _enabled_integration() is not None:
-        state[_LLMOBS_CALLER_CONTEXT_KEY] = get_llmobs_context(ProductKey.LLMOBS)
-        activate_llmobs_context(ProductKey.LLMOBS, span)
+        state[_LLMOBS_CALLER_CONTEXT_KEY] = get_llmobs_context()
+        activate_llmobs_context(span)
 
 
 def _on_stream_pull_after(span: Any, state: dict[str, Any]) -> None:
     # Only restore what the before hook saved, so a pull that started while LLMObs was disabled
     # leaves the LLMObs context alone.
     if _LLMOBS_CALLER_CONTEXT_KEY in state:
-        activate_llmobs_context(ProductKey.LLMOBS, state[_LLMOBS_CALLER_CONTEXT_KEY])
+        activate_llmobs_context(state[_LLMOBS_CALLER_CONTEXT_KEY])
 
 
 def listen() -> None:

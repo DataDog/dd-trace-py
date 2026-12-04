@@ -9,7 +9,6 @@ import pytest
 
 import ddtrace
 from ddtrace import patch
-from ddtrace.internal.core import ProductKey
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.llmobs import LLMObs
 from ddtrace.llmobs._contrib._subscribers import get_integration
@@ -912,7 +911,7 @@ def test_llmobs_streamed_chain_restores_consumer_context_between_chunks(
     with LLMObs.workflow("consumer") as consumer:
         for _ in stream:
             assert tracer.current_span() is consumer
-            assert get_llmobs_context(ProductKey.LLMOBS) is consumer
+            assert get_llmobs_context() is consumer
             with LLMObs.task("per_chunk") as per_chunk:
                 chunk_spans.append(per_chunk)
 
