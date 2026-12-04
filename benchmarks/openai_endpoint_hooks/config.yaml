@@ -1,0 +1,13 @@
+# One loop iteration is one request's _ChatCompletionHook._record_request call
+# for a streaming chat completion: the hook tags the request and mutates kwargs
+# to opt the request into token-usage accounting.
+chat-record-request:
+  mode: chat-record-request
+# The most common customer shape: a non-streaming chat completion request, no
+# kwargs mutation, only request tagging.
+chat-record-request-nostream:
+  mode: chat-record-request-nostream
+# One loop iteration is one _handle_streamed_response call wrapping the
+# openai.Stream object a streaming request returns (the openai >= 1.6 path).
+chat-streamed-response:
+  mode: chat-streamed-response

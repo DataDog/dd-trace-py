@@ -494,3 +494,13 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  openai_endpoint_hooks:
+    # Per-request cost of the openai integration's endpoint hooks
+    # (_record_request / _handle_streamed_response), isolated from SDK and HTTP cost.
+    paths:
+      - ddtrace/contrib/internal/openai/*
+      - ddtrace/internal/utils/streaming.py
+      - benchmarks/openai_endpoint_hooks/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
