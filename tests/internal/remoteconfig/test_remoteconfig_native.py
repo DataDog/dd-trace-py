@@ -1048,3 +1048,21 @@ def test_switch_to_agentless_refuses_without_an_api_key(monkeypatch):
 
         assert poller._client.agentless is False
         assert poller._state == poller._agent_check
+
+
+def test_agentless_stays_on_the_agent_when_the_build_lacks_support(monkeypatch):
+    """Serverless builds leave agentless Remote Configuration out, so the agent is used."""
+    from ddtrace.internal.remoteconfig import client as client_mod
+    from ddtrace.internal.remoteconfig import worker as worker_mod
+
+    monkeypatch.setattr(client_mod, "REMOTE_CONFIG_AGENTLESS_SUPPORTED", False)
+    monkeypatch.setattr(worker_mod, "REMOTE_CONFIG_AGENTLESS_SUPPORTED", False)
+    monkeypatch.setattr("ddtrace.internal.native.RemoteConfigClient", lambda _runtime, **kwargs: object())
+
+    with _agentless_settings(DD_AGENTLESS_ENABLED="true", DD_API_KEY="an-api-key"):
+        poller = worker_mod.RemoteConfigPoller()
+
+        assert poller._client.agentless is False
+        assert poller._state == poller._agent_check
+        assert poller.switch_to_agentless() is False
+        assert poller._client.agentless is False
