@@ -206,8 +206,7 @@ LangChain client-managed MCP (`managed_by: client`) is captured in `_langchain.p
 `langchain_mcp_adapters.tools` before any other LangChain module, the patch fires while that module is
 half-imported and the converter stays unwrapped (no MCP checks). Supported: `langchain-mcp-adapters`
 >= 0.2.0 (first release with `connection`, `server_name` and `tool_name_prefix`; `load_mcp_tools` and
-`MultiServerMCPClient.get_tools` reach the converter through the module global). Not supported yet:
-`langchain.mcp.MCPAdapter` (FastMCP). Keep these rules:
+`MultiServerMCPClient.get_tools` reach the converter through the module global). Keep these rules:
 - The server and original tool name ride on the converted tool's own `coroutine` (wrapped with
   `functools.wraps` so runtime injection is unchanged); never on `metadata` or in a name-keyed map.
 - Server fields: url (sse, streamable HTTP, websocket), stdio `command` plus `safe_stdio_args` (the
@@ -226,6 +225,29 @@ half-imported and the converter stays unwrapped (no MCP checks). Supported: `lan
   check. MCP tools are async only.
 - Known gap: the adapter's own `tool_interceptors` run inside the converted tool, after the check, and
   can change the tool name or arguments sent to the MCP session; those rewrites are not re-evaluated.
+
+The beta `langchain.mcp` namespace (`MCPAdapter`, `as_langchain_tool`; langchain 1.4.0 or later with fastmcp
+4.x) is guarded in `_langchain.py` by the same `_guard_mcp_tool`, called with `runtime_arg` None (its tools
+take no langgraph runtime). Keep these rules:
+- `langchain.patch` only registers a `ModuleWatchdog` hook on `langchain.mcp.tools` and imports nothing:
+  importing `langchain.mcp` loads fastmcp and warns that the namespace is beta. The hook wraps the coroutine
+  function `as_langchain_tool` in place with `ddtrace.internal.wrapping.wrap`, so the `langchain.mcp`,
+  `langchain.mcp.tools` and `langchain.mcp.adapter` bindings and every import order are covered. The hook
+  never raises: on a half-imported module it finds no function, and its call at the end of the import wraps it.
+- The server comes from the fastmcp client transport: `StreamableHttpTransport` and `SSETransport` give
+  the URL, `StdioTransport` and its launcher subclasses the command and `safe_stdio_args`, `FastMCPTransport`
+  `in_process`, any other transport `unknown`. A one-server `MCPConfigTransport` connects through the
+  transport of that server (`.transport`; an in-process proxy for an entry with `tools` or tag filters),
+  reported under the config key. A multi-server one connects through an in-process router and stays ordinary.
+  A `ClientGroup` tool gets its route from `group.resolve_tool(tool.name)` (cached by the conversion): the
+  member key is the name, `upstream_name` the original name. `in_process` and `unknown` have no URL or
+  command, so without a member or config key the tool stays ordinary (a single in-process client).
+- Never send `Client.name` (a client label, generated unless the application sets one) or the handshake
+  `serverInfo` (chosen by the server), nor headers, auth, env or cwd.
+- Every transport serializes the MCP request when it sends it, after the evaluation, so `guarded_call_tool`
+  deep-copies the call keywords of every `langchain.mcp` tool first, and the same copy is serialized,
+  compared with the ToolNode check, evaluated and sent. `langchain-mcp-adapters` passes `copy_arguments`
+  False: its keywords hold the injected langgraph runtime.
 
 ## How AI Guard Works: High-Level Architecture
 

@@ -997,6 +997,27 @@ AI Guard
        agent are evaluated before the MCP request is sent. Headers, environment variables and other
        command arguments are never sent.
 
+       LangChain tools converted by the beta ``langchain.mcp`` namespace (``MCPAdapter`` and
+       ``as_langchain_tool``, langchain 1.4.0 or later with ``fastmcp`` 4.x) are evaluated the same way,
+       including calls made outside an agent. For each checked call, the MCP server receives a copy of the
+       evaluated arguments, so changes that the application makes to its own argument objects do not reach
+       the server. The server is identified from the ``fastmcp`` client transport: the URL of a streamable
+       HTTP or SSE server, or the command and package or module name of a stdio server. Tools of a
+       ``ClientGroup`` report the group key of their server as its name, and tools of a client built from
+       an MCP configuration with one server report its configuration key. A group member or configured
+       server that runs in the application process reports the ``in_process`` transport. This includes a
+       server entry with ``tools``, ``include_tags`` or ``exclude_tags``: ``fastmcp`` runs it through an
+       in-process proxy, so it reports the proxy's tool names and URL or command policies do not match it.
+       The client name and the name and version that the server reports are never sent. Tools of a single
+       in-process client, of a client built from an MCP configuration with several servers, and tools
+       converted before the LangChain integration was patched carry no MCP server details: agents evaluate
+       their calls as ordinary tool calls, and calls made outside an agent are not checked.
+
+       MCP checks are not applied yet to stdio servers that run neither a package with ``npx`` or ``uvx``
+       nor a module with ``python -m``, for example a script run by ``python`` or ``node``. This includes
+       a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock`` on, its default, which passes
+       ``--prefer-offline`` before the package.
+
 Code Security
 -------------
 
