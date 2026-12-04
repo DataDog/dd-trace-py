@@ -74,6 +74,11 @@ class TestMemoryMaxFramesConfig:
         assert config.memory.max_frames == 599
         assert memory_max_frames(config) == 599
 
+    def test_rejects_zero(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("DD_PROFILING_MEMORY_MAX_FRAMES", "0")
+        with pytest.raises(ValueError):
+            ProfilingConfig()
+
     def test_config_str_omits_tag_when_values_match(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("DD_PROFILING_MEMORY_MAX_FRAMES", "64")
 

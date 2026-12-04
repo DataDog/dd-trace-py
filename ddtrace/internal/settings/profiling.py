@@ -595,10 +595,10 @@ class ProfilingConfigMemory(DDConfig):
         "max_frames",
         default=None,
         parser=_clamp_max_frames,
-        validator=validators.range(0, MAX_FRAMES),
+        validator=validators.range(1, MAX_FRAMES),
         help_type="Integer",
         help="The maximum number of frames to capture in memory allocation and heap profiles. When unset, "
-        f"``DD_PROFILING_MAX_FRAMES`` applies. Values above {MAX_FRAMES} are clamped.",
+        f"``DD_PROFILING_MAX_FRAMES`` applies. Must be at least 1; values above {MAX_FRAMES} are clamped.",
     )
 
 
