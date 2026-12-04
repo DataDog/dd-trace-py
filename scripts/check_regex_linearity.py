@@ -55,9 +55,9 @@ time either, a value of more than 16,384 characters or items, a module whose res
 exceed a million, a pattern of more than 4,096 characters, and a call that takes more than
 100,000 evaluations and visited items to resolve are left unresolved, and a regex whose pattern
 names more than 256 distinct characters, or that would get more than 20,000 attack inputs, is
-not timed. A run that reaches its time
-limit of 480 s kills its timing children, reports the findings measured so far, lists what it did
-not check, and fails only if it found one; each child also ends itself a minute after that limit.
+not timed. A run that reaches its time limit of 480 s kills its timing children, reports the
+findings measured so far, lists what it did not check, and fails only if it found one; each
+child also ends itself a minute after that limit.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -669,7 +669,7 @@ class _Module:
         """The loads of what target binds, or None when one could read another binding.
 
         A name or attribute bound more than once in the module is ambiguous, and so is an attribute
-        read through anything but its class, or self or cls in that class's own body.
+        read through anything but its class, or self or cls as the first parameter of its methods.
         """
         key = _key(target)
         if key is None or key in self.re_names or key in self.from_re or len(self.assignments.get(key, [])) != 1:
@@ -684,10 +684,8 @@ class _Module:
             if len(self.assignments.get(key, [])) != 1:
                 return None
         else:
-            function = self.parents.get(target)
-            while function is not None and not isinstance(function, FUNCTIONS):
-                function = self.parents.get(function)
-            owner = self._owner_class(function) if function is not None and _base(target) in ("self", "cls") else None
+            base = _base(target)
+            owner = self._receiver_class(target, base) if base in ("self", "cls") else None
             if owner is None:
                 return None
         attributes = self._loads(key[1:], lambda node: isinstance(node, ast.Attribute))
@@ -697,17 +695,33 @@ class _Module:
 
     def _reads_owner(self, node: ast.AST, owner: ast.ClassDef) -> bool:
         """Whether an attribute load reads owner's attribute: through its name, bound only by the class,
-        or self or cls in its own body.
+        or through self or cls as the receiver of one of its methods.
         """
         base = _base(node)
         if base == owner.name:
             return len(self.assignments.get(owner.name, [])) == 1
-        if base not in ("self", "cls"):
-            return False
-        parent = self.parents.get(node)
-        while parent is not None and not isinstance(parent, ast.ClassDef):
-            parent = self.parents.get(parent)
-        return parent is owner
+        return base in ("self", "cls") and self._receiver_class(node, base) is owner
+
+    def _receiver_class(self, node: ast.AST, name: str) -> Optional[ast.ClassDef]:
+        """The class whose instance or class name stands for where node reads it, if any.
+
+        The nearest function binding name must be a method defined in that class's body, not a
+        staticmethod, with name as its first parameter: only then is name the receiver.
+        """
+        function = self.parents.get(node)
+        while function is not None and not (isinstance(function, FUNCTIONS) and name in _parameters(function)):
+            if isinstance(function, ast.ClassDef):
+                return None
+            function = self.parents.get(function)
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        owner = self.parents.get(function)
+        positional = function.args.posonlyargs + function.args.args
+        if not isinstance(owner, ast.ClassDef) or not positional or positional[0].arg != name:
+            return None
+        if any(_name_of(decorator) == "staticmethod" for decorator in function.decorator_list):
+            return None
+        return owner
 
     def _loads(self, name: str, accept: Callable[[ast.AST], bool]) -> list[ast.AST]:
         return [node for node in self._named_loads.get(name, []) if accept(node)]
@@ -774,6 +788,12 @@ def _same(left: Any, right: Any) -> bool:
     if isinstance(left, (list, tuple)):
         return len(left) == len(right) and all(_same(a, b) for a, b in zip(left, right))
     return bool(left == right)
+
+
+def _parameters(function: Union[ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda]) -> set[str]:
+    arguments = function.args
+    names = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs, arguments.vararg, arguments.kwarg]
+    return {argument.arg for argument in names if argument is not None}
 
 
 def _key(node: ast.AST) -> Optional[str]:
@@ -977,6 +997,9 @@ class _Analysis:
         self.openers: list[str] = []
         flags = self.tree.state.flags
         self._collect_literals(self.tree)
+        distinct = len(set(self.literals + self._set_chars))
+        if distinct > MAX_DISTINCT:
+            raise _TooLarge(f"{distinct:,} distinct characters, more than {MAX_DISTINCT:,}")
         self._collect_single(self.tree, flags)
         sets = list(self._members.values())
         signatures: dict[tuple[bool, ...], str] = {}
@@ -1109,21 +1132,6 @@ class _Analysis:
             raise _TooLarge(f"{len(unique) * len(self.suffixes):,} attack inputs, more than {MAX_ATTACKS:,}")
         attacks = (Attack(start, pump, end) for start, pump in unique for end in self.suffixes)
         return [a for a in attacks if not self.is_bytes or all(ord(c) < 256 for c in a.prefix + a.pump + a.suffix)]
-
-
-def _distinct_characters(tree: Any) -> int:
-    """The distinct characters a parsed pattern names, as literals or in its character sets."""
-    seen: set[int] = set()
-    stack: list[tuple[Any, int]] = [(tree, 0)]
-    while stack:
-        items, flags = stack.pop()
-        for op, av in items:
-            if op in (_c.LITERAL, _c.NOT_LITERAL):
-                seen.add(av)
-            elif op is _c.IN:
-                seen.update(member for kind, member in av if kind in (_c.LITERAL, _c.NOT_LITERAL))
-            stack.extend(_children(op, av, flags))
-    return len(seen)
 
 
 def _scoped_flags(flags: int, av: Any) -> int:
@@ -1538,9 +1546,6 @@ def _step_exponents(points: list[tuple[int, float]]) -> list[float]:
 
 
 def analyze(regex: Regex) -> Optional[Finding]:
-    distinct = _distinct_characters(sre_parse.parse(regex.pattern, regex.flags))
-    if distinct > MAX_DISTINCT:
-        raise _TooLarge(f"{distinct:,} distinct characters, more than {MAX_DISTINCT:,}")
     re.compile(regex.pattern, regex.flags)
     analysis = _Analysis(regex)
     if not has_unbounded_repeat(analysis.tree):

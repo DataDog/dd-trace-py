@@ -425,6 +425,21 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
 
         def borrow(Owned):
             return Owned.OWNED.search("x")
+
+
+        class Static:
+            STATIC = re.compile("st+")
+
+            @staticmethod
+            def other(self, value):
+                return self.STATIC.search(value)
+
+
+        class Second:
+            SECOND = re.compile("sc+")
+
+            def other(value, self):
+                return self.SECOND.search(value)
         """
     )
     _write(tmp_path, "pkg/dynamic.py", source)
@@ -440,7 +455,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 72
+    assert len(lines) == 74
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
@@ -738,6 +753,9 @@ def test_a_regex_with_too_many_distinct_characters_is_not_timed(monkeypatch: pyt
     escaped = "".join(f"\\u{0x4E00 + index:04x}" for index in range(30)) + "+"
     finding, error = _MODULE._analyze(_MODULE.Regex("pkg/a.py", 3, escaped, 0, "search"))
     assert error == "pkg/a.py:3: 30 distinct characters, more than 20"
+    ranges = "".join(f"[{chr(0x4E00 + 2 * index)}-{chr(0x4E01 + 2 * index)}]+" for index in range(15))
+    finding, error = _MODULE._analyze(_MODULE.Regex("pkg/a.py", 4, ranges, 0, "search"))
+    assert error == "pkg/a.py:4: 30 distinct characters, more than 20"
 
 
 def test_a_screening_child_that_fails_is_an_internal_error(monkeypatch: pytest.MonkeyPatch) -> None:
