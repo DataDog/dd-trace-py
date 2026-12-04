@@ -505,3 +505,175 @@ def test_default_sql_injector(caplog):
         assert result == non_string_object
 
     assert "Linking Database Monitoring profiles to spans is not supported for the following query type:" in caplog.text
+
+
+@pytest.mark.subprocess(
+    env=dict(
+        DD_DBM_PROPAGATION_MODE="service",
+        DD_SERVICE="orders-app",
+        DD_ENV="staging",
+        DD_VERSION="1.0",
+        DD_TRACE_PEER_SERVICE_DEFAULTS_ENABLED="True",
+    )
+)
+def test_dbm_comment_peer_service_uses_get_tag_not_get_tags():
+    from unittest import mock
+
+    from ddtrace.propagation import _database_monitoring
+    from ddtrace.trace import tracer
+
+    with tracer.trace("dbname", service="orders-db") as dbspan:
+        dbspan.set_tag("db.name", "orders")
+        dbspan.set_tag("custom.db", "replica-db")
+
+        with mock.patch.object(type(dbspan), "get_tags", side_effect=AssertionError("get_tags should not be called")):
+            default_propagator = _database_monitoring._DBM_Propagator(0, "query")
+            assert (
+                default_propagator._get_dbm_comment(dbspan)
+                == "/*dddb='orders',dddbs='orders',dde='staging',ddps='orders-app',ddpv='1.0'*/ "
+            )
+
+            custom_tag_propagator = _database_monitoring._DBM_Propagator(0, "query", peer_db_name_tag="custom.db")
+            assert (
+                custom_tag_propagator._get_dbm_comment(dbspan)
+                == "/*dddb='replica-db',dddbs='orders',dde='staging',ddps='orders-app',ddpv='1.0'*/ "
+            )
+
+
+@pytest.mark.subprocess(
+    env=dict(
+        DD_DBM_PROPAGATION_MODE="service",
+        DD_SERVICE="orders-app",
+        DD_ENV="staging",
+        DD_VERSION="1.0",
+    )
+)
+def test_dbm_comment_cache_hit_and_dynamic_updates():
+    from ddtrace import config as dd_config
+    from ddtrace.internal.settings._database_monitoring import dbm_config
+    from ddtrace.propagation import _database_monitoring
+    from ddtrace.trace import tracer
+
+    _database_monitoring._build_static_dbm_metadata.cache_clear()
+    propagator = _database_monitoring._DBM_Propagator(0, "query")
+
+    with tracer.trace("dbname", service="orders-db") as dbspan:
+        dbspan.set_tag("db.name", "orders")
+        dbspan.set_tag("out.host", "db.internal")
+        dbspan.set_tag("peer.service", "pg-primary")
+
+        first = propagator._get_dbm_comment(dbspan)
+        second = propagator._get_dbm_comment(dbspan)
+        assert first == second
+        assert first is second
+        assert _database_monitoring._build_static_dbm_metadata.cache_info().hits == 1
+
+        # Dynamic changes to config and span tags are immediately reflected
+        dd_config.service = "billing-app"
+        dd_config.env = "prod"
+        dd_config.version = "2.0"
+        dbspan.set_tag("db.name", "billing")
+        updated = propagator._get_dbm_comment(dbspan)
+        assert updated == (
+            "/*dddb='billing',dddbs='orders-db',dde='prod',ddh='db.internal',"
+            "ddprs='pg-primary',ddps='billing-app',ddpv='2.0'*/ "
+        )
+
+        # Switching propagation mode dynamically from service -> full -> disabled
+        dbm_config.propagation_mode = "full"
+        full_comment = propagator._get_dbm_comment(dbspan)
+        assert full_comment == (
+            "/*dddb='billing',dddbs='orders-db',dde='prod',ddh='db.internal',"
+            "ddprs='pg-primary',ddps='billing-app',ddpv='2.0',traceparent='%s'*/ " % dbspan.context._traceparent
+        )
+
+        dbm_config.propagation_mode = "disabled"
+        assert propagator._get_dbm_comment(dbspan) is None
+
+
+@pytest.mark.subprocess(
+    env=dict(
+        DD_DBM_PROPAGATION_MODE="full",
+        DD_SERVICE="orders app,v1%2",
+        DD_ENV="prod'env",
+        DD_VERSION="v1/2?x=3",
+    )
+)
+def test_dbm_comment_equivalence_edge_cases():
+    from unittest import mock
+
+    from ddtrace import config as dd_config
+    from ddtrace.internal.settings._database_monitoring import dbm_config
+    from ddtrace.propagation import _database_monitoring
+    from ddtrace.trace import tracer
+    from ddtrace.vendor.sqlcommenter import _generate_comment_from_metadata
+    from ddtrace.vendor.sqlcommenter import generate_sql_comment
+
+    def reference_comment(generator, tags):
+        comment = generator(**tags)
+        return comment.strip() + " " if comment else ""
+
+    # Special characters, SQL comment generator and pymongo metadata generator
+    for generator in (generate_sql_comment, _generate_comment_from_metadata):
+        propagator = _database_monitoring._DBM_Propagator(0, "query", comment_generator=generator)
+        with tracer.trace("dbname", service="db/main svc") as dbspan:
+            dbspan.set_tag("db.name", "my db,100%")
+            dbspan.set_tag("out.host", "host:5432")
+            dbspan.set_tag("peer.service", "pg'primary")
+
+            expected_tags = {
+                "ddps": dd_config.service,
+                "dde": dd_config.env,
+                "ddpv": dd_config.version,
+                "dddbs": dbspan.service,
+                "dddb": "my db,100%",
+                "ddh": "host:5432",
+                "ddprs": "pg'primary",
+                "traceparent": dbspan.context._traceparent,
+            }
+            assert propagator._get_dbm_comment(dbspan) == reference_comment(generator, expected_tags)
+
+            # Non-standard traceparent values requiring quoting or newline escaping
+            for weird_tp in ("", "00-abc%20def-01", "00-abc'def-01", "00-abc\n", None):
+                span_proxy = mock.Mock(wraps=dbspan)
+                span_proxy.service = dbspan.service
+                span_proxy.context = mock.Mock(_traceparent=weird_tp)
+                expected_tags["traceparent"] = weird_tp
+                assert propagator._get_dbm_comment(span_proxy) == reference_comment(generator, expected_tags)
+
+    # All-None metadata vs empty-string metadata
+    dd_config.service = None
+    dd_config.env = None
+    dd_config.version = None
+    propagator = _database_monitoring._DBM_Propagator(0, "query")
+    with tracer.trace("dbname", service=None) as dbspan:
+        dbspan.service = None
+        dbm_config.propagation_mode = "service"
+        assert propagator._get_dbm_comment(dbspan) == ""
+
+        dbm_config.propagation_mode = "full"
+        assert propagator._get_dbm_comment(dbspan) == "/*traceparent='%s'*/ " % dbspan.context._traceparent
+
+        dd_config.env = ""
+        dbm_config.propagation_mode = "service"
+        assert propagator._get_dbm_comment(dbspan) == "/*dde=''*/ "
+
+    # Custom comment_generator still receives full kwargs dict
+    captured = {}
+
+    def custom_generator(**kwargs):
+        captured.clear()
+        captured.update(kwargs)
+        return "  custom_comment  "
+
+    custom_propagator = _database_monitoring._DBM_Propagator(0, "query", comment_generator=custom_generator)
+    with tracer.trace("dbname", service="custom-db") as dbspan:
+        dbspan.set_tag("db.name", "custom-db-name")
+        assert custom_propagator._get_dbm_comment(dbspan) == "custom_comment "
+        assert captured == {
+            "ddps": None,
+            "dde": "",
+            "ddpv": None,
+            "dddbs": "custom-db",
+            "dddb": "custom-db-name",
+        }
