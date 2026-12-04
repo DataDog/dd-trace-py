@@ -88,25 +88,29 @@ def _register_integration_hooks() -> None:
 
 
 def _create_processor() -> DataStreamsProcessor:
-    """Create, and so start, a processor. Callers hold _processor_lock or run at import."""
+    """Create, and so start, a processor. Callers hold _processor_lock or run at import.
+
+    Callers then call _register_exit_signal_handler outside the lock.
+    """
     # Imported here so that processes without data streams monitoring do not load the
     # processor and its dependencies (startup cost).
     from . import processor
 
-    created = processor.DataStreamsProcessor()
-    # Covers processors created on the main thread after the app replaced the handlers.
-    _register_exit_signal_handler()
-    return created
+    return processor.DataStreamsProcessor()
 
 
 def _create_processor_in_worker() -> None:
     global _processor
 
     try:
+        created = False
         with _processor_lock:
             # Recheck: remote config may have created the processor, or disabled DSM, first.
             if config._data_streams_enabled and _processor is None:
                 _processor = _create_processor()
+                created = True
+        if created:
+            _register_exit_signal_handler()
     finally:
         forksafe.unregister(_create_processor_in_worker)
 
@@ -120,6 +124,8 @@ def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor
     if reset and config._data_streams_enabled:
         with _processor_lock:
             replaced, _processor = _processor, _create_processor()
+        # Covers a main-thread reset after the app replaced the handlers.
+        _register_exit_signal_handler()
         if replaced is not None:
             # Do not leave the replaced processor running.
             try:
@@ -156,10 +162,14 @@ def start_data_streams_processor() -> None:
         log.debug("failed to register data streams hook modules at runtime", exc_info=True)
     try:
         # On the remote config worker, a ddtrace thread: application threads never create the processor.
+        created = False
         with _processor_lock:
             # Recheck: a racing disable may have landed while waiting for the lock.
             if config._data_streams_enabled and _processor is None:
                 _processor = _create_processor()
+                created = True
+        if created:
+            _register_exit_signal_handler()
         processor = data_streams_processor()
         if processor is not None:
             processor.wake()
@@ -197,5 +207,6 @@ if config._data_streams_enabled:
         forksafe.register(_create_processor_in_worker)
     else:
         _processor = _create_processor()
+        _register_exit_signal_handler()
     # Last: a client imported before ddtrace runs its hook immediately, against this fully initialized package.
     _register_integration_hooks()

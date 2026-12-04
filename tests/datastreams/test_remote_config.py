@@ -655,6 +655,41 @@ def test_uwsgi_worker_hook_keeps_a_processor_remote_config_created_first():
     assert datastreams._create_processor_in_worker not in forksafe._registry
 
 
+@pytest.mark.parametrize(
+    "create_processor",
+    [
+        lambda: data_streams_processor(reset=True),
+        datastreams.start_data_streams_processor,
+        datastreams._create_processor_in_worker,
+    ],
+    ids=["reset", "rc_enable", "uwsgi_worker_hook"],
+)
+def test_exit_signal_handler_is_registered_outside_the_processor_lock(monkeypatch, create_processor):
+    config._config["_data_streams_enabled"]._rc_value = True
+    lock_held_on_register = []
+    monkeypatch.setattr(
+        datastreams,
+        "_register_exit_signal_handler",
+        lambda: lock_held_on_register.append(datastreams._processor_lock.locked()),
+    )
+
+    create_processor()
+
+    assert datastreams._processor is not None
+    assert lock_held_on_register == [False]
+
+
+def test_exit_signal_handler_is_not_registered_when_no_processor_is_created(monkeypatch):
+    _enable_dsm()
+    registrations = []
+    monkeypatch.setattr(datastreams, "_register_exit_signal_handler", lambda: registrations.append(True))
+
+    datastreams.start_data_streams_processor()
+    datastreams._create_processor_in_worker()
+
+    assert registrations == []
+
+
 def test_uwsgi_master_defers_the_processor_to_the_worker_hook(run_python_code_in_subprocess):
     # A uwsgi master that forks without fork hooks must not start the processor thread at import.
     code = """
