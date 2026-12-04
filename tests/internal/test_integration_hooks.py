@@ -90,3 +90,31 @@ def test_anthropic_hook_is_registered():
     # patch() never registers the LLMObs subscribers and Anthropic spans lose their shadow tags.
     plugins = integration_hooks.get_entry_points(integration_hooks.GROUP)
     assert any(p.name == "anthropic" and p.value == "ddtrace.llmobs._contrib.anthropic" for p, _ in plugins)
+
+
+@pytest.mark.parametrize(
+    "integration", ["aiomysql", "asyncpg", "django", "mysql", "mysqldb", "psycopg", "pymongo", "pymysql"]
+)
+def test_database_hooks_are_registered(integration):
+    plugins = integration_hooks.get_entry_points(integration_hooks.GROUP)
+    matches = [p for p, dist in plugins if p.name == integration and integration_hooks.is_trusted(p, dist)]
+    assert any(p.value == f"ddtrace.propagation._database_monitoring:{integration}_hooks" for p in matches)
+
+
+def test_dbm_activates_without_package_metadata(monkeypatch):
+    # A frozen or vendored app has no package metadata; DBM must still attach when an integration is patched.
+    from ddtrace.internal import entry_points
+    from ddtrace.propagation import _database_monitoring as dbm
+
+    previously_active = dbm._active_integrations
+    monkeypatch.setattr(entry_points, "entry_points_with_distributions", lambda group: [])
+    monkeypatch.setattr(dbm, "_active_integrations", set())
+    try:
+        integration_hooks.on_patch("pymysql")
+        assert dbm._active_integrations == {"pymysql"}
+        integration_hooks.on_unpatch("pymysql")
+        assert dbm._active_integrations == set()
+    finally:
+        # on_unpatch dropped the shared listeners; give them back to whatever owned them before.
+        if previously_active or dbm._legacy_listening:
+            dbm._register_listeners()
