@@ -720,6 +720,48 @@ async def test_create_agent_mcp_calls_of_the_history_reference_their_server(mock
 @requires_create_agent
 @pytest.mark.asyncio
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_create_agent_provider_mcp_call_of_the_history_keeps_its_server(mock_execute_request, langchain):
+    """A call that OpenAI ran keeps its own server, even when an MCP tool of the agent has the same name."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    search, fetch = await _load(FakeSession(tools=(SEARCH, FETCH)), connection=_remote_connection(), server_name="docs")
+    provider_search = {
+        "type": "mcp_call",
+        "id": "mcp_call_1",
+        "server_label": "deepwiki",
+        "name": "search",
+        "arguments": '{"query": "a"}',
+        "output": "found",
+    }
+    replies = [
+        AIMessage(content=[provider_search], tool_calls=[{"name": "fetch", "args": {"query": "b"}, "id": "call_1"}]),
+        _tool_call_reply("search", {"query": "c"}, "call_2"),
+        AIMessage(content="done"),
+    ]
+
+    await _agent([search, fetch], replies).ainvoke({"messages": [HumanMessage(content="look it up")]})
+
+    # The ToolNode check of call_2: in the evaluation of the reply that asked for it, call_2 has no MCP reference.
+    (request,) = [
+        request
+        for request in _mcp_requests(mock_execute_request)
+        if "mcp" in ((request["messages"][-1].get("tool_calls") or [{}])[-1])
+        and request["messages"][-1]["tool_calls"][-1]["id"] == "call_2"
+    ]
+    calls = [call for message in request["messages"] for call in message.get("tool_calls") or ()]
+    assert [(call["id"], call.get("mcp")) for call in calls] == [
+        ("mcp_call_1", {"server_id": "mcp_1"}),
+        ("call_1", {"server_id": "mcp_2"}),
+        ("call_2", {"server_id": "mcp_2"}),
+    ]
+    deepwiki, docs = request["mcp_servers"]
+    assert (deepwiki["id"], deepwiki["managed_by"], deepwiki["name"]) == ("mcp_1", "provider", "deepwiki")
+    assert (docs["id"], docs["managed_by"], docs["name"]) == ("mcp_2", "client", "docs")
+    assert docs["tools"] == {"fetch": "fetch", "search": "search"}
+
+
+@requires_create_agent
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 async def test_wrapper_tool_named_like_the_mcp_tool_keeps_the_inner_check(mock_execute_request, langchain):
     """ToolNode running a non-MCP tool of the same name does not exempt the MCP call it makes."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")

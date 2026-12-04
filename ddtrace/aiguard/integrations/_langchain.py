@@ -24,12 +24,18 @@ from ddtrace.aiguard._context import reset_aiguard_context_active
 from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard._types import MCPServer
 from ddtrace.aiguard._types import MCPTransport
+from ddtrace.aiguard.integrations._anthropic import _format_tool_result_block
+from ddtrace.aiguard.integrations._anthropic import _reference_connector_server
+from ddtrace.aiguard.integrations._anthropic import _tool_call_from_block
 from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._mcp import client_mcp_server
 from ddtrace.aiguard.integrations._mcp import client_session_server
 from ddtrace.aiguard.integrations._mcp import local_tool_call_id
 from ddtrace.aiguard.integrations._mcp import mcp_reference
+from ddtrace.aiguard.integrations._mcp import referenced_mcp_servers
 from ddtrace.aiguard.integrations._mcp import release_mcp_transports
+from ddtrace.aiguard.integrations._openai_responses import _mcp_approval_request_message
+from ddtrace.aiguard.integrations._openai_responses import _mcp_call_messages
 from ddtrace.aiguard.messages import try_format_json
 from ddtrace.contrib.internal.trace_utils import iswrapped
 from ddtrace.contrib.internal.trace_utils import unwrap
@@ -281,7 +287,56 @@ def _convert_invalid_tool_calls(message: "AIMessage") -> list[ToolCall]:
     ]
 
 
-def _convert_messages(messages: Sequence["BaseMessage"]) -> list[Message]:
+def _provider_mcp_servers() -> Optional[dict[str, MCPServer]]:
+    """The provider-managed servers of one evaluation by name, filled by its conversion; None with MCP off."""
+    return {} if aiguard_config._ai_guard_mcp_enabled else None
+
+
+def _provider_mcp_payload(
+    messages: list[Message], mcp_servers: Optional[dict[str, MCPServer]]
+) -> Optional[list[MCPServer]]:
+    """The provider-managed servers that the tool calls of messages reference; None without any."""
+    return referenced_mcp_servers(messages, mcp_servers.values()) if mcp_servers else None
+
+
+def _provider_mcp_messages(
+    message: "AIMessage", mcp_servers: Optional[dict[str, MCPServer]], approval_requests: bool
+) -> tuple[list[Message], list[ToolCall]]:
+    """The MCP calls that OpenAI or Anthropic ran for message, each with its result, and its MCP approval requests.
+
+    Converted as the provider integrations do; approval requests only with approval_requests and MCP metadata on.
+    """
+    content = message.content if isinstance(message.content, list) else []
+    # With output_version v0, langchain-openai keeps the Responses API items in additional_kwargs.
+    tool_outputs = message.additional_kwargs.get("tool_outputs")
+    calls: list[Message] = []
+    approvals: list[ToolCall] = []
+    for block in content + (tool_outputs if isinstance(tool_outputs, list) else []):
+        try:
+            block_type = block.get("type") if isinstance(block, dict) else None
+            if block_type == "mcp_call":
+                calls.extend(_mcp_call_messages(block, mcp_servers))
+            elif block_type == "mcp_tool_use":
+                tool_call = _tool_call_from_block(block)
+                partial_json = block.get("partial_json")
+                if not block.get("input") and isinstance(partial_json, str) and partial_json:
+                    # A streamed answer keeps the arguments in partial_json, where langchain-anthropic reads them too.
+                    tool_call["function"]["arguments"] = partial_json
+                if mcp_servers is not None:
+                    _reference_connector_server(tool_call, block, mcp_servers)
+                calls.append(Message(role="assistant", tool_calls=[tool_call]))
+            elif block_type == "mcp_tool_result":
+                calls.extend(_format_tool_result_block(block))
+            elif block_type == "mcp_approval_request" and approval_requests and mcp_servers is not None:
+                approvals.extend(_mcp_approval_request_message(block, mcp_servers)["tool_calls"])
+        except Exception:
+            logger.debug("Failed to convert a provider MCP block", exc_info=True)
+    return calls, approvals
+
+
+def _convert_messages(
+    messages: Sequence["BaseMessage"], mcp_servers: Optional[dict[str, MCPServer]] = None
+) -> list[Message]:
     from langchain_core.messages import ChatMessage
     from langchain_core.messages import HumanMessage
     from langchain_core.messages import SystemMessage
@@ -299,6 +354,9 @@ def _convert_messages(messages: Sequence["BaseMessage"]) -> list[Message]:
             elif isinstance(message, ChatMessage):
                 result.append(Message(role=message.role, content=_get_message_text(message)))
             elif isinstance(message, AIMessage):
+                # The MCP calls that the provider ran precede its reply. As in the OpenAI integration, replayed
+                # approval requests are not evaluated: they are history, not the evaluation target.
+                result.extend(_provider_mcp_messages(message, mcp_servers, approval_requests=False)[0])
                 tool_calls = [
                     ToolCall(
                         id=call.get("id", ""),
@@ -419,7 +477,9 @@ def _message_has_tool_calls(message: Any) -> bool:
     return bool(_message_tool_call_fingerprints(message))
 
 
-def _convert_response_message(message: "BaseMessage") -> list[Message]:
+def _convert_response_message(
+    message: "BaseMessage", mcp_servers: Optional[dict[str, MCPServer]] = None
+) -> list[Message]:
     """Convert a model's own reply, keeping its text and tool calls in one turn.
 
     AIGuardClient.evaluate reads the span's target and tool_name off the trailing
@@ -431,8 +491,9 @@ def _convert_response_message(message: "BaseMessage") -> list[Message]:
     from langchain_core.messages.ai import AIMessage
 
     if not isinstance(message, AIMessage):
-        return _convert_messages([message])
+        return _convert_messages([message], mcp_servers)
 
+    mcp_calls, approvals = _provider_mcp_messages(message, mcp_servers, approval_requests=True)
     tool_calls: list[ToolCall] = [
         ToolCall(
             id=call.get("id", ""),
@@ -453,19 +514,24 @@ def _convert_response_message(message: "BaseMessage") -> list[Message]:
                 ),
             )
         )
+    # Approval requests wait for the application, as client tool calls do: AI Guard applies tool policies to
+    # the last message only.
+    tool_calls.extend(approvals)
 
     text = _get_message_text(message) if message.content else ""
     if not text and not tool_calls:
-        return []
+        return mcp_calls
     ai_msg = Message(role="assistant")
     if text:
         ai_msg["content"] = text
     if tool_calls:
         ai_msg["tool_calls"] = tool_calls
-    return [ai_msg]
+    return mcp_calls + [ai_msg]
 
 
-def _convert_generations(generations: Sequence[Any]) -> list[Message]:
+def _convert_generations(
+    generations: Sequence[Any], mcp_servers: Optional[dict[str, MCPServer]] = None
+) -> list[Message]:
     """Convert one prompt's generations into AI Guard assistant messages.
 
     Handles both ChatGeneration (carries a message) and the plain Generation a
@@ -482,7 +548,7 @@ def _convert_generations(generations: Sequence[Any]) -> list[Message]:
         try:
             message = getattr(generation, "message", None)
             if message is not None:
-                result.extend(_convert_response_message(message))
+                result.extend(_convert_response_message(message, mcp_servers))
             else:
                 text = getattr(generation, "text", "") or ""
                 if isinstance(text, str) and text:
@@ -493,7 +559,10 @@ def _convert_generations(generations: Sequence[Any]) -> list[Message]:
 
 
 def _evaluate_langchain_response(
-    client: AIGuardClient, request_messages: list[Message], response_messages: list[Message]
+    client: AIGuardClient,
+    request_messages: list[Message],
+    response_messages: list[Message],
+    mcp_servers: Optional[dict[str, MCPServer]] = None,
 ) -> bool:
     """Evaluate a completed model call, re-raising AIGuardAbortError on a block.
 
@@ -506,7 +575,8 @@ def _evaluate_langchain_response(
     remaining check on a call nothing ever scanned.
     """
     try:
-        evaluate_auto(client, request_messages + response_messages, AI_GUARD.INTEGRATION_LANGCHAIN)
+        messages = request_messages + response_messages
+        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, _provider_mcp_payload(messages, mcp_servers))
         return True
     except AIGuardAbortError:
         raise
@@ -541,8 +611,11 @@ def _langchain_chatmodel_generate_after(client: AIGuardClient, message_lists: An
         return
     generations = getattr(result, "generations", None) or []
     for messages, prompt_generations in zip(message_lists, generations):
-        response_messages = _convert_generations(prompt_generations)
-        if response_messages and _evaluate_langchain_response(client, _convert_messages(messages), response_messages):
+        mcp_servers = _provider_mcp_servers()
+        response_messages = _convert_generations(prompt_generations, mcp_servers)
+        if response_messages and _evaluate_langchain_response(
+            client, _convert_messages(messages, mcp_servers), response_messages, mcp_servers
+        ):
             _mark_generations_evaluated(prompt_generations)
 
 
@@ -676,13 +749,15 @@ def _evaluate_langchain_tool_call(client: AIGuardClient, instance: Any, args: An
             # An edited call does not match and is evaluated here as usual.
             logger.debug("AI Guard langchain: tool call already evaluated with the model response")
             return
-        messages = _convert_messages(history)
+        provider_servers = _provider_mcp_servers()
+        messages = _convert_messages(history, provider_servers)
         tool_call = ToolCall(
             id=call.get("id", ""),
             function=Function(name=tool_name, arguments=try_format_json(call.get("args", {}))),
         )
         messages.append(Message(role="assistant", tool_calls=[tool_call]))
-        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, _reference_mcp_calls(messages, tools_by_name))
+        mcp_servers = _reference_mcp_calls(messages, tools_by_name, provider_servers)
+        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, mcp_servers)
     except AIGuardAbortError:
         raise
     except Exception:
@@ -734,16 +809,21 @@ def _add_mcp_reference(tool_call: ToolCall, mcp: tuple[MCPServer, str]) -> list[
     return [server]
 
 
-def _reference_mcp_calls(messages: list[Message], tools_by_name: Any) -> Optional[list[MCPServer]]:
+def _reference_mcp_calls(
+    messages: list[Message], tools_by_name: Any, provider_servers: Optional[dict[str, MCPServer]] = None
+) -> Optional[list[MCPServer]]:
     """Reference the server of each call to an MCP tool of tools_by_name, history included.
 
-    Returns the mcp_servers of the request, one entry per server numbered in order, or None without MCP calls.
+    Calls the provider ran keep their own server, listed first in the mcp_servers returned; None without MCP calls.
     """
+    known = list(provider_servers.values()) if provider_servers else []
     servers: dict[str, MCPServer] = {}
     for message in messages:
         for tool_call in message.get("tool_calls") or ():
             name = tool_call["function"]["name"]
-            mcp = _mcp_tool_metadata(tools_by_name.get(name)) if isinstance(name, str) else None
+            if "mcp" in tool_call or not isinstance(name, str):
+                continue
+            mcp = _mcp_tool_metadata(tools_by_name.get(name))
             if mcp is None:
                 continue
             # Each converted tool holds its own copy of the entry of its server.
@@ -751,10 +831,10 @@ def _reference_mcp_calls(messages: list[Message], tools_by_name: Any) -> Optiona
             server = servers.get(key)
             if server is None:
                 server = servers[key] = mcp[0].copy()
-                server["id"] = f"mcp_{len(servers)}"
+                server["id"] = f"mcp_{len(known) + len(servers)}"
                 server["tools"] = {}
             tool_call["mcp"] = mcp_reference(server, name, mcp[1])
-    return list(servers.values()) or None
+    return known + list(servers.values()) or None
 
 
 def _install_mcp_adapter(client: AIGuardClient) -> None:
@@ -952,7 +1032,9 @@ def _evaluate_langchain_messages(client: AIGuardClient, messages: list[Any]) -> 
 
     if len(messages) > 0 and isinstance(messages[-1], (HumanMessage, ToolMessage)):
         try:
-            evaluate_auto(client, _convert_messages(messages), AI_GUARD.INTEGRATION_LANGCHAIN)
+            mcp_servers = _provider_mcp_servers()
+            request = _convert_messages(messages, mcp_servers)
+            evaluate_auto(client, request, AI_GUARD.INTEGRATION_LANGCHAIN, _provider_mcp_payload(request, mcp_servers))
         except AIGuardAbortError:
             raise
         except Exception:
@@ -995,9 +1077,10 @@ class _CallScope:
             return
         self.evaluated = True
         generations = (getattr(response, "generations", None) or [[]])[0]
-        response_messages = _convert_generations(generations)
+        mcp_servers = _provider_mcp_servers()
+        response_messages = _convert_generations(generations, mcp_servers)
         if response_messages and _evaluate_langchain_response(
-            self.client, _convert_messages(self.requests[0]), response_messages
+            self.client, _convert_messages(self.requests[0], mcp_servers), response_messages, mcp_servers
         ):
             _mark_generations_evaluated(generations)
             for generation in generations:
