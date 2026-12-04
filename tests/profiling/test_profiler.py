@@ -1,6 +1,7 @@
 import logging
 import os
 from pathlib import Path
+import signal
 import socketserver
 import subprocess
 import sys
@@ -1339,6 +1340,50 @@ def test_profiler_flushes_on_sigterm() -> None:
         os.kill(os.getpid(), signal.SIGTERM)
 
         # (unreachable: _raise_default re-raises SIGTERM with SIG_DFL, killing the process)
+
+
+def _returncode_after_sigterm_while_holding(python_process: PythonProcess, lock: str) -> Optional[int]:
+    """Return the exit status of a profiled process sent SIGTERM while holding lock, or None if it hung."""
+    code = (
+        "import os, signal\n"
+        "from ddtrace.profiling import profiler\n"
+        "prof = profiler.Profiler()\n"
+        "prof.start()\n"
+        "assert profiler.Profiler._exit_signal_handler is not None, 'the exit signal handler is not installed'\n"
+        f"with {lock}:\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+    )
+    env = dict(
+        os.environ,
+        DD_TRACE_AGENT_URL="http://127.0.0.1:9",  # the final flush fails fast
+        DD_INSTRUMENTATION_TELEMETRY_ENABLED="false",
+        DD_REMOTE_CONFIGURATION_ENABLED="false",
+    )
+    try:
+        # A healthy child exits in under 0.5 s, and under 1.5 s on a 2x oversubscribed host.
+        return python_process(code, env=env, timeout=5).returncode
+    except subprocess.TimeoutExpired:
+        return None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
+@pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the service lock")
+def test_sigterm_terminates_while_main_thread_holds_service_lock(python_process: PythonProcess) -> None:
+    returncode = _returncode_after_sigterm_while_holding(python_process, "prof._profiler._service_lock")
+    if returncode is None:
+        pytest.xfail("the process was still running 5 s after SIGTERM while holding the service lock")
+    assert returncode == -signal.SIGTERM, f"exit status {returncode}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
+@pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the endpoint counter lock")
+def test_sigterm_terminates_while_main_thread_holds_endpoint_counts_lock(python_process: PythonProcess) -> None:
+    returncode = _returncode_after_sigterm_while_holding(
+        python_process, "prof._profiler.tracer._endpoint_call_counter_span_processor._endpoint_counts_lock"
+    )
+    if returncode is None:
+        pytest.xfail("the process was still running 5 s after SIGTERM while holding the endpoint counter lock")
+    assert returncode == -signal.SIGTERM, f"exit status {returncode}"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
