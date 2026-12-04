@@ -398,44 +398,52 @@ def test_exception_sampler_setup_failure_does_not_claim_tool():
         second.stop()
 
 
-@pytest.mark.parametrize("lam", [5, 100])
-def test_poisson_sampling_distribution(lam: int) -> None:
-    """Test that Poisson sampling mean is close to the configured lambda."""
-    from ddtrace.profiling.collector._fast_poisson import PoissonSampler
+@pytest.mark.parametrize("mean", [5, 100, 1000])
+def test_geometric_sampling_distribution(mean: int) -> None:
+    """Sampling gaps are geometric on {1, 2, ...} with the configured mean."""
+    from ddtrace.profiling.collector._fast_sampling import GeometricSampler
 
-    sampler = PoissonSampler()
+    sampler = GeometricSampler()
     n = 10_000
-    samples = [sampler.sample(lam) for _ in range(n)]
+    samples = [sampler.sample(mean) for _ in range(n)]
 
-    assert all(s >= 0 for s in samples), "All samples should be non-negative"
+    assert all(s >= 1 for s in samples), f"All gaps should be >= 1, got {min(samples)}"
 
-    mean = sum(samples) / n
-    # The sample mean has std sqrt(lam / n); 10 std keeps flakes out.
-    assert abs(mean - lam) <= 10 * (lam / n) ** 0.5, f"Expected mean ~{lam}, got {mean}"
+    sample_mean = sum(samples) / n
+    expected_variance = mean * mean - mean
+    # The sample mean has std sqrt(variance / n); 10 std keeps flakes out.
+    assert abs(sample_mean - mean) <= 10 * (expected_variance / n) ** 0.5, f"Expected mean ~{mean}, got {sample_mean}"
+
+    # Geometric gaps have variance mean^2 - mean, while a Poisson draw would give ~mean. The
+    # relative std of the sample variance is about sqrt(8 / n) < 3%, so +-30% is ~10 std.
+    sample_variance = sum((s - sample_mean) ** 2 for s in samples) / (n - 1)
+    assert 0.7 * expected_variance <= sample_variance <= 1.3 * expected_variance, (
+        f"Expected variance ~{expected_variance}, got {sample_variance}"
+    )
 
 
-# NaN and +inf used to loop forever in the PTRS rejection loop; the timeout keeps a regression from hanging the suite.
+# NaN and +inf once hung the sampler; the timeout keeps a regression from hanging the suite.
 @pytest.mark.subprocess(timeout=30)
-def test_poisson_sampling_non_finite_lambda_returns_zero() -> None:
-    from ddtrace.profiling.collector._fast_poisson import PoissonSampler
+def test_geometric_sampling_non_finite_mean_returns_zero() -> None:
+    from ddtrace.profiling.collector._fast_sampling import GeometricSampler
 
-    sampler = PoissonSampler()
+    sampler = GeometricSampler()
     assert sampler.sample(float("nan")) == 0
     assert sampler.sample(float("inf")) == 0
     assert sampler.sample(float("-inf")) == 0
 
 
 @pytest.mark.subprocess(timeout=30)
-def test_poisson_sampling_huge_lambda_is_clamped_to_int_max() -> None:
+def test_geometric_sampling_huge_mean_is_clamped_to_int_max() -> None:
     import sys
 
-    from ddtrace.profiling.collector._fast_poisson import PoissonSampler
+    from ddtrace.profiling.collector._fast_sampling import GeometricSampler
 
     int_max = 2**31 - 1
-    sampler = PoissonSampler()
-    for lam in (int_max, sys.float_info.max):
-        samples = [sampler.sample(lam) for _ in range(1000)]
-        assert all(0 <= s <= int_max for s in samples), (lam, min(samples))
+    sampler = GeometricSampler()
+    for mean in (int_max, sys.float_info.max):
+        samples = [sampler.sample(mean) for _ in range(1000)]
+        assert all(0 < s <= int_max for s in samples), (mean, min(samples), max(samples))
 
 
 @pytest.mark.parametrize("profiler_first", [False, True])
@@ -1220,17 +1228,17 @@ def test_exception_captures_full_python_stack(tmp_path: Path) -> None:
 
 
 def test_sampled_exception_count_scales_to_real_volume(tmp_path: Path) -> None:
-    """With sampling_interval=10 and 1000 exceptions, the reported count should
-    approximate the real volume thanks to the per-sample weight.
+    """With sampling_interval=10, the reported count should approximate the real
+    exception volume thanks to the per-sample weight.
 
-    Each sampled exception is weighted by the number of exceptions since the
-    previous sample (the counter value), so the sum of weights should track the
-    true count. With 1000 exceptions and Poisson sampling at rate 10, we expect
-    ~100 samples whose weights sum to ~1000. I'm gonna choose to use 700, ~3 sigma
-    below the expected 1000.
+    Each sampled exception is weighted by sampling_interval, and the gaps between
+    samples are geometric with mean sampling_interval, so the sum of weights is an
+    unbiased estimate of the true count. With 10,000 exceptions we expect ~1000
+    samples whose weights sum to ~10,000 with a standard deviation of ~300; the
+    bounds are 5 standard deviations away.
     """
     output_filename = _setup_profiler(tmp_path, "test_scaled_count")
-    n_exceptions = 1000
+    n_exceptions = 10_000
 
     with exception.ExceptionCollector(sampling_interval=10):
         for _ in range(n_exceptions):
@@ -1252,7 +1260,6 @@ def test_sampled_exception_count_scales_to_real_volume(tmp_path: Path) -> None:
         if label is not None and "ValueError" in profile.string_table[label.str]:
             total_reported += s.value[sample_type_idx]
 
-    assert total_reported >= 700, (
-        f"Expected scaled exception count >= 700 (from {n_exceptions} real exceptions "
-        f"with sampling_interval=10), got {total_reported}"
+    assert 8_500 <= total_reported <= 11_500, (
+        f"Expected scaled exception count ~{n_exceptions} with sampling_interval=10, got {total_reported}"
     )

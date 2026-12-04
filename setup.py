@@ -1950,8 +1950,8 @@ if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
                     language="c",
                 ),
                 CythonExtension(
-                    "ddtrace.profiling.collector._fast_poisson",
-                    sources=["ddtrace/profiling/collector/_fast_poisson.pyx"],
+                    "ddtrace.profiling.collector._fast_sampling",
+                    sources=["ddtrace/profiling/collector/_fast_sampling.pyx"],
                     language="c",
                 ),
                 CythonExtension(
