@@ -16,6 +16,7 @@ from ddtrace.internal.core.events import event_field
 class LlmEvents(Enum):
     LLM_REQUEST = "llm.request"
     LLM_CALL = "llm.call"
+    LLM_REQUEST_SEND = "llm.request.send"
 
 
 @dataclass
@@ -83,7 +84,7 @@ class LlmRequestSendEvent(Event):
     does not trace the call (a raw-response stream), in which case invoke is ignored.
     """
 
-    event_name = "llm.request.send"
+    event_name = LlmEvents.LLM_REQUEST_SEND.value
     component: str
     request_kwargs: dict[str, Any]
     span: Optional[Any] = None

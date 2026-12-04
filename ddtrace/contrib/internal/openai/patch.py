@@ -268,6 +268,17 @@ def _traced_endpoint(endpoint_hook, instance, args, kwargs):
             ctx.dispatch_ended_event()
 
 
+def _request_event_name(patch_hook):
+    """The core event dispatched around this endpoint's request (AppSec, AI Guard), or "" for none."""
+    if patch_hook in _CHAT_COMPLETION_HOOKS:
+        return "openai.chat.completions.create"
+    if patch_hook in _RESPONSE_HOOKS:
+        return "openai.responses.create"
+    if patch_hook in _COMPLETION_HOOKS:
+        return "openai.completions.create"
+    return ""
+
+
 def _send(span, func, args, kwargs):
     """Issue one attempt of the provider call, recording the model it actually sends.
 
@@ -314,22 +325,13 @@ def _patched_endpoint(patch_hook):
         ):
             kwargs[OPENAI_WITH_RAW_RESPONSE_ARG] = True
             return func(*args, **kwargs)
-        is_chat = patch_hook in _CHAT_COMPLETION_HOOKS
-        is_response = patch_hook in _RESPONSE_HOOKS
-        is_completion = patch_hook in _COMPLETION_HOOKS
+        event = _request_event_name(patch_hook)
         if kwargs.pop(OPENAI_WITH_RAW_RESPONSE_ARG, False) and kwargs.get("stream", False):
             # Raw-response streaming: dispatch .before for AppSec listeners but
             # do NOT create an LLMObs span — existing tests assert 0 spans for
             # this path, and there is no response to trace anyway.
             # If dispatch raises (e.g. a future block), open+close a span so the
             # error is recorded before re-raising.
-            event = ""
-            if is_chat:
-                event = "openai.chat.completions.create"
-            elif is_response:
-                event = "openai.responses.create"
-            elif is_completion:
-                event = "openai.completions.create"
             if event:
                 try:
                     core.dispatch(f"{event}.before", (kwargs,), allow_raise=True)
@@ -348,13 +350,6 @@ def _patched_endpoint(patch_hook):
         span = g.send(None)
         resp, err = None, None
         override_return = None
-        event = ""
-        if is_chat:
-            event = "openai.chat.completions.create"
-        elif is_response:
-            event = "openai.responses.create"
-        elif is_completion:
-            event = "openai.completions.create"
         try:
             if event:
                 core.dispatch(f"{event}.before", (kwargs,), allow_raise=True)
@@ -498,20 +493,11 @@ def _patched_endpoint_async(patch_hook):
         ):
             kwargs[OPENAI_WITH_RAW_RESPONSE_ARG] = True
             return func(*args, **kwargs)
-        is_chat = patch_hook in _CHAT_COMPLETION_HOOKS
-        is_response = patch_hook in _RESPONSE_HOOKS
-        is_completion = patch_hook in _COMPLETION_HOOKS
+        event = _request_event_name(patch_hook)
         if kwargs.pop(OPENAI_WITH_RAW_RESPONSE_ARG, False) and kwargs.get("stream", False):
             # Raw-response streaming: dispatch .before for AppSec but no LLMObs span
             # on the success path (same rationale as sync path above).
             # Dispatch is synchronous; span is created only if it raises.
-            event = ""
-            if is_chat:
-                event = "openai.chat.completions.create"
-            elif is_response:
-                event = "openai.responses.create"
-            elif is_completion:
-                event = "openai.completions.create"
             if event:
                 try:
                     core.dispatch(f"{event}.before", (kwargs,), allow_raise=True)
@@ -527,13 +513,6 @@ def _patched_endpoint_async(patch_hook):
             # Return immediately like the sync path: no span and no second
             # .before dispatch for raw-response streaming on the success path.
             return func(*args, **kwargs)
-        event = ""
-        if is_chat:
-            event = "openai.chat.completions.create"
-        elif is_response:
-            event = "openai.responses.create"
-        elif is_completion:
-            event = "openai.completions.create"
         # The SDK coroutine captures kwargs when it is built, so for these endpoints it is built only when
         # the request is sent, after any product has changed it; none of them return an AsyncPaginator.
         result = None if event else func(*args, **kwargs)

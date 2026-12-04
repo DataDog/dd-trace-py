@@ -82,8 +82,14 @@ class CapturedRequests:
         model = body_model(url, body) or path_model(url, body)
         error = self.fail_models.get(model)
         if error is not None:
+            if error.status == CONNECTION_FAILED:
+                raise httpx_mod.ConnectError("connection refused", request=request)
             return httpx_mod.Response(error.status, json=error.payload, request=request)
         return _canned_response(httpx_mod, request, url, body, model)
+
+
+# ProviderError.status meaning the request gets no response at all.
+CONNECTION_FAILED = 0
 
 
 @dataclass(frozen=True)
@@ -127,6 +133,30 @@ class ProviderError:
     @staticmethod
     def server_error() -> "ProviderError":
         return ProviderError(500, {"error": {"message": "The server had an error", "code": "server_error"}})
+
+    @staticmethod
+    def overloaded() -> "ProviderError":
+        return ProviderError(
+            503,
+            {"error": {"message": "Model temporarily overloaded", "code": "server_is_overloaded"}},
+        )
+
+    @staticmethod
+    def unknown_rejection() -> "ProviderError":
+        """A code OpenAI could add tomorrow, which the fallback cannot know about."""
+        return ProviderError(400, {"error": {"message": "This model is deprecated", "code": "deprecated_model"}})
+
+    @staticmethod
+    def invalid_api_key() -> "ProviderError":
+        return ProviderError(401, {"error": {"message": "Incorrect API key provided", "code": "invalid_api_key"}})
+
+    @staticmethod
+    def account_limit(code: Optional[str], error_type: str = "requests") -> "ProviderError":
+        return ProviderError(429, {"error": {"message": "Account limit reached", "type": error_type, "code": code}})
+
+    @staticmethod
+    def connection_failed() -> "ProviderError":
+        return ProviderError(CONNECTION_FAILED, {})
 
 
 def _canned_response(httpx_mod, request, url: str, body: dict[str, Any], model: Optional[str]):

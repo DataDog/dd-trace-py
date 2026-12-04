@@ -1,9 +1,10 @@
 """Invoke a provider call under a model A/B assignment, falling back to the original model.
 
-A model A/B override must never break the application. The commonest way it could is a variant
+A model A/B override must never break the application. The most common way it could is a variant
 naming a model the account cannot reach, or one that rejects an inference parameter the call already
-uses. Both surface as an error attributable to the model, so both are recovered the same way: tag
-the span and re-issue the call once with the model the application originally asked for.
+uses. So when the assigned model's call fails, the span is tagged and the call is re-issued once with
+the model the application originally asked for, unless the error clearly has nothing to do with the
+model. OpenAI documents no complete list of error codes, so a new or unknown one falls back too.
 
 The retry lives here, not in ``apply``, because only the call site holds the callable to re-issue.
 """
@@ -18,20 +19,32 @@ from ddtrace.llmobs._model_ab.resolve import Assignment
 from ddtrace.llmobs._span import _LLMObsSpan
 
 
-# 400s that name the model or a parameter the model rejects. Any other 400 is the request's own fault.
-_MODEL_REJECTION_CODES = frozenset({"model_not_found", "unsupported_parameter", "unsupported_value"})
+# 429 codes for account-wide credit and spend limits, which no other model avoids (rate limits, by
+# contrast, are per model). https://developers.openai.com/api/docs/guides/error-codes
+_ACCOUNT_LIMIT_CODES = frozenset(
+    {
+        "insufficient_quota",
+        "credit_balance_exhausted",
+        "organization_spend_limit_exceeded",
+        "project_spend_limit_exceeded",
+        "api_key_spend_limit_exceeded",
+        "organization_usage_limit_exceeded",
+    }
+)
 
 
 def is_model_attributable_error(exc: BaseException) -> bool:
-    """True when ``exc`` is plausibly caused by the model we substituted.
-
-    Must stay narrow. Retrying a rate limit, a server error or a connection failure would re-issue a
-    call the application already paid for, so those propagate untouched.
-    """
+    """False only when ``exc`` is clearly not caused by the model we substituted; True otherwise."""
     status = getattr(exc, "status_code", None)
-    if status in (403, 404):  # no access to the model, or it does not exist
-        return True
-    return status == 400 and getattr(exc, "code", None) in _MODEL_REJECTION_CODES
+    if not isinstance(status, int) or status < 400:
+        # No error response: a connection failure or timeout (the request may have run, and been billed),
+        # or an exception raised before sending. Nothing points at the model.
+        return False
+    if status == 401:  # the API key, the same for every model
+        return False
+    if getattr(exc, "code", None) in _ACCOUNT_LIMIT_CODES or getattr(exc, "type", None) == "insufficient_quota":
+        return False
+    return True
 
 
 def call_with_assignment(
@@ -42,9 +55,9 @@ def call_with_assignment(
     """Apply any assignment to ``kwargs``, then ``invoke()``.
 
     ``invoke`` takes no arguments and must read the same ``kwargs`` dict this function mutates, so
-    that the retry picks up the restored model. On a model-attributable error the original model is
-    restored, the span is tagged, and ``invoke()`` runs exactly once more; any other error, and any
-    error from the retry itself, propagates to the caller unchanged.
+    that the retry picks up the restored model. On an error that may come from the assigned model the
+    original model is restored, the span is tagged, and ``invoke()`` runs exactly once more; any other
+    error, and any error from the retry itself, propagates to the caller unchanged.
     """
     assignment = apply_assignment(span, kwargs)
     if assignment is None or assignment.is_control:

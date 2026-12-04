@@ -225,8 +225,8 @@ def test_disabled_feature_does_not_evaluate_flags(captured, llmobs, test_spans):
     assert_model_ab_tags(one_llm_span(test_spans), {})
 
 
-def test_flag_key_matches_the_agreed_format():
-    """The SDK and web-ui build this key independently, so its format is a contract, not a detail."""
+def test_flag_key_matches_the_expected_format():
+    """The SDK and the UI build this key independently, so its format must not drift."""
     assert flag_key_for_ml_app(ML_APP) == FLAG_KEY
 
 
@@ -240,11 +240,11 @@ def test_tag_constants_share_one_prefix():
     assert all(tag.startswith("_dd.ab_") for tag in MODEL_AB_TAGS)
 
 
-def test_the_base_model_tag_name_matches_the_agreed_format():
-    """The FE queries this tag by name to decide whether to offer the one-click experience.
+def test_the_base_model_tag_name_matches_the_expected_format():
+    """The UI queries this tag by name to tell which ML apps can run a model experiment.
 
-    Agreed with Yakov on 2026-11-30: `@_dd.ab_base_model`. Renaming it here silently turns that
-    query into one that matches nothing, which looks exactly like "no eligible ML apps".
+    Renaming it here silently turns that query into one that matches nothing, which looks exactly
+    like "no eligible ML apps".
     """
     assert TAG_BASE_MODEL == "_dd.ab_base_model"
 
@@ -372,15 +372,47 @@ class TestSubjectIdentity:
 
         assert subject == (expected or get_llmobs_trace_id(span), source)
 
-    @pytest.mark.parametrize("source", ["@usr.id", "@session_id"])
+    @pytest.mark.parametrize("source", ["@usr.id", "@session_id", "@subject_identifier"])
     def test_a_missing_subject_has_no_fallback(self, llmobs, source):
         with llmobs.llm(model_name=ORIGINAL) as span:
             assert resolve_subject(span, source) is None
+
+    def test_subject_identifier_is_not_the_apm_user(self, llmobs, tracer):
+        """Keying a subject_identifier experiment on the user would claim a split the user never asked for."""
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+
+        with llmobs.llm(model_name=ORIGINAL) as span:
+            set_user(tracer, "user-1")
+            assert resolve_subject(span, "@subject_identifier") is None
+
+    def test_subject_identifier_set_with_annotation_context(self, llmobs):
+        with llmobs.annotation_context(tags={"subject_identifier": "subject-1"}):
+            with llmobs.llm(model_name=ORIGINAL) as span:
+                assert resolve_subject(span, "@subject_identifier") == ("subject-1", "@subject_identifier")
+
+    def test_subject_identifier_set_on_an_ancestor(self, llmobs):
+        """The LLM call runs before its own span can be annotated, so a trace's subject sits higher up."""
+        with llmobs.workflow("agent") as workflow:
+            llmobs.annotate(workflow, tags={"subject_identifier": "subject-1"})
+            with llmobs.task("step"):
+                with llmobs.llm(model_name=ORIGINAL) as span:
+                    assert resolve_subject(span, "@subject_identifier") == ("subject-1", "@subject_identifier")
+
+    def test_the_nearest_subject_identifier_wins(self, llmobs):
+        with llmobs.workflow("agent") as workflow:
+            llmobs.annotate(workflow, tags={"subject_identifier": "outer"})
+            with llmobs.annotation_context(tags={"subject_identifier": "inner"}):
+                with llmobs.llm(model_name=ORIGINAL) as span:
+                    assert resolve_subject(span, "@subject_identifier") == ("inner", "@subject_identifier")
 
     @pytest.mark.parametrize(
         "values,expected",
         [
             ([{"subject": "@usr.id"}, {"model": REPLACEMENT, "subject": "@usr.id"}], "@usr.id"),
+            (
+                [{"subject": "@subject_identifier"}, {"model": REPLACEMENT, "subject": "@subject_identifier"}],
+                "@subject_identifier",
+            ),
             ([{}, {"model": REPLACEMENT, "subject": "@session_id"}], "@session_id"),
             ([{"subject": "@usr.id"}, {"model": REPLACEMENT, "subject": "@session_id"}], None),
             ([{}, {"model": REPLACEMENT}], None),
@@ -388,7 +420,16 @@ class TestSubjectIdentity:
             ([{"subject": ["@usr.id"]}], None),
             (["not-a-dict"], None),
         ],
-        ids=["all_agree", "legacy_control", "disagree", "none_named", "unknown", "not_a_string", "not_a_dict"],
+        ids=[
+            "all_agree",
+            "subject_identifier",
+            "legacy_control",
+            "disagree",
+            "none_named",
+            "unknown",
+            "not_a_string",
+            "not_a_dict",
+        ],
     )
     def test_the_flag_names_one_subject_type(self, values, expected):
         from ddtrace.llmobs._model_ab.subject import subject_type
@@ -396,7 +437,7 @@ class TestSubjectIdentity:
         flag = {"variations": {str(i): {"key": str(i), "value": value} for i, value in enumerate(values)}}
         assert subject_type(flag) == expected
 
-    @pytest.mark.parametrize("source", ["@usr.id", "@session_id", "@trace_id"])
+    @pytest.mark.parametrize("source", ["@usr.id", "@session_id", "@trace_id", "@subject_identifier"])
     def test_the_flag_picks_the_targeting_key(self, captured, model_ab_enabled, llmobs, tracer, source):
         from ddtrace.contrib.internal.trace_utils_base import set_user
         from ddtrace.llmobs._utils import get_llmobs_trace_id
@@ -406,10 +447,16 @@ class TestSubjectIdentity:
             resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context
         ) as context:
             with llmobs.workflow("agent", session_id="session-1") as workflow:
+                llmobs.annotate(workflow, tags={"subject_identifier": "subject-1"})
                 set_user(tracer, "user-1")
                 openai_chat(captured, model=ORIGINAL)
 
-        expected = {"@usr.id": "user-1", "@session_id": "session-1", "@trace_id": get_llmobs_trace_id(workflow)}
+        expected = {
+            "@usr.id": "user-1",
+            "@session_id": "session-1",
+            "@trace_id": get_llmobs_trace_id(workflow),
+            "@subject_identifier": "subject-1",
+        }
         assert context.call_args.kwargs["targeting_key"] == expected[source]
         assert captured.models == [REPLACEMENT]
 
@@ -446,7 +493,7 @@ class TestSubjectIdentity:
         targeting_key = context.call_args.kwargs["targeting_key"]
         assert get_llmobs_tags(one_llm_span(test_spans))["subject_identifier"] == targeting_key == "user-1"
 
-    @pytest.mark.parametrize("subject_type", ["@usr.id", "@session_id", None, "@session.id"])
+    @pytest.mark.parametrize("subject_type", ["@usr.id", "@session_id", "@subject_identifier", None, "@session.id"])
     def test_no_subject_means_no_override_and_no_evaluation(
         self, captured, model_ab_enabled, llmobs, test_spans, subject_type
     ):
@@ -572,10 +619,16 @@ class TestEligibility:
         "base_url,expected",
         [
             ("https://api.openai.com/v1", True),
+            # OpenAI's regional data residency endpoints.
+            ("https://eu.api.openai.com/v1", True),
+            ("https://EU.API.OPENAI.COM/v1", True),
+            # Hosts that only look like OpenAI's API host.
+            ("https://api.openai.com.example.com/v1", False),
+            ("https://notapi.openai.com/v1", False),
             # Azure's "model" is a deployment name, so a swapped-in value may name no deployment at
             # all. Ineligible for v1.
             ("https://test.openai.azure.com/openai", False),
-            # Anthropic is not supported: the fallback only recognizes OpenAI's error codes.
+            # Anthropic is not supported: the fallback reads OpenAI's error responses.
             ("https://api.anthropic.com", False),
             # An OpenAI-compatible endpoint is not enough: we cannot know which models a proxy
             # actually serves, so substituting one could break the call outright.
@@ -652,7 +705,8 @@ class TestRetry:
     Picking a model in the UI is one click, and the account may have no access to it, or it may
     reject a parameter the application already passes. Either way the feature has to put the
     original model back and let the call succeed; the alternative is every request in the treatment
-    arm failing because of a misclick.
+    arm failing because of a misclick. OpenAI lists no complete set of error codes, so any error
+    falls back unless it clearly has nothing to do with the model.
     """
 
     @pytest.mark.parametrize(
@@ -661,8 +715,13 @@ class TestRetry:
             ProviderError.model_not_found(REPLACEMENT),
             ProviderError.no_access(REPLACEMENT),
             ProviderError.unsupported_parameter("temperature"),
+            ProviderError.unknown_rejection(),
+            # Rate limits are per model, and a newer model is often the one overloaded.
+            ProviderError.rate_limited(),
+            ProviderError.server_error(),
+            ProviderError.overloaded(),
         ],
-        ids=["model-not-found", "no-access", "unsupported-parameter"],
+        ids=["model-not-found", "no-access", "unsupported-parameter", "unknown-code", "429", "500", "503"],
     )
     def test_an_unusable_model_falls_back_to_the_original(self, model_ab_enabled, llmobs, test_spans, error):
         captured = CapturedRequests(fail_models={REPLACEMENT: error})
@@ -675,18 +734,31 @@ class TestRetry:
         tags = get_llmobs_tags(one_llm_span(test_spans)) or {}
         assert tags.get(TAG_ERROR), "a fallback must be recorded so the experiment can exclude the call"
 
-    @pytest.mark.parametrize("error", [ProviderError.rate_limited(), ProviderError.server_error()], ids=["429", "500"])
-    def test_errors_unrelated_to_the_model_are_not_retried(self, model_ab_enabled, llmobs, error):
-        """Re-issuing these would charge the user twice for a call that failed for another reason."""
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ProviderError.invalid_api_key(),
+            ProviderError.account_limit("insufficient_quota"),
+            ProviderError.account_limit("credit_balance_exhausted"),
+            ProviderError.account_limit("project_spend_limit_exceeded"),
+            # The guide says billing errors may keep type "insufficient_quota" whatever their code.
+            ProviderError.account_limit(None, error_type="insufficient_quota"),
+            ProviderError.connection_failed(),
+        ],
+        ids=["401", "insufficient-quota", "credit-exhausted", "spend-limit", "quota-type-only", "connection-failed"],
+    )
+    def test_errors_unrelated_to_the_model_are_not_retried(self, model_ab_enabled, llmobs, test_spans, error):
+        """The original model would fail the same way, or a timed-out request may already be billed."""
         import openai
 
         captured = CapturedRequests(fail_models={REPLACEMENT: error})
         deliver(swap_flag())
 
-        with pytest.raises(openai.APIStatusError):
+        with pytest.raises(openai.OpenAIError):
             openai_chat(captured, model=ORIGINAL)
 
         assert captured.models == [REPLACEMENT]
+        assert TAG_ERROR not in (get_llmobs_tags(one_llm_span(test_spans)) or {})
 
     def test_the_retry_happens_at_most_once(self, model_ab_enabled, llmobs):
         """If the original fails too, the application sees that error - not a retry storm."""
@@ -708,8 +780,12 @@ class TestRetry:
     @pytest.mark.parametrize(
         "fail_models,expected",
         [
-            # The SDK retries a 429 itself; ours never does, so the original model is never tried.
-            ({REPLACEMENT: ProviderError.rate_limited()}, [REPLACEMENT] * 3),
+            # The SDK retries the variant's 429 itself; only once those run out does it fall back, and
+            # the original model then gets the SDK's retries of its own.
+            (
+                {REPLACEMENT: ProviderError.rate_limited(), ORIGINAL: ProviderError.server_error()},
+                [REPLACEMENT] * 3 + [ORIGINAL] * 3,
+            ),
             # The variant's 404 is not an SDK retry, so it surfaces at once; the fallback is then an
             # ordinary second call that gets the SDK's own retries on its 500.
             (
@@ -717,14 +793,13 @@ class TestRetry:
                 [REPLACEMENT] + [ORIGINAL] * 3,
             ),
         ],
-        ids=["429-sdk-retries-only", "fallback-gets-its-own-sdk-retries"],
+        ids=["429-after-sdk-retries", "fallback-gets-its-own-sdk-retries"],
     )
     def test_the_fallback_composes_with_the_sdks_own_retries(self, model_ab_enabled, llmobs, fail_models, expected):
         """Falling back must look like two ordinary calls, each with the SDK's default retries.
 
         Our layer wraps the whole SDK call, retries included, so it neither bypasses nor doubles
-        them. The SDK retries 408/409/429/5xx and we fall back only on model rejections, so the
-        worst case is [variant, original x3], never [variant x3, original x3].
+        them: the worst case is [variant x3, original x3], never the SDK's retries nested in ours.
         """
         import openai
         from openai import _base_client

@@ -26,11 +26,12 @@ OFFLINE_EXPERIMENT = "offline_experiment"
 NO_ENV = "no_env"
 FLAGS_UNAVAILABLE = "flags_unavailable"
 
-# Hosts we can reason about. An OpenAI-compatible endpoint is not enough: we cannot know which
-# models a proxy actually serves, so swapping one in could break the call. Azure is excluded for v1:
-# its "model" is a deployment name, and a swapped-in deployment may not exist. Anthropic's
-# OpenAI-compatible endpoint is excluded too: the fallback only recognizes OpenAI's error codes.
-KNOWN_PROVIDER_HOSTS: frozenset[str] = frozenset({"api.openai.com"})
+# OpenAI's API host; its regional data residency hosts (e.g. eu.api.openai.com) are subdomains of it.
+# An OpenAI-compatible endpoint is not enough: we cannot know which models a proxy actually serves,
+# so swapping one in could break the call. Azure is excluded for v1: its "model" is a deployment name,
+# and a swapped-in deployment may not exist. Anthropic's OpenAI-compatible endpoint is excluded too:
+# the fallback reads OpenAI's error responses.
+OPENAI_API_HOST = "api.openai.com"
 
 
 class Eligibility(NamedTuple):
@@ -50,7 +51,7 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Eligibility:
     # The openai integration records the base URL of the requests it traces under its own key; spans
     # LLMObs starts itself carry REQUEST_BASE_URL.
     base_url = span._get_ctx_item(OPENAI_BASE_URL) or span._get_ctx_item(REQUEST_BASE_URL)
-    if not base_url or urlparse(str(base_url)).hostname not in KNOWN_PROVIDER_HOSTS:
+    if not base_url or not _is_openai_host(urlparse(str(base_url)).hostname):
         return Eligibility(False, UNKNOWN_PROVIDER)
     if _in_offline_experiment(span):
         return Eligibility(False, OFFLINE_EXPERIMENT)
@@ -60,6 +61,10 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Eligibility:
     if config._llmobs_agentless_enabled or not resolve.flags_available():
         return Eligibility(False, FLAGS_UNAVAILABLE)
     return Eligibility(True)
+
+
+def _is_openai_host(host: Optional[str]) -> bool:
+    return host is not None and (host == OPENAI_API_HOST or host.endswith("." + OPENAI_API_HOST))
 
 
 def _in_offline_experiment(span: _LLMObsSpan) -> bool:

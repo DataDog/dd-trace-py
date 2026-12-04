@@ -18,17 +18,14 @@ from ddtrace.llmobs._utils import get_llmobs_ml_app
 log = get_logger(__name__)
 
 # The model the application itself asked for, written on every span whose call is eligible for model
-# A/B, whether or not an experiment is running. Its presence is the signal the UI queries to decide
-# whether the one-click experience can be offered for an ML app at all, so the name is a cross-team
-# contract: the FE reads `@_dd.ab_base_model` (agreed with Yakov, 2026-11-30).
+# A/B, whether or not an experiment is running. The UI reads it to tell which ML apps can run one.
 TAG_BASE_MODEL = "_dd.ab_base_model"
 
 # Why the assigned model could not be used and the call fell back to the original one.
 TAG_ERROR = "_dd.ab_error"
 
-# Every tag this module writes. Which arm a call ran in is not tagged: it follows from the flag's
-# history and the span's model_name (agreed with Yakov, 2026-12-03). Tests assert against this tuple
-# rather than string literals, so a rename cannot leave a negative assertion silently matching nothing.
+# Every tag this module writes. Tests assert against this tuple rather than string literals, so a
+# rename cannot leave a negative assertion silently matching nothing.
 MODEL_AB_TAGS = (TAG_BASE_MODEL, TAG_ERROR)
 
 # Per-trace assignment cache, held on the LLMObs root span so it lives exactly as long as the trace.

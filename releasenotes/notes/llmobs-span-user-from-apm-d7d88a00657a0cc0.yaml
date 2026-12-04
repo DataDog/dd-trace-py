@@ -1,6 +1,0 @@
----
-features:
-  - |
-    LLM Observability: Spans now carry the end user set with ``set_user`` (the APM ``usr.id``), so
-    LLM Observability spans and their evaluations can be filtered and grouped by user. The user is also
-    added as the ``subject_identifier`` tag unless the span already sets that tag.

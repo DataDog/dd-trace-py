@@ -3,7 +3,7 @@ features:
   - |
     LLM Observability: Adds model A/B Online Experiments for OpenAI chat completion, completion and
     responses calls. When an experiment runs on an ML app's model, eligible calls are sent with the
-    assigned model, falling back to the original model if the assigned one is unavailable. Requires
+    assigned model, falling back to the original model if the call with the assigned one fails. Requires
     ``DD_ENV``, an agent (not agentless mode) and a Feature Flags configuration source that can load
     (``DD_API_KEY``, or ``DD_FEATURE_FLAGS_CONFIGURATION_SOURCE=remote_config``). Enabled by default;
     set ``DD_LLMOBS_MODEL_AB_ENABLED=false`` to turn it off. Model evaluation shares the Feature

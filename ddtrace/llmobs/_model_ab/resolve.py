@@ -52,7 +52,7 @@ class Assignment(NamedTuple):
 def flag_key_for_ml_app(ml_app: Optional[str]) -> Optional[str]:
     """Return the flag key for an ML app, or None when the app has no usable name.
 
-    Must agree exactly with the key the web-ui toolkit builds, and must not map two distinct ML apps
+    Must agree exactly with the key the UI builds, and must not map two distinct ML apps
     onto the same key - that would cross-assign two tenants' experiments. The name is used verbatim,
     as managed prompts does for its own key; any sanitising would make distinct names collide.
     """
