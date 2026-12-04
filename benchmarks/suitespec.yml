@@ -494,3 +494,13 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  llmobs_decorator:
+    # Per-call cost of an LLMObs-decorated function (@workflow/@task) with
+    # automatic I/O annotation on and off.
+    paths:
+      - ddtrace/llmobs/decorators.py
+      - ddtrace/llmobs/_llmobs.py
+      - benchmarks/llmobs_decorator/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
