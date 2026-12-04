@@ -1,22 +1,19 @@
-"""Protocols for testing.internal.pytest types, to break circular imports.
+"""Bridge: this module *is* ``_ddtrace_testing.internal.pytest._protocols``.
 
-These protocols allow modules to depend on the interface rather than the
-concrete implementation, avoiding circular imports between pytest plugin modules.
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
 """
 
-from pathlib import Path
-import typing as t
-
-from ddtrace.testing.internal.session_manager import SessionManager
-from ddtrace.testing.internal.test_data import TestSession
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-class TestOptPluginProtocol(t.Protocol):
-    """Protocol for TestOptPlugin, to avoid a circular import between bdd.py and plugin.py."""
+if TYPE_CHECKING:  # pragma: no cover
+    from pathlib import Path as Path  # noqa: F401
 
-    manager: SessionManager
-    session: TestSession
-    xdist_atr_crash_state_path: t.Optional[Path]
-    # Coverage data files persisted by xdist workers that delegated their coverage
-    # report upload to this controller (collected by XdistTestOptPlugin.pytest_testnodedown).
-    delegated_coverage_data_files: list[str]
+    from _ddtrace_testing.internal.pytest._protocols import TestOptPluginProtocol as TestOptPluginProtocol  # noqa: F401
+    from _ddtrace_testing.internal.session_manager import SessionManager as SessionManager  # noqa: F401
+    from _ddtrace_testing.internal.test_data import TestSession as TestSession  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_testing.internal.pytest._protocols")

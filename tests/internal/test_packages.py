@@ -76,7 +76,8 @@ def test_get_distributions():
 
 def test_filename_to_package(packages) -> None:
     package = packages.filename_to_package(packages.__file__)
-    assert package is None or package.name == "ddtrace"
+    # ddtrace.internal.packages is a bridge: the module file lives in the ddtrace-internal distribution.
+    assert package is None or package.name == "ddtrace-internal"
     package = packages.filename_to_package(pytest.__file__)
     assert package.name == "pytest"
 

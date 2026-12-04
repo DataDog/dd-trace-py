@@ -1,23 +1,17 @@
-"""The distribution version reported by the test-event writer."""
+"""Bridge: this module *is* ``_ddtrace_testing.internal.version``, from the extracted ``ddtrace-testing`` package.
 
-import importlib.metadata
-import logging
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
 
-
-__all__ = ["__version__"]
-log = logging.getLogger(__name__)
-
-
-def _find_version() -> str:
-    # Both wheel flavors ship this module under ddtrace.testing. A split package
-    # supplies its own version when it ships its own writer.
-    for name in ("ddtrace", "ddtrace-serverless"):
-        try:
-            if version := importlib.metadata.version(name):
-                return version
-        except Exception:
-            log.debug("Could not read version metadata for %s", name, exc_info=True)
-    return "0.0.0"
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-__version__ = _find_version()
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_internal.logger import logger_name as logger_name  # noqa: F401
+    from _ddtrace_testing.internal.version import _find_version as _find_version  # noqa: F401
+    from _ddtrace_testing.internal.version import log as log  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_testing.internal.version")

@@ -1,93 +1,33 @@
-import re
-from urllib.parse import quote
+"""Bridge: this module *is* ``_ddtrace_testing.internal.pytest.report_links``.
 
-from ddtrace.internal.settings import env as _env
-from ddtrace.testing.internal.ci import CITag
-from ddtrace.testing.internal.git import GitTag
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
 
-
-DEFAULT_DATADOG_SITE = "datadoghq.com"
-DEFAULT_DATADOG_SUBDOMAIN = "app"
-
-SAFE_FOR_QUERY = re.compile(r"\A[A-Za-z0-9._-]+\Z")
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-def print_test_report_links(terminalreporter, session_manager):
-    base_url = _get_base_url(
-        dd_site=_env.get("DD_SITE", DEFAULT_DATADOG_SITE), dd_subdomain=_env.get("DD_SUBDOMAIN", "")
+if TYPE_CHECKING:  # pragma: no cover
+    from urllib.parse import quote as quote  # noqa: F401
+
+    from _ddtrace_internal.settings import env as _env  # noqa: F401
+    from _ddtrace_testing.internal.ci import CITag as CITag  # noqa: F401
+    from _ddtrace_testing.internal.git import GitTag as GitTag  # noqa: F401
+    from _ddtrace_testing.internal.pytest.report_links import DEFAULT_DATADOG_SITE as DEFAULT_DATADOG_SITE  # noqa: F401
+    from _ddtrace_testing.internal.pytest.report_links import (
+        DEFAULT_DATADOG_SUBDOMAIN as DEFAULT_DATADOG_SUBDOMAIN,  # noqa: F401
     )
-    ci_tags = session_manager.env_tags
-    service = session_manager.service
-    env = session_manager.env
-
-    redirect_test_commit_url = _build_test_commit_redirect_url(base_url, ci_tags, service, env)
-    test_runs_url = _build_test_runs_url(base_url, ci_tags)
-
-    if not (redirect_test_commit_url or test_runs_url):
-        return
-
-    terminalreporter.section("Datadog Test Reports", cyan=True, bold=True)
-    terminalreporter.line("View detailed reports in Datadog (they may take a few minutes to become available):")
-
-    if redirect_test_commit_url:
-        terminalreporter.line("")
-        terminalreporter.line("* Commit report:")
-        terminalreporter.line(f"  → {redirect_test_commit_url}")
-
-    if test_runs_url:
-        terminalreporter.line("")
-        terminalreporter.line("* Test runs report:")
-        terminalreporter.line(f"  → {test_runs_url}")
-
-
-def _get_base_url(dd_site, dd_subdomain):
-    # Based on <https://github.com/DataDog/datadog-ci/blob/v3.7.0/src/helpers/app.ts>.
-    subdomain = dd_subdomain or DEFAULT_DATADOG_SUBDOMAIN
-    dd_site_parts = dd_site.split(".")
-    if len(dd_site_parts) == 3:
-        if subdomain == DEFAULT_DATADOG_SUBDOMAIN:
-            return f"https://{dd_site}"
-        else:
-            return f"https://{subdomain}.{dd_site_parts[1]}.{dd_site_parts[2]}"
-    else:
-        return f"https://{subdomain}.{dd_site}"
-
-
-def _build_test_commit_redirect_url(base_url, ci_tags, service, env):
-    params = {
-        "repo_url": ci_tags.get(GitTag.REPOSITORY_URL),
-        "branch": ci_tags.get(GitTag.BRANCH),
-        "commit_sha": ci_tags.get(GitTag.COMMIT_SHA),
-        "service": service,
-    }
-    if any(v is None for v in params.values()):
-        return None
-
-    url_format = "/ci/redirect/tests/{repo_url}/-/{service}/-/{branch}/-/{commit_sha}"
-    url = base_url + url_format.format(**{k: quote(v, safe="") for k, v in params.items()})
-    if env:
-        url += f"?env={env}".format(env=quote(env, safe=""))
-
-    return url
-
-
-def _quote_for_query(text):
-    if SAFE_FOR_QUERY.match(text):
-        return text
-
-    escaped_text = text.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped_text}"'
-
-
-def _build_test_runs_url(base_url, ci_tags):
-    ci_job_name = ci_tags.get(CITag.JOB_NAME)
-    ci_pipeline_id = ci_tags.get(CITag.PIPELINE_ID)
-
-    if not (ci_job_name and ci_pipeline_id):
-        return None
-
-    query = f"@ci.job.name:{_quote_for_query(ci_job_name)} @ci.pipeline.id:{_quote_for_query(ci_pipeline_id)}"
-
-    url_format = "/ci/test-runs?query={query}&index=citest"
-    url = base_url + url_format.format(query=quote(query, safe=""))
-    return url
+    from _ddtrace_testing.internal.pytest.report_links import SAFE_FOR_QUERY as SAFE_FOR_QUERY  # noqa: F401
+    from _ddtrace_testing.internal.pytest.report_links import (
+        _build_test_commit_redirect_url as _build_test_commit_redirect_url,
+    )  # noqa: F401
+    from _ddtrace_testing.internal.pytest.report_links import _build_test_runs_url as _build_test_runs_url  # noqa: F401
+    from _ddtrace_testing.internal.pytest.report_links import _get_base_url as _get_base_url  # noqa: F401
+    from _ddtrace_testing.internal.pytest.report_links import _quote_for_query as _quote_for_query  # noqa: F401
+    from _ddtrace_testing.internal.pytest.report_links import (
+        print_test_report_links as print_test_report_links,  # noqa: F401
+    )
+else:
+    sys.modules[__name__] = import_module("_ddtrace_testing.internal.pytest.report_links")

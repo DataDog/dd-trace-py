@@ -1,102 +1,29 @@
-import platform
+"""Bridge: this module *is* ``_ddtrace_internal.telemetry.data``, from the extracted ``ddtrace-internal`` package.
+
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
+
+from importlib import import_module
 import sys
-import sysconfig
-
-from ddtrace.internal import process_tags
-from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
-from ddtrace.internal.container import get_container_info
-from ddtrace.internal.telemetry.inputs import get_library
-from ddtrace.internal.utils.cache import cached
-from ddtrace.internal.utils.cache import callonce
-
-from ..hostname import get_hostname
+from typing import TYPE_CHECKING
 
 
-def _format_version_info(vi: "sys._version_info") -> str:
-    """Converts sys.version_info into a string with the format x.x.x"""
-    return "%d.%d.%d" % (vi.major, vi.minor, vi.micro)
-
-
-def _get_container_id() -> str:
-    """Get ID from docker container"""
-    container_info = get_container_info()
-    if container_info:
-        return container_info.container_id or ""
-    return ""
-
-
-def _get_os_version() -> str:
-    """Returns the os version for applications running on Mac or Windows 32-bit"""
-    try:
-        mver, _, _ = platform.mac_ver()
-        if mver:
-            return mver
-
-        _, wver, _, _ = platform.win32_ver()
-        if wver:
-            return wver
-    except OSError:
-        # We were unable to lookup the proper version
-        pass
-
-    return ""
-
-
-@cached()
-def _get_application(key: tuple[str, str, str]) -> dict:
-    """
-    This helper packs and unpacks get_application arguments to support caching.
-    Cached() annotation only supports functions with one argument
-    """
-    service, version, env = key
-
-    application = {
-        "service_name": service or DEFAULT_SERVICE_NAME,  # mandatory field, can not be empty
-        "service_version": version or "",
-        "env": env or "",
-        "language_name": "python",
-        "language_version": _format_version_info(sys.version_info),
-        "tracer_version": get_library().version,
-        "runtime_name": platform.python_implementation(),
-        "runtime_version": _format_version_info(sys.implementation.version),
-    }
-
-    if p_tags := process_tags.process_tags:
-        application["process_tags"] = p_tags
-
-    return application
-
-
-def get_application(service: str, version: str, env: str) -> dict:
-    """Creates a dictionary to store application data using ddtrace configurations and the System-Specific module"""
-    # We cache the application dict to reduce overhead since service, version, or env configurations
-    # can change during runtime
-    return _get_application((service, version, env))
-
-
-@callonce
-def get_host_info() -> dict:
-    """Creates a dictionary to store host data using the platform module."""
-    return {
-        "os": platform.system(),
-        "hostname": get_hostname(),
-        "os_version": _get_os_version(),
-        "architecture": platform.machine(),
-        "kernel_name": platform.system(),
-        "kernel_release": platform.release(),
-        "kernel_version": platform.version(),
-        "container_id": _get_container_id(),
-    }
-
-
-def _get_sysconfig_var(key: str) -> str:
-    return sysconfig.get_config_var(key) or ""
-
-
-def get_python_config_vars() -> list[tuple[str, str, str]]:
-    # DEV: Use "unknown" since these aren't user or dd defined values
-    return [
-        ("python_soabi", _get_sysconfig_var("SOABI"), "unknown"),
-        ("python_host_gnu_type", _get_sysconfig_var("HOST_GNU_TYPE"), "unknown"),
-        ("python_build_gnu_type", _get_sysconfig_var("BUILD_GNU_TYPE"), "unknown"),
-    ]
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_internal import process_tags as process_tags  # noqa: F401
+    from _ddtrace_internal.constants import DEFAULT_SERVICE_NAME as DEFAULT_SERVICE_NAME  # noqa: F401
+    from _ddtrace_internal.container import get_container_info as get_container_info  # noqa: F401
+    from _ddtrace_internal.hostname import get_hostname as get_hostname  # noqa: F401
+    from _ddtrace_internal.telemetry.data import _format_version_info as _format_version_info  # noqa: F401
+    from _ddtrace_internal.telemetry.data import _get_application as _get_application  # noqa: F401
+    from _ddtrace_internal.telemetry.data import _get_container_id as _get_container_id  # noqa: F401
+    from _ddtrace_internal.telemetry.data import _get_os_version as _get_os_version  # noqa: F401
+    from _ddtrace_internal.telemetry.data import _get_sysconfig_var as _get_sysconfig_var  # noqa: F401
+    from _ddtrace_internal.telemetry.data import get_application as get_application  # noqa: F401
+    from _ddtrace_internal.telemetry.data import get_host_info as get_host_info  # noqa: F401
+    from _ddtrace_internal.telemetry.data import get_python_config_vars as get_python_config_vars  # noqa: F401
+    from _ddtrace_internal.telemetry.inputs import get_library as get_library  # noqa: F401
+    from _ddtrace_internal.utils.cache import cached as cached  # noqa: F401
+    from _ddtrace_internal.utils.cache import callonce as callonce  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.telemetry.data")

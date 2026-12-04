@@ -1,40 +1,15 @@
-from typing import Any
+"""Bridge: this module *is* ``_ddtrace_internal.utils.attrdict``, from the extracted ``ddtrace-internal`` package.
+
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
+
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-class AttrDict(dict[str, Any]):
-    """
-    dict implementation that allows for item attribute access
-
-
-    Example::
-
-       data = AttrDict()
-       data['key'] = 'value'
-       print(data['key'])
-
-       data.key = 'new-value'
-       print(data.key)
-
-       # Convert an existing `dict`
-       data = AttrDict(dict(key='value'))
-       print(data.key)
-    """
-
-    def __getattr__(self, key: str) -> Any:
-        if key in self:
-            return self[key]
-        return object.__getattribute__(self, key)
-
-    def __setattr__(self, key: str, value: Any) -> None:
-        # 1) Ensure if the key exists from a dict key we always prefer that
-        # 2) If we do not have an existing key but we do have an attr, set that
-        # 3) No existing key or attr exists, so set a key
-        if key in self:
-            # Update any existing key
-            self[key] = value
-        elif hasattr(self, key):
-            # Allow overwriting an existing attribute, e.g. `self.global_config = dict()`
-            object.__setattr__(self, key, value)
-        else:
-            # Set a new key
-            self[key] = value
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_internal.utils.attrdict import AttrDict as AttrDict  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.utils.attrdict")

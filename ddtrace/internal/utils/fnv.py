@@ -1,31 +1,19 @@
+"""Bridge: this module *is* ``_ddtrace_internal.utils.fnv``, from the extracted ``ddtrace-internal`` package.
+
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
 """
-Implementation of Fowler/Noll/Vo hash algorithm in pure Python.
-See http://isthe.com/chongo/tech/comp/fnv/
-"""
 
-FNV_64_PRIME = 0x100000001B3
-FNV1_64_INIT = 0xCBF29CE484222325
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-def _get_byte(c: int) -> int:
-    return c
-
-
-def fnv(data, hval_init, fnv_prime, fnv_size):
-    # type: (bytes, int, int, int) -> int
-    """
-    Core FNV hash algorithm used in FNV0 and FNV1.
-    """
-    hval = hval_init
-    for byte in data:
-        hval = (hval * fnv_prime) % fnv_size
-        hval = hval ^ _get_byte(byte)
-    return hval
-
-
-def fnv1_64(data):
-    # type: (bytes) -> int
-    """
-    Returns the 64 bit FNV-1 hash value for the given data.
-    """
-    return fnv(data, FNV1_64_INIT, FNV_64_PRIME, 2**64)
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_internal.utils.fnv import FNV1_64_INIT as FNV1_64_INIT  # noqa: F401
+    from _ddtrace_internal.utils.fnv import FNV_64_PRIME as FNV_64_PRIME  # noqa: F401
+    from _ddtrace_internal.utils.fnv import _get_byte as _get_byte  # noqa: F401
+    from _ddtrace_internal.utils.fnv import fnv as fnv  # noqa: F401
+    from _ddtrace_internal.utils.fnv import fnv1_64 as fnv1_64  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.utils.fnv")

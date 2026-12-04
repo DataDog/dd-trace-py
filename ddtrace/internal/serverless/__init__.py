@@ -1,43 +1,26 @@
-from os import path
+"""Bridge: this module *is* ``_ddtrace_internal.serverless``, from the extracted ``ddtrace-internal`` package.
 
-from ddtrace.internal.settings import env
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
 
-
-# Fixed platform request details for the AWS Lambda MicroVM /run lifecycle hook.
-MICROVM_RUN_HOOK_METHOD = "POST"
-MICROVM_RUN_HOOK_PATH = "/aws/lambda-microvms/runtime/v1/run"
-
-
-def in_aws_lambda() -> bool:
-    """Returns whether the environment is an AWS Lambda.
-    This is accomplished by checking if the AWS_LAMBDA_FUNCTION_NAME environment
-    variable is defined.
-    """
-    return bool(env.get("AWS_LAMBDA_FUNCTION_NAME", False))
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-def has_aws_lambda_agent_extension() -> bool:
-    """Returns whether the environment has the AWS Lambda Datadog Agent
-    extension available.
-    """
-    return path.exists("/opt/extensions/datadog-agent")
+if TYPE_CHECKING:  # pragma: no cover
+    from os import path as path  # noqa: F401
 
-
-def in_gcp_function() -> bool:
-    """Returns whether the environment is a GCP Function.
-    This is accomplished by checking for the presence of one of two pairs of environment variables,
-    with one pair being set by deprecated GCP Function runtimes, and the other set by newer runtimes.
-    """
-    is_deprecated_gcp_function = env.get("FUNCTION_NAME", "") != "" and env.get("GCP_PROJECT", "") != ""
-    is_newer_gcp_function = env.get("K_SERVICE", "") != "" and env.get("FUNCTION_TARGET", "") != ""
-    return is_deprecated_gcp_function or is_newer_gcp_function
-
-
-def in_azure_function() -> bool:
-    """Returns whether the environment is an Azure Function."""
-    return env.get("FUNCTIONS_WORKER_RUNTIME", "") != "" and env.get("FUNCTIONS_EXTENSION_VERSION", "") != ""
-
-
-def in_aws_lambda_microvm() -> bool:
-    """Returns whether the environment is an AWS Lambda MicroVM."""
-    return bool(env.get("AWS_LAMBDA_MICROVM_IMAGE_ARN", "").strip())
+    from _ddtrace_internal.serverless import MICROVM_RUN_HOOK_METHOD as MICROVM_RUN_HOOK_METHOD  # noqa: F401
+    from _ddtrace_internal.serverless import MICROVM_RUN_HOOK_PATH as MICROVM_RUN_HOOK_PATH  # noqa: F401
+    from _ddtrace_internal.serverless import (
+        has_aws_lambda_agent_extension as has_aws_lambda_agent_extension,  # noqa: F401
+    )
+    from _ddtrace_internal.serverless import in_aws_lambda as in_aws_lambda  # noqa: F401
+    from _ddtrace_internal.serverless import in_aws_lambda_microvm as in_aws_lambda_microvm  # noqa: F401
+    from _ddtrace_internal.serverless import in_azure_function as in_azure_function  # noqa: F401
+    from _ddtrace_internal.serverless import in_gcp_function as in_gcp_function  # noqa: F401
+    from _ddtrace_internal.settings import env as env  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.serverless")

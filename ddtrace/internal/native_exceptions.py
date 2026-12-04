@@ -1,21 +1,16 @@
-"""Python helpers for errors raised by the native extension.
+"""Bridge: this module *is* ``_ddtrace_internal.native_exceptions``, from the extracted ``ddtrace-internal`` package.
 
-Plain Python, so it lives outside ``ddtrace/internal/native/``, which holds only compiled code and moves to the
-ddtrace-native package as is.
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
 """
 
-
-def is_panic_exception(exc: BaseException) -> bool:
-    """Check whether exc is a pyo3_runtime.PanicException raised by a Rust panic."""
-    cls = type(exc)
-    return cls.__module__ == "pyo3_runtime" and cls.__name__ == "PanicException"
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-def is_recoverable_error(exc: BaseException) -> bool:
-    """Check whether exc is an Exception or a Rust panic.
-
-    A panic is a BaseException, so `except Exception` lets it through. Code that must
-    survive errors from native calls, such as a background thread loop, catches both
-    and re-raises anything else (SystemExit, KeyboardInterrupt, ...).
-    """
-    return isinstance(exc, Exception) or is_panic_exception(exc)
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_internal.native_exceptions import is_panic_exception as is_panic_exception  # noqa: F401
+    from _ddtrace_internal.native_exceptions import is_recoverable_error as is_recoverable_error  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.native_exceptions")

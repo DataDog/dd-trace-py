@@ -52,6 +52,11 @@ _FEATURE_GATE_MODULES: tuple[str, ...] = (
 
 _REPO_ROOT: Path = Path(__file__).resolve().parents[2]
 _COVERAGE_PREFIX: str = "ddtrace/internal/coverage/"
+# Modules whose implementation moved to ddtrace-internal; the ddtrace paths are bridges.
+_INTERNAL_PACKAGE_MODULES: dict[str, str] = {
+    "ddtrace/internal/wrapping/asyncs.py": "wrapping/asyncs.py",
+    "ddtrace/internal/wrapping/generators.py": "wrapping/generators.py",
+}
 _REQUIRES_PYTHON_UPPER: re.Pattern[str] = re.compile(
     r'^requires-python\s*=\s*"[^"]*<(\d+)\.(\d+)"',
     re.MULTILINE,
@@ -62,6 +67,8 @@ def _ddtrace_source(path: str) -> str:
     if path.startswith(_COVERAGE_PREFIX):
         # The coverage implementation lives in the ddtrace-coverage package; ddtrace.internal.coverage only bridges.
         return resources.files("_ddtrace_coverage").joinpath(path.removeprefix(_COVERAGE_PREFIX)).read_text()
+    if path in _INTERNAL_PACKAGE_MODULES:
+        return resources.files("_ddtrace_internal").joinpath(_INTERNAL_PACKAGE_MODULES[path]).read_text()
     return resources.files("ddtrace").joinpath(path.removeprefix("ddtrace/")).read_text()
 
 

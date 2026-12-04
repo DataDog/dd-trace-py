@@ -1,34 +1,17 @@
-import logging
-import os
-import re
-from typing import Any
-from typing import Protocol
-from typing import Union
+"""Bridge: this module *is* ``_ddtrace_internal.telemetry.logging``, from the extracted ``ddtrace-internal`` package.
+
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
+
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-# The lookbehind keeps sub() linear on long whitespace runs; the output is unchanged.
-_SKIPPED_SUFFIX = re.compile(r"(?<!\s)\s*\[\d+ skipped\]$")
-
-
-# Structurally typed to avoid importing TelemetryWriter, which would create a
-# circular import (writer imports DDTelemetryErrorHandler from this module).
-class _TelemetryErrorWriter(Protocol):
-    def add_error_log(self, msg: str, exc: Union[BaseException, tuple[Any, ...], None]) -> None: ...
-
-
-class DDTelemetryErrorHandler(logging.Handler):
-    CWD = os.getcwd()
-
-    def __init__(self, telemetry_writer: _TelemetryErrorWriter) -> None:
-        self.telemetry_writer = telemetry_writer
-        super().__init__()
-
-    def emit(self, record: logging.LogRecord) -> None:
-        """This function will:
-        - Log all records with a level of ERROR or higher with telemetry
-        """
-        if record.levelno >= logging.ERROR:
-            if getattr(record, "send_to_telemetry", None) in (None, True):
-                # we do not want to send the [x skipped] part to telemetry
-                msg = _SKIPPED_SUFFIX.sub("", record.msg)
-                self.telemetry_writer.add_error_log(msg, record.exc_info)
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_internal.telemetry.logging import _SKIPPED_SUFFIX as _SKIPPED_SUFFIX  # noqa: F401
+    from _ddtrace_internal.telemetry.logging import DDTelemetryErrorHandler as DDTelemetryErrorHandler  # noqa: F401
+    from _ddtrace_internal.telemetry.logging import _TelemetryErrorWriter as _TelemetryErrorWriter  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.telemetry.logging")

@@ -1,52 +1,21 @@
-from enum import Enum
-from typing import Optional
+"""Bridge: this module *is* ``_ddtrace_internal.telemetry.constants``.
+
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
+
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-# Tag list form accepted by the telemetry metric helpers: ``((k, v), ...)`` or ``None``.
-MetricTagType = Optional[tuple[tuple[str, str], ...]]
+if TYPE_CHECKING:  # pragma: no cover
+    from enum import Enum as Enum  # noqa: F401
 
-
-class TELEMETRY_NAMESPACE(Enum):
-    # ``Enum.__hash__`` is a Python-level ``hash(self._name_)``, and every recorded metric hashes
-    # its namespace as part of the metric-context cache key. Members are singletons, so identity
-    # hashing super fast.
-    __hash__ = object.__hash__
-
-    TRACERS = "tracers"
-    APPSEC = "appsec"
-    IAST = "iast"
-    CIVISIBILITY = "civisibility"
-    MLOBS = "mlobs"
-    AI_GUARD = "ai_guard"
-    DD_TRACE_API = "ddtraceapi"
-    PROFILER = "profilers"
-    DEBUGGER = "debugger"
-
-
-class TELEMETRY_EVENT_TYPE(Enum):
-    STARTED = "app-started"
-    SHUTDOWN = "app-closing"
-    HEARTBEAT = "app-heartbeat"
-    EXTENDED_HEARTBEAT = "app-extended-heartbeat"
-    DEPENDENCIES_LOADED = "app-dependencies-loaded"
-    PRODUCT_CHANGE = "app-product-change"
-    INTEGRATIONS_CHANGE = "app-integrations-change"
-    ENDPOINTS = "app-endpoints"
-    CLIENT_CONFIGURATION_CHANGE = "app-client-configuration-change"
-    LOGS = "logs"
-    METRICS = "generate-metrics"
-    DISTRIBUTIONS = "distributions"
-    MESSAGE_BATCH = "message-batch"
-
-
-class TELEMETRY_LOG_LEVEL(Enum):
-    DEBUG = "DEBUG"
-    WARNING = "WARN"
-    ERROR = "ERROR"
-
-
-class TELEMETRY_APM_PRODUCT(str, Enum):
-    LLMOBS = "mlobs"
-    DYNAMIC_INSTRUMENTATION = "dynamic_instrumentation"
-    PROFILER = "profiler"
-    APPSEC = "appsec"
+    from _ddtrace_internal.telemetry.constants import TELEMETRY_APM_PRODUCT as TELEMETRY_APM_PRODUCT  # noqa: F401
+    from _ddtrace_internal.telemetry.constants import TELEMETRY_EVENT_TYPE as TELEMETRY_EVENT_TYPE  # noqa: F401
+    from _ddtrace_internal.telemetry.constants import TELEMETRY_LOG_LEVEL as TELEMETRY_LOG_LEVEL  # noqa: F401
+    from _ddtrace_internal.telemetry.constants import TELEMETRY_NAMESPACE as TELEMETRY_NAMESPACE  # noqa: F401
+    from _ddtrace_internal.telemetry.constants import MetricTagType as MetricTagType  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.telemetry.constants")

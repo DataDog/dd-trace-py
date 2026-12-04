@@ -1,19 +1,15 @@
-import pytest
+"""Bridge: this module *is* ``_ddtrace_testing.internal.pytest.hookspecs``.
+
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
+
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-class TestOptHooks:
-    """
-    Custom hooks that can be implemented to override the module, suite, and test names reported by Test Optimization.
-    """
-
-    @pytest.hookspec(firstresult=True)
-    def pytest_ddtrace_get_item_module_name(self, item: pytest.Item) -> str:  # type: ignore[empty-body]
-        """Returns the module name to use when reporting Test Optimization results. Should be unique for each module."""
-
-    @pytest.hookspec(firstresult=True)
-    def pytest_ddtrace_get_item_suite_name(self, item: pytest.Item) -> str:  # type: ignore[empty-body]
-        """Returns the suite name to use when reporting Test Optimization results. Should be unique for each suite."""
-
-    @pytest.hookspec(firstresult=True)
-    def pytest_ddtrace_get_item_test_name(self, item: pytest.Item) -> str:  # type: ignore[empty-body]
-        """Returns the test name to use when reporting Test Optimization results. Should be unique for each test."""
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_testing.internal.pytest.hookspecs import TestOptHooks as TestOptHooks  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_testing.internal.pytest.hookspecs")

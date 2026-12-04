@@ -1,28 +1,18 @@
+"""Bridge: this module *is* ``_ddtrace_internal.settings._telemetry``.
+
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
+
+from importlib import import_module
 import sys
-import typing as t
-
-from ddtrace.internal.settings._core import DDConfig
-from ddtrace.internal.settings._inferred_base_service import detect_service
+from typing import TYPE_CHECKING
 
 
-class TelemetryConfig(DDConfig):
-    __prefix__ = "dd"
-
-    ENV = DDConfig.v(str, "env", default="")
-    SERVICE = DDConfig.v(str, "service", default=detect_service(sys.argv) or "unnamed-python-service")
-    VERSION = DDConfig.v(str, "version", default="")
-    DEBUG = DDConfig.v(bool, "internal.telemetry.debug.enabled", default=False)
-    HEARTBEAT_INTERVAL = DDConfig.v(float, "telemetry.heartbeat_interval", default=60.0)
-    TELEMETRY_ENABLED = DDConfig.v(bool, "instrumentation_telemetry.enabled", default=True)
-    DEPENDENCY_COLLECTION = DDConfig.v(bool, "telemetry.dependency_collection.enabled", default=True)
-    INSTALL_ID = DDConfig.v(t.Optional[str], "instrumentation.install_id", default=None)
-    INSTALL_TYPE = DDConfig.v(t.Optional[str], "instrumentation.install_type", default=None)
-    INSTALL_TIME = DDConfig.v(t.Optional[str], "instrumentation.install_time", default=None)
-    LOG_COLLECTION_ENABLED = DDConfig.v(bool, "telemetry.log_collection.enabled", default=True)
-    # Interval should be fixed to 24 hours. The value should only be overridden in tests.
-    EXTENDED_HEARTBEAT_INTERVAL = DDConfig.v(
-        float, "telemetry.extended_heartbeat_interval", default=3600 * 24.0, private=True
-    )
-
-
-config = TelemetryConfig()
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_internal.settings._core import DDConfig as DDConfig  # noqa: F401
+    from _ddtrace_internal.settings._inferred_base_service import detect_service as detect_service  # noqa: F401
+    from _ddtrace_internal.settings._telemetry import TelemetryConfig as TelemetryConfig  # noqa: F401
+    from _ddtrace_internal.settings._telemetry import config as config  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_internal.settings._telemetry")

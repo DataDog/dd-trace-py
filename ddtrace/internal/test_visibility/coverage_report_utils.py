@@ -1,75 +1,33 @@
-"""Shared utilities for coverage report uploads across V2 and V3 plugins."""
+"""Bridge: this module *is* ``_ddtrace_testing.test_visibility.coverage_report_utils``.
 
-import logging
-import time
-import typing as t
+At runtime the module object is replaced by the package module, so there is a single copy of its
+state and tests may patch either path. The ``TYPE_CHECKING`` block only tells static tools what it exports.
+"""
 
-from ddtrace.internal.logger import logger_name
-from ddtrace.internal.settings import env
-from ddtrace.internal.utils.cache import cached
-
-
-# Use stdlib logging here, named with logger_name so it stays under the ddtrace logger once this module moves.
-log = logging.getLogger(logger_name(__name__))
-
-_CODE_COVERAGE_FLAGS_ENV_VAR = "DD_CODE_COVERAGE_FLAGS"
-_MAX_CODE_COVERAGE_FLAGS = 32
+from importlib import import_module
+import sys
+from typing import TYPE_CHECKING
 
 
-def _parse_code_coverage_flags(raw_flags: t.Optional[str]) -> tuple[str, ...]:
-    if not raw_flags:
-        return ()
-
-    flags = tuple(flag.strip() for flag in raw_flags.split(",") if flag.strip())
-    if len(flags) > _MAX_CODE_COVERAGE_FLAGS:
-        log.warning(
-            "Code coverage report flags will be omitted because %d flags were provided, exceeding the maximum of %d",
-            len(flags),
-            _MAX_CODE_COVERAGE_FLAGS,
-        )
-        return ()
-
-    return flags
-
-
-@cached(maxsize=1)
-def _get_code_coverage_flags() -> tuple[str, ...]:
-    return _parse_code_coverage_flags(env.get(_CODE_COVERAGE_FLAGS_ENV_VAR))
-
-
-def create_coverage_report_event(
-    coverage_format: str,
-    tags: t.Optional[dict[str, str]] = None,
-) -> dict[str, t.Any]:
-    """
-    Create the event JSON payload for coverage report upload.
-
-    This function is used by Pytest plugins V2 (CI Visibility), V3 (Testing)
-
-    Args:
-        coverage_format: The format of the coverage report (e.g., 'lcov', 'cobertura')
-        tags: Tags to include. Only git.*, ci.*, and pr.* prefixed tags are included in the event.
-
-    Returns:
-        Dictionary with event data ready for upload
-    """
-    event: dict[str, t.Any] = {
-        "type": "coverage_report",
-        "format": coverage_format,
-        "timestamp": int(time.time() * 1000),
-    }
-
-    flags = _get_code_coverage_flags()
-    if flags:
-        event["report.flags"] = list(flags)
-
-    # Add only git.*, ci.*, and pr.* tags.
-    if tags:
-        for key, value in tags.items():
-            if not value:
-                continue
-
-            if key.startswith(("git.", "ci.", "pr.")):
-                event[key] = value
-
-    return event
+if TYPE_CHECKING:  # pragma: no cover
+    from _ddtrace_internal.logger import logger_name as logger_name  # noqa: F401
+    from _ddtrace_internal.settings import env as env  # noqa: F401
+    from _ddtrace_internal.utils.cache import cached as cached  # noqa: F401
+    from _ddtrace_testing.test_visibility.coverage_report_utils import (
+        _CODE_COVERAGE_FLAGS_ENV_VAR as _CODE_COVERAGE_FLAGS_ENV_VAR,
+    )  # noqa: F401
+    from _ddtrace_testing.test_visibility.coverage_report_utils import (
+        _MAX_CODE_COVERAGE_FLAGS as _MAX_CODE_COVERAGE_FLAGS,
+    )  # noqa: F401
+    from _ddtrace_testing.test_visibility.coverage_report_utils import (
+        _get_code_coverage_flags as _get_code_coverage_flags,
+    )  # noqa: F401
+    from _ddtrace_testing.test_visibility.coverage_report_utils import (
+        _parse_code_coverage_flags as _parse_code_coverage_flags,
+    )  # noqa: F401
+    from _ddtrace_testing.test_visibility.coverage_report_utils import (
+        create_coverage_report_event as create_coverage_report_event,
+    )  # noqa: F401
+    from _ddtrace_testing.test_visibility.coverage_report_utils import log as log  # noqa: F401
+else:
+    sys.modules[__name__] = import_module("_ddtrace_testing.test_visibility.coverage_report_utils")
