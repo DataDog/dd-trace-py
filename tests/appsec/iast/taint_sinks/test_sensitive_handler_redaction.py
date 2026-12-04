@@ -1,6 +1,7 @@
 """Unit tests for SensitiveHandler: sensitive/tainted range overlap and the default value pattern."""
 
 import copy
+import json
 import time
 import tracemalloc
 
@@ -20,6 +21,7 @@ from ddtrace.appsec._iast.reporter import Location
 from ddtrace.appsec._iast.reporter import Source
 from ddtrace.appsec._iast.reporter import Vulnerability
 from ddtrace.internal.settings.asm import config as asm_config
+from tests.appsec.iast.taint_sinks._taint_sinks_utils import _taint_pyobject_multiranges
 
 
 def _make_source(name="param", value="tainted_value", origin="http.request.parameter"):
@@ -484,6 +486,126 @@ class TestRangeRedactionEdgeCases:
             assert "QX" not in plain and "MN" not in plain
             patterns.update(p["pattern"] for p in vuln["evidence"]["valueParts"] if "pattern" in p)
         assert patterns == {"ab", "cd"}
+
+    @pytest.mark.parametrize("reverse_order", [False, True])
+    @pytest.mark.parametrize(
+        "evidence_value,range_specs,expected_part_templates",
+        [
+            pytest.param(
+                "SELECT * FROM bluecrimson ORDER BY id",
+                [
+                    ("color", "blue", OriginType.PARAMETER, 14, 11),
+                    ("password", "crimson", OriginType.PARAMETER, 18, 7),
+                ],
+                [
+                    {"value": "SELECT * FROM "},
+                    {"value": "blue", "source": "color"},
+                    {"redacted": True, "source": "password", "pattern": "abcdefg"},
+                    {"value": " ORDER BY id"},
+                ],
+                id="overlapping-tail",
+            ),
+            pytest.param(
+                "SELECT * FROM crimsonblue ORDER BY id",
+                [
+                    ("color", "blue", OriginType.PARAMETER, 14, 11),
+                    ("password", "crimson", OriginType.PARAMETER, 14, 7),
+                ],
+                [
+                    {"value": "SELECT * FROM "},
+                    {"redacted": True, "source": "password", "pattern": "abcdefg"},
+                    {"value": "blue", "source": "color"},
+                    {"value": " ORDER BY id"},
+                ],
+                id="equal-start-overlap",
+            ),
+            pytest.param(
+                "SELECT 'amber' FROM bluecrimsonred ORDER BY amber",
+                [
+                    ("label", "amber", OriginType.PARAMETER, 8, 5),
+                    ("color", "bluered", OriginType.PARAMETER, 20, 14),
+                    ("password", "crimson", OriginType.PARAMETER, 24, 7),
+                    ("label", "amber", OriginType.PARAMETER, 44, 5),
+                ],
+                [
+                    {"value": "SELECT '"},
+                    {"redacted": True, "source": "label", "pattern": "abcde"},
+                    {"value": "' FROM "},
+                    {"value": "blue", "source": "color"},
+                    {"redacted": True, "source": "password", "pattern": "abcdefg"},
+                    {"value": "red", "source": "color"},
+                    {"value": " ORDER BY "},
+                    {"value": "amber", "source": "label"},
+                ],
+                id="containment-and-neutral-literal",
+            ),
+        ],
+    )
+    def test_reporter_serialization_overlapping_ordinary_and_sensitive_sources(
+        self, iast_context_defaults, evidence_value, range_specs, expected_part_templates, reverse_order
+    ):
+        ordered_specs = list(reversed(range_specs)) if reverse_order else list(range_specs)
+        tainted_evidence = _taint_pyobject_multiranges(evidence_value, ordered_specs)
+        overlap_vuln = Vulnerability(
+            type=VULN_SQL_INJECTION,
+            evidence=Evidence(value=tainted_evidence),
+            location=Location(path="overlap.py", line=1, spanId=1),
+        )
+        safe_theme = taint_pyobject(
+            pyobject="green", source_name="theme", source_value="green", source_origin=OriginType.PARAMETER
+        )
+        safe_vuln = Vulnerability(
+            type=VULN_SQL_INJECTION,
+            evidence=Evidence(value=add_aspect("SELECT * FROM ", add_aspect(safe_theme, " ORDER BY name"))),
+            location=Location(path="safe.py", line=2, spanId=1),
+        )
+
+        vulns = [safe_vuln, overlap_vuln] if reverse_order else [overlap_vuln, safe_vuln]
+        report = IastSpanReporter(vulnerabilities=set(vulns))
+        for vuln in vulns:
+            report.add_ranges_to_evidence_and_extract_sources(vuln)
+        report.vulnerabilities = vulns
+
+        result = report.build_and_scrub_value_parts()
+        serialized = report._to_str(result)
+        payload = json.loads(serialized)
+
+        assert "crimson" not in serialized
+        sources_by_name = {src["name"]: (idx, src) for idx, src in enumerate(payload["sources"])}
+        vulns_by_path = {v["location"]["path"]: v for v in payload["vulnerabilities"]}
+
+        pwd_idx, pwd_src = sources_by_name["password"]
+        assert pwd_src["redacted"] is True
+        assert pwd_src["pattern"] == "abcdefg"
+        assert "value" not in pwd_src
+
+        color_idx, color_src = sources_by_name["color"]
+        assert "redacted" not in color_src
+        expected_color_value = next(val for name, val, *_ in range_specs if name == "color")
+        assert color_src["value"] == expected_color_value
+
+        theme_idx, theme_src = sources_by_name["theme"]
+        assert "redacted" not in theme_src
+        assert theme_src["value"] == "green"
+
+        if "label" in sources_by_name:
+            _, label_src = sources_by_name["label"]
+            assert label_src["redacted"] is True
+            assert label_src["pattern"] == "abcde"
+            assert "value" not in label_src
+
+        expected_overlap_parts = [
+            {**part, "source": sources_by_name[part["source"]][0]} if "source" in part else part
+            for part in expected_part_templates
+        ]
+        assert vulns_by_path["overlap.py"]["evidence"]["valueParts"] == expected_overlap_parts
+        assert "value" not in vulns_by_path["overlap.py"]["evidence"]
+        assert vulns_by_path["safe.py"]["evidence"]["valueParts"] == [
+            {"value": "SELECT * FROM "},
+            {"value": "green", "source": theme_idx},
+            {"value": " ORDER BY name"},
+        ]
+        assert color_idx != pwd_idx
 
 
 _JWT = (
