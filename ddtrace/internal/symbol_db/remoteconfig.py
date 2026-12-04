@@ -24,22 +24,42 @@ shared_pid_file = SharedStringFile(f"{os.getppid()}-symdb-pids")
 MAX_CHILD_UPLOADERS = 1  # max one child
 
 
-def _is_alive(pid: str) -> bool:
-    if sys.platform == "win32":
-        # os.kill is not a liveness probe on Windows: signal 0 is CTRL_C_EVENT
-        # and any other value terminates the process. Keep every PID.
-        return True
+if sys.platform == "win32":
+    import _winapi
 
-    try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        # The process exists but belongs to another user.
+    _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    _STILL_ACTIVE = 259
+
+    def _is_alive(pid: str) -> bool:
+        # os.kill is not a liveness probe on Windows: signal 0 is CTRL_C_EVENT
+        # and any other value terminates the process.
+        try:
+            handle = _winapi.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        except PermissionError:
+            # The process exists but we are not allowed to query it.
+            return True
+        except (ValueError, OSError):
+            return False
+        try:
+            # An exited process can still be opened while something holds a
+            # handle to it, so check that it has not exited yet.
+            return _winapi.GetExitCodeProcess(handle) == _STILL_ACTIVE
+        finally:
+            _winapi.CloseHandle(handle)
+
+else:
+
+    def _is_alive(pid: str) -> bool:
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            # The process exists but belongs to another user.
+            return True
+        except (ValueError, OSError):
+            return False
         return True
-    except (ValueError, OSError):
-        return False
-    return True
 
 
 class SymbolDatabaseCallback(RCCallback):

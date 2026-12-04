@@ -583,6 +583,10 @@ class ScopeContext:
         self._timer: t.Optional[Timer] = None
         self._timer_lock = forksafe.RLock()
 
+        # Set once the uploader that owns this context is uninstalled. An
+        # import that was already being processed then must not add its scope.
+        self._closed = False
+
         # upload_id is stable for the lifetime of this process; all batches
         # uploaded by the process share it. A forked child gets a fresh
         # upload_id and batch counter via _reset_on_fork below.
@@ -650,6 +654,9 @@ class ScopeContext:
 
     def add_scope(self, scope: Scope) -> None:
         with self._scopes_lock:
+            if self._closed:
+                return
+
             # Flush the scopes if we reached the size limit.
             if (n := len(self._scopes)) >= self.__scope_limit__:
                 log.debug("[PID %d] SymDB: Flushing batch of %d module scopes due to size limit", os.getpid(), n)
@@ -660,6 +667,18 @@ class ScopeContext:
 
             # Set the timer to upload after a short delay.
             self._set_timer()
+
+    def close(self) -> None:
+        """Discard the pending batch and drop every scope added from now on."""
+        with self._scopes_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self._scopes.clear()
+
+        # The fork hook is the last reference to this context once its uploader
+        # is gone, so every install/uninstall cycle would leave one behind.
+        forksafe.unregister(self._reset_on_fork)
 
     def to_json(self) -> dict[str, t.Any]:
         with self._scopes_lock:
@@ -820,12 +839,14 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
             log.debug("[PID %d] SymDB: Reached file limit of %d", os.getpid(), self.__file_number_limit__)
             return
 
-        # Mark the module as seen so that update() does not collect it again.
-        self._seen_modules.add(module.__name__)
-
         if not is_module_included(module):
             log.debug("[PID %d] SymDB: Excluding imported module %s from symbol database", os.getpid(), module.__name__)
             return
+
+        # Mark the module as seen so that update() does not collect it again.
+        # Excluded modules are not recorded: update() skips them anyway, and an
+        # application that keeps creating modules would grow the set forever.
+        self._seen_modules.add(module.__name__)
 
         if (scope := Scope.from_module(module)) is not None:
             self._context.add_scope(scope)
@@ -854,9 +875,9 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
     def uninstall(cls) -> None:
         instance = t.cast(t.Optional[SymbolDatabaseUploader], cls._instance)
         if instance is not None:
-            # Discard the pending batch, otherwise the batch timer would still
-            # upload it after the uploader has been disabled.
-            with instance._context._scopes_lock:
-                instance._context._scopes.clear()
+            # Otherwise the batch timer would still upload the pending batch,
+            # and any scope added by an import in progress, after the uploader
+            # has been disabled.
+            instance._context.close()
 
         super().uninstall()

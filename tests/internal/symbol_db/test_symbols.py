@@ -781,7 +781,7 @@ def test_symbols_fork_sibling_workers_installs_at_most_twice():
 
 @pytest.mark.subprocess(run_module=True, err=None)
 def test_symbols_spawn_uploads():
-    def spawn_target(results):
+    def spawn_target(results, done):
         from ddtrace.internal.remoteconfig import ConfigMetadata
         from ddtrace.internal.remoteconfig import Payload
         from ddtrace.internal.symbol_db.remoteconfig import _rc_callback
@@ -793,6 +793,10 @@ def test_symbols_spawn_uploads():
         _rc_callback(rc_data)
         results.append(SymbolDatabaseUploader.is_installed())
 
+        # The slot of a process that has exited is free again, so stay alive
+        # until every process has decided.
+        done.wait(timeout=30)
+
     if __name__ == "__main__":
         import multiprocessing
 
@@ -802,12 +806,20 @@ def test_symbols_spawn_uploads():
         mc_context = multiprocessing.get_context("spawn")
         manager = multiprocessing.Manager()
         returns = manager.list()
+        done = manager.Event()
         jobs = []
 
         for _ in range(10):
-            p = mc_context.Process(target=spawn_target, args=(returns,))
+            p = mc_context.Process(target=spawn_target, args=(returns, done))
             p.start()
             jobs.append(p)
+
+        import time
+
+        deadline = time.monotonic() + 30
+        while len(returns) < len(jobs) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        done.set()
 
         for p in jobs:
             p.join()
@@ -1164,3 +1176,56 @@ def test_symbols_parent_keeps_uploader_slot_after_first_child():
         _, status = os.waitpid(child, 0)
 
     assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child exited with status {status}"
+
+
+def test_scope_context_close_drops_later_scopes():
+    """A scope added after the context is closed, e.g. by an import that was
+    in progress when the uploader was uninstalled, must not be uploaded.
+    """
+    context = ScopeContext()
+    context.close()
+
+    context.add_scope(
+        Scope(
+            scope_type=ScopeType.MODULE,
+            name="late",
+            source_file=__file__,
+            start_line=0,
+            end_line=0,
+            symbols=[],
+            scopes=[],
+        )
+    )
+
+    assert context._scopes == []
+    assert context._timer is None
+
+
+def test_symbols_is_alive():
+    from ddtrace.internal.symbol_db.remoteconfig import _is_alive
+
+    assert _is_alive(str(os.getpid()))
+
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    process.wait()
+    assert not _is_alive(str(process.pid))
+
+    assert not _is_alive("not-a-pid")
+
+
+def test_scope_context_close_releases_fork_hook():
+    """Closing a context unregisters its fork hook, which would otherwise keep
+    every uninstalled context alive.
+    """
+    import gc
+    import weakref
+
+    context = ScopeContext()
+    ref = weakref.ref(context)
+
+    context.close()
+    context.close()  # idempotent
+    del context
+    gc.collect()
+
+    assert ref() is None
