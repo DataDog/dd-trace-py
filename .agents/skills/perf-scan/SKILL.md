@@ -202,7 +202,19 @@ git merge-base --is-ancestor <fix-sha> HEAD; echo $?   # 1: the fix is not in th
 Read the PR diff before you decide. A PR that touches the same function can
 leave the mechanism alone.
 
-### Step 7: Rank, report, and log
+### Step 7: Hypothesize and verify the fix, capped
+
+For each confirmed finding that is new or partly covered, propose the fix
+from the remedy in [remedies.md](../perf-review/references/remedies.md).
+Then verify, in order: the tests covering the change pass, the mechanism
+is gone, and the behavior is preserved. Measure per the rule: an existing
+scenario goes through `run-benchmarks`; an effect large enough to sample
+goes through a before and after `profile` compare; a fix that needs a
+durable gate goes to `create-microbenchmark`. At most 2 or 3 attempts.
+A fix that does not verify goes to the log with its reason, not to a
+fourth try.
+
+### Step 8: Rank, report, resolve, and log
 
 Rank confirmed findings by severity, then confidence
 (flag-with-confidence first), then multiplier. Report in perf-review's
@@ -226,6 +238,10 @@ show which hits the seeds produced and why each one fell away.
 If nothing passes the confidence bar, say so: "No high-confidence
 instances of <check ID>. Here is what I searched and cleared." A clean scan
 is a valid result, and its log entry still records the seeds.
+
+**Resolve verified fixes into draft PRs.** When a fix verifies in Step 7,
+open a draft PR with `gh pr create --draft` and link it in the finding.
+Everything else stays in the log.
 
 **Then append the log entry.** 
 Write-back is a proposal, never a silent edit. The skill appends what it

@@ -53,8 +53,9 @@ restate its options. Macrobenchmarks are out of scope.
 
 Read [references/benchmark-design.md](references/benchmark-design.md)
 before the first scenario in a session: the three qualities, the
-verification checklist, annotated scenario shapes, and the backlog of known
-gaps. If the finding names a backlog item, start from its entry.
+verification checklist (A to C), and the CoV measurement. Setup
+correctness (D) lives in
+[references/setup-correctness.md](references/setup-correctness.md).
 
 ## Find the nearest scenario
 
@@ -78,8 +79,9 @@ mechanism. Say which you chose and why, or why none fits.
 
 ## Write the configs and the scenario
 
-Follow the annotated shapes in
-[references/benchmark-design.md](references/benchmark-design.md#scenario-shapes).
+Imitate the nearest existing scenario's shape. For the general shape,
+see the internal Benchmarking Checklists (APMINT space) and
+[references/benchmark-design.md](references/benchmark-design.md).
 
 - **New configs on an existing scenario.** Add each field to the defaults
   block with a neutral value, so existing configs keep their behavior. Add

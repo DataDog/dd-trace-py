@@ -11,10 +11,13 @@ Contents:
    trustworthy.
 2. [Verification checklist](#verification-checklist): the ordered
    checklist to run on each scenario before you call it done.
-3. [Scenario shapes](#scenario-shapes): annotated templates of
-   `config.yaml`, `scenario.py`, the SLO entry, and the suitespec entry.
-4. [Backlog](#backlog): known gaps from our findings, each with the
-   mechanism to isolate.
+3. [Measuring CoV](#measuring-cov): the repetition run and the spread
+   formula.
+
+For scenario shapes, imitate the nearest existing scenario under
+`benchmarks/`; the internal Benchmarking Checklists (APMINT space) cover
+the general shape. Setup correctness (CI wiring) lives in
+[setup-correctness.md](setup-correctness.md).
 
 ## The three qualities
 
@@ -91,6 +94,9 @@ The environment does not change the result.
   which tweaks it uses and why.
 
 ## Verification checklist
+
+Items A to C live here. Item D, setup correctness, lives in
+[setup-correctness.md](setup-correctness.md).
 
 Run this checklist on every new scenario and on every new config. Run the
 items in order: a representativeness failure makes the repeatability numbers
@@ -218,250 +224,3 @@ executable path. The benchmark container uses fixed venv paths, so runs of
 the same side merge. Do not merge a baseline file into a candidate file. Then
 compare the merged baseline with the merged candidate:
 `pyperf compare_to merged-baseline.json merged-candidate.json`.
-
-## Scenario shapes
-
-A microbenchmark scenario has three files under `benchmarks/<name>/`, plus
-one SLO entry and, for a new scenario, one suitespec entry. The templates
-below are drawn from
-[http_propagation_inject](../../../../benchmarks/http_propagation_inject/)
-and from PR #22231, which added the `with_baggage_*` configs to it (open at
-the time of writing). Read
-[encoder](../../../../benchmarks/encoder/) for a second shape: data built
-in a `utils.py` helper with a fixed seed.
-
-### config.yaml
-
-The first config defines the defaults with a YAML anchor. Every other
-config merges the defaults and overrides only what it changes. To add a
-config, add new fields to the defaults block with a neutral value (one that
-keeps the existing configs' behavior), then add the new configs at the end.
-
-```yaml
-ids_only: &defaults          # first config, and the anchor for the defaults
-  sampling_priority: ""      # one key per field of the scenario class
-  dd_origin: ""
-  meta: ""
-  baggage_items: 0           # added by #22231: neutral value, existing configs unchanged
-  baggage_unsafe_values: 0
-
-with_sampling_priority:      # an existing config: merge the defaults, override one field
-  <<: *defaults
-  sampling_priority: "1"
-
-with_baggage_5_safe:         # added configs go at the end, named for what they vary
-  <<: *defaults
-  sampling_priority: "1"
-  baggage_items: 5
-
-with_baggage_20_half_unsafe_values:  # the slow path of the fix gets its own config
-  <<: *defaults
-  sampling_priority: "1"
-  baggage_items: 20
-  baggage_unsafe_values: 10
-```
-
-Config names become part of the SLO name, so keep them stable. Renaming a
-config drops its history.
-
-### scenario.py
-
-The class inherits `bm.Scenario`. Its annotated fields are the config keys;
-`bm` turns them into command-line options. `run()` does setup, then yields
-one function that runs `loops` iterations. Only that function is timed.
-
-```python
-import json
-
-import bm
-
-from ddtrace._trace.context import Context
-from ddtrace.propagation import http
-
-
-class HTTPPropagationInject(bm.Scenario):  # SLO prefix: the lowercased class name
-    sampling_priority: str                 # one field per config key, with its type
-    dd_origin: str
-    meta: str
-    baggage_items: int                     # added by #22231
-    baggage_unsafe_values: int
-
-    def run(self):
-        # Setup: parse the config and build the input once, outside the timed loop.
-        sampling_priority = None
-        if self.sampling_priority != "":
-            sampling_priority = int(self.sampling_priority)
-        dd_origin = self.dd_origin or None
-
-        meta = None
-        if self.meta:
-            meta = json.loads(self.meta)
-
-        # Fixed, production-shaped input: safe keys, a controlled share of unsafe values.
-        baggage = {
-            f"user.key{i}": f"Acme Corp, Inc; \u00e9{i}" if i < self.baggage_unsafe_values else f"value-{i}-3_abc"
-            for i in range(self.baggage_items)
-        }
-
-        ctx = Context(
-            trace_id=8336172473188639332,
-            span_id=6804240797025004118,
-            sampling_priority=sampling_priority,
-            dd_origin=dd_origin,
-            meta=meta,
-            baggage=baggage,
-        )
-
-        def _(loops):
-            for _ in range(loops):
-                # The timed region: one customer operation per iteration.
-                http.HTTPPropagator.inject(ctx, {})
-
-        yield _
-```
-
-Shape rules:
-
-- `bm` freezes the setup heap with `gc.freeze()` before the timed region
-  (see [bm/_scenario.py](../../../../benchmarks/bm/_scenario.py)). Build all
-  input before the `yield` so the collector does not rescan it.
-- CI runs the scenario against the candidate wheel and the baseline wheel.
-  Import only symbols that exist in both, or guard the import with a
-  fallback, as
-  [appsec_iast_aspects/scenario.py](../../../../benchmarks/appsec_iast_aspects/scenario.py)
-  does.
-- Put extra dependencies in `requirements_scenario.txt`, pinned.
-- `bm` also writes a cProfile `.pstats` file per config from a separate
-  run of `cprofile_loops` loops (200 by default). Set the class attribute
-  `cprofile_loops: int = <n>` to change it, or to 0 to disable it, as
-  [span/scenario.py](../../../../benchmarks/span/scenario.py) does.
-
-### SLO entry
-
-Each config needs one entry in its owning team's file under
-`.gitlab/benchmarks/slos/`. The file name is the team slug, and
-`.github/CODEOWNERS` routes review to that team. Entries sit under the
-scenario's comment header, in alphabetical order. #22231 added these to
-[apm-sdk-capabilities.yml](../../../../.gitlab/benchmarks/slos/apm-sdk-capabilities.yml):
-
-```yaml
-          # httppropagationinject
-          - name: httppropagationinject-with_baggage_20_half_unsafe_values  # <class>-<config>
-            thresholds:
-              - execution_time < 0.08 ms   # measured value plus a small margin (about 10%)
-          - name: httppropagationinject-with_baggage_5_safe
-            thresholds:
-              - execution_time < 0.03 ms
-```
-
-Base the threshold on a recorded run, not on a guess. Prefer metal-runner
-numbers from the first CI pipeline (the scenario reports before it is
-gated). Record the run ID next to the change in the PR description.
-
-### suitespec entry
-
-A new scenario needs an entry under `suites:` in
-[benchmarks/suitespec.yml](../../../../benchmarks/suitespec.yml). New
-configs of an existing scenario do not.
-
-```yaml
-  http_propagation_inject:
-    paths:                                   # changes to these paths run the scenario
-      - '@bootstrap'                         # component aliases from the components: block
-      - '@core'
-      - '@tracing'
-      - benchmarks/http_propagation_inject/* # the scenario itself
-      - benchmarks/suitespec.yml             # the declaration
-    cpus_per_run: 1                          # keep 1 unless the scenario needs more
-    type: 'microbenchmark'                   # required: the generator selects on it
-```
-
-Keep `paths` specific. A scenario with broad paths runs on pipelines it
-cannot say anything about. The full CI procedure is in
-[microbenchmarks.md](../../../../.gitlab/benchmarks/microbenchmarks.md#adding-a-benchmark).
-
-## Backlog
-
-Known gaps from the perf-scan hunts (see the
-[findings log](../../perf-scan/references/findings-log.md)). Each entry
-names the mechanism to isolate, the nearest scenario, and the configs that
-would show it. Check the fix state again before you start: a fix can land
-and change what the scenario must show.
-
-### AppSec aiohttp full-body parse
-
-- **Mechanism.** `ddtrace/appsec/_contrib/aiohttp/__init__.py:_analyze_body`
-  decodes and parses the full request body (up to the aiohttp
-  `client_max_size` of 1 MB). The WAF keeps at most 4096 characters per
-  string and 256 objects per container
-  (`ddtrace/appsec/_ddwaf/ddwaf_types.py:_build_ddwaf_object`).
-- **Nearest scenario.** None. No scenario covers aiohttp or an AppSec WAF
-  request body. `flask_simple` has `appsec-post`, but on another framework,
-  so this needs a new scenario.
-- **Configs.** JSON and urlencoded bodies at 4 KB, 64 KB, and 1 MB, with
-  AppSec off and on. Build the body with a fixed seed and realistic nesting.
-
-### botocore DynamoDB BatchWriteItem span pointers
-
-- **Mechanism.**
-  `ddtrace/_trace/utils_botocore/span_pointers/dynamodb.py:_identify_dynamodb_batch_write_item_processed_items`
-  deep-copies every requested write request. For a `PutRequest`, the
-  primary-key lookup then returns nothing when the table has no configured
-  primary keys (`DD_BOTOCORE_DYNAMODB_TABLE_PRIMARY_KEYS`, empty by
-  default), so every copy is discarded.
-- **Nearest scenario.** None for botocore. Call
-  `_extract_span_pointers_for_dynamodb_response` with a recorded request and
-  response, so the scenario needs no network.
-- **Configs.** 1, 25 (the BatchWriteItem limit), and 25 items with nested
-  attributes; put and delete requests; tables with and without configured
-  primary keys; some unprocessed items.
-
-### LLMObs decorator inspect.signature per call
-
-- **Mechanism.**
-  `ddtrace/llmobs/decorators.py:_llmobs_decorator.decorator.inner.wrapper`
-  and its generator siblings call `signature(func)` on every call, though
-  `func` is fixed at decoration. Draft #22119 only gates it.
-- **Nearest scenario.** None for LLMObs. A new scenario calls a decorated
-  function in the loop, with LLMObs enabled and the writer stubbed.
-- **Configs.** Functions with 0, 3, and 10 parameters; automatic I/O
-  annotation on and off; sync and generator functions.
-
-### echion unwind_tasks preallocation
-
-- **Mechanism.**
-  `ddtrace/internal/datadog/profiling/stack/src/echion/threads.cc:ThreadInfo::unwind_tasks`
-  builds five per-sample containers at zero capacity and grows them to
-  `all_tasks.size()`, per sample per asyncio thread.
-- **Nearest scenario.** `recursive_computation` has a `deep-profiled`
-  config but no asyncio tasks. The cost is on the sampling thread, so the
-  application's `execution_time` shows it only through CPU and GIL
-  contention. Decide how to measure the sampler's own time before you write
-  the scenario.
-- **Configs.** 10, 100, and 1000 pending asyncio tasks with the stack
-  profiler on and off.
-
-### RASP open() capability re-derivation
-
-- **Mechanism.**
-  `ddtrace/appsec/_contrib/filesystem/patch.py:wrapped_builtin_open` and
-  `wrapped_path_open` call `get_rasp_capability("lfi")` on every `open()`.
-  That call runs function-local imports, an ASM context check, and a
-  `getattr` each time, though the answer changes only on rule updates.
-- **Nearest scenario.** None for RASP. A new scenario opens one temporary
-  file in the loop.
-- **Configs.** AppSec off; AppSec on outside a request; AppSec on inside an
-  ASM request context with LFI enabled.
-
-### IAST evidence-redaction regexes
-
-- **Mechanism.** The SQL and command-injection analyzers in
-  `ddtrace/appsec/_iast/_evidence_redaction/` backtrack quadratically on
-  some inputs: an unclosed `/*`, runs of `$`, runs of newlines before
-  `sudo`. The fix is in flight in #22283.
-- **Nearest scenario.** The `appsec_iast_*` scenarios cover aspects and
-  propagation, not redaction. Extend one only if its class can reach
-  `SensitiveHandler.scrub_evidence`; otherwise create a new scenario.
-- **Configs.** A typical query and command (the representative case), and
-  each adversarial shape at 1 KB and 10 KB. Keep adversarial sizes small
-  enough that one value stays well under a second on the baseline.
