@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import gc
 import inspect
+import json
 import os
 from pathlib import Path
 import shutil
@@ -1000,31 +1001,48 @@ def _compile_operator_new_failure_shim(tmp_path: Path) -> Path:
     return shim
 
 
+def _heap_tracker_failed_drops(pprof_prefix: str, pid: int) -> int:
+    """Read heap_tracker_failed_drops from the newest internal metadata a child process uploaded."""
+    files = pprof_utils.get_internal_metadata_files(f"{pprof_prefix}.{pid}")
+    if not files:
+        pytest.fail(f"No internal metadata was uploaded under {pprof_prefix}")
+    with open(files[-1]) as fp:
+        return int(json.load(fp)["heap_tracker_failed_drops"])
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="LD_PRELOAD operator new shim is Linux only")
 @pytest.mark.skipif(not shutil.which("g++"), reason="g++ required to compile the operator new shim")
 def test_memalloc_survives_bad_alloc_in_allocator_hook(tmp_path: Path, python_process: PythonProcess) -> None:
     shim = _compile_operator_new_failure_shim(tmp_path)
 
+    pprof_prefix = str(tmp_path / "profile")
     code = """
 import ctypes
 import os
 
+from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.profiling.collector import _memalloc
 
+ddup.config(service="test", output_filename=os.environ["PPROF_PREFIX"])
+ddup.start()
 shim = ctypes.CDLL(os.environ["LD_PRELOAD"])
 _memalloc.start(64, 1, False)
 shim.set_operator_new_fails(1)
 objects = [object() for _ in range(100)]
 shim.set_operator_new_fails(0)
+_memalloc.heap()  # export the heap tracker's stats
 _memalloc.stop()
+ddup.upload()
 print(shim.get_operator_new_failures(), len(objects))
 """
-    result = python_process(code, env={**os.environ, "LD_PRELOAD": str(shim)})
+    result = python_process(code, env={**os.environ, "LD_PRELOAD": str(shim), "PPROF_PREFIX": pprof_prefix})
 
     result.check_returncode()
     failures, allocated = map(int, result.stdout.split())
     assert failures > 0, "The heap tracker never called operator new while it was failing"
     assert allocated == 100
+    # Each failed sample attempt is abandoned and counted once.
+    assert _heap_tracker_failed_drops(pprof_prefix, result.pid) == failures
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="LD_PRELOAD operator new shim is Linux only")
@@ -1035,26 +1053,33 @@ def test_memalloc_resets_sampling_after_bad_alloc(tmp_path: Path, python_process
     # Each 1 MiB allocation crosses the 256 KiB sampling threshold, and building its sample fails.
     # The small objects that follow add up to far less than the threshold, so they are only sampled
     # if a failed sample leaves the sampler armed.
+    pprof_prefix = str(tmp_path / "profile")
     code = """
 import ctypes
 import os
 
+from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.profiling.collector import _memalloc
 
+ddup.config(service="test", output_filename=os.environ["PPROF_PREFIX"])
+ddup.start()
 shim = ctypes.CDLL(os.environ["LD_PRELOAD"])
 _memalloc.start(64, 256 * 1024, False)
 shim.set_operator_new_fails(1)
 large = [bytes(1 << 20) for _ in range(8)]
 small = [object() for _ in range(2000)]
 shim.set_operator_new_fails(0)
+_memalloc.heap()  # export the heap tracker's stats
 _memalloc.stop()
+ddup.upload()
 print(shim.get_operator_new_failures())
 """
-    result = python_process(code, env={**os.environ, "LD_PRELOAD": str(shim)})
+    result = python_process(code, env={**os.environ, "LD_PRELOAD": str(shim), "PPROF_PREFIX": pprof_prefix})
 
     result.check_returncode()
     failures = int(result.stdout)
     assert 0 < failures < 200, f"{failures} sample attempts failed for 8 large and 2000 small allocations"
+    assert _heap_tracker_failed_drops(pprof_prefix, result.pid) == failures
 
 
 def test_memory_collector_allocation_during_shutdown() -> None:
