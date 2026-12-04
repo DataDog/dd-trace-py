@@ -20,6 +20,10 @@ dd_sampling_rng_seed(dd_sampling_rng_t* rng, uint64_t seed)
     rng->state = seed;
 }
 
+/* Advance the state by a fixed odd increment (the golden ratio) and return a bit-mixed copy of it.
+ * Algorithm: Steele, Lea and Flood, "Fast Splittable Pseudorandom Number Generators" (OOPSLA 2014),
+ * https://doi.org/10.1145/2660193.2660195. The mixing constants are Stafford's "Mix13" variant, as in
+ * the reference code at https://prng.di.unimi.it/splitmix64.c. */
 static inline uint64_t
 dd_sampling_rng_next(dd_sampling_rng_t* rng)
 {
@@ -29,7 +33,11 @@ dd_sampling_rng_next(dd_sampling_rng_t* rng)
     return z ^ (z >> 31);
 }
 
-/* Uniform in (0, 1): never 0, so log() of it is finite. */
+/* Uniform in (0, 1]: never 0, so log() of it is finite.
+ * A double has 53 bits of precision, so keep the top 53 bits of the output (>> 11) and scale by 2^-53
+ * (1 / 9007199254740992), as recommended at https://prng.di.unimi.it/ ("Generating uniform doubles in the
+ * unit interval"). Adding 0.5 first moves each value off 0; the largest one rounds up to exactly 1, which
+ * only makes that draw's gap 1. */
 static inline double
 dd_sampling_uniform(dd_sampling_rng_t* rng)
 {
@@ -58,7 +66,7 @@ dd_sampling_next_gap(dd_sampling_rng_t* rng, double mean, uint64_t max_gap)
         return 1;
     }
 
-    /* Both logs are negative, so gap >= 1; it is +inf when the quotient overflows. */
+    /* log(uniform) <= 0 and log1p(-1 / mean) < 0, so gap >= 1; it is +inf when the quotient overflows. */
     gap = 1.0 + floor(log(dd_sampling_uniform(rng)) / log1p(-1.0 / mean));
     /* Clamp before the cast: converting an out-of-range double to an integer is undefined. */
     return gap < (double)max_gap ? (uint64_t)gap : max_gap;
