@@ -899,7 +899,9 @@ def _assert_pinned_version(package):
     if _TRACK != "pinned":
         return
     installed = importlib.metadata.version(package.name)
-    assert installed == package.package_version, (
+    # Strip PEP 440 local version suffixes (e.g. +dd.repackaging.<id> from internal wheel mirrors).
+    installed_public = installed.split("+", 1)[0]
+    assert installed_public == package.package_version, (
         f"Installed {package.name}=={installed} does not match _PACKAGES pin {package.package_version}; "
         "keep tests/appsec/suitespec.yml and _PACKAGES in sync"
     )
@@ -957,7 +959,7 @@ NUM_TEST = 0
 @pytest.mark.parametrize(
     "package",
     [package for package in PACKAGES],
-    ids=lambda package: package.name,
+    ids=lambda package: f"{package.name}-{_TRACK}",
 )
 def test_packages_not_patched(package):
     global NUM_TEST
@@ -996,7 +998,7 @@ def test_packages_not_patched(package):
 @pytest.mark.parametrize(
     "package",
     [package for package in PACKAGES],
-    ids=lambda package: package.name,
+    ids=lambda package: f"{package.name}-{_TRACK}",
 )
 def test_packages_patched(package):
     global NUM_TEST
