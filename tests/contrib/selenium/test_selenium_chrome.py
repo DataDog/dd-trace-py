@@ -44,6 +44,9 @@ SELENIUM_SNAPSHOT_IGNORES = [
     "start",
 ]
 
+# Chrome and Selenium Manager ignore HTTPS_PROXY. SE_PROXY configures Selenium Manager and the tests pass it to Chrome.
+_SELENIUM_PROXY_ENV = {"SE_PROXY": os.environ["HTTPS_PROXY"]} if os.environ.get("HTTPS_PROXY") else {}
+
 
 @pytest.fixture
 def _http_server(scope="function"):
@@ -77,6 +80,7 @@ def _http_server(scope="function"):
 def test_selenium_chrome_pytest_rum_enabled(_http_server, testdir, git_repo):
     selenium_test_script = textwrap.dedent(
         """
+            import os
             from pathlib import Path
 
             from selenium import webdriver
@@ -87,6 +91,8 @@ def test_selenium_chrome_pytest_rum_enabled(_http_server, testdir, git_repo):
                 options = Options()
                 options.add_argument("--headless")
                 options.add_argument("--no-sandbox")
+                if os.environ.get("SE_PROXY"):
+                    options.add_argument("--proxy-server=" + os.environ["SE_PROXY"])
 
                 with webdriver.Chrome(options=options) as driver:
                     url = "http://localhost:8079/rum_enabled/page_1.html"
@@ -118,6 +124,7 @@ def test_selenium_chrome_pytest_rum_enabled(_http_server, testdir, git_repo):
                 CI_PROJECT_DIR=str(testdir.tmpdir),
                 DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                 _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                **_SELENIUM_PROXY_ENV,
             )
         ),
     )
@@ -128,6 +135,7 @@ def test_selenium_chrome_pytest_rum_enabled(_http_server, testdir, git_repo):
 def test_selenium_chrome_pytest_rum_disabled(_http_server, testdir, git_repo):
     selenium_test_script = textwrap.dedent(
         """
+            import os
             from pathlib import Path
 
             from selenium import webdriver
@@ -138,6 +146,8 @@ def test_selenium_chrome_pytest_rum_disabled(_http_server, testdir, git_repo):
                 options = Options()
                 options.add_argument("--headless")
                 options.add_argument("--no-sandbox")
+                if os.environ.get("SE_PROXY"):
+                    options.add_argument("--proxy-server=" + os.environ["SE_PROXY"])
 
                 with webdriver.Chrome(options=options) as driver:
                     url = "http://localhost:8079/rum_disabled/page_1.html"
@@ -169,6 +179,7 @@ def test_selenium_chrome_pytest_rum_disabled(_http_server, testdir, git_repo):
                 CI_PROJECT_DIR=str(testdir.tmpdir),
                 DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                 _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                **_SELENIUM_PROXY_ENV,
             )
         ),
     )
@@ -179,6 +190,7 @@ def test_selenium_chrome_pytest_rum_disabled(_http_server, testdir, git_repo):
 def test_selenium_chrome_pytest_unpatch_does_not_record_selenium_tags(_http_server, testdir, git_repo):
     selenium_test_script = textwrap.dedent(
         """
+            import os
             from pathlib import Path
 
             from selenium import webdriver
@@ -192,6 +204,8 @@ def test_selenium_chrome_pytest_unpatch_does_not_record_selenium_tags(_http_serv
                 options = Options()
                 options.add_argument("--headless")
                 options.add_argument("--no-sandbox")
+                if os.environ.get("SE_PROXY"):
+                    options.add_argument("--proxy-server=" + os.environ["SE_PROXY"])
 
                 with webdriver.Chrome(options=options) as driver:
                     url = "http://localhost:8079/rum_disabled/page_1.html"
@@ -223,6 +237,7 @@ def test_selenium_chrome_pytest_unpatch_does_not_record_selenium_tags(_http_serv
                 CI_PROJECT_DIR=str(testdir.tmpdir),
                 DD_CIVISIBILITY_AGENTLESS_ENABLED="false",
                 _DD_CIVISIBILITY_DISABLE_EVP_PROXY="true",
+                **_SELENIUM_PROXY_ENV,
             )
         ),
     )
