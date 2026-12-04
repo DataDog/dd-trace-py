@@ -1,9 +1,9 @@
-# Scan seeds
+# Search hints
 
 Where to start grepping for each check ID. The check files in
 [../../perf-review/references/checks/](../../perf-review/references/checks/)
 decide what is a finding. This file only decides where to look. Do not copy
-check text here; propose seed changes through the
+check text here; propose hint changes through the
 [findings log](findings-log.md).
 
 ## Contents
@@ -19,11 +19,11 @@ check text here; propose seed changes through the
 ## How to read an entry
 
 
-- **Seeds** are `rg` patterns for the default scope (`ddtrace/` without
+- **Search hints** are `rg` patterns for the default scope (`ddtrace/` without
   `ddtrace/contrib/` and `tests/`). Each carries its hit count on commit
   `19b9546c1a`, so you can tell at once whether it fits under the 50-hit
   cap. Counts drift; recount before you rely on one.
-- **Narrow with** says how to cut a seed that is over the cap.
+- **Narrow with** says how to cut a hint that is over the cap.
 
 The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 
@@ -31,7 +31,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 
 ### `recompute`
 
-- Seeds:
+- Search hints:
   - `inspect\.signature\(|\bsignature\(` (18).
   - `iscoroutinefunction\(` (13).
   - `parse_version\(` (2) and `\.resolve\(\)` (30).
@@ -48,7 +48,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 
 ### `same-work-twice`
 
-- Seeds: `is_wrapped_with\(|is_wrapped\(` (25), `forksafe\.register`
+- Search hints: `is_wrapped_with\(|is_wrapped\(` (25), `forksafe\.register`
   (30), `_queue\.put\(` (3).
 - The strongest instances of this check live in `ddtrace/contrib/`
   (two integrations wrapping one call). scan it with contrib included when
@@ -56,9 +56,9 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 
 ### `revalidation`
 
-- Seeds: `_get_str_attributes\(|_get_numeric_attributes\(` (19), then read
+- Search hints: `_get_str_attributes\(|_get_numeric_attributes\(` (19), then read
   for an `isinstance` chain right after the getter.
-- Do not seed on `isinstance\(` alone (over 1,500 hits) or on
+- Do not hint on `isinstance\(` alone (over 1,500 hits) or on
   `set_tag\(` for measured spans: the `span-set-tag-measured` ast-grep rule
   already covers that.
 - Known instance to re-find and report: `ddtrace/internal/_encoding.pyx:MsgpackEncoderV04._pack_meta`
@@ -69,7 +69,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 
 ### `interpreter-bound`
 
-- Seeds: `ObjectProxy` (17), `forksafe\.Lock\(|forksafe\.RLock\(|forksafe\.Event\(`
+- Search hints: `ObjectProxy` (17), `forksafe\.Lock\(|forksafe\.RLock\(|forksafe\.Event\(`
   (42: every one is a wrapt ObjectProxy around a per-operation lock; read
   the callers for per-span or per-firing frequency),
   `_cache\s*(:\s*[^=]+)?=\s*\{\}` (6, a
@@ -82,7 +82,7 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 
 ### `copy`
 
-- Seeds: `\.update\(kwargs\)|\.update\(\*\*` (1), `deepcopy\(` (24;
+- Search hints: `\.update\(kwargs\)|\.update\(\*\*` (1), `deepcopy\(` (24;
   run it scoped to `ddtrace/_trace/` too, since the strongest 2026-12-02
   instance lived in `_trace/utils_botocore/`), `copy\.copy\(|\.copy\(\)`
   (55, over the cap; narrow from the start with the hot-path `--glob`
@@ -96,11 +96,11 @@ The base commands are in [../SKILL.md](../SKILL.md#search-interface-rules).
 
 ### `preallocation`
 
-- Seeds: native code under `ddtrace/internal/datadog/profiling/` and
+- Search hints: native code under `ddtrace/internal/datadog/profiling/` and
   `src/native/`: `std::unordered_map|HashMap::new\(\)` (53 under
   `ddtrace/`), and `\.reserve\(` (35) to see which maps already reserve.
   The base scope command covers only `ddtrace/`; run both
-  seeds over `src/native/` separately or the native instances are
+  hints over `src/native/` separately or the native instances are
   invisible. Python has no reserve call, so Python hits are containers
   built empty and grown inside a loop; grep cannot see a loop, so use this
   `ast` query, which lists functions where a name is assigned an empty
@@ -144,19 +144,19 @@ EOF
 
 ### `no-early-exit`
 
-- Seeds: `for span in ` (23) and `get_metric\(` (7).
+- Search hints: `for span in ` (23) and `get_metric\(` (7).
 - Known instance to re-find and report: `ddtrace/_trace/processor/__init__.py:TraceTagsProcessor.process_trace`
   scans every span for a metric only span-sampling rules set. Fix in
   flight: #22296.
 - Narrow with: per-span loops in span processors and trace handlers; look
   for the cheap condition that the loop could check first. Comprehension
   shapes (`[... for span in x]`, `next(span for span in x if ...)`) do not
-  match the `for span in ` seed; read them as siblings of a confirmed hit,
+  match the `for span in ` hint; read them as siblings of a confirmed hit,
   or add `,? for span in ` as a companion.
 
 ### `blocking-hot-thread`
 
-- Seeds: `\.getresponse\(|conn\.request\(` (17; `urlopen\(` produced 0
+- Search hints: `\.getresponse\(|conn\.request\(` (17; `urlopen\(` produced 0
   hits on 2026-12-02, dropped), `time\.sleep\(` (7), `\.flush\(\)` (24),
   `with self\._lock` (113).
 - Narrow with: for `with self\._lock`, read only the lock sections whose
@@ -168,7 +168,7 @@ EOF
 
 ### `eager-work`
 
-- Seeds:
+- Search hints:
   `^(import (json|subprocess|http\.client|importlib\.metadata|inspect|ipaddress|pathlib)|from (json|subprocess|importlib\.metadata|inspect|ipaddress|pathlib|dataclasses) import)`
   (112 with the bare-`import` half alone; the `from` spellings catch the
   real hits, and `dataclasses` pulls the inspect/ast/dis chain),
@@ -254,17 +254,17 @@ candidates). Read the removal side before you trust a line. One cache
 fact that saves time: `cached()` in `ddtrace/internal/utils/cache.py`
 defaults to `maxsize=256`, so `@cached()` with no argument is bounded and
 not a lead. The unbounded spellings are `lru_cache(maxsize=None)` and
-`functools.cache` on an open key domain. Supplementary text seeds:
+`functools.cache` on an open key domain. Supplementary text hints:
 `global \w+` (292, too wide alone) and `\+= ` on a module-level name.
 
 ### `output-discarded`
 
-- Seeds: `max_depth|max_frames|max_nframes` (105) and
+- Search hints: `max_depth|max_frames|max_nframes` (105) and
   `\[:[A-Za-z_]+\]` (69, a truncation after the work).
 - The `recompute` eval instance in `llmobs/decorators.py` is also an
   instance of this check: the signature is computed even when automatic
   I/O annotation is off and the result is dropped.
-- Narrow with: profiler and code-origin paths for the frame seeds; read
+- Narrow with: profiler and code-origin paths for the frame hints; read
   where the limit is applied relative to where the work is done.
 
 ### `wide-scope-lookup` (grep-poor)
@@ -274,7 +274,7 @@ reads like an ordinary accessor call. Start from the context machinery
 instead of from the anti-pattern: list the calls to the wide accessors,
 then check where each key or object is actually set.
 
-- Seeds (machinery names, not anti-pattern tokens):
+- Search hints (machinery names, not anti-pattern tokens):
   - `current_root_span\(\)` (13) and `context_provider\.active\(\)` (23).
    
   - `core\.find_item\(` (34) and `get_active_asm_context\(` (20). `get_active_asm_context\(` lands both on request-path calls and
@@ -295,10 +295,10 @@ then check where each key or object is actually set.
 
 ### `regex-backtracking`
 
-- Seeds:
+- Search hints:
   - `re\.(sub|search|match|fullmatch|findall|finditer|split)\(` (29), the
     call sites with a pattern string.
-  - Shape seeds that cut straight to risky patterns: `\\s\*\\\[` (1, an
+  - Shape hints that cut straight to risky patterns: `\\s\*\\\[` (1, an
     unanchored greedy run before a literal) and `\.\*\?` (25, a lazy group).
     The greedy-run family is wider than the one literal: add companions
     `\\s\*\(` (found the CMDI `\s*(?:sudo|doas)` instance) and
@@ -307,7 +307,7 @@ then check where each key or object is actually set.
     evidence-redaction analyzers under `ddtrace/appsec/_iast/` are an
     instance family for this check (#22183, #22283, #22016).
   - `re\.compile\(` (121) is over the cap alone; combine it with the shape
-    seeds, or list only compiles whose pattern you can read on the line.
+    hints, or list only compiles whose pattern you can read on the line.
   - Worked example: the pre-#22215 telemetry regex walk is in
     [example-scan.md](example-scan.md). It is fixed upstream, so it
     teaches the workflow without pointing at a live finding.
@@ -318,7 +318,7 @@ then check where each key or object is actually set.
 
 ### `thread-fork-churn`
 
-- Seeds: `def periodic\(self\)` (19, read for an empty or no-op body),
+- Search hints: `def periodic\(self\)` (19, read for an empty or no-op body),
   `forksafe\.register` (30, read each child hook for a join, a wait, or
   I/O). `PeriodicService|PeriodicThread` (126) is over the cap; narrow it
   to subclasses with `class \w+\(.*Periodic` (21).
@@ -329,7 +329,7 @@ then check where each key or object is actually set.
 
 ### `instrument-everything`
 
-- Seeds: `wrap_function_wrapper|wrapt\.wrap` (18 default scope; 72
+- Search hints: `wrap_function_wrapper|wrapt\.wrap` (18 default scope; 72
   once contrib is included, so pair it with a rate token for the wrapped
   target, e.g. `builtins|"open"` for global targets), `when_imported`
   (9), `allocate_lock|_ProfiledLock` (22), `get_rasp_capability\(|_must_block\(`

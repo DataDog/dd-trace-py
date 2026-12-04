@@ -2,7 +2,7 @@
 name: perf-scan
 description: >
   Scan the dd-trace-py tree for existing instances of the perf-review
-  anti-patterns, category by category: grep the check's seeds, read hits
+  anti-patterns, category by category: grep the check's hints, read hits
   with callers and callees, verify reachability, then fix the top findings
   and verify each fix. The output is a draft PR per verified fix. Use whenever the user asks to find perf issues,
   scan for perf, look for existing instances of a pattern, or asks "where
@@ -58,12 +58,12 @@ the first scan in a session:
 
 This skill's own references hold only scan material:
 
-- [references/seeds.md](references/seeds.md): the grep seeds for
-  each check ID, which seeds found real instances in the eval, and where to
+- [references/search-hints.md](references/search-hints.md): the grep hints for
+  each check ID, which hints found real instances in the eval, and where to
   start for the grep-poor categories. Read the entry for each category you
   scan.
 - [references/example-scan.md](references/example-scan.md): one worked
-  scan, from grep seeds to a verified instance and its PR state. Read it
+  scan, from grep hints to a verified instance and its PR state. Read it
   before your first scan.
 - [references/findings-log.md](references/findings-log.md): the
   append-only log. Every scan ends with one entry there.
@@ -84,11 +84,11 @@ the model. Keep these rules on every scan:
 - **Make every step report what it did.** Record each pattern with its hit
   count, and why you widened or narrowed it. Those records become the
   "query hints used" field of the log entry.
-- **Read every hit under the cap.** If a seed stays over the cap after
+- **Read every hit under the cap.** If a hint stays over the cap after
   narrowing, say in the report exactly what you read and what you did
   not. Never sample silently.
 - **Write nothing but the log.** No edits to `ddtrace/`, to the check
-  files, or to [seeds.md](references/seeds.md). Proposed changes
+  files, or to [search-hints.md](references/search-hints.md). Proposed changes
   go into the log entry.
 
 The base commands, from the repository root:
@@ -116,12 +116,12 @@ entry.
 Note the commit you scan (`git rev-parse --short HEAD`). A local checkout
 can trail upstream `main` by hundreds of commits.
 
-### Step 2: Read the check, then grep its seeds
+### Step 2: Read the check, then grep its hints
 
 Read the check's **pattern**, **expensive when**, and **not a finding**
 in its check file, and its entry in
-[seeds.md](references/seeds.md). The check file decides what is a
-finding. The seeds only decide where to look. Then run each seed with
+[search-hints.md](references/search-hints.md). The check file decides what is a
+finding. The hints only decide where to look. Then run each hint with
 the count-then-list commands above. Iterate:
 
 - Under the cap and on target: read the hits.
@@ -141,22 +141,22 @@ as `file:qualname`, not only `file:line`, because lines drift.
 
 Then expand to the sibling functions in the same module. The same author
 and the same idiom tend to repeat, so a confirmed instance often has a
-neighbor that the seed did not hit.
+neighbor that the hint did not hit.
 
 ### Step 4: Fall back to a symbol map when grep stalls
 
-When the hint tokens miss, navigate by symbol instead of text. Use
-universal-ctags if it is installed (`ctags --version | grep -q Universal`;
-the macOS system `ctags` is not universal-ctags). Otherwise run [scripts/symbol_index.py](scripts/symbol_index.py)
-on a file or a directory. It prints `file:start-end qualname` for every
-function and class, which gives the qualname for the log and the window
-for `read`.
+When the hint tokens miss, navigate by symbol instead of text. List the
+definitions in the file or directory and read around the match:
 
-It takes a file or a directory and prints `file:start-end qualname` for
-every function and class, including functions nested in `if` blocks, which
-gives the qualname for the log and the window for `read`. Qualnames in
-this skill drop the `<locals>` segments that `__qualname__` adds.
-[seeds.md](references/seeds.md) carries a second `ast` query for
+```bash
+rg -n '^(class |def |    def |async def )' <path>
+```
+
+Use universal-ctags instead when it is installed (`ctags --version |
+grep -q Universal`; the macOS system `ctags` is not universal-ctags).
+Either gives the qualname for the log and the window for `read`. Qualnames
+in this skill drop the `<locals>` segments that `__qualname__` adds.
+[search-hints.md](references/search-hints.md) carries a second `ast` query for
 `state-never-shrinks`.
 
 ### Step 5: Verify each candidate
@@ -231,7 +231,7 @@ changes:
 # Perf scan: <check IDs>, <commit>
 
 **Scope scanned:** <directories, and whether contrib was included>
-**Seeds:** <each pattern with its hit count, and how it was narrowed>
+**Search hints:** <each pattern with its hit count, and how it was narrowed>
 **Fix state checked:** <upstream commits and PR search per finding, or "not available">
 ```
 
@@ -239,11 +239,11 @@ Each finding cites `file:qualname`, keeps perf-review's fields
 (confidence, reachability, check, severity, fix and verify with), and adds
 **Fix state:** new, in flight (#PR), or partly covered by #PR. Keep the
 **Correctly suppressed** and **Checked, no issue** sections: in a scan they
-show which hits the seeds produced and why each one fell away.
+show which hits the hints produced and why each one fell away.
 
 If nothing passes the confidence bar, say so: "No high-confidence
 instances of <check ID>. Here is what I searched and cleared." A clean scan
-is a valid result, and its log entry still records the seeds.
+is a valid result, and its log entry still records the hints.
 
 Link each finding to its PR. Findings without a verified fix stay in the
 log.

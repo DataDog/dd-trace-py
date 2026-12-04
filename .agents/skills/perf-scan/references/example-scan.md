@@ -1,7 +1,7 @@
 # Example scan: `regex-backtracking`
 
 One worked scan, end to end, on commit `19b9546c1a`, whose tracer code is
-upstream `main` as of `1481176660`. It walks from the grep seeds to one
+upstream `main` as of `1481176660`. It walks from the grep hints to one
 verified instance, `DDTelemetryErrorHandler.emit` in
 `ddtrace/internal/telemetry/logging.py`, and then finds that PR #22215
 already fixed it upstream. The point: a verified mechanism
@@ -11,7 +11,7 @@ The steps follow [../SKILL.md](../SKILL.md#workflow). perf-review's
 [example-review.md](../../perf-review/references/example-review.md) reviews
 the same fix as a diff; read it for the regex trace in full.
 
-## Steps 1 and 2: category, commit, check, seeds
+## Steps 1 and 2: category, commit, check, hints
 
 ```bash
 git rev-parse --short HEAD   # 19b9546c1a
@@ -23,8 +23,8 @@ joined by `.+` or `.*`, a lazy group that crosses a separator, an
 unanchored greedy run before a literal), the two conditions that make a
 shape expensive (unbounded or external input, and the shape), and the "not
 a finding" list (a string pattern inside a function is not a compile per
-call; bounded input is fine). From [seeds.md](seeds.md), take the
-call-site seed, the shape seeds, and the advice on `re.compile(`.
+call; bounded input is fine). From [search-hints.md](search-hints.md), take the
+call-site hint, the shape hints, and the advice on `re.compile(`.
 
 ## Steps 2 and 3: grep, then narrow
 
@@ -35,18 +35,18 @@ rg -c "${SCOPE[@]}" -e 're\.compile\(' ddtrace | awk -F: '{n += $2} END {print n
 rg -n "${SCOPE[@]}" -e '\\s\*\\\[' ddtrace                                                                                  # 1 hit
 ```
 
-- The call-site seed returns 29 hits, under the cap. List and read them.
+- The call-site hint returns 29 hits, under the cap. List and read them.
 - `re.compile(` returns 121, over the cap. Do not skim it. Narrow it with
-  the shape seeds instead.
-- The shape seed for an unanchored greedy run before a literal returns one
+  the shape hints instead.
+- The shape hint for an unanchored greedy run before a literal returns one
   hit:
 
 ```text
 ddtrace/internal/telemetry/logging.py:20:                msg = re.sub(r"\s*\[\d+ skipped\]$", "", record.msg)
 ```
 
-The lazy-group seed, `\.\*\?`, returns 25 hits. This example follows the
-first two seeds only; a full scan reads those 25 the same way and logs them.
+The lazy-group hint, `\.\*\?`, returns 25 hits. This example follows the
+first two hints only; a full scan reads those 25 the same way and logs them.
 
 ## Step 3: read the hits by shape
 
@@ -165,7 +165,7 @@ second person to do the same work.
 # Perf scan: regex-backtracking, 19b9546c1a
 
 **Scope scaned:** ddtrace/ without contrib and tests.
-**Seeds:** `re\.(sub|search|match|fullmatch|findall|finditer|split)\(` (29, read in full);
+**Search hints:** `re\.(sub|search|match|fullmatch|findall|finditer|split)\(` (29, read in full);
 `re\.compile\(` (121, over the cap, narrowed by shape); `\\s\*\\\[` (1); `\.\*\?` (25, not read in this scan).
 **Fix state checked:** upstream commits for the candidate's file, and a PR search for its class name.
 
@@ -193,7 +193,7 @@ None new.
 ## Summary
 
 0 new findings; 1 verified instance already fixed upstream. The lazy-group
-seed is unread and is the next step for this category.
+hint is unread and is the next step for this category.
 ```
 
 ## Step 8, continued: the log entry
@@ -207,5 +207,5 @@ shown here as an illustration; the log itself starts empty.
 - **Query hints used:** `re\.(sub|search|match|fullmatch|findall|finditer|split)\(` (29, read in full); `re\.compile\(` (121, over the cap, not listed); `\\s\*\\\[` (1, led to the instance); `\.\*\?` (25, not read).
 - **Instances found:** `ddtrace/internal/telemetry/logging.py:DDTelemetryErrorHandler.emit` (SEV-3, flag-with-confidence, fixed upstream #22215).
 - **False leads:** `ddtrace/llmobs/_evaluators/llm_judge.py:LLMJudge._render`: lazy group, but the input is the developer's prompt template; `ddtrace/appsec/_asm_request_context.py:278`: the caller skips content-type parts over 128 characters.
-- **Proposed check-file updates:** `seeds.md`: `re\.compile\(` alone is over the cap at 121 hits; propose listing only compiles whose pattern matches a shape seed. `checks/regex.md`: none; #22215 is already its cited fix.
+- **Proposed check-file updates:** `search-hints.md`: `re\.compile\(` alone is over the cap at 121 hits; propose listing only compiles whose pattern matches a shape hint. `checks/regex.md`: none; #22215 is already its cited fix.
 ```
