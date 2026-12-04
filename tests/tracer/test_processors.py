@@ -690,7 +690,7 @@ def test_trace_128bit_processor(trace_id, tracer):
     ctx = Context(trace_id=trace_id, span_id=2**64 - 1)
     spans = [Span("hello", trace_id=ctx.trace_id, context=ctx, parent_id=ctx.span_id) for _ in range(10)]
 
-    spans = TraceTagsProcessor(apm_opt_out=False).process_trace(spans)
+    spans = TraceTagsProcessor(apm_opt_out=False, single_span_rules=[]).process_trace(spans)
 
     chunk_root = spans[0]
     assert chunk_root.trace_id == ctx.trace_id
@@ -712,13 +712,36 @@ def test_trace_tags_processor_opt_out_shadows_single_span_tagging(tracer, apm_op
     single_sampled._set_attribute(_SINGLE_SPAN_SAMPLING_MECHANISM, SamplingMechanism.SPAN_SAMPLING_RULE)
 
     with override_global_config(dict(_trace_compute_stats=True)):
-        TraceTagsProcessor(apm_opt_out=apm_opt_out).process_trace([root, single_sampled])
+        TraceTagsProcessor(
+            apm_opt_out=apm_opt_out,
+            # The rules list is what gates the scan, not the metric below, so keep it non-empty.
+            single_span_rules=[SpanSamplingRule(sample_rate=1.0, max_per_second=-1)],
+        ).process_trace([root, single_sampled])
 
     assert root.get_tag("language") == "python"
     if apm_opt_out:
         assert single_sampled.get_tag("language") is None
     else:
         assert single_sampled.get_tag("language") == "python"
+
+
+def test_trace_tags_processor_skips_single_span_scan_when_no_span_sampling_rules():
+    """No span sampling rules configured means no span can carry the single-span metric, so
+    TraceTagsProcessor skips the per-span scan entirely.
+
+    The scan is the only way a non-root span receives trace tags, so a span carrying the
+    metric anyway (as here, manually) shows the gate: without rules it gets none.
+    """
+    ctx = Context(trace_id=1, span_id=1)
+    root = Span("root", trace_id=ctx.trace_id, context=ctx)
+    single_sampled = Span("child", trace_id=ctx.trace_id, context=ctx, parent_id=ctx.span_id)
+    single_sampled._set_attribute(_SINGLE_SPAN_SAMPLING_MECHANISM, SamplingMechanism.SPAN_SAMPLING_RULE)
+
+    with override_global_config(dict(_trace_compute_stats=True)):
+        TraceTagsProcessor(apm_opt_out=False, single_span_rules=[]).process_trace([root, single_sampled])
+
+    assert root.get_tag("language") == "python"
+    assert single_sampled.get_tag("language") is None
 
 
 @pytest.mark.subprocess(

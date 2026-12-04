@@ -1,0 +1,5 @@
+---
+other:
+  - |
+    Tracing: reduced tracer CPU overhead per span when no single span sampling rules are
+    configured (the default).

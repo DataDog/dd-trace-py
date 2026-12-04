@@ -192,10 +192,15 @@ class ServiceNameProcessor(TraceProcessor):
 class TraceTagsProcessor(TraceProcessor):
     """Processor that applies trace-level tags to the trace."""
 
-    def __init__(self, apm_opt_out: bool):
+    def __init__(self, apm_opt_out: bool, single_span_rules: list[SpanSamplingRule]):
         super().__init__()
         # Cached to avoid computing the opt-out property on every trace.
         self.apm_opt_out = apm_opt_out
+        # PERF: snapshot shared with the sampling processor, which is the only place a span can
+        # receive the single-span sampling metric (SpanSamplingRule.apply_span_sampling_tags, run
+        # by the sampling processor earlier in the chain). The scan below reads that metric on
+        # every span of every chunk, so without rules it is skipped entirely.
+        self._single_span_rules = single_span_rules
 
     def _set_git_metadata(self, chunk_root):
         repository_url, commit_sha, main_package = gitmetadata.get_git_tags()
@@ -217,7 +222,10 @@ class TraceTagsProcessor(TraceProcessor):
         # some spans of the chunk are sampled. We prevent it by adding trace tags to the first
         # single-sampled span of the chunk. Standalone opt-out shadows stats computation, so
         # single-sampled spans do not outlive their root and must not receive the tags.
-        if config._trace_compute_stats and not self.apm_opt_out:
+        # PERF: the scan reads the single-span sampling metric on every span (a Python-to-native
+        # crossing each time), but only rules set it and the rules snapshot is static, so skip it
+        # when no span sampling rules are configured.
+        if self._single_span_rules and config._trace_compute_stats and not self.apm_opt_out:
             for span in trace:
                 if span.get_metric(_SINGLE_SPAN_SAMPLING_MECHANISM) == SamplingMechanism.SPAN_SAMPLING_RULE:
                     spans_to_tag.append(span)
@@ -322,11 +330,14 @@ class SpanAggregator(SpanProcessor):
         # Set partial flushing
         self.partial_flush_enabled = partial_flush_enabled
         self.partial_flush_min_spans = partial_flush_min_spans
-        # Initialize trace processors
+        # Initialize trace processors. Both share one snapshot of the span sampling rules: the
+        # sampling processor applies them, and the tags processor skips its single-span scan
+        # when the snapshot is empty.
+        single_span_rules = get_span_sampling_rules()
         self.sampling_processor = TraceSamplingProcessor(
-            config._trace_compute_stats, get_span_sampling_rules(), standalone_config.apm_opt_out
+            config._trace_compute_stats, single_span_rules, standalone_config.apm_opt_out
         )
-        self.tags_processor = TraceTagsProcessor(standalone_config.apm_opt_out)
+        self.tags_processor = TraceTagsProcessor(standalone_config.apm_opt_out, single_span_rules)
         self.dd_processors = dd_processors or []
         self.user_processors = user_processors or []
         self.service_name_processor = ServiceNameProcessor()
