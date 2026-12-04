@@ -720,16 +720,27 @@ def test_sdk_import_does_not_load_unsafe_stdlib_modules():
     """Importing the SDK may run on the Remote Config thread.
 
     Module cloning forbids importing ``uuid``/``threading``-dependent stdlib modules there (see AGENTS.md).
+    Only imports made by ddtrace modules are checked; third-party libraries are out of our control.
     """
     result = _run_isolated(
+        "import builtins\n"
         "import sys\n"
         "import ddtrace.auto\n"
-        "for m in ('uuid',):\n"
+        "unsafe = ('uuid', 'subprocess', 'queue')\n"
+        "for m in unsafe:\n"
         "    sys.modules.pop(m, None)\n"
-        "before = set(sys.modules)\n"
-        "import ddtrace.llmobs._llmobs\n"
-        "new = set(sys.modules) - before\n"
-        "bad = sorted(m for m in new if m.split('.')[0] in ('uuid', 'subprocess', 'queue'))\n"
+        "importers = []\n"
+        "original = builtins.__import__\n"
+        "def tracking_import(name, globals=None, locals=None, fromlist=(), level=0):\n"
+        "    if name in unsafe and name not in sys.modules:\n"
+        "        importers.append((name, (globals or {}).get('__name__')))\n"
+        "    return original(name, globals, locals, fromlist, level)\n"
+        "builtins.__import__ = tracking_import\n"
+        "try:\n"
+        "    import ddtrace.llmobs._llmobs\n"
+        "finally:\n"
+        "    builtins.__import__ = original\n"
+        "bad = [i for i in importers if str(i[1]).startswith('ddtrace')]\n"
         "assert not bad, bad\n"
     )
     assert result.returncode == 0, result.stderr
