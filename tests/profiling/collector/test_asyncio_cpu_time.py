@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from dataclasses import field
 import sys
 import time
+from typing import Optional
 
 import pytest
 
@@ -28,6 +29,11 @@ class CpuTime:
     per_task: "Counter[str]" = field(default_factory=Counter)
     # Task samples that are not in burn. Only a task that is running when the sampler reads the thread can be in burn.
     task_outside_burn: int = 0
+    # Sum, over all ticks, of each tick's CPU time beyond 20 ms (two 10 ms sampling intervals). A tick is late when
+    # the sampler thread is starved of CPU while the loop thread keeps running. The late tick then charges everything
+    # since the previous tick to whatever runs at that moment. None when samples have no timestamp, which needs
+    # DD_PROFILING_TIMELINE_ENABLED=1.
+    late_tick_excess: Optional[int] = None
 
 
 def cpu_time(profile) -> CpuTime:
@@ -35,11 +41,14 @@ def cpu_time(profile) -> CpuTime:
 
     cpu_index = pprof_utils.get_sample_type_index(profile, "cpu-time")
     result = CpuTime()
+    cpu_per_tick: Counter[Optional[int]] = Counter()
     for sample in profile.sample:
         cpu = sample.value[cpu_index]
         if cpu == 0 or pprof_utils.get_str_label(profile, sample, "thread name") != "MainThread":
             continue
         result.total += cpu
+        # All samples of one thread in one tick share a timestamp.
+        cpu_per_tick[pprof_utils.get_num_label(profile, sample, "end_timestamp_ns")] += cpu
         task_name = pprof_utils.get_str_label(profile, sample, "task name")
         if task_name is None:
             result.thread += cpu
@@ -50,6 +59,8 @@ def cpu_time(profile) -> CpuTime:
         }
         if "burn" not in functions:
             result.task_outside_burn += cpu
+    if None not in cpu_per_tick:
+        result.late_tick_excess = sum(max(0, cpu - 20_000_000) for cpu in cpu_per_tick.values())
     return result
 
 
@@ -57,13 +68,16 @@ def assert_cpu_time_matches(profile_cpu: CpuTime, ground_truth: "Counter[str]", 
     """Check per-task CPU time against ground_truth, and that the thread's CPU time is charged once, to no idle task."""
     # The sampler charges the CPU time used since the previous tick, about 10 ms, to the task running at the tick.
     # A burst therefore loses up to one tick of CPU time to whatever runs next, and gains up to one from whatever ran
-    # before. The bursts in these tests are long enough for that to stay within 20%.
+    # before. The bursts in these tests are long enough for that to stay within 20%. A late tick can move far more
+    # than 10 ms this way, so the per-task and outside-burn bounds also allow late_tick_excess.
+    late = profile_cpu.late_tick_excess
+    assert late is not None, "needs DD_PROFILING_TIMELINE_ENABLED=1"
     for name, expected in ground_truth.items():
         actual = profile_cpu.per_task[name]
-        assert abs(actual - expected) <= 0.2 * expected + 30e6, (name, actual / 1e9, expected / 1e9, profile_cpu)
-    # A task that is not running gets no CPU time. Without the fix, the thread's CPU time went to the first pending
-    # task whenever no task ran.
-    assert profile_cpu.task_outside_burn <= 0.01 * profile_cpu.total, profile_cpu
+        assert abs(actual - expected) <= 0.2 * expected + 30e6 + late, (name, actual / 1e9, expected / 1e9, profile_cpu)
+    # A task that is not running gets no CPU time. A task sampled while it runs outside burn, such as just before
+    # or after it, still gets that tick's CPU time, about 10 ms. Allow two such ticks.
+    assert profile_cpu.task_outside_burn <= 0.01 * profile_cpu.total + 20e6 + late, profile_cpu
     # Charged once, and not lost when no task runs.
     assert 0.8 * thread_cpu_ns <= profile_cpu.total <= 1.05 * thread_cpu_ns, (profile_cpu, thread_cpu_ns / 1e9)
 
@@ -72,6 +86,8 @@ def assert_cpu_time_matches(profile_cpu: CpuTime, ground_truth: "Counter[str]", 
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_cpu_time_gather",
         _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
+        # Timestamps let cpu_time group samples by sampling tick.
+        DD_PROFILING_TIMELINE_ENABLED="1",
     ),
     err=None,
 )
@@ -118,6 +134,8 @@ def test_asyncio_cpu_time_gather() -> None:
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_cpu_time_taskgroup",
         _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
+        # Timestamps let cpu_time group samples by sampling tick.
+        DD_PROFILING_TIMELINE_ENABLED="1",
     ),
     err=None,
 )
