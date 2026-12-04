@@ -15,7 +15,8 @@ from ddtrace.internal.settings.env import dd_environ
 
 # settings.__init__ exports dd_environ as env, shadowing the submodule name.
 env_module = sys.modules["ddtrace.internal.settings.env"]
-ENV_LOGGER = env_module.__name__
+# The module is ddtrace-internal's; its logger keeps the ddtrace name, which __name__ no longer is.
+ENV_LOGGER = env_module.logger.name
 
 
 def _visible_environ() -> dict[str, str]:
@@ -348,13 +349,10 @@ def test_concurrent_registrations_publish_only_one_snapshot(standalone_env):
     parametrize={"TESTING_FIRST": ["0", "1"]},
 )
 def test_owner_registers_aliases_at_startup_without_a_registry_entry_point():
+    from importlib import import_module
     from importlib.abc import MetaPathFinder
     from importlib.metadata import EntryPoint
-    from importlib.util import find_spec
-    from importlib.util import module_from_spec
-    from importlib.util import spec_from_file_location
     import os
-    from pathlib import Path
     import sys
     from unittest.mock import patch
 
@@ -384,14 +382,8 @@ def test_owner_registers_aliases_at_startup_without_a_registry_entry_point():
     order = StartupOrder()
     with patch.object(EntryPoint, "load", load), patch.object(sys, "meta_path", [order, *sys.meta_path]):
         if os.environ["TESTING_FIRST"] == "1":
-            # Model a standalone testing plugin using the shared accessor before the SDK starts.
-            package = find_spec("ddtrace")
-            assert package is not None and package.origin is not None
-            spec = spec_from_file_location(env_name, Path(package.origin).parent / "internal" / "settings" / "env.py")
-            assert spec is not None and spec.loader is not None
-            shared_env = module_from_spec(spec)
-            sys.modules[env_name] = shared_env
-            spec.loader.exec_module(shared_env)
+            # Model a standalone testing plugin using the shared accessor (ddtrace-internal's) before the SDK starts.
+            shared_env = import_module("_ddtrace_internal.settings.env")
             assert shared_env.dd_environ["DD_PSYCOPG2_TRACE_CONNECT"] == "true"
             assert shared_env.dd_environ.get("DD_PSYCOPG_TRACE_CONNECT") is None
             assert "ddtrace" not in sys.modules
