@@ -170,9 +170,7 @@ def test_subscriber_package_activation_registers_without_import_hooks() -> None:
     from ddtrace._trace import subscribers  # noqa: F401
     from ddtrace.internal import core
 
-    # Manual instrumentation does not run the product manager: loading the
-    # subscriber package with integrations activates every tracing family,
-    # including the web bundle, without installing a wrapt import hook.
+    # Manual instrumentation does not run the product manager, so loading this package activates every tracing family.
     assert core.has_listeners("context.started.web.request")
     for event_name in ("http.client.request", "llm.request", "messaging.produce", "messaging.consume"):
         assert core.has_listeners("context.started." + event_name), event_name
@@ -187,8 +185,6 @@ def test_subscriber_package_activation_defers_web_bundles_under_deferred_init() 
     from ddtrace._trace import subscribers  # noqa: F401
     from ddtrace.internal import core
 
-    # Web and exception activation still require product startup when global
-    # tracer creation is deferred; only the manual families load with the
-    # subscriber package.
+    # In deferred mode only the manual families load with this package; web bundles await product startup.
     assert not core.has_listeners("context.started.web.request")
     assert not [finder for finder in sys.meta_path if type(finder).__module__.startswith("wrapt")]

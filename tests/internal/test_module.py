@@ -771,6 +771,7 @@ def test_wrapt_import_hook_not_installed_by_importing_ddtrace():
 
 @pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"})
 def test_wrapt_import_hook_not_installed_when_global_tracer_init_is_disabled():
+    # The deferred-init mode also must not install wrapt's process-wide import hook.
     import sys
 
     import ddtrace  # noqa:F401

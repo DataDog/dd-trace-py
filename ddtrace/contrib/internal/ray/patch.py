@@ -276,5 +276,6 @@ def unpatch():
 
 # Ray's subscribers import SDK helpers, so they activate with the integration
 # module itself instead of during tracing startup or manual initialization.
-# Registering directly keeps `import ddtrace` free of import hooks.
+# Registration is idempotent by listener name, and tracing startup keeps its
+# own fallback for patches that are already in sys.modules.
 RAY_SUBSCRIBERS.register()
