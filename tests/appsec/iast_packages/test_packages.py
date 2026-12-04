@@ -118,7 +118,6 @@ class PackageForTesting:
     name = ""
     import_name = ""
     package_version = ""
-    latest_version = ""
     url_to_test = ""
     expected_param = "test1234"
     expected_result1 = ""
@@ -147,11 +146,9 @@ class PackageForTesting:
         test_propagation=False,
         fixme_propagation_fails=None,
         expect_no_change=False,
-        latest_version="",
     ):
         self.name = name
         self.package_version = version
-        self.latest_version = latest_version
         self.test_import = test_import
         self.test_import_python_versions_to_skip = skip_python_version if skip_python_version else []
         self.test_e2e = test_e2e
@@ -231,7 +228,7 @@ class PackageForTesting:
                 self._install(python_cmd, package_name, package_version)
 
     def install_latest(self, python_cmd, install_extra=True):
-        self._install(python_cmd, self.name, self.latest_version)
+        self._install(python_cmd, self.name)
         if install_extra:
             for package_name, package_version in self.extra_packages:
                 self._install(python_cmd, package_name, package_version)
@@ -351,13 +348,10 @@ _PACKAGES = [
         "This is a secret message.",
         "This is a secret message.",
         "",
-        import_module_to_validate="cryptography.fernet",
+        # cryptography>=51.0.0 moved Fernet to Rust, leaving cryptography.fernet as a thin re-export stub.
+        import_module_to_validate="cryptography.x509.base",
         test_propagation=True,
         fixme_propagation_fails=False,
-        # TODO: cryptography>=51.0.0 moved Fernet to Rust, leaving cryptography.fernet
-        # as a re-export stub with nothing for IAST AST patching to transform.
-        # Pin latest to 50.0.2 to unblock CI until import_module_to_validate is updated.
-        latest_version="50.0.2",
     ),
     PackageForTesting(
         "distlib", "0.3.8", "", "Name: example-package\nVersion: 0.1", "", import_module_to_validate="distlib.util"
