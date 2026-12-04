@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    graphql: Adds ``DD_TRACE_GRAPHQL_SOURCE_ENABLED`` and ``DD_TRACE_GRAPHQL_ERROR_MESSAGES_ENABLED``
+    (default ``true``).
