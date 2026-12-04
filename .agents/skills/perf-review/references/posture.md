@@ -133,38 +133,6 @@ domain adjustment in [hotness.md](hotness.md#domain-adjustment).
 feature on by default applies its enabled-path cost to every user. Review it
 closely, whatever the diff size.
 
-## Lessons from evaluation
-
-The evaluation of this skill produced three lessons. Check each finding
-against them before you report it.
-
-1. **Surface resemblance is not evidence.** Code that looks like a check's
-   example is not a finding until the mechanism holds. Read the callers and
-   the callees. Example: `re.sub(r"...", ...)` with a string pattern inside a
-   function looks like "regex compiled per call". It is not. The `re` module
-   keeps a cache of compiled patterns, so each call costs a cache lookup, not
-   a compile. The real risk in that code is the pattern shape
-   ([checks/regex.md](checks/regex.md), [example-review.md](example-review.md)).
-   Another example: a set that only grows looks like `state-never-shrinks`.
-   If its keys are service names, the set is bounded by the number of
-   services, and it is not a finding.
-2. **A real pattern on a cold path is not a finding.** A constant rebuilt per
-   call is real. If the call runs once at startup, once per remote config
-   update, or once per rate-limited log record, it costs nothing the customer
-   can feel. Put it under **Correctly suppressed** and give the evidence of
-   cold. The exception is a cost that one call can make unbounded, such as
-   super-linear regex work on unbounded input. A low call rate does not cap
-   that.
-3. **Watch for by-design costs.** Some costs are required. Do not report them
-   as waste. Example: a fork kills every thread in the child, so ddtrace must
-   restart its periodic threads after a fork. That restart is required, not
-   churn. Churn is a restart that the usage pattern makes needless: stop and
-   restart between back-to-back forks, a child hook that blocks until the
-   thread runs, or a thread with a no-op callback
-   ([checks/lifecycle.md](checks/lifecycle.md)). Other examples: building a
-   `Context` eagerly to prevent a race on first read (#19211 part 2), or a
-   lock that protects a real invariant.
-
 ## Python target
 
 dd-trace-py supports CPython 3.9 to 3.15 (`requires-python` in
