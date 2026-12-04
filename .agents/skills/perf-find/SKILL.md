@@ -1,19 +1,14 @@
 ---
 name: perf-find
 description: >
-  Proactive, read-only scan for performance anti-patterns across the
-  dd-trace-py tree, the repo-wide sibling of perf-review. Takes one or more
-  check IDs from the perf-review checks (recompute, no-early-exit,
-  wide-scope-lookup, state-never-shrinks, regex-backtracking,
-  thread-fork-churn, instrument-everything, and the rest), greps the
-  check files' seed patterns over ddtrace/, reads each hit with its callers and
-  callees, verifies reachability from a hot path, and reports ranked,
-  verify-first findings plus a findings-log entry. Use this skill whenever
-  the user asks to find perf issues, scan anti-patterns, scan for perf,
-  look for existing instances of a performance pattern, audit a package or
-  the whole tree for overhead, or asks "where else do we do this?" after a
-  perf fix, even if they never say "perf-find". For a diff, branch, or PR,
-  use perf-review instead. Never edits tracer code, never opens PRs.
+  Scan the dd-trace-py tree for existing instances of the perf-review
+  anti-patterns, category by category: grep the check's seeds, read hits
+  with callers and callees, verify reachability, and report ranked,
+  verify-first findings. Use whenever the user asks to find perf issues,
+  scan for perf, look for existing instances of a pattern, or asks "where
+  else do we do this?" after a perf fix, even if they never say
+  "perf-find". For a diff, branch, or PR, use perf-review instead. Read
+  only; never edits code, never opens PRs.
 allowed-tools:
   - Bash
   - Read
@@ -72,25 +67,6 @@ This skill's own references hold only scan material:
 - [references/findings-log.md](references/findings-log.md): the
   append-only log. Every scan ends with one entry there.
 
-## Why a grep loop works here
-
-Grep finds code when the searcher knows the identifier, and it fails on
-symptom queries such as "why is span start slow". scan queries are not
-symptom queries. Every check carries a pattern, a detection shape, and a
-before example from a merged fix, so the identifier is known
-(`inspect.signature(`, `re.sub(`, `core.find_item(`). That is the strong
-case for grep, and it is why this skill searches text first and reasons
-second. In our eval, an embedding search over the tree put 0 of 14 planted
-instances in its top 10 and filled half of each top 10 with surface
-look-alikes. The grep seeds in [seeds.md](references/seeds.md)
-land on each real instance that the eval's triage confirmed.
-
-Two categories are the exception. `state-never-shrinks` and
-`wide-scope-lookup` are semantic: the anti-pattern is a missing removal or
-a lookup wider than the data, and neither has a token. For those, start
-from the hot-path map's known state containers and the context machinery,
-as [seeds.md](references/seeds.md) describes.
-
 ## Search interface rules
 
 The quality of an agentic search comes from its interface more than from
@@ -139,25 +115,22 @@ entry.
 Note the commit you scan (`git rev-parse --short HEAD`). A local checkout
 can trail upstream `main` by hundreds of commits.
 
-### Step 2: Read the check, then the seeds
+### Step 2: Read the check, then grep its seeds
 
 Read the check's **pattern**, **expensive when**, and **not a finding**
 in its check file, and its entry in
 [seeds.md](references/seeds.md). The check file decides what is a
-finding. The seeds only decide where to look.
-
-### Step 3: Grep, then widen or narrow
-
-Run each seed with the count-then-list commands above. Iterate:
+finding. The seeds only decide where to look. Then run each seed with
+the count-then-list commands above. Iterate:
 
 - Under the cap and on target: read the hits.
 - Over the cap: narrow with a shape token or a hot-path `--glob`.
 - Zero or few hits: widen to a variant spelling (`signature(` imported
   bare, a method instead of a module function), or to the callee the
   pattern goes through.
-- Still nothing for a semantic category: go to the symbol map in Step 5.
+- Still nothing for a semantic category: go to the symbol map in Step 4.
 
-### Step 4: Read each hit with its context
+### Step 3: Read each hit with its context
 
 For each hit, read the enclosing function in a bounded window. Then find
 its callers by the function's bare name (`rg -n '\bemit\('`) and read
@@ -169,31 +142,14 @@ Then expand to the sibling functions in the same module. The same author
 and the same idiom tend to repeat, so a confirmed instance often has a
 neighbor that the seed did not hit.
 
-### Step 5: Fall back to a symbol map when grep stalls
+### Step 4: Fall back to a symbol map when grep stalls
 
 When the hint tokens miss, navigate by symbol instead of text. Use
 universal-ctags if it is installed (`ctags --version | grep -q Universal`;
-the macOS system `ctags` is not universal-ctags). Otherwise build a quick
-symbol index with the stdlib `ast` module:
-
-```bash
-python3 - ddtrace/internal/telemetry <<'EOF'
-import ast, pathlib, sys
-
-def walk(path, node, prefix=""):
-    for child in ast.iter_child_nodes(node):
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            name = prefix + child.name
-            print(f"{path}:{child.lineno}-{child.end_lineno} {name}")
-            walk(path, child, name + ".")
-        else:
-            walk(path, child, prefix)
-
-root = pathlib.Path(sys.argv[1])
-for path in sorted([root] if root.is_file() else root.rglob("*.py")):
-    walk(path, ast.parse(path.read_text(), str(path)))
-EOF
-```
+the macOS system `ctags` is not universal-ctags). Otherwise run [scripts/symbol_index.py](scripts/symbol_index.py)
+on a file or a directory. It prints `file:start-end qualname` for every
+function and class, which gives the qualname for the log and the window
+for `read`.
 
 It takes a file or a directory and prints `file:start-end qualname` for
 every function and class, including functions nested in `if` blocks, which
@@ -202,7 +158,7 @@ this skill drop the `<locals>` segments that `__qualname__` adds.
 [seeds.md](references/seeds.md) carries a second `ast` query for
 `state-never-shrinks`.
 
-### Step 6: Verify each candidate
+### Step 5: Verify each candidate
 
 A candidate is a lead, not a finding. The grep loop feeds the verification
 pass; it does not replace it. For each candidate, apply perf-review's
@@ -222,7 +178,7 @@ Rate the multiplier and severity from
 [posture.md](../perf-review/references/posture.md#severity). Route the fix
 through [remedies.md](../perf-review/references/remedies.md).
 
-### Step 7: Check whether someone already fixed it
+### Step 6: Check whether someone already fixed it
 
 A scan over an old checkout re-finds fixed code, and a scan over a busy
 area finds code with a fix in review. Before you report a verified
@@ -246,7 +202,7 @@ git merge-base --is-ancestor <fix-sha> HEAD; echo $?   # 1: the fix is not in th
 Read the PR diff before you decide. A PR that touches the same function can
 leave the mechanism alone.
 
-### Step 8: Rank and report
+### Step 7: Rank, report, and log
 
 Rank confirmed findings by severity, then confidence
 (flag-with-confidence first), then multiplier. Report in perf-review's
@@ -256,7 +212,7 @@ changes:
 ```markdown
 # Perf scan: <check IDs>, <commit>
 
-**Scope scaned:** <directories, and whether contrib was included>
+**Scope scanned:** <directories, and whether contrib was included>
 **Seeds:** <each pattern with its hit count, and how it was narrowed>
 **Fix state checked:** <upstream commits and PR search per finding, or "not available">
 ```
@@ -271,8 +227,7 @@ If nothing passes the confidence bar, say so: "No high-confidence
 instances of <check ID>. Here is what I searched and cleared." A clean scan
 is a valid result, and its log entry still records the seeds.
 
-### Step 9: Append the log entry
-
+**Then append the log entry.** 
 Write-back is a proposal, never a silent edit. The skill appends what it
 learns (new instances found, pattern variants the checks missed, hints that
 produced too much noise) to

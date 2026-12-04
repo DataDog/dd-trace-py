@@ -1,4 +1,4 @@
-# scan seeds
+# Scan seeds
 
 Where to start grepping for each check ID. The check files in
 [../../perf-review/references/checks/](../../perf-review/references/checks/)
@@ -6,7 +6,18 @@ decide what is a finding. This file only decides where to look. Do not copy
 check text here; propose seed changes through the
 [findings log](findings-log.md).
 
+## Contents
+
+- [Repeated work](#repeated-work-perf-reviewreferenceschecksrepeat-workmd): recompute, same-work-twice, revalidation
+- [Interpreter cost](#interpreter-cost-perf-reviewreferenceschecksinterpreter-hot-pathmd): interpreter-bound, copy, preallocation
+- [Critical path](#critical-path-perf-reviewreferencescheckscritical-pathmd): no-early-exit, blocking-hot-thread, eager-work
+- [State and scope](#state-and-scope-perf-reviewreferenceschecksstate-and-scopemd): state-never-shrinks, output-discarded, wide-scope-lookup
+- [Regex](#regex-perf-reviewreferenceschecksregexmd): regex-backtracking
+- [Lifecycle](#lifecycle-perf-reviewreferencescheckslifecyclemd): thread-fork-churn
+- [Patching](#patching-perf-reviewreferencescheckspatchingmd): instrument-everything
+
 ## How to read an entry
+
 
 - **Seeds** are `rg` patterns for the default scope (`ddtrace/` without
   `ddtrace/contrib/` and `tests/`). Each carries its hit count on commit
