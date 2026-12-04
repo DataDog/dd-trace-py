@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where raising ``DD_PROFILING_MAX_FRAMES`` increased the profiler's memory use for
+    every sample, even for shallow stacks.
