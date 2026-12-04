@@ -152,7 +152,16 @@ def test_vllm_merge_queue_paths(
     # Exercise the selector against the real checkout with a synthetic merge commit.
     def git(*args):
         return subprocess.check_output(
-            ["git", "-c", "user.name=CI test", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false", *args],
+            [
+                "git",
+                "-c",
+                "user.name=CI test",
+                "-c",
+                "user.email=ci@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
             cwd=tmp_path,
             text=True,
         ).strip()
