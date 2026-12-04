@@ -279,7 +279,8 @@ How does CI select the ``vLLM`` GPU suite?
 
 Pull requests run the mocked tests and use the changed files to select the GPU
 suite. Merge queue runs use the diff between the target and the queued commit.
-The GPU suite also runs on main, releases, nightlies, and explicit CI requests.
+The GPU suite also runs on ``main``, for releases and nightly builds, and when
+explicitly requested.
 If CI cannot determine the diff, it runs the GPU suite.
 
 How do I update a test environment to use the latest version of a package?
