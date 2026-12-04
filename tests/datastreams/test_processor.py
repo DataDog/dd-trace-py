@@ -517,6 +517,42 @@ def test_processor_created_on_main_thread_reregisters_after_app_replaces_sigterm
     os.kill(os.getpid(), signal.SIGTERM)
 
 
+@pytest.mark.subprocess(
+    env={"DD_DATA_STREAMS_ENABLED": "true", "_DD_TRACE_STATS_WRITER_INTERVAL": "1000"},
+    status=-15,
+    out="flushed\napp handler\n",
+    err=_ignore_dsm_flush_err,
+)
+def test_processor_shuts_down_quietly_when_app_sigterm_handler_chains_dsm_handler():
+    """An app handler chaining DSM's earlier one runs the shutdown twice: one flush, no shutdown warning."""
+    import logging
+    import os
+    import signal
+
+    from ddtrace.internal import datastreams
+    from ddtrace.internal.datastreams import product
+
+    class PrintShutdownWarnings(logging.Handler):
+        def emit(self, record):
+            if "Failed to shutdown" in record.getMessage():
+                print("warning: " + record.getMessage(), flush=True)
+
+    logging.getLogger("ddtrace.internal.datastreams.processor").addHandler(PrintShutdownWarnings())
+
+    product.start()
+    previous_handler = signal.getsignal(signal.SIGTERM)
+
+    def app_handler(sig, frame):
+        print("app handler", flush=True)
+        previous_handler(sig, frame)
+
+    signal.signal(signal.SIGTERM, app_handler)
+    processor = datastreams.data_streams_processor()
+    processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
+    processor.set_checkpoint(["direction:out", "topic:sigterm-topic", "type:kafka"])
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
 def test_dormant_processor_flushes_once_then_skips_periodic_and_exit_work():
     dormant = DataStreamsProcessor("http://localhost:8126", interval=1000)
     payloads = []

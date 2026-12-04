@@ -32,6 +32,7 @@ from ..agent import get_connection
 from ..hostname import get_hostname
 from ..logger import get_logger
 from ..periodic import PeriodicService
+from ..service import ServiceStatusError
 from .encoding import decode_var_int_64
 from .encoding import encode_var_int_64
 from .schemas.schema_builder import SchemaBuilder
@@ -351,7 +352,11 @@ class DataStreamsProcessor(PeriodicService):
         # A shut-down processor must not be flushed (and warn) again at exit.
         ddtrace_atexit.unregister(self._atexit_func)
         self._flush_pending_stats()
-        self.stop(timeout)
+        try:
+            self.stop(timeout)
+        except ServiceStatusError:
+            # Already stopped, e.g. by a chained exit-signal handler running the shutdown twice.
+            pass
 
     def decode_pathway(self, data: bytes) -> DataStreamsCtx:
         try:
