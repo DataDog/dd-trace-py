@@ -1207,6 +1207,7 @@ def test_gevent_greenlets_emit_task_labels() -> None:
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
 @pytest.mark.subprocess(
+    ddtrace_run=True,
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_collect_gevent_task_started_before_profiler",
     ),
@@ -1284,6 +1285,7 @@ def test_collect_gevent_task_started_before_profiler() -> None:
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
 @pytest.mark.subprocess(
+    ddtrace_run=True,
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_gevent_cpu_time_total_accuracy",
         _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
@@ -1644,6 +1646,7 @@ def test_collect_nested_span_id(tmp_path: Path, tracer: Tracer, request: Fixture
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
 @pytest.mark.subprocess(
+    ddtrace_run=True,
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_gevent_greenlet_switch_not_blocked_by_profiler",
     ),
