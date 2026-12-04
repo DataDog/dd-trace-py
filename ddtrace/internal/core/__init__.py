@@ -132,7 +132,7 @@ from typing import Generic
 from typing import Optional
 from typing import TypeVar
 
-from ddtrace.internal.native._native import ProductKey as ProductKey
+from ddtrace.internal.native._native import Product as Product
 from ddtrace.internal.native._native import _get_execution_value
 from ddtrace.internal.native._native import _reset_execution_value
 from ddtrace.internal.native._native import _set_execution_value
