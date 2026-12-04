@@ -20,16 +20,17 @@ command to run it.
 Each regex is timed the way the code calls it: match, fullmatch or a single search, or every
 match of finditer for sub, findall, finditer and split. A sub, subn or split limited to one match
 is a single search, and a method given a constant endpos of at most 16 reads too little text to
-matter and is not timed. The other methods are timed from the start of the input, which covers
-every later start. A compiled regex is timed with fullmatch when the code calls it with
+matter and is not timed. A compiled regex is timed with fullmatch when the code calls it with
 fullmatch, plus the costliest other method it is called with, and with finditer when it is used
 in a way the check cannot follow (stored in a container or on another object, passed along, or
 only used from another module), since a compiled pattern can be passed anywhere. That is the
 costliest method but fullmatch, so such a regex can be reported although the code only calls it
-with match. A use the check cannot time as it runs is listed as unresolved, while the regex's
-other uses are still timed: a method given arguments through * or **, or a match or fullmatch
-from a pos other than 0, or kept to be called later with one (anywhere but the builtin filter or
-map over one iterable), since text before pos can change what a lookbehind sees.
+with match. A use that may not run as timed is also listed as unresolved, while the regex's other
+uses are timed: a method given arguments through * or **, which is not timed; a method from a
+pos other than 0, since text before pos can change what a lookbehind sees: a match or fullmatch
+from there is not timed, and a search, findall or finditer is timed from the start; and a match
+or fullmatch kept to be called later (anywhere but the builtin filter or map over one iterable),
+which is timed from the start, as an ordinary call is.
 
 A regex bound to a name, or to an attribute of self or cls, is listed as unresolved instead when
 a use could read another binding: the name or attribute is bound more than once in the module,
@@ -43,16 +44,18 @@ assignment, and every read of the name is a loop or comprehension over it, a str
 of it, or the builtin map over it, since anything else could change it. A name bound to a tuple
 holding a list is never used either, nor a name bound to a generator or map, which a read can
 exhaust. A generator or map is never formatted as a list, and a % or .format is not evaluated
-when it has a width or precision of five digits or more, or when the .format reads an attribute
+when it has a width or precision of four digits or more, or when the .format reads an attribute
 or item of its arguments. The check reads one module at a time: calls and changes made by other
 modules are not seen. Regexes under a vendor or _vendor directory are third-party code and are
 skipped.
 
 An error of the check itself skips the file, call or regex it happened on, which is reported,
 and never fails the check: only a superlinear regex does. So that it cannot exhaust memory or
-time either, a value of more than 16,384 characters or items, a pattern of more than 4,096
-characters, and a call that takes more than 5,000 evaluations to resolve are left unresolved, and
-a run that reaches its time limit of 480 s stops and passes.
+time either, a value of more than 16,384 characters or items, a module whose resolved values
+exceed a million, a pattern of more than 4,096 characters, and a call that takes more than
+100,000 evaluations and visited items to resolve are left unresolved. A run that reaches its time
+limit of 480 s kills its timing children, which also limit their own CPU time, reports the
+findings measured so far, lists what it did not check, and fails only if it found one.
 
 Run: scripts/lint regex-linearity [paths...]
 """
@@ -61,7 +64,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import importlib
 import json
@@ -112,11 +114,14 @@ ENDPOS_METHODS = frozenset({"match", "fullmatch", "search", "findall", "finditer
 SHORT_ENDPOS = 16
 MAX_SIZE = 16_384
 MAX_PATTERN = 4_096
-MAX_STEPS = 5_000
+MAX_STEPS = 100_000
+MAX_CACHED = 1_048_576
 TIME_LIMIT = 480
 UNTIMED = "untimed"
 UNRESOLVED = "unresolved"
 INTERNAL_ERROR = "internal error"
+NOT_READ = "not read before the time limit"
+NOT_TIMED = "not timed before the time limit"
 TYPE_FLAGS = int(re.ASCII | re.LOCALE | re.UNICODE)
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 ALWAYS_EVALUATED = (
@@ -237,6 +242,12 @@ class _Module:
         self.assignments: dict[str, list[Optional[ast.expr]]] = {}
         self._resolved: dict[str, Any] = {}
         self.steps = 0
+        self._cached = 0
+        self._named_loads: dict[str, list[ast.AST]] = {}
+        for node in ast.walk(tree):
+            name = _name_of(node) if isinstance(getattr(node, "ctx", None), ast.Load) else None
+            if name is not None:
+                self._named_loads.setdefault(name, []).append(node)
         self._resolving: set[str] = set()
         assigned: set[ast.AST] = set()
         for node in ast.walk(tree):
@@ -268,6 +279,10 @@ class _Module:
                 self._assign(node.name, None)
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 self._assign(node.name, None)
+            elif type(node).__name__ in ("MatchAs", "MatchStar", "MatchMapping"):
+                captured = getattr(node, "rest" if type(node).__name__ == "MatchMapping" else "name", None)
+                if captured:
+                    self._assign(captured, None)
             elif isinstance(getattr(node, "ctx", None), (ast.Store, ast.Del)) and node not in assigned:
                 key = _key(node)
                 if key is not None:
@@ -348,13 +363,21 @@ class _Module:
 
     def value(self, node: Optional[ast.expr], depth: int = 0, env: Optional[dict[str, Any]] = None) -> Any:
         """The value of node, or _UNKNOWN. A value larger than MAX_SIZE is unknown, and a call whose
-        resolution takes more than MAX_STEPS evaluations raises _OutOfSteps.
+        resolution takes more than MAX_STEPS evaluations and visited items raises _OutOfSteps.
         """
-        self.steps += 1
+        self._charge(1)
+        value = self._value(node, depth, env)
+        return _UNKNOWN if value is not _UNKNOWN and self._measure(value) > MAX_SIZE else value
+
+    def _charge(self, steps: int) -> None:
+        self.steps += steps
         if self.steps > MAX_STEPS:
             raise _OutOfSteps
-        value = self._value(node, depth, env)
-        return _UNKNOWN if value is not _UNKNOWN and _size(value) > MAX_SIZE else value
+
+    def _measure(self, value: Any) -> int:
+        size, visits = _size(value)
+        self._charge(visits)
+        return size
 
     def _value(self, node: Optional[ast.expr], depth: int, env: Optional[dict[str, Any]]) -> Any:
         if node is None or depth > 25:
@@ -366,7 +389,10 @@ class _Module:
         if isinstance(node, ast.JoinedStr):
             return self._fstring(node, depth, env)
         if isinstance(node, ast.BinOp):
-            return _binary(node.op, self.value(node.left, depth + 1, env), self.value(node.right, depth + 1, env))
+            left, right = self.value(node.left, depth + 1, env), self.value(node.right, depth + 1, env)
+            if isinstance(node.op, ast.Mod) and not self._small_format(left, right, "%"):
+                return _UNKNOWN
+            return _binary(node.op, left, right)
         if isinstance(node, (ast.Tuple, ast.List)):
             items = [self.value(item, depth + 1, env) for item in node.elts]
             if any(item is _UNKNOWN for item in items):
@@ -421,6 +447,10 @@ class _Module:
                 _mutable(value) and (any(_mutable(item) for item in value) or not self._read_in_place(name))
             ):
                 value = _UNKNOWN
+            if value is not _UNKNOWN:
+                self._cached += self._measure(value)
+                if self._cached > MAX_CACHED:
+                    value = _UNKNOWN
         finally:
             self._resolving.discard(name)
         self._resolved[name] = value
@@ -432,7 +462,7 @@ class _Module:
             parent = self.parents.get(expr) if expr is not None else None
             if isinstance(parent, ast.Assign) and len(parent.targets) > 1:
                 return False
-        for node in _loads(self.tree, name, lambda node: isinstance(node, ast.Name)):
+        for node in self._loads(name, lambda node: isinstance(node, ast.Name)):
             parent = self.parents.get(node)
             if isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node:
                 continue
@@ -492,7 +522,7 @@ class _Module:
             if all(type(item) is type(base) for item in items):
                 size = len(base) * max(len(items) - 1, 0) + sum(map(len, items))
                 return base.join(items) if size <= MAX_SIZE else _UNKNOWN
-        if func.attr == "format" and isinstance(base, str) and _small_format(base, args, "{"):
+        if func.attr == "format" and isinstance(base, str) and self._small_format(base, args, "{"):
             try:
                 if _reads_fields(base):
                     return _UNKNOWN
@@ -501,6 +531,22 @@ class _Module:
                 return _UNKNOWN
         return _UNKNOWN
 
+    def _small_format(self, template: Any, args: Any, field: str) -> bool:
+        """Whether formatting template with args stays within MAX_SIZE and shows no generator or map
+        as a list: widths and precisions of at most three digits, in the template or as arguments,
+        and each field, which starts with field, at most four times the largest argument plus quotes.
+        """
+        if not isinstance(template, (str, bytes)) or args is _UNKNOWN:
+            return False
+        text = template.decode("latin-1") if isinstance(template, bytes) else template
+        items = args if isinstance(args, (list, tuple)) else [args]
+        if _holds_iterator(args) or re.search(r"\d{4}", text):
+            return False
+        if any(isinstance(item, int) and abs(item) >= 1_000 for item in items):
+            return False
+        largest = max((self._measure(item) for item in items), default=0)
+        return len(text) + text.count(field) * max(1_000, 4 * largest + 2) <= MAX_SIZE
+
     def _builtin_map(self, func: ast.expr) -> bool:
         return isinstance(func, ast.Name) and func.id == "map" and "map" not in self.assignments
 
@@ -508,14 +554,8 @@ class _Module:
         """How to time a call.
 
         A sub, subn or split limited to one match runs a single search, and a pattern method given a
-        constant endpos of at most SHORT_ENDPOS reads too little text to matter, so it is UNTIMED. A
-        match or fullmatch from a pos other than 0 can see text before it, which the attack inputs do
-        not model, so it is UNRESOLVED.
+        constant endpos of at most SHORT_ENDPOS reads too little text to matter, so it is UNTIMED.
         """
-        if method and function in ANCHORED_MODES:
-            start = call.args[1] if len(call.args) > 1 else _keyword(call, "pos")
-            if start is not None and self.value(start) != 0:
-                return UNRESOLVED
         if method and function in ENDPOS_METHODS:
             node = call.args[2] if len(call.args) > 2 else _keyword(call, "endpos")
             end = self.value(node)
@@ -530,8 +570,15 @@ class _Module:
                 return "search"
         return _mode(function)
 
-    def _method_mode(self, node: ast.AST) -> Optional[str]:
-        """How to time a pattern node read as node.method: called there, or kept to be called later."""
+    def _method_modes(self, node: ast.AST) -> Optional[set[str]]:
+        """How to time a pattern node read as node.method: called there, or kept to be called later.
+
+        UNRESOLVED is among them when the call may not run as timed. A pos other than 0 lets the
+        pattern see text before pos, which the attack inputs do not model: a match or fullmatch from
+        there is not timed, and a search, findall or finditer is timed from the start, which covers
+        the later starts unless an earlier match or a lookbehind changes what happens there. A match
+        or fullmatch kept to be called later may be given a pos, so it is timed from the start too.
+        """
         method = self.parents.get(node)
         if not isinstance(method, ast.Attribute) or method.attr not in PATTERN_METHODS:
             return None
@@ -540,11 +587,16 @@ class _Module:
             if any(keyword.arg is None for keyword in use.keywords) or any(
                 isinstance(a, ast.Starred) for a in use.args
             ):
-                return UNRESOLVED
-            return self.mode(method.attr, use, method=True)
+                return {UNRESOLVED}
+            mode = self.mode(method.attr, use, method=True)
+            start = use.args[1] if len(use.args) > 1 else _keyword(use, "pos")
+            if mode == UNTIMED or method.attr not in ENDPOS_METHODS or start is None or self.value(start) == 0:
+                return {mode}
+            return {UNRESOLVED} if method.attr in ANCHORED_MODES else {mode, UNRESOLVED}
+        mode = _mode(method.attr)
         if method.attr in ANCHORED_MODES and not self._called_per_item(method, use):
-            return UNRESOLVED
-        return _mode(method.attr)
+            return {mode, UNRESOLVED}
+        return {mode}
 
     def _called_per_item(self, method: ast.Attribute, use: Optional[ast.AST]) -> bool:
         """Whether method is handed to the builtin filter, or map over one iterable, which call it with one item."""
@@ -560,12 +612,11 @@ class _Module:
 
         fullmatch when it is called, and the costliest other method it is called with; finditer when
         it is stored where the check cannot follow it, or has no use in its module. UNRESOLVED is among
-        them when a use cannot be timed as it runs: arguments through * or **, a match or fullmatch
-        from a pos other than 0, or a match or fullmatch method kept to be called later.
+        them when a use may not run as timed: see _method_modes.
         """
-        direct = self._method_mode(call)
+        direct = self._method_modes(call)
         if direct is not None:
-            return {direct} - {UNTIMED}
+            return direct - {UNTIMED}
         parent = self.parents.get(call)
         target: Optional[ast.expr] = None
         if isinstance(parent, ast.Assign) and len(parent.targets) == 1:
@@ -579,7 +630,7 @@ class _Module:
             return None
         if not uses:
             return {"finditer"}
-        methods = {self._method_mode(use) or "finditer" for use in uses} - {UNTIMED}
+        methods = set().union(*(self._method_modes(use) or {"finditer"} for use in uses)) - {UNTIMED}
         timed = methods - {UNRESOLVED}
         if timed <= ANCHORED_MODES:
             return methods
@@ -597,7 +648,7 @@ class _Module:
             return None
         uses: list[ast.AST] = []
         if isinstance(target, ast.Name):
-            uses = _loads(self.tree, target.id, lambda node: isinstance(node, ast.Name))
+            uses = self._loads(target.id, lambda node: isinstance(node, ast.Name))
             owner = self._owner_class(target)
             if owner is None:
                 return uses
@@ -611,7 +662,7 @@ class _Module:
             owner = self._owner_class(function) if function is not None and _base(target) in ("self", "cls") else None
             if owner is None:
                 return None
-        attributes = _loads(self.tree, key[1:], lambda node: isinstance(node, ast.Attribute))
+        attributes = self._loads(key[1:], lambda node: isinstance(node, ast.Attribute))
         if not all(self._reads_owner(node, owner) for node in attributes):
             return None
         return uses + attributes
@@ -628,18 +679,15 @@ class _Module:
             parent = self.parents.get(parent)
         return parent is owner
 
+    def _loads(self, name: str, accept: Callable[[ast.AST], bool]) -> list[ast.AST]:
+        return [node for node in self._named_loads.get(name, []) if accept(node)]
+
     def _owner_class(self, node: ast.AST) -> Optional[ast.ClassDef]:
         """The class whose body binds node, if node is not inside a function of its own."""
         parent = self.parents.get(node)
         while parent is not None and not isinstance(parent, (ast.ClassDef, *FUNCTIONS)):
             parent = self.parents.get(parent)
         return parent if isinstance(parent, ast.ClassDef) else None
-
-
-def _loads(root: ast.AST, name: str, accept: Callable[[ast.AST], bool]) -> list[ast.AST]:
-    return [
-        n for n in ast.walk(root) if isinstance(getattr(n, "ctx", None), ast.Load) and _name_of(n) == name and accept(n)
-    ]
 
 
 def _mutable(value: Any) -> bool:
@@ -656,26 +704,12 @@ def _holds_iterator(value: Any) -> bool:
     )
 
 
-def _small_format(template: Union[str, bytes], args: Any, field: str) -> bool:
-    """Whether formatting template with args stays within MAX_SIZE and shows no generator or map as
-    a list: widths and precisions of at most three digits, in the template or as arguments, and
-    each field, which starts with field, at most four times the largest argument plus quotes.
-    """
-    text = template.decode("latin-1") if isinstance(template, bytes) else template
-    items = args if isinstance(args, (list, tuple)) else [args]
-    if _holds_iterator(args) or re.search(r"\d{4}", text):
-        return False
-    if any(isinstance(item, int) and abs(item) >= 1_000 for item in items):
-        return False
-    largest = max((_size(item) for item in items), default=0)
-    return len(text) + text.count(field) * max(1_000, 4 * largest + 2) <= MAX_SIZE
-
-
-def _size(value: Any) -> int:
-    """The characters and items in value, counted until they pass MAX_SIZE."""
-    total, stack = 0, [value]
+def _size(value: Any) -> tuple[int, int]:
+    """The characters and items in value, counted until they pass MAX_SIZE, and the items visited."""
+    total, visits, stack = 0, 0, [value]
     while stack and total <= MAX_SIZE:
         item = stack.pop()
+        visits += 1
         if isinstance(item, (str, bytes)):
             total += len(item)
         elif isinstance(item, (list, tuple)):
@@ -683,7 +717,7 @@ def _size(value: Any) -> int:
             stack.extend(item)
         else:
             total += 1
-    return total
+    return total, visits
 
 
 class _OutOfSteps(Exception):
@@ -776,18 +810,18 @@ def _binary(op: ast.operator, left: Any, right: Any) -> Any:
             return left + right if len(left) + len(right) <= MAX_SIZE else _UNKNOWN
         if isinstance(op, ast.BitOr) and isinstance(left, int) and isinstance(right, int):
             return left | right
-        if isinstance(op, ast.Mod) and isinstance(left, (str, bytes)) and _small_format(left, right, "%"):
+        if isinstance(op, ast.Mod) and isinstance(left, (str, bytes)):
             return left % right
     except Exception:
         return _UNKNOWN
     return _UNKNOWN
 
 
-def collect_regexes(root: Path, paths: Iterable[str]) -> tuple[list[Regex], list[str]]:
+def collect_regexes(root: Path, paths: Iterable[str], deadline: float = math.inf) -> tuple[list[Regex], list[str]]:
     """Return the regexes found under paths, and the locations of calls the check cannot resolve.
 
     A location followed by INTERNAL_ERROR and the error is a file or call skipped on an error of the
-    check itself.
+    check itself. Files not read by deadline, a time.monotonic() value, are listed as NOT_READ.
     """
     regexes: list[Regex] = []
     unresolved: list[str] = []
@@ -805,6 +839,9 @@ def collect_regexes(root: Path, paths: Iterable[str]) -> tuple[list[Regex], list
                 unresolved.append(_internal_error(file.as_posix(), error))
                 continue
             if EXCLUDED_DIRECTORIES.intersection(relative.parts):
+                continue
+            if time.monotonic() > deadline:
+                unresolved.append(f"{relative.as_posix()}: {NOT_READ}")
                 continue
             try:
                 tree = ast.parse(file.read_bytes())
@@ -1104,6 +1141,11 @@ def has_unbounded_repeat(pattern: Any) -> bool:
 _SETUP = r"""
 import gc, json, re, sys, time
 spec = json.loads(sys.stdin.readline())
+try:
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (spec["cpu_limit"], spec["cpu_limit"]))
+except (ImportError, OSError, ValueError):
+    pass
 pattern = spec["pattern"].encode("latin-1") if spec["bytes"] else spec["pattern"]
 rx = re.compile(pattern, spec["flags"])
 if spec["mode"] == "finditer":
@@ -1157,7 +1199,13 @@ print(best(text(spec["prefix"], spec["pump"], spec["suffix"], spec["count"]), 3,
 def _spec(regex: Regex, **extra: Any) -> str:
     pattern = regex.pattern.decode("latin-1") if isinstance(regex.pattern, bytes) else regex.pattern
     return json.dumps(
-        {"pattern": pattern, "bytes": isinstance(regex.pattern, bytes), "flags": regex.flags, "mode": regex.mode}
+        {
+            "pattern": pattern,
+            "bytes": isinstance(regex.pattern, bytes),
+            "flags": regex.flags,
+            "mode": regex.mode,
+            "cpu_limit": TIME_LIMIT,
+        }
         | extra
     )
 
@@ -1170,22 +1218,54 @@ def screen(regex: Regex, attacks: list[Attack], start: int = 0) -> Optional[int]
     """
     payload = [[a.prefix, a.pump, a.suffix, a.count(SCREEN_LENGTH)] for a in attacks[start:]]
     spec = _spec(regex, attacks=payload, min_seconds=SCREEN_MIN_SECONDS, min_ratio=SCREEN_MIN_RATIO)
-    process = subprocess.Popen(
-        [sys.executable, "-I", "-c", _SCREEN],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        bufsize=0,
-    )
+    process = _start_child(_SCREEN, bufsize=0)
     assert process.stdin is not None and process.stdout is not None
-    process.stdin.write(spec.encode() + b"\n")
-    process.stdin.close()
     try:
+        process.stdin.write(spec.encode() + b"\n")
+        process.stdin.close()
         index = _read_screen(process.stdout.fileno())
         return None if index is None else start + index
     finally:
-        process.kill()
-        process.wait()
+        _end_child(process)
+
+
+def _start_child(code: str, bufsize: int = -1) -> subprocess.Popen[bytes]:
+    """Start a timing child, unless the run has stopped. A stopped run kills the children it started."""
+    with _CHILDREN_LOCK:
+        if _STOPPED.is_set():
+            raise _Stopped
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-c", code],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            bufsize=bufsize,
+        )
+        _CHILDREN.add(process)
+    return process
+
+
+def _end_child(process: subprocess.Popen[bytes]) -> None:
+    process.kill()
+    process.wait()
+    with _CHILDREN_LOCK:
+        _CHILDREN.discard(process)
+
+
+def _stop_children() -> None:
+    with _CHILDREN_LOCK:
+        _STOPPED.set()
+        for process in _CHILDREN:
+            process.kill()
+
+
+class _Stopped(Exception):
+    """The run reached its time limit, so no child starts."""
+
+
+_CHILDREN: set[subprocess.Popen[bytes]] = set()
+_CHILDREN_LOCK = threading.Lock()
+_STOPPED = threading.Event()
 
 
 def _read_screen(fd: int) -> Optional[int]:
@@ -1216,17 +1296,14 @@ def _time(regex: Regex, attack: Attack, count: int, timeout: Optional[float] = N
     None means the subprocess timed out, FAILED that it exited with an error.
     """
     spec = _spec(regex, prefix=attack.prefix, pump=attack.pump, suffix=attack.suffix, count=count)
+    process = _start_child(_TIME)
     try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-c", _TIME],
-            input=spec + "\n",
-            capture_output=True,
-            text=True,
-            timeout=CONFIRM_TIMEOUT if timeout is None else timeout,
-        )
+        output, _ = process.communicate((spec + "\n").encode(), timeout=CONFIRM_TIMEOUT if timeout is None else timeout)
     except subprocess.TimeoutExpired:
         return None
-    return float(result.stdout) if result.returncode == 0 else FAILED
+    finally:
+        _end_child(process)
+    return float(output) if process.returncode == 0 else FAILED
 
 
 def _length(attack: Attack, count: int) -> int:
@@ -1441,39 +1518,61 @@ def _run(argv: Optional[list[str]]) -> int:
     parser.add_argument("--root", type=Path, default=ROOT, help="repository root")
     parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1), help="regexes timed in parallel")
     parser.add_argument("--verbose", action="store_true", help="list the calls the check cannot resolve")
-    parser.add_argument("--time-limit", type=float, default=TIME_LIMIT, help="seconds after which the check passes")
+    parser.add_argument("--time-limit", type=float, default=TIME_LIMIT, help="seconds after which the check stops")
     args = parser.parse_args(argv)
 
-    done = threading.Event()
-    threading.Thread(target=_stop_after, args=(args.time_limit, done), daemon=True).start()
+    started = time.monotonic()
+    deadline = started + args.time_limit
+    _STOPPED.clear()
+    regexes, unresolved = collect_regexes(args.root, args.paths, deadline)
+    results, missed = _analyze_all(regexes, args.jobs, deadline)
+    findings = [finding for finding, _ in results if finding is not None]
     try:
-        started = time.monotonic()
-        regexes, unresolved = collect_regexes(args.root, args.paths)
-        with ThreadPoolExecutor(max_workers=args.jobs) as executor:
-            results = list(executor.map(_analyze, regexes))
-        findings = [finding for finding, _ in results if finding is not None]
-        try:
-            _report(results, unresolved, findings, time.monotonic() - started, args.verbose)
-        except Exception:
-            print(traceback.format_exc(), file=sys.stderr)
-            for finding in findings:
-                print(f"{finding.regex.path}:{finding.regex.line}: {finding.growth}", file=sys.stderr)
-        return 1 if findings else 0
-    finally:
-        done.set()
+        unresolved += [f"{regex.path}:{regex.line}: {NOT_TIMED}" for regex in missed]
+        _report(results, unresolved, findings, time.monotonic() - started, args)
+    except Exception:
+        print(traceback.format_exc(), file=sys.stderr)
+        for finding in findings:
+            print(f"{finding.regex.path}:{finding.regex.line}: {finding.growth}", file=sys.stderr)
+    return 1 if findings else 0
 
 
-def _stop_after(limit: float, done: threading.Event) -> None:
-    """End the process with success unless done is set within limit seconds: a check that never
-    finishes must not hold the job.
+def _analyze_all(
+    regexes: list[Regex], jobs: int, deadline: float
+) -> tuple[list[tuple[Optional[Finding], Optional[str]]], list[Regex]]:
+    """Analyze regexes on jobs daemon threads until deadline: the results, and the regexes not analyzed.
+
+    At the deadline the children still running are killed and no new one starts; the threads left
+    are daemons, so they do not hold the process.
     """
-    if not done.wait(limit):
-        print(
-            f"The regex linearity check reached its time limit of {limit:.0f} s and passes.",
-            file=sys.stderr,
-            flush=True,
-        )
-        os._exit(0)
+    results: dict[int, tuple[Optional[Finding], Optional[str]]] = {}
+    queue = list(range(len(regexes)))
+    lock = threading.Lock()
+    finished = threading.Event()
+
+    def work() -> None:
+        while not _STOPPED.is_set():
+            with lock:
+                if not queue:
+                    return
+                index = queue.pop(0)
+            result = _analyze(regexes[index])
+            with lock:
+                if not _STOPPED.is_set():
+                    results[index] = result
+                if len(results) == len(regexes):
+                    finished.set()
+
+    if regexes:
+        for _ in range(max(1, jobs)):
+            threading.Thread(target=work, daemon=True).start()
+        finished.wait(max(0.0, deadline - time.monotonic()))
+    with lock:
+        if len(results) < len(regexes):
+            _stop_children()
+        done = [results[index] for index in sorted(results)]
+        missed = [regex for index, regex in enumerate(regexes) if index not in results]
+    return done, missed
 
 
 def _report(
@@ -1481,16 +1580,19 @@ def _report(
     unresolved: list[str],
     findings: list[Finding],
     elapsed: float,
-    verbose: bool,
+    args: argparse.Namespace,
 ) -> None:
-    skipped = [location for location in unresolved if INTERNAL_ERROR not in location]
-    errors = [location for location in unresolved if INTERNAL_ERROR in location]
+    stopped = [location for location in unresolved if NOT_READ in location or NOT_TIMED in location]
+    errors = [location for location in unresolved if INTERNAL_ERROR in location] + stopped
     errors += [error for _, error in results if error is not None]
-    if verbose:
+    skipped = [location for location in unresolved if location not in errors]
+    if args.verbose:
         for location in skipped:
             print(f"{location}: not resolved, not checked", file=sys.stderr)
     for error in errors:
         print(f"{error}, not checked", file=sys.stderr)
+    if stopped:
+        print(f"Stopped at the time limit of {args.time_limit:g} s.", file=sys.stderr)
     for finding in findings:
         print(format_finding(finding) + "\n", file=sys.stderr)
     checked = sum(1 for _, error in results if error is None)

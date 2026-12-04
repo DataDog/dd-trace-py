@@ -9,6 +9,7 @@ import shlex
 import subprocess
 import sys
 import textwrap
+import time
 import types
 
 import pytest
@@ -111,10 +112,7 @@ def test_resolves_bytes_patterns(tmp_path: pathlib.Path) -> None:
 
 
 def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path) -> None:
-    _write(
-        tmp_path,
-        "pkg/modes.py",
-        """
+    source = """
         import re
 
         MATCHED = re.compile("m+")
@@ -126,7 +124,9 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         BOUNDED = re.compile("t+")
         FILTERED = re.compile("q+")
         ENDED = re.compile("e+")
-        STORED = re.compile("x+").search
+        STORED = re.compile("x+").match
+        LATER = re.compile("lt+")
+        ROWS_MATCHED = re.compile("rm+")
         LIMIT = 8
         TABLE = {}
         TABLE["key"] = re.compile("tb+")
@@ -165,15 +165,21 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             SEARCHED.match(value)
             SEARCHED.search(value)
             SEARCHED.match(value, 1)
+            LATER.search(value, 1)
+            filter(ROWS_MATCHED.match, *ROWS)
             BOTH.fullmatch(value)
             BOTH.search(value)
             other(PASSED)
             re.compile("c+").search(value)
             re.fullmatch("f+", value)
             re.sub("r+", "", value)
-        """,
-    )
+        """
+    _write(tmp_path, "pkg/modes.py", source)
 
+    partly_timed = ("SEARCHED", "STORED", "LATER", "ROWS_MATCHED")
+    lines = enumerate(textwrap.dedent(source).splitlines(), 1)
+    listed = sorted(f"pkg/modes.py:{n}" for n, line in lines if line.split(" = ")[0] in partly_timed)
+    assert sorted(_MODULE.collect_regexes(tmp_path, ["pkg"])[1]) == listed
     assert _collect(tmp_path) == sorted(
         [
             ("m+", 0, "match"),
@@ -187,7 +193,9 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             ("k+", 0, "fullmatch"),
             ("t+", 0, "search"),
             ("q+", 0, "match"),
-            ("x+", 0, "search"),
+            ("x+", 0, "match"),
+            ("lt+", 0, "search"),
+            ("rm+", 0, "match"),
             ("tb+", 0, "finditer"),
             ("h+", 0, "fullmatch"),
             ("h+", 0, "search"),
@@ -303,7 +311,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         FORMATTED_LARGE = re.compile("{0}{0}{0}{0}".format(G2))
         JOINED_LARGE = re.compile("".join([G3, G3]))
         LISTED_LARGE = [re.compile(p) for p in (G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2, G2)]
-        Q = ("", "", "", "", "", "", "", "", "", "")
+        Q = ("", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "")
         STEPS = re.compile("".join(["".join(["".join(["".join(["" for a in Q]) for b in Q]) for c in Q]) for d in Q]))
         GENERATED = re.compile("(%s)+$" % (p for p in ["f"]))
         FORMATTED_GENERATOR = re.compile("({})+$".format(p for p in ["g"]))
@@ -320,9 +328,6 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         POSITIONED.match("x", 1)
         KEYWORD_POSITIONED = re.compile("kp+")
         KEYWORD_POSITIONED.match("x", pos=1)
-        KEPT_MATCH = re.compile("km+").match
-        MAPPED_ROWS = re.compile("mr+")
-        filter(MAPPED_ROWS.match, *ROWS)
         TWICE = [re.compile(p) for p in ("tw+",) for p in ("tx+",)]
         for WHILE in ("wh+",):
             while not re.fullmatch(WHILE, "x"):
@@ -404,7 +409,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 68
+    assert len(lines) == 66
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
@@ -650,9 +655,47 @@ def test_errors_of_the_check_are_reported_and_never_fail(
     assert "stopped on an internal error" in capsys.readouterr().err
 
 
-def test_stops_and_passes_at_its_time_limit(tmp_path: pathlib.Path) -> None:
-    _write(tmp_path, "pkg/slow.py", 'import re\n\nre.sub(r"\\s+$", "", "")\n')
-    command = [sys.executable, str(_SCRIPT_PATH), "--root", str(tmp_path), "--time-limit", "0", "pkg"]
-    result = subprocess.run(command, capture_output=True, text=True)
-    assert result.returncode == 0
-    assert "reached its time limit of 0 s and passes" in result.stderr
+def test_stops_at_its_time_limit_and_fails_only_on_what_it_measured(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write(tmp_path, "pkg/two.py", 'import re\n\nre.search("a+", "")\nre.search("b+", "")\n')
+    assert _MODULE.main(["--root", str(tmp_path), "--time-limit", "0", "pkg"]) == 0
+    assert "pkg/two.py: not read before the time limit, not checked" in capsys.readouterr().err
+
+    def analyze(regex: object) -> object:
+        if getattr(regex, "pattern") == "b+":
+            time.sleep(2)
+        return types.SimpleNamespace(regex=regex, growth="polynomial") if getattr(regex, "pattern") == "a+" else None
+
+    monkeypatch.setattr(_MODULE, "analyze", analyze)
+    assert _MODULE.main(["--root", str(tmp_path), "--time-limit", "0.5", "--jobs", "2", "pkg"]) == 1
+    errors = capsys.readouterr().err
+    assert "pkg/two.py:4: not timed before the time limit, not checked" in errors
+    assert "Stopped at the time limit of 0.5 s." in errors
+    assert "pkg/two.py:3: polynomial" in errors
+
+
+def test_a_call_and_a_module_have_a_budget(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pairs = 'PAIRS = (("a", "b"), ("c", "d"), ("e", "f"), ("g", "h"))\nSMALL = "s+"\nLARGE = "llllllllllllllllllll+"\n'
+    calls = 're.search("|".join(a + b for a, b in PAIRS), "")\nre.search(SMALL, "")\nre.search(LARGE, "")\n'
+    _write(tmp_path, "pkg/bounds.py", "import re\n\n" + pairs + calls)
+    monkeypatch.setattr(_MODULE, "MAX_STEPS", 60)
+    monkeypatch.setattr(_MODULE, "MAX_CACHED", 20)
+    regexes, unresolved = _MODULE.collect_regexes(tmp_path, ["pkg"])
+    assert [regex.pattern for regex in regexes] == ["s+"]
+    assert unresolved == ["pkg/bounds.py:6", "pkg/bounds.py:8"]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 10), reason="match statements need Python 3.10")
+def test_a_match_capture_rebinds_a_name(tmp_path: pathlib.Path) -> None:
+    source = """
+        import re
+
+        PATTERN = r"^(a+)+$"
+        match "a+":
+            case PATTERN:
+                pass
+        re.search(PATTERN, "")
+        """
+    _write(tmp_path, "pkg/capture.py", source)
+    assert _MODULE.collect_regexes(tmp_path, ["pkg"]) == ([], ["pkg/capture.py:8"])
