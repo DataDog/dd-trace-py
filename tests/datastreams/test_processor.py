@@ -670,18 +670,33 @@ def test_wake_on_active_processor_keeps_live_pathways():
 
 
 def test_reset_shuts_down_the_replaced_processor():
+    from ddtrace.internal import datastreams
     from ddtrace.internal.datastreams import data_streams_processor
     from tests.utils import override_global_config
 
-    with override_global_config(dict(_data_streams_enabled=True)):
-        replaced = data_streams_processor(reset=True)
-        assert replaced is not None
-        with mock.patch.object(replaced, "shutdown") as shutdown:
-            replacement = data_streams_processor(reset=True)
-        shutdown.assert_called_once_with(timeout=5)
-        assert replacement is not replaced
-        replaced.stop()
-        replacement.shutdown(timeout=5)
+    def shutdown_unlocked(timeout):
+        # The blocking shutdown must run outside the creation lock.
+        assert not datastreams._processor_lock.locked()
+
+    original = datastreams._processor
+    created = []
+    try:
+        with override_global_config(dict(_data_streams_enabled=True)):
+            replaced = data_streams_processor(reset=True)
+            assert replaced is not None
+            created.append(replaced)
+            with mock.patch.object(replaced, "shutdown", side_effect=shutdown_unlocked) as shutdown:
+                replacement = data_streams_processor(reset=True)
+            created.append(replacement)
+            shutdown.assert_called_once_with(timeout=5)
+            assert replacement is not replaced
+    finally:
+        # A failed assertion can leave the replacement only in _processor.
+        if datastreams._processor is not original and datastreams._processor not in created:
+            created.append(datastreams._processor)
+        datastreams._processor = original
+        for processor in created:
+            processor.shutdown(timeout=5)
 
 
 def test_exit_hook_of_a_shut_down_processor_logs_nothing():
