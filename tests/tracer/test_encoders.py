@@ -3,7 +3,9 @@ import json
 import random
 import string
 import threading
+from typing import Any
 from unittest import TestCase
+from unittest import mock
 
 from hypothesis import given
 from hypothesis import settings
@@ -14,6 +16,7 @@ from hypothesis.strategies import text
 import msgpack
 import pytest
 
+from ddtrace._trace import span as span_module
 from ddtrace._trace._span_link import SpanLink
 from ddtrace._trace._span_pointer import _SpanPointerDirection
 from ddtrace.constants import _ORIGIN_KEY as ORIGIN_KEY
@@ -36,7 +39,7 @@ from ddtrace.trace import Span
 _ORIGIN_KEY = ORIGIN_KEY.encode()
 
 
-def span_to_tuple(span: Span) -> tuple:
+def span_to_tuple(span: Span) -> tuple[Any, ...]:
     return (
         span.service,
         span.name,
@@ -270,6 +273,87 @@ def test_encode_meta_struct():
     for j in range(2):
         assert b"client.testing" == items[0][j][b"name"]
     assert msgpack.unpackb(items[0][0][b"meta_struct"][b"payload"]) == payload_expected
+
+
+def test_encode_meta_struct_reads_the_live_dicts_when_the_writer_takes_the_span():
+    # Edits made before the encoder takes the span ship; the span keeps no encoded copy.
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    span = Span(name="op", trace_id=1)
+    span._set_struct_tag("k", {"early": True})
+    span._get_struct_tag("k")["late"] = True
+    span.finish()
+
+    encoder.put([span])
+    [(payload, _)] = encoder.encode()
+
+    [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert msgpack.unpackb(wire_span["meta_struct"]["k"], raw=False) == {"early": True, "late": True}
+    assert not span._has_encoded_struct_tags()
+
+
+def test_encode_meta_struct_ships_the_tags_a_product_encoded():
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    span = Span(name="op", trace_id=1)
+    span._set_encoded_struct_tag("encoded", msgpack.packb({"v": 1}))
+    span._set_struct_tag("live", {"v": 2})
+    span.finish()
+
+    encoder.put([span])
+    [(payload, _)] = encoder.encode()
+
+    [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert {k: msgpack.unpackb(v, raw=False) for k, v in wire_span["meta_struct"].items()} == {
+        "encoded": {"v": 1},
+        "live": {"v": 2},
+    }
+
+
+def test_encode_meta_struct_ships_the_live_dict_for_a_key_set_both_ways():
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    span = Span(name="op", trace_id=1)
+    span._set_encoded_struct_tag("k", msgpack.packb({"from": "encoded"}))
+    span._set_struct_tag("k", {"from": "live"})
+    span.finish()
+
+    encoder.put([span])
+    [(payload, _)] = encoder.encode()
+
+    [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert wire_span["meta_struct"].keys() == {"k"}
+    assert msgpack.unpackb(wire_span["meta_struct"]["k"], raw=False) == {"from": "live"}
+
+
+def test_encode_meta_struct_drops_a_tag_that_fails_to_encode(monkeypatch):
+    real_packb = span_module.packb
+
+    def packb(value):
+        if value.get("poison"):
+            raise ValueError("cannot encode")
+        return real_packb(value)
+
+    monkeypatch.setattr(span_module, "packb", packb)
+    monkeypatch.setattr(span_module, "_struct_tag_drop_logged", False)
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    spans = []
+    for _ in range(2):
+        span = Span(name="op", trace_id=1)
+        span._set_struct_tag("bad", {"poison": True})
+        span._set_struct_tag("good", {"v": 1})
+        span.set_tag("kept", "yes")
+        span.finish()
+        spans.append(span)
+
+    with mock.patch.object(span_module.log, "warning") as warning:
+        encoder.put(spans)
+    [(payload, _)] = encoder.encode()
+
+    [wire_spans] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert len(wire_spans) == 2
+    for wire_span in wire_spans:
+        assert wire_span["meta_struct"].keys() == {"good"}
+        assert wire_span["meta"]["kept"] == "yes"
+    # One warning for the process, not one per span.
+    assert warning.call_count == 1
 
 
 def decode(obj, reconstruct=True):

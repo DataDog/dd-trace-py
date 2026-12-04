@@ -11,7 +11,7 @@ use pyo3::{
 use super::attributes::{AttrKey, AttributeMap, AttributeValue};
 use crate::context::Context;
 use crate::ddtrace_utils::flatten_key_value_vec as flatten_key_value_vec_fn;
-use crate::py_string::{PyBackedString, PyTraceData};
+use crate::py_string::{Bytes, PyBackedString, PyTraceData};
 use libdd_trace_utils::span::{
     v04::{
         AttributeAnyValue, AttributeArrayValue, SpanEvent as NativeSpanEvent,
@@ -62,9 +62,10 @@ pub struct SpanData {
     /// Populated on first read; invalidated on every write to `trace_id`.
     /// `trace_id` is always the source of truth.
     pub _trace_id_py: Option<Py<PyAny>>,
-    /// Storage for meta_struct values: dict[str, Any].
-    /// None until first use; initialized to an empty dict in __new__.
-    pub meta_struct: Option<Py<PyDict>>,
+    /// meta_struct entries, already encoded as msgpack by the Python `Span` that owns the live
+    /// values. The agent spec types the field `map<string, bytes>`, so this never holds a Python
+    /// object: it cannot form a reference cycle and needs no GC traversal.
+    pub(crate) meta_struct: Vec<(PyBackedString, Bytes)>,
     /// The parent `Span` (a `SpanData` subclass), or `None` for a root span.
     /// Set from Python during span creation; read natively by the context
     /// provider when walking the ancestor chain in `_update_active`.
@@ -1086,61 +1087,46 @@ impl SpanData {
         }
     }
     // meta_struct methods
+    //
+    // The names differ from the `_set_struct_tag` family on the Python `Span`: that family holds the
+    // live, mutable dicts, and these hold their encoded form.
 
-    fn _set_struct_tag(
-        &mut self,
-        py: Python<'_>,
-        key: &str,
-        value: &Bound<'_, PyDict>,
-    ) -> pyo3::PyResult<()> {
-        let dict = self
-            .meta_struct
-            .get_or_insert_with(|| PyDict::new(py).unbind())
-            .bind(py);
-        dict.set_item(key, value)
+    fn _set_encoded_struct_tag(&mut self, key: &str, value: &Bound<'_, PyBytes>) {
+        let encoded = Bytes::from_owned_bytes(value.as_bytes().to_vec());
+        match self.meta_struct.iter_mut().find(|(k, _)| k.as_ref() == key) {
+            Some((_, slot)) => *slot = encoded,
+            None => self
+                .meta_struct
+                .push((PyBackedString::from_owned(key.to_owned()), encoded)),
+        }
     }
 
-    fn _get_struct_tag<'py>(
+    fn _get_encoded_struct_tag<'py>(
         &self,
         py: Python<'py>,
         key: &str,
-    ) -> pyo3::PyResult<Option<Bound<'py, PyAny>>> {
-        match &self.meta_struct {
-            None => Ok(None),
-            Some(dict) => dict.bind(py).get_item(key),
-        }
-    }
-
-    fn _remove_struct_tag<'py>(
-        &mut self,
-        py: Python<'py>,
-        key: &str,
-    ) -> pyo3::PyResult<Option<Bound<'py, PyAny>>> {
-        match &self.meta_struct {
-            None => Ok(None),
-            Some(dict) => {
-                let dict = dict.bind(py);
-                let value = dict.get_item(key)?;
-                if value.is_some() {
-                    dict.del_item(key)?;
-                }
-                Ok(value)
-            }
-        }
-    }
-
-    fn _has_meta_structs(&self, py: Python<'_>) -> bool {
+    ) -> Option<Bound<'py, PyBytes>> {
         self.meta_struct
-            .as_ref()
-            .map(|d| !d.bind(py).is_empty())
-            .unwrap_or(false)
+            .iter()
+            .find(|(k, _)| k.as_ref() == key)
+            .map(|(_, v)| PyBytes::new(py, v.as_ref()))
     }
 
-    fn _get_meta_structs<'py>(&self, py: Python<'py>) -> Bound<'py, PyDict> {
-        match &self.meta_struct {
-            None => PyDict::new(py),
-            Some(dict) => dict.bind(py).clone(),
+    /// Encode the live struct tags into this span, which the writer calls before it hands the span
+    /// to the Rust encoder. A native span holds no live struct tags, so there is nothing to do;
+    /// the Python `Span` overrides it.
+    fn _encode_struct_tags(&self) {}
+
+    fn _has_encoded_struct_tags(&self) -> bool {
+        !self.meta_struct.is_empty()
+    }
+
+    fn _get_encoded_struct_tags<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let out = PyDict::new(py);
+        for (k, v) in &self.meta_struct {
+            out.set_item(k.as_ref(), PyBytes::new(py, v.as_ref()))?;
         }
+        Ok(out)
     }
     // --- Span links ---
 
@@ -1257,20 +1243,17 @@ impl SpanData {
 
     // --- Cyclic GC support ---
     //
-    // Without these, any reference cycle that passes through `meta_struct`
-    // (`Py<PyDict>`) or `_trace_id_py` (`Py<PyAny>`) is invisible to CPython's
+    // Without these, any reference cycle that passes through `_trace_id_py`
+    // (`Py<PyAny>`) or the parent/context links is invisible to CPython's
     // cyclic GC and leaks forever. This was the root cause of a memory
     // regression in 4.x where pure-Python span attributes were migrated to
     // native storage (libdatadog `Span<PyTraceData>`) without preserving the
     // implicit GC traversal that `__slots__` on the Python `Span` class used
-    // to provide. See repro: a span -> meta_struct -> dict -> list -> span
-    // cycle is uncollectable in 4.x but collectable in 3.x.
+    // to provide. The live meta_struct dicts sit in a `Span` slot, which CPython
+    // traverses itself.
     fn __traverse__(&self, visit: pyo3::PyVisit<'_>) -> Result<(), pyo3::PyTraverseError> {
         if let Some(o) = &self._trace_id_py {
             visit.call(o)?;
-        }
-        if let Some(d) = &self.meta_struct {
-            visit.call(d)?;
         }
         // Span relationships close span -> ancestor cycles; `_parent_context`
         // can reach back to the span through the Context. All must be visited
@@ -1304,6 +1287,10 @@ impl SpanData {
         for (k, v) in self.attributes.iter() {
             k.traverse(&visit)?;
             v.traverse(&visit)?;
+        }
+        // meta_struct values are encoded bytes with no Python references.
+        for (k, _) in self.meta_struct.iter() {
+            k.traverse(&visit)?;
         }
         for link in self.span_links.iter() {
             link.tracestate.traverse(&visit)?;
