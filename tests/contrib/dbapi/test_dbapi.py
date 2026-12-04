@@ -8,6 +8,7 @@ from ddtrace.contrib._events.dbapi import DatabaseResultEvent
 from ddtrace.contrib.dbapi import FetchTracedCursor
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
+from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.settings._config import Config
@@ -684,7 +685,7 @@ def test_transaction_failure_restores_parent(tracer, test_spans, method_name):
     assert span.parent_id == parent.span_id
     assert span.finished
     assert span.error == 1
-    assert span.span_type is None
+    assert span.span_type == SpanTypes.SQL
     assert_is_not_measured(span)
 
 

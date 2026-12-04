@@ -117,12 +117,8 @@ class DatabaseOperationEvent(TracingEvent):
 
     event_name = "database.operation"
     span_kind = SpanKind.CLIENT
+    span_type = SpanTypes.SQL
 
-    component: str = event_field()
-    integration_config: IntegrationConfig = event_field()
+    # TracingEvent derives operation_name in __post_init__; database callers pass the schematized name.
     operation_name: str = event_field()
-    # Queries and transactions select their span type per operation.
-    span_type: Optional[str] = event_field(default=SpanTypes.SQL)  # type: ignore[misc, assignment]
-    resource: Any = event_field(default=None)
-    connection_tags: dict[str, Any] = event_field(default_factory=dict)
     result: Optional[DatabaseResultEvent] = event_field(default=None)
