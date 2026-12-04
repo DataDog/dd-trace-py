@@ -1,5 +1,6 @@
 from collections.abc import AsyncGenerator
 from collections.abc import Generator
+from contextlib import contextmanager
 import os
 from unittest import mock
 
@@ -7,11 +8,14 @@ import asyncpg
 import pytest
 
 from ddtrace import config
+from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.asyncpg.patch import _PROTOCOL_METHODS
 from ddtrace.contrib.internal.asyncpg.patch import patch
 from ddtrace.contrib.internal.asyncpg.patch import unpatch
 from ddtrace.contrib.internal.trace_utils import iswrapped
 from ddtrace.ext import db
+from ddtrace.internal import core
+from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.internal.wrapping import get_wrapped as _dd_get_wrapped
 from ddtrace.trace import tracer
@@ -375,12 +379,14 @@ def test_patch_unpatch_asyncpg():
     assert iswrapped(asyncpg.protocol.Protocol.bind_execute)
     assert iswrapped(asyncpg.protocol.Protocol.query)
     assert iswrapped(asyncpg.protocol.Protocol.bind_execute_many)
+    assert iswrapped(asyncpg.protocol.Protocol.bind)
     unpatch()
     assert not iswrapped(asyncpg.connect)
     assert not iswrapped(asyncpg.protocol.Protocol.execute)
     assert not iswrapped(asyncpg.protocol.Protocol.bind_execute)
     assert not iswrapped(asyncpg.protocol.Protocol.query)
     assert not iswrapped(asyncpg.protocol.Protocol.bind_execute_many)
+    assert not iswrapped(asyncpg.protocol.Protocol.bind)
 
 
 def test_unpatch_removes_method_shadow():
@@ -733,3 +739,115 @@ async def test_dbm_skips_prepared_executemany_and_preserves_query_resource(trace
     assert query_span.resource == "SELECT 1"
     assert query_span.get_tag("_dd.dbm_trace_injected") == "true"
     assert all(span.finished and span.error == 0 for span in spans)
+
+
+@contextmanager
+def _query_event_listener(*, block: bool = False) -> Generator[list[DbQueryEvent], None, None]:
+    events: list[DbQueryEvent] = []
+
+    def listener(event: DbQueryEvent) -> None:
+        events.append(event)
+        if block:
+            raise BlockingException
+
+    core.on(DbQueryEvent.event_name, listener)
+    try:
+        yield events
+    finally:
+        core.reset_listeners(DbQueryEvent.event_name, listener)
+
+
+@pytest.mark.asyncio
+async def test_query_event_emitted_and_blocks_before_execution(test_spans, patched_conn):
+    await patched_conn.execute("CREATE TEMP TABLE rasp_block_test (val text)")
+    test_spans.reset()
+
+    cases = [
+        ("query", "INSERT INTO rasp_block_test VALUES ('a')", lambda q: patched_conn.execute(q)),
+        ("bind_execute", "INSERT INTO rasp_block_test VALUES ($1)", lambda q: patched_conn.fetchval(q, "b")),
+        (
+            "bind_execute_many",
+            "INSERT INTO rasp_block_test VALUES ($1)",
+            lambda q: patched_conn.executemany(q, [("c",), ("d",)]),
+        ),
+    ]
+
+    for label, expected_query, invoke in cases:
+        with _query_event_listener(block=True) as events:
+            with pytest.raises(BlockingException):
+                await invoke(expected_query)
+
+        assert events == [DbQueryEvent(query=expected_query, db_system="postgresql")], label
+        assert [s for s in test_spans.get_spans() if s.resource == expected_query] == [], label
+
+    cursor_query = "SELECT val FROM rasp_block_test"
+    # CursorIterator opens via Protocol.bind_execute.
+    async with patched_conn.transaction():
+        with _query_event_listener(block=True) as events:
+            with pytest.raises(BlockingException):
+                async for _ in patched_conn.cursor(cursor_query):
+                    pass
+    assert events == [DbQueryEvent(query=cursor_query, db_system="postgresql")]
+
+    # Manual Cursor opens via Protocol.bind (blocked before portal creation).
+    async with patched_conn.transaction():
+        with _query_event_listener(block=True) as events:
+            with pytest.raises(BlockingException):
+                await patched_conn.cursor(cursor_query)
+    assert events == [DbQueryEvent(query=cursor_query, db_system="postgresql")]
+    assert [s for s in test_spans.get_spans() if s.resource == cursor_query] == []
+
+    # Blocking before protocol execution must not have inserted any rows or corrupted the connection.
+    assert await patched_conn.fetchval("SELECT COUNT(*) FROM rasp_block_test") == 0
+
+
+@pytest.mark.asyncio
+async def test_cursor_emits_single_query_event_across_batches(patched_conn):
+    cursor_query = "SELECT generate_series(1, 3)"
+
+    async with patched_conn.transaction():
+        with _query_event_listener() as events:
+            rows = [row[0] async for row in patched_conn.cursor(cursor_query, prefetch=1)]
+    assert rows == [1, 2, 3]
+    assert events == [DbQueryEvent(query=cursor_query, db_system="postgresql")]
+
+    async with patched_conn.transaction():
+        with _query_event_listener() as events:
+            cur = await patched_conn.cursor(cursor_query)
+            first = await cur.fetchrow()
+            rest = await cur.fetch(2)
+    assert first is not None and first[0] == 1
+    assert [row[0] for row in rest] == [2, 3]
+    assert events == [DbQueryEvent(query=cursor_query, db_system="postgresql")]
+
+
+@pytest.mark.asyncio
+async def test_query_event_emitted_when_tracing_disabled(tracer, test_spans, patched_conn):
+    test_spans.reset()
+    with _query_event_listener(block=True) as events:
+        with mock.patch.object(tracer, "enabled", False):
+            with pytest.raises(BlockingException):
+                await patched_conn.execute("SELECT 1")
+
+    assert events == [DbQueryEvent(query="SELECT 1", db_system="postgresql")]
+    assert test_spans.get_spans() == []
+
+
+@pytest.mark.asyncio
+async def test_pool_connection_released_after_query_block():
+    async with asyncpg.create_pool(
+        host=POSTGRES_CONFIG["host"],
+        port=POSTGRES_CONFIG["port"],
+        user=POSTGRES_CONFIG["user"],
+        password=POSTGRES_CONFIG["password"],
+        database=POSTGRES_CONFIG["dbname"],
+        min_size=1,
+        max_size=1,
+    ) as pool:
+        with pytest.raises(BlockingException):
+            async with pool.acquire() as conn:
+                with _query_event_listener(block=True):
+                    await conn.fetchval("SELECT 1")
+
+        async with pool.acquire() as conn:
+            assert await conn.fetchval("SELECT 42") == 42
