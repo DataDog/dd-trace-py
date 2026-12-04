@@ -82,9 +82,9 @@ class Sample
     SampleType type_mask;
     std::string errmsg;
 
-    // Initial capacity of `locations`. Kept independent of max_nframes so that
-    // raising the frame limit does not grow memory for shallow stacks; deeper
-    // stacks grow the vector on demand.
+    // Soft cap on the initial `locations` capacity. Raising max_nframes above
+    // this does not grow memory for shallow stacks; deeper stacks grow on
+    // demand. Limits below this reserve only max_nframes + 1.
     static constexpr size_t DEFAULT_LOCATIONS_RESERVE = 65;
 
     // Keeps temporary buffer of frames in the stack
