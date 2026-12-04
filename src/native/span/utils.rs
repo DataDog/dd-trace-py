@@ -1,7 +1,9 @@
 use std::time::SystemTime;
 
 use crate::py_string::PyBackedString;
-use pyo3::{types::PyAnyMethods as _, Bound, PyAny};
+use pyo3::{types::PyAnyMethods as _, Bound, PyAny, PyResult, Python};
+
+use super::SpanData;
 
 /// Extract PyBackedString from Python object, falling back to empty string on error.
 ///
@@ -64,5 +66,43 @@ pub fn extract_time_unix_nano(obj: Option<&Bound<'_, PyAny>>) -> u64 {
             .extract::<u64>()
             .or_else(|_| o.extract::<i64>().map(|v| if v < 0 { 0 } else { v as u64 }))
             .unwrap_or(0),
+    }
+}
+
+pub(crate) fn resolve_active_context<'py>(
+    py: Python<'py>,
+    mut current: Bound<'py, PyAny>,
+    span_type: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let mut first = true;
+    loop {
+        let (parent, parent_context) = {
+            let Ok(span) = current.cast::<SpanData>() else {
+                return Ok(current);
+            };
+            let span = span.borrow();
+            // The filter selects ancestors, not an explicitly active unfinished span.
+            if span.duration.is_none()
+                && (first
+                    || span_type.is_none_or(|kind| {
+                        !span.span_type.is_py_none(py) && span.span_type.as_ref() == kind
+                    }))
+            {
+                return Ok(current.clone());
+            }
+            (
+                span._parent.as_ref().map(|p| p.bind(py).clone()),
+                span._parent_context.as_ref().map(|c| c.bind(py).clone()),
+            )
+        };
+        if parent.is_none() && span_type.is_none() {
+            if let Some(context) = parent_context {
+                if context.borrow().reactivate {
+                    return Ok(context.into_any());
+                }
+            }
+        }
+        current = parent.unwrap_or_else(|| py.None().into_bound(py));
+        first = false;
     }
 }
