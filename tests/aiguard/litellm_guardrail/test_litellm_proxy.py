@@ -1059,6 +1059,25 @@ async def test_sdk_guardrails_prompt_checked_by_the_integration_blocks(
     assert not is_aiguard_context_active()
 
 
+@pytest.mark.parametrize("guardrail_block, request_block", [(False, True), (True, False)])
+async def test_sdk_guardrails_request_block_only_turns_blocking_on(
+    sdk_guardrail, openai_stub, evaluations, verdicts, monkeypatch, guardrail_block, request_block
+):
+    """The prompt check of a text completion follows the guardrail block settings; a request can only add a block."""
+    verdicts["prompt"] = "DENY"
+    monkeypatch.setattr(_sdk_guardrail_instance(), "_block", guardrail_block)
+    monkeypatch.setattr(DatadogAIGuardGuardrail, "_validate_premium_user", lambda self: True)
+    guardrails = [{GUARDRAIL_NAME: {"extra_body": {"block": request_block}}}]
+
+    with override_ai_guard_config(dict(_ai_guard_block=False)):
+        with pytest.raises(AIGuardAbortError):
+            await litellm.atext_completion(prompt=PROMPT, **{**SDK_ARGS, "guardrails": guardrails})
+
+    assert openai_stub.requests == []
+    assert evaluations == [("litellm", "prompt")]
+    assert not is_aiguard_context_active()
+
+
 @pytest.fixture
 def litellm_cache():
     cache = litellm.cache
@@ -1077,9 +1096,9 @@ async def test_sdk_guardrails_cached_chat_answer_is_checked(sdk_guardrail, opena
     await _sdk_call("acompletion", caching=True)
 
     assert len(openai_stub.requests) == 1
-    assert ("litellm", "answer") in evaluations[first_evaluations:]
+    assert evaluations[first_evaluations:] == ONE_PROMPT_AND_ONE_ANSWER
     # The guardrail checked only the prompt of the second call.
-    assert len(sdk_guardrail) - first_checks == 1
+    assert [_target(messages) for messages in sdk_guardrail[first_checks:]] == ["prompt"]
     assert not is_aiguard_context_active()
 
 
@@ -1093,9 +1112,9 @@ async def test_sdk_guardrails_answer_hidden_by_an_earlier_guardrail_is_checked(
 
     assert await _sdk_call("acompletion")
 
-    assert ("litellm", "answer") in evaluations
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
     # The Datadog guardrail checked only the prompt.
-    assert len(sdk_guardrail) == 1
+    assert [_target(messages) for messages in sdk_guardrail] == ["prompt"]
     assert not is_aiguard_context_active()
 
 

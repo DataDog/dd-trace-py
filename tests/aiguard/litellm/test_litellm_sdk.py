@@ -111,11 +111,14 @@ TOOL_TURN = [
     ],
 )
 async def test_prompt_is_evaluated_only_when_it_ends_with_a_user_or_tool_message(
-    provider, evaluations, is_async, messages, expected
+    provider, evaluations, evaluated_messages, is_async, messages, expected
 ):
     await _completion(is_async, messages=messages, **OPENAI)
 
     assert evaluations == expected
+    # The last evaluation is the whole prompt with the answer.
+    assert len(evaluated_messages) == len(expected)
+    assert evaluated_messages[-1][len(messages) :] == [ANSWER_MESSAGE]
     assert not is_aiguard_context_active()
 
 
@@ -140,8 +143,18 @@ async def test_text_completion_prompt_and_answer_are_evaluated(
     answer = [{"role": "assistant", "content": choice.text} for choice in response.choices]
     assert answer and all(message["content"] == ANSWER for message in answer)
     assert evaluations == ([("litellm", "prompt")] if prompt_messages else []) + [("litellm", "answer")]
-    assert evaluated_messages[-1] == prompt_messages + answer
+    assert evaluated_messages == ([prompt_messages] if prompt_messages else []) + [prompt_messages + answer]
     assert provider.claimed == [True]
+    assert not is_aiguard_context_active()
+
+
+async def test_positional_prompts_are_evaluated(provider, evaluations, evaluated_messages):
+    litellm.completion(OPENAI["model"], MESSAGES, api_key=OPENAI["api_key"], api_base=OPENAI["api_base"])
+    litellm.text_completion(PROMPT, model=INSTRUCT_MODEL, api_key=OPENAI["api_key"], api_base=OPENAI["api_base"])
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER * 2
+    assert evaluated_messages[0] == MESSAGES
+    assert evaluated_messages[2] == [{"role": "user", "content": PROMPT}]
     assert not is_aiguard_context_active()
 
 
@@ -231,12 +244,17 @@ async def test_blocked_dict_fallback_prompt_is_not_sent(provider, evaluations, v
 @pytest.mark.parametrize("is_async", [False, True])
 @pytest.mark.parametrize("kind", ["chat", "text"])
 async def test_stream_prompt_is_evaluated(provider, evaluations, is_async, kind):
-    stream = await _call(kind, is_async, stream=True, **OPENAI)
+    # The instruct model makes litellm stream a text completion from the completions route.
+    args = {**OPENAI, "model": INSTRUCT_MODEL} if kind == "text" else OPENAI
+    stream = await _call(kind, is_async, stream=True, **args)
+    # The claim ends when litellm returns the stream, not when the stream is read.
+    assert not is_aiguard_context_active()
 
     assert await _read(stream, is_async)
     # Only the prompt of a streamed call is evaluated.
     assert evaluations == [("litellm", "prompt")]
-    assert provider.claimed == [True]
+    # litellm sends a streamed text completion only when the stream is read, after the claim ends.
+    assert provider.claimed == [kind == "chat"]
     assert not is_aiguard_context_active()
 
 
@@ -273,9 +291,9 @@ async def test_blocked_stream_prompt_through_a_router_ends_both_spans(
     assert provider.requests == []
     assert evaluations == [("litellm", "prompt")]
     operation = "acompletion" if is_async else "completion"
-    spans = {span.resource: span for span in test_spans.spans if span.name == "litellm.request"}
-    assert sorted(spans) == sorted([operation, f"router.{operation}"])
-    assert all(span.error == 1 for span in spans.values())
+    spans = [span for span in test_spans.spans if span.name == "litellm.request"]
+    assert sorted(span.resource for span in spans) == sorted([operation, f"router.{operation}"])
+    assert all(span.error == 1 for span in spans)
 
 
 @pytest.mark.parametrize("is_async", [False, True])

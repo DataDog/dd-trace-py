@@ -1,11 +1,11 @@
 ---
 features:
   - |
-    AI Guard: This introduces the evaluation of LiteLLM SDK chat and text completions for every provider, including
-    the providers that were not evaluated before and OpenAI on LiteLLM 1.108.1 and later. For streamed calls, only the
-    prompt is evaluated.
+    AI Guard: This introduces the evaluation of LiteLLM SDK chat and text completions for every provider when
+    ``DD_AI_GUARD_ENABLED=true``, including the providers that were not evaluated before and OpenAI on LiteLLM 1.108.1
+    and later. For streamed calls, only the prompt is evaluated.
 fixes:
   - |
-    AI Guard: Fixes an issue where a blocked LiteLLM SDK call raises ``litellm.BadRequestError``, or returns
-    ``None`` when ``litellm.drop_params`` is set. It now raises ``ddtrace.aiguard.AIGuardAbortError``. A block of
-    the Datadog AI Guard guardrail, on asynchronous calls that pass it in ``guardrails``, does not change.
+    AI Guard: Fixes an issue where a blocked LiteLLM SDK call raised ``litellm.BadRequestError``, or returned ``None``
+    when ``litellm.drop_params`` is set, instead of ``ddtrace.aiguard.AIGuardAbortError``. A block of the Datadog AI
+    Guard guardrail, on asynchronous calls that pass it in ``guardrails``, does not change.

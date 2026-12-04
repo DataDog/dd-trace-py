@@ -92,6 +92,7 @@ def evaluate_auto(
 
     Every provider listener shares one policy -- block per DD_AI_GUARD_BLOCK, report the call
     path as auto -- so binding it here keeps a listener from forgetting or mismatching a tag.
+    A block value that is not None replaces DD_AI_GUARD_BLOCK for this evaluation.
     """
     return client.evaluate(
         messages,

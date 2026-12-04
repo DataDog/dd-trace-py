@@ -88,7 +88,9 @@ def _is_cache_hit(response: Any) -> bool:
 
 
 def _guardrail_block(guardrail: Any, kwargs: dict[str, Any]) -> Optional[bool]:
-    """Block as the guardrail would: its block option, the per-request block parameter, then DD_AI_GUARD_BLOCK."""
+    """Block as the guardrail would: its block option, else DD_AI_GUARD_BLOCK. A per-request block can only turn
+    blocking on, never off.
+    """
     try:
         return bool(guardrail._resolve_block(guardrail.get_guardrail_dynamic_request_body_params(request_data=kwargs)))
     except Exception:
@@ -100,11 +102,13 @@ def _can_claim(kwargs: dict[str, Any]) -> bool:
     """Proxy requests (left to the guardrail), calls with fallbacks (each attempt, whose request a fallback can
     change, is a call) and calls under an active claim (of an outer call or another integration) get no claim.
     """
-    return not (is_aiguard_context_active() or "proxy_server_request" in kwargs or kwargs.get("fallbacks"))
+    return not (is_aiguard_context_active() or kwargs.get("proxy_server_request") or kwargs.get("fallbacks"))
 
 
 def _claim_call(ctx: ExecutionContext[LlmCallEvent]) -> None:
-    """Claim the call so the provider listeners skip it."""
+    """Claim the call so the provider listeners skip it. This subscriber is the only one of the call event: a later
+    one that raised in on_started would skip on_ended, and the claim would stay.
+    """
     ctx.set_item(_CLAIM, set_aiguard_context_active())
 
 
