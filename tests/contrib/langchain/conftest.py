@@ -69,14 +69,30 @@ def langchain_core():
         langchain_core_unpatch()
 
 
+def _clear_cached_async_httpx_client():
+    # Some langchain-openai versions (1.7.x) share one cached async HTTP client across every model.
+    # Each async test runs on its own event loop, so a client kept from an earlier test holds
+    # connections bound to a closed loop and fails with "Event loop is closed".
+    try:
+        client_utils = importlib.import_module("langchain_openai.chat_models._client_utils")
+    except ImportError:
+        return
+    cached = getattr(client_utils, "_cached_async_httpx_client", None)
+    if cached is not None:
+        cached.cache_clear()
+
+
 @pytest.fixture
 def langchain_openai(langchain_core):
     try:
         import langchain_openai
-
-        yield langchain_openai
     except ImportError:
         yield
+        return
+
+    _clear_cached_async_httpx_client()
+    yield langchain_openai
+    _clear_cached_async_httpx_client()
 
 
 @pytest.fixture

@@ -11,7 +11,7 @@ certifi==2026.11.20
 charset-normalizer==3.5.3
 click==8.5.1
 cohere==5.21.1
-coverage[toml]==7.17.5
+coverage[toml]==7.18.0
 defusedxml==0.7.1
 distro==1.9.0
 docstring-parser==0.18.0
@@ -23,9 +23,9 @@ greenlet==3.0.3
 h11==0.16.0
 hf-xet==1.8.0
 httpcore==1.0.9
-httpcore2==2.16.2
+httpcore2==2.17.0
 httpx==0.29.0
-httpx2==2.16.2
+httpx2==2.17.0
 huggingface-hub==2.5.0
 hypothesis==6.45.0
 idna==3.20
@@ -58,7 +58,7 @@ pytest-mock==3.17.0
 pytest-randomly==3.10.1
 python-dateutil==2.9.0.post0
 pyyaml==6.0.4
-regex==2026.11.25
+regex==2026.11.30
 requests==2.34.2
 requests-toolbelt==1.0.0
 respx==0.23.1

@@ -9,8 +9,8 @@ anthropic==0.125.0
 anyio==4.16.0
 async-timeout==4.0.3
 attrs==26.1.0
-boto3==1.44.13
-botocore==1.44.13
+boto3==1.44.15
+botocore==1.44.15
 certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.3
@@ -32,8 +32,8 @@ google-api-core[grpc]==2.44.0
 google-auth==2.63.1
 googleapis-common-protos==1.76.0
 greenlet==3.0.3
-grpcio==1.85.4
-grpcio-status==1.85.4
+grpcio==1.86.0
+grpcio-status==1.86.0
 h11==0.16.0
 hf-xet==1.8.0
 httpcore==1.0.9

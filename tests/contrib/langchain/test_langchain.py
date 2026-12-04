@@ -1,10 +1,35 @@
-import importlib
+import importlib.metadata
 from operator import itemgetter
 
 import pytest
 
 from ddtrace.internal.utils.version import parse_version
 from tests.contrib.langchain.utils import add_tool
+
+
+def _installed_version(distribution):
+    try:
+        return parse_version(importlib.metadata.version(distribution))
+    except importlib.metadata.PackageNotFoundError:
+        return (0, 0, 0)
+
+
+def _langchain_openai_reraises_timeout():
+    """Whether ChatOpenAI re-raises the SDK's APITimeoutError as its own OpenAITimeoutError subclass.
+
+    langchain-openai 1.6.0 added that re-raise, so the span's error.type changes. Drop the snapshot
+    variant once langchain-openai<1.6 leaves the test matrix.
+    """
+    return _installed_version("langchain-openai") >= (1, 6, 0)
+
+
+def _openai_error_text_is_message_only():
+    """Whether the openai SDK's status errors carry only the error's message field in their text.
+
+    openai 3.38.0 dropped the full response body from the text, so the span's error.message changes.
+    Drop the snapshot variant once openai<3.38 leaves the test matrix.
+    """
+    return _installed_version("openai") >= (3, 38, 0)
 
 
 IGNORE_FIELDS = [
@@ -52,8 +77,10 @@ async def test_openai_llm_async(langchain_openai, openai_url):
     await llm.agenerate(["Which team won the 2019 NBA finals?"])
 
 
-# openai>=3 puts only the response body's error message in the exception, so the message differs by version.
-@pytest.mark.snapshot(ignores=IGNORE_FIELDS + ["meta.error.message"])
+@pytest.mark.snapshot(
+    variants={"": not _openai_error_text_is_message_only(), "openai_3_38": _openai_error_text_is_message_only()},
+    ignores=IGNORE_FIELDS,
+)
 def test_openai_llm_error(langchain_openai, openai_url):
     import openai  # Imported here because the os env OPENAI_API_KEY needs to be set via langchain fixture before import
 
@@ -530,28 +557,30 @@ def test_base_tool_invoke_non_json_serializable_config(langchain_core):
     calculator.invoke("2", config={"unserializable": object()})
 
 
-# langchain-openai>=1.6 re-raises the timeout as its own OpenAITimeoutError, so error.type differs by version.
-@pytest.mark.snapshot(ignores=["meta.error.stack", "meta.error.message", "meta.error.type"])
+@pytest.mark.snapshot(
+    variants={
+        "": not _langchain_openai_reraises_timeout(),
+        "langchain_openai_1_6": _langchain_openai_reraises_timeout(),
+    },
+    ignores=["meta.error.stack", "meta.error.message"],
+)
 def test_streamed_chat_model_with_no_output(langchain_openai, openai_url):
     from unittest import mock
 
-    import openai
     from openai import APITimeoutError
+    import openai._base_client as openai_base_client
 
-    # openai>=3 uses httpx2.
-    httpx = getattr(openai._base_client, "httpx2", None) or openai._base_client.httpx
+    # openai>=3 sends through httpx2 instead of httpx; patch whichever client module the SDK uses.
+    http = getattr(openai_base_client, "httpx2", None) or openai_base_client.httpx
 
     chat_model = langchain_openai.ChatOpenAI(base_url=openai_url)
 
     result = chat_model.stream("Hello, my name is")
-    # Mock httpx.Client.send to raise a ReadTimeout so the test does not depend on
+    # Mock Client.send to raise a ReadTimeout so the test does not depend on
     # the testagent's response latency (which varies by cassette format).
-    with mock.patch.object(httpx.Client, "send", side_effect=httpx.ReadTimeout("Request timed out.")):
-        try:
+    with mock.patch.object(http.Client, "send", side_effect=http.ReadTimeout("Request timed out.")):
+        with pytest.raises(APITimeoutError):
             next(result)
-        except Exception as e:
-            if not isinstance(e, APITimeoutError):
-                assert False, f"Expected APITimeoutError, got {e}"
 
 
 @pytest.mark.snapshot(ignores=IGNORE_FIELDS)

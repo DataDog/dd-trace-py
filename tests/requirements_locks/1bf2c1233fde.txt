@@ -2,17 +2,17 @@
 #    uv pip compile --no-annotate --no-strip-extras --python /opt/hostedtoolcache/Python/3.11.15/x64/bin/python3.11 --output-file tests/requirements_locks/1631cdb.txt --exclude-newer 2026-08-10T00:32:07Z tests/requirements_locks/1631cdb.in
 ai21==4.3.0
 annotated-types==0.8.0
-anthropic==2.14.0
+anthropic==2.15.0
 anyio==4.16.0
 attrs==26.1.0
-boto3==1.44.13
-botocore==1.44.13
+boto3==1.44.15
+botocore==1.44.15
 certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.3
 click==8.5.1
 cohere==5.21.1
-coverage[toml]==7.17.5
+coverage[toml]==7.18.0
 cryptography==50.0.2
 distro==1.9.0
 docstring-parser==0.18.0
@@ -27,9 +27,9 @@ greenlet==3.0.3
 h11==0.16.0
 hf-xet==1.8.0
 httpcore==1.0.9
-httpcore2==2.16.2
+httpcore2==2.17.0
 httpx==0.29.0
-httpx2==2.16.2
+httpx2==2.17.0
 huggingface-hub==2.5.0
 hypothesis==6.45.0
 idna==3.20
@@ -45,11 +45,11 @@ langchain-core==1.8.5
 langchain-google-genai==4.5.3
 langchain-openai==1.8.5
 langchain-protocol==0.0.22
-langsmith==0.16.2
+langsmith==0.16.3
 mock==5.2.0
 numexpr==2.8.5
 numpy==2.4.6
-openai==3.60.0
+openai==3.61.0
 opentelemetry-api==1.45.2
 orjson==3.13.0
 packaging==26.4
@@ -68,7 +68,7 @@ pytest-mock==3.17.0
 pytest-randomly==3.10.1
 python-dateutil==2.9.0.post0
 pyyaml==6.0.4
-regex==2026.11.25
+regex==2026.11.30
 requests==2.34.2
 requests-toolbelt==1.0.0
 respx==0.23.1

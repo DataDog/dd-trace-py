@@ -1,5 +1,5 @@
 annotated-types==0.8.0
-anthropic==2.16.0
+anthropic==2.15.0
 anyio==4.16.0
 attrs==26.1.0
 coverage[toml]==7.18.0
@@ -12,7 +12,7 @@ idna==3.20
 iniconfig==2.3.1
 jiter==0.19.0
 mock==5.2.0
-opentelemetry-api==1.45.3
+opentelemetry-api==1.45.2
 packaging==26.4
 pluggy==1.7.0
 pydantic==2.14.4

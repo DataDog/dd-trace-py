@@ -2,11 +2,11 @@
 #    uv pip compile --no-annotate --no-strip-extras --python /opt/hostedtoolcache/Python/3.10.20/x64/bin/python3.10 --output-file tests/requirements_locks/bf481d9.txt --exclude-newer 2026-08-10T00:32:07Z tests/requirements_locks/bf481d9.in
 ai21==4.3.0
 annotated-types==0.8.0
-anthropic==2.14.0
+anthropic==2.15.0
 anyio==4.16.0
 attrs==26.1.0
-boto3==1.44.13
-botocore==1.44.13
+boto3==1.44.15
+botocore==1.44.15
 certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.3
@@ -49,7 +49,7 @@ langsmith==0.14.17
 mock==5.2.0
 numexpr==2.8.5
 numpy==2.2.6
-openai==3.60.0
+openai==3.61.0
 opentelemetry-api==1.45.2
 orjson==3.13.0
 packaging==26.4

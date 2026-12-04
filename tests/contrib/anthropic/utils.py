@@ -9,9 +9,10 @@ import vcr
 from ddtrace.internal.utils.version import parse_version
 
 
+# anthropic>=1.0 swapped httpx for the drop-in fork httpx2; tests need the client classes of the
+# module the installed SDK uses. Select by SDK version, not by importability: httpx2 can be installed
+# alongside older SDKs as another package's dependency.
 if parse_version(anthropic.__version__) >= (1, 0):
-    # anthropic>=1.0 swapped httpx for the drop-in fork httpx2; tests need the matching client classes.
-    # Select by version: the lock for older anthropic can contain both packages.
     import httpx2 as httpx  # noqa: F401
 else:
     import httpx  # noqa: F401
