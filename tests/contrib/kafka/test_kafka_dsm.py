@@ -4,7 +4,6 @@ from confluent_kafka import KafkaException
 from confluent_kafka import TopicPartition
 import pytest
 
-from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.datastreams.kafka import _headers_byte_size
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import ConsumerPartitionKey
@@ -12,6 +11,7 @@ from ddtrace.internal.datastreams.processor import DataStreamsCtx
 from ddtrace.internal.datastreams.processor import PartitionKey
 from ddtrace.internal.native import DDSketch
 from tests.datastreams.utils import all_pathway_stat_keys
+from tests.datastreams.utils import fresh_data_streams_processor
 from tests.datastreams.utils import max_commit_offset
 from tests.datastreams.utils import max_produce_offset
 from tests.utils import override_config
@@ -26,11 +26,9 @@ class CustomError(Exception):
 
 @pytest.fixture
 def dsm_processor():
-    processor = data_streams_processor(reset=True)
-    assert processor is not None, "Datastream Monitoring is not enabled"
-    yield processor
-    # Processor should be recreated by the tracer fixture
-    processor.shutdown(timeout=5)
+    with fresh_data_streams_processor() as processor:
+        assert processor is not None, "Datastream Monitoring is not enabled"
+        yield processor
 
 
 @pytest.mark.parametrize("payload_and_length", [("test", 4), ("你".encode(), 3), (b"test2", 5)])

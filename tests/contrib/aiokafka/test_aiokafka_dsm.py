@@ -3,12 +3,12 @@ import pytest
 
 from ddtrace.contrib.internal.aiokafka.patch import patch
 from ddtrace.contrib.internal.aiokafka.patch import unpatch
-from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import ConsumerPartitionKey
 from ddtrace.internal.datastreams.processor import DataStreamsCtx
 from ddtrace.internal.datastreams.processor import PartitionKey
 from ddtrace.internal.native import DDSketch
+from tests.datastreams.utils import fresh_data_streams_processor
 from tests.datastreams.utils import max_commit_offset
 from tests.datastreams.utils import max_produce_offset
 from tests.datastreams.utils import pathway_stats_merged
@@ -31,11 +31,9 @@ def patch_aiokafka():
 
 @pytest.fixture
 def dsm_processor():
-    processor = data_streams_processor(reset=True)
-    assert processor is not None, "Datastream Monitoring is not enabled"
-    yield processor
-    # Processor should be recreated by the tracer fixture
-    processor.shutdown(timeout=5)
+    with fresh_data_streams_processor() as processor:
+        assert processor is not None, "Datastream Monitoring is not enabled"
+        yield processor
 
 
 @pytest.mark.asyncio
