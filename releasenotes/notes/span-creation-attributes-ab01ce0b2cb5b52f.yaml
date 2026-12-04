@@ -1,0 +1,4 @@
+features:
+  - |
+    tracing: Adds an ``attributes`` argument to ``Tracer.start_span()`` so Datadog
+    applications can set tags when creating a span.

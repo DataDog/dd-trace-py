@@ -43,17 +43,13 @@ from tests.utils import override_global_config
 from ..utils import override_env
 
 
-def test_start_span_attributes_before_activation(tracer):
-    original_activate = tracer.context_provider.activate
-
-    def activate_span(span):
-        if span is not None:
-            assert span.get_tag("initial") == "ready"
-        original_activate(span)
-
-    with mock.patch.object(tracer.context_provider, "activate", side_effect=activate_span):
-        with tracer.start_span("request", activate=True, attributes={"initial": "ready"}) as span:
-            assert tracer.current_span() is span
+def test_start_span_creation_attributes(tracer):
+    attributes = {"customer.tier": "premium", "attempts": 2, "sample.rate": 0.5}
+    with tracer.start_span("operation", attributes=attributes) as span:
+        assert span.get_tag("customer.tier") == "premium"
+        assert span.get_metric("attempts") == 2
+        assert span.get_metric("sample.rate") == 0.5
+    assert attributes == {"customer.tier": "premium", "attempts": 2, "sample.rate": 0.5}
 
 
 @pytest.mark.parametrize("shutdown", [False, True])

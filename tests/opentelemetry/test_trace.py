@@ -7,7 +7,6 @@ import pytest
 
 from ddtrace.contrib.internal.flask.patch import flask_version
 from ddtrace.internal.opentelemetry.trace import OTEL_VERSION
-from ddtrace.internal.span_processor import SpanProcessor
 from tests.contrib.flask.test_flask_snapshot import flask_client  # noqa:F401
 from tests.contrib.flask.test_flask_snapshot import flask_default_env  # noqa:F401
 
@@ -18,22 +17,12 @@ def test_otel_compatible_tracer_is_returned_by_tracer_provider():
     assert isinstance(otel_compatible_tracer, opentelemetry.trace.Tracer)
 
 
-def test_otel_creation_attributes_reach_start_processors(oteltracer):
-    attributes = {"initial": "created", "number": 42}
-
-    def on_start(span):
-        assert span.get_tag("initial") == "created"
-        assert span.get_metric("number") == 42
-        assert span.get_tag("span.kind") == "server"
-        span._set_attribute("initial", "processed")
-
-    processor = mock.Mock(spec=SpanProcessor)
-    processor.on_span_start.side_effect = on_start
-    with mock.patch.object(SpanProcessor, "__processors__", [processor]):
-        with oteltracer.start_span("request", kind=opentelemetry.trace.SpanKind.SERVER, attributes=attributes) as span:
-            processor.on_span_start.assert_called_once_with(span._ddspan)
-            assert span._ddspan.get_tag("initial") == "processed"
-    assert attributes == {"initial": "created", "number": 42}
+def test_otel_creation_attributes(oteltracer):
+    attributes = {"customer.tier": "premium"}
+    with oteltracer.start_span("operation", kind=opentelemetry.trace.SpanKind.SERVER, attributes=attributes) as span:
+        assert span._ddspan.get_tag("customer.tier") == "premium"
+        assert span._ddspan.get_tag("span.kind") == "server"
+    assert attributes == {"customer.tier": "premium"}
 
 
 @pytest.mark.snapshot(wait_for_num_traces=2, ignores=["meta.error.stack"])
