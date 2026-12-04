@@ -102,6 +102,12 @@ rg -n "${SCOPE[@]}" -e '<pattern>' ddtrace | head -50                          #
 
 ## Workflow
 
+The parts follow the architecture: Localization finds the candidates,
+Filtering keeps the real ones, Hypothesize and verify produces the fix,
+Resolution publishes it, Learning feeds the scan back in.
+
+## Localization
+
 ### Step 1: Pick the categories
 
 scan the check IDs the user names. If the user names a symptom or a
@@ -159,6 +165,8 @@ in this skill drop the `<locals>` segments that `__qualname__` adds.
 [search-hints.md](references/search-hints.md) carries a second `ast` query for
 `state-never-shrinks`.
 
+## Filtering
+
 ### Step 5: Verify each candidate
 
 A candidate is a lead, not a finding. The grep loop feeds the verification
@@ -203,6 +211,8 @@ git merge-base --is-ancestor <fix-sha> HEAD; echo $?   # 1: the fix is not in th
 Read the PR diff before you decide. A PR that touches the same function can
 leave the mechanism alone.
 
+## Hypothesize and verify
+
 ### Step 7: Rank, then fix and verify, at most 3 times
 
 Rank confirmed findings by severity, then confidence
@@ -216,7 +226,9 @@ with the first section of `create-benchmarks`. At most 3 attempts.
 A fix that does not verify goes to the log with its reason, not to a
 fourth try.
 
-### Step 8: Open the PRs, report, and log
+## Resolution
+
+### Step 8: Open the PRs and report
 
 Before each PR, run `sdk-review` and a self review on the committed fix,
 as the repo AGENTS.md requires. Then open it with `gh pr create --draft`.
@@ -247,6 +259,8 @@ is a valid result, and its log entry still records the hints.
 
 Link each finding to its PR. Findings without a verified fix stay in the
 log.
+
+## Learning
 
 **Then append the log entry.** 
 Write-back is a proposal, never a silent edit. The skill appends what it
