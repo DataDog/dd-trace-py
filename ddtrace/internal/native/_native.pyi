@@ -1233,6 +1233,11 @@ class Context:
     ) -> None: ...
 
 class SpanData:
+    @staticmethod
+    def _resolve_active_context(
+        current: Optional[Union[SpanData, Context]], span_type: Optional[str] = None
+    ) -> Optional[Union[SpanData, Context]]: ...
+
     name: str
     service: Optional[str]
     resource: str
@@ -1951,7 +1956,14 @@ class HttpIoError(HttpClientError):
 
 def safe_contextvar_set(var: contextvars.ContextVar[Any], value: Any) -> None: ...
 
-DD_CONTEXTVAR: contextvars.ContextVar[Optional[ActiveTrace]]
+class ContextVarKey:
+    APM: ContextVarKey
+    CI_VISIBILITY: ContextVarKey
+    LLMOBS: ContextVarKey
+
+def _get_execution_value(key: ContextVarKey, default: Any = None) -> Any: ...
+def _set_execution_value(key: ContextVarKey, value: Any) -> contextvars.Token[Any]: ...
+def _reset_execution_value(key: ContextVarKey, token: contextvars.Token[Any]) -> None: ...
 
 class BaseContextProvider(abc.ABC):
     """A ``ContextProvider`` is an interface that provides the blueprint
@@ -1983,6 +1995,7 @@ class DefaultContextProvider(BaseContextProvider):
     that support contextvars.
     """
 
+    def __init__(self, *, contextvar_key: ContextVarKey = ContextVarKey.APM) -> None: ...
     def _has_active_context(self) -> bool: ...
     def activate(self, ctx: Optional[ActiveTrace]) -> None: ...
     def active(self) -> Optional[ActiveTrace]: ...
