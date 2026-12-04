@@ -125,5 +125,5 @@ workflow; LLMObs lifecycle and extraction details belong in that skill.
 | `scripts/run-tests` | Test execution interface |
 
 
-Tracing contexts use core current-value functions and ContextVarKey members, with
+Tracing contexts use core current-value functions and ProductKey members, with
 separate ContextVars per product. See docs/contributing-architecture.rst.

@@ -88,13 +88,13 @@ log = get_logger(__name__)
 _CONTEXT_ACTIVATE_EVENT = "ddtrace.context_provider.activate"
 
 
-def activate_llmobs_context(key: core.ContextVarKey, value: Optional[Union[SpanData, Context]]) -> None:
+def activate_llmobs_context(key: core.ProductKey, value: Optional[Union[SpanData, Context]]) -> None:
     core.set_current_value(key, value)
     if core.has_listeners(_CONTEXT_ACTIVATE_EVENT):
         core.dispatch(_CONTEXT_ACTIVATE_EVENT, (key, value))
 
 
-def get_llmobs_context(key: core.ContextVarKey = core.ContextVarKey.LLMOBS) -> Optional[Union[SpanData, Context]]:
+def get_llmobs_context(key: core.ProductKey = core.ProductKey.LLMOBS) -> Optional[Union[SpanData, Context]]:
     current = core.get_current_value(key)
     active: Optional[Union[SpanData, Context]] = SpanData._resolve_active_context(current, SpanTypes.LLM)
     if active is not current:

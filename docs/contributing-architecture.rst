@@ -354,7 +354,7 @@ Tracing context storage
 
 APM, CI Visibility, and LLMObs share native context storage through
 ``core.get_current_value``, ``core.set_current_value``, and ``core.reset_current_value``
-with ``ContextVarKey`` members. Each key selects a separate ContextVar; set returns
+with ``ProductKey`` members. Each key selects a separate ContextVar; set returns
 a CPython token and reset restores only that variable.
 Storage is silent; products own span selection and activation notifications.
 Integration-local state such as routing, suppression, and request guards retains

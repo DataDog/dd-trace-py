@@ -2,13 +2,13 @@
 
 ## Execution context
 
-Use `get_llmobs_context()` and `activate_llmobs_context(ContextVarKey.LLMOBS, value)`
+Use `get_llmobs_context()` and `activate_llmobs_context(ProductKey.LLMOBS, value)`
 from `ddtrace.llmobs._utils` for active-span selection and activation notifications.
 Selection retains an explicitly active unfinished span; after it finishes, selection
 finds its nearest unfinished LLMObs ancestor. Activation notifications identify
-LLMObs with `ContextVarKey.LLMOBS`.
+LLMObs with `ProductKey.LLMOBS`.
 
-Use Core's current-value functions with `ContextVarKey.LLMOBS` when a scope needs
+Use Core's current-value functions with `ProductKey.LLMOBS` when a scope needs
 silent storage access. Retain the token returned by `core.set_current_value` and
 restore it with `core.reset_current_value` in the same execution context. Reset
 restores only LLMObs storage; other products keep their latest values.
