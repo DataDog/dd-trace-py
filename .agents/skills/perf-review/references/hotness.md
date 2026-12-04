@@ -118,6 +118,13 @@ These are **not** evidence of cold:
 - "It runs on a background thread." See above.
 - "It runs once per request." A request is the unit the customer measures.
 
+A real pattern on a cold path is not a finding. A constant rebuilt per call
+costs nothing the customer can feel if the call runs once at startup or
+once per rate-limited record. Put it under **Correctly suppressed** with
+the evidence of cold. The exception is a cost that one call can make
+unbounded, such as super-linear regex work on unbounded input. A low call
+rate does not cap that.
+
 ## Domain adjustment
 
 **Large-denominator domains.** LLM Observability instruments LLM calls of

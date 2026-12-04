@@ -49,7 +49,12 @@ mechanism is certain or the severity is high.
     shows it. Examples: a constant rebuilt per call, a parse repeated per
     call, a container that only grows, a synchronous network call on the
     application thread, a regex with quadratic backtracking. State it
-    plainly.
+    plainly. Surface resemblance is not evidence: `re.sub(r"...", ...)`
+    with a string pattern inside a function is not a compile per call,
+    because the `re` module caches compiled patterns, and a set that grows
+    is not `state-never-shrinks` when its keys are a closed domain like
+    service names. The mechanism must hold in the callers and callees, not
+    just look like the check's example.
   - **flag-as-measure:** the cost depends on things the source does not
     show: the CPython version and its specializing interpreter (3.11+),
     Cython or Rust compilation, dict sizing, GIL contention, cache hit rates.
@@ -67,12 +72,18 @@ mechanism is certain or the severity is high.
   sink. If every sink is a no-op when the product is off, stay silent about
   the call. Arguments that the caller builds eagerly for that no-op still
   cost something (`eager-work` in
-  [checks/critical-path.md](checks/critical-path.md)).
-- **Make reachability the headline.** Reachability is the most useful part
-  of a finding and the least reliable. Most false positives come from "called
-  it unconditional, missed a guard upstream". Write "reachable from
-  `Span.set_tag` via A -> B -> C, no guard on that path", so the reader can
-  check the weakest link first.
+  [checks/critical-path.md](checks/critical-path.md)). Most false positives
+  come from calling something unconditional and missing a guard upstream, so
+  write the reachability as the headline of each finding: "reachable from
+  `Span.set_tag` via A -> B -> C, no guard on that path". The reader checks
+  the weakest link first.
+- **Some costs are required.** A fork kills every thread in the child, so
+  ddtrace must restart its periodic threads after a fork. That restart is
+  by design, not churn. Churn is the needless kind: stop and restart between
+  back-to-back forks, a child hook that blocks until the thread runs, a
+  thread with a no-op callback ([checks/lifecycle.md](checks/lifecycle.md)).
+  The same applies to building eagerly to prevent a first-read race, or a
+  lock that protects a real invariant. Required work is not a finding.
 - **Flag only toward a fix that exists.** Each finding must be actionable
   now. Route it to a remedy in [remedies.md](remedies.md). Do not flag a
   pattern whose only fix does not exist yet.
@@ -80,25 +91,20 @@ mechanism is certain or the severity is high.
   `.sg/rules/`. A pattern that a rule already reports is not a review
   finding.
 - **Respect the architecture rules.** A fix must not break the rules in
-  `AGENTS.md` and `docs/contributing-architecture.rst`. Do not suggest
-  `threading.Thread` or an executor for background work, a lock shared
-  between ddtrace threads, or a function-local import that hides a cycle.
-- **Triage by severity.** Flag SEV-1 (unbounded memory, a hang, a
-  super-linear cost on unbounded input) aggressively. A false positive there
-  is cheap insurance. Flag low-severity CPU nits conservatively or not at
-  all. A false positive there only erodes trust.
+  `AGENTS.md`: no `threading.Thread` or executor for background work, no
+  lock shared between ddtrace threads, no function-local import that hides
+  a cycle.
+- **Triage by severity.** Flag SEV-1 aggressively; a false positive there
+  is cheap insurance. Flag low-severity CPU nits conservatively; a false
+  positive there only erodes trust.
 - **Never flag the absence of a cache on high-cardinality input.** Do not
   cache open-cardinality data such as raw SQL, URLs, or per-request strings.
   Caching it is the worse bug. Flag a cache that is *keyed by*
   high-cardinality data with no bound. Never flag the decision not to cache.
-- **A contestable tradeoff without data gets one soft note.** The trigger is
-  narrow. The change makes a tradeoff that could itself regress: it removes a
-  lock or a guard, adds a hand-written cache or data structure, or claims
-  "faster". And it ships no benchmark or profile. Then raise one
-  flag-as-measure note: "this trades X for Y; verify with
-  `run-benchmarks`". Do not raise it for an obvious win (an invariant hoisted
-  out of a loop, an allocation removed), for adoption of a known-better idiom,
-  or for a change that ships its own measurement.
+- **A contestable tradeoff without data gets one soft note.** The trigger:
+  the change could itself regress (it removes a lock or guard, adds a
+  hand-written cache, claims "faster") and ships no measurement. Skip the
+  note for an obvious win or a change that ships its own numbers.
 - **Benchmark coverage follows `AGENTS.md`.** `AGENTS.md` asks for benchmarks
   on native runtime code and other performance-sensitive paths, including
   startup, and asks to report missing coverage. A hot-path change or a
