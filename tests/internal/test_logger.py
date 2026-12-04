@@ -420,6 +420,7 @@ def test_get_logger_normalizes_package_module_names(name, expected):
         "ddtrace.internal.packages",
         "ddtrace.internal.utils.formats",
         "ddtrace.internal.test_visibility.coverage_report_utils",
+        "ddtrace.internal.utils.entry_points",
     ],
 )
 def test_stdlib_logger_modules_use_logger_name(module_name):
@@ -428,13 +429,6 @@ def test_stdlib_logger_modules_use_logger_name(module_name):
 
     assert module_logger.name == logger_name(module.__name__)
     assert logger_name(module_name.replace("ddtrace.internal", "_ddtrace_internal", 1)) == module_name
-
-
-def test_entry_points_logger_uses_spelled_out_name():
-    # It cannot import the ddtrace logger (settings.env must be able to use it), so the name is a literal.
-    from ddtrace.internal.utils import entry_points
-
-    assert entry_points.log.name == "ddtrace.internal.utils.entry_points"
 
 
 def test_logger_log_level_from_env_applies_to_moved_code(monkeypatch):
