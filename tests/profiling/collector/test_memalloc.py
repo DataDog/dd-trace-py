@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import gc
 import inspect
+import json
 import os
 from pathlib import Path
 import re
@@ -1529,6 +1530,21 @@ def test_memory_collector_reports_true_omitted_frame_count(tmp_path: Path) -> No
         omitted_counts.add(int(match.group(1)))
 
     assert omitted_counts == {expected_omitted}
+
+    # pytest's own frames sit above the recursion, so pick the bucket from the measured depth
+    bucket_edges: tuple[int, ...] = (64, 128, 256, 599)
+    expected_bucket: int = next((i for i, edge in enumerate(bucket_edges) if stack_depth <= edge), len(bucket_edges))
+
+    metadata_files: list[str] = pprof_utils.get_internal_metadata_files(output_filename)
+    with open(metadata_files[-1]) as fp:
+        metadata: dict[str, Any] = json.load(fp)
+    for collector in ("alloc", "heap"):
+        stats: dict[str, Any] = metadata["frame_truncation"][collector]
+        assert stats["max_frames"] == max_frames
+        assert stats["samples_truncated"] > 0
+        assert stats["max_depth"] >= stack_depth
+        assert stats["depth_buckets"][expected_bucket] > 0
+    assert metadata["memalloc_walk_ns"] > 0
 
     del held
 
