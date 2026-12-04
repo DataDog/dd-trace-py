@@ -21,7 +21,7 @@ function upload_results_to_api() {
     BASELINE_CI_PIPELINE_ID=$(cat "${BASELINE_PREFIX}.converted.json" | jq -c '.benchmarks[0].parameters.ci_pipeline_id' | tr -d '''"' )
   fi
 
-  STATUSCODE=$(curl -s --retry 5 --retry-delay 2 --retry-connrefused --output /dev/stderr --write-out "%{http_code}" --form file=@"$CONVERTED_JSON" "https://benchmarking-service.us1.prod.dog/benchmarks/upload/$PROJECT?baseline_commit_sha=$BASELINE_COMMIT_SHA&baseline_ci_pipeline_id=$BASELINE_CI_PIPELINE_ID")
+  STATUSCODE=$(curl -s --fail --retry 5 --retry-delay 2 --retry-connrefused --output /dev/stderr --write-out "%{http_code}" --form file=@"$CONVERTED_JSON" "https://benchmarking-service.us1.prod.dog/benchmarks/upload/$PROJECT?baseline_commit_sha=$BASELINE_COMMIT_SHA&baseline_ci_pipeline_id=$BASELINE_CI_PIPELINE_ID")
   if test $STATUSCODE -ne 200; then
     echo "FAIL! Uploading $CONVERTED_JSON returned HTTP $STATUSCODE"
     exit 1
