@@ -8,15 +8,15 @@ annotated-types==0.8.0
 anthropic==0.125.0
 anyio==4.16.0
 attrs==26.1.0
-boto3==1.44.15
-botocore==1.44.15
+boto3==1.44.17
+botocore==1.44.17
 certifi==2026.11.20
 cffi==2.1.1
 charset-normalizer==3.5.3
 click==8.5.1
 cohere==5.21.1
 coverage[toml]==7.18.0
-cryptography==50.0.2
+cryptography==51.0.0
 dataclasses-json==0.6.7
 distro==1.9.0
 docstring-parser==0.18.0
@@ -58,7 +58,7 @@ langchain-experimental==0.3.4
 langchain-google-genai==2.0.11
 langchain-openai==0.3.35
 langchain-text-splitters==0.3.11
-langsmith==0.16.3
+langsmith==0.16.4
 marshmallow==3.26.2
 mock==5.2.0
 multidict==7.2.1
@@ -66,7 +66,7 @@ mypy-extensions==1.2.0
 numexpr==2.8.5
 numpy==1.26.4
 openai==2.54.0
-opentelemetry-api==1.45.2
+opentelemetry-api==1.45.3
 orjson==3.13.0
 packaging==25.0
 pandas==3.0.6
