@@ -21,12 +21,10 @@ pygments==2.18.0
 pytest==9.2.0
 pytest-cov==7.1.0
 pytest-mock==3.17.0
-python-multipart==0.0.5
 referencing==0.37.0
 requests==2.34.2
 rpds-py==2026.9.1
 setuptools==70.0.0
-six==1.17.0
 sortedcontainers==2.4.0
 typing-extensions==4.16.0
 urllib3==2.8.0

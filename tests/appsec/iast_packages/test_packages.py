@@ -1,7 +1,9 @@
 from contextlib import contextmanager
+import importlib.metadata
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -24,14 +26,7 @@ else:
 
 FILE_PATH = Path(__file__).resolve().parent
 _INSIDE_ENV_RUNNER_PATH = os.path.join(FILE_PATH, "inside_env_runner.py")
-# Use this function if you want to test one or a filter number of package for debug proposes
-# SKIP_FUNCTION = lambda package: package.name == "pygments"  # noqa: E731
-SKIP_FUNCTION = lambda package: True  # noqa: E731
-
-# Compute a per-worker port offset so parallel xdist workers don't collide on the flask server port.
-# PYTEST_XDIST_WORKER is e.g. "gw0", "gw1", ... — not set when running without xdist.
-_XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
-_XDIST_WORKER_NUM = int(_XDIST_WORKER[2:]) if _XDIST_WORKER.startswith("gw") else 0
+_SUITESPEC_PATH = FILE_PATH.parent / "suitespec.yml"
 
 _TRACK = os.environ.get("IAST_PACKAGES_TRACK", "pinned")
 _GROUP = os.environ.get("IAST_PACKAGES_GROUP")
@@ -41,7 +36,6 @@ _GROUP = os.environ.get("IAST_PACKAGES_GROUP")
 PACKAGE_GROUPS = {
     "aws_sync": ("boto3", "botocore", "s3transfer", "jmespath"),
     "aws_async": ("s3fs", "fsspec"),
-    "aiobotocore": ("aiobotocore",),
     "google_core": ("google-auth", "google-api-core"),
     "google_client": ("google-api-python-client",),
     "pydantic": ("pydantic", "pydantic-core", "annotated-types"),
@@ -73,8 +67,8 @@ PACKAGE_GROUPS = {
         "tomlkit",
         "zipp",
     ),
-    "leaves_tooling": ("iniconfig", "jsonschema", "psutil", "pygments", "setuptools", "python-multipart"),
-    "no_py314": ("attrs", "PyYAML", "sqlalchemy", "babel"),
+    "leaves_tooling": ("iniconfig", "jsonschema", "psutil", "pygments", "setuptools"),
+    "data_formats": ("attrs", "PyYAML", "sqlalchemy", "babel"),
 }
 
 
@@ -91,11 +85,9 @@ class PackageForTesting:
     name = ""
     import_name = ""
     package_version = ""
-    url_to_test = ""
     expected_param = "test1234"
     expected_result1 = ""
     expected_result2 = ""
-    extra_packages = []
     test_import = True
     test_import_python_versions_to_skip = []
     test_e2e = True
@@ -109,7 +101,6 @@ class PackageForTesting:
         expected_param,
         expected_result1,
         expected_result2,
-        extras=None,
         test_import=True,
         skip_python_version=None,
         test_e2e=True,
@@ -138,8 +129,6 @@ class PackageForTesting:
         if expected_result2:
             self.expected_result2 = expected_result2
 
-        self.extra_packages = extras if extras else []
-
         if import_name:
             self.import_name = import_name
         else:
@@ -159,10 +148,10 @@ class PackageForTesting:
         return f"/{self.name}_propagation?package_param={self.expected_param}"
 
     def __str__(self):
-        return f"{self.name}=={self.package_version}: {self.url_to_test}"
+        return f"{self.name}=={self.package_version}"
 
     def __repr__(self):
-        return f"{self.name}=={self.package_version}: {self.url_to_test}"
+        return f"{self.name}=={self.package_version}"
 
     @property
     def skip(self):
@@ -190,7 +179,6 @@ _PACKAGES = [
         "",
         import_module_to_validate="attr.validators",
         test_propagation=True,
-        skip_python_version=[(3, 14)],
     ),
     PackageForTesting(
         "azure-core",
@@ -219,7 +207,6 @@ _PACKAGES = [
         "",
         "",
         test_e2e=False,
-        extras=[("pyopenssl", "24.1.0")],
         import_module_to_validate="boto3.session",
     ),
     PackageForTesting("botocore", "1.34.110", "", "", "", test_e2e=False),
@@ -299,7 +286,6 @@ _PACKAGES = [
         test_import=False,
         import_name="google",
         import_module_to_validate="google.auth.iam",
-        extras=[("google-cloud-storage", "2.18.2")],
         test_e2e=True,
     ),
     PackageForTesting(
@@ -308,7 +294,6 @@ _PACKAGES = [
         "",
         "",
         "",
-        extras=[("google-auth-oauthlib", "1.2.0"), ("google-auth-httplib2", "0.2.0"), ("cryptography", "42.0.7")],
         import_name="googleapiclient",
         import_module_to_validate="googleapiclient.discovery",
     ),
@@ -504,18 +489,19 @@ _PACKAGES = [
     #     import_name="dateutil",
     #     import_module_to_validate="dateutil.relativedelta",
     # ),
-    PackageForTesting(
-        "python-multipart",
-        "0.0.5",  # this version validates APPSEC-55240 issue, don't upgrade it
-        "multipart/form-data; boundary=d8b5635eb590e078a608e083351288a0",
-        "d8b5635eb590e078a608e083351288a0",
-        "",
-        import_module_to_validate="multipart.multipart",
-        # This test is failing in CI with the latest version
-        test_import=False,
-        test_e2e=False,
-        test_propagation=False,
-    ),
+    ## Disabled (all checks were False; kept commented to preserve APPSEC-55240 note)
+    # PackageForTesting(
+    #     "python-multipart",
+    #     "0.0.5",  # this version validates APPSEC-55240 issue, don't upgrade it
+    #     "multipart/form-data; boundary=d8b5635eb590e078a608e083351288a0",
+    #     "d8b5635eb590e078a608e083351288a0",
+    #     "",
+    #     import_module_to_validate="multipart.multipart",
+    #     # This test is failing in CI with the latest version
+    #     test_import=False,
+    #     test_e2e=False,
+    #     test_propagation=False,
+    # ),
     ## Skip due to pytz added to the denylist
     # PackageForTesting(
     #     "pytz",
@@ -534,7 +520,6 @@ _PACKAGES = [
         import_module_to_validate="yaml.resolver",
         test_propagation=True,
         fixme_propagation_fails=True,
-        skip_python_version=[(3, 14)],
     ),
     PackageForTesting(
         "requests",
@@ -561,18 +546,14 @@ _PACKAGES = [
         "",
         import_module_to_validate="sqlalchemy.orm.session",
         test_propagation=True,
-        skip_python_version=[(3, 14)],
     ),
-    PackageForTesting(
-        "s3fs", "2024.5.0", "", "", "", extras=[("pyopenssl", "24.1.0")], import_module_to_validate="s3fs.core"
-    ),
+    PackageForTesting("s3fs", "2024.5.0", "", "", "", import_module_to_validate="s3fs.core"),
     PackageForTesting(
         "s3transfer",
         "0.10.1",
         "",
         "",
         "",
-        extras=[("boto3", "1.34.110")],
     ),
     # # TODO: Test import fails with
     # #   AttributeError: partially initialized module 'setuptools' has no
@@ -632,7 +613,6 @@ _PACKAGES = [
         "Found 1 paragraph(s): Example paragraph",
         "",
         import_module_to_validate="soupsieve.css_match",
-        extras=[("beautifulsoup4", "4.12.3")],
         test_propagation=True,
         fixme_propagation_fails=True,
     ),
@@ -690,9 +670,10 @@ _PACKAGES = [
     #     "",
     #     import_name="PIL.Image",
     # ),
-    PackageForTesting(
-        "aiobotocore", "2.26.0", "", "", "", test_e2e=False, test_import=False, import_name="aiobotocore.session"
-    ),
+    ## Disabled (all checks were False)
+    # PackageForTesting(
+    #     "aiobotocore", "2.26.0", "", "", "", test_e2e=False, test_import=False, import_name="aiobotocore.session"
+    # ),
     PackageForTesting(
         "pyjwt",
         "2.8.0",
@@ -863,7 +844,6 @@ _PACKAGES = [
         "",
         test_import=False,
         test_propagation=True,
-        skip_python_version=[(3, 14)],
     ),
 ]
 
@@ -884,12 +864,44 @@ def _selected_packages():
 PACKAGES = _selected_packages()
 
 
+def _suitespec_groups(suite_name):
+    content = _SUITESPEC_PATH.read_text()
+    pattern = re.compile(rf"^\s*-\s+name:\s+{re.escape(suite_name)}:([A-Za-z0-9_]+)\s*$", re.MULTILINE)
+    return set(pattern.findall(content))
+
+
 def test_package_groups_cover_all_packages():
     declared = {p.name for p in _PACKAGES}
     grouped = [name for names in PACKAGE_GROUPS.values() for name in names]
     assert len(grouped) == len(set(grouped)), "Duplicate package found across PACKAGE_GROUPS"
     assert set(grouped) == declared, (
         f"PACKAGE_GROUPS mismatch: missing={sorted(declared - set(grouped))}, extra={sorted(set(grouped) - declared)}"
+    )
+
+    pinned_suitespec = _suitespec_groups("appsec_iast_packages")
+    assert pinned_suitespec == set(PACKAGE_GROUPS), (
+        f"suitespec appsec_iast_packages groups mismatch: "
+        f"missing={sorted(set(PACKAGE_GROUPS) - pinned_suitespec)}, "
+        f"extra={sorted(pinned_suitespec - set(PACKAGE_GROUPS))}"
+    )
+
+    import_packages = {p.name for p in _PACKAGES if p.test_import}
+    expected_latest_groups = {group for group, names in PACKAGE_GROUPS.items() if set(names) & import_packages}
+    latest_suitespec = _suitespec_groups("appsec_iast_packages_latest")
+    assert latest_suitespec == expected_latest_groups, (
+        f"suitespec appsec_iast_packages_latest groups mismatch: "
+        f"missing={sorted(expected_latest_groups - latest_suitespec)}, "
+        f"extra={sorted(latest_suitespec - expected_latest_groups)}"
+    )
+
+
+def _assert_pinned_version(package):
+    if _TRACK != "pinned":
+        return
+    installed = importlib.metadata.version(package.name)
+    assert installed == package.package_version, (
+        f"Installed {package.name}=={installed} does not match _PACKAGES pin {package.package_version}; "
+        "keep tests/appsec/suitespec.yml and _PACKAGES in sync"
     )
 
 
@@ -936,10 +948,8 @@ def _assert_propagation_results(response, package):
     assert result_ok
 
 
-# We need to set a different port for these tests so they can't conflict with other tests using the flask server
-# running in parallel (e.g. test_gunicorn_handlers.py). Each xdist worker gets its own port offset so parallel
-# workers don't collide either.
-_TEST_PORT = 8010 + _XDIST_WORKER_NUM
+# Use a dedicated port so these tests don't conflict with other tests using the flask server.
+_TEST_PORT = 8010
 
 NUM_TEST = 0
 
@@ -958,13 +968,15 @@ def test_packages_not_patched(package):
         pytest.skip(reason)
         return
 
+    _assert_pinned_version(package)
     print(f"===============> Testing unpatched ({_TRACK}): {package.name}, test {NUM_TEST}/{len(PACKAGES) * 2}")
 
     if package.test_import:
         cmdlist = [sys.executable, _INSIDE_ENV_RUNNER_PATH, "unpatched", package.import_module_to_validate]
         result = subprocess.run(cmdlist, capture_output=True, text=True)
         assert result.returncode == 0, (
-            f"Test unpatched import failed for package {package.name} ({_TRACK}): {result.stdout}"
+            f"Test unpatched import failed for package {package.name} ({_TRACK}):\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
 
     if _TRACK != "latest" and package.test_e2e:
@@ -995,6 +1007,7 @@ def test_packages_patched(package):
         pytest.skip(reason)
         return
 
+    _assert_pinned_version(package)
     print(f"===============> Testing patched ({_TRACK}): {package.name}, test {NUM_TEST}/{len(PACKAGES) * 2}")
 
     if package.test_import:
@@ -1010,7 +1023,8 @@ def test_packages_patched(package):
             ]
             result = subprocess.run(cmdlist, capture_output=True, text=True)
             assert result.returncode == 0, (
-                f"Test patched import failed for package {package.name} ({_TRACK}): {result.stdout}"
+                f"Test patched import failed for package {package.name} ({_TRACK}):\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
             )
 
     if _TRACK != "latest" and (package.test_e2e or package.test_propagation):

@@ -126,16 +126,18 @@ suites:
   appsec_iast_packages:
     venvs_per_job: 15
     paths:
+      - '@bootstrap'
       - '@appsec_iast'
       - tests/appsec/iast_packages/*
       - tests/appsec/app.py
       - tests/appsec/appsec_utils.py
       - tests/appsec/ports.py
+      - tests/appsec/_shutdown.py
     timeout: 40m
     matrix:
       command: pytest {cmdargs} -vvv -rxf tests/appsec/iast_packages/
       env:
-        DD_IAST_DEDUPLICATE_ENABLED: 'false'
+        DD_IAST_DEDUPLICATION_ENABLED: 'false'
         DD_IAST_REQUEST_SAMPLING: '100'
         IAST_PACKAGES_TRACK: pinned
         PYTHONDONTWRITEBYTECODE: '1'
@@ -150,10 +152,6 @@ suites:
           env:
             IAST_PACKAGES_GROUP: aws_async
           dependencies: [flask, requests, 'psutil==7.1.3', 's3fs==2024.5.0', 'fsspec==2024.5.0', 'pyopenssl==24.1.0']
-        - name: appsec_iast_packages:aiobotocore
-          env:
-            IAST_PACKAGES_GROUP: aiobotocore
-          dependencies: ['aiobotocore==2.26.0']
         - name: appsec_iast_packages:google_core
           env:
             IAST_PACKAGES_GROUP: google_core
@@ -261,12 +259,13 @@ suites:
         - name: appsec_iast_packages:leaves_tooling
           env:
             IAST_PACKAGES_GROUP: leaves_tooling
-          dependencies: [flask, requests, 'iniconfig==2.0.0', 'jsonschema==4.22.0', 'psutil==5.9.8', 'pygments==2.18.0', 'setuptools==70.0.0', 'python-multipart==0.0.5']
-        - name: appsec_iast_packages:no_py314
-          python: ['3.11', '3.12', '3.13', '3.15']
+          dependencies: [flask, requests, 'iniconfig==2.0.0', 'jsonschema==4.22.0', 'psutil==5.9.8', 'pygments==2.18.0', 'setuptools==70.0.0']
+        - name: appsec_iast_packages:data_formats
           env:
-            IAST_PACKAGES_GROUP: no_py314
+            IAST_PACKAGES_GROUP: data_formats
           dependencies: [flask, requests, 'psutil==7.1.3', 'attrs==23.2.0', 'PyYAML==6.0.3', 'sqlalchemy==2.0.44', 'babel==2.17.0']
+  # Refreshed manually on demand via:
+  #   scripts/test-requirements lock --upgrade appsec_iast_packages_latest
   appsec_iast_packages_latest:
     venvs_per_job: 20
     paths:
@@ -276,7 +275,7 @@ suites:
     matrix:
       command: pytest {cmdargs} -vvv -rxf tests/appsec/iast_packages/
       env:
-        DD_IAST_DEDUPLICATE_ENABLED: 'false'
+        DD_IAST_DEDUPLICATION_ENABLED: 'false'
         DD_IAST_REQUEST_SAMPLING: '100'
         IAST_PACKAGES_TRACK: latest
         PYTHONDONTWRITEBYTECODE: '1'
@@ -360,10 +359,9 @@ suites:
           env:
             IAST_PACKAGES_GROUP: leaves_tooling
           dependencies: [iniconfig, jsonschema, psutil, pygments]
-        - name: appsec_iast_packages_latest:no_py314
-          python: ['3.11', '3.12', '3.13', '3.15']
+        - name: appsec_iast_packages_latest:data_formats
           env:
-            IAST_PACKAGES_GROUP: no_py314
+            IAST_PACKAGES_GROUP: data_formats
           dependencies: [attrs, PyYAML, sqlalchemy]
   iast_tdd_propagation:
     paths:
