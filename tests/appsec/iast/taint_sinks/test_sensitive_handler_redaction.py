@@ -2,12 +2,14 @@
 
 import copy
 import json
+import re
 import time
 import tracemalloc
 
 import pytest
 
 from ddtrace.appsec._iast._evidence_redaction._sensitive_handler import SensitiveHandler
+from ddtrace.appsec._iast._evidence_redaction._sensitive_handler import sensitive_handler
 from ddtrace.appsec._iast._evidence_redaction.default_sensitive_analyzer import default_sensitive_analyzer
 from ddtrace.appsec._iast._report_types import Evidence
 from ddtrace.appsec._iast._taint_tracking import OriginType
@@ -394,6 +396,13 @@ class TestRangeRedactionEdgeCases:
         )
         assert result["redacted_value_parts"] == expected_parts
 
+    def test_is_sensible_source_empty_name_vs_absent_and_invalid_utf8_bytes(self):
+        handler = SensitiveHandler()
+        handler.set_redaction_patterns(redaction_name_pattern=r"^$")
+        assert handler.is_sensible_source(Source(origin=OriginType.PARAMETER, name="", value="blue")) is True
+        assert handler.is_sensible_source(Source(origin=OriginType.PARAMETER, name=None, value="blue")) is False
+        assert handler.is_sensible_source(Source(origin=OriginType.PARAMETER, name="label", value=b"\xff\xfe")) is True
+
     @pytest.mark.parametrize("reverse_order", [False, True])
     @pytest.mark.parametrize(
         "evidence,taint_specs,expected_parts,expected_redacted",
@@ -553,7 +562,7 @@ class TestRangeRedactionEdgeCases:
 
     @pytest.mark.parametrize("reverse_order", [False, True])
     @pytest.mark.parametrize(
-        "evidence_value,range_specs,color_redacted,expected_parts",
+        "evidence_value,range_specs,color_redacted,expected_parts,name_pattern",
         [
             pytest.param(
                 "SELECT * FROM bluecrimson ORDER BY id",
@@ -565,6 +574,7 @@ class TestRangeRedactionEdgeCases:
                     {"redacted": True, "source": "password", "pattern": "abcdefg"},
                     {"value": " ORDER BY id"},
                 ],
+                None,
                 id="distinct-tail",
             ),
             pytest.param(
@@ -581,6 +591,7 @@ class TestRangeRedactionEdgeCases:
                     {"value": "red", "source": "color"},
                     {"value": " ORDER BY id"},
                 ],
+                None,
                 id="containing-outer",
             ),
             pytest.param(
@@ -597,6 +608,7 @@ class TestRangeRedactionEdgeCases:
                     {"value": "RED", "source": "color"},
                     {"value": " ORDER BY id"},
                 ],
+                None,
                 id="containing-outer-transformed",
             ),
             pytest.param(
@@ -618,13 +630,55 @@ class TestRangeRedactionEdgeCases:
                     {"value": " ORDER BY "},
                     {"value": "amber", "source": "label"},
                 ],
+                None,
                 id="distinct-containment-and-neutral-literal",
+            ),
+            pytest.param(
+                "SELECT * FROM bluecrimsonred ORDER BY id",
+                [
+                    ("color", "bluecrimsonred", OriginType.PARAMETER, 14, 14),
+                    ("", "crimson", OriginType.PARAMETER, 18, 7),
+                ],
+                True,
+                [
+                    {"value": "SELECT * FROM "},
+                    {"value": "blue", "source": "color"},
+                    {"redacted": True, "source": "", "pattern": "abcdefg"},
+                    {"value": "red", "source": "color"},
+                    {"value": " ORDER BY id"},
+                ],
+                r"^$",
+                id="empty-name-containing",
+            ),
+            pytest.param(
+                "SELECT * FROM bluecrimson ORDER BY id",
+                [("color", "blue", OriginType.PARAMETER, 14, 11), ("", "crimson", OriginType.PARAMETER, 18, 7)],
+                False,
+                [
+                    {"value": "SELECT * FROM "},
+                    {"value": "blue", "source": "color"},
+                    {"redacted": True, "source": "", "pattern": "abcdefg"},
+                    {"value": " ORDER BY id"},
+                ],
+                r"^$",
+                id="empty-name-distinct",
             ),
         ],
     )
     def test_reporter_serialization_overlapping_ordinary_and_sensitive_sources(
-        self, iast_context_defaults, evidence_value, range_specs, color_redacted, expected_parts, reverse_order
+        self,
+        iast_context_defaults,
+        monkeypatch,
+        evidence_value,
+        range_specs,
+        color_redacted,
+        expected_parts,
+        name_pattern,
+        reverse_order,
     ):
+        if name_pattern is not None:
+            monkeypatch.setattr(sensitive_handler, "_name_pattern", re.compile(name_pattern))
+        sensitive_name = "" if name_pattern == r"^$" else "password"
         ordered_specs = list(reversed(range_specs)) if reverse_order else list(range_specs)
         overlap_vuln = Vulnerability(
             type=VULN_SQL_INJECTION,
@@ -654,7 +708,7 @@ class TestRangeRedactionEdgeCases:
             sources = {src["name"]: (idx, src) for idx, src in enumerate(payload["sources"])}
             by_path = {v["location"]["path"]: v["evidence"] for v in payload["vulnerabilities"]}
 
-            assert sources["password"][1]["redacted"] is True and "value" not in sources["password"][1]
+            assert sources[sensitive_name][1]["redacted"] is True and "value" not in sources[sensitive_name][1]
             assert sources["theme"][1]["value"] == "green" and "redacted" not in sources["theme"][1]
             color_src = sources["color"][1]
             if color_redacted:

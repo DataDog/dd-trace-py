@@ -120,7 +120,7 @@ class SensitiveHandler:
         if source is None:
             return False
 
-        if source.name and self.is_sensible_name(source.name):
+        if source.name is not None and self.is_sensible_name(source.name):
             return True
 
         if source.value is None:
