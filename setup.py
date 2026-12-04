@@ -1909,6 +1909,20 @@ if not IS_PYSTON:
             ),
         )
 
+        # Links nothing from dd_wrapper: it only includes the header-only clock.hpp.
+        GC_PAUSE_DIR = HERE / "ddtrace" / "internal" / "datadog" / "profiling" / "gc_pause"
+        ext_modules.append(
+            CMakeExtension(
+                "ddtrace.internal.datadog.profiling.gc_pause._gc_pause",
+                source_dir=GC_PAUSE_DIR,
+                extra_source_dirs=[
+                    GC_PAUSE_DIR / ".." / "cmake",
+                    GC_PAUSE_DIR / ".." / "dd_wrapper" / "include",
+                ],
+                optional=False,
+            ),
+        )
+
 
 else:
     ext_modules = []
