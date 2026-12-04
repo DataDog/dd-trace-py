@@ -1026,6 +1026,33 @@ async def test_sdk_guardrails_split_by_hook_prompt_check_follows_the_pre_call_gu
     assert not is_aiguard_context_active()
 
 
+@pytest.mark.parametrize("pre_call_first", [True, False])
+async def test_sdk_guardrails_split_by_hook_denied_prompt(
+    sdk_guardrail, openai_stub, evaluations, verdicts, pre_call_first
+):
+    """Two guardrails that do not block. When they check both directions, the hook leaves the call unclaimed as with
+    one guardrail, so the OpenAI listener evaluates the prompt with DD_AI_GUARD_BLOCK.
+    """
+    verdicts["prompt"] = "DENY"
+    with override_ai_guard_config(_AI_GUARD_CONFIG):
+        pre_call = DatadogAIGuardGuardrail(block=False, event_hook="pre_call")
+        post_call = DatadogAIGuardGuardrail(block=False, event_hook="post_call")
+    others = [callback for callback in litellm.callbacks if not isinstance(callback, DatadogAIGuardGuardrail)]
+    litellm.callbacks[:] = others + ([pre_call, post_call] if pre_call_first else [post_call, pre_call])
+    listener_checks = not pre_call_first
+
+    with override_ai_guard_config(dict(_ai_guard_block=True)):
+        if listener_checks:
+            with pytest.raises(litellm.BadRequestError):
+                await _sdk_call("acompletion")
+        else:
+            assert await _sdk_call("acompletion")
+
+    assert evaluations[0] == ("litellm", "prompt")
+    assert (("openai", "prompt") in evaluations) is listener_checks
+    assert not is_aiguard_context_active()
+
+
 @pytest.mark.parametrize(
     "call, guardrail_block, ai_guard_block, blocked",
     [
