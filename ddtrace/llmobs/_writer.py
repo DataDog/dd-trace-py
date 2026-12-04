@@ -14,12 +14,17 @@ from urllib.parse import urlparse
 
 from ddtrace import config
 from ddtrace.internal import agent
+from ddtrace.internal import forksafe
+from ddtrace.internal._runtime_id import on_runtime_identity_refresh
+from ddtrace.internal._runtime_id import remove_runtime_identity_refresh
 from ddtrace.internal.evp_proxy.constants import EVP_NEEDS_APP_KEY_HEADER_NAME
 from ddtrace.internal.evp_proxy.constants import EVP_NEEDS_APP_KEY_HEADER_VALUE
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH
 from ddtrace.internal.evp_proxy.constants import EVP_SUBDOMAIN_HEADER_NAME
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.periodic import PeriodicService
+from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless._microvm_lifecycle import sends_paused
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.threads import RLock
@@ -191,11 +196,28 @@ class BaseLLMObsWriter(PeriodicService):
         super().start()
         logger.debug("started %r to %r", self.__class__.__name__, self._url)
         atexit.register(self.on_shutdown)
+        if in_aws_lambda_microvm():
+            on_runtime_identity_refresh(self._discard_buffered_events)
+            forksafe.register(self._discard_inherited_events)
 
     def stop(self, timeout: Optional[float] = None) -> None:
         super().stop(timeout=timeout)
         logger.debug("stopped %r to %r", self.__class__.__name__, self._url)
         atexit.unregister(self.on_shutdown)
+        remove_runtime_identity_refresh(self._discard_buffered_events)
+        forksafe.unregister(self._discard_inherited_events)
+
+    def _discard_buffered_events(self, _runtime_id: str) -> None:
+        """Drop the events buffered before a MicroVM snapshot, so each restored clone does not resend them."""
+        self._discard_inherited_events()
+
+    def _discard_inherited_events(self) -> None:
+        """Drop the buffered events: they belong to the process that buffered them, which still sends them."""
+        with self._lock:
+            self._buffer = []
+            self._buffer_size = 0
+            for buffer in self._tenant_buffers.values():
+                buffer.clear()
 
     def on_shutdown(self) -> None:  # type: ignore[override]  # base declares it as a staticmethod
         self.periodic()
@@ -282,6 +304,9 @@ class BaseLLMObsWriter(PeriodicService):
             return None
 
     def periodic(self) -> None:
+        if sends_paused():
+            # A MicroVM paused for its snapshot: whatever is buffered predates it, and /run drops it.
+            return
         with self._lock:
             events = self._buffer
             self._buffer = []
