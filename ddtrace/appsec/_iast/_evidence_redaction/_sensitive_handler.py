@@ -1,7 +1,12 @@
 from bisect import bisect_left
 from bisect import bisect_right
+from enum import IntEnum
+from operator import attrgetter
 import re
 import string
+from typing import Any
+from typing import NamedTuple
+from typing import Sequence
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._config import config
@@ -37,6 +42,35 @@ def get_redacted_source(length):
     remainder = length % LEN_SOURCE_BUFFER
     result = REDACTED_SOURCE_BUFFER * full_repeats + REDACTED_SOURCE_BUFFER[:remainder]
     return result
+
+
+class _TaintKind(IntEnum):
+    """Precedence when tainted spans overlap (lower value wins)."""
+
+    SENSITIVE = 0
+    UNRESOLVED = 1
+    ORDINARY = 2
+
+
+class _Span(NamedTuple):
+    """Half-open interval [start, end) in evidence coordinates; start == end is a zero-width marker."""
+
+    start: int
+    end: int
+
+
+class _TaintedSpan(NamedTuple):
+    start: int
+    end: int
+    kind: _TaintKind
+    order: int
+    source_index: int
+    source: Any
+    protected_value: Any
+
+
+_SPAN_SORT_KEY = attrgetter("start", "kind", "end", "order")
+_SPAN_WINNER_KEY = attrgetter("kind", "start", "order")
 
 
 class SensitiveHandler:
@@ -167,11 +201,11 @@ class SensitiveHandler:
         return None
 
     @staticmethod
-    def _normalize_sensitive_ranges(ranges, max_end):
-        non_empty = []
-        empty_positions = set()
-        for r in ranges or ():
-            start, end = r["start"], r["end"]
+    def _normalize_sensitive_ranges(ranges, max_end: int) -> list[_Span]:
+        non_empty: list[_Span] = []
+        empty_positions: set[int] = set()
+        for raw in ranges or ():
+            start, end = raw["start"], raw["end"]
             if start > end or end < 0 or start > max_end:
                 continue
             if start == end:
@@ -181,54 +215,49 @@ class SensitiveHandler:
                 clipped_start = max(0, start)
                 clipped_end = min(max_end, end)
                 if clipped_start < clipped_end:
-                    non_empty.append((clipped_start, clipped_end))
+                    non_empty.append(_Span(clipped_start, clipped_end))
+
         non_empty.sort()
-        merged = []
-        for start, end in non_empty:
-            if merged and start <= merged[-1][1]:
-                if end > merged[-1][1]:
-                    merged[-1] = (merged[-1][0], end)
+        merged: list[_Span] = []
+        for span in non_empty:
+            if merged and span.start <= merged[-1].end:
+                if span.end > merged[-1].end:
+                    merged[-1] = _Span(merged[-1].start, span.end)
             else:
-                merged.append((start, end))
-        empty_markers = []
-        m_idx = 0
-        for pos in sorted(empty_positions):
-            while m_idx < len(merged) and merged[m_idx][1] < pos:
-                m_idx += 1
-            if m_idx < len(merged) and merged[m_idx][0] <= pos <= merged[m_idx][1]:
-                continue
-            empty_markers.append(pos)
-        return merged, empty_markers
+                merged.append(span)
+
+        if empty_positions:
+            merged_ends = [span.end for span in merged]
+            surviving = []
+            for pos in empty_positions:
+                idx = bisect_left(merged_ends, pos)
+                if idx == len(merged) or pos < merged[idx].start:
+                    surviving.append(_Span(pos, pos))
+            if surviving:
+                return sorted(merged + surviving)
+        return merged
 
     @staticmethod
-    def _has_nonempty_sensitive_overlap(seg_start, seg_end, sensitive, sensitive_ends):
-        idx = bisect_right(sensitive_ends, seg_start)
-        return idx < len(sensitive) and sensitive[idx][0] < seg_end
-
-    @staticmethod
-    def _sensitive_slices(seg_start, seg_end, sensitive, sensitive_ends, empty_markers):
-        slices = []
-        idx = bisect_right(sensitive_ends, seg_start)
-        while idx < len(sensitive) and sensitive[idx][0] < seg_end:
-            s, e = sensitive[idx]
-            slices.append((max(s, seg_start), min(e, seg_end)))
+    def _has_nonempty_sensitive_overlap(seg_start: int, seg_end: int, marks: list[_Span], mark_ends: list[int]) -> bool:
+        idx = bisect_right(mark_ends, seg_start)
+        while idx < len(marks) and marks[idx].start < seg_end:
+            if marks[idx].start < marks[idx].end:
+                return True
             idx += 1
-        e_idx = bisect_left(empty_markers, seg_start)
-        while e_idx < len(empty_markers) and empty_markers[e_idx] < seg_end:
-            pos = empty_markers[e_idx]
-            slices.append((pos, pos))
-            e_idx += 1
-        if len(slices) > 1:
-            slices.sort()
-        return slices
+        return False
 
     @staticmethod
-    def _mark_source_redacted(source_index, source, redacted_sources):
-        if source_index not in redacted_sources:
-            redacted_sources.append(source_index)
-        if not source.redacted:
-            source.pattern = get_redacted_source(len(source.value)) if source.value else ""
-            source.redacted = True
+    def _sensitive_slices_in(seg_start: int, seg_end: int, marks: list[_Span], mark_ends: list[int]) -> list[_Span]:
+        idx = bisect_left(mark_ends, seg_start)
+        slices: list[_Span] = []
+        while idx < len(marks) and marks[idx].start < seg_end:
+            mark = marks[idx]
+            if mark.start == mark.end:
+                slices.append(mark)
+            elif mark.end > seg_start:
+                slices.append(_Span(max(mark.start, seg_start), min(mark.end, seg_end)))
+            idx += 1
+        return slices
 
     @staticmethod
     def _redacted_pattern_for_chunk(chunk, source):
@@ -261,7 +290,177 @@ class SensitiveHandler:
             return True
         return True
 
-    def _emit_untainted_segment(self, value_parts, evidence_value, seg_start, seg_end, slices):
+    def _classify_source(
+        self,
+        tr_source: Any,
+        source_index: int,
+        sources: Sequence[Any],
+        canonical_sensitive: dict[int, bool],
+    ) -> tuple[_TaintKind, int, Any, Any]:
+        if not (0 <= source_index < len(sources)):
+            # Unresolved tainted ranges fail closed and cannot be shadowed by ordinary taints.
+            return _TaintKind.UNRESOLVED, -1, None, getattr(tr_source, "value", None)
+
+        source = sources[source_index]
+        is_sensitive = canonical_sensitive.get(source_index)
+        if is_sensitive is None:
+            is_sensitive = self.is_sensible_source(source)
+            canonical_sensitive[source_index] = is_sensitive
+
+        if source.value is None:
+            range_value = getattr(tr_source, "value", None)
+            if is_sensitive or self.is_sensible_source(tr_source):
+                return _TaintKind.SENSITIVE, source_index, source, range_value
+            if range_value is None:
+                # Cleared canonical source without a range value cannot be verified safe; fail closed.
+                return _TaintKind.UNRESOLVED, -1, None, None
+            return _TaintKind.ORDINARY, source_index, source, None
+
+        if is_sensitive:
+            return _TaintKind.SENSITIVE, source_index, source, source.value
+        return _TaintKind.ORDINARY, source_index, source, None
+
+    def _classify_tainted_ranges(self, tainted_ranges, sources, length: int) -> list[_TaintedSpan]:
+        if not tainted_ranges:
+            return []
+
+        spans: list[_TaintedSpan] = []
+        # Keep the range source object alive alongside its cached index so its id cannot be reused mid-loop.
+        source_index_cache: dict[int, tuple[Any, int]] = {}
+        canonical_sensitive: dict[int, bool] = {}
+
+        for order, raw in enumerate(tainted_ranges):
+            start, end = raw["start"], raw["end"]
+            if start >= end or end <= 0 or start >= length:
+                continue
+
+            clipped_start = max(0, start)
+            clipped_end = min(length, end)
+            tr_source = raw["source"]
+
+            tr_source_id = id(tr_source)
+            cached = source_index_cache.get(tr_source_id)
+            if cached is not None:
+                source_index = cached[1]
+            else:
+                source_index = _get_source_index(sources, tr_source)
+                source_index_cache[tr_source_id] = (tr_source, source_index)
+
+            kind, resolved_index, resolved_source, protected_value = self._classify_source(
+                tr_source, source_index, sources, canonical_sensitive
+            )
+            spans.append(
+                _TaintedSpan(clipped_start, clipped_end, kind, order, resolved_index, resolved_source, protected_value)
+            )
+
+        spans.sort(key=_SPAN_SORT_KEY)
+        return spans
+
+    @staticmethod
+    def _group_overlapping_spans(spans: list[_TaintedSpan]) -> list[list[_TaintedSpan]]:
+        groups: list[list[_TaintedSpan]] = []
+        group_end = -1
+        for span in spans:
+            if groups and span.start < group_end:
+                groups[-1].append(span)
+                if span.end > group_end:
+                    group_end = span.end
+            else:
+                groups.append([span])
+                group_end = span.end
+        return groups
+
+    @classmethod
+    def _ordinary_overlaps_protected_content(
+        cls,
+        evidence_value: str,
+        ordinary: _TaintedSpan,
+        protected_spans: list[_TaintedSpan],
+    ) -> bool:
+        for protected in protected_spans:
+            if protected.start >= ordinary.end:
+                break
+            ov_start = max(ordinary.start, protected.start)
+            ov_end = min(ordinary.end, protected.end)
+            if ov_start < ov_end and (
+                cls._source_contains_fragment(ordinary.source.value, evidence_value[ov_start:ov_end])
+                or cls._source_contains_fragment(ordinary.source.value, protected.protected_value)
+            ):
+                return True
+        return False
+
+    def _record_redacted_sources(
+        self,
+        evidence_value: str,
+        overlap_groups: list[list[_TaintedSpan]],
+        sensitive_marks: list[_Span],
+        sensitive_ends: list[int],
+    ) -> list[int]:
+        redacted_sources: list[int] = []
+        redacted_set: set[int] = set()
+
+        def redact(span: _TaintedSpan) -> None:
+            redacted_set.add(span.source_index)
+            redacted_sources.append(span.source_index)
+            if not span.source.redacted:
+                span.source.pattern = get_redacted_source(len(span.source.value)) if span.source.value else ""
+                span.source.redacted = True
+
+        for group in overlap_groups:
+            protected_in_group = (
+                [span for span in group if span.kind is not _TaintKind.ORDINARY] if len(group) > 1 else []
+            )
+            for span in group:
+                if span.source_index == -1 or span.source_index in redacted_set:
+                    continue
+                if (
+                    span.kind is _TaintKind.SENSITIVE
+                    or self._has_nonempty_sensitive_overlap(span.start, span.end, sensitive_marks, sensitive_ends)
+                    or (
+                        protected_in_group
+                        and self._ordinary_overlaps_protected_content(evidence_value, span, protected_in_group)
+                    )
+                ):
+                    redact(span)
+
+        return redacted_sources
+
+    @staticmethod
+    def _resolve_overlap_group(group: list[_TaintedSpan]) -> list[_TaintedSpan]:
+        boundaries = sorted({pt for span in group for pt in (span.start, span.end)})
+        segments: list[_TaintedSpan] = []
+        cur_start = cur_end = 0
+        cur_winner: Any = None
+
+        for seg_start, seg_end in zip(boundaries, boundaries[1:]):
+            covering = [span for span in group if span.start <= seg_start < span.end]
+            if not covering:
+                continue
+            winner = min(covering, key=_SPAN_WINNER_KEY)
+            if (
+                cur_winner is not None
+                and cur_end == seg_start
+                and cur_winner.kind is winner.kind
+                and cur_winner.source_index == winner.source_index
+            ):
+                cur_end = seg_end
+            else:
+                if cur_winner is not None:
+                    segments.append(cur_winner._replace(start=cur_start, end=cur_end))
+                cur_start, cur_end, cur_winner = seg_start, seg_end, winner
+
+        if cur_winner is not None:
+            segments.append(cur_winner._replace(start=cur_start, end=cur_end))
+        return segments
+
+    def _emit_untainted_segment(
+        self,
+        value_parts: list[dict[str, Any]],
+        evidence_value: str,
+        seg_start: int,
+        seg_end: int,
+        slices: list[_Span],
+    ) -> None:
         pos = seg_start
         for s_start, s_end in slices:
             if s_start > pos:
@@ -271,69 +470,58 @@ class SensitiveHandler:
         if pos < seg_end:
             self.write_value_part(value_parts, evidence_value[pos:seg_end])
 
-    def _resolve_tainted_ranges(self, tainted_ranges, sources, length):
-        resolved = []
-        for order, tr in enumerate(tainted_ranges or ()):
-            start, end = tr["start"], tr["end"]
-            if start >= end or end <= 0 or start >= length:
-                continue
-            clipped_start = max(0, start)
-            clipped_end = min(length, end)
-            tr_source = tr["source"]
-            source_index = _get_source_index(sources, tr_source)
-            if not (0 <= source_index < len(sources)):
-                # Priority 1: unresolved tainted ranges fail closed and cannot be shadowed by ordinary taints.
-                resolved.append((clipped_start, clipped_end, 1, order, -1, None, getattr(tr_source, "value", None)))
+    def _emit_ordinary_segment(
+        self,
+        value_parts: list[dict[str, Any]],
+        evidence_value: str,
+        seg: _TaintedSpan,
+        slices: list[_Span],
+    ) -> None:
+        pos = seg.start
+        for s_start, s_end in slices:
+            if s_start > pos:
+                value_parts.append({"value": evidence_value[pos:s_start], "source": seg.source_index})
+            if s_start == s_end:
+                value_parts.append({"redacted": True})
             else:
-                source = sources[source_index]
-                # Priority 0: sensitive sources take precedence; priority 2: ordinary tainted sources.
-                if source.value is None:
-                    if self.is_sensible_source(source) or self.is_sensible_source(tr_source):
-                        priority = 0
-                        protected_value = getattr(tr_source, "value", None)
-                    elif getattr(tr_source, "value", None) is None:
-                        # Cleared canonical source without a range value cannot be verified safe; fail closed.
-                        resolved.append((clipped_start, clipped_end, 1, order, -1, None, None))
-                        continue
-                    else:
-                        priority = 2
-                        protected_value = None
-                else:
-                    priority = 0 if self.is_sensible_source(source) else 2
-                    protected_value = source.value if priority == 0 else None
-                resolved.append((clipped_start, clipped_end, priority, order, source_index, source, protected_value))
+                pattern = self._redacted_pattern_for_chunk(evidence_value[s_start:s_end], seg.source)
+                value_parts.append({"redacted": True, "source": seg.source_index, "pattern": pattern})
+            pos = s_end
+        if pos < seg.end:
+            value_parts.append({"value": evidence_value[pos : seg.end], "source": seg.source_index})
 
-        resolved.sort(key=lambda item: (item[0], item[2], item[1], item[3]))
-        if len(resolved) <= 1 or all(resolved[i - 1][1] <= resolved[i][0] for i in range(1, len(resolved))):
-            return [(s, e, p, idx, src) for s, e, p, _, idx, src, _ in resolved], ()
+    def _render_value_parts(
+        self,
+        evidence_value: str,
+        display_segments: list[_TaintedSpan],
+        sensitive_marks: list[_Span],
+        sensitive_ends: list[int],
+    ) -> list[dict[str, Any]]:
+        value_parts: list[dict[str, Any]] = []
+        cursor = 0
 
-        # Overlapping tainted ranges can occur (for example, decoded byte strings); partition by
-        # elementary intervals so sensitive or unresolved ranges are never shadowed by ordinary ones.
-        coords = sorted({pt for s, e, *_ in resolved for pt in (s, e)})
-        segments = []
-        for k in range(len(coords) - 1):
-            c_start, c_end = coords[k], coords[k + 1]
-            best = None
-            for s, e, priority, order, source_index, source, _ in resolved:
-                if s <= c_start and c_end <= e:
-                    key = (priority, s, order)
-                    if best is None or key < best[0]:
-                        best = (key, priority, source_index, source)
-            if best is None:
-                continue
-            _, priority, source_index, source = best
-            if (
-                segments
-                and segments[-1][1] == c_start
-                and segments[-1][2] == priority
-                and segments[-1][3] == source_index
-            ):
-                prev_s, _, prev_p, prev_idx, prev_src = segments[-1]
-                segments[-1] = (prev_s, c_end, prev_p, prev_idx, prev_src)
+        for seg in display_segments:
+            if seg.start > cursor:
+                gap_slices = self._sensitive_slices_in(cursor, seg.start, sensitive_marks, sensitive_ends)
+                self._emit_untainted_segment(value_parts, evidence_value, cursor, seg.start, gap_slices)
+
+            if seg.kind is _TaintKind.UNRESOLVED:
+                value_parts.append({"redacted": True})
+            elif seg.kind is _TaintKind.SENSITIVE:
+                pattern = self._redacted_pattern_for_chunk(evidence_value[seg.start : seg.end], seg.source)
+                value_parts.append({"redacted": True, "source": seg.source_index, "pattern": pattern})
             else:
-                segments.append((c_start, c_end, priority, source_index, source))
+                tainted_slices = self._sensitive_slices_in(seg.start, seg.end, sensitive_marks, sensitive_ends)
+                self._emit_ordinary_segment(value_parts, evidence_value, seg, tainted_slices)
 
-        return segments, [(s, e, p, idx, src, pv) for s, e, p, _, idx, src, pv in resolved]
+            cursor = seg.end
+
+        length = len(evidence_value)
+        if cursor < length:
+            tail_slices = self._sensitive_slices_in(cursor, length, sensitive_marks, sensitive_ends)
+            self._emit_untainted_segment(value_parts, evidence_value, cursor, length, tail_slices)
+
+        return value_parts
 
     def to_redacted_json(self, evidence_value, sensitive, tainted_ranges, sources):
         """
@@ -348,73 +536,24 @@ class SensitiveHandler:
         Returns:
         - dict: The redacted JSON.
         """
-        value_parts = []
-        redacted_sources = []
         length = len(evidence_value)
-        merged_sensitive, empty_markers = self._normalize_sensitive_ranges(sensitive, length)
-        sensitive_ends = [e for _, e in merged_sensitive]
-        tainted_segments, ranges_to_recheck_for_source_redaction = self._resolve_tainted_ranges(
-            tainted_ranges, sources, length
+        sensitive_marks = self._normalize_sensitive_ranges(sensitive, length)
+        sensitive_ends = [mark.end for mark in sensitive_marks]
+
+        tainted_spans = self._classify_tainted_ranges(tainted_ranges, sources, length)
+        overlap_groups = self._group_overlapping_spans(tainted_spans)
+
+        redacted_sources = self._record_redacted_sources(
+            evidence_value, overlap_groups, sensitive_marks, sensitive_ends
         )
-
-        cursor = 0
-        for t_start, t_end, priority, source_index, source in tainted_segments:
-            if t_start > cursor:
-                gap_slices = self._sensitive_slices(cursor, t_start, merged_sensitive, sensitive_ends, empty_markers)
-                self._emit_untainted_segment(value_parts, evidence_value, cursor, t_start, gap_slices)
-
-            if priority == 1:
-                value_parts.append({"redacted": True})
-            elif priority == 0:
-                self._mark_source_redacted(source_index, source, redacted_sources)
-                pattern = self._redacted_pattern_for_chunk(evidence_value[t_start:t_end], source)
-                value_parts.append({"redacted": True, "source": source_index, "pattern": pattern})
+        display_segments = []
+        for group in overlap_groups:
+            if len(group) == 1:
+                display_segments.append(group[0])
             else:
-                tainted_slices = self._sensitive_slices(t_start, t_end, merged_sensitive, sensitive_ends, empty_markers)
-                if any(s_start < s_end for s_start, s_end in tainted_slices):
-                    self._mark_source_redacted(source_index, source, redacted_sources)
-                pos = t_start
-                for s_start, s_end in tainted_slices:
-                    if s_start > pos:
-                        value_parts.append({"value": evidence_value[pos:s_start], "source": source_index})
-                    if s_start == s_end:
-                        value_parts.append({"redacted": True})
-                    else:
-                        pattern = self._redacted_pattern_for_chunk(evidence_value[s_start:s_end], source)
-                        value_parts.append({"redacted": True, "source": source_index, "pattern": pattern})
-                    pos = s_end
-                if pos < t_end:
-                    value_parts.append({"value": evidence_value[pos:t_end], "source": source_index})
+                display_segments.extend(self._resolve_overlap_group(group))
 
-            cursor = t_end
-
-        if ranges_to_recheck_for_source_redaction:
-            protected_ranges = [
-                (p_start, p_end, p_value)
-                for p_start, p_end, p_priority, _, _, p_value in ranges_to_recheck_for_source_redaction
-                if p_priority in (0, 1)
-            ]
-            for s_start, s_end, priority, source_index, source, _ in ranges_to_recheck_for_source_redaction:
-                if source_index == -1 or source_index in redacted_sources:
-                    continue
-                if priority == 0 or self._has_nonempty_sensitive_overlap(
-                    s_start, s_end, merged_sensitive, sensitive_ends
-                ):
-                    self._mark_source_redacted(source_index, source, redacted_sources)
-                elif protected_ranges:
-                    for p_start, p_end, p_value in protected_ranges:
-                        ov_start = max(s_start, p_start)
-                        ov_end = min(s_end, p_end)
-                        if ov_start < ov_end and (
-                            self._source_contains_fragment(source.value, evidence_value[ov_start:ov_end])
-                            or self._source_contains_fragment(source.value, p_value)
-                        ):
-                            self._mark_source_redacted(source_index, source, redacted_sources)
-                            break
-
-        tail_slices = self._sensitive_slices(cursor, length, merged_sensitive, sensitive_ends, empty_markers)
-        self._emit_untainted_segment(value_parts, evidence_value, cursor, length, tail_slices)
-
+        value_parts = self._render_value_parts(evidence_value, display_segments, sensitive_marks, sensitive_ends)
         return {"redacted_value_parts": value_parts, "redacted_sources": redacted_sources}
 
     def write_value_part(self, value_parts, value):

@@ -727,6 +727,46 @@ class TestRangeRedactionEdgeCases:
                 {"value": " ORDER BY name"},
             ]
 
+    @pytest.mark.parametrize("reverse_order", [False, True])
+    def test_reporter_serialization_preserves_touching_same_source_parts_after_overlap(
+        self, iast_context_defaults, monkeypatch, reverse_order
+    ):
+        monkeypatch.setattr(asm_config, "_iast_truncation_max_value_length", 8)
+        evidence_value = "SELECT crimsonazureamber ORDER BY id"
+        range_specs = [
+            ("password", "crimson", OriginType.PARAMETER, 7, 7),
+            ("color", "azureamber", OriginType.PARAMETER, 7, 12),
+            ("color", "azureamber", OriginType.PARAMETER, 19, 5),
+        ]
+        ordered_specs = list(reversed(range_specs)) if reverse_order else list(range_specs)
+        vuln = Vulnerability(
+            type=VULN_SQL_INJECTION,
+            evidence=Evidence(value=_taint_pyobject_multiranges(evidence_value, ordered_specs)),
+            location=Location(path="adjacent.py", line=1, spanId=1),
+        )
+        report = IastSpanReporter(vulnerabilities={vuln})
+        report.add_ranges_to_evidence_and_extract_sources(vuln)
+
+        dict_report = report.build_and_scrub_value_parts()
+        json_report = report._to_str(dict_report)
+        assert "crimson" not in json.dumps(dict_report, default=str).lower()
+        assert "crimson" not in json_report.lower()
+
+        for payload in (dict_report, json.loads(json_report)):
+            sources = {src["name"]: (idx, src) for idx, src in enumerate(payload["sources"])}
+            assert sources["password"][1]["redacted"] is True and "value" not in sources["password"][1]
+            assert sources["color"][1]["value"] == "azureamber" and "redacted" not in sources["color"][1]
+
+            evidence = payload["vulnerabilities"][0]["evidence"]
+            assert "value" not in evidence
+            assert evidence["valueParts"] == [
+                {"value": "SELECT "},
+                {"redacted": True, "source": sources["password"][0], "pattern": "abcdefg"},
+                {"value": "azure", "source": sources["color"][0]},
+                {"value": "amber", "source": sources["color"][0]},
+                {"value": " ORDER B"},
+            ]
+
 
 _JWT = (
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
