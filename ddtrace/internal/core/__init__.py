@@ -163,6 +163,7 @@ class ExecutionContext(Generic[ContextEventType_co]):
         "_event",
         "_suppress_exceptions",
         "_parent",
+        "_root",
         "_token",
         "_dispatch_end_event",
         "_end_event_dispatched",
@@ -182,13 +183,13 @@ class ExecutionContext(Generic[ContextEventType_co]):
         # PERF: most contexts never suppress exceptions; allocate the list lazily.
         self._suppress_exceptions: Optional[list[type[BaseException]]] = None
         self._parent: Optional[ExecutionContext[Event]] = parent
+        self._root: ExecutionContext[Event] = parent._root if parent is not None else self
         self._token: Optional[contextvars.Token[ExecutionContext[Event]]] = None
         self._dispatch_end_event: bool = dispatch_end_event
         self._end_event_dispatched: bool = False
 
     def __enter__(self) -> "ExecutionContext[ContextEventType_co]":
-        if "_CURRENT_CONTEXT" in globals():
-            self._token = _CURRENT_CONTEXT.set(self)
+        self._token = _CURRENT_CONTEXT.set(self)
         try:
             dispatch("context.started." + self.identifier, (self,))
         except BaseException:
@@ -217,6 +218,7 @@ class ExecutionContext(Generic[ContextEventType_co]):
         if self._parent is not None:
             raise ValueError("Cannot overwrite ExecutionContext parent")
         self._parent = value
+        self._root = value._root
 
     def add_suppress_exception(self, exc_type: type[BaseException]) -> None:
         if self._suppress_exceptions is None:
@@ -326,12 +328,7 @@ class ExecutionContext(Generic[ContextEventType_co]):
         self._data.pop(data_key, None)
 
     def root(self) -> "ExecutionContext[Event]":
-        if self.identifier == ROOT_CONTEXT_ID:
-            return self
-        current: ExecutionContext[Event] = self
-        while current._parent is not None:
-            current = current._parent
-        return current
+        return self._root
 
     @property
     def event(self) -> ContextEventType_co:

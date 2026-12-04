@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
 from types import ModuleType
 from typing import TYPE_CHECKING
 from typing import Any
@@ -12,6 +11,7 @@ import asyncpg
 from ddtrace import config
 from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
 from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
+from ddtrace.contrib._events.dbapi import DatabaseResultEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
@@ -76,6 +76,13 @@ async def _traced_connect(
     func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Any:
     """Store connection metadata on the protocol used to execute queries."""
+    if not is_tracing_enabled():
+        conn = await func(*args, **kwargs)
+        tags = _get_connection_tags(conn)
+        tags[db.SYSTEM] = DBMS_NAME
+        conn._protocol._datadog_db_tags = tags
+        return conn
+
     event = DatabaseOperationEvent(
         component=config.asyncpg.integration_name,
         integration_config=config.asyncpg,
@@ -84,12 +91,12 @@ async def _traced_connect(
         measured=False,
         connection_tags={db.SYSTEM: DBMS_NAME},
     )
-    with core.context_with_event(event) if is_tracing_enabled() else nullcontext():
+    with core.context_with_event(event) as ctx:
         conn = await func(*args, **kwargs)
         tags = _get_connection_tags(conn)
         tags[db.SYSTEM] = DBMS_NAME
         conn._protocol._datadog_db_tags = tags
-        event.connection_tags.update(tags)
+        event.result = DatabaseResultEvent(context=ctx, tags=tags)
         return conn
 
 
@@ -106,11 +113,12 @@ async def _traced_query(
     )
     with core.context_with_event(event) as ctx:
         # bind_execute_many uses prepared statements which we want to avoid injection for.
-        injection = DatabaseQueryPrepareEvent(
-            context=ctx, args=args, kwargs=kwargs, supports_query_rewriting=method.__name__ != "bind_execute_many"
-        )
-        core.dispatch_event(injection)
-        args, kwargs = injection.args, injection.kwargs
+        if core.has_listeners(DatabaseQueryPrepareEvent.event_name):
+            injection = DatabaseQueryPrepareEvent(
+                context=ctx, args=args, kwargs=kwargs, supports_query_rewriting=method.__name__ != "bind_execute_many"
+            )
+            core.dispatch_event(injection)
+            args, kwargs = injection.args, injection.kwargs
         return await method(*args, **kwargs)
 
 

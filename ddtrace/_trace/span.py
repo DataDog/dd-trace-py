@@ -46,6 +46,9 @@ _RUNTIME_IDENTITY_GENERATION_KEY = "_ddtrace_runtime_identity_generation"
 _SPECIAL_TAG_KEYS = frozenset(
     (net.TARGET_PORT, MANUAL_KEEP_KEY, MANUAL_DROP_KEY, SERVICE_KEY, SERVICE_VERSION_KEY, _SPAN_MEASURED_KEY)
 )
+_SPECIAL_INT_TAG_KEYS = frozenset(
+    (MANUAL_KEEP_KEY, MANUAL_DROP_KEY, SERVICE_KEY, SERVICE_VERSION_KEY, _SPAN_MEASURED_KEY)
+)
 
 
 def _get_64_lowest_order_bits_as_int(large_int: int) -> int:
@@ -165,9 +168,13 @@ class Span(SpanData):
 
     def set_tag(self, key: str, value: Optional[str] = None) -> None:
         """Set a tag key/value pair on the span."""
-        if type(key) is str and type(value) is str and key not in _SPECIAL_TAG_KEYS:
+        value_type: Any = type(value)
+        if type(key) is str and (
+            (value_type is str and key not in _SPECIAL_TAG_KEYS)
+            or (value_type is int and key not in _SPECIAL_INT_TAG_KEYS)
+        ):
             try:
-                self._set_attribute(key, value)
+                self._set_attribute(key, value)  # type: ignore[arg-type]
             except Exception:
                 log.warning("error setting tag %s, ignoring it", key, exc_info=True)
             return
@@ -223,8 +230,20 @@ class Span(SpanData):
         must be strings (or stringable)
         """
         if tags:
-            for k, v in iter(tags.items()):
-                self.set_tag(k, v)
+            set_attr = self._set_attribute
+            special = _SPECIAL_TAG_KEYS
+            special_int = _SPECIAL_INT_TAG_KEYS
+            for k, v in tags.items():
+                v_type: Any = type(v)
+                if type(k) is str and (
+                    (v_type is str and k not in special) or (v_type is int and k not in special_int)
+                ):
+                    try:
+                        set_attr(k, v)
+                    except Exception:
+                        log.warning("error setting tag %s, ignoring it", k, exc_info=True)
+                else:
+                    self.set_tag(k, v)
 
     def remove_tag(self, key: str) -> None:
         """Remove a tag from the span. No-op if the key is not set."""

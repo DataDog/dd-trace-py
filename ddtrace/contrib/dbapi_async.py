@@ -3,14 +3,18 @@ from typing import Any
 from typing import Callable
 
 from ddtrace import config
+from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
+from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
 from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
 
+from .dbapi import _EMPTY_TAGS
 from .dbapi import TracedConnection
 from .dbapi import TracedCursor
+from .internal.trace_utils import ext_service
 from .internal.trace_utils import is_tracing_enabled
 from .internal.trace_utils import iswrapped
 
@@ -52,11 +56,36 @@ class TracedAsyncCursor(TracedCursor):
     ) -> Any:
         if not is_tracing_enabled():
             return await method(*args, **kwargs)
-        with self._trace_method_context(method, name, resource, extra_tags, dbm_propagator, args, kwargs) as (
-            args,
-            kwargs,
-        ):
-            return await method(*args, **kwargs)
+        event = DatabaseOperationEvent(
+            component=self._self_integration_name,
+            integration_config=self._self_config,
+            operation_name=name,
+            service=ext_service(None, self._self_config),
+            resource=resource,
+            measured=name == self._self_datadog_name,
+            connection_tags=self._self_db_tags,
+            tags=extra_tags,
+        )
+        with core.context_with_event(event) as ctx:
+            # Security and IAST validations run against the original query.
+            if core.has_listeners("db_query_check"):
+                core.dispatch("db_query_check", (args, kwargs, self._self_integration_name, method))
+
+            if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
+                prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+                core.dispatch_event(prepare)
+                args, kwargs = prepare.args, prepare.kwargs
+
+            try:
+                return await method(*args, **kwargs)
+            finally:
+                try:
+                    if self._self_default_post_execute:
+                        event.row_count = getattr(self.__wrapped__, "rowcount", None)
+                    else:
+                        event.result = self._get_post_execute_result(ctx)
+                except Exception:
+                    log.debug("Error publishing database result metadata", exc_info=True)
 
     async def executemany(self, query, *args, **kwargs):
         """Wraps the cursor.executemany method"""
@@ -104,7 +133,7 @@ class TracedAsyncCursor(TracedCursor):
             self.__wrapped__.execute,
             self._self_datadog_name,
             query,
-            {},
+            _EMPTY_TAGS,
             self._self_dbm_propagator,
             query,
             *args,
@@ -119,14 +148,14 @@ class FetchTracedAsyncCursor(TracedAsyncCursor):
         """Wraps the cursor.fetchone method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchone")
         return await self._trace_method(
-            self.__wrapped__.fetchone, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
+            self.__wrapped__.fetchone, span_name, self._self_last_execute_operation, _EMPTY_TAGS, None, *args, **kwargs
         )
 
     async def fetchall(self, *args, **kwargs):
         """Wraps the cursor.fetchall method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchall")
         return await self._trace_method(
-            self.__wrapped__.fetchall, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
+            self.__wrapped__.fetchall, span_name, self._self_last_execute_operation, _EMPTY_TAGS, None, *args, **kwargs
         )
 
     async def fetchmany(self, *args, **kwargs):
@@ -230,8 +259,8 @@ class TracedAsyncConnection(TracedConnection):
 
     async def commit(self, *args, **kwargs):
         span_name = "{}.{}".format(self._self_datadog_name, "commit")
-        return await self._trace_method(self.__wrapped__.commit, span_name, {}, *args, **kwargs)
+        return await self._trace_method(self.__wrapped__.commit, span_name, _EMPTY_TAGS, *args, **kwargs)
 
     async def rollback(self, *args, **kwargs):
         span_name = "{}.{}".format(self._self_datadog_name, "rollback")
-        return await self._trace_method(self.__wrapped__.rollback, span_name, {}, *args, **kwargs)
+        return await self._trace_method(self.__wrapped__.rollback, span_name, _EMPTY_TAGS, *args, **kwargs)

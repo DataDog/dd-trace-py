@@ -78,13 +78,16 @@ def ext_service(
     if pin is not None and pin.service:
         return pin.service
 
-    if "service" in int_config and int_config.service is not None:
-        return cast(str, int_config.service)
-    if "service_name" in int_config and int_config.service_name is not None:
-        return cast(str, int_config.service_name)
+    service = int_config.get("service")
+    if service is not None:
+        return cast(str, service)
+    service_name = int_config.get("service_name")
+    if service_name is not None:
+        return cast(str, service_name)
 
-    if "_default_service" in int_config and int_config._default_service is not None:
-        return cast(str, int_config._default_service)
+    default_service = int_config.get("_default_service")
+    if default_service is not None:
+        return cast(str, default_service)
 
     # A default is required since it's an external service.
     return default
@@ -97,7 +100,8 @@ def set_service_and_source(
     default_service_key: str = "_default_service",
 ) -> None:
     service_source = ""
-    mapped_service = config.service_mapping.get(service, service)
+    service_mapping = config.service_mapping
+    mapped_service = service_mapping.get(service, service) if service_mapping else service
     if service != mapped_service:
         service_source = "opt.service_mapping"
         service = mapped_service
@@ -105,14 +109,14 @@ def set_service_and_source(
         service_source = "opt.split_by_domain"
     # NB "not service" here makes svc_src make sense in cases of service inheritance
     elif not service or service == int_config.get(default_service_key):
-        service_source = getattr(
-            int_config,
-            "integration_name",
-            int_config.get("integration_name", "") if hasattr(int_config, "get") else "",
-        )
+        integration_name: Optional[str] = getattr(int_config, "integration_name", None)
+        if integration_name is not None:
+            service_source = integration_name
+        elif isinstance(int_config, dict):
+            service_source = int_config.get("integration_name", "")
     elif _service_state.is_user_provided_service():
         service_source = "m"
     if service_source:
         span.set_tag(_SERVICE_SOURCE, service_source)
-    if service:
+    if service and span.service != service:
         span.service = service

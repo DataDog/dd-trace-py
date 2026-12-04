@@ -27,6 +27,8 @@ from ddtrace.trace import tracer
 
 
 TracingEventType = TypeVar("TracingEventType", bound=TracingEvent)
+_EMPTY_DICT: dict[str, Any] = {}
+_MISSING = object()
 
 
 def _finish_span(
@@ -40,16 +42,26 @@ def _finish_span(
     Once every integration adopts the events API, trace_handlers._finish_span
     should be completely removed.
     """
-    span = span_from_context(ctx)
-    if not span:
-        return
+    data = ctx._data
+    span = data.get("_inner_span")
+    if span is None:
+        span = span_from_context(ctx)
+        if not span:
+            return
 
-    set_service_and_source(span, ctx.get_item("service", ctx.event.service), ctx.event.integration_config or dict())
+    event = ctx.event
+    end_service: Any = data.get("service", _MISSING)
+    if end_service is not _MISSING or (event.service and event.service != span.service):
+        set_service_and_source(
+            span,
+            (event.service if end_service is _MISSING else end_service) or "",
+            event.integration_config or _EMPTY_DICT,
+        )
 
     exc_type, exc_value, exc_traceback = exc_info
     if exc_type and exc_value and exc_traceback:
         span.set_exc_info(exc_type, exc_value, exc_traceback)
-    elif ctx.get_item("should_set_traceback", False):
+    elif data.get("should_set_traceback"):
         span.set_traceback()
     span.finish()
 
@@ -75,34 +87,43 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
             override=getattr(event, "distributed_headers_config_override", None),
         )
 
-    span_kwargs: dict[str, Any] = {
-        "span_type": event.span_type,
-        "resource": event.resource,
-        "service": event.service,
-        "activate": event.activate,
-    }
+    default_child_of = tracer.context_provider.active() if event.use_active_context else event.distributed_context
 
     if config._inferred_proxy_services_enabled:
+        span_kwargs: dict[str, Any] = {
+            "span_type": event.span_type,
+            "resource": event.resource,
+            "service": event.service,
+            "activate": event.activate,
+        }
         # TODO(IDM): Subscriber should be added for Inferred Proxy span handling
         # dispatch event for checking headers and possibly making an inferred proxy span
         core.dispatch("inferred_proxy.start", (ctx, span_kwargs, event.use_active_context))
         # re-get span_kwargs in case an inferred span was created and we have a new span_kwargs.child_of field
         span_kwargs = ctx.get_item("span_kwargs", span_kwargs)
+        if default_child_of is not None:
+            span_kwargs.setdefault("child_of", default_child_of)
+        span = tracer.start_span(event.operation_name, **span_kwargs)
+    else:
+        span = tracer.start_span(
+            event.operation_name,
+            child_of=default_child_of,
+            service=event.service,
+            resource=event.resource,
+            span_type=event.span_type,
+            activate=event.activate,
+        )
 
-    default_child_of = tracer.context_provider.active() if event.use_active_context else event.distributed_context
-    if default_child_of is not None:
-        span_kwargs.setdefault("child_of", default_child_of)
-
-    span = tracer.start_span(event.operation_name, **span_kwargs)
     span._set_attribute(COMPONENT, event.component)
     span._set_attribute(SPAN_KIND, event.span_kind)
-    for _k, _v in event.tags.items():
-        span._set_attribute(_k, _v)
+    if event.tags:
+        for _k, _v in event.tags.items():
+            span._set_attribute(_k, _v)
 
     if event.measured:
         span._set_attribute(_SPAN_MEASURED_KEY, 1)
 
-    set_service_and_source(span, event.service or ctx.get_item("service") or "", integration_config or dict())
+    set_service_and_source(span, event.service or ctx._data.get("service") or "", integration_config or _EMPTY_DICT)
     store_span_on_context(ctx, span)
 
     if config._inferred_proxy_services_enabled:
@@ -154,7 +175,7 @@ class TracingSubscriber(ContextSubscriber[TracingEventType], Generic[TracingEven
             for handler in cls._ended_handlers:
                 handler(ctx, exc_info)
         finally:
-            if getattr(ctx.event, "_end_span", True):
+            if ctx.event._end_span:
                 _finish_span(ctx, exc_info)
 
 

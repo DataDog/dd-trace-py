@@ -130,7 +130,7 @@ def with_traced_module(func):
 
 
 def is_tracing_enabled() -> bool:
-    tracer = core.root.get_item("tracer")
+    tracer = core._CURRENT_CONTEXT.get()._root._data.get("tracer")
     return tracer is not None and (tracer.enabled or standalone_config.apm_opt_out)
 
 

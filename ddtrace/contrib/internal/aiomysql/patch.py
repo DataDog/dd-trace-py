@@ -87,22 +87,21 @@ class AIOTracedCursor(wrapt.ObjectProxy):
             resource=resource,
             service=trace_utils.ext_service(None, config.aiomysql),
             connection_tags=self._self_db_tags,
-            tags=dict(extra_tags),
+            tags=dict(extra_tags) if extra_tags else {},
         )
         with core.context_with_event(event) as ctx:
             # dispatch DBM
-            injection = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
-            core.dispatch_event(injection)
-            args, kwargs = injection.args, injection.kwargs
+            if core.has_listeners(DatabaseQueryPrepareEvent.event_name):
+                injection = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+                core.dispatch_event(injection)
+                args, kwargs = injection.args, injection.kwargs
 
             try:
                 result = await method(*args, **kwargs)
                 return result
             finally:
                 try:
-                    ctx.event.result = DatabaseResultEvent(
-                        context=ctx, row_count=self.rowcount, row_number=self.rownumber
-                    )
+                    event.result = DatabaseResultEvent(context=ctx, row_count=self.rowcount, row_number=self.rownumber)
                 except Exception:
                     log.debug("Error publishing database result metadata", exc_info=True)
 

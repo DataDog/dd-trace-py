@@ -125,4 +125,5 @@ class DatabaseOperationEvent(TracingEvent):
     span_type: Optional[str] = event_field(default=SpanTypes.SQL)  # type: ignore[misc, assignment]
     resource: Any = event_field(default=None)
     connection_tags: dict[str, Any] = event_field(default_factory=dict)
+    row_count: Any = event_field(default=None)
     result: Optional[DatabaseResultEvent] = event_field(default=None)

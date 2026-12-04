@@ -2,9 +2,7 @@
 Generic dbapi tracing code.
 """
 
-from collections.abc import Iterator
 from collections.abc import Mapping
-from contextlib import contextmanager
 from typing import Any
 from typing import Callable
 from typing import Optional
@@ -32,6 +30,7 @@ from .internal.trace_utils import iswrapped
 
 
 log = get_logger(__name__)
+_EMPTY_TAGS: dict[str, Any] = {}
 
 
 config._add(
@@ -83,6 +82,8 @@ class TracedCursor(wrapt.ObjectProxy):
         self._self_dbapi_span_name_prefix = span_name_prefix
         self._self_last_execute_operation = None
         self._self_config = cast(IntegrationConfig, cfg or config.dbapi2)
+        self._self_integration_name = getattr(self._self_config, "integration_name", "")
+        self._self_default_post_execute = type(self)._get_post_execute_result is TracedCursor._get_post_execute_result
         # Retain the legacy cursor extension interface; propagation remains listener-owned.
         self._self_dbm_propagator = getattr(self._self_config, "_dbm_propagator", None)
         self._self_db_tags = dict(db_tags) if db_tags else {}
@@ -105,38 +106,20 @@ class TracedCursor(wrapt.ObjectProxy):
     ) -> Any:
         if not is_tracing_enabled():
             return method(*args, **kwargs)
-        with self._trace_method_context(method, name, resource, extra_tags, dbm_propagator, args, kwargs) as (
-            args,
-            kwargs,
-        ):
-            return method(*args, **kwargs)
-
-    @contextmanager
-    def _trace_method_context(
-        self,
-        method: Callable[..., Any],
-        name: str,
-        resource: Any,
-        extra_tags: dict[str, Any],
-        dbm_propagator: Any,
-        args: tuple[Any, ...],
-        kwargs: dict[str, Any],
-    ) -> Iterator[tuple[tuple[Any, ...], dict[str, Any]]]:
-        """Share query preparation and result publication around sync and async driver calls."""
-        with core.context_with_event(
-            DatabaseOperationEvent(
-                component=self._self_config.integration_name,
-                integration_config=self._self_config,
-                operation_name=name,
-                service=ext_service(None, self._self_config),
-                resource=resource,
-                measured=name == self._self_datadog_name,
-                connection_tags=self._self_db_tags,
-                tags=extra_tags,
-            )
-        ) as ctx:
+        event = DatabaseOperationEvent(
+            component=self._self_integration_name,
+            integration_config=self._self_config,
+            operation_name=name,
+            service=ext_service(None, self._self_config),
+            resource=resource,
+            measured=name == self._self_datadog_name,
+            connection_tags=self._self_db_tags,
+            tags=extra_tags,
+        )
+        with core.context_with_event(event) as ctx:
             # Security and IAST validations run against the original query.
-            core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
+            if core.has_listeners("db_query_check"):
+                core.dispatch("db_query_check", (args, kwargs, self._self_integration_name, method))
 
             if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
                 prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
@@ -144,10 +127,13 @@ class TracedCursor(wrapt.ObjectProxy):
                 args, kwargs = prepare.args, prepare.kwargs
 
             try:
-                yield args, kwargs
+                return method(*args, **kwargs)
             finally:
                 try:
-                    ctx.event.result = self._get_post_execute_result(ctx)
+                    if self._self_default_post_execute:
+                        event.row_count = getattr(self.__wrapped__, "rowcount", None)
+                    else:
+                        event.result = self._get_post_execute_result(ctx)
                 except Exception:
                     log.debug("Error publishing database result metadata", exc_info=True)
 
@@ -201,7 +187,7 @@ class TracedCursor(wrapt.ObjectProxy):
             self.__wrapped__.execute,
             self._self_datadog_name,
             query,
-            {},
+            _EMPTY_TAGS,
             self._self_dbm_propagator,
             query,
             *args,
@@ -211,7 +197,9 @@ class TracedCursor(wrapt.ObjectProxy):
     def callproc(self, proc, *args):
         """Wraps the cursor.callproc method"""
         self._self_last_execute_operation = proc
-        return self._trace_method(self.__wrapped__.callproc, self._self_datadog_name, proc, {}, None, proc, *args)
+        return self._trace_method(
+            self.__wrapped__.callproc, self._self_datadog_name, proc, _EMPTY_TAGS, None, proc, *args
+        )
 
     def _get_post_execute_result(self, context: core.ExecutionContext[DatabaseOperationEvent]) -> DatabaseResultEvent:
         return DatabaseResultEvent(context=context, row_count=getattr(self.__wrapped__, "rowcount", None))
@@ -237,14 +225,14 @@ class FetchTracedCursor(TracedCursor):
         """Wraps the cursor.fetchone method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchone")
         return self._trace_method(
-            self.__wrapped__.fetchone, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
+            self.__wrapped__.fetchone, span_name, self._self_last_execute_operation, _EMPTY_TAGS, None, *args, **kwargs
         )
 
     def fetchall(self, *args, **kwargs):
         """Wraps the cursor.fetchall method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchall")
         return self._trace_method(
-            self.__wrapped__.fetchall, span_name, self._self_last_execute_operation, {}, None, *args, **kwargs
+            self.__wrapped__.fetchall, span_name, self._self_last_execute_operation, _EMPTY_TAGS, None, *args, **kwargs
         )
 
     def fetchmany(self, *args, **kwargs):
@@ -290,6 +278,7 @@ class TracedConnection(wrapt.ObjectProxy):
         # proxy (since some of our source objects will use `__slots__`)
         self._self_cursor_cls = cursor_cls
         self._self_config = cfg
+        self._self_integration_name = getattr(cfg, "integration_name", "")
         self._self_db_tags = dict(db_tags) if db_tags else {}
 
     def __enter__(self):
@@ -341,7 +330,7 @@ class TracedConnection(wrapt.ObjectProxy):
 
     def _trace_event(self, name: str, extra_tags: dict[str, Any]) -> DatabaseOperationEvent:
         return DatabaseOperationEvent(
-            component=self._self_config.integration_name,
+            component=self._self_integration_name,
             integration_config=self._self_config,
             operation_name=name,
             service=ext_service(None, self._self_config),
@@ -357,11 +346,11 @@ class TracedConnection(wrapt.ObjectProxy):
 
     def commit(self, *args, **kwargs):
         span_name = "{}.{}".format(self._self_datadog_name, "commit")
-        return self._trace_method(self.__wrapped__.commit, span_name, {}, *args, **kwargs)
+        return self._trace_method(self.__wrapped__.commit, span_name, _EMPTY_TAGS, *args, **kwargs)
 
     def rollback(self, *args, **kwargs):
         span_name = "{}.{}".format(self._self_datadog_name, "rollback")
-        return self._trace_method(self.__wrapped__.rollback, span_name, {}, *args, **kwargs)
+        return self._trace_method(self.__wrapped__.rollback, span_name, _EMPTY_TAGS, *args, **kwargs)
 
 
 def _get_vendor(conn):

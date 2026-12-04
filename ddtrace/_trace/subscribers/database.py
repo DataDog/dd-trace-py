@@ -16,9 +16,15 @@ class DatabaseTracingSubscriber(TracingSubscriber[DatabaseOperationEvent]):
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[DatabaseOperationEvent]) -> None:
-        span = span_from_context(ctx)
-        span.set_tags(ctx.event.connection_tags)
-        span.set_tags(ctx.event.tags)
+        event = ctx.event
+        connection_tags = event.connection_tags
+        if connection_tags:
+            span = span_from_context(ctx)
+            span.set_tags(connection_tags)
+            if event.tags:
+                span.set_tags(event.tags)
+        elif event.tags:
+            span_from_context(ctx).set_tags(event.tags)
 
     @classmethod
     def on_ended(
@@ -26,16 +32,19 @@ class DatabaseTracingSubscriber(TracingSubscriber[DatabaseOperationEvent]):
         ctx: core.ExecutionContext[DatabaseOperationEvent],
         exc_info: tuple[Optional[type[BaseException]], Optional[BaseException], Optional[TracebackType]],
     ) -> None:
-        span = find_span_on_context(ctx)
-        if span is None:
-            return
-        if ctx.event.connection_tags:
-            span.set_tags(ctx.event.connection_tags)
-            span.set_tags(ctx.event.tags)
-        result = ctx.event.result
+        event = ctx.event
+        result = event.result
         if result is not None:
+            span = find_span_on_context(ctx)
+            if span is None:
+                return
             if result.row_count is not None:
                 span._set_attribute(db.ROWCOUNT, result.row_count)
             if result.row_number is not None:
                 span._set_attribute("db.rownumber", result.row_number)
-            span.set_tags(result.tags)
+            if result.tags:
+                span.set_tags(result.tags)
+        elif event.row_count is not None:
+            span = find_span_on_context(ctx)
+            if span is not None:
+                span._set_attribute(db.ROWCOUNT, event.row_count)
