@@ -494,3 +494,11 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  trace_methods:
+    # Per-call cost of a method wrapped by trace_method()/DD_TRACE_METHODS.
+    paths:
+      - ddtrace/internal/tracemethods.py
+      - benchmarks/trace_methods/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
