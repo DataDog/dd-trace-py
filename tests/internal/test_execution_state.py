@@ -4,6 +4,7 @@ import pytest
 
 from ddtrace.internal import core
 from ddtrace.internal.core import ContextVarKey
+from ddtrace.llmobs._utils import get_llmobs_context
 
 
 @pytest.mark.parametrize("key", [ContextVarKey.APM, ContextVarKey.CI_VISIBILITY, ContextVarKey.LLMOBS])
@@ -50,3 +51,21 @@ def test_reset_preserves_other_product_updates_from_finalizers(key):
         assert core.get_current_value(other) == "from-finalizer"
 
     contextvars.Context().run(check)
+
+
+def test_llmobs_repairs_finished_span_and_notifies_once(tracer, mocker):
+    with tracer.trace("parent", span_type="llm") as parent:
+        with tracer.start_span("middle", child_of=parent) as middle:
+            with tracer.start_span("child", child_of=middle) as child:
+                pass
+            listener = mocker.Mock()
+            core.on("ddtrace.context_provider.activate", listener)
+            token = core.set_current_value(ContextVarKey.LLMOBS, child)
+            try:
+                listener.assert_not_called()
+                assert get_llmobs_context() is parent
+                assert get_llmobs_context() is parent
+                listener.assert_called_once_with(ContextVarKey.LLMOBS, parent)
+            finally:
+                core.reset_current_value(ContextVarKey.LLMOBS, token)
+                core.reset_listeners("ddtrace.context_provider.activate", listener)
