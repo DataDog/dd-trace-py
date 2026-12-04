@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -34,3 +35,10 @@ extern "C"
 #ifdef __cplusplus
 } // extern "C"
 #endif
+
+// Returns the ProfilerStats JSON captured at the last upload swap boundary.
+// ddup_upload() saves the stats after UploaderBuilder::build() swaps and resets
+// ProfilerStats, so the returned JSON reflects the exact completed period with
+// no gap between read and reset. Call this after ddup_upload().
+std::string
+ddup_collect_stats_json();

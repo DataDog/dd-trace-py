@@ -47,18 +47,45 @@ class Scheduler(periodic.PeriodicService):
     def flush(self) -> None:
         """Flush profiles to exporters."""
         LOG.debug("[profiling] Flushing profiles")
+        flush_start_ns = time.monotonic_ns()
+
         if self.before_flush is not None:
             try:
                 self.before_flush()
             except Exception:
                 LOG.error("[profiling] Scheduler before_flush hook failed", exc_info=True)
 
+        snapshot_end_ns = time.monotonic_ns()
+
+        upload_start_ns = time.monotonic_ns()
         try:
             ddup.upload(self._tracer, self._enable_code_provenance)
         except Exception:
             LOG.error("[profiling] Failed to upload profile", exc_info=True)
         finally:
             self._last_export = time.time_ns()
+        upload_end_ns = time.monotonic_ns()
+
+        # Collect native stats after upload. The upload swap captures the stats
+        # at the exact boundary where ProfilerStats is reset, so there is no gap
+        # between read and reset.
+        stats_json: str = ""
+        try:
+            stats_json = ddup.collect_stats_json()
+        except Exception:
+            LOG.debug("[profiling] Failed to collect profiler stats", exc_info=True)
+
+        try:
+            from ddtrace.profiling.telemetry import emit_profiler_telemetry
+
+            emit_profiler_telemetry(
+                flush_wall_time_ns=upload_end_ns - flush_start_ns,
+                snapshot_wall_time_ns=snapshot_end_ns - flush_start_ns,
+                upload_wall_time_ns=upload_end_ns - upload_start_ns,
+                stats_json=stats_json,
+            )
+        except Exception:
+            LOG.error("[profiling] Failed to emit profiler telemetry", exc_info=True)
 
     def periodic(self) -> None:
         start_time = time.monotonic()

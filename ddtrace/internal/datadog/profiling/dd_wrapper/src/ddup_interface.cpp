@@ -8,6 +8,7 @@
 #include "uploader_builder.hpp"
 
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -67,6 +68,10 @@ ddup_upload() // cppcheck-suppress unusedFunction
         Datadog::Uploader::unlock();
     };
 
+    // Clear previous stats so a failed build does not re-report stale data.
+    auto& state = Datadog::ProfilerState::get();
+    state.last_upload_stats_json.clear();
+
     // Build the Uploader, which takes care of serializing the Profile and capturing ProfilerStats.
     // This takes a reference in a way that locks the areas where the profile might
     // be modified. It gets cleared and released as soon as serialization is complete (or has failed).
@@ -82,6 +87,11 @@ ddup_upload() // cppcheck-suppress unusedFunction
 
     // Get the reference to the uploader
     auto& uploader = std::get<Datadog::Uploader>(uploader_or_err);
+
+    // Capture the stats JSON from the swapped ProfilerStats, which now contains
+    // all work from the completed period. This is the exact stats that the upload
+    // payload carries, with no gap between read and reset.
+    state.last_upload_stats_json = uploader.get_stats().get_internal_metadata_json();
 
     // Upload while holding the lock (encoding has already been done in UploaderBuilder::build)
     // This also cancels inflight uploads. There are better ways to do this, but this is what
@@ -121,6 +131,22 @@ ddup_reset() // cppcheck-suppress unusedFunction
         return false;
     }
     return true;
+}
+
+std::string
+ddup_collect_stats_json()
+{
+    // Returns the stats JSON captured at the last upload swap boundary.
+    // The writer (ddup_upload) holds upload_lock while modifying
+    // last_upload_stats_json, so we must synchronize. Use try_to_lock
+    // to avoid blocking the Python caller (who holds the GIL) while
+    // an upload is in progress.
+    auto& state = Datadog::ProfilerState::get();
+    std::unique_lock<std::mutex> lock(state.upload_lock, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return {};
+    }
+    return state.last_upload_stats_json;
 }
 
 // Pass by value is intentional: the map may be modified concurrently by other threads,

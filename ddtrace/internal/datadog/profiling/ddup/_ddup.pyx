@@ -126,6 +126,11 @@ cdef extern from "uploader_builder.hpp" namespace "Datadog":
         @staticmethod
         void set_max_timeout_ms(uint64_t max_timeout_ms)
 
+cdef extern from "<string>" namespace "std" nogil:
+    cdef cppclass cpp_string "std::string":
+        const char* c_str()
+        size_t size()
+
 cdef extern from "ddup_interface.hpp":
     void ddup_set_profiler_settings_json(string_view settings_json)
 
@@ -135,6 +140,7 @@ cdef extern from "ddup_interface.hpp":
     void ddup_profile_add_endpoint_counts(unordered_map[string_view, int64_t] trace_endpoints_to_counts)
     bint ddup_upload() nogil
     bint ddup_reset() nogil
+    cpp_string ddup_collect_stats_json()
 
 
 cdef extern from "code_provenance.hpp" namespace "Datadog":
@@ -491,6 +497,16 @@ def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:
 
     with nogil:
         ddup_reset()
+
+
+def collect_stats_json() -> str:
+    """Return the ProfilerStats JSON captured at the last upload swap boundary.
+
+    Call this after ``upload()``. The returned JSON reflects the exact stats
+    for the completed period with no gap between read and reset.
+    """
+    cdef cpp_string result = ddup_collect_stats_json()
+    return result.c_str()[:result.size()].decode("utf-8")
 
 
 cdef class SampleHandle:

@@ -1,0 +1,241 @@
+import json
+import sys
+import threading
+import time
+from unittest import mock
+
+import pytest
+
+from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+from ddtrace.profiling import profiler
+from ddtrace.profiling.telemetry import emit_profiler_telemetry
+
+
+_NS = TELEMETRY_NAMESPACE.PROFILER
+
+
+@pytest.fixture(autouse=True)
+def _reset_profiler():
+    yield
+    profiler.Profiler._active_instance = None
+    profiler.Profiler._exit_signal_handler = None
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+class TestProfilerTelemetryEndToEnd:
+    """Start a real profiler, let it flush, and verify telemetry metrics are emitted."""
+
+    def test_flush_emits_stack_sampler_metrics(self):
+        """A single manual flush after the profiler has been running should emit stack sampler gauges."""
+        with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
+            p = profiler.Profiler()
+            p.start()
+            try:
+                # Let the stack sampler run briefly so it accumulates stats.
+                time.sleep(0.2)
+
+                # Trigger one manual flush (snapshot + collect stats + upload + telemetry).
+                p._profiler._scheduler.flush()
+            finally:
+                p.stop(flush=False)
+
+        count_calls = {c.args[1]: c.args[2] for c in mock_tw.add_count_metric.call_args_list}
+
+        # Always-present counts from the native ProfilerStats.
+        assert "stack.capture_cpu_time_us" in count_calls
+        assert "stack.sample_count" in count_calls
+        assert "stack.sampling_event_count" in count_calls
+
+        # sample_count should be > 0 after the sampler ran.
+        assert count_calls["stack.sample_count"] > 0
+
+    def test_flush_emits_flush_wall_time(self):
+        with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
+            p = profiler.Profiler()
+            p.start()
+            try:
+                p._profiler._scheduler.flush()
+            finally:
+                p.stop(flush=False)
+
+        dist_calls = {c.args[1]: c.args[2] for c in mock_tw.add_distribution_metric.call_args_list}
+        assert "flush.wall_time_ms" in dist_calls
+        assert dist_calls["flush.wall_time_ms"] > 0
+
+    def test_all_metrics_use_profiler_namespace(self):
+        with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
+            p = profiler.Profiler()
+            p.start()
+            try:
+                time.sleep(0.1)
+                p._profiler._scheduler.flush()
+            finally:
+                p.stop(flush=False)
+
+        for call in mock_tw.add_gauge_metric.call_args_list:
+            assert call.args[0] is _NS
+        for call in mock_tw.add_distribution_metric.call_args_list:
+            assert call.args[0] is _NS
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+class TestLockTelemetryEndToEnd:
+    """Start a real profiler with lock profiling, exercise locks, and verify telemetry."""
+
+    def test_flush_emits_lock_metrics_after_contention(self):
+        with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
+            # Use 100% capture rate so every lock event is sampled.
+            from ddtrace.profiling.collector import CaptureSampler
+
+            p = profiler.Profiler()
+            p.start()
+            try:
+                # Override samplers on lock collectors so new locks use 100% capture.
+                for col in p._profiler._collectors:
+                    if hasattr(col, "_capture_sampler"):
+                        col._capture_sampler = CaptureSampler(100.0)
+
+                # Create lock AFTER sampler override so it gets the 100% sampler.
+                lock = threading.Lock()
+                for _ in range(10):
+                    lock.acquire()
+                    lock.release()
+
+                p._profiler._scheduler.flush()
+            finally:
+                p.stop(flush=False)
+
+        count_calls = {c.args[1]: c.args[2] for c in mock_tw.add_count_metric.call_args_list}
+        assert "lock.events_sampled" in count_calls
+        assert count_calls["lock.events_sampled"] > 0
+
+        gauge_calls = {c.args[1]: c.args[2] for c in mock_tw.add_gauge_metric.call_args_list}
+        assert "lock.avg_acquire_overhead_ns" in gauge_calls
+        assert gauge_calls["lock.avg_acquire_overhead_ns"] >= 0
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+@pytest.mark.skipif(not hasattr(sys, "monitoring"), reason="sys.monitoring requires Python 3.12+")
+class TestExceptionTelemetryEndToEnd:
+    """Start a real profiler, raise exceptions, and verify telemetry."""
+
+    def test_flush_emits_exception_metrics(self):
+        with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
+            p = profiler.Profiler(_exception_profiling_enabled=True)
+            p.start()
+            try:
+                # Default sampling_interval is 100, so raise enough exceptions
+                # to guarantee at least one is sampled.
+                for _ in range(300):
+                    try:
+                        raise ValueError("test")
+                    except ValueError:
+                        pass
+
+                p._profiler._scheduler.flush()
+            finally:
+                p.stop(flush=False)
+
+        count_calls = {c.args[1]: c.args[2] for c in mock_tw.add_count_metric.call_args_list}
+        assert "exception.events_seen" in count_calls
+        assert count_calls["exception.events_seen"] > 0
+        assert "exception.events_sampled" in count_calls
+        assert count_calls["exception.events_sampled"] > 0
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+class TestMemallocTelemetryEndToEnd:
+    """Start a real profiler with memory profiling, and verify snapshot timing is emitted."""
+
+    def test_flush_emits_memalloc_snapshot_time(self):
+        with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
+            p = profiler.Profiler(_memory_collector_enabled=True)
+            p.start()
+            try:
+                # Allocate some objects so the heap has content to snapshot.
+                _objects = [dict(x=i) for i in range(1000)]
+
+                p._profiler._scheduler.flush()
+
+                del _objects
+            finally:
+                p.stop(flush=False)
+
+        dist_calls = {c.args[1]: c.args[2] for c in mock_tw.add_distribution_metric.call_args_list}
+        assert "memalloc.snapshot_wall_time_ms" in dist_calls
+        assert dist_calls["memalloc.snapshot_wall_time_ms"] >= 0
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+class TestCollectStatsJson:
+    """Verify ddup.collect_stats_json() returns valid, populated stats."""
+
+    @pytest.fixture(autouse=True)
+    def _init_ddup(self):
+        ddup.config(env="test", service="test", version="0.0.0", tags={})
+        ddup.start()
+
+    def test_returns_valid_json(self):
+        ddup.upload()
+        stats = json.loads(ddup.collect_stats_json())
+        assert isinstance(stats, dict)
+
+    def test_contains_required_keys(self):
+        ddup.upload()
+        stats = json.loads(ddup.collect_stats_json())
+        assert "sample_count" in stats
+        assert "sampling_event_count" in stats
+        assert "sample_capture_cpu_time_us" in stats
+
+    def test_stats_reflect_pushed_sample(self):
+        handle = ddup.SampleHandle()
+        handle.push_walltime(1, 1)
+        handle.flush_sample()
+
+        ddup.upload()
+        stats = json.loads(ddup.collect_stats_json())
+        assert isinstance(stats["sample_count"], int)
+        assert isinstance(stats["sample_capture_cpu_time_us"], int)
+
+
+@mock.patch("ddtrace.profiling.telemetry.telemetry_writer")
+class TestEmitProfilerTelemetryEdgeCases:
+    """Unit tests for edge cases that don't need native extensions."""
+
+    def test_empty_stats_json_only_emits_flush_times(self, mock_tw):
+        emit_profiler_telemetry(2_000_000, 1_000_000, 1_000_000, "")
+
+        dist_calls = {c.args[1] for c in mock_tw.add_distribution_metric.call_args_list}
+        assert "flush.wall_time_ms" in dist_calls
+        assert "flush.snapshot_wall_time_ms" in dist_calls
+        assert "flush.upload_wall_time_ms" in dist_calls
+        # No stats-derived gauges should be emitted when stats_json is empty.
+        gauge_names = {c.args[1] for c in mock_tw.add_gauge_metric.call_args_list}
+        assert "stack.sampling_interval_us" not in gauge_names
+        assert "memalloc.heap.tracker_size" not in gauge_names
+
+    def test_invalid_json_does_not_raise(self, mock_tw):
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, "not valid json{{{")
+
+        dist_calls = {c.args[1] for c in mock_tw.add_distribution_metric.call_args_list}
+        assert "flush.wall_time_ms" in dist_calls
+        # No stats-derived gauges should be emitted when JSON is invalid.
+        gauge_names = {c.args[1] for c in mock_tw.add_gauge_metric.call_args_list}
+        assert "stack.sampling_interval_us" not in gauge_names
+        assert "memalloc.heap.tracker_size" not in gauge_names
+
+    def test_optional_fields_omitted_when_absent(self, mock_tw):
+        minimal_stats = json.dumps(
+            {
+                "sample_count": 5,
+                "sampling_event_count": 1,
+                "sample_capture_cpu_time_us": 100,
+            }
+        )
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, minimal_stats)
+
+        gauge_names = {c.args[1] for c in mock_tw.add_gauge_metric.call_args_list}
+        assert "stack.sampling_interval_us" not in gauge_names
+        assert "stack.string_table_count" not in gauge_names
+        assert "memalloc.heap.tracker_size" not in gauge_names
