@@ -33,7 +33,7 @@ static VARIABLES: [OnceLock<Py<PyAny>>; 3] = [const { OnceLock::new() }; 3];
     module = "ddtrace.internal.native._native"
 )]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ContextVarKey {
+pub enum ProductKey {
     #[pyo3(name = "APM")]
     Apm,
     #[pyo3(name = "CI_VISIBILITY")]
@@ -42,11 +42,11 @@ pub enum ContextVarKey {
     LlmObs,
 }
 
-fn variable(py: Python<'_>, key: ContextVarKey) -> PyResult<&Bound<'_, PyAny>> {
+fn variable(py: Python<'_>, key: ProductKey) -> PyResult<&Bound<'_, PyAny>> {
     let (index, name) = match key {
-        ContextVarKey::Apm => (0, c"datadog_contextvar"),
-        ContextVarKey::CiVisibility => (1, c"datadog_civisibility_contextvar"),
-        ContextVarKey::LlmObs => (2, c"datadog_llmobs_contextvar"),
+        ProductKey::Apm => (0, c"datadog_contextvar"),
+        ProductKey::CiVisibility => (1, c"datadog_civisibility_contextvar"),
+        ProductKey::LlmObs => (2, c"datadog_llmobs_contextvar"),
     };
     let slot = &VARIABLES[index];
     if let Some(var) = slot.get() {
@@ -64,7 +64,7 @@ fn variable(py: Python<'_>, key: ContextVarKey) -> PyResult<&Bound<'_, PyAny>> {
 #[pyo3(signature = (key, default=None))]
 pub fn get_execution_value(
     py: Python<'_>,
-    key: ContextVarKey,
+    key: ProductKey,
     default: Option<Py<PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     let mut value = std::ptr::null_mut();
@@ -79,7 +79,7 @@ pub fn get_execution_value(
 #[pyfunction(name = "_set_execution_value")]
 pub fn set_execution_value<'py>(
     py: Python<'py>,
-    key: ContextVarKey,
+    key: ProductKey,
     value: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     safe_contextvar_set_token(py, variable(py, key)?, value)
@@ -88,7 +88,7 @@ pub fn set_execution_value<'py>(
 #[pyfunction(name = "_reset_execution_value")]
 pub fn reset_execution_value(
     py: Python<'_>,
-    key: ContextVarKey,
+    key: ProductKey,
     token: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
     safe_contextvar_reset(py, variable(py, key)?, token)
@@ -146,7 +146,7 @@ pub fn safe_contextvar_reset(
 }
 
 pub fn register_contextvar(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<ContextVarKey>()?;
+    m.add_class::<ProductKey>()?;
     m.add_function(wrap_pyfunction!(safe_contextvar_set, m)?)?;
     m.add_function(wrap_pyfunction!(get_execution_value, m)?)?;
     m.add_function(wrap_pyfunction!(set_execution_value, m)?)?;

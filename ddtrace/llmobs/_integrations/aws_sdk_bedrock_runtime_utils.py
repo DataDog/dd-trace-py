@@ -9,7 +9,7 @@ from typing import Any
 from typing import Optional
 
 from ddtrace import config
-from ddtrace.internal.core import ContextVarKey
+from ddtrace.internal.core import ProductKey
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.native._native import Context
@@ -201,7 +201,7 @@ class SonicState:
         integration: Any,
         model: str,
         parent: Any,
-        context_key: Optional[ContextVarKey] = None,
+        context_key: Optional[ProductKey] = None,
         llmobs_context: Optional[Context] = None,
         routing_context: Optional[RoutingContextType] = None,
     ) -> None:

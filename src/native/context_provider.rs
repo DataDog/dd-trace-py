@@ -13,7 +13,7 @@ use pyo3::{
     Bound, Py, PyAny, PyClassInitializer, PyResult, Python,
 };
 
-use crate::contextvar::{get_execution_value, set_execution_value, ContextVarKey};
+use crate::contextvar::{get_execution_value, set_execution_value, ProductKey};
 use crate::event_hub;
 use crate::span::utils::resolve_active_context;
 use crate::span::SpanData;
@@ -156,16 +156,16 @@ impl BaseContextProvider {
 /// that support contextvars.
 #[pyo3::pyclass(extends = BaseContextProvider, subclass, module = "ddtrace.internal.native._native")]
 pub struct DefaultContextProvider {
-    key: ContextVarKey,
+    key: ProductKey,
 }
 
 #[pyo3::pymethods]
 impl DefaultContextProvider {
     #[new]
-    #[pyo3(signature = (*, contextvar_key=ContextVarKey::Apm))]
-    fn new(contextvar_key: ContextVarKey) -> PyClassInitializer<Self> {
+    #[pyo3(signature = (*, product_key=ProductKey::Apm))]
+    fn new(product_key: ProductKey) -> PyClassInitializer<Self> {
         PyClassInitializer::from(BaseContextProvider).add_subclass(Self {
-            key: contextvar_key,
+            key: product_key,
         })
     }
 
@@ -225,7 +225,7 @@ impl DefaultContextProvider {
 
 fn set_active_context(
     py: Python<'_>,
-    key: ContextVarKey,
+    key: ProductKey,
     ctx: Option<Bound<'_, PyAny>>,
     source: &Bound<'_, PyAny>,
 ) -> PyResult<()> {

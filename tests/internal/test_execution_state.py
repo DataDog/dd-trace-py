@@ -3,11 +3,11 @@ import contextvars
 import pytest
 
 from ddtrace.internal import core
-from ddtrace.internal.core import ContextVarKey
+from ddtrace.internal.core import ProductKey
 from ddtrace.llmobs._utils import get_llmobs_context
 
 
-@pytest.mark.parametrize("key", [ContextVarKey.APM, ContextVarKey.CI_VISIBILITY, ContextVarKey.LLMOBS])
+@pytest.mark.parametrize("key", [ProductKey.APM, ProductKey.CI_VISIBILITY, ProductKey.LLMOBS])
 def test_product_reset_preserves_context_and_token_ownership(key):
     def check():
         assert core.get_current_value(key) is None
@@ -19,7 +19,7 @@ def test_product_reset_preserves_context_and_token_ownership(key):
         with pytest.raises(ValueError):
             copied.run(core.reset_current_value, key, token)
         assert copied.run(core.get_current_value, key) == "child"
-        other = ContextVarKey.LLMOBS if key != ContextVarKey.LLMOBS else ContextVarKey.APM
+        other = ProductKey.LLMOBS if key != ProductKey.LLMOBS else ProductKey.APM
         with pytest.raises(ValueError):
             core.reset_current_value(other, token)
         assert core.get_current_value(key) == "parent"
@@ -32,10 +32,10 @@ def test_product_reset_preserves_context_and_token_ownership(key):
     contextvars.Context().run(check)
 
 
-@pytest.mark.parametrize("key", [ContextVarKey.APM, ContextVarKey.CI_VISIBILITY, ContextVarKey.LLMOBS])
+@pytest.mark.parametrize("key", [ProductKey.APM, ProductKey.CI_VISIBILITY, ProductKey.LLMOBS])
 def test_reset_preserves_other_product_updates_from_finalizers(key):
     def check():
-        other = ContextVarKey.CI_VISIBILITY if key == ContextVarKey.LLMOBS else ContextVarKey.LLMOBS
+        other = ProductKey.CI_VISIBILITY if key == ProductKey.LLMOBS else ProductKey.LLMOBS
         observed = []
 
         class Finalizer:
@@ -60,12 +60,12 @@ def test_llmobs_repairs_finished_span_and_notifies_once(tracer, mocker):
                 pass
             listener = mocker.Mock()
             core.on("ddtrace.context_provider.activate", listener)
-            token = core.set_current_value(ContextVarKey.LLMOBS, child)
+            token = core.set_current_value(ProductKey.LLMOBS, child)
             try:
                 listener.assert_not_called()
                 assert get_llmobs_context() is parent
                 assert get_llmobs_context() is parent
-                listener.assert_called_once_with(ContextVarKey.LLMOBS, parent)
+                listener.assert_called_once_with(ProductKey.LLMOBS, parent)
             finally:
-                core.reset_current_value(ContextVarKey.LLMOBS, token)
+                core.reset_current_value(ProductKey.LLMOBS, token)
                 core.reset_listeners("ddtrace.context_provider.activate", listener)
