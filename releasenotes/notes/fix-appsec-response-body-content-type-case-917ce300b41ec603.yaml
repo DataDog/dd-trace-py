@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where JSON and XML response bodies are not analyzed
+    when the response ``Content-Type`` header uses uppercase letters, such as ``Application/JSON``.
