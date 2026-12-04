@@ -69,10 +69,10 @@ def _pep440_to_semver(version: Optional[str] = None) -> str:
     #
     # e.g. 1.7.1-rc2.dev3+gf258c7d9 is valid
 
-    # ``__version__`` can be None if importlib.metadata.version() returned None
+    # __version__ can be None if importlib.metadata.version() returned None
     # (e.g. stale coexisting ddtrace-*.dist-info dirs), which would make the
-    # substring checks in pep440_to_semver raise ``TypeError: argument of type
-    # 'NoneType' is not iterable`` and crash ``import ddtrace.auto``. Fall back to
+    # substring checks in pep440_to_semver raise TypeError: argument of type
+    # 'NoneType' is not iterable and crash import ddtrace.auto. Fall back to
     # a valid SemVer string instead. See issue #18804.
     #
     # The conversion itself lives in utils.semver, which is stdlib-only, so the split
