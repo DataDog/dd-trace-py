@@ -98,11 +98,15 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         if cls._instance is None:
             instance = cls._instance = cls()
             instance.register()
+            core.on("v2.web.request.start", instance.on_span_start)
+            core.on("v2.web.request.waf", _asm_request_context.call_waf_callback)
 
     @classmethod
     def disable(cls) -> None:
         """Disable the AppSec span processor."""
         if cls._instance is not None:
+            core.reset_listeners("v2.web.request.start", cls._instance.on_span_start)
+            core.reset_listeners("v2.web.request.waf", _asm_request_context.call_waf_callback)
             cls._instance.unregister()
             cls._instance = None
 

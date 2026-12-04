@@ -57,6 +57,18 @@ dependencies = [
 opentelemetry = [
     "opentelemetry-exporter-otlp>=1,<2",
 ]
+otel-flask = ["opentelemetry-instrumentation-flask"]
+otel-psycopg = ["opentelemetry-instrumentation-psycopg2"]
+otel-kafka = ["opentelemetry-instrumentation-confluent-kafka"]
+otel-redis = ["opentelemetry-instrumentation-redis"]
+otel-openai = ["opentelemetry-instrumentation-genai-openai; python_version >= '3.10'"]
+otel-instrumentation = [
+    "opentelemetry-instrumentation-flask",
+    "opentelemetry-instrumentation-psycopg2",
+    "opentelemetry-instrumentation-confluent-kafka",
+    "opentelemetry-instrumentation-redis",
+    "opentelemetry-instrumentation-genai-openai; python_version >= '3.10'",
+]
 openfeature = [
     "openfeature-sdk>=0.8,<1",
 ]
@@ -119,6 +131,12 @@ Changelog = "https://github.com/DataDog/dd-trace-py/releases"
 Documentation = "https://ddtrace.readthedocs.io/en/stable/"
 Homepage = "https://github.com/DataDog/dd-trace-py"
 "Source Code" = "https://github.com/DataDog/dd-trace-py/"
+
+[tool.uv]
+conflicts = [
+    [{group = "lint"}, {extra = "otel-openai"}],
+    [{group = "lint"}, {extra = "otel-instrumentation"}],
+]
 
 [dependency-groups]
 lint = [
