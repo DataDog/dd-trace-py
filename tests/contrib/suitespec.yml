@@ -1623,23 +1623,36 @@ suites:
       command: pytest {cmdargs} tests/contrib/httpx
       variants:
         - name: httpx
-          python: ['3.9', '3.10', '3.11', '3.12']
+          python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.25.0']
         - name: httpx
-          python: ['3.9', '3.10', '3.11', '3.12']
+          python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.27.0']
         - name: httpx
-          python: ['3.9', '3.10', '3.11', '3.12']
+          python: ['3.9']
           dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, httpx]
+        # pytest-asyncio 0.21.1 reads pytest internals that pytest 9.2 removed, and the 3.10+ cells
+        # resolve pytest 9.2. pytest-asyncio 1.3 is the first release that supports pytest 9 and it
+        # requires Python 3.10, so the 3.10+ cells take it as a floor while the 3.9 cells, which
+        # resolve pytest 8, keep 0.21.1.
+        - name: httpx
+          python: ['3.10', '3.11', '3.12']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.25.0']
+        - name: httpx
+          python: ['3.10', '3.11', '3.12']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.27.0']
+        - name: httpx
+          python: ['3.10', '3.11', '3.12']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, httpx]
         - name: httpx
           python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.25.0', legacy-cgi]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.25.0', legacy-cgi]
         - name: httpx
           python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, 'httpx~=0.27.0', legacy-cgi]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, 'httpx~=0.27.0', legacy-cgi]
         - name: httpx
           python: ['3.13', '3.14', '3.15']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, httpx, legacy-cgi]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, httpx, legacy-cgi]
   httpx2:
     venvs_per_job: 7
     paths:
