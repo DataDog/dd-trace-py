@@ -232,6 +232,23 @@ pinned to 0.2.0. Not supported yet: `langchain.mcp.MCPAdapter` (FastMCP). Keep t
 - Known gap: the adapter's own `tool_interceptors` run inside the converted tool, after the check, and
   can change the tool name or arguments sent to the MCP session; those rewrites are not re-evaluated.
 
+LangChain provider-managed MCP (`managed_by: provider`): the MCP calls that OpenAI (remote MCP tools of the
+Responses API) or Anthropic (MCP connector) run for a chat model arrive in its `AIMessage`, and the chat-model
+listeners convert them with the provider integrations' helpers (`_mcp_call_messages`,
+`_mcp_approval_request_message`, `_tool_call_from_block`, `_format_tool_result_block`). Keep these rules:
+- Sources: OpenAI `mcp_call` and `mcp_approval_request` content blocks (`output_version` `responses/v1`, the
+  langchain-openai 1.x default) or `additional_kwargs["tool_outputs"]` (`v0`), and the Anthropic `mcp_tool_use`
+  and `mcp_tool_result` content blocks. The `v1` standard blocks (`server_tool_call` named `remote_mcp`) are not
+  read yet.
+- Each call, then its result, comes before the reply. Approval requests are tool calls of the last assistant
+  message of the response, only with `DD_AI_GUARD_MCP_ENABLED`; the request history skips them, as the OpenAI
+  before-hook does. With the flag off, calls and results are still evaluated, without `mcp`.
+- Servers are named by `server_label` / `server_name` alone (`transport: unknown`, no URL): the
+  `langchain.chatmodel.generate.*` events do not carry the bound tools. Do not add arguments to
+  `generate.after`: its IAST listener takes exactly (messages, completions).
+- Not done yet: the replay check of an approval (`_authorize_mcp_approvals`), and `mcp` references for provider
+  calls in the ToolNode and legacy agent checks, whose history is converted without servers.
+
 ## How AI Guard Works: High-Level Architecture
 
 ### 1. Lazy, opt-in initialization
