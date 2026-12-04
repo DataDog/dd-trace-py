@@ -1,0 +1,5 @@
+---
+deprecations:
+  - |
+    Data Streams Monitoring: The ``reset`` parameter of ``ddtrace.data_streams.data_streams_processor()`` is deprecated
+    and will be removed in v5.0.0. It is ignored: the current processor is returned.

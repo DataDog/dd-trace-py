@@ -15,6 +15,8 @@ from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.threads import is_main_thread
+from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
+from ddtrace.internal.utils.deprecations import deprecate
 
 
 if TYPE_CHECKING:
@@ -84,8 +86,16 @@ def _register_integration_hooks() -> None:
         ModuleWatchdog.register_module_hook(integrated_library, partial(_on_messaging_client_imported, integration))
 
 
-def data_streams_processor() -> Optional[DataStreamsProcessor]:
+def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor]:
     global _processor
+    if reset:
+        # Replacing the processor would orphan the running one and the exit-signal handler's target.
+        deprecate(
+            prefix="The reset parameter of data_streams_processor is deprecated",
+            message="It is ignored and the current processor is returned.",
+            removal_version="5.0.0",
+            category=DDTraceDeprecationWarning,
+        )
     # Hot path: one config lookup per hook dispatch. The processor left dormant by a
     # remote-config disable must not record: the handlers treat None as inactive.
     if not config._data_streams_enabled:
