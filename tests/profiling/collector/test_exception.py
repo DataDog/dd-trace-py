@@ -1256,3 +1256,70 @@ def test_sampled_exception_count_scales_to_real_volume(tmp_path: Path) -> None:
         f"Expected scaled exception count >= 700 (from {n_exceptions} real exceptions "
         f"with sampling_interval=10), got {total_reported}"
     )
+
+
+@pytest.mark.xfail(
+    sys.version_info < (3, 13),
+    strict=True,
+    raises=(),
+    reason="_exception.pyx calls threading.current_thread(), which adds a _DummyThread to threading._active for a "
+    "thread not started by threading, and CPython before 3.13 never removes it",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_on_raw_thread_leaves_no_dummy_thread() -> None:
+    import _thread
+    import os
+    import sys
+    import tempfile
+    import threading
+    import time
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import exception
+    from tests.profiling.collector import pprof_utils
+
+    test_name = "test_exception_on_raw_thread_leaves_no_dummy_thread"
+    pprof_prefix = os.path.join(tempfile.mkdtemp(prefix=test_name), test_name)
+    ddup.config(env="test", service=test_name, version="1.0", output_filename=pprof_prefix)
+    ddup.start()
+
+    n_threads = 20
+    thread_ids: list[int] = []
+    thread_ids_lock = _thread.allocate_lock()
+
+    def raise_and_exit() -> None:
+        for _ in range(10):
+            try:
+                raise ValueError("raw thread")
+            except ValueError:
+                pass
+        with thread_ids_lock:
+            thread_ids.append(_thread.get_ident())
+
+    active_before = len(threading._active)  # type: ignore[attr-defined]
+    with exception.ExceptionCollector(sampling_interval=1):
+        for _ in range(n_threads):
+            _thread.start_new_thread(raise_and_exit, ())
+        deadline = time.monotonic() + 10
+        while len(thread_ids) < n_threads:
+            if time.monotonic() > deadline:
+                pytest.fail(f"only {len(thread_ids)} of {n_threads} threads finished")
+            time.sleep(0.01)
+
+    ddup.upload()
+    profile = pprof_utils.parse_newest_profile(pprof_prefix + "." + str(os.getpid()))
+    samples = pprof_utils.get_samples_with_value_type(profile, "exception-samples")
+    thread_id_labels = [pprof_utils.get_label_with_key(profile.string_table, s, "thread id") for s in samples]
+    sampled_thread_ids = {label.num for label in thread_id_labels if label is not None}
+    assert sampled_thread_ids & set(thread_ids), "no exception was sampled on the raw threads"
+
+    # The threads have finished their work; give them time to exit.
+    deadline = time.monotonic() + 5
+    while len(threading._active) > active_before and time.monotonic() < deadline:  # type: ignore[attr-defined]
+        time.sleep(0.01)
+    leaked = len(threading._active) - active_before  # type: ignore[attr-defined]
+    if sys.version_info < (3, 13) and leaked > 0:
+        pytest.xfail(f"{leaked} _DummyThread objects left in threading._active by {n_threads} exited threads")
+    assert leaked == 0, f"{leaked} entries left in threading._active by {n_threads} exited threads"
