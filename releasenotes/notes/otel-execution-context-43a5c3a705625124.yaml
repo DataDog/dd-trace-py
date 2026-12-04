@@ -1,0 +1,6 @@
+features:
+  - |
+    With ``DD_TRACE_OTEL_SEMANTICS_ENABLED=true``, the OpenTelemetry bridge preserves
+    scoped context values and baggage, and separates span completion from activation.
+    ASGI, WSGI, immediately completed shared server events, and shared HTTP client
+    instrumentation restore the caller after each operation; the default behavior is unchanged.
