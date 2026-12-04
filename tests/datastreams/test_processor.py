@@ -547,7 +547,8 @@ def test_processor_shuts_down_quietly_when_app_sigterm_handler_chains_dsm_handle
         previous_handler(sig, frame)
 
     signal.signal(signal.SIGTERM, app_handler)
-    processor = datastreams.data_streams_processor()
+    # A main-thread reset re-registers DSM's handler on top of the app's one.
+    processor = datastreams.data_streams_processor(reset=True)
     processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
     processor.set_checkpoint(["direction:out", "topic:sigterm-topic", "type:kafka"])
     os.kill(os.getpid(), signal.SIGTERM)

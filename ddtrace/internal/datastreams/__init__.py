@@ -44,7 +44,7 @@ _exit_signal_handlers: Optional[tuple[Any, Any]] = None
 def _on_exit_signal() -> None:
     """Shut down and flush the processor on SIGTERM/SIGINT, also when dormant."""
     processor = _processor
-    # Same shutdown as at exit. A chained second call sends nothing (buckets empty); _atexit ignores the stopped service.
+    # Same shutdown as at exit. A chained second call sends nothing; _atexit ignores the stopped service.
     if processor is not None:
         processor._atexit_func()
 
