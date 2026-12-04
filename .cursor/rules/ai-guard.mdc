@@ -345,13 +345,14 @@ litellm call made inside another one never releases the outer claim. `on_ended` 
 It does not claim a call when a claim is active, when the kwargs have `proxy_server_request`, or when
 they have `fallbacks`: each fallback attempt is its own call, and a dict fallback can replace its
 messages. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
-has a `guardrails` list, and `should_run_guardrail` passes for the hook. The hook leaves to the guardrail
+has a `guardrails` list, and `should_run_guardrail` passes for the hook; with several Datadog guardrails,
+the first one that runs a hook covers that hook (`_requested_guardrails`). The hook leaves to the guardrail
 what it checks with its own settings (the `acompletion` prompt in `pre_call`, the answer in `post_call`)
 and checks the rest: a cached chat answer, which skips the guardrail post-call hook, and an answer that
 another guardrail earlier in `litellm.callbacks` keeps from it. When the guardrail checks a call fully (the
 prompt, and the answer or a stream), the hook does not claim it, so the provider listeners also evaluate
 the prompt. For those
-calls it blocks as the guardrail would (its `block` option, the per-request `block`, then
+calls it blocks as the guardrail of the same direction would (its `block` option, the per-request `block`, then
 `DD_AI_GUARD_BLOCK`); other calls, synchronous ones included, follow `DD_AI_GUARD_BLOCK`. It raises only
 the bare `AIGuardAbortError`: litellm and its Router catch, retry or wrap every `Exception`.
 

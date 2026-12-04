@@ -976,6 +976,33 @@ async def test_sdk_guardrails_pre_call_only_leaves_the_answer_to_the_integration
 
 
 @pytest.mark.parametrize(
+    "pre_call_first, expected, guardrail_checks",
+    [
+        (True, ONE_PROMPT_AND_ONE_ANSWER, 1),
+        # When the guardrails check both directions, the OpenAI listener also evaluates the prompt.
+        (False, [("litellm", "prompt"), ("openai", "prompt"), ("litellm", "answer")], 2),
+    ],
+)
+async def test_sdk_guardrails_split_by_hook_check_each_direction_once(
+    sdk_guardrail, openai_stub, evaluations, verdicts, pre_call_first, expected, guardrail_checks
+):
+    """A pre_call guardrail that blocks and a post_call guardrail that does not: the answer check follows the latter."""
+    verdicts["answer"] = "DENY"
+    with override_ai_guard_config(_AI_GUARD_CONFIG):
+        pre_call = DatadogAIGuardGuardrail(block=True, event_hook="pre_call")
+        post_call = DatadogAIGuardGuardrail(block=False, event_hook="post_call")
+    others = [callback for callback in litellm.callbacks if not isinstance(callback, DatadogAIGuardGuardrail)]
+    litellm.callbacks[:] = others + ([pre_call, post_call] if pre_call_first else [post_call, pre_call])
+
+    # litellm stops its post-call hooks at the first guardrail, so the post_call one runs only when it comes first.
+    assert await _sdk_call("acompletion")
+
+    assert sorted(evaluations) == sorted(expected)
+    assert len(sdk_guardrail) == guardrail_checks
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize(
     "call, guardrail_block, ai_guard_block, blocked",
     [
         # litellm never runs the guardrail for a synchronous call, so DD_AI_GUARD_BLOCK decides.

@@ -37,22 +37,24 @@ _ASYNC_OPERATIONS = frozenset(("acompletion", "atext_completion"))
 _GUARDRAIL_MODULE = "ddtrace.aiguard.integrations.litellm"
 
 
-def _requested_guardrail(operation: str, kwargs: dict[str, Any]) -> Any:
-    """Return the Datadog AI Guard guardrail that litellm runs for the call: an asynchronous call with a
-    guardrails list. The guardrail exists only once its module, which needs the litellm proxy extras, is imported.
+def _requested_guardrails(operation: str, kwargs: dict[str, Any]) -> tuple[Any, Any]:
+    """Return the first Datadog AI Guard guardrail that litellm runs before the call and the first it runs after it,
+    for an asynchronous call with a guardrails list. Their module needs the litellm proxy extras.
     """
     module = sys.modules.get(_GUARDRAIL_MODULE)
     litellm = sys.modules.get("litellm")
     if module is None or litellm is None or operation not in _ASYNC_OPERATIONS:
-        return None
+        return None, None
     if not isinstance(kwargs.get("guardrails"), list):
-        return None
+        return None, None
+    pre = post = None
     for callback in getattr(litellm, "callbacks", None) or ():
-        if isinstance(callback, module.DatadogAIGuardGuardrail) and (
-            _guardrail_runs(callback, kwargs, "pre_call") or _guardrail_runs(callback, kwargs, "post_call")
-        ):
-            return callback
-    return None
+        if isinstance(callback, module.DatadogAIGuardGuardrail):
+            if pre is None and _guardrail_runs(callback, kwargs, "pre_call"):
+                pre = callback
+            if post is None and _guardrail_runs(callback, kwargs, "post_call"):
+                post = callback
+    return pre, post
 
 
 def _answer_reaches(guardrail: Any) -> bool:
@@ -101,12 +103,9 @@ def _can_claim(kwargs: dict[str, Any]) -> bool:
     return not (is_aiguard_context_active() or "proxy_server_request" in kwargs or kwargs.get("fallbacks"))
 
 
-def _claim_call(ctx: ExecutionContext[LlmCallEvent], kwargs: dict[str, Any]) -> bool:
-    """Claim the call so the provider listeners skip it, when it can be claimed."""
-    if not _can_claim(kwargs):
-        return False
+def _claim_call(ctx: ExecutionContext[LlmCallEvent]) -> None:
+    """Claim the call so the provider listeners skip it."""
     ctx.set_item(_CLAIM, set_aiguard_context_active())
-    return True
 
 
 def _release_claim(ctx: ExecutionContext[LlmCallEvent]) -> None:
@@ -191,29 +190,26 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         if cls.client is None or convert is None:
             return
         kwargs = event.request_kwargs
-        guardrail = _requested_guardrail(event.operation, kwargs)
+        if not _can_claim(kwargs):
+            return
+        pre, post = _requested_guardrails(event.operation, kwargs)
         # The guardrail pre-call hook checks only chat prompts.
-        prompt_checked = (
-            guardrail is not None
-            and event.operation == "acompletion"
-            and _guardrail_runs(guardrail, kwargs, "pre_call")
-        )
-        answer_checked = (
-            guardrail is not None and _guardrail_runs(guardrail, kwargs, "post_call") and _answer_reaches(guardrail)
-        )
-        # The guardrail checks with its own settings what it covers; this subscriber checks the rest with them too.
-        block = None if guardrail is None else _guardrail_block(guardrail, kwargs)
-        ctx.set_item(_BLOCK, block)
+        prompt_checked = pre is not None and event.operation == "acompletion"
+        answer_checked = post is not None and _answer_reaches(post)
+        # The guardrails check with their own settings what they cover; this subscriber checks the rest with the
+        # settings of the guardrail of the same direction, or else of the other one.
+        answer_guardrail = post or pre
+        ctx.set_item(_BLOCK, None if answer_guardrail is None else _guardrail_block(answer_guardrail, kwargs))
         ctx.set_item(_ANSWER_CHECKED, answer_checked)
         if prompt_checked and (answer_checked or event.stream):
             # The guardrail post-call hook does not run on a cached chat answer, so on_ended still checks that one.
-            if _can_claim(kwargs):
-                ctx.set_item(_DELEGATED, True)
+            ctx.set_item(_DELEGATED, True)
             return
-        if not _claim_call(ctx, kwargs):
-            return
+        _claim_call(ctx)
         if prompt_checked:
             return
+        prompt_guardrail = pre or post
+        block = None if prompt_guardrail is None else _guardrail_block(prompt_guardrail, kwargs)
         try:
             _evaluate(cls.client, convert, block, event.request_args, kwargs)
         except BaseException:

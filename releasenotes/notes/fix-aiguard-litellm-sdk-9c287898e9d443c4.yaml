@@ -2,7 +2,8 @@
 features:
   - |
     AI Guard: This introduces the evaluation of LiteLLM SDK chat and text completions for every provider, including
-    the providers that were not evaluated before and OpenAI on LiteLLM 1.108.1 and later.
+    the providers that were not evaluated before and OpenAI on LiteLLM 1.108.1 and later. For streamed calls, only the
+    prompt is evaluated.
 fixes:
   - |
     AI Guard: Fixes an issue where a blocked LiteLLM SDK call raises ``litellm.BadRequestError``, or returns
