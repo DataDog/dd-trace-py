@@ -685,10 +685,9 @@ def test_reset_shuts_down_the_replaced_processor():
 
 
 def test_exit_hook_of_a_shut_down_processor_logs_nothing():
-    from tests.utils import override_global_config
-
-    """A reset shuts down the processor it replaces, whose exit hook still runs at exit."""
+    """The exit hook of an already stopped processor, e.g. on a chained second exit signal, logs nothing."""
     from ddtrace.internal.datastreams.processor import _atexit
+    from tests.utils import override_global_config
 
     processor = DataStreamsProcessor("http://localhost:8126")
     processor.shutdown(timeout=5)
