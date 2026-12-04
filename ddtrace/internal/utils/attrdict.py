@@ -1,7 +1,7 @@
 from typing import Any
 
 
-class AttrDict(dict):
+class AttrDict(dict[str, Any]):
     """
     dict implementation that allows for item attribute access
 
