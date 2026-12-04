@@ -1001,8 +1001,10 @@ AI Guard
        MCP calls that OpenAI (remote MCP tools of the Responses API) or the Anthropic MCP connector run for
        a LangChain chat model, and OpenAI MCP approval requests, are evaluated with the model response and
        identified by the name of their MCP server. A blocking verdict withholds the response: the provider
-       has already run its calls, but an approval request never reaches the application. Chat models that
-       use the v1 output version of LangChain are not covered yet.
+       has already run its calls, but an approval request does not reach the application. For streamed
+       responses, and for what LangChain reports to callbacks (tokens and the end of the run), this
+       requires DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED. Chat models that use the v1 output version of
+       LangChain are not covered.
 
 Code Security
 -------------

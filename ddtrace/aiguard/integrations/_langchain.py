@@ -318,6 +318,10 @@ def _provider_mcp_messages(
                 calls.extend(_mcp_call_messages(block, mcp_servers))
             elif block_type == "mcp_tool_use":
                 tool_call = _tool_call_from_block(block)
+                partial_json = block.get("partial_json")
+                if not block.get("input") and isinstance(partial_json, str) and partial_json:
+                    # A streamed answer keeps the arguments in partial_json, where langchain-anthropic reads them too.
+                    tool_call["function"]["arguments"] = partial_json
                 if mcp_servers is not None:
                     _reference_connector_server(tool_call, block, mcp_servers)
                 calls.append(Message(role="assistant", tool_calls=[tool_call]))
@@ -745,13 +749,15 @@ def _evaluate_langchain_tool_call(client: AIGuardClient, instance: Any, args: An
             # An edited call does not match and is evaluated here as usual.
             logger.debug("AI Guard langchain: tool call already evaluated with the model response")
             return
-        messages = _convert_messages(history)
+        provider_servers = _provider_mcp_servers()
+        messages = _convert_messages(history, provider_servers)
         tool_call = ToolCall(
             id=call.get("id", ""),
             function=Function(name=tool_name, arguments=try_format_json(call.get("args", {}))),
         )
         messages.append(Message(role="assistant", tool_calls=[tool_call]))
-        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, _reference_mcp_calls(messages, tools_by_name))
+        mcp_servers = _reference_mcp_calls(messages, tools_by_name, provider_servers)
+        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, mcp_servers)
     except AIGuardAbortError:
         raise
     except Exception:
@@ -803,16 +809,21 @@ def _add_mcp_reference(tool_call: ToolCall, mcp: tuple[MCPServer, str]) -> list[
     return [server]
 
 
-def _reference_mcp_calls(messages: list[Message], tools_by_name: Any) -> Optional[list[MCPServer]]:
+def _reference_mcp_calls(
+    messages: list[Message], tools_by_name: Any, provider_servers: Optional[dict[str, MCPServer]] = None
+) -> Optional[list[MCPServer]]:
     """Reference the server of each call to an MCP tool of tools_by_name, history included.
 
-    Returns the mcp_servers of the request, one entry per server numbered in order, or None without MCP calls.
+    Calls the provider ran keep their own server, listed first in the mcp_servers returned; None without MCP calls.
     """
+    known = list(provider_servers.values()) if provider_servers else []
     servers: dict[str, MCPServer] = {}
     for message in messages:
         for tool_call in message.get("tool_calls") or ():
             name = tool_call["function"]["name"]
-            mcp = _mcp_tool_metadata(tools_by_name.get(name)) if isinstance(name, str) else None
+            if "mcp" in tool_call or not isinstance(name, str):
+                continue
+            mcp = _mcp_tool_metadata(tools_by_name.get(name))
             if mcp is None:
                 continue
             # Each converted tool holds its own copy of the entry of its server.
@@ -820,10 +831,10 @@ def _reference_mcp_calls(messages: list[Message], tools_by_name: Any) -> Optiona
             server = servers.get(key)
             if server is None:
                 server = servers[key] = mcp[0].copy()
-                server["id"] = f"mcp_{len(servers)}"
+                server["id"] = f"mcp_{len(known) + len(servers)}"
                 server["tools"] = {}
             tool_call["mcp"] = mcp_reference(server, name, mcp[1])
-    return list(servers.values()) or None
+    return known + list(servers.values()) or None
 
 
 def _install_mcp_adapter(client: AIGuardClient) -> None:
