@@ -29,7 +29,8 @@ def _write(root: pathlib.Path, name: str, source: str) -> None:
 
 
 def _collect(root: pathlib.Path) -> list[tuple[object, int, str]]:
-    regexes, _ = _MODULE.collect_regexes(root, ["pkg"])
+    regexes, unresolved = _MODULE.collect_regexes(root, ["pkg"])
+    assert not [location for location in unresolved if _MODULE.INTERNAL_ERROR in location]
     return sorted((regex.pattern, regex.flags, regex.mode) for regex in regexes if isinstance(regex.pattern, str))
 
 
@@ -123,7 +124,7 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
         BOUNDED = re.compile("t+")
         FILTERED = re.compile("q+")
         ENDED = re.compile("e+")
-        STORED = re.compile("x+").fullmatch
+        STORED = re.compile("x+").search
         LIMIT = 8
         TABLE = {}
         TABLE["key"] = re.compile("tb+")
@@ -161,6 +162,7 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             ANCHORED.fullmatch(value)
             SEARCHED.match(value)
             SEARCHED.search(value)
+            SEARCHED.match(value, 1)
             BOTH.fullmatch(value)
             BOTH.search(value)
             other(PASSED)
@@ -183,7 +185,7 @@ def test_times_a_regex_with_the_methods_it_is_called_with(tmp_path: pathlib.Path
             ("k+", 0, "fullmatch"),
             ("t+", 0, "search"),
             ("q+", 0, "match"),
-            ("x+", 0, "fullmatch"),
+            ("x+", 0, "search"),
             ("tb+", 0, "finditer"),
             ("h+", 0, "fullmatch"),
             ("h+", 0, "search"),
@@ -283,9 +285,12 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
         map(None, MAPPED_LIST)
         SHADOWED_MAP = re.compile("|".join(MAPPED_LIST))
         HANDED_ON = ["ho+"]
-        "{0.real}".format("x").join(HANDED_ON)
+        "{:s}".format(b"x").join(HANDED_ON)
         JOINED_ELSEWHERE = re.compile("|".join(HANDED_ON))
-        OVERFLOW = re.compile("%c" % 0x110000)
+        OVERFLOW = re.compile(b"%c" % 256)
+        WIDE = re.compile("%0100000d" % 1)
+        STAR = re.compile("%*d" % (100000, 1))
+        ATTRIBUTE_FIELD = re.compile("{0.real}+".format(5))
         GENERATED = re.compile("(%s)+$" % (p for p in ["f"]))
         FORMATTED_GENERATOR = re.compile("({})+$".format(p for p in ["g"]))
         FILTERED = [re.fullmatch(p, "v") for p in ("fi+",) if p]
@@ -299,6 +304,13 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
             [WALRUS := "wb+", re.compile(WALRUS)]
         POSITIONED = re.compile("ps+")
         POSITIONED.match("x", 1)
+        KEYWORD_POSITIONED = re.compile("kp+")
+        KEYWORD_POSITIONED.match("x", pos=1)
+        KEPT_MATCH = re.compile("km+").match
+        TWICE = [re.compile(p) for p in ("tw+",) for p in ("tx+",)]
+        for WHILE in ("wh+",):
+            while not re.fullmatch(WHILE, "x"):
+                WHILE = "wi+"
         SHARED = re.compile("sh+")
         MIXED = (2,)
         MIXED = (re.I,)
@@ -365,6 +377,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     )
     _write(tmp_path, "pkg/dynamic.py", source)
     _write(tmp_path, "pkg/vendor/lib.py", 'import re\nre.compile("(a+)+$")\n')
+    _write(tmp_path, "pkg/nul.py", "x = 1\0\n")
     _write(tmp_path, "pkg/sub/_vendor/lib.py", 'import re\nre.compile("(a+)+$")\n')
 
     regexes, unresolved = _MODULE.collect_regexes(tmp_path, ["pkg"])
@@ -375,7 +388,7 @@ def test_reports_unresolved_patterns_and_skips_vendored_code(tmp_path: pathlib.P
     assert sorted(unresolved, key=lambda location: int(location.rsplit(":", 1)[1])) == [
         f"pkg/dynamic.py:{number}" for number in lines
     ]
-    assert len(lines) == 52
+    assert len(lines) == 59
 
 
 def test_escapes_the_delimiters_around_a_repeat() -> None:
@@ -589,13 +602,19 @@ def test_main_fails_only_on_superlinear_regexes(tmp_path: pathlib.Path, capsys: 
 def test_errors_of_the_check_are_reported_and_never_fail(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _write(tmp_path, "pkg/calls.py", 'import re\n\nre.search("a+", "")\nre.compile("b+")\n')
-    monkeypatch.setattr(_MODULE, "analyze", lambda regex: 1 / 0)
+    source = 'import re\n\nre.search("a+", "")\nre.compile("b+")\nre.sub(r"\\s+$", "", "")\n'
+    _write(tmp_path, "pkg/calls.py", source)
+    (tmp_path / "pkg" / "folder.py").mkdir()
+    analyze = _MODULE.analyze
+    monkeypatch.setattr(_MODULE, "analyze", lambda regex: 1 / 0 if regex.pattern == "a+" else analyze(regex))
     monkeypatch.setattr(_MODULE._Module, "modes_of_compiled", lambda self, call: {}["x"])
-    assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
+    monkeypatch.setattr(_MODULE, "format_finding", lambda finding: 1 / 0)
+    assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 1
     errors = capsys.readouterr().err
     assert "pkg/calls.py:3: internal error (ZeroDivisionError: division by zero), not checked" in errors
     assert "pkg/calls.py:4: internal error (KeyError: 'x'), not checked" in errors
+    assert "pkg/calls.py:5: polynomial" in errors
+    assert "pkg/folder.py: internal error (IsADirectoryError" in errors
 
     monkeypatch.setattr(_MODULE, "_collect_module", lambda tree, path: 1 / 0)
     assert _MODULE.main(["--root", str(tmp_path), "pkg"]) == 0
