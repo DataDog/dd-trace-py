@@ -1,4 +1,3 @@
-from contextlib import ExitStack
 import os
 import threading
 
@@ -6,6 +5,7 @@ from google.cloud import pubsub_v1
 
 from ddtrace.contrib.internal.google_cloud_pubsub.patch import patch
 from ddtrace.contrib.internal.google_cloud_pubsub.patch import unpatch
+from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DataStreamsCtx
 from ddtrace.internal.native import DDSketch
@@ -14,7 +14,6 @@ from tests.contrib.google_cloud_pubsub.conftest import PROJECT_ID
 from tests.contrib.google_cloud_pubsub.conftest import SUBSCRIPTION_ID
 from tests.contrib.google_cloud_pubsub.conftest import TOPIC_ID
 from tests.datastreams.utils import all_pathway_stat_keys
-from tests.datastreams.utils import fresh_data_streams_processor
 from tests.utils import TracerTestCase
 
 
@@ -48,8 +47,7 @@ class PubSubDSMTest(TracerTestCase):
         self.subscriber.create_subscription(name=sub_path, topic=self.topic_path)
         self.subscription_path = sub_path
 
-        self._dsm_stack = ExitStack()
-        self.processor = self._dsm_stack.enter_context(fresh_data_streams_processor())
+        self.processor = data_streams_processor(reset=True)
 
         super().setUp()
 
@@ -61,7 +59,6 @@ class PubSubDSMTest(TracerTestCase):
             self.subscriber.close()
             self.publisher.transport.close()
             unpatch()
-            self._dsm_stack.close()
         super().tearDown()
 
     @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_DATA_STREAMS_ENABLED="True", DD_TRACE_ENABLED="False"))

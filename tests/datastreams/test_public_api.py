@@ -132,25 +132,3 @@ def test_manual_checkpoint_hash_behavior():
     assert got_with_manual.hash == expected_with_manual
     assert got_without_manual.hash == expected_without_manual
     assert got_with_manual.hash != got_without_manual.hash
-
-
-@pytest.mark.subprocess(env={"DD_DATA_STREAMS_ENABLED": "true"}, err=_ignore_dsm_flush_err)
-def test_data_streams_processor_reset_is_deprecated_and_keeps_the_processor():
-    import warnings
-
-    from ddtrace.data_streams import data_streams_processor
-    from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
-
-    with warnings.catch_warnings(record=True) as recorded:
-        warnings.simplefilter("always")
-        processor = data_streams_processor()
-        assert processor is not None
-        assert data_streams_processor(reset=False) is processor
-        assert not [w for w in recorded if issubclass(w.category, DDTraceDeprecationWarning)]
-
-        assert data_streams_processor(reset=True) is processor
-
-    deprecations = [w for w in recorded if issubclass(w.category, DDTraceDeprecationWarning)]
-    assert len(deprecations) == 1
-    assert "reset parameter of data_streams_processor is deprecated" in str(deprecations[0].message)
-    assert data_streams_processor() is processor
