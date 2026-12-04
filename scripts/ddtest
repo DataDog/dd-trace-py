@@ -24,6 +24,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # so source paths in cache keys are identical across worktrees (no SCCACHE_BASEDIRS needed).
 # Concurrent builds with different content are also safe: sccache keys include a hash of the
 # preprocessed source, so divergent files produce separate cache entries, never stale hits.
+# Only the cache directory is shared, not the sccache server: see SCCACHE_SERVER_PORT below.
 # NOTE: If building outside the container (without ddtest/run-tests), source paths differ
 # across worktrees. Set SCCACHE_BASEDIRS to the repo root to normalize paths in cache keys.
 # Users can override with DD_TEST_CACHE_DIR for a fully custom location.
@@ -68,6 +69,14 @@ if [ -z "${COMPOSE_PROJECT_NAME:-}" ]; then
     PATH_HASH=$(echo -n "$PROJECT_ROOT" | shasum 2>/dev/null || sha1sum 2>/dev/null || md5 -q 2>/dev/null || echo "$PROJECT_ROOT")
     PATH_HASH=$(echo "$PATH_HASH" | head -c 8)
     export COMPOSE_PROJECT_NAME="ddtracepy-${PATH_HASH}"
+fi
+
+# The testrunner uses host networking, so every container's sccache client would use the first
+# sccache server listening on localhost. That server compiles files from its own container's
+# /home/bits/project, i.e. another worktree's sources. Give each compose project its own server port.
+if [ -z "${SCCACHE_SERVER_PORT:-}" ]; then
+    PROJECT_CHECKSUM=$(printf '%s' "$COMPOSE_PROJECT_NAME" | cksum | cut -d ' ' -f 1)
+    export SCCACHE_SERVER_PORT=$((20000 + PROJECT_CHECKSUM % 20000))
 fi
 
 if [ "${DD_TEST_PODMAN_COMPAT:-0}" = "1" ]; then
@@ -159,6 +168,8 @@ if [ "${DD_TEST_PODMAN_COMPAT:-0}" = "1" ]; then
         RUN_ARGS+=(-e "DD_TEST_RUNTIME_PROBE=$DD_TEST_RUNTIME_PROBE")
     fi
 
+    RUN_ARGS+=(-e "SCCACHE_SERVER_PORT=$SCCACHE_SERVER_PORT")
+
     # Remove the one-off testrunner container after its command finishes.
     RUN_ARGS+=(--rm)
 
@@ -197,6 +208,7 @@ else
     docker compose ${COMPOSE_FILES[@]} run $BUILD_FLAG \
            -e DD_TRACE_AGENT_URL \
            -e DD_TEST_RUNTIME_PROBE \
+           -e SCCACHE_SERVER_PORT \
            "${GIT_MOUNT_ARGS[@]}" \
            "${DOCKER_USER_ARGS[@]}" \
            --rm \
