@@ -1,3 +1,4 @@
+import importlib
 import io
 import logging
 import logging.handlers
@@ -407,6 +408,25 @@ def test_get_logger_normalizes_package_module_names(name, expected):
         assert ddtrace.internal.logger.log_filter in logger.filters
         # Stdlib-logging modules use logger_name directly and land on the same logger.
         assert logger_name(name) == expected
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "ddtrace.internal._runtime_id",
+        "ddtrace.internal.atexit",
+        "ddtrace.internal.forksafe",
+        "ddtrace.internal.native_runtime",
+        "ddtrace.internal.packages",
+        "ddtrace.internal.utils.formats",
+    ],
+)
+def test_stdlib_logger_modules_use_logger_name(module_name):
+    module = importlib.import_module(module_name)
+    module_logger = getattr(module, "log", None) or module.LOG
+
+    assert module_logger.name == logger_name(module.__name__)
+    assert logger_name(module_name.replace("ddtrace.internal", "_ddtrace_internal", 1)) == module_name
 
 
 def test_logger_log_level_from_env_applies_to_moved_code(monkeypatch):
