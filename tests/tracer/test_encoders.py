@@ -291,6 +291,38 @@ def test_encode_meta_struct_reads_the_live_dicts_when_the_writer_takes_the_span(
     assert not span._has_encoded_struct_tags()
 
 
+def test_encode_meta_struct_ships_the_tags_a_product_encoded():
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    span = Span(name="op", trace_id=1)
+    span._set_encoded_struct_tag("encoded", msgpack.packb({"v": 1}))
+    span._set_struct_tag("live", {"v": 2})
+    span.finish()
+
+    encoder.put([span])
+    [(payload, _)] = encoder.encode()
+
+    [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert {k: msgpack.unpackb(v, raw=False) for k, v in wire_span["meta_struct"].items()} == {
+        "encoded": {"v": 1},
+        "live": {"v": 2},
+    }
+
+
+def test_encode_meta_struct_ships_the_live_dict_for_a_key_set_both_ways():
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    span = Span(name="op", trace_id=1)
+    span._set_encoded_struct_tag("k", msgpack.packb({"from": "encoded"}))
+    span._set_struct_tag("k", {"from": "live"})
+    span.finish()
+
+    encoder.put([span])
+    [(payload, _)] = encoder.encode()
+
+    [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert wire_span["meta_struct"].keys() == {"k"}
+    assert msgpack.unpackb(wire_span["meta_struct"]["k"], raw=False) == {"from": "live"}
+
+
 def test_encode_meta_struct_drops_a_tag_that_fails_to_encode(monkeypatch):
     real_packb = span_module.packb
 

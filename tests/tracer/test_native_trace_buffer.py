@@ -1927,6 +1927,27 @@ def test_meta_struct_wire_matches_the_cython_encoder():
     assert wire_span["meta_struct"] == _STRUCT_TAGS_WIRE
 
 
+def test_meta_struct_ships_the_live_dict_for_a_key_set_both_ways():
+    # Same rule as the Cython encoder: a product-encoded tag ships, and the live dict wins its key.
+    span = Span(name="op", trace_id=1, span_id=1)
+    span._set_encoded_struct_tag("encoded", msgpack.packb({"v": 1}))
+    span._set_encoded_struct_tag("k", msgpack.packb({"from": "encoded"}))
+    span._set_struct_tag("k", {"from": "live"})
+    span.finish()
+
+    with capture_server() as handler:
+        with buffer_writer(handler.port, api_version="v0.4") as writer:
+            writer.write([span])
+            writer.flush_queue()
+            body = _wait_for_payload(handler)
+
+    [[wire_span]] = msgpack.unpackb(body, raw=False, strict_map_key=False)
+    assert {k: msgpack.unpackb(v, raw=False) for k, v in wire_span["meta_struct"].items()} == {
+        "encoded": {"v": 1},
+        "k": {"from": "live"},
+    }
+
+
 def test_meta_struct_not_encoded_is_not_sent():
     # The native span carries only encoded struct tags. A live one that was never encoded is not on
     # the wire, which is why NativeTraceBuffer.write() encodes before it hands spans to the buffer.
