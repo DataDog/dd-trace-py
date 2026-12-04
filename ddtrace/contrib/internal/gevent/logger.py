@@ -11,7 +11,6 @@ and loggers of the application are left alone.
 
 from _queue import Empty
 from _queue import SimpleQueue
-import copy
 import logging
 import os
 import sys
@@ -39,7 +38,8 @@ class MainHubLogging:
     def __init__(self) -> None:
         self._threading_patched = False
         self._installed = False
-        self._patched: weakref.WeakSet[logging.Logger] = weakref.WeakSet()  # The loggers this install replaced.
+        # The methods this install replaced on each logger, which uninstall restores.
+        self._patched: weakref.WeakKeyDictionary[logging.Logger, tuple[str, ...]] = weakref.WeakKeyDictionary()
         self._get_logger: Optional[Callable[..., logging.Logger]] = None
         self._hub_init: Optional[Callable[..., None]] = None
         self._gevent_hub: Any = None
@@ -81,11 +81,6 @@ class MainHubLogging:
         """Queue the record for the main hub. Returns False when the caller should handle it inline."""
         if os.getpid() != self._pid:
             return False  # In a fork child before reset: the lock and the hub belong to the parent.
-        # Keep the arguments as logged, since the caller might change them before the record is handled.
-        try:
-            record.args = copy.copy(record.args)
-        except TypeError:
-            pass  # Not copyable, e.g. a mappingproxy: keep the original.
         with self._lock:
             hub, spawn_raw = self._hub, self._spawn_raw
             if hub is None or self._records.qsize() >= self.max_records:
@@ -195,8 +190,9 @@ class MainHubLogging:
         self._get_logger = self._hub_init = self._gevent_hub = None
         forksafe.unregister(self._reset_after_fork)
         threads.exit_hooks.unregister_after_threads_stopped(self.flush_at_exit)
-        for logger in list(self._patched):
-            _unpatch_logger(logger)
+        for logger, names in list(self._patched.items()):
+            for name in names:
+                vars(logger).pop(name, None)
         self._patched.clear()
         self.flush_at_exit()
 
@@ -211,41 +207,42 @@ class MainHubLogging:
     def _patch_logger(self, logger: logging.Logger) -> None:
         """Hand the records of a ddtrace logger to the main hub when they are logged off the main thread."""
         cls = type(logger)
-        if (
-            "handle" in vars(logger)
-            or "isEnabledFor" in vars(logger)
-            or cls.isEnabledFor is not logging.Logger.isEnabledFor
-        ):
-            return  # The application has its own override, and the base-class cache would bypass it.
+        names = []
 
-        def handle(record: logging.LogRecord) -> None:
-            if self.runs_inline() or not self.put(logger, record):
-                cls.handle(logger, record)
+        # The two patches are independent: handle keeps the thread off the handler locks, and has to be there even
+        # when isEnabledFor is not, since the base-class cache would bypass an override of it.
+        if "handle" not in vars(logger):
 
-        def is_enabled_for(level: int) -> bool:
-            if logger.disabled:
-                return False
-            try:
-                return bool(logger._cache[level])  # type: ignore[attr-defined]
-            except KeyError:
-                pass
-            if self.runs_inline():
-                return cls.isEnabledFor(logger, level)
-            # Same as the base class, without the logging lock it takes to fill the cache.
-            return level > logger.manager.disable and level >= logger.getEffectiveLevel()
+            def handle(record: logging.LogRecord) -> None:
+                if self.runs_inline() or not self.put(logger, record):
+                    cls.handle(logger, record)
 
-        logger.handle = handle  # type: ignore[method-assign]
-        logger.isEnabledFor = is_enabled_for  # type: ignore[method-assign]
-        self._patched.add(logger)
+            logger.handle = handle  # type: ignore[method-assign]
+            names.append("handle")
+
+        if "isEnabledFor" not in vars(logger) and cls.isEnabledFor is logging.Logger.isEnabledFor:
+
+            def is_enabled_for(level: int) -> bool:
+                if logger.disabled:
+                    return False
+                try:
+                    return bool(logger._cache[level])  # type: ignore[attr-defined]
+                except KeyError:
+                    pass
+                if self.runs_inline():
+                    return cls.isEnabledFor(logger, level)
+                # Same as the base class, without the logging lock it takes to fill the cache.
+                return level > logger.manager.disable and level >= logger.getEffectiveLevel()
+
+            logger.isEnabledFor = is_enabled_for  # type: ignore[method-assign]
+            names.append("isEnabledFor")
+
+        if names:
+            self._patched[logger] = tuple(names)
 
 
 def _is_ddtrace(name: str) -> bool:
     return name == "ddtrace" or name.startswith("ddtrace.")
-
-
-def _unpatch_logger(logger: logging.Logger) -> None:
-    for name in ("handle", "isEnabledFor"):
-        vars(logger).pop(name, None)
 
 
 def _loggers() -> list[logging.Logger]:

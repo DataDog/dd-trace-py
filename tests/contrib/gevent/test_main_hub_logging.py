@@ -247,7 +247,7 @@ def test_fork_from_another_thread_handles_child_records_inline():
 
 
 @pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
-def test_queued_records_keep_their_shape_and_the_arguments_as_logged():
+def test_queued_records_keep_their_shape():
     import gevent.monkey
 
     import ddtrace.auto  # noqa:F401
@@ -272,12 +272,10 @@ def test_queued_records_keep_their_shape_and_the_arguments_as_logged():
 
     threads.log.addHandler(ListHandler())
     gevent.sleep(0)
-    state = {"phase": "logged"}
     failure = []
 
     def target():
-        threads.log.warning("state=%s", state)
-        state["phase"] = "mutated"
+        threads.log.warning("state=%s", "logged")
         try:
             raise ValueError("boom")
         except ValueError as e:
@@ -290,9 +288,8 @@ def test_queued_records_keep_their_shape_and_the_arguments_as_logged():
     thread.join()
 
     assert drained.wait(timeout=10), records
-    # The message stays the constant template, and the arguments are the ones logged, even when mutated since.
-    assert records[0].msg == "state=%s" and records[0].args == {"phase": "logged"}, records[0].__dict__
-    assert records[0].getMessage() == "state={'phase': 'logged'}", records[0].getMessage()
+    # The message stays the constant template, and the arguments are the ones logged.
+    assert records[0].msg == "state=%s" and records[0].args == ("logged",), records[0].__dict__
     # The exception stays on the record, for the handlers to format.
     assert records[1].msg == "failed" and records[1].exc_info[1] is failure[0], records[1].exc_info
     assert records[2].getMessage() == "test::init", records[2].getMessage()
@@ -841,7 +838,8 @@ def test_ddtrace_loggers_are_patched_per_instance_and_unpatch_restores_them():
     assert all("handle" in vars(logger) for logger in loggers + [early])
     assert type(early) is logging.Logger and type(custom) is CustomLogger
     assert "handle" not in vars(other) and "isEnabledFor" not in vars(other)
-    assert "handle" not in vars(filtering) and "isEnabledFor" not in vars(filtering)
+    # Its override of isEnabledFor is kept, but the thread still stays off the handler locks.
+    assert "handle" in vars(filtering) and "isEnabledFor" not in vars(filtering)
     filtering.warning("dropped")
     assert not filtering.isEnabledFor(logging.WARNING)
     assert child.parent is loggers[3]
@@ -849,7 +847,9 @@ def test_ddtrace_loggers_are_patched_per_instance_and_unpatch_restores_them():
     unpatch()
 
     assert logging.Manager.getLogger is get_logger
-    assert not any(name in vars(logger) for logger in loggers + [early] for name in ("handle", "isEnabledFor"))
+    assert not any(
+        name in vars(logger) for logger in loggers + [early, filtering] for name in ("handle", "isEnabledFor")
+    )
     assert own_handle.handle is handle, vars(own_handle)
     assert own_enabled.isEnabledFor is enabled and "handle" not in vars(own_enabled), vars(own_enabled)
 
@@ -904,6 +904,61 @@ def test_thread_logging_does_not_wait_for_greenlet_holding_handler_lock():
         gevent.sleep(0.01)
 
     assert messages == ["logged from a ddtrace thread"], messages
+
+
+@pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
+def test_logger_with_overridden_is_enabled_for_does_not_wait_for_handler_lock():
+    """The class of a logger that overrides isEnabledFor still gets the patch that keeps threads off handler locks."""
+    import gevent.monkey
+
+    import ddtrace.auto  # noqa:F401
+
+    gevent.monkey.patch_all()
+
+    import logging
+
+    import gevent
+    import gevent.event
+
+    from ddtrace.internal import threads
+
+    class AppLogger(logging.Logger):
+        def isEnabledFor(self, level):
+            return super().isEnabledFor(level)
+
+    logging.setLoggerClass(AppLogger)
+    late = logging.getLogger("ddtrace.late.module")
+    logging.setLoggerClass(logging.Logger)
+
+    messages = []
+
+    class ListHandler(logging.Handler):
+        def emit(self, record):
+            messages.append(record.getMessage())
+
+    handler = ListHandler()
+    logging.getLogger("ddtrace").addHandler(handler)
+    release = gevent.event.Event()
+
+    def hold_handler_lock():
+        with handler.lock:
+            release.wait()
+
+    holder = gevent.spawn(hold_handler_lock)
+    gevent.sleep(0)
+
+    thread = threads.Thread(target=lambda: late.warning("from thread"), name="test-logger")
+    thread.start()
+    thread.join()
+
+    release.set()
+    holder.join()
+    for _ in range(1000):
+        if messages:
+            break
+        gevent.sleep(0.01)
+
+    assert messages == ["from thread"], messages
 
 
 @pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
@@ -1016,7 +1071,7 @@ def test_logging_while_holding_the_queue_lock_does_not_deadlock():
 
 
 @pytest.mark.subprocess(env=CLONING, err=None, timeout=30)
-def test_arguments_that_cannot_be_copied_are_kept():
+def test_mapping_arguments_are_logged_from_threads():
     import gevent.monkey
 
     import ddtrace.auto  # noqa:F401
