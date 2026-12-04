@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <random>
 #include <vector>
@@ -134,7 +135,7 @@ class heap_tracker_t
     void postfork_child();
 
   private:
-    uint32_t next_sample_size_no_cpython(uint32_t sample_size);
+    uint64_t next_sample_size_no_cpython(uint64_t sample_size);
 
     /* This function is called from heap_tracker_t::postfork_child() as part of
        the fork handler to reset the sampling state. */
@@ -212,8 +213,8 @@ heap_tracker_t::pool_put_no_cpython(std::unique_ptr<traceback_t> tb)
     /* If pool is full, tb automatically deletes the traceback when it goes out of scope */
 }
 
-uint32_t
-heap_tracker_t::next_sample_size_no_cpython(uint32_t sample_size)
+uint64_t
+heap_tracker_t::next_sample_size_no_cpython(uint64_t sample_size)
 {
     /* Draw a sampling target from an exponential distribution with mean
        sample_size. std::exponential_distribution handles the inverse-transform
@@ -222,8 +223,12 @@ heap_tracker_t::next_sample_size_no_cpython(uint32_t sample_size)
        NOTE: std::exponential_distribution calls log internally. log is not
        listed as async-signal-safe by POSIX, but does not use locks in practice.
        We assume it is safe to call from heap_tracker_t::postfork_child. */
-    std::exponential_distribution<double> dist(1.0 / (sample_size + 1));
-    return static_cast<uint32_t>(dist(rng));
+    // Compute in double: sample_size + 1 overflows uint32_t for the largest accepted size.
+    std::exponential_distribution<double> dist(1.0 / (static_cast<double>(sample_size) + 1.0));
+    const double draw = dist(rng);
+    // Converting a double that doesn't fit is undefined behaviour, so clamp the (vanishingly rare) huge draws.
+    constexpr auto max_draw = static_cast<double>(std::numeric_limits<uint64_t>::max() / 2);
+    return draw < max_draw ? static_cast<uint64_t>(draw) : static_cast<uint64_t>(max_draw);
 }
 
 // Method implementations
@@ -254,6 +259,12 @@ bool
 heap_tracker_t::should_sample_no_cpython(size_t size, uint64_t* allocated_memory_val)
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
+
+    /* A sample size of 0 means heap profiling is disabled: never sample. */
+    if (sample_size == 0) {
+        return false;
+    }
+
     allocated_memory += size;
     *allocated_memory_val = allocated_memory;
 
