@@ -128,6 +128,7 @@ def create_model_ab_flag(
     allocation_key="allocation-model-ab",
     salt="model-ab-salt",
     total_shards=10000,
+    subject_type="@trace_id",
 ):
     """Create a model A/B flag: one allocation targeting a single original model.
 
@@ -143,6 +144,8 @@ def create_model_ab_flag(
         weights: optional ``{variation_key: percentage}`` summing to 100. Without it the first
             variant takes 100% of the allocation and assignment is deterministic.
         enabled: whether the flag itself is enabled.
+        subject_type: the Subject Type attribute every variation carries under ``"subject"``, which
+            picks the targeting key; ``None`` leaves it out.
 
     Returns:
         A flag dict to pass to ``create_config``.
@@ -153,8 +156,10 @@ def create_model_ab_flag(
         if sum(weights.values()) != 100:
             raise ValueError("weights must sum to 100")
 
+    subject = {} if subject_type is None else {"subject": subject_type}
     variations = {
-        key: {"key": key, "value": {} if model is None else {"model": model}} for key, model in variants.items()
+        key: {"key": key, "value": dict(subject) if model is None else {"model": model, **subject}}
+        for key, model in variants.items()
     }
 
     # ONE_OF is exact string equality, which is the semantic the feature needs: a pinned snapshot

@@ -106,8 +106,14 @@ def resolve_assignment(span: _LLMObsSpan, model: str) -> Optional[Assignment]:
         if span is None or not flags_available():
             return None
         flag_key = flag_key_for_ml_app(get_llmobs_ml_app(span))
-        subject_ = subject.resolve_subject(span)
-        if flag_key is None or subject_ is None:
+        from ddtrace.internal.openfeature._config import _get_ffe_snapshot
+
+        snapshot = _get_ffe_snapshot()
+        if flag_key is None or snapshot is None:
+            return None
+        # The flag names the subject type; a call without that subject gets no evaluation and no exposure.
+        subject_ = subject.resolve_subject(span, subject.subject_type(snapshot.raw_flags.get(flag_key)))
+        if subject_ is None:
             return None
         openfeature_api, evaluation_context = _openfeature_api, _evaluation_context
         if openfeature_api is None or evaluation_context is None:
@@ -134,10 +140,15 @@ def resolve_assignment(span: _LLMObsSpan, model: str) -> Optional[Assignment]:
 
 
 def _replacement_model(value: Any, model: str) -> Optional[str]:
-    """The model a variant asks for: {} keeps the original (control), {"model": name} swaps it."""
-    if value == {}:
+    """The model a variant asks for: no "model" keeps the original (control), {"model": name} swaps it.
+
+    Besides "model", a variant may only carry the subject type; any other key makes it malformed.
+    """
+    if not isinstance(value, dict):
+        return None
+    if not set(value) - {subject.SUBJECT_KEY}:
         return model
-    replacement = value.get("model") if isinstance(value, dict) else None
+    replacement = value.get("model")
     # A padded or blank name would be sent verbatim and rejected on every call in the arm.
     if isinstance(replacement, str) and replacement and replacement == replacement.strip():
         return replacement

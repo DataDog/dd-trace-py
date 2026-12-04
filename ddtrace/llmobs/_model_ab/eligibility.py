@@ -15,7 +15,6 @@ from ddtrace.contrib.internal.openai._constants import BASE_URL as OPENAI_BASE_U
 from ddtrace.llmobs._constants import EXPERIMENT_ID_KEY
 from ddtrace.llmobs._constants import REQUEST_BASE_URL
 from ddtrace.llmobs._model_ab import resolve
-from ddtrace.llmobs._model_ab import subject
 from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _get_nearest_llmobs_ancestor
 
@@ -26,7 +25,6 @@ UNKNOWN_PROVIDER = "unknown_provider"
 OFFLINE_EXPERIMENT = "offline_experiment"
 NO_ENV = "no_env"
 FLAGS_UNAVAILABLE = "flags_unavailable"
-NO_SUBJECT = "no_subject"
 
 # Hosts we can reason about. An OpenAI-compatible endpoint is not enough: we cannot know which
 # models a proxy actually serves, so swapping one in could break the call. Azure is excluded for v1:
@@ -61,8 +59,6 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Eligibility:
     # Agentless LLMObs never resolves managed flags (prompts skips them too), so no override can apply.
     if config._llmobs_agentless_enabled or not resolve.flags_available():
         return Eligibility(False, FLAGS_UNAVAILABLE)
-    if subject.resolve_subject(span) is None:
-        return Eligibility(False, NO_SUBJECT)
     return Eligibility(True)
 
 

@@ -349,43 +349,73 @@ class TestWireProof:
 
 
 class TestSubjectIdentity:
-    """An assignment must be stable for one end user, across calls, traces and sessions.
+    """The flag names the subject an assignment is keyed on, and nothing else may change it.
 
-    The order is usr.id, then the LLMObs session id, then the LLMObs trace id. Getting the order
-    wrong does not error; it splits one user across both arms, which biases the experiment.
+    The subject is the targeting key the evaluator hashes and the exposure reports. Keying a call on
+    another attribute than the experiment's Subject Type does not error; its exposures just fail to
+    join, and a fallback would split one experiment across two attributes.
     """
 
-    def test_prefers_usr_id_over_session_id(self, llmobs, tracer):
+    @pytest.mark.parametrize(
+        "source,expected",
+        [("@usr.id", "user-1"), ("@session_id", "session-1"), ("@trace_id", None)],
+        ids=["usr_id", "session_id", "trace_id"],
+    )
+    def test_reads_only_the_named_subject(self, llmobs, tracer, source, expected):
         from ddtrace.contrib.internal.trace_utils_base import set_user
+        from ddtrace.llmobs._utils import get_llmobs_trace_id
 
         with llmobs.workflow("agent", session_id="session-1"):
             with llmobs.llm(model_name=ORIGINAL) as span:
                 set_user(tracer, "user-1")
-                subject = resolve_subject(span)
+                subject = resolve_subject(span, source)
 
-        assert subject.value == "user-1"
-        assert subject.source == "usr.id"
+        assert subject == (expected or get_llmobs_trace_id(span), source)
 
-    def test_falls_back_to_session_id(self, llmobs):
-        with llmobs.workflow("agent", session_id="session-1"):
-            with llmobs.llm(model_name=ORIGINAL) as span:
-                subject = resolve_subject(span)
+    @pytest.mark.parametrize("source", ["@usr.id", "@session_id"])
+    def test_a_missing_subject_has_no_fallback(self, llmobs, source):
+        with llmobs.llm(model_name=ORIGINAL) as span:
+            assert resolve_subject(span, source) is None
 
-        assert subject.value == "session-1"
-        assert subject.source == "session_id"
+    @pytest.mark.parametrize(
+        "values,expected",
+        [
+            ([{"subject": "@usr.id"}, {"model": REPLACEMENT, "subject": "@usr.id"}], "@usr.id"),
+            ([{}, {"model": REPLACEMENT, "subject": "@session_id"}], "@session_id"),
+            ([{"subject": "@usr.id"}, {"model": REPLACEMENT, "subject": "@session_id"}], None),
+            ([{}, {"model": REPLACEMENT}], None),
+            ([{"subject": "@session.id"}], None),
+            ([{"subject": ["@usr.id"]}], None),
+            (["not-a-dict"], None),
+        ],
+        ids=["all_agree", "legacy_control", "disagree", "none_named", "unknown", "not_a_string", "not_a_dict"],
+    )
+    def test_the_flag_names_one_subject_type(self, values, expected):
+        from ddtrace.llmobs._model_ab.subject import subject_type
 
-    def test_falls_back_to_trace_id(self, llmobs):
+        flag = {"variations": {str(i): {"key": str(i), "value": value} for i, value in enumerate(values)}}
+        assert subject_type(flag) == expected
+
+    @pytest.mark.parametrize("source", ["@usr.id", "@session_id", "@trace_id"])
+    def test_the_flag_picks_the_targeting_key(self, captured, model_ab_enabled, llmobs, tracer, source):
+        from ddtrace.contrib.internal.trace_utils_base import set_user
         from ddtrace.llmobs._utils import get_llmobs_trace_id
 
-        with llmobs.llm(model_name=ORIGINAL) as span:
-            subject = resolve_subject(span)
+        deliver(swap_flag(subject_type=source))
+        with mock.patch.object(
+            resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context
+        ) as context:
+            with llmobs.workflow("agent", session_id="session-1") as workflow:
+                set_user(tracer, "user-1")
+                openai_chat(captured, model=ORIGINAL)
 
-        assert subject.value == get_llmobs_trace_id(span)
-        assert subject.source == "trace_id"
+        expected = {"@usr.id": "user-1", "@session_id": "session-1", "@trace_id": get_llmobs_trace_id(workflow)}
+        assert context.call_args.kwargs["targeting_key"] == expected[source]
+        assert captured.models == [REPLACEMENT]
 
     def test_one_user_gets_one_variant_across_two_sessions(self, captured, model_ab_enabled, llmobs, tracer):
         """The point of user-level targeting: a user's variant does not change between sessions."""
-        deliver(swap_flag(replacement=REPLACEMENT, weights=None))
+        deliver(swap_flag(replacement=REPLACEMENT, weights=None, subject_type="@usr.id"))
         sent = []
         for session in ("session-1", "session-2"):
             each = CapturedRequests()
@@ -398,14 +428,18 @@ class TestSubjectIdentity:
 
         assert sent == [REPLACEMENT, REPLACEMENT]
 
-    def test_no_subject_means_no_override(self, captured, model_ab_enabled, llmobs, test_spans):
-        """Without a stable subject an assignment would not be reproducible, so there is none."""
-        deliver(swap_flag())
-        with mock.patch("ddtrace.llmobs._model_ab.subject.resolve_subject", return_value=None):
+    @pytest.mark.parametrize("subject_type", ["@usr.id", "@session_id", None, "@session.id"])
+    def test_no_subject_means_no_override_and_no_evaluation(
+        self, captured, model_ab_enabled, llmobs, test_spans, subject_type
+    ):
+        """A flag keyed on a subject the call lacks, or naming none, must not evaluate: that logs an exposure."""
+        deliver(swap_flag(subject_type=subject_type))
+        with mock.patch.object(resolve_module, "_evaluation_context") as context:
             openai_chat(captured, model=ORIGINAL)
 
         assert captured.models == [ORIGINAL]
-        assert_model_ab_tags(one_llm_span(test_spans), {})
+        context.assert_not_called()
+        assert_model_ab_tags(one_llm_span(test_spans), ELIGIBLE_TAGS)
 
 
 class TestAssignmentStability:
@@ -757,9 +791,13 @@ class TestOverrideIdentity:
 
 
 def flag_with_variant_value(value):
-    """A targeting flag whose variant carries an arbitrary (possibly malformed) value."""
+    """A targeting flag whose variant carries an arbitrary (possibly malformed) value.
+
+    An unallocated control variant names the subject type, so the malformed value is evaluated.
+    """
     flag = swap_flag()
     flag["variations"][VARIANT]["value"] = value
+    flag["variations"]["control"] = {"key": "control", "value": {"subject": "@trace_id"}}
     return flag
 
 
@@ -996,7 +1034,11 @@ class TestIsolationAndConcurrency:
         """
         deliver(
             create_model_ab_flag(
-                FLAG_KEY, ORIGINAL, {"control": None, VARIANT: REPLACEMENT}, weights={"control": 50, VARIANT: 50}
+                FLAG_KEY,
+                ORIGINAL,
+                {"control": None, VARIANT: REPLACEMENT},
+                weights={"control": 50, VARIANT: 50},
+                subject_type="@session_id",
             )
         )
         subjects = ["subject-%d" % index for index in range(16)]
