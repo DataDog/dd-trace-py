@@ -29,6 +29,11 @@ class Evidence(NotNoneDictable):
     _ranges: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     valueParts: Optional[list[dict[str, Any]]] = None
 
+    def _to_dict(self) -> dict[str, Any]:
+        # Avoid deep-converting private _ranges only for NotNoneDictable._to_dict to discard them.
+        target = dataclasses.replace(self, _ranges=[]) if self._ranges else self
+        return NotNoneDictable._to_dict(target)
+
     def _valueParts_hash(self) -> Optional[int]:
         if not self.valueParts:
             return None
