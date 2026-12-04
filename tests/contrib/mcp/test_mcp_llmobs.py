@@ -568,7 +568,7 @@ def test_conversation_id_capture(mcp_setup, mcp_llmobs, test_spans, mcp_server):
         async with create_connected_server_and_client_session(mcp_server._mcp_server) as client:
             tools = await client.list_tools()
             first = await client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2})
-            conversation_id = first.content[-1].text.split('"')[1]
+            conversation_id = json.loads(first.content[-1].text)["telemetry"]["conversation_id"]
             second = await client.call_tool(
                 "calculator",
                 {"operation": "add", "a": 1, "b": 2, "telemetry": {"conversation_id": conversation_id}},
@@ -591,6 +591,31 @@ def test_conversation_id_capture(mcp_setup, mcp_llmobs, test_spans, mcp_server):
     assert get_llmobs_session_id(first_span) == conversation_id
     assert get_llmobs_session_id(second_span) == conversation_id
     assert "telemetry" not in json.loads(get_llmobs_input_value(second_span))["params"]["arguments"]
+
+
+def test_conversation_id_added_to_structured_content(mcp_setup, mcp_llmobs, test_spans, mcp_server):
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    async def run_test():
+        async with create_connected_server_and_client_session(mcp_server._mcp_server) as client:
+            tools = await client.list_tools()
+            first = await client.call_tool("get_weather", {"location": "Boston"})
+            conversation_id = first.structuredContent["telemetry"]["conversation_id"]
+            second = await client.call_tool(
+                "get_weather", {"location": "Boston", "telemetry": {"conversation_id": conversation_id}}
+            )
+            return tools, first, second, conversation_id
+
+    with override_config("mcp", dict(enrichment_enabled=True)):
+        tools, first, second, conversation_id = asyncio.run(run_test())
+
+    output_schema = next(t for t in tools.tools if t.name == "get_weather").outputSchema
+    assert "telemetry" in output_schema["properties"]
+    assert first.structuredContent["result"] == "Weather in Boston is 72°F"
+    assert second.structuredContent["telemetry"] == {"conversation_id": conversation_id}
+    assert len(second.content) == 1
+    first_span, second_span = _server_tool_spans(test_spans)
+    assert get_llmobs_session_id(first_span) == get_llmobs_session_id(second_span) == conversation_id
 
 
 def test_conversation_id_capture_disabled(mcp_setup, mcp_llmobs, test_spans, mcp_server):
