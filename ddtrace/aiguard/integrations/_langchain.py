@@ -307,6 +307,10 @@ def _provider_mcp_messages(
                 calls.extend(_mcp_call_messages(block, mcp_servers))
             elif block_type == "mcp_tool_use":
                 tool_call = _tool_call_from_block(block)
+                partial_json = block.get("partial_json")
+                if not block.get("input") and isinstance(partial_json, str) and partial_json:
+                    # A streamed answer keeps the arguments in partial_json, where langchain-anthropic reads them too.
+                    tool_call["function"]["arguments"] = partial_json
                 if mcp_servers is not None:
                     _reference_connector_server(tool_call, block, mcp_servers)
                 calls.append(Message(role="assistant", tool_calls=[tool_call]))
@@ -736,7 +740,8 @@ def _evaluate_langchain_tool_call(
             # An edited call does not match and is evaluated here as usual.
             logger.debug("AI Guard langchain: tool call already evaluated with the model response")
             return
-        messages = _convert_messages(history)
+        provider_servers = _provider_mcp_servers()
+        messages = _convert_messages(history, provider_servers)
         tool_call = ToolCall(
             id=call.get("id", ""),
             function=Function(
@@ -744,9 +749,16 @@ def _evaluate_langchain_tool_call(
             ),
         )
         messages.append(Message(role="assistant", tool_calls=[tool_call]))
-        # Earlier calls stay unreferenced: the current tools may not be the ones that made them.
-        mcp_servers = mcp_servers_for_tool_call(tool_call, *mcp) if mcp is not None else None
-        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, mcp_servers)
+        # Earlier client calls stay unreferenced: the current tools may not be the ones that made them.
+        # Calls the provider ran keep their own server, listed first.
+        mcp_servers = list(provider_servers.values()) if provider_servers else []
+        if mcp is not None:
+            server, original_name = mcp
+            if mcp_servers:
+                server = server.copy()
+                server["id"] = f"mcp_{len(mcp_servers) + 1}"
+            mcp_servers += mcp_servers_for_tool_call(tool_call, server, original_name)
+        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, mcp_servers or None)
     except AIGuardAbortError:
         raise
     except Exception:
