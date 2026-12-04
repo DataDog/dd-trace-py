@@ -1,14 +1,20 @@
 variables:
-  MACOS_INTEL_WHEEL_SMOKE: "true"
+  MACOS_WHEEL_SMOKE: "true"
 
 "build macos amd64":
   parallel:
     matrix:
       - PYTHON_VERSIONS: "3.12"
 
+"build macos arm64":
+  parallel:
+    matrix:
+      # Keep the wheels installed by os tests macos in multi-os-tests.yml.
+      - PYTHON_VERSIONS: "3.10 3.12 3.14"
+
 "ddtrace package":
   script:
-    - .gitlab/validate-ddtrace-package.py --mode=macos-amd64-smoke pywheels
+    - .gitlab/validate-ddtrace-package.py --mode=macos-smoke pywheels
 
 "upload all":
   # A retry of this pipeline must not replace a full build's commit index.

@@ -100,7 +100,7 @@ include:
   - local: ".gitlab/one-pipeline.locked.yml"
   - local: ".gitlab/services.yml" # Include early so others can use the definitions
   - local: ".gitlab/package.yml"
-  - local: ".gitlab/macos-intel-wheel-smoke.yml"
+  - local: ".gitlab/macos-wheel-smoke.yml"
     rules:
       # Use YAML aliases here because GitLab resolves !reference after includes.
       - if: *is_main
@@ -114,7 +114,7 @@ include:
           $CI_COMMIT_REF_NAME == "staging" ||
           $CI_PIPELINE_SOURCE == "schedule" ||
           $NIGHTLY_BUILD == "true" ||
-          $CI_COMMIT_MESSAGE =~ /ci:macos-intel-full/
+          $CI_COMMIT_MESSAGE =~ /ci:macos-(intel-)?full/
         when: never
       - when: always
   - local: ".gitlab/third-party-wheels.yml"
@@ -375,7 +375,7 @@ speedlab-python-synthetic-profiling:
       fi
     - !reference [.speedlab-sdk-benchmark, before_script]
   rules:
-    - if: $MACOS_INTEL_WHEEL_SMOKE == "true"
+    - if: $MACOS_WHEEL_SMOKE == "true"
       when: never
     - when: manual
       allow_failure: true

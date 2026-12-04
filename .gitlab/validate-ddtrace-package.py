@@ -34,10 +34,14 @@ from packaging.version import Version
 PYTHON_TAGS: list[str] = ["cp39", "cp310", "cp311", "cp312", "cp313", "cp314", "cp315"]
 WIN_ARM64_PYTHON_TAGS = ["cp311", "cp312", "cp313", "cp314"]
 MACOS_AMD64_PLATFORM = "macosx_14_0_x86_64"
-MACOS_AMD64_SMOKE_TAG = "cp312"
+MACOS_ARM64_PLATFORM = "macosx_14_0_arm64"
+MACOS_SMOKE_TAGS = {
+    MACOS_AMD64_PLATFORM: {"cp312"},
+    MACOS_ARM64_PLATFORM: {"cp310", "cp312", "cp314"},
+}
 
 BASE_PLATFORMS = [
-    "macosx_14_0_arm64",
+    MACOS_ARM64_PLATFORM,
     MACOS_AMD64_PLATFORM,
     "manylinux2014_aarch64.manylinux_2_17_aarch64",
     "manylinux2014_x86_64.manylinux_2_17_x86_64",
@@ -73,9 +77,9 @@ def build_expected_set(version: str, args: argparse.Namespace) -> set[tuple[str,
         else:
             for platform in required_platforms(py_tag, BASE_PLATFORMS):
                 if (
-                    args.mode == "macos-amd64-smoke"
-                    and platform == MACOS_AMD64_PLATFORM
-                    and py_tag != MACOS_AMD64_SMOKE_TAG
+                    args.mode == "macos-smoke"
+                    and platform in MACOS_SMOKE_TAGS
+                    and py_tag not in MACOS_SMOKE_TAGS[platform]
                 ):
                     continue
                 expected.add((version, py_tag, platform, ""))
@@ -241,8 +245,9 @@ def main(args: argparse.Namespace) -> None:
     print("[Phase 4] Building Expected Set")
     expected_set = build_expected_set(package_version, args)
     print(f"Expected {len(expected_set)} wheels (mode: {args.mode})")
-    if args.mode == "macos-amd64-smoke":
-        print(f"  {MACOS_AMD64_PLATFORM} required only for {MACOS_AMD64_SMOKE_TAG}")
+    if args.mode == "macos-smoke":
+        for platform, python_tags in MACOS_SMOKE_TAGS.items():
+            print(f"  {platform} required for {', '.join(sorted(python_tags))}")
     print()
 
     # Phase 5: Set Comparison
@@ -325,7 +330,7 @@ def main(args: argparse.Namespace) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="Validate DDTrace Package")
-    parser.add_argument("--mode", choices=["main", "serverless", "macos-amd64-smoke"], default="main")
+    parser.add_argument("--mode", choices=["main", "serverless", "macos-smoke"], default="main")
     parser.add_argument("wheels_dir", nargs="?", default="pywheels")
     args = parser.parse_args()
     main(args)
