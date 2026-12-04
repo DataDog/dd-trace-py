@@ -3,9 +3,11 @@
 import importlib.metadata
 import logging
 
+from ddtrace.internal.logger import logger_name
+
 
 __all__ = ["__version__"]
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 def _find_version() -> str:
