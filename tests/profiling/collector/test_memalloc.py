@@ -3,13 +3,17 @@ from __future__ import annotations
 from collections.abc import Sequence
 import gc
 import inspect
+import json
+import math
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import threading
 from tracemalloc import Statistic
 from types import CodeType
+from types import FunctionType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
@@ -910,7 +914,7 @@ def test_heap_live_samples_aggregate_accuracy(tmp_path: Path) -> None:
         print(f"Count ratio: {total_heap_live_count / num_objects:.2f}")
 
         # The aggregate should be close to the actual count.
-        # With the Horvitz-Thompson estimator w = 1/(1-exp(-S/R)), the weight
+        # With the Horvitz-Thompson estimator w = 1/(1-(1-1/R)^S), the weight
         # is deterministic for a given allocation size. For our allocations
         # (size much greater than R), w ~= 1, so the sum should be very close to num_objects.
         # We allow some slack (not all 500 may be sampled if
@@ -923,6 +927,174 @@ def test_heap_live_samples_aggregate_accuracy(tmp_path: Path) -> None:
         )
 
         del live_objects
+
+
+# The sampling-sequence tests below allocate once from each of _PROBE_SITE_COUNT functions and
+# compare which of them got sampled. Each allocation is about R * ln(2) bytes, so it is sampled with
+# probability about 1/2, and two independent samplers pick the same set of sites with probability
+# about 2**-64. The sample size is large relative to the bytes the test harness allocates around
+# the probe (e.g. in fork hooks), so a sampler that replays another one's sequence picks the same set.
+_PROBE_SITE_COUNT = 64
+_PROBE_HEAP_SAMPLE_SIZE = 256 * 1024
+_PROBE_ALLOC_SIZE = int(_PROBE_HEAP_SAMPLE_SIZE * math.log(2))
+
+
+def _probe_alloc(size: int) -> bytes:
+    return bytes(size)
+
+
+def _make_probe_sites() -> list[Callable[[int], bytes]]:
+    """Return copies of _probe_alloc named _probe_alloc_<index>, so a profile tells which ones were sampled."""
+    sites: list[Callable[[int], bytes]] = []
+    for index in range(_PROBE_SITE_COUNT):
+        name = f"_probe_alloc_{index}"
+        if PY_311_OR_ABOVE:
+            code = _probe_alloc.__code__.replace(co_name=name, co_qualname=name)
+        else:
+            code = _probe_alloc.__code__.replace(co_name=name)
+        sites.append(cast(Callable[[int], bytes], FunctionType(code, _probe_alloc.__globals__, name)))
+    return sites
+
+
+def _sampled_probe_sites(
+    mc: memalloc.MemoryCollector, sites: Sequence[Callable[[int], bytes]], output_filename: str
+) -> list[int]:
+    """Allocate once from every probe site and return the indices of the sites that were sampled."""
+    held = [site(_PROBE_ALLOC_SIZE) for site in sites]
+    profile = mc.snapshot_and_parse_pprof(output_filename, assert_samples=False)
+    del held
+    function_names = {
+        pprof_utils.get_location_from_id(profile, location_id).function_name
+        for sample in profile.sample
+        for location_id in sample.location_id
+    }
+    return [index for index in range(len(sites)) if f"_probe_alloc_{index}" in function_names]
+
+
+def _print_sampled_probe_sites(output_prefix: str) -> None:
+    """Entry point for test_memalloc_processes_sample_independently's child processes."""
+    sites = _make_probe_sites()
+    ddup.config(service="test_memalloc_processes_sample_independently", output_filename=output_prefix)
+    ddup.start()
+    with memalloc.MemoryCollector(heap_sample_size=_PROBE_HEAP_SAMPLE_SIZE) as mc:
+        sampled = _sampled_probe_sites(mc, sites, output_prefix + "." + str(os.getpid()))
+    print(json.dumps(sampled))
+
+
+def test_memalloc_processes_sample_independently(tmp_path: Path) -> None:
+    """Two processes started with the same heap sample size must not sample the same allocations."""
+    repo_root = Path(__file__).resolve().parents[3]
+    # A fixed hash seed makes both processes allocate identically, so only the sampler differs.
+    env = dict(os.environ, PYTHONHASHSEED="0")
+    code = (
+        "import sys; from tests.profiling.collector.test_memalloc import _print_sampled_probe_sites; "
+        "_print_sampled_probe_sites(sys.argv[1])"
+    )
+    sampled_per_process: list[list[int]] = []
+    for name in ("first", "other"):
+        result = subprocess.run(
+            [sys.executable, "-c", code, str(tmp_path / name)],
+            cwd=repo_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == 0, result.stderr
+        sampled_per_process.append(json.loads(result.stdout.splitlines()[-1]))
+
+    first, other = sampled_per_process
+    assert first, "The first process sampled no probe allocation"
+    assert first != other, f"Both processes sampled the same probe allocations: {first}"
+
+
+@pytest.mark.subprocess(
+    env=dict(DD_PROFILING_OUTPUT_PPROF="/tmp/test_memalloc_forked_processes_sample_independently"),
+    err=None,
+)
+def test_memalloc_forked_processes_sample_independently() -> None:
+    """Forked children must not replay the parent's or each other's allocation-sampling sequence."""
+    import json
+    import os
+    import traceback
+    import warnings
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import memalloc
+    from tests.profiling.collector.test_memalloc import _PROBE_HEAP_SAMPLE_SIZE
+    from tests.profiling.collector.test_memalloc import _make_probe_sites
+    from tests.profiling.collector.test_memalloc import _sampled_probe_sites
+
+    pprof_prefix = os.environ["DD_PROFILING_OUTPUT_PPROF"]
+    ddup.config(service="test_memalloc_forked_processes_sample_independently", output_filename=pprof_prefix)
+    ddup.start()
+    sites = _make_probe_sites()
+
+    # On Python 3.12+ the parent warns about forking while multi-threaded. Formatting the warning
+    # allocates enough between the two forks to make the parent take a sample, which would start the
+    # children at different points of a shared sequence and hide the replay this test checks.
+    warnings.simplefilter("ignore", DeprecationWarning)
+    children: list[tuple[int, int]] = []
+    with memalloc.MemoryCollector(heap_sample_size=_PROBE_HEAP_SAMPLE_SIZE) as mc:
+        for _ in range(2):
+            read_fd, write_fd = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                exit_code = 1
+                try:
+                    os.close(read_fd)
+                    sampled = _sampled_probe_sites(mc, sites, pprof_prefix + "." + str(os.getpid()))
+                    os.write(write_fd, json.dumps(sampled).encode())
+                    exit_code = 0
+                except BaseException:
+                    traceback.print_exc()
+                finally:
+                    os._exit(exit_code)
+            os.close(write_fd)
+            children.append((pid, read_fd))
+        parent_sampled = _sampled_probe_sites(mc, sites, pprof_prefix + "." + str(os.getpid()))
+
+    children_sampled: list[list[int]] = []
+    for pid, read_fd in children:
+        with os.fdopen(read_fd, "rb") as pipe:
+            output = pipe.read()
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0, "A forked child failed, see its traceback above"
+        children_sampled.append(json.loads(output))
+
+    first_child, second_child = children_sampled
+    assert first_child, "The first child sampled no probe allocation"
+    assert first_child != second_child, f"Both forked children sampled the same probe allocations: {first_child}"
+    assert parent_sampled not in children_sampled, (
+        f"A forked child sampled the same probe allocations as its parent: {parent_sampled}"
+    )
+
+
+def test_memalloc_sampling_rate_matches_heap_sample_size(tmp_path: Path) -> None:
+    """Each allocated byte is sampled with probability 1 / heap_sample_size."""
+    output_filename = _setup_profiling_prelude(tmp_path, "test_memalloc_sampling_rate_matches_heap_sample_size")
+
+    heap_sample_size = 4096
+    alloc_size = heap_sample_size
+    alloc_count = 2000
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size) as mc:
+        held = [_probe_alloc(alloc_size) for _ in range(alloc_count)]
+        profile = mc.snapshot_and_parse_pprof(output_filename)
+    del held
+
+    # Samples with the same stack are merged, so count them through heap-live-samples: an allocation
+    # of heap_sample_size bytes is sampled with probability about 1 - 1/e > 1/2, so each sample's
+    # Horvitz-Thompson weight 1/p truncates to 1.
+    heap_live_idx = pprof_utils.get_sample_type_index(profile, "heap-live-samples")
+    heap_samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
+    sampled = sum(
+        sample.value[heap_live_idx]
+        for sample in pprof_utils.get_samples_with_function(profile, heap_samples, "_probe_alloc")
+    )
+    # Ignores the bytes object header, which only adds about 1% to the sampling probability.
+    expected = alloc_count * (1.0 - (1.0 - 1.0 / heap_sample_size) ** alloc_size)
+    # The standard deviation is about 22 samples, so this is a margin of about 7 deviations.
+    assert 0.88 * expected <= sampled <= 1.12 * expected, f"Expected about {expected:.0f} samples, got {sampled}"
 
 
 def test_memory_collector_exception_handling(tmp_path: Path) -> None:

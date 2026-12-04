@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes the memory profiler drawing the same allocation-sampling sequence in every process
+    with the same heap sample size, which made forked workers sample allocations in lockstep. Gaps
+    between samples are now drawn from a geometric distribution over allocated bytes.
