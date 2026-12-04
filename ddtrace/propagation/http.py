@@ -1,4 +1,5 @@
 import itertools
+import logging
 import re
 from typing import Literal  # noqa:F401
 from typing import Optional  # noqa:F401
@@ -70,17 +71,22 @@ _HTTP_HEADER_BAGGAGE: Literal["baggage"] = "baggage"
 BAGGAGE_DELIMITER = ","
 
 
-def _possible_header(header: str) -> frozenset[str]:
-    return frozenset([header, get_wsgi_header(header).lower()])
+def _possible_header(header: str) -> tuple[str, str]:
+    # Standard HTTP header first, WSGI-prefixed fallback second
+    return (header, get_wsgi_header(header).lower())
 
 
 # Note that due to WSGI spec we have to also check for uppercased and prefixed
 # versions of these headers
-POSSIBLE_HTTP_HEADER_TRACE_IDS = _possible_header(HTTP_HEADER_TRACE_ID)
-POSSIBLE_HTTP_HEADER_PARENT_IDS = _possible_header(HTTP_HEADER_PARENT_ID)
-POSSIBLE_HTTP_HEADER_SAMPLING_PRIORITIES = _possible_header(HTTP_HEADER_SAMPLING_PRIORITY)
-POSSIBLE_HTTP_HEADER_ORIGIN = _possible_header(HTTP_HEADER_ORIGIN)
-_POSSIBLE_HTTP_HEADER_TAGS = frozenset([_HTTP_HEADER_TAGS, get_wsgi_header(_HTTP_HEADER_TAGS).lower()])
+_POSSIBLE_HTTP_HEADER_TRACE_IDS = _possible_header(HTTP_HEADER_TRACE_ID)
+_POSSIBLE_HTTP_HEADER_PARENT_IDS = _possible_header(HTTP_HEADER_PARENT_ID)
+_POSSIBLE_HTTP_HEADER_SAMPLING_PRIORITIES = _possible_header(HTTP_HEADER_SAMPLING_PRIORITY)
+_POSSIBLE_HTTP_HEADER_ORIGIN = _possible_header(HTTP_HEADER_ORIGIN)
+POSSIBLE_HTTP_HEADER_TRACE_IDS = frozenset(_POSSIBLE_HTTP_HEADER_TRACE_IDS)
+POSSIBLE_HTTP_HEADER_PARENT_IDS = frozenset(_POSSIBLE_HTTP_HEADER_PARENT_IDS)
+POSSIBLE_HTTP_HEADER_SAMPLING_PRIORITIES = frozenset(_POSSIBLE_HTTP_HEADER_SAMPLING_PRIORITIES)
+POSSIBLE_HTTP_HEADER_ORIGIN = frozenset(_POSSIBLE_HTTP_HEADER_ORIGIN)
+_POSSIBLE_HTTP_HEADER_TAGS = _possible_header(_HTTP_HEADER_TAGS)
 _POSSIBLE_HTTP_HEADER_B3_SINGLE_HEADER = _possible_header(_HTTP_HEADER_B3_SINGLE)
 _POSSIBLE_HTTP_HEADER_B3_TRACE_IDS = _possible_header(_HTTP_HEADER_B3_TRACE_ID)
 _POSSIBLE_HTTP_HEADER_B3_SPAN_IDS = _possible_header(_HTTP_HEADER_B3_SPAN_ID)
@@ -109,12 +115,18 @@ _TRACEPARENT_HEX_REGEX = re.compile(
 )
 
 
+_MISSING = object()
+
+
 def _extract_header_value(
-    possible_header_names: frozenset[str], headers: dict[str, str], default: Optional[str] = None
+    possible_header_names: Union[tuple[str, ...], frozenset[str]],
+    headers: dict[str, str],
+    default: Optional[str] = None,
 ) -> Optional[str]:
     for header in possible_header_names:
-        if header in headers:
-            return ensure_text(headers[header], errors="backslashreplace")
+        val = headers.get(header, _MISSING)
+        if val is not _MISSING:
+            return ensure_text(val, errors="backslashreplace")
 
     return default
 
@@ -320,7 +332,7 @@ class _DatadogMultiHeader:
 
     @staticmethod
     def _extract(headers: dict[str, str]) -> Optional[Context]:
-        trace_id_str = _extract_header_value(POSSIBLE_HTTP_HEADER_TRACE_IDS, headers)
+        trace_id_str = _extract_header_value(_POSSIBLE_HTTP_HEADER_TRACE_IDS, headers)
         if trace_id_str is None:
             return None
         try:
@@ -335,16 +347,16 @@ class _DatadogMultiHeader:
             return None
 
         parent_span_id = _extract_header_value(
-            POSSIBLE_HTTP_HEADER_PARENT_IDS,
+            _POSSIBLE_HTTP_HEADER_PARENT_IDS,
             headers,
             default="0",
         )
         sampling_priority = _extract_header_value(
-            POSSIBLE_HTTP_HEADER_SAMPLING_PRIORITIES,
+            _POSSIBLE_HTTP_HEADER_SAMPLING_PRIORITIES,
             headers,
         )
         origin = _extract_header_value(
-            POSSIBLE_HTTP_HEADER_ORIGIN,
+            _POSSIBLE_HTTP_HEADER_ORIGIN,
             headers,
         )
 
@@ -823,7 +835,8 @@ class _TraceContext:
         try:
             tp = _extract_header_value(_POSSIBLE_HTTP_HEADER_TRACEPARENT, headers)
             if tp is None:
-                log.debug("no traceparent header")
+                if log.isEnabledFor(logging.DEBUG):
+                    log.debug("no traceparent header")
                 return None
             # Keep the canonical value in Context metadata. The parser accepts HTTP
             # optional whitespace, but Context later uses fixed traceparent offsets
@@ -1023,12 +1036,7 @@ class _BaggageHeader:
         return Context(baggage={})
 
     @staticmethod
-    def _extract(headers: dict[str, str]) -> Context:
-        header_value = _extract_header_value(_POSSIBLE_HTTP_BAGGAGE_HEADER, headers)
-
-        if not header_value:
-            return Context(baggage={})
-
+    def _extract_from_value(header_value: str) -> Context:
         baggage_data: dict[str, str] = {}
         total_size = 0
         # One extra character ensures a partial final member exceeds the byte budget.
@@ -1070,6 +1078,13 @@ class _BaggageHeader:
             total_size += segment_bytes
 
         return Context(baggage=baggage_data)
+
+    @staticmethod
+    def _extract(headers: dict[str, str]) -> Context:
+        header_value = _extract_header_value(_POSSIBLE_HTTP_BAGGAGE_HEADER, headers)
+        if not header_value:
+            return Context(baggage={})
+        return _BaggageHeader._extract_from_value(header_value)
 
 
 _PROP_STYLES = {
@@ -1302,12 +1317,21 @@ class HTTPPropagator:
         :param dict headers: HTTP headers to extract tracing attributes.
         :return: New `Context` with propagated attributes.
         """
-        context = Context()
         if not headers or not config._propagation_style_extract:
-            return context
+            return Context()
+        context: Optional[Context] = None
         try:
             style = ""
-            normalized_headers = {name.lower(): v for name, v in headers.items()}
+            if type(headers) is dict:
+                for k in headers:
+                    if type(k) is not str or not k.islower():
+                        normalized_headers = {name.lower(): v for name, v in headers.items()}
+                        break
+                else:
+                    normalized_headers = headers
+            else:
+                normalized_headers = {name.lower(): v for name, v in headers.items()}
+
             # tracer configured to extract first only
             if config._propagation_extract_first:
                 # loop through the extract propagation styles specified in order, return whatever context we get first
@@ -1335,32 +1359,39 @@ class HTTPPropagator:
 
             # baggage headers are handled separately from the other propagation styles
             if _PROPAGATION_STYLE_BAGGAGE in config._propagation_style_extract:
-                baggage_context = _BaggageHeader._extract(normalized_headers)
-                if baggage_context._baggage != {}:
-                    # Record telemetry for successful baggage extraction
-                    _record_http_telemetry("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE)
-                    if context:
-                        context._baggage = baggage_context.get_all_baggage_items()
-                    else:
-                        context = baggage_context
-
-                    if config._baggage_tag_keys:
-                        raw_keys = [k.strip() for k in config._baggage_tag_keys if k.strip()]
-                        # wildcard: tag all baggage keys
-                        if "*" in raw_keys:
-                            tag_keys = baggage_context.get_all_baggage_items().keys()
+                baggage_value = _extract_header_value(_POSSIBLE_HTTP_BAGGAGE_HEADER, normalized_headers)
+                if baggage_value:
+                    baggage_context = _BaggageHeader._extract_from_value(baggage_value)
+                    if baggage_context._baggage:
+                        # Record telemetry for successful baggage extraction
+                        _record_http_telemetry("context_header_style.extracted", _PROPAGATION_STYLE_BAGGAGE)
+                        if context:
+                            context._baggage = baggage_context.get_all_baggage_items()
                         else:
-                            tag_keys = raw_keys
+                            context = baggage_context
 
-                        for stripped_key in tag_keys:
-                            if (value := baggage_context.get_baggage_item(stripped_key)) is not None:
-                                prefixed_key = BAGGAGE_TAG_PREFIX + stripped_key
-                                if prefixed_key not in context._meta:
-                                    context._meta[prefixed_key] = value
+                        if config._baggage_tag_keys:
+                            raw_keys = [k.strip() for k in config._baggage_tag_keys if k.strip()]
+                            # wildcard: tag all baggage keys
+                            if "*" in raw_keys:
+                                tag_keys = baggage_context.get_all_baggage_items().keys()
+                            else:
+                                tag_keys = raw_keys
+
+                            for stripped_key in tag_keys:
+                                if (value := baggage_context.get_baggage_item(stripped_key)) is not None:
+                                    prefixed_key = BAGGAGE_TAG_PREFIX + stripped_key
+                                    if prefixed_key not in context._meta:
+                                        context._meta[prefixed_key] = value
 
             if config._propagation_behavior_extract == _PROPAGATION_BEHAVIOR_RESTART:
+                if context is None:
+                    return Context()
                 link = HTTPPropagator._context_to_span_link(context, style, "propagation_behavior_extract")
-                context = Context(baggage=context.get_all_baggage_items(), span_links=[link] if link else [])
+                return Context(baggage=context.get_all_baggage_items(), span_links=[link] if link else [])
+
+            if context is None and not config._propagation_extract_first:
+                return Context()
 
             return context
 

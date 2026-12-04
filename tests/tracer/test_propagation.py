@@ -1,4 +1,5 @@
 import builtins
+from collections.abc import Mapping
 import json
 import logging
 import os
@@ -3713,3 +3714,148 @@ def test_tracestate_does_not_import_under_restricted_builtins():
 
     assert isinstance(ts, str)
     assert "dd=" in ts
+
+
+def test_extract_avoids_redundant_context_allocations():
+    from ddtrace.propagation import http as http_prop
+
+    with mock.patch.object(http_prop, "Context", wraps=Context) as mock_ctx:
+        ctx = HTTPPropagator.extract({"host": "example.com", "user-agent": "curl/8.0"})
+        assert ctx == Context()
+        assert mock_ctx.call_count == 1
+
+    with mock.patch.object(http_prop, "Context", wraps=Context) as mock_ctx:
+        ctx = HTTPPropagator.extract(
+            {
+                "host": "example.com",
+                HTTP_HEADER_TRACE_ID: "12345",
+                HTTP_HEADER_PARENT_ID: "67890",
+                HTTP_HEADER_SAMPLING_PRIORITY: "1",
+            }
+        )
+        assert ctx.trace_id == 12345
+        assert ctx.span_id == 67890
+        assert ctx.sampling_priority == 1
+        assert mock_ctx.call_count == 1
+
+    with mock.patch.object(http_prop, "Context", wraps=Context) as mock_ctx:
+        ctx = HTTPPropagator.extract({"baggage": "user.id=42"})
+        assert ctx.get_all_baggage_items() == {"user.id": "42"}
+        assert mock_ctx.call_count == 1
+
+    # Direct callers of _BaggageHeader._extract still receive an empty Context
+    empty_baggage = _BaggageHeader._extract({})
+    assert isinstance(empty_baggage, Context)
+    assert empty_baggage._baggage == {}
+
+
+def test_extract_reuses_lowercase_dict_and_normalizes_others():
+    from ddtrace.propagation import http as http_prop
+
+    lowercase_headers = {
+        "host": "example.com",
+        HTTP_HEADER_TRACE_ID: "12345",
+        HTTP_HEADER_PARENT_ID: "67890",
+    }
+    seen_headers: list[dict[str, str]] = []
+    orig_extract = http_prop._DatadogMultiHeader._extract
+
+    def _capture(headers):
+        seen_headers.append(headers)
+        return orig_extract(headers)
+
+    with mock.patch.object(http_prop._DatadogMultiHeader, "_extract", side_effect=_capture):
+        ctx = HTTPPropagator.extract(lowercase_headers)
+    assert ctx.trace_id == 12345
+    assert seen_headers[0] is lowercase_headers
+
+    mixed_headers = {
+        "Host": "example.com",
+        "X-Datadog-Trace-Id": "12345",
+        "X-Datadog-Parent-Id": "67890",
+    }
+    seen_headers.clear()
+    with mock.patch.object(http_prop._DatadogMultiHeader, "_extract", side_effect=_capture):
+        ctx = HTTPPropagator.extract(mixed_headers)
+    assert ctx.trace_id == 12345
+    assert seen_headers[0] is not mixed_headers
+    assert seen_headers[0]["x-datadog-trace-id"] == "12345"
+
+    class _CustomMapping(Mapping):
+        def __init__(self, data):
+            self._data = data
+
+        def __getitem__(self, key):
+            return self._data[key]
+
+        def __iter__(self):
+            return iter(self._data)
+
+        def __len__(self):
+            return len(self._data)
+
+    custom_headers = _CustomMapping(lowercase_headers)
+    seen_headers.clear()
+    with mock.patch.object(http_prop._DatadogMultiHeader, "_extract", side_effect=_capture):
+        ctx = HTTPPropagator.extract(custom_headers)
+    assert ctx.trace_id == 12345
+    assert type(seen_headers[0]) is dict
+
+
+def test_extract_header_value_none_and_exported_frozensets():
+    from ddtrace.propagation.http import POSSIBLE_HTTP_HEADER_ORIGIN
+    from ddtrace.propagation.http import POSSIBLE_HTTP_HEADER_PARENT_IDS
+    from ddtrace.propagation.http import POSSIBLE_HTTP_HEADER_SAMPLING_PRIORITIES
+    from ddtrace.propagation.http import POSSIBLE_HTTP_HEADER_TRACE_IDS
+    from ddtrace.propagation.http import _extract_header_value
+
+    for const in (
+        POSSIBLE_HTTP_HEADER_TRACE_IDS,
+        POSSIBLE_HTTP_HEADER_PARENT_IDS,
+        POSSIBLE_HTTP_HEADER_SAMPLING_PRIORITIES,
+        POSSIBLE_HTTP_HEADER_ORIGIN,
+    ):
+        assert isinstance(const, frozenset)
+
+    with pytest.raises(TypeError):
+        _extract_header_value(POSSIBLE_HTTP_HEADER_TRACE_IDS, {HTTP_HEADER_TRACE_ID: None})
+
+    # HTTPPropagator.extract catches the TypeError and returns an empty Context
+    assert HTTPPropagator.extract({HTTP_HEADER_TRACE_ID: None}) == Context()
+    assert HTTPPropagator.extract({_HTTP_HEADER_BAGGAGE: None}) == Context()
+
+
+def test_tracecontext_extract_guards_debug_logging():
+    from ddtrace.propagation import http as http_prop
+
+    with (
+        mock.patch.object(http_prop.log, "isEnabledFor", return_value=False) as mock_enabled,
+        mock.patch.object(http_prop.log, "debug") as mock_debug,
+    ):
+        assert _TraceContext._extract({"host": "example.com"}) is None
+        mock_enabled.assert_called_once_with(logging.DEBUG)
+        mock_debug.assert_not_called()
+
+    with (
+        mock.patch.object(http_prop.log, "isEnabledFor", return_value=True) as mock_enabled,
+        mock.patch.object(http_prop.log, "debug") as mock_debug,
+    ):
+        assert _TraceContext._extract({"host": "example.com"}) is None
+        mock_enabled.assert_called_once_with(logging.DEBUG)
+        mock_debug.assert_called_once_with("no traceparent header")
+
+
+def test_extract_first_and_restart_without_matching_headers():
+    with override_global_config(dict(_propagation_extract_first=True)):
+        assert HTTPPropagator.extract({"host": "example.com"}) is None
+
+    with override_global_config(
+        dict(
+            _propagation_extract_first=True,
+            _propagation_behavior_extract=_PROPAGATION_BEHAVIOR_RESTART,
+        )
+    ):
+        assert HTTPPropagator.extract({"host": "example.com"}) == Context()
+
+    with override_global_config(dict(_propagation_behavior_extract=_PROPAGATION_BEHAVIOR_RESTART)):
+        assert HTTPPropagator.extract({"host": "example.com"}) == Context()
