@@ -249,9 +249,16 @@ def _merge_queue_changes() -> tuple[set[str], str]:
 
     # A source-side parent would omit the PR changes from the diff.
     check_output(["git", "merge-base", "--is-ancestor", base, target_parent])
+    commit_range = f"{base}..{head}"
+    is_shallow = check_output(["git", "rev-parse", "--is-shallow-repository"], text=True).strip() == "true"
+    # Git treats shallow boundary commits as roots. Only roots in the candidate
+    # range can hide commit messages that would request additional coverage.
+    if is_shallow and check_output(["git", "rev-list", "--max-parents=0", commit_range]).strip():
+        raise ValueError("Merge queue commit history may be incomplete")
+
     # Include both sides of renames so a file moved out of a suite still selects it.
     changed = check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"])
-    messages = check_output(["git", "log", "--format=%B", f"{base}..{head}"])
+    messages = check_output(["git", "log", "--format=%B", commit_range])
     return set(changed.decode("utf-8", "surrogateescape").split("\0")) - {""}, messages.decode("utf-8", "replace")
 
 

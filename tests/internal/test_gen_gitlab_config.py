@@ -143,6 +143,9 @@ def vllm_suites(monkeypatch):
         ("README.md", "doc update", "wrong head", True),
         ("README.md", "doc update", "unknown base", True),
         ("README.md", "doc update", "source parent", True),
+        ("README.md", "doc update\n\nci:llmobs::vllm", "shallow incomplete", True),
+        ("README.md", "doc update\n\nci:llmobs::vllm", "shallow complete", True),
+        ("README.md", "doc update", "shallow complete", False),
     ],
 )
 @pytest.mark.parametrize("ref", ["mq-working-branch-main-abcdef0", "gh-readonly-queue/main/pr-1"])
@@ -167,7 +170,8 @@ def test_vllm_merge_queue_paths(
         ).strip()
 
     git("init", "-q")
-    git("commit", "--allow-empty", "-qm", "base")
+    for _ in range(4):
+        git("commit", "--allow-empty", "-qm", "base history")
     base = git("rev-parse", "HEAD")
     git("checkout", "-qb", "source")
     changed = tmp_path / path
@@ -175,12 +179,19 @@ def test_vllm_merge_queue_paths(
     changed.touch()
     git("add", "--", path)
     git("commit", "-qm", message)
+    git("commit", "--allow-empty", "-qm", "source tip")
     source = git("rev-parse", "HEAD")
-    git("checkout", "--detach", "-q", base)
+    git("checkout", "-qb", "queue", base)
     git("merge", "--no-ff", "-qm", "merge queue candidate", "source")
     head = git("rev-parse", "HEAD")
 
-    monkeypatch.chdir(tmp_path)
+    checkout = tmp_path
+    clone_depth = {"shallow incomplete": "2", "shallow complete": "4"}.get(metadata)
+    if clone_depth:
+        checkout = tmp_path / "checkout"
+        git("clone", "-q", "--depth", clone_depth, "--branch", "queue", tmp_path.as_uri(), str(checkout))
+        assert git("-C", str(checkout), "rev-parse", "--is-shallow-repository") == "true"
+    monkeypatch.chdir(checkout)
     monkeypatch.setenv("CI_COMMIT_REF_NAME", ref)
     monkeypatch.setenv("NIGHTLY_BUILD", "false")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
