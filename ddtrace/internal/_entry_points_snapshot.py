@@ -6,6 +6,14 @@
 
 ENTRY_POINTS: dict[str, tuple[tuple[str, str], ...]] = {
     "ddtrace.integration_hooks": (
+        ("aiomysql", "ddtrace.propagation._database_monitoring:aiomysql_hooks"),
+        ("asyncpg", "ddtrace.propagation._database_monitoring:asyncpg_hooks"),
+        ("django", "ddtrace.propagation._database_monitoring:django_hooks"),
+        ("mysql", "ddtrace.propagation._database_monitoring:mysql_hooks"),
+        ("mysqldb", "ddtrace.propagation._database_monitoring:mysqldb_hooks"),
+        ("psycopg", "ddtrace.propagation._database_monitoring:psycopg_hooks"),
+        ("pymongo", "ddtrace.propagation._database_monitoring:pymongo_hooks"),
+        ("pymysql", "ddtrace.propagation._database_monitoring:pymysql_hooks"),
         ("anthropic", "ddtrace.llmobs._contrib.anthropic"),
         ("botocore", "ddtrace.llmobs._contrib.botocore"),
         ("crewai", "ddtrace.llmobs._contrib.crewai"),
