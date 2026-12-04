@@ -7,9 +7,14 @@ fixes:
     new runtime ID when it runs, without waiting for a trace send already in progress. If the
     process forks while paused, the parent stays paused until the MicroVM runs, and the child
     resumes sending at once under its own runtime ID. The tracer resumes when the MicroVM runs
-    even if pausing failed. The profiler stops uploading while paused and starts a new profile
-    when the MicroVM runs.
+    even if pausing failed. LLM Observability writers also stop sending while paused and drop
+    events buffered before the snapshot.
   - |
     runtime metrics: Fixes an issue where runtime metrics in an AWS Lambda MicroVM clone could
     report CPU time, context switch, and garbage collection deltas that started before the
     snapshot under the clone's new runtime ID.
+  - |
+    profiling: Fixes an issue where the first profile an AWS Lambda MicroVM clone uploaded included
+    samples and endpoint counts recorded before the clone was restored, and covered a time window
+    that started before the snapshot. The profiler no longer uploads while the MicroVM is paused
+    for its snapshot, and discards the recorded data and starts a new profile when the MicroVM runs.

@@ -1,7 +1,0 @@
----
-fixes:
-  - |
-    profiling: Fixes an issue where the first profile an AWS Lambda MicroVM clone uploaded included
-    samples and endpoint counts recorded before the clone was restored, and covered a time window
-    that started before the snapshot. The profiler no longer uploads while the MicroVM is paused
-    for its snapshot, and discards the recorded data and starts a new profile when the MicroVM runs.
