@@ -597,7 +597,7 @@ def _call_while_lock_is_held(monkeypatch, target):
 
 def test_rc_disable_while_creation_waits_on_lock_creates_no_processor(monkeypatch):
     config._config["_data_streams_enabled"]._rc_value = True
-    release_and_join = _call_while_lock_is_held(monkeypatch, data_streams_processor)
+    release_and_join = _call_while_lock_is_held(monkeypatch, datastreams.start_data_streams_processor)
 
     config._config["_data_streams_enabled"]._rc_value = False
 
