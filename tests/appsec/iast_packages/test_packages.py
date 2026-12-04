@@ -1,4 +1,3 @@
-from contextlib import contextmanager
 import importlib.metadata
 import json
 import os
@@ -33,7 +32,7 @@ _GROUP = os.environ.get("IAST_PACKAGES_GROUP")
 
 # Packages are partitioned into suitespec variants in tests/appsec/suitespec.yml so each variant
 # gets its own locked virtualenv via tests/requirements_locks/ without interdependency clashes.
-PACKAGE_GROUPS = {
+_PACKAGE_GROUPS = {
     "aws_sync": ("boto3", "botocore", "s3transfer", "jmespath"),
     "aws_async": ("s3fs", "fsspec"),
     "google_core": ("google-auth", "google-api-core"),
@@ -72,13 +71,11 @@ PACKAGE_GROUPS = {
 }
 
 
-@contextmanager
 def _flask_server(*args, **kwargs):
     """Lazily import flask_server so latest (import-only) variants don't need flask/requests/psutil."""
     from tests.appsec.appsec_utils import flask_server
 
-    with flask_server(*args, **kwargs) as context:
-        yield context
+    return flask_server(*args, **kwargs)
 
 
 class PackageForTesting:
@@ -489,7 +486,7 @@ _PACKAGES = [
     #     import_name="dateutil",
     #     import_module_to_validate="dateutil.relativedelta",
     # ),
-    ## Disabled (all checks were False; kept commented to preserve APPSEC-55240 note)
+    ## Disabled: import, E2E, and propagation checks are all disabled (0.0.5 validates APPSEC-55240)
     # PackageForTesting(
     #     "python-multipart",
     #     "0.0.5",  # this version validates APPSEC-55240 issue, don't upgrade it
@@ -670,7 +667,7 @@ _PACKAGES = [
     #     "",
     #     import_name="PIL.Image",
     # ),
-    ## Disabled (all checks were False)
+    ## Disabled: import, E2E, and propagation checks are all disabled
     # PackageForTesting(
     #     "aiobotocore", "2.26.0", "", "", "", test_e2e=False, test_import=False, import_name="aiobotocore.session"
     # ),
@@ -852,9 +849,9 @@ def _selected_packages():
     # Sort by name so it's easier to infer the progress of the tests
     packages = sorted(_PACKAGES, key=lambda x: x.name)
     if _GROUP:
-        if _GROUP not in PACKAGE_GROUPS:
-            raise ValueError(f"Unknown IAST_PACKAGES_GROUP={_GROUP!r}; expected one of {sorted(PACKAGE_GROUPS)}")
-        selected = set(PACKAGE_GROUPS[_GROUP])
+        if _GROUP not in _PACKAGE_GROUPS:
+            raise ValueError(f"Unknown IAST_PACKAGES_GROUP={_GROUP!r}; expected one of {sorted(_PACKAGE_GROUPS)}")
+        selected = set(_PACKAGE_GROUPS[_GROUP])
         packages = [p for p in packages if p.name in selected]
     if _TRACK == "latest":
         packages = [p for p in packages if p.test_import]
@@ -872,21 +869,21 @@ def _suitespec_groups(suite_name):
 
 def test_package_groups_cover_all_packages():
     declared = {p.name for p in _PACKAGES}
-    grouped = [name for names in PACKAGE_GROUPS.values() for name in names]
-    assert len(grouped) == len(set(grouped)), "Duplicate package found across PACKAGE_GROUPS"
+    grouped = [name for names in _PACKAGE_GROUPS.values() for name in names]
+    assert len(grouped) == len(set(grouped)), "Duplicate package found across _PACKAGE_GROUPS"
     assert set(grouped) == declared, (
-        f"PACKAGE_GROUPS mismatch: missing={sorted(declared - set(grouped))}, extra={sorted(set(grouped) - declared)}"
+        f"_PACKAGE_GROUPS mismatch: missing={sorted(declared - set(grouped))}, extra={sorted(set(grouped) - declared)}"
     )
 
     pinned_suitespec = _suitespec_groups("appsec_iast_packages")
-    assert pinned_suitespec == set(PACKAGE_GROUPS), (
+    assert pinned_suitespec == set(_PACKAGE_GROUPS), (
         f"suitespec appsec_iast_packages groups mismatch: "
-        f"missing={sorted(set(PACKAGE_GROUPS) - pinned_suitespec)}, "
-        f"extra={sorted(pinned_suitespec - set(PACKAGE_GROUPS))}"
+        f"missing={sorted(set(_PACKAGE_GROUPS) - pinned_suitespec)}, "
+        f"extra={sorted(pinned_suitespec - set(_PACKAGE_GROUPS))}"
     )
 
     import_packages = {p.name for p in _PACKAGES if p.test_import}
-    expected_latest_groups = {group for group, names in PACKAGE_GROUPS.items() if set(names) & import_packages}
+    expected_latest_groups = {group for group, names in _PACKAGE_GROUPS.items() if set(names) & import_packages}
     latest_suitespec = _suitespec_groups("appsec_iast_packages_latest")
     assert latest_suitespec == expected_latest_groups, (
         f"suitespec appsec_iast_packages_latest groups mismatch: "

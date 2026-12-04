@@ -301,7 +301,7 @@ suites:
         - name: appsec_iast_packages_latest:cryptography
           env:
             IAST_PACKAGES_GROUP: cryptography
-          # cryptography>=51.0.0 moved Fernet to Rust; uncap once import_module_to_validate is updated (#22393).
+          # cryptography>=51.0.0 moved Fernet to Rust, so cryptography.fernet has no AST-patchable Python code.
           dependencies: ['cryptography<51', pynacl, pyjwt, asn1crypto, pyasn1, rsa]
         - name: appsec_iast_packages_latest:pyopenssl
           env:
