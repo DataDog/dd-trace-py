@@ -17,6 +17,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 from subprocess import check_output
 import sys
 import typing as t
@@ -235,11 +236,37 @@ def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], 
 _changed_files_override: t.Optional[set[str]] = None
 
 
-def pr_matches_patterns(patterns: set[str]) -> bool:
+@cache
+def _merge_queue_changes() -> tuple[set[str], str]:
+    """Return changed paths and commit messages for the queued candidate."""
+    base = os.environ.get("DDCI_PULL_REQUEST_TARGET_SHA", "")
+    head = os.environ.get("DDCI_PULL_REQUEST_SOURCE_SHA", "")
+    if base == head or not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+        raise ValueError("Invalid merge queue target or candidate SHA")
+    checkout, target_parent = check_output(["git", "rev-parse", "HEAD", "HEAD^1"], text=True).splitlines()
+    if checkout != head:
+        raise ValueError("Merge queue candidate SHA differs from the checkout")
+
+    # A source-side parent would omit the PR changes from the diff.
+    check_output(["git", "merge-base", "--is-ancestor", base, target_parent])
+    # Include both sides of renames so a file moved out of a suite still selects it.
+    changed = check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"])
+    messages = check_output(["git", "log", "--format=%B", f"{base}..{head}"])
+    return set(changed.decode("utf-8", "surrogateescape").split("\0")) - {""}, messages.decode("utf-8", "replace")
+
+
+def pr_matches_patterns(patterns: set[str], *, merge_queue_suite: t.Optional[str] = None) -> bool:
     if _changed_files_override is not None:
         return bool([_ for p in patterns for _ in fnmatch.filter(_changed_files_override, p)])
     try:
-        changed_files = get_changed_files(_get_pr_number())
+        ref = os.environ.get("CI_COMMIT_REF_NAME", "")
+        if merge_queue_suite and ref.startswith(("mq-working-branch-", "gh-readonly-queue/")):
+            changed_files, messages = _merge_queue_changes()
+            # The synthetic commit's message may omit the source PR's CI selections.
+            if "itr:noskip" in messages.lower() or extract_git_commit_selections(messages) & {"all", merge_queue_suite}:
+                return True
+        else:
+            changed_files = get_changed_files(_get_pr_number())
     except Exception:
         LOGGER.error("Failed to get changed files. Assuming the PR matches for precaution.")
         return True
