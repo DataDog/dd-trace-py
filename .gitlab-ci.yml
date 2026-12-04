@@ -61,10 +61,10 @@ default:
   interruptible: true
 
 
-.is_main: $CI_COMMIT_REF_NAME == "main"
-.is_release: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$/
+.is_main: &is_main $CI_COMMIT_REF_NAME == "main"
+.is_release: &is_release $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$/
 .is_non_rc_release: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
-.is_release_branch: $CI_COMMIT_BRANCH =~ /^[0-9]+\.[0-9]+$/
+.is_release_branch: &is_release_branch $CI_COMMIT_BRANCH =~ /^[0-9]+\.[0-9]+$/
 .is_gh_merge_queue: $CI_COMMIT_BRANCH =~ /^gh-readonly-queue\/.*$/
 .is_devflow_merge_queue: $CI_COMMIT_BRANCH =~ /^mq-working-branch-.*$/
 
@@ -102,38 +102,19 @@ include:
   - local: ".gitlab/package.yml"
   - local: ".gitlab/macos-intel-wheel-smoke.yml"
     rules:
-      # Only branch pipelines for GitHub PRs can use the smaller matrix.
+      # Use YAML aliases here because GitLab resolves !reference after includes.
+      - if: *is_main
+        when: never
+      - if: *is_release_branch
+        when: never
+      - if: *is_release
+        when: never
+      # Staging publishes a branch index. Nightly runs publish dogfooding wheels.
       - if: >-
-          $CI_PIPELINE_SOURCE != "push" ||
-          $DDCI_REQUEST_KIND != "REQUEST_KIND_CHANGE_REQUEST" ||
-          $CI_COMMIT_BRANCH == null
-        when: never
-      - if: '$CI_COMMIT_REF_PROTECTED == "true" || $CI_COMMIT_BRANCH =~ /^(main$|staging$|[0-9]+\.[0-9]+$|gh-readonly-queue\/|mq-working-branch-|macos-cache-pilot\/)/'
-        when: never
-      - if: '$NIGHTLY_BUILD == "true" || $UNPIN_DEPENDENCIES == "true" || $CI_COMMIT_MESSAGE =~ /ci:(all|macos-intel-full)/'
-        when: never
-      # GitLab compares against the merge base with main. The last push can miss
-      # native/build changes made earlier on the branch.
-      - changes:
-          compare_to: "refs/heads/main"
-          paths:
-            - .gitlab-ci.yml
-            - .gitlab/**/*
-            - .github/workflows/**/*
-            - .gitmodules
-            - .uv/**/*
-            - MANIFEST.in
-            - pyproject.toml
-            - setup.cfg
-            - setup.py
-            - requirements.csv
-            - supported_versions.json
-            - cmake/**/*
-            - scripts/**/*
-            - src/**/*
-            - ddtrace/internal/datadog/profiling/**/*
-            - ddtrace/profiling/**/*
-            - "**/{CMakeLists.txt,Cargo.toml,Cargo.lock,*.cmake,*.c,*.cc,*.cpp,*.cxx,*.h,*.hh,*.hpp,*.hxx,*.rs,*.pyx,*.pxd,*.pxi,*.s,*.S,*.asm,*.m,*.mm}"
+          $CI_COMMIT_REF_NAME == "staging" ||
+          $CI_PIPELINE_SOURCE == "schedule" ||
+          $NIGHTLY_BUILD == "true" ||
+          $CI_COMMIT_MESSAGE =~ /ci:macos-intel-full/
         when: never
       - when: always
   - local: ".gitlab/third-party-wheels.yml"
@@ -819,7 +800,7 @@ deploy_to_di_backend:manual:
 
 # Trigger profiling correctness tests with just-built wheels.
 # Runs selected 3.14/3.15 prof-correctness scenarios against the wheels uploaded
-# to S3 for this commit (Python-only; see downstream-python.yml). Soft for now
+# to S3 for this pipeline (Python-only; see downstream-python.yml). Soft for now
 # (allow_failure); do not block merge until a later PR promotes these checks.
 prof-correctness:
   stage: tests
@@ -830,8 +811,6 @@ prof-correctness:
   timeout: 60m
   allow_failure: true
   rules:
-    - if: $MACOS_INTEL_WHEEL_SMOKE == "true"
-      when: never
     - if: $CI_PIPELINE_SOURCE == "schedule"
     - if: $CI_COMMIT_REF_NAME == "main"
     # Bare rules:changes is true for web/API/tag pipelines; require a push.
@@ -867,6 +846,7 @@ prof-correctness:
       gh_retry workflow run downstream-python.yml \
         --repo DataDog/prof-correctness \
         -f dd_trace_py_commit_sha="${CI_COMMIT_SHA}" \
+        -f "ddtrace_install_url=https://dd-trace-py-builds.s3.amazonaws.com/${CI_PIPELINE_ID}/install.sh" \
         -f "test_scenarios=${TEST_SCENARIOS}"
 
       RUN_ID=""
