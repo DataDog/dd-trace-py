@@ -173,7 +173,7 @@ class APIManager(Service):
         return True
 
     def _schema_callback(self, env: ASM_Environment) -> None:
-        if env.span is None or not asm_config._api_security_feature_active:
+        if env.span is None or not asm_config._api_security_feature_active or env.api_security_turned_away:
             return
         root = env.entry_span
         collected = self.BLOCK_COLLECTED if env.blocked else self.COLLECTED

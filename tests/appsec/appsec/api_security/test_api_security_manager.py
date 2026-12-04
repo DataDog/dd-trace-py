@@ -50,6 +50,7 @@ class TestApiSecurityManager:
         env.waf_callable = MagicMock()
         env.blocked = None
         env.framework = "test"
+        env.api_security_turned_away = False
         return env
 
     def test_schema_callback_no_span(self, api_manager, mock_environment, tracer):
@@ -60,6 +61,11 @@ class TestApiSecurityManager:
         env.span = None
 
         api_manager._schema_callback(env)
+        api_manager._should_collect_schema.assert_not_called()
+
+    def test_schema_callback_turned_away_does_not_claim_the_sample(self, api_manager, mock_environment):
+        mock_environment.api_security_turned_away = True
+        api_manager._schema_callback(mock_environment)
         api_manager._should_collect_schema.assert_not_called()
 
     def test_schema_callback_feature_not_active(self, api_manager, mock_environment):

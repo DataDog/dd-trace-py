@@ -138,6 +138,7 @@ class ASM_Environment:
         self.normalized_route_emitted: bool = False
         self.response_body_chunks: Optional[list[Any]] = None
         self.response_body_size: int = 0
+        self.api_security_turned_away: bool = False
 
 
 def _get_asm_context() -> Optional[ASM_Environment]:
@@ -761,12 +762,12 @@ def _set_headers_and_response_chunk(body_chunk: Any, headers: Any, is_subapp: bo
     if env is None or env.response_body_size < 0:
         return
     if env.response_body_chunks is None:
-        if (
-            API_SEC_MAY_COLLECT is None
-            or not API_SEC_MAY_COLLECT(env)
-            or not is_parsable_response(env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES))
-        ):
+        if not is_parsable_response(env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)):
             env.response_body_size = -1
+            return
+        if API_SEC_MAY_COLLECT is None or not API_SEC_MAY_COLLECT(env):
+            env.response_body_size = -1
+            env.api_security_turned_away = True
             return
         env.response_body_chunks = []
         set_body_response(env.response_body_chunks)

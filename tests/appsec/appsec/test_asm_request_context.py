@@ -290,6 +290,7 @@ def test_response_body_chunks_are_not_kept_for_unparsable_content_type(may_colle
         _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
         env = _asm_request_context.get_active_asm_context()
         assert env.response_body_chunks is None
+        assert not env.api_security_turned_away
         assert _response_body_address() is None
 
 
@@ -314,6 +315,7 @@ def test_response_body_chunks_are_not_kept_when_the_endpoint_is_not_sampled(may_
         _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
         env = _asm_request_context.get_active_asm_context()
         assert env.response_body_chunks is None
+        assert env.api_security_turned_away
         assert _response_body_address() is None
 
 
