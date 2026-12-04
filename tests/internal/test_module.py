@@ -753,3 +753,26 @@ def test_module_watchdog_installed_by_importing_ddtrace_auto():
     from ddtrace.internal.module import ModuleWatchdog
 
     assert ModuleWatchdog.is_installed()
+
+
+@pytest.mark.subprocess()
+def test_wrapt_import_hook_not_installed_by_importing_ddtrace():
+    # Importing ddtrace must not install wrapt's ImportHookFinder: it is a
+    # process-wide import hook that reshapes every import, and installing it
+    # mid-process breaks pytest's assertion rewriting on namespace packages
+    # when CI Visibility coverage is active. Subscriber activation runs in the
+    # subscribers package itself instead of behind this hook.
+    import sys
+
+    import ddtrace  # noqa:F401
+
+    assert not [finder for finder in sys.meta_path if type(finder).__module__.startswith("wrapt")]
+
+
+@pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"})
+def test_wrapt_import_hook_not_installed_when_global_tracer_init_is_disabled():
+    import sys
+
+    import ddtrace  # noqa:F401
+
+    assert not [finder for finder in sys.meta_path if type(finder).__module__.startswith("wrapt")]
