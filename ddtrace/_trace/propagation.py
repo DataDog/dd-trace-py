@@ -5,6 +5,7 @@ from typing import Callable
 from typing import MutableMapping
 from typing import Optional
 
+from ddtrace._trace.context import Context
 from ddtrace.internal import core
 from ddtrace.internal.core.event_hub import dispatch
 from ddtrace.internal.logger import get_logger
@@ -31,7 +32,7 @@ def activate_distributed_headers(
     int_config: Optional[IntegrationConfig] = None,
     request_headers: Optional[MutableMapping[str, str]] = None,
     override: Optional[bool] = None,
-    extractor: Optional[Callable[..., Any]] = None,
+    extractor: Optional[Callable[[Any], Optional[Context]]] = None,
 ) -> None:
     """
     Helper for activating a distributed trace headers' context if enabled in integration config.

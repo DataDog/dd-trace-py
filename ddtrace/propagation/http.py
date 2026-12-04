@@ -1,7 +1,11 @@
 import itertools
 import re
+from typing import Any
+from typing import Iterable
 from typing import Literal  # noqa:F401
+from typing import Mapping
 from typing import Optional  # noqa:F401
+from typing import Sequence
 from typing import Union
 import urllib.parse
 
@@ -1095,7 +1099,7 @@ class _BaggageHeader:
         return Context(baggage=baggage_data)
 
 
-_PROP_STYLES = {
+_PROP_STYLES: dict[str, Any] = {
     PROPAGATION_STYLE_DATADOG: _DatadogMultiHeader,
     PROPAGATION_STYLE_B3_MULTI: _B3MultiHeader,
     PROPAGATION_STYLE_B3_SINGLE: _B3SingleHeader,
@@ -1161,7 +1165,7 @@ class HTTPPropagator:
                 if prop_style == _PROPAGATION_STYLE_BAGGAGE:
                     continue
                 propagator = _PROP_STYLES[prop_style]
-                context = propagator._extract(normalized_headers)  # type: ignore
+                context = propagator._extract(normalized_headers)
                 if context:
                     _record_http_telemetry("context_header_style.extracted", prop_style)
                     contexts.append(context)
@@ -1335,7 +1339,9 @@ class HTTPPropagator:
         return HTTPPropagator._extract_normalized(normalized_headers)
 
     @staticmethod
-    def _extract_projected(carrier, lookups, baggage_prefix):
+    def _extract_projected(
+        carrier: Optional[Mapping[str, Any]], lookups: Sequence[tuple[str, str]], baggage_prefix: str
+    ) -> Context:
         """Extract a Context from ``carrier`` without copying and lower-casing all of its headers.
 
         ``lookups`` are the ``(carrier key, normalized header name)`` pairs to read from the carrier and
@@ -1360,28 +1366,29 @@ class HTTPPropagator:
         return HTTPPropagator._extract_normalized(projected)
 
     @staticmethod
-    def _extract_environ(environ):
+    def _extract_environ(environ: Optional[Mapping[str, Any]]) -> Context:
         """Extract a Context from a WSGI ``environ`` (or any mapping using the same ``HTTP_*`` keys, such as
         Django's ``request.META``). Equivalent to ``extract(environ)`` without normalizing every key.
         """
         return HTTPPropagator._extract_projected(environ, _EXTRACT_ENVIRON_KEYS, "HTTP_OT_BAGGAGE_")
 
     @staticmethod
-    def _extract_lowercase(headers):
+    def _extract_lowercase(headers: Optional[Mapping[str, Any]]) -> Context:
         """Extract a Context from a mapping whose keys are already lower case (e.g. ASGI headers, which the
         ASGI spec requires to be lower cased). Equivalent to ``extract(headers)`` without normalizing every key.
         """
         return HTTPPropagator._extract_projected(headers, _EXTRACT_LOWERCASE_KEYS, "ot-baggage-")
 
     @staticmethod
-    def _extract_normalized(normalized_headers):
+    def _extract_normalized(normalized_headers: dict[str, str]) -> Context:
         context = Context()
+        styles = config._propagation_style_extract or []
         try:
             style = ""
             # tracer configured to extract first only
             if config._propagation_extract_first:
                 # loop through the extract propagation styles specified in order, return whatever context we get first
-                for prop_style in config._propagation_style_extract:
+                for prop_style in styles:
                     propagator = _PROP_STYLES[prop_style]
                     context = propagator._extract(normalized_headers)
                     style = prop_style
@@ -1404,7 +1411,7 @@ class HTTPPropagator:
                         _attach_baggage_to_context(normalized_headers, context)
 
             # baggage headers are handled separately from the other propagation styles
-            if _PROPAGATION_STYLE_BAGGAGE in config._propagation_style_extract:
+            if _PROPAGATION_STYLE_BAGGAGE in styles:
                 baggage_context = _BaggageHeader._extract(normalized_headers)
                 if baggage_context._baggage != {}:
                     # Record telemetry for successful baggage extraction
@@ -1414,6 +1421,7 @@ class HTTPPropagator:
                     else:
                         context = baggage_context
 
+                    tag_keys: Iterable[str]
                     if config._baggage_tag_keys:
                         raw_keys = [k.strip() for k in config._baggage_tag_keys if k.strip()]
                         # wildcard: tag all baggage keys
