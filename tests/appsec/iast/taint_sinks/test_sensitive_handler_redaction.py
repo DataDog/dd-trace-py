@@ -261,6 +261,14 @@ class TestRangeRedactionEdgeCases:
                 "",
                 [{"redacted": True}],
             ),
+            # Out-of-bounds, empty, inverted, and clipped tainted ranges.
+            (
+                "abcd",
+                [],
+                [(-2, 1), (1, 1), (3, 2), (5, 7), (2, 6)],
+                "abcd",
+                [{"value": "a", "source": 0}, {"value": "b"}, {"value": "cd", "source": 0}],
+            ),
         ],
     )
     def test_overlap_and_normalization_cases(self, evidence, sensitive, tainted, source_value, expected_parts):
@@ -326,8 +334,9 @@ class TestRangeRedactionEdgeCases:
         assert all(p.get("source") != -1 for p in result["redacted_value_parts"])
         assert "abc" not in "".join(p["value"] for p in result["redacted_value_parts"] if "value" in p)
 
-    def test_unresolved_range_takes_precedence_over_known_range(self) -> None:
-        known = _make_source(name="first", value="abc")
+    @pytest.mark.parametrize("known_value,expect_redacted", [("abc", True), ("ac", False)])
+    def test_unresolved_range_takes_precedence_over_known_range(self, known_value: str, expect_redacted: bool) -> None:
+        known = _make_source(name="first", value=known_value)
         unknown = _make_source(name="second", value="b")
         ranges = [{"start": 0, "end": 3, "source": known}, {"start": 1, "end": 2, "source": unknown}]
 
@@ -338,6 +347,8 @@ class TestRangeRedactionEdgeCases:
             {"redacted": True},
             {"value": "c", "source": 0},
         ]
+        assert result["redacted_sources"] == ([0] if expect_redacted else [])
+        assert bool(known.redacted) is expect_redacted
 
     def test_same_name_conflicting_value_does_not_misresolve(self):
         handler = SensitiveHandler()
@@ -362,6 +373,26 @@ class TestRangeRedactionEdgeCases:
 
         assert _get_source_index([s_val, s_none], lookup_none) == 1
         assert _get_source_index([s_val, s_none], lookup_cleared) == 1
+
+    @pytest.mark.parametrize(
+        "name,range_value,evidence,expected_parts",
+        [
+            ("password", "crimson", "crimson", [{"redacted": True, "source": 0, "pattern": "*******"}]),
+            ("p", "Bearer tok123", "Bearer tok123", [{"redacted": True, "source": 0, "pattern": "*************"}]),
+            ("p", None, "crimson", [{"redacted": True}]),
+            ("p", "blue", "blue", [{"value": "blue", "source": 0}]),
+        ],
+        ids=["sensitive-name", "sensitive-range-value", "missing-value-fail-closed", "benign-range-value"],
+    )
+    def test_cleared_canonical_source_does_not_downgrade_sensitive_input(
+        self, name, range_value, evidence, expected_parts
+    ):
+        cleared = Source(origin=OriginType.BODY, name=name, value=None, redacted=True, pattern="")
+        tr_source = Source(origin=OriginType.BODY, name=name, value=range_value)
+        result = SensitiveHandler().to_redacted_json(
+            evidence, [], [{"start": 0, "end": len(evidence), "source": tr_source}], [cleared]
+        )
+        assert result["redacted_value_parts"] == expected_parts
 
     @pytest.mark.parametrize("reverse_order", [False, True])
     @pytest.mark.parametrize(
@@ -474,7 +505,7 @@ class TestRangeRedactionEdgeCases:
         report = IastSpanReporter(vulnerabilities=set(vulns))
         for v in vulns:
             report.add_ranges_to_evidence_and_extract_sources(v)
-        report.vulnerabilities = vulns  # type: ignore[assignment]
+        report.vulnerabilities = vulns
         result = report.build_and_scrub_value_parts()
 
         assert len(result["sources"]) == 1
@@ -489,35 +520,35 @@ class TestRangeRedactionEdgeCases:
 
     @pytest.mark.parametrize("reverse_order", [False, True])
     @pytest.mark.parametrize(
-        "evidence_value,range_specs,expected_part_templates",
+        "evidence_value,range_specs,color_redacted,expected_parts",
         [
             pytest.param(
                 "SELECT * FROM bluecrimson ORDER BY id",
-                [
-                    ("color", "blue", OriginType.PARAMETER, 14, 11),
-                    ("password", "crimson", OriginType.PARAMETER, 18, 7),
-                ],
+                [("color", "blue", OriginType.PARAMETER, 14, 11), ("password", "crimson", OriginType.PARAMETER, 18, 7)],
+                False,
                 [
                     {"value": "SELECT * FROM "},
                     {"value": "blue", "source": "color"},
                     {"redacted": True, "source": "password", "pattern": "abcdefg"},
                     {"value": " ORDER BY id"},
                 ],
-                id="overlapping-tail",
+                id="distinct-tail",
             ),
             pytest.param(
-                "SELECT * FROM crimsonblue ORDER BY id",
+                "SELECT * FROM bluecrimsonred ORDER BY id",
                 [
-                    ("color", "blue", OriginType.PARAMETER, 14, 11),
-                    ("password", "crimson", OriginType.PARAMETER, 14, 7),
+                    ("color", "bluecrimsonred", OriginType.PARAMETER, 14, 14),
+                    ("password", "crimson", OriginType.PARAMETER, 18, 7),
                 ],
+                True,
                 [
                     {"value": "SELECT * FROM "},
-                    {"redacted": True, "source": "password", "pattern": "abcdefg"},
                     {"value": "blue", "source": "color"},
+                    {"redacted": True, "source": "password", "pattern": "abcdefg"},
+                    {"value": "red", "source": "color"},
                     {"value": " ORDER BY id"},
                 ],
-                id="equal-start-overlap",
+                id="containing-outer",
             ),
             pytest.param(
                 "SELECT 'amber' FROM bluecrimsonred ORDER BY amber",
@@ -527,6 +558,7 @@ class TestRangeRedactionEdgeCases:
                     ("password", "crimson", OriginType.PARAMETER, 24, 7),
                     ("label", "amber", OriginType.PARAMETER, 44, 5),
                 ],
+                False,
                 [
                     {"value": "SELECT '"},
                     {"redacted": True, "source": "label", "pattern": "abcde"},
@@ -537,18 +569,17 @@ class TestRangeRedactionEdgeCases:
                     {"value": " ORDER BY "},
                     {"value": "amber", "source": "label"},
                 ],
-                id="containment-and-neutral-literal",
+                id="distinct-containment-and-neutral-literal",
             ),
         ],
     )
     def test_reporter_serialization_overlapping_ordinary_and_sensitive_sources(
-        self, iast_context_defaults, evidence_value, range_specs, expected_part_templates, reverse_order
+        self, iast_context_defaults, evidence_value, range_specs, color_redacted, expected_parts, reverse_order
     ):
         ordered_specs = list(reversed(range_specs)) if reverse_order else list(range_specs)
-        tainted_evidence = _taint_pyobject_multiranges(evidence_value, ordered_specs)
         overlap_vuln = Vulnerability(
             type=VULN_SQL_INJECTION,
-            evidence=Evidence(value=tainted_evidence),
+            evidence=Evidence(value=_taint_pyobject_multiranges(evidence_value, ordered_specs)),
             location=Location(path="overlap.py", line=1, spanId=1),
         )
         safe_theme = taint_pyobject(
@@ -559,53 +590,39 @@ class TestRangeRedactionEdgeCases:
             evidence=Evidence(value=add_aspect("SELECT * FROM ", add_aspect(safe_theme, " ORDER BY name"))),
             location=Location(path="safe.py", line=2, spanId=1),
         )
-
         vulns = [safe_vuln, overlap_vuln] if reverse_order else [overlap_vuln, safe_vuln]
         report = IastSpanReporter(vulnerabilities=set(vulns))
         for vuln in vulns:
             report.add_ranges_to_evidence_and_extract_sources(vuln)
         report.vulnerabilities = vulns
 
-        result = report.build_and_scrub_value_parts()
-        serialized = report._to_str(result)
-        payload = json.loads(serialized)
+        dict_report = report.build_and_scrub_value_parts()
+        json_report = report._to_str(dict_report)
+        assert "crimson" not in json.dumps(dict_report, default=str)
+        assert "crimson" not in json_report
 
-        assert "crimson" not in serialized
-        sources_by_name = {src["name"]: (idx, src) for idx, src in enumerate(payload["sources"])}
-        vulns_by_path = {v["location"]["path"]: v for v in payload["vulnerabilities"]}
+        for payload in (dict_report, json.loads(json_report)):
+            sources = {src["name"]: (idx, src) for idx, src in enumerate(payload["sources"])}
+            by_path = {v["location"]["path"]: v["evidence"] for v in payload["vulnerabilities"]}
 
-        pwd_idx, pwd_src = sources_by_name["password"]
-        assert pwd_src["redacted"] is True
-        assert pwd_src["pattern"] == "abcdefg"
-        assert "value" not in pwd_src
+            assert sources["password"][1]["redacted"] is True and "value" not in sources["password"][1]
+            assert sources["theme"][1]["value"] == "green" and "redacted" not in sources["theme"][1]
+            color_src = sources["color"][1]
+            if color_redacted:
+                assert color_src["redacted"] is True and "value" not in color_src
+            else:
+                assert color_src["value"] == next(val for n, val, *_ in range_specs if n == "color")
+                assert "redacted" not in color_src
+            if "label" in sources:
+                assert sources["label"][1]["redacted"] is True and "value" not in sources["label"][1]
 
-        color_idx, color_src = sources_by_name["color"]
-        assert "redacted" not in color_src
-        expected_color_value = next(val for name, val, *_ in range_specs if name == "color")
-        assert color_src["value"] == expected_color_value
-
-        theme_idx, theme_src = sources_by_name["theme"]
-        assert "redacted" not in theme_src
-        assert theme_src["value"] == "green"
-
-        if "label" in sources_by_name:
-            _, label_src = sources_by_name["label"]
-            assert label_src["redacted"] is True
-            assert label_src["pattern"] == "abcde"
-            assert "value" not in label_src
-
-        expected_overlap_parts = [
-            {**part, "source": sources_by_name[part["source"]][0]} if "source" in part else part
-            for part in expected_part_templates
-        ]
-        assert vulns_by_path["overlap.py"]["evidence"]["valueParts"] == expected_overlap_parts
-        assert "value" not in vulns_by_path["overlap.py"]["evidence"]
-        assert vulns_by_path["safe.py"]["evidence"]["valueParts"] == [
-            {"value": "SELECT * FROM "},
-            {"value": "green", "source": theme_idx},
-            {"value": " ORDER BY name"},
-        ]
-        assert color_idx != pwd_idx
+            resolved_parts = [{**p, "source": sources[p["source"]][0]} if "source" in p else p for p in expected_parts]
+            assert by_path["overlap.py"]["valueParts"] == resolved_parts and "value" not in by_path["overlap.py"]
+            assert by_path["safe.py"]["valueParts"] == [
+                {"value": "SELECT * FROM "},
+                {"value": "green", "source": sources["theme"][0]},
+                {"value": " ORDER BY name"},
+            ]
 
 
 _JWT = (

@@ -110,7 +110,13 @@ class SensitiveHandler:
         Returns:
         - bool: True if the source is sensible, False otherwise.
         """
-        if source is None or source.value is None:
+        if source is None:
+            return False
+
+        if source.name and self.is_sensible_name(source.name):
+            return True
+
+        if source.value is None:
             return False
 
         # For query string sources, check against the query string obfuscation pattern
@@ -125,7 +131,7 @@ class SensitiveHandler:
                 log.debug("Error checking query string pattern against source", exc_info=True)
 
         # Standard IAST redaction patterns
-        return self.is_sensible_name(source.name) or self.is_sensible_value(source.value)
+        return self.is_sensible_value(source.value)
 
     def scrub_evidence(self, vulnerability_type, evidence, tainted_ranges, sources):
         """
@@ -224,6 +230,19 @@ class SensitiveHandler:
             return source.pattern[idx : idx + len(chunk)]
         return "*" * len(chunk)
 
+    @staticmethod
+    def _source_contains_fragment(source_value, fragment):
+        if not fragment or source_value is None:
+            return False
+        if isinstance(source_value, str):
+            return fragment in source_value
+        if isinstance(source_value, bytes):
+            try:
+                return fragment.encode("utf-8") in source_value
+            except UnicodeEncodeError:
+                return True
+        return True
+
     def _emit_untainted_segment(self, value_parts, evidence_value, seg_start, seg_end, slices):
         pos = seg_start
         for s_start, s_end in slices:
@@ -242,14 +261,25 @@ class SensitiveHandler:
                 continue
             clipped_start = max(0, start)
             clipped_end = min(length, end)
-            source_index = _get_source_index(sources, tr["source"])
+            tr_source = tr["source"]
+            source_index = _get_source_index(sources, tr_source)
             if not (0 <= source_index < len(sources)):
                 # Priority 1: unresolved tainted ranges fail closed and cannot be shadowed by ordinary taints.
                 resolved.append((clipped_start, clipped_end, 1, order, -1, None))
             else:
                 source = sources[source_index]
                 # Priority 0: sensitive sources take precedence; priority 2: ordinary tainted sources.
-                priority = 0 if self.is_sensible_source(source) else 2
+                if source.value is None:
+                    if self.is_sensible_source(source) or self.is_sensible_source(tr_source):
+                        priority = 0
+                    elif getattr(tr_source, "value", None) is None:
+                        # Cleared canonical source without a range value cannot be verified safe; fail closed.
+                        resolved.append((clipped_start, clipped_end, 1, order, -1, None))
+                        continue
+                    else:
+                        priority = 2
+                else:
+                    priority = 0 if self.is_sensible_source(source) else 2
                 resolved.append((clipped_start, clipped_end, priority, order, source_index, source))
 
         resolved.sort(key=lambda item: (item[0], item[2], item[1], item[3]))
@@ -282,7 +312,7 @@ class SensitiveHandler:
             else:
                 segments.append((c_start, c_end, priority, source_index, source))
 
-        return segments, [(s, e, p, idx, src) for s, e, p, _, idx, src in resolved if idx != -1]
+        return segments, [(s, e, p, idx, src) for s, e, p, _, idx, src in resolved]
 
     def to_redacted_json(self, evidence_value, sensitive, tainted_ranges, sources):
         """
@@ -302,7 +332,9 @@ class SensitiveHandler:
         length = len(evidence_value)
         merged_sensitive, empty_markers = self._normalize_sensitive_ranges(sensitive, length)
         sensitive_ends = [e for _, e in merged_sensitive]
-        tainted_segments, overlapped_resolved = self._resolve_tainted_ranges(tainted_ranges, sources, length)
+        tainted_segments, ranges_to_recheck_for_source_redaction = self._resolve_tainted_ranges(
+            tainted_ranges, sources, length
+        )
 
         cursor = 0
         for t_start, t_end, priority, source_index, source in tainted_segments:
@@ -335,9 +367,28 @@ class SensitiveHandler:
 
             cursor = t_end
 
-        for s_start, s_end, priority, source_index, source in overlapped_resolved:
-            if priority == 0 or self._has_nonempty_sensitive_overlap(s_start, s_end, merged_sensitive, sensitive_ends):
-                self._mark_source_redacted(source_index, source, redacted_sources)
+        if ranges_to_recheck_for_source_redaction:
+            protected_ranges = [
+                (p_start, p_end)
+                for p_start, p_end, p_priority, _, _ in ranges_to_recheck_for_source_redaction
+                if p_priority in (0, 1)
+            ]
+            for s_start, s_end, priority, source_index, source in ranges_to_recheck_for_source_redaction:
+                if source_index == -1 or source_index in redacted_sources:
+                    continue
+                if priority == 0 or self._has_nonempty_sensitive_overlap(
+                    s_start, s_end, merged_sensitive, sensitive_ends
+                ):
+                    self._mark_source_redacted(source_index, source, redacted_sources)
+                elif protected_ranges:
+                    for p_start, p_end in protected_ranges:
+                        ov_start = max(s_start, p_start)
+                        ov_end = min(s_end, p_end)
+                        if ov_start < ov_end and self._source_contains_fragment(
+                            source.value, evidence_value[ov_start:ov_end]
+                        ):
+                            self._mark_source_redacted(source_index, source, redacted_sources)
+                            break
 
         tail_slices = self._sensitive_slices(cursor, length, merged_sensitive, sensitive_ends, empty_markers)
         self._emit_untainted_segment(value_parts, evidence_value, cursor, length, tail_slices)
