@@ -179,6 +179,14 @@ TEST(SampleLocations, ShallowStackCapacityDoesNotScaleWithMaxNframes)
     EXPECT_LE(large_limit.locations_capacity(), static_cast<size_t>(g_default_max_nframes + 1));
 }
 
+TEST(SampleLocations, LowMaxNframesCapsInitialReserve)
+{
+    Datadog::Sample sample(Datadog::SampleType::Wall, 1);
+    // max_nframes + 1 for the omitted-frames indicator; must not jump to
+    // DEFAULT_LOCATIONS_RESERVE when the limit is below that soft cap.
+    EXPECT_LE(sample.locations_capacity(), static_cast<size_t>(2));
+}
+
 TEST(SampleLocations, DeepStackStillReachesMaxNframes)
 {
     Datadog::Sample sample(Datadog::SampleType::Wall, g_backend_max_nframes);

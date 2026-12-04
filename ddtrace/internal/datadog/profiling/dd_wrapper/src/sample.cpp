@@ -115,8 +115,10 @@ Datadog::Sample::Sample(SampleType _type_mask, unsigned int _max_nframes)
     values.resize(ProfilerState::get().profile_state.get_sample_type_length());
     std::fill(values.begin(), values.end(), 0);
 
-    // Initialize other state
-    locations.reserve(DEFAULT_LOCATIONS_RESERVE);
+    // Initialize other state. Cap at DEFAULT_LOCATIONS_RESERVE so a higher frame
+    // limit does not grow memory for shallow stacks; also do not overshoot
+    // max_nframes + 1 when the limit is below that default.
+    locations.reserve(std::min(DEFAULT_LOCATIONS_RESERVE, static_cast<size_t>(max_nframes) + 1));
 }
 
 void
