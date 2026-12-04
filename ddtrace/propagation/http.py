@@ -108,6 +108,9 @@ _ALL_PROPAGATION_HEADERS: frozenset[str] = (
     | _POSSIBLE_HTTP_HEADER_TRACESTATE
     | _POSSIBLE_HTTP_BAGGAGE_HEADER
 )
+# Uppercase forms of every header name in _ALL_PROPAGATION_HEADERS for fast WSGI/uppercase matching.
+_UPPER_TO_LOWER_HEADERS: dict[str, str] = {h.upper(): h for h in _ALL_PROPAGATION_HEADERS}
+_ALL_UPPER_PROPAGATION_HEADERS: frozenset[str] = frozenset(_UPPER_TO_LOWER_HEADERS)
 # First characters (both cases) of every header name in _ALL_PROPAGATION_HEADERS.
 _PROPAGATION_HEADER_FIRST_CHARS: frozenset[str] = frozenset("xXtTbBhH")
 _PROPAGATION_HEADER_FIRST_CHARS_WITH_BAGGAGE: frozenset[str] = frozenset("xXtTbBhHoO")
@@ -117,72 +120,87 @@ _HEX_BYTES = bytes.fromhex
 _INT_FROM_BYTES = int.from_bytes
 _MISSING = object()
 _dict_get = dict.get
-_dict_setitem = dict.__setitem__
-_dict_delitem = dict.__delitem__
-_dict_pop = dict.pop
-_dict_popitem = dict.popitem
-_dict_ior = dict.__ior__
 
 
-def _normalize_relevant_headers(headers, include_ot_baggage: bool) -> Optional[dict[str, str]]:
-    """Scan headers and normalize only propagation-relevant header names to lowercase.
-
-    Returns None when no propagation headers are present to avoid dict allocation
-    on untraced requests while preserving case-insensitive last-key-wins semantics.
-    """
+def _normalize_relevant_headers_fallback(headers, include_ot_baggage: bool) -> Optional[dict[str, str]]:
+    """Fallback header normalizer for non-dict mappings or dicts with non-str keys."""
     normalized: Optional[dict[str, str]] = None
     all_headers = _ALL_PROPAGATION_HEADERS
     if not include_ot_baggage:
         first_chars = _PROPAGATION_HEADER_FIRST_CHARS
-        if type(headers) is dict:
-            for name in headers:
-                if name and name[0] in first_chars:
-                    lower = name.lower()
-                    if lower in all_headers:
-                        if normalized is None:
-                            normalized = {lower: headers[name]}
-                        else:
-                            normalized[lower] = headers[name]
-        else:
-            for name, value in headers.items():
-                if name and name[0] in first_chars:
-                    lower = name.lower()
-                    if lower in all_headers:
-                        if normalized is None:
-                            normalized = {lower: value}
-                        else:
-                            normalized[lower] = value
+        for name, value in headers.items():
+            if name and name[0] in first_chars:
+                lower = name.lower()
+                if lower in all_headers:
+                    if normalized is None:
+                        normalized = {lower: value}
+                    else:
+                        normalized[lower] = value
     else:
         first_chars = _PROPAGATION_HEADER_FIRST_CHARS_WITH_BAGGAGE
         baggage_prefix = _HTTP_BAGGAGE_PREFIX
         wsgi_baggage_prefix = _WSGI_HTTP_BAGGAGE_PREFIX
-        if type(headers) is dict:
-            for name in headers:
-                if name and name[0] in first_chars:
-                    lower = name.lower()
-                    if (
-                        lower in all_headers
-                        or lower.startswith(baggage_prefix)
-                        or lower.startswith(wsgi_baggage_prefix)
-                    ):
-                        if normalized is None:
-                            normalized = {lower: headers[name]}
-                        else:
-                            normalized[lower] = headers[name]
-        else:
-            for name, value in headers.items():
-                if name and name[0] in first_chars:
-                    lower = name.lower()
-                    if (
-                        lower in all_headers
-                        or lower.startswith(baggage_prefix)
-                        or lower.startswith(wsgi_baggage_prefix)
-                    ):
-                        if normalized is None:
-                            normalized = {lower: value}
-                        else:
-                            normalized[lower] = value
+        for name, value in headers.items():
+            if name and name[0] in first_chars:
+                lower = name.lower()
+                if lower in all_headers or lower.startswith(baggage_prefix) or lower.startswith(wsgi_baggage_prefix):
+                    if normalized is None:
+                        normalized = {lower: value}
+                    else:
+                        normalized[lower] = value
     return normalized
+
+
+def _normalize_relevant_headers(headers, include_ot_baggage: bool) -> Optional[dict[str, str]]:
+    """Return a lowercase-keyed view/dict of propagation headers, or None if none are present.
+
+    Avoids per-key Python lowercasing and dict allocation on untraced, all-lowercase,
+    and all-uppercase (WSGI) header dicts while preserving case-insensitive last-key-wins
+    semantics for mixed-case inputs.
+    """
+    if type(headers) is dict:
+        try:
+            raw = "\x00".join(headers)
+        except TypeError:
+            return _normalize_relevant_headers_fallback(headers, include_ot_baggage)
+        if raw and "A" <= raw[0] <= "Z":
+            if raw == raw.upper():
+                if not include_ot_baggage or "BAGGAGE" not in raw:
+                    all_upper = _ALL_UPPER_PROPAGATION_HEADERS
+                    matched = (
+                        all_upper.intersection(headers)
+                        if len(headers) < len(all_upper)
+                        else (headers.keys() & all_upper)
+                    )
+                    if not matched:
+                        return None
+                    upper_to_lower = _UPPER_TO_LOWER_HEADERS
+                    return {upper_to_lower[k]: headers[k] for k in matched}
+                return {k.lower(): v for k, v in headers.items()}
+            lower = raw.lower()
+        else:
+            lower = raw.lower()
+            if raw == lower:
+                all_headers = _ALL_PROPAGATION_HEADERS
+                is_disjoint = (
+                    all_headers.isdisjoint(headers)
+                    if len(headers) < len(all_headers)
+                    else headers.keys().isdisjoint(all_headers)
+                )
+                if is_disjoint and (not include_ot_baggage or "baggage" not in lower):
+                    return None
+                return headers
+        if (
+            "x-datadog-" not in lower
+            and "x_datadog_" not in lower
+            and "traceparent" not in lower
+            and "tracestate" not in lower
+            and "baggage" not in lower
+            and "b3" not in lower
+        ):
+            return None
+        return {k.lower(): v for k, v in headers.items()}
+    return _normalize_relevant_headers_fallback(headers, include_ot_baggage)
 
 
 def _extract_header_value(
@@ -261,60 +279,16 @@ _BAGGAGE_MALFORMED = get_metric_recorder(
 
 
 class _MetaDict(dict[str, str]):
-    """dict subclass for Context._meta that caches the serialized x-datadog-tags header."""
+    """dict subclass for Context._meta that caches the serialized x-datadog-tags header.
 
-    __slots__ = ("_raw_tags", "_raw_tags_snapshot")
+    Does not override dict mutation methods so all item writes/reads run at native C dict
+    speed; cache validity is verified against _raw_tags_snapshot at inject time.
+    """
+
+    __slots__ = ("_raw_tags", "_raw_tags_snapshot", "_raw_tags_canonical")
     _raw_tags: Optional[str]
     _raw_tags_snapshot: Optional[dict[str, str]]
-
-    def __setitem__(self, key, value) -> None:
-        if self._raw_tags is not None and isinstance(key, str) and key.startswith("_dd.p."):
-            if _dict_get(self, key, _MISSING) != value:
-                self._raw_tags = None
-                self._raw_tags_snapshot = None
-        _dict_setitem(self, key, value)
-
-    def __delitem__(self, key) -> None:
-        if self._raw_tags is not None and isinstance(key, str) and key.startswith("_dd.p."):
-            self._raw_tags = None
-            self._raw_tags_snapshot = None
-        _dict_delitem(self, key)
-
-    def pop(self, key, *args):
-        if self._raw_tags is not None and isinstance(key, str) and key.startswith("_dd.p."):
-            self._raw_tags = None
-            self._raw_tags_snapshot = None
-        return _dict_pop(self, key, *args)
-
-    def popitem(self):
-        item = _dict_popitem(self)
-        if self._raw_tags is not None and isinstance(item[0], str) and item[0].startswith("_dd.p."):
-            self._raw_tags = None
-            self._raw_tags_snapshot = None
-        return item
-
-    def clear(self) -> None:
-        self._raw_tags = None
-        self._raw_tags_snapshot = None
-        super().clear()
-
-    def update(self, *args, **kwargs) -> None:
-        if self._raw_tags is not None:
-            self._raw_tags = None
-            self._raw_tags_snapshot = None
-        super().update(*args, **kwargs)
-
-    def setdefault(self, key, default=None):
-        if self._raw_tags is not None and isinstance(key, str) and key.startswith("_dd.p.") and key not in self:
-            self._raw_tags = None
-            self._raw_tags_snapshot = None
-        return dict.setdefault(self, key, default)
-
-    def __ior__(self, other):  # type: ignore[misc]
-        if self._raw_tags is not None:
-            self._raw_tags = None
-            self._raw_tags_snapshot = None
-        return _dict_ior(self, other)
+    _raw_tags_canonical: bool
 
     def __reduce__(self):
         return (dict, (dict(self),))
@@ -386,17 +360,9 @@ class _DatadogMultiHeader:
                         break
                 if all_valid:
                     meta = _MetaDict(decoded)
-                    if (
-                        tags_value.count(",") + 1 == len(decoded)
-                        and "= " not in tags_value
-                        and " ," not in tags_value
-                        and not tags_value.endswith(" ")
-                    ):
-                        meta._raw_tags = tags_value
-                        meta._raw_tags_snapshot = decoded
-                    else:
-                        meta._raw_tags = None
-                        meta._raw_tags_snapshot = None
+                    meta._raw_tags = tags_value
+                    meta._raw_tags_snapshot = decoded
+                    meta._raw_tags_canonical = False
                     return meta
             meta = {k: v for (k, v) in decoded.items() if k not in reject and k.startswith("_dd.p.")}
         except TagsetMaxSizeDecodeError:
@@ -474,15 +440,27 @@ class _DatadogMultiHeader:
             if cached_meta is not None:
                 raw_tags = cached_meta._raw_tags
                 raw_tags_snapshot = cached_meta._raw_tags_snapshot
-                if (
-                    raw_tags is not None
-                    and raw_tags_snapshot is not None
-                    and len(raw_tags) <= max_length
-                    and _raw_tags_still_valid(cached_meta, raw_tags_snapshot)
-                ):
-                    headers[_HTTP_HEADER_TAGS] = raw_tags
-                    _record_http_telemetry("context_header_style.injected", PROPAGATION_STYLE_DATADOG)
-                    return
+                if raw_tags is not None and raw_tags_snapshot is not None:
+                    if not cached_meta._raw_tags_canonical:
+                        if (
+                            raw_tags.count(",") + 1 == len(raw_tags_snapshot)
+                            and "= " not in raw_tags
+                            and " ," not in raw_tags
+                            and not raw_tags.endswith(" ")
+                        ):
+                            cached_meta._raw_tags_canonical = True
+                        else:
+                            cached_meta._raw_tags = None
+                            cached_meta._raw_tags_snapshot = None
+                            raw_tags = None
+                    if (
+                        raw_tags is not None
+                        and len(raw_tags) <= max_length
+                        and _raw_tags_still_valid(cached_meta, raw_tags_snapshot)
+                    ):
+                        headers[_HTTP_HEADER_TAGS] = raw_tags
+                        _record_http_telemetry("context_header_style.injected", PROPAGATION_STYLE_DATADOG)
+                        return
 
             # Only propagate trace tags which means ignoring the _dd.origin
             context_meta = list(meta.items())
@@ -495,6 +473,7 @@ class _DatadogMultiHeader:
                     if cached_meta is not None:
                         cached_meta._raw_tags = encoded
                         cached_meta._raw_tags_snapshot = tags_to_encode
+                        cached_meta._raw_tags_canonical = True
                 except TagsetMaxSizeEncodeError:
                     # We hit the max size allowed, add a tag to the context to indicate this happened
                     meta["_dd.propagation_error"] = "inject_max_size"
@@ -506,6 +485,7 @@ class _DatadogMultiHeader:
             elif cached_meta is not None:
                 cached_meta._raw_tags = None
                 cached_meta._raw_tags_snapshot = None
+                cached_meta._raw_tags_canonical = False
 
         # Record telemetry for successful injection
         _record_http_telemetry("context_header_style.injected", PROPAGATION_STYLE_DATADOG)

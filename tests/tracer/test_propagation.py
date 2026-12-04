@@ -23,6 +23,7 @@ from ddtrace.internal.constants import PROPAGATION_STYLE_B3_SINGLE
 from ddtrace.internal.constants import PROPAGATION_STYLE_DATADOG
 from ddtrace.internal.constants import W3C_TRACEPARENT_KEY
 from ddtrace.internal.constants import W3C_TRACESTATE_KEY
+from ddtrace.internal.settings._config import config
 from ddtrace.propagation._utils import get_wsgi_header
 from ddtrace.propagation.http import _HTTP_BAGGAGE_PREFIX
 from ddtrace.propagation.http import _HTTP_HEADER_B3_FLAGS
@@ -3743,12 +3744,42 @@ def test_extract_mixed_case_and_untraced_headers():
         "BaGgAgE": "foo=bar",
     }
     ctx = HTTPPropagator.extract(mixed_headers)
-    assert ctx.trace_id == int("6612345600000000a33b60d0b2f3eff7", 16)
+    expected_trace_id = (
+        int("6612345600000000a33b60d0b2f3eff7", 16) if config._128_bit_trace_id_enabled else 11762101301279977463
+    )
+    assert ctx.trace_id == expected_trace_id
     assert ctx.span_id == 67667974448284343
     assert ctx.sampling_priority == 1
     assert ctx.dd_origin == "rum"
     assert ctx._meta["_dd.p.dm"] == "-1"
     assert ctx.get_baggage_item("foo") == "bar"
+
+    # All-lowercase and all-uppercase (WSGI) untraced and traced dicts.
+    assert HTTPPropagator.extract({"host": "example.com", "accept": "*/*"}).trace_id is None
+    assert HTTPPropagator.extract({"HTTP_HOST": "example.com", "HTTP_ACCEPT": "*/*"}).trace_id is None
+    ctx_wsgi = HTTPPropagator.extract(
+        {
+            "HTTP_HOST": "example.com",
+            "HTTP_X_DATADOG_TRACE_ID": "12345",
+            "HTTP_X_DATADOG_PARENT_ID": "67890",
+            "HTTP_X_DATADOG_SAMPLING_PRIORITY": "1",
+        }
+    )
+    assert ctx_wsgi.trace_id == 12345
+    assert ctx_wsgi.span_id == 67890
+    assert ctx_wsgi.sampling_priority == 1
+
+    # Mixed WSGI environ containing lowercase wsgi.* keys alongside uppercase HTTP_* headers.
+    ctx_wsgi_environ = HTTPPropagator.extract(
+        {
+            "wsgi.version": (1, 0),
+            "HTTP_HOST": "example.com",
+            "HTTP_X_DATADOG_TRACE_ID": "54321",
+            "HTTP_X_DATADOG_PARENT_ID": "9876",
+        }
+    )
+    assert ctx_wsgi_environ.trace_id == 54321
+    assert ctx_wsgi_environ.span_id == 9876
 
     # Case-insensitive duplicate keys preserve last-key-wins semantics.
     dup_headers = {
@@ -3783,7 +3814,7 @@ def test_extract_mixed_case_and_untraced_headers():
     assert ctx_custom.trace_id == 444
     assert ctx_custom.span_id == 555
 
-    # Legacy ot-baggage-* headers work with mixed case when enabled.
+    # Legacy ot-baggage-* headers work with all-lowercase, all-uppercase, and mixed case when enabled.
     with override_global_config(dict(_propagation_http_baggage_enabled=True)):
         ctx_ot = HTTPPropagator.extract(
             {
@@ -3795,6 +3826,15 @@ def test_extract_mixed_case_and_untraced_headers():
         )
         assert ctx_ot.get_baggage_item("user") == "alice"
         assert ctx_ot.get_baggage_item("team") == "core"
+
+        ctx_ot_upper = HTTPPropagator.extract(
+            {
+                "HTTP_X_DATADOG_TRACE_ID": "123",
+                "HTTP_X_DATADOG_PARENT_ID": "456",
+                "HTTP_OT_BAGGAGE_TEAM": "platform",
+            }
+        )
+        assert ctx_ot_upper.get_baggage_item("team") == "platform"
 
 
 @pytest.mark.parametrize(
@@ -3844,8 +3884,9 @@ def test_x_datadog_tags_passthrough_and_invalidation():
         _HTTP_HEADER_TRACESTATE: "dd=s:1;o:rum;t.dm:-1",
     }
     ctx = HTTPPropagator.extract(inbound)
-    assert W3C_TRACEPARENT_KEY in ctx._meta
-    assert W3C_TRACESTATE_KEY in ctx._meta
+    if config._128_bit_trace_id_enabled:
+        assert W3C_TRACEPARENT_KEY in ctx._meta
+        assert W3C_TRACESTATE_KEY in ctx._meta
     child_ctx = ctx.copy(ctx.trace_id, 987654321)
 
     with mock.patch("ddtrace.propagation.http.encode_tagset_values", side_effect=AssertionError("should use cache")):
