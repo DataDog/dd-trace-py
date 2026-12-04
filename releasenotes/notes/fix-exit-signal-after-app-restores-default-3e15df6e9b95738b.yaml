@@ -1,6 +1,0 @@
----
-fixes:
-  - |
-    tracing: The process now terminates on ``SIGTERM`` or ``SIGINT`` when the application restores the default handler
-    after ddtrace started and a ddtrace product, such as the profiler, registers its shutdown handler afterwards. Before
-    this fix, the signal only ran ddtrace's shutdown handlers and the process kept running.

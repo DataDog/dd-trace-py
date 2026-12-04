@@ -1,6 +1,10 @@
 import signal
 
 
+# Track which signals have had the base exit handler installed
+_exit_handlers_installed = set()
+
+
 def _raise_default(signum, frame):
     signal.signal(signum, signal.SIG_DFL)
     signal.raise_signal(signum)
@@ -8,8 +12,12 @@ def _raise_default(signum, frame):
 
 def _install_exit_handler(sig):
     """Install a base handler that exits the process after all other handlers complete."""
-    # Install even if done before: the app may have restored SIG_DFL, dropping our base handler.
+    if sig in _exit_handlers_installed:
+        return
+
+    # Install the exit handler as the base (will run last due to wrapping order)
     signal.signal(sig, _raise_default)
+    _exit_handlers_installed.add(sig)
 
 
 def handle_signal(sig, f):
@@ -21,7 +29,7 @@ def handle_signal(sig, f):
     so no signals are overridden.
 
     For SIGTERM and SIGINT, automatically ensures the process exits after
-    all handlers complete by installing a base exit handler whenever no handler is set.
+    all handlers complete by installing a base exit handler on first use.
     If the application ignores SIGTERM or SIGINT, no handler is installed.
     """
     old_signal = signal.getsignal(sig)
