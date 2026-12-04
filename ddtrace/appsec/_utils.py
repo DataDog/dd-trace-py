@@ -233,9 +233,6 @@ class Telemetry_result:
         self.error = 0
 
 
-_DECOMPRESSION_ERROR = f"decompressed response body larger than {API_SECURITY.MAX_PAYLOAD_SIZE} bytes or truncated"
-
-
 @functools.lru_cache(maxsize=1)
 def _get_zstd() -> Any:
     try:
@@ -272,13 +269,18 @@ def _decompress_body(data: Any, coding: str) -> bytes:
     else:
         raise ValueError(f"unsupported response content coding: {coding}")
     if getattr(decompressor, "unconsumed_tail", b"") or not decompressor.eof:
-        raise ValueError(_DECOMPRESSION_ERROR)
+        raise ValueError(f"decompressed response body larger than {API_SECURITY.MAX_PAYLOAD_SIZE} bytes or truncated")
     if decompressor.unused_data:
         raise ValueError("trailing data after the compressed response body")
     return bytes(result)
 
 
+_STREAMING_JSON_MARKERS = ("ndjson", "json-seq", "jsonl")
+
+
 def _is_parsable_content_type(content_type: str) -> bool:
+    if any(marker in content_type for marker in _STREAMING_JSON_MARKERS):
+        return False
     return "json" in content_type or "xml" in content_type
 
 

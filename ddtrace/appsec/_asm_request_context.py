@@ -83,6 +83,7 @@ log_extra = {"product": "appsec", "stack_limit": 4, "exec_limit": 4}
 _WAF_ADDRESSES: Literal["waf_addresses"] = "waf_addresses"
 _TELEMETRY: Literal["telemetry"] = "telemetry"
 API_SEC_CALLBACK: Optional[Callable[["ASM_Environment"], None]] = None
+API_SEC_MAY_COLLECT: Optional[Callable[["ASM_Environment"], bool]] = None
 
 
 def report_error_on_entry_span(error: str, message: str) -> None:
@@ -749,8 +750,8 @@ def _set_headers_and_response(response: Any, headers: Any, *_: Any) -> None:
             set_body_response(response)
 
 
-def _set_headers_and_response_chunk(body_chunk: Any, headers: Any, *_: Any) -> None:
-    if not asm_config._asm_enabled or not asm_config._api_security_feature_active:
+def _set_headers_and_response_chunk(body_chunk: Any, headers: Any, is_subapp: bool = False) -> None:
+    if is_subapp or not asm_config._asm_enabled or not asm_config._api_security_feature_active:
         return
     if headers:
         _set_headers_and_response(None, headers)
@@ -760,7 +761,11 @@ def _set_headers_and_response_chunk(body_chunk: Any, headers: Any, *_: Any) -> N
     if env is None or env.response_body_size < 0:
         return
     if env.response_body_chunks is None:
-        if not is_parsable_response(env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)):
+        if (
+            API_SEC_MAY_COLLECT is None
+            or not API_SEC_MAY_COLLECT(env)
+            or not is_parsable_response(env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES))
+        ):
             env.response_body_size = -1
             return
         env.response_body_chunks = []

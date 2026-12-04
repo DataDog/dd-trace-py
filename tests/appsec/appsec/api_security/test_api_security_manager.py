@@ -337,3 +337,26 @@ class TestApiSecurityManager:
             }
 
             assert not manager._should_collect_schema(mock_environment, USER_KEEP)
+
+
+def test_may_collect_schema_does_not_consume_the_sample():
+    with override_global_config(
+        values=dict(_asm_enabled=True, _api_security_enabled=True, _api_security_sample_delay=30.0)
+    ):
+        manager = APIManager()
+        env = MagicMock()
+        env.entry_span = Span("test")
+        env.blocked = None
+        env.waf_addresses = {
+            SPAN_DATA_NAMES.REQUEST_ROUTE: "/route",
+            SPAN_DATA_NAMES.REQUEST_METHOD: "GET",
+            SPAN_DATA_NAMES.RESPONSE_STATUS: 200,
+        }
+
+        assert manager._may_collect_schema(env)
+        assert manager._may_collect_schema(env)
+        assert manager._should_collect_schema(env, USER_KEEP)
+        assert not manager._may_collect_schema(env)
+
+        env.waf_addresses = {SPAN_DATA_NAMES.REQUEST_METHOD: "GET"}
+        assert not manager._may_collect_schema(env)

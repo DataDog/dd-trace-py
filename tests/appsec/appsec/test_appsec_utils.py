@@ -361,3 +361,13 @@ def test_decompress_body_rejects_invalid_zstd(case, clear_zstd_cache):
         body, error = zstd.compress(_JSON_BODY) + b"junk", "trailing data"
     with pytest.raises(ValueError, match=error):
         _decompress_body(body, "zstd")
+
+
+@pytest.mark.parametrize("content_type", ["application/x-ndjson", "application/json-seq", "application/jsonl"])
+def test_parse_response_body_skips_streaming_json_types(content_type):
+    from ddtrace.appsec._utils import is_parsable_response
+    from ddtrace.appsec._utils import parse_response_body
+
+    headers = {"Content-Type": content_type}
+    assert not is_parsable_response(headers)
+    assert parse_response_body(b'{"a": 1}', headers) is None

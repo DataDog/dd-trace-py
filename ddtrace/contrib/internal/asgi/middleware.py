@@ -471,8 +471,7 @@ class TraceMiddleware:
                     log.warning("failed to extract response headers", exc_info=True)
                     response_headers = None
                 self._handle_http_response(scope, message, span, method, response_headers)
-                if not is_subapp:
-                    core.dispatch("asgi.finalize_response", (message.get("body"), response_headers))
+                core.dispatch("asgi.finalize_response", (message.get("body"), response_headers, is_subapp))
                 blocked = get_blocked()
                 if blocked:
                     raise BlockingException(blocked)
