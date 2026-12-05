@@ -26,6 +26,12 @@ def _allocate_at_depth(depth: int, n: int) -> list[object]:
     return _allocate_at_depth(depth - 1, n)
 
 
+def _allocate_large_at_depth(depth: int, size: int) -> bytearray:
+    if depth <= 1:
+        return bytearray(size)
+    return _allocate_large_at_depth(depth - 1, size)
+
+
 class MemallocAlloc(bm.Scenario):  # type: ignore[misc]
     collector_enabled: bool
     heap_sample_size: int
@@ -41,8 +47,6 @@ class MemallocAlloc(bm.Scenario):  # type: ignore[misc]
         max_nframe: int = self.max_nframe
 
         collector: Optional[memalloc.MemoryCollector] = None
-        # Keep warm-up live so sampled objects stay attributed until after stop.
-        warmup_live: list[object] = []
         if collector_enabled:
             collector = memalloc.MemoryCollector(
                 max_nframe=max_nframe,
@@ -51,10 +55,15 @@ class MemallocAlloc(bm.Scenario):  # type: ignore[misc]
             collector.start()
             # bm.Scenario._timed_run calls run() once per pyperf value, so the
             # collector (and its traceback pool) is cold each time. Warm outside
-            # the timed region with enough bytes to trigger sampling.
-            warmup_bytes: int = max(heap_sample_size, 1)
-            warmup_live.append(bytearray(warmup_bytes))
-            warmup_live.append(_allocate_at_depth(stack_depth, allocs_per_call))
+            # the timed region with allocate/free cycles at the configured depth
+            # so sampled TBs return to the pool before the timed loop.
+            warmup_rounds: int = 4
+            chunk_size: int = max(heap_sample_size // warmup_rounds, 1)
+            for _warmup_i in range(warmup_rounds):
+                junk_list: list[object] = _allocate_at_depth(stack_depth, allocs_per_call)
+                junk_bytes: bytearray = _allocate_large_at_depth(stack_depth, chunk_size)
+                del junk_list
+                del junk_bytes
 
         def _(loops: int) -> None:
             for _ in range(loops):
@@ -69,4 +78,3 @@ class MemallocAlloc(bm.Scenario):  # type: ignore[misc]
                 # outside the timed region so later values do not reuse it.
                 if ddup.is_available:
                     ddup.reset()
-            del warmup_live
