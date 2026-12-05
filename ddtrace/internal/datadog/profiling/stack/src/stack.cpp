@@ -94,14 +94,17 @@ stack_stop(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
     // executor workers cannot re-populate the map during shutdown.
     OriginTaskLinks::get_instance().disable_and_reset();
 
-    Sampler::get().stop();
+    const bool sampling_thread_exited = Sampler::get().stop();
 
     // Clear SpanLinks so thread-to-span links from this run don't carry over to the next start().
     SpanLinks::get_instance().reset();
 
-    // Clear the native call registry. This is safe because we stop the
-    // Sampler above.
-    ProfilerState::get().native_call_registry.reset();
+    // Clearing the native call registry frees the entries that the sampling thread reads, so only clear it once
+    // the thread has exited. After a stop timeout the entries carry over to the next run instead; the registry
+    // is capped, so they cannot accumulate.
+    if (sampling_thread_exited) {
+        ProfilerState::get().native_call_registry.reset();
+    }
 
     Py_END_ALLOW_THREADS; // Re-acquire GIL
 
