@@ -109,6 +109,32 @@ MOCK_GENERATE_CONTENT_RESPONSE_STREAM = [
     ),
 ]
 
+_STREAM_TEXT_CHUNKS = MOCK_GENERATE_CONTENT_RESPONSE_STREAM[:2] + [
+    types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(role="model", parts=[types.Part.from_text(text=" due to rayleigh scattering")])
+            )
+        ],
+        usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=8, total_token_count=8),
+    ),
+]
+_STREAM_FINAL_USAGE = types.GenerateContentResponseUsageMetadata(
+    prompt_token_count=8, candidates_token_count=9, total_token_count=17
+)
+
+# Some backends end a stream with a chunk that only carries the finish reason and usage: its content has no
+# parts, or it has no candidates at all. The google-genai types allow both fields to be None.
+MOCK_GENERATE_CONTENT_RESPONSE_STREAM_FINAL_CHUNK_WITHOUT_PARTS = _STREAM_TEXT_CHUNKS + [
+    types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role="model"), finish_reason=types.FinishReason.STOP)],
+        usage_metadata=_STREAM_FINAL_USAGE,
+    ),
+]
+MOCK_GENERATE_CONTENT_RESPONSE_STREAM_FINAL_CHUNK_WITHOUT_CANDIDATES = _STREAM_TEXT_CHUNKS + [
+    types.GenerateContentResponse(usage_metadata=_STREAM_FINAL_USAGE),
+]
+
 
 # for testing tool calls
 def get_current_weather(location: str, unit: str = "fahrenheit") -> dict[str, object]:
