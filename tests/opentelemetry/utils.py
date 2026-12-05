@@ -2,10 +2,22 @@ from concurrent import futures
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
+import os
 import socket
 import socketserver
 from threading import Event
 from threading import Thread
+
+
+def worker_port(base):
+    """
+    Return ``base`` shifted by the pytest-xdist worker number, so that concurrent workers never bind the same port.
+
+    The offset is 0 without xdist. It reads the environment, which subprocess tests inherit, so a test and the
+    subprocess it spawns agree on the port. Tests pass the base port to the capture helpers below, which shift it.
+    """
+    digits = "".join(c for c in os.environ.get("PYTEST_XDIST_WORKER", "") if c.isdigit())
+    return base + 100 * int(digits) if digits else base
 
 
 def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port=4317):
@@ -14,6 +26,8 @@ def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port
     server_factory = grpc.server if instrumented else getattr(grpc.server, "__wrapped__", grpc.server)
     server = server_factory(futures.ThreadPoolExecutor(max_workers=1))
     add_servicer_to_server(servicer, server)
+    if isinstance(port, int):
+        port = worker_port(port)
     address = port if isinstance(port, str) else "[::]:%d" % port
     bound_port = server.add_insecure_port(address)
     assert bound_port > 0
@@ -144,7 +158,7 @@ def _capture_http_requests(port, request_type=None, include_headers=False):
     server = (
         socketserver.UnixStreamServer(port, RequestHandler)
         if isinstance(port, str)
-        else HTTPServer(("127.0.0.1", port), RequestHandler)
+        else HTTPServer(("127.0.0.1", worker_port(port)), RequestHandler)
     )
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -195,7 +209,7 @@ def capture_dogstatsd_packets(port):
     """Capture the DogStatsD packets sent to the UDP port of localhost while the context is open."""
     packets = []
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("127.0.0.1", port))
+    sock.bind(("127.0.0.1", worker_port(port)))
     sock.settimeout(0.05)
     stopped = Event()
 
