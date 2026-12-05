@@ -6,6 +6,7 @@ import gzip
 import os
 import socket
 import sys
+import time
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
@@ -22,7 +23,7 @@ import ddtrace.internal.native as native
 from ddtrace.internal.native import AgentResponse
 from ddtrace.internal.native._native import Context
 from ddtrace.internal.native._native import SpanData
-from ddtrace.internal.native.exceptions import is_panic_exception
+from ddtrace.internal.native_exceptions import is_panic_exception
 from ddtrace.internal.native_runtime import get_native_runtime
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
@@ -45,10 +46,12 @@ from .. import forksafe
 from .. import periodic
 from .. import process_tags
 from .. import service
+from .. import uwsgi
 from .._encoding import BufferFull
 from .._encoding import BufferItemTooLarge
 from ..agent import get_connection
 from ..constants import _HTTPLIB_NO_TRACE_REQUEST
+from ..constants import DEFAULT_TIMEOUT
 from ..constants import W3C_TRACESTATE_KEY
 from ..dogstatsd import get_dogstatsd_client
 from ..encoding import JSONEncoderV2
@@ -454,15 +457,6 @@ class HTTPWriter(periodic.PeriodicService, TraceWriter):
         if spans is None:
             return
 
-        if self._sync_mode is False:
-            # Start the HTTPWriter on first write.
-            try:
-                if self.status != service.ServiceStatus.RUNNING:
-                    self.start()
-
-            except service.ServiceStatusError:
-                pass
-
         self._metrics_dist("writer.accepted.traces")
         self._metrics["accepted_traces"] += 1
         self._set_keep_rate(spans)
@@ -699,6 +693,20 @@ class AgentWriterInterface(metaclass=abc.ABCMeta):
         pass
 
 
+def _flush_timeout_ns() -> int:
+    """Bound for a blocking flush, read fresh on every call since tests change the agent timeout
+    at runtime.
+
+    A non-positive configured timeout maps to 0 (trigger-only), rather than to a native zero
+    timeout: libdatadog reports a zero-timeout wait as TimedOut whenever anything is queued, even
+    though the flush it just triggered still goes out.
+    """
+    timeout = agent_config.trace_agent_timeout_seconds
+    if timeout <= 0:
+        return 0
+    return int(max(timeout, 1.0) * 1e9)
+
+
 def _resolve_api_version(api_version: Optional[str] = None) -> str:
     """Determine the effective trace API version given platform and product constraints.
 
@@ -743,19 +751,40 @@ def _resolve_api_version(api_version: Optional[str] = None) -> str:
     return resolved
 
 
+def _reject_v05_on_windows(api_version: str) -> None:
+    # DEV: https://github.com/DataDog/dd-trace-py/issues/4829
+    if sys.platform.startswith("win") or sys.platform.startswith("cygwin"):
+        if api_version == "v0.5":
+            raise RuntimeError(
+                "There is a known compatibility issue with v0.5 API and Windows, "
+                "please see https://github.com/DataDog/dd-trace-py/issues/4829 for more details."
+            )
+
+
 def _resolve_test_session_token(token: Optional[str]) -> Optional[str]:
     return token if token is not None else get_test_session_token()
 
 
-def _build_base_exporter_builder(
-    intake_url: str,
-    test_session_token: Optional[str],
-    compute_stats_enabled: bool,
-    stats_opt_out: Optional[bool],
-    otlp_metrics_enabled: bool = False,
-    api_key: Optional[str] = None,
-    agentless_stats_endpoint: Optional[str] = None,
-) -> "native.TraceExporterBuilder":
+def _parse_otlp_headers(raw: str) -> list:
+    """Parse OTEL_EXPORTER_OTLP_*_HEADERS into key-value pairs.
+
+    TODO: This parsing will move into libdatadog once header handling is supported natively.
+    The current split-on-comma approach does not handle percent-encoded commas (%2C) in header
+    values per the OTEL spec; that edge case will be handled correctly on the libdatadog side.
+    """
+    if not raw:
+        return []
+    headers = []
+    for item in raw.split(","):
+        key, sep, value = item.partition("=")
+        key = key.strip().lower()
+        if sep and key:
+            # gRPC metadata keys must be lowercase; HTTP header names are case-insensitive.
+            headers.append((key, value.strip()))
+    return headers
+
+
+def _new_identified_builder(test_session_token: Optional[str]) -> "native.TraceExporterBuilder":
     _, commit_sha, _ = get_git_tags()
     builder = (
         native.TraceExporterBuilder()
@@ -770,14 +799,6 @@ def _build_base_exporter_builder(
     # Python recreates the exporter lazily in the child, so its inherited workers
     # must not also be restarted by the shared runtime.
     builder.set_restart_after_fork(False)
-    if api_key is not None:
-        builder.set_agentless_endpoint(intake_url, api_key)
-        builder.set_agentless_timeout(int(agent_config.trace_agent_timeout_seconds * 1000))
-        if agentless_stats_endpoint is not None:
-            # Reuses the agentless API key and timeout set just above.
-            builder.set_agentless_stats_endpoint(agentless_stats_endpoint)
-    else:
-        builder.set_url(intake_url)
     # Only report the hostname when DD_TRACE_REPORT_HOSTNAME is enabled. Otherwise it must be omitted
     # from both the trace payload and the OTLP resource attributes (host.name).
     if config._report_hostname:
@@ -790,14 +811,34 @@ def _build_base_exporter_builder(
         builder.set_app_version(config.version)
     if test_session_token is not None:
         builder.set_test_session_token(test_session_token)
-    if otlp_metrics_enabled:
-        tracer_tags = [
-            f"{key}:{value}"
-            for key, value in sorted(config.tags.items())
-            if key.lower() not in _OTLP_TRACER_TAG_RESERVED_KEYS and value
-        ]
-        if tracer_tags:
-            builder.set_tracer_tags(tracer_tags)
+    if p_tags := process_tags.process_tags:
+        builder.set_process_tags(p_tags)
+    return builder
+
+
+def _configure_transport(
+    builder: "native.TraceExporterBuilder",
+    intake_url: str,
+    api_key: Optional[str],
+    agentless_stats_endpoint: Optional[str],
+) -> None:
+    if api_key is not None:
+        builder.set_agentless_endpoint(intake_url, api_key)
+        builder.set_agentless_timeout(int(agent_config.trace_agent_timeout_seconds * 1000))
+        if agentless_stats_endpoint is not None:
+            # Reuses the agentless API key and timeout set just above.
+            builder.set_agentless_stats_endpoint(agentless_stats_endpoint)
+    else:
+        builder.set_url(intake_url)
+
+
+def _configure_stats(
+    builder: "native.TraceExporterBuilder",
+    compute_stats_enabled: bool,
+    stats_opt_out: Optional[bool],
+    client_side_stats_obfuscation: bool,
+    otlp_metrics_enabled: bool,
+) -> None:
     if config._trace_stats_additional_tags:
         builder.set_additional_metric_tag_keys(config._trace_stats_additional_tags)
     # Agentless stats and OTLP trace metrics require the native concentrator regardless of
@@ -815,6 +856,92 @@ def _build_base_exporter_builder(
         builder.set_stats_cardinality_limit(**config._trace_stats_cardinality_limits)
     elif stats_opt_out:
         builder.set_client_computed_stats()
+    if client_side_stats_obfuscation:
+        builder.enable_client_side_stats_obfuscation()
+
+
+def _configure_otlp(
+    builder: "native.TraceExporterBuilder",
+    otlp_endpoint: Optional[str],
+    otlp_metrics_endpoint: Optional[str],
+) -> None:
+    if otlp_metrics_endpoint is not None:
+        tracer_tags = [
+            f"{key}:{value}"
+            for key, value in sorted(config.tags.items())
+            if key.lower() not in _OTLP_TRACER_TAG_RESERVED_KEYS and value
+        ]
+        if tracer_tags:
+            builder.set_tracer_tags(tracer_tags)
+    if otlp_endpoint is not None:
+        builder.set_otlp_endpoint(otlp_endpoint)
+        builder.set_otlp_protocol(otel_config.exporter.TRACES_PROTOCOL)
+        otlp_headers = _parse_otlp_headers(otel_config.exporter.TRACES_HEADERS)
+        if otlp_headers:
+            builder.set_otlp_headers(otlp_headers)
+        builder.set_connection_timeout(otel_config.exporter.TRACES_TIMEOUT)
+    if otlp_metrics_endpoint is not None:
+        builder.set_otlp_metrics_endpoint(otlp_metrics_endpoint)
+        metrics_headers = _parse_otlp_headers(otel_config.exporter.METRICS_HEADERS)
+        if metrics_headers:
+            builder.set_otlp_metrics_headers(metrics_headers)
+        builder.set_connection_timeout(otel_config.exporter.METRICS_TIMEOUT)
+    # OTel-semantics mode: emit only OpenTelemetry attributes, omitting Datadog-specific dd.*
+    # attributes on the exported metric.
+    if config._otel_trace_semantics_enabled and (otlp_endpoint is not None or otlp_metrics_endpoint is not None):
+        builder.enable_otel_trace_semantics()
+
+
+def _configure_telemetry(builder: "native.TraceExporterBuilder", telemetry_shared_worker_active: bool) -> None:
+    # TODO (APMSP-2204): Enable telemetry for all platforms, currently only enabled for Linux.
+    # Skipped when the caller already has a shared telemetry worker to hand the exporter after
+    # build; enabling here too would register the exporter with a second, unshared worker.
+    if config._telemetry_enabled and not telemetry_shared_worker_active and sys.platform.startswith("linux"):
+        heartbeat_ms = int(
+            config._telemetry_heartbeat_interval * 1000
+        )  # Convert DD_TELEMETRY_HEARTBEAT_INTERVAL to milliseconds
+        builder.enable_telemetry(heartbeat_ms, config._debug_mode)
+    if config._health_metrics_enabled:
+        builder.enable_health_metrics()
+
+
+def _string_attributes(attributes: Optional[dict[str, str]]) -> dict[str, str]:
+    """Keep only the string pairs, which are all an OTLP resource can carry."""
+    return {key: value for key, value in (attributes or {}).items() if isinstance(key, str) and isinstance(value, str)}
+
+
+def _build_exporter_builder(
+    *,
+    intake_url: str,
+    api_version: str,
+    test_session_token: Optional[str],
+    compute_stats_enabled: bool,
+    stats_opt_out: Optional[bool],
+    client_side_stats_obfuscation: bool,
+    otlp_endpoint: Optional[str],
+    otlp_metrics_endpoint: Optional[str],
+    api_key: Optional[str] = None,
+    telemetry_shared_worker_active: bool = False,
+    agentless_stats_endpoint: Optional[str] = None,
+) -> "native.TraceExporterBuilder":
+    """Configure a trace exporter from the tracer's settings, up to but not including the build.
+
+    NativeWriter and NativeTraceBuffer share every exporter setting and differ only in what they do
+    with the finished builder, so both come through here. A setting applied to one writer and not the
+    other changes behaviour the moment `_DD_TRACE_NATIVE_BUFFER_ENABLED` goes on.
+    """
+    builder = _new_identified_builder(test_session_token)
+    _configure_transport(builder, intake_url, api_key, agentless_stats_endpoint)
+    _configure_stats(
+        builder,
+        compute_stats_enabled,
+        stats_opt_out,
+        client_side_stats_obfuscation,
+        otlp_metrics_enabled=otlp_metrics_endpoint is not None,
+    )
+    builder.set_input_format(api_version).set_output_format(api_version)
+    _configure_otlp(builder, otlp_endpoint, otlp_metrics_endpoint)
+    _configure_telemetry(builder, telemetry_shared_worker_active)
     return builder
 
 
@@ -846,6 +973,7 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         otlp_metrics_endpoint: Optional[str] = None,
         api_key: Optional[str] = None,
         agentless_stats_endpoint: Optional[str] = None,
+        resource_attributes: Optional[dict[str, str]] = None,
     ) -> None:
         if processing_interval is None:
             processing_interval = config._trace_writer_interval_seconds
@@ -855,14 +983,7 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             raise ValueError("Max payload size must be positive")
 
         self._api_version = _resolve_api_version(api_version)
-
-        # DEV: https://github.com/DataDog/dd-trace-py/issues/4829
-        if sys.platform.startswith("win") or sys.platform.startswith("cygwin"):
-            if self._api_version == "v0.5":
-                raise RuntimeError(
-                    "There is a known compatibility issue with v0.5 API and Windows, "
-                    "please see https://github.com/DataDog/dd-trace-py/issues/4829 for more details."
-                )
+        _reject_v05_on_windows(self._api_version)
 
         buffer_size = buffer_size or config._trace_writer_buffer_size
         max_payload_size = max_payload_size or config._trace_writer_payload_size
@@ -881,6 +1002,8 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         super().__init__(interval=processing_interval, autorestart=False)
         self.intake_url = intake_url
         self._otlp_endpoint = otlp_endpoint
+        # Keep a copy so in-place tracer tag updates remain detectable.
+        self._resource_attributes = _string_attributes(resource_attributes)
         self._otlp_metrics_endpoint = otlp_metrics_endpoint
         self._api_key = api_key
         self._agentless_stats_endpoint = agentless_stats_endpoint
@@ -902,15 +1025,52 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         self._writer_lock = forksafe.RLock() if in_aws_lambda_microvm() else None
         self._accepting_writes = True
         self._exporter_dropped = False
+        # A fork child leaves the exporter it inherits to the parent, see recreate().
+        self._pid = os.getpid()
         self._owner_pid = os.getpid()
 
         # Native exporter methods require exclusive access because PyO3 rejects
         # overlapping mutable borrows.
         self._exporter_lock = forksafe.RLock()
-        # MicroVM stop must close publication without waiting on an exporter send or build.
-        self._exporter_lifecycle_lock = forksafe.RLock() if self._writer_lock is not None else self._exporter_lock
+        # Stop must close publication without waiting on an exporter send or build. Only writers
+        # whose stop closes it (see _begin_shutdown) need a lock of their own.
+        self._exporter_lifecycle_lock = (
+            forksafe.RLock() if self._writer_lock is not None or self._sync_mode else self._exporter_lock
+        )
         self._exporter_stopping = False
-        self._exporter = self._create_exporter()
+        # Native workers must not be rebuilt while the child fork hooks run: process managers like
+        # Celery close inherited file descriptors after the hooks return. A writer built in a child
+        # hook builds its exporter on its first flush instead, see _ensure_exporter.
+        self._exporter: Optional[native.TraceExporter] = None if forksafe.in_child_hook() else self._create_exporter()
+
+    def _ensure_exporter(self) -> bool:
+        """Build the exporter of a writer built in a child fork hook. Return whether it can send."""
+        if self._exporter is not None:
+            return True
+        if forksafe.in_child_hook():
+            return False
+        # Built outside the exporter lock, as in _downgrade(): _create_exporter() can take the
+        # telemetry enable lock, whose holder notifies _on_telemetry_worker_changed(), which takes
+        # the exporter lock.
+        try:
+            new_exporter = self._create_exporter()
+        except BaseException as e:
+            if not (isinstance(e, Exception) or is_panic_exception(e)):
+                raise
+            # Keep the payloads, and the writer thread: the next flush tries again.
+            _safelog(log.warning, "failed to build the trace exporter, retrying on the next flush", exc_info=True)
+            return False
+        with self._exporter_lock, self._exporter_lifecycle_lock:
+            # A build that finishes after stop() or a refresh must not install an exporter.
+            installed = self._exporter is None and not self._discarded_by_refresh and not self._exporter_stopping
+            if installed:
+                self._exporter = new_exporter
+        if not installed:
+            if self._discarded_by_refresh:
+                new_exporter.drop()
+            else:
+                self._shutdown_exporter(new_exporter)
+        return self._exporter is not None
 
     def __del__(self) -> None:
         # WorkerHandle must be explicitly stopped; dropping the native exporter leaves its
@@ -930,28 +1090,14 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         except Exception:  # nosec B110 - destructors must not raise
             pass
 
-    @staticmethod
-    def _parse_otlp_headers(raw: str) -> list:
-        """Parse OTEL_EXPORTER_OTLP_*_HEADERS into key-value pairs.
-
-        TODO: This parsing will move into libdatadog once header handling is supported natively.
-        The current split-on-comma approach does not handle percent-encoded commas (%2C) in header
-        values per the OTEL spec; that edge case will be handled correctly on the libdatadog side.
-        """
-        if not raw:
-            return []
-        headers = []
-        for item in raw.split(","):
-            key, sep, value = item.partition("=")
-            key = key.strip().lower()
-            if sep and key:
-                # gRPC metadata keys must be lowercase; HTTP header names are case-insensitive.
-                headers.append((key, value.strip()))
-        return headers
-
     @property
     def agentless(self) -> bool:
         return self._api_key is not None
+
+    @property
+    def otlp_endpoint(self) -> Optional[str]:
+        """The endpoint traces are exported to over OTLP, or None when they use the Datadog protocol."""
+        return self._otlp_endpoint
 
     @property
     def _discarded_by_refresh(self) -> bool:
@@ -959,41 +1105,6 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         return self._writer_lock is not None and not self._accepting_writes
 
     def _create_exporter(self) -> native.TraceExporter:
-        builder = _build_base_exporter_builder(
-            self.intake_url,
-            self._test_session_token,
-            self._compute_stats_enabled,
-            self._stats_opt_out,
-            self._otlp_metrics_endpoint is not None,
-            self._api_key,
-            self._agentless_stats_endpoint,
-        )
-        builder.set_input_format(self._api_version).set_output_format(self._api_version)
-        if self._otlp_endpoint is not None:
-            builder.set_otlp_endpoint(self._otlp_endpoint)
-            builder.set_otlp_protocol(otel_config.exporter.TRACES_PROTOCOL)
-            otlp_headers = self._parse_otlp_headers(otel_config.exporter.TRACES_HEADERS)
-            if otlp_headers:
-                builder.set_otlp_headers(otlp_headers)
-            builder.set_connection_timeout(otel_config.exporter.TRACES_TIMEOUT)
-        if self._otlp_metrics_endpoint is not None:
-            builder.set_otlp_metrics_endpoint(self._otlp_metrics_endpoint)
-            metrics_headers = self._parse_otlp_headers(otel_config.exporter.METRICS_HEADERS)
-            if metrics_headers:
-                builder.set_otlp_metrics_headers(metrics_headers)
-            builder.set_connection_timeout(otel_config.exporter.METRICS_TIMEOUT)
-        # OTel-semantics mode: emit only OpenTelemetry attributes, omitting Datadog-specific dd.*
-        # attributes on the exported metric.
-        if config._otel_trace_semantics_enabled and (
-            self._otlp_endpoint is not None or self._otlp_metrics_endpoint is not None
-        ):
-            builder.enable_otel_trace_semantics()
-        if p_tags := process_tags.process_tags:
-            builder.set_process_tags(p_tags)
-
-        if self._client_side_stats_obfuscation:
-            builder.enable_client_side_stats_obfuscation()
-
         from ddtrace.internal.telemetry import telemetry_writer
 
         shared_worker = None
@@ -1001,25 +1112,35 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             # Have a single telemetry client / lifecycle - by sharing it with trace exporter.
             # The telemetry client is guaranteed to be ready by the time this is called.
             shared_worker = telemetry_writer._get_shared_worker()
-            # TODO (APMSP-2204): Enable telemetry for all platforms, currently only enabled for Linux.
-            if shared_worker is None and sys.platform.startswith("linux"):
-                heartbeat_ms = int(
-                    config._telemetry_heartbeat_interval * 1000
-                )  # Convert DD_TELEMETRY_HEARTBEAT_INTERVAL to milliseconds
-                builder.enable_telemetry(heartbeat_ms, config._debug_mode)
-        if config._health_metrics_enabled:
-            builder.enable_health_metrics()
+
+        builder = _build_exporter_builder(
+            intake_url=self.intake_url,
+            api_version=self._api_version,
+            test_session_token=self._test_session_token,
+            compute_stats_enabled=self._compute_stats_enabled,
+            stats_opt_out=self._stats_opt_out,
+            client_side_stats_obfuscation=self._client_side_stats_obfuscation,
+            otlp_endpoint=self._otlp_endpoint,
+            otlp_metrics_endpoint=self._otlp_metrics_endpoint,
+            api_key=self._api_key,
+            telemetry_shared_worker_active=shared_worker is not None,
+            agentless_stats_endpoint=self._agentless_stats_endpoint,
+        )
         exporter = builder.build(get_native_runtime())
         if shared_worker is not None:
             exporter.set_telemetry_handle(shared_worker)
             telemetry_writer._subscribe_worker_changes(self._on_telemetry_worker_changed)
         return exporter
 
+    def _set_resource_attributes(self, attributes: dict[str, str]) -> None:
+        self._resource_attributes = _string_attributes(attributes)
+
     def _on_telemetry_worker_changed(self, worker: "Optional[native.TelemetryWorker]") -> None:
         """Follow the telemetry writer onto a rebuilt worker (or off a stopped one)."""
         try:
             with self._exporter_lock:
-                self._exporter.set_telemetry_handle(worker)
+                if (exporter := self._exporter) is not None:
+                    exporter.set_telemetry_handle(worker)
         except Exception:
             log.debug("Failed to re-point the trace exporter at the telemetry worker", exc_info=True)
 
@@ -1045,12 +1166,16 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         self._test_session_token = token
         if compute_stats_enabled is not None:
             self._compute_stats_enabled = compute_stats_enabled
-        old_exporter = self._exporter
-        self._exporter = self._create_exporter()
-        self._shutdown_exporter(old_exporter)
+        new_exporter = self._create_exporter()
+        with self._exporter_lock:
+            old_exporter, self._exporter = self._exporter, new_exporter
+        if old_exporter is not None:
+            self._shutdown_exporter(old_exporter)
 
     def _begin_shutdown(self) -> None:
-        if self._writer_lock is not None:
+        # An async writer still builds a deferred exporter for its final flush. A sync writer has
+        # sent everything on write, and must not build one after shutdown, e.g. on a later flush.
+        if self._writer_lock is not None or self._sync_mode:
             with self._exporter_lifecycle_lock:
                 self._exporter_stopping = True
 
@@ -1063,21 +1188,23 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         """Tear down the native exporter without going through ``stop()``."""
         self._begin_shutdown()
         if self._writer_lock is None:
-            self._shutdown_exporter(self._exporter, timeout)
+            if (exporter := self._exporter) is not None:
+                self._shutdown_exporter(exporter, timeout)
             return
         with self._exporter_lock:
             if self._discarded_by_refresh:
                 self._drop_exporter()
-            else:
+            elif (exporter := self._exporter) is not None:
                 # Refresh can close the gate after this check. Current libdatadog cannot
                 # cancel native shutdown, so a racing shutdown may still flush old stats.
-                self._shutdown_exporter(self._exporter, timeout)
+                self._shutdown_exporter(exporter, timeout)
 
     def _drop_exporter(self) -> None:
         with self._exporter_lock:
             # The refresh, the finishing sender, and on_shutdown() may all get here; only one drops.
             if not self._exporter_dropped:
-                self._exporter.drop()
+                if (exporter := self._exporter) is not None:
+                    exporter.drop()
                 self._exporter_dropped = True
 
     def _try_drop_exporter(self) -> None:
@@ -1102,9 +1229,11 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             # Stop the writer to ensure it is not running while we reconfigure it.
             self.stop()
         except ServiceStatusError:
-            # Writers like AgentWriter may not start until the first trace is encoded.
-            # Stopping them before that will raise a ServiceStatusError.
-            if not exporter_dropped and not self._discarded_by_refresh:
+            # A writer that was never started, e.g. in sync mode or one that was not
+            # created by create_trace_writer, raises a ServiceStatusError when stopped.
+            # A fork child skips the shutdown, which would send the stats of the parent
+            # again, from its fork hook.
+            if not exporter_dropped and not self._discarded_by_refresh and os.getpid() == self._pid:
                 self.shutdown_exporter()
 
         return self._recreate(appsec_enabled, llmobs_enabled, compute_stats_enabled, stats_opt_out)
@@ -1129,7 +1258,7 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             otlp_metrics_endpoint = _drop_conflicting_otlp_metrics_endpoint(
                 agentless_stats_endpoint, otlp_metrics_endpoint
             )
-        return self.__class__(
+        replacement = self.__class__(
             intake_url=self.intake_url,
             processing_interval=self._interval,
             compute_stats_enabled=(
@@ -1149,7 +1278,10 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             otlp_metrics_endpoint=otlp_metrics_endpoint,
             api_key=self._api_key,
             agentless_stats_endpoint=agentless_stats_endpoint,
+            resource_attributes=self._resource_attributes,
         )
+        start_writer(replacement)
+        return replacement
 
     def _downgrade(self, status, client):
         if self._discarded_by_refresh:
@@ -1182,7 +1314,9 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
                 # race shutdown. Always drop here; a flushing shutdown could outlive the refresh.
                 # Without a refresh this leaves the old exporter's native workers running (see the
                 # MicroVM known gap); a writer downgrades at most once, so at most one set leaks.
-                if self._writer_lock is not None:
+                if old_exporter is None:
+                    pass
+                elif self._writer_lock is not None:
                     old_exporter.drop()
                 else:
                     self._shutdown_exporter(old_exporter)
@@ -1248,9 +1382,11 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             with self._exporter_lock:
                 # drop_buffered_traces() closes the gate before taking this lock, so no send
                 # starts after a refresh and none reaches a dropped exporter.
-                if self._discarded_by_refresh:
+                if self._discarded_by_refresh or (exporter := self._exporter) is None:
                     return
-                response_body = self._exporter.send(payload)
+                if self._otlp_endpoint is not None:
+                    exporter.set_otlp_resource_attributes(self._resource_attributes)
+                response_body = exporter.send(payload)
         except native.RequestError as e:
             try:
                 # Request errors are formatted as "Error code: {code}, Response: {response}"
@@ -1331,15 +1467,6 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         if spans is None:
             return
 
-        if self._sync_mode is False:
-            # Start the Writer on first write.
-            try:
-                if self.status != service.ServiceStatus.RUNNING:
-                    self.start()
-
-            except service.ServiceStatusError:
-                _safelog(log.warning, "failed to start writer service")
-
         self._metrics_dist("writer.accepted.traces")
         self._metrics["accepted_traces"] += 1
         self._set_keep_rate(spans)
@@ -1379,6 +1506,9 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         # Not under the writer lock: span finishes take it under the span aggregator lock, so it
         # must not be held across send() retries. _send_payload() rechecks the gate atomically.
         if self._discarded_by_refresh:
+            return
+        if not self._ensure_exporter():
+            # Keep the payloads until the exporter can be built, after the child fork hooks.
             return
         try:
             for client in self._clients:
@@ -1470,6 +1600,507 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             self.shutdown_exporter()
 
 
+class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
+    """Trace writer backed by libdatadog's own bounded trace buffer.
+
+    Opt in with _DD_TRACE_NATIVE_BUFFER_ENABLED. Where NativeWriter buffers spans and drives
+    flushing from a Python periodic thread, this writer hands both to libdatadog: the native buffer
+    owns the byte bounds, the flush cadence and the drop policy, and a libdatadog worker performs the
+    send. There is no periodic thread and no Python-side flush scheduling.
+
+    This class owns configuration and lifecycle only. Every span goes straight through to the native
+    buffer. The one exception is `_dd.tracer_kr`: the backend needs it on the wire, and libdatadog
+    does not stamp it. This writer counts accepted and dropped traces itself and computes the keep
+    rate the same way as NativeWriter.
+
+    The flag reaches this writer through the agent path of create_trace_writer only. An agentless
+    or log-writer configuration returns before that branch, so the flag is inert there and the tracer
+    keeps its usual writer.
+    """
+
+    def __init__(
+        self,
+        intake_url: str,
+        compute_stats_enabled: bool = False,
+        client_side_stats_obfuscation: bool = False,
+        sync_mode: bool = False,
+        api_version: Optional[str] = None,
+        response_callback: Optional[Callable[[AgentResponse], None]] = None,
+        test_session_token: Optional[str] = None,
+        stats_opt_out: Optional[bool] = False,
+        otlp_endpoint: Optional[str] = None,
+        otlp_metrics_endpoint: Optional[str] = None,
+        resource_attributes: Optional[dict[str, str]] = None,
+    ) -> None:
+        self.intake_url = intake_url
+        self._api_version = _resolve_api_version(api_version)
+        if self._api_version not in WRITER_CLIENTS:
+            # libdatadog's set_input_format raises on an unsupported version, which aborts tracer init.
+            supported = sorted(WRITER_CLIENTS.keys())
+            log.warning(
+                "Unsupported api version: '%s'. The supported versions are: %r",
+                self._api_version,
+                ", ".join(supported),
+            )
+            # v0.5 does not work on Windows, so the fallback must not pick it there.
+            on_windows = sys.platform.startswith("win") or sys.platform.startswith("cygwin")
+            self._api_version = "v0.4" if on_windows else supported[-1]
+        _reject_v05_on_windows(self._api_version)
+        self._compute_stats_enabled = compute_stats_enabled
+        self._client_side_stats_obfuscation = client_side_stats_obfuscation
+        self._response_cb = response_callback
+        self._test_session_token = _resolve_test_session_token(test_session_token)
+        self._stats_opt_out = stats_opt_out
+        self._otlp_endpoint = otlp_endpoint
+        self._otlp_metrics_endpoint = otlp_metrics_endpoint
+        # Keep a copy so in-place tracer tag updates remain detectable.
+        self._resource_attributes = _string_attributes(resource_attributes)
+        # In sync mode every write blocks until libdatadog has exported the batch. Serverless hosts
+        # freeze or kill the process between requests, so a trace left buffered there is lost.
+        self._sync_mode = sync_mode
+        # A forked child inherits a buffer whose worker libdatadog has already dropped. Comparing pids
+        # is what tells the child apart from a reconfiguration of this process.
+        self._pid = os.getpid()
+        self._stopped = False
+        self._drop_sma = SimpleMovingAverage(DEFAULT_SMA_WINDOW)
+        self._accepted_traces = 0
+        self._dropped_traces = 0
+        # write() increments the trace counters while a keep rate update reads and resets them. An
+        # unguarded increment that straddles the reset counts a whole bucket twice.
+        self._trace_counts_lock = forksafe.Lock()
+        self._drop_rate_updated_at = time.monotonic()
+        # Application threads update the keep rate from write(). Overlapping updates corrupt the
+        # moving average, and a blocking lock would stall span.finish().
+        self._drop_rate_lock = forksafe.Lock()
+        # Guards _buffer against the telemetry writer, which re-points the buffer from its own thread.
+        # The lock must not cover _create_buffer: the telemetry writer calls back while it holds its
+        # own enable lock, and _create_buffer takes that lock.
+        self._buffer_lock = forksafe.Lock()
+        # The MicroVM identity refresh closes the writer it replaces. Only MicroVM writers need the
+        # lock that makes the close wait for an in-flight write.
+        self._writer_lock = forksafe.RLock() if in_aws_lambda_microvm() else None
+        self._accepting_writes = True
+        self._successor: Optional[NativeTraceBuffer] = None
+        self._telemetry_worker: Optional[native.TelemetryWorker] = None
+        self._telemetry_worker_changed = False
+        # Serializes building the buffer on first use, so that two threads cannot both build one.
+        # Reentrant because stop() also takes it, and a signal handler that shuts the tracer down
+        # can run stop() on the thread that is building the buffer.
+        self._buffer_build_lock = forksafe.RLock()
+        self._building_buffer = False
+        self._buffer_value: Optional[native.TraceBuffer] = None
+        # Native workers must not be rebuilt while the child fork hooks run: process managers like
+        # Celery close inherited file descriptors after the hooks return. A writer built in a child
+        # hook builds its buffer on first use instead, see _buffer.
+        if not forksafe.in_child_hook():
+            self._install_buffer()
+
+    @property
+    def _buffer(self) -> "native.TraceBuffer":
+        if (buffer := self._usable_buffer()) is None:
+            raise RuntimeError("the native trace buffer is not available")
+        return buffer
+
+    @_buffer.setter
+    def _buffer(self, buffer: "native.TraceBuffer") -> None:
+        self._buffer_value = buffer
+
+    def _usable_buffer(self) -> "Optional[native.TraceBuffer]":
+        """Return the buffer, building it if this writer was built in a child fork hook.
+
+        Return None while the child fork hooks run, once the writer is stopped without a buffer, and
+        when the build fails, which the next call retries.
+        """
+        if (buffer := self._buffer_value) is not None:
+            return buffer
+        if forksafe.in_child_hook():
+            return None
+        with self._buffer_build_lock:
+            # stop() sets the flag under this lock, so a buffer is never built after it.
+            if self._buffer_value is None and not self._stopped:
+                self._building_buffer = True
+                try:
+                    self._install_buffer()
+                except BaseException as e:
+                    if not (isinstance(e, Exception) or is_panic_exception(e)):
+                        raise
+                    # The callers are span finishes and flushes, which must not fail on this.
+                    _safelog(
+                        log.warning, "failed to build the native trace buffer, retrying on next use", exc_info=True
+                    )
+                finally:
+                    self._building_buffer = False
+                if self._stopped and (buffer := self._buffer_value) is not None:
+                    # stop() ran on this thread, from a signal handler, during the build. It left
+                    # the shutdown of the buffer to this call.
+                    self._buffer_value = None
+                    self._discard_buffer(buffer)
+            return self._buffer_value
+
+    def _create_buffer(self) -> "native.TraceBuffer":
+        shared_worker = telemetry_writer._get_shared_worker() if config._telemetry_enabled else None
+        builder = _build_exporter_builder(
+            intake_url=self.intake_url,
+            api_version=self._api_version,
+            test_session_token=self._test_session_token,
+            compute_stats_enabled=self._compute_stats_enabled,
+            stats_opt_out=self._stats_opt_out,
+            client_side_stats_obfuscation=self._client_side_stats_obfuscation,
+            otlp_endpoint=self._otlp_endpoint,
+            otlp_metrics_endpoint=self._otlp_metrics_endpoint,
+            telemetry_shared_worker_active=shared_worker is not None,
+        )
+        interval = config._trace_writer_interval_seconds
+        timeout = agent_config.trace_agent_timeout_seconds
+        buffer = native.TraceBuffer(
+            builder,
+            get_native_runtime(),
+            max_buffered_bytes=config._trace_writer_buffer_size,
+            flush_threshold_bytes=config._trace_writer_payload_size,
+            # A non-positive setting cannot convert to a native duration. None keeps libdatadog's
+            # default interval.
+            max_flush_interval_ns=int(interval * 1e9) if interval > 0 else None,
+            synchronous_export=self._sync_mode,
+            # Bound the blocking write by the agent timeout, so a stalled agent cannot hang a request
+            # forever. Without a timeout libdatadog waits indefinitely.
+            # A zero timeout reports every synchronous write as TimedOut.
+            synchronous_export_timeout_ns=int((timeout if timeout > 0 else DEFAULT_TIMEOUT) * 1e9),
+        )
+        if self._otlp_endpoint is not None:
+            buffer.set_otlp_resource_attributes(self._resource_attributes)
+        if shared_worker is not None:
+            buffer.set_telemetry_handle(shared_worker)
+            telemetry_writer._subscribe_worker_changes(self._on_telemetry_worker_changed)
+        return buffer
+
+    def _set_resource_attributes(self, attributes: dict[str, str]) -> None:
+        self._resource_attributes = _string_attributes(attributes)
+        # A buffer built later gets the attributes in _create_buffer.
+        if self._otlp_endpoint is not None and (buffer := self._buffer_value) is not None:
+            buffer.set_otlp_resource_attributes(self._resource_attributes)
+
+    def __del__(self) -> None:
+        # Dropping the native buffer leaves its workers registered on the process-wide runtime.
+        try:
+            buffer = getattr(self, "_buffer_value", None)
+            if buffer is not None:
+                self._discard_buffer(buffer)
+        except Exception:  # nosec B110 - destructors must not raise
+            pass
+
+    def _install_buffer(self) -> "Optional[native.TraceBuffer]":
+        """Build a buffer and make it the current one. Return the buffer it replaces."""
+        buffer = self._create_buffer()
+        with self._buffer_lock:
+            old_buffer = self._buffer_value
+            self._buffer_value = buffer
+            # A worker change during _create_buffer reached the old buffer only.
+            if self._telemetry_worker_changed:
+                buffer.set_telemetry_handle(self._telemetry_worker)
+        return old_buffer
+
+    def _on_telemetry_worker_changed(self, worker: "Optional[native.TelemetryWorker]") -> None:
+        """Follow the telemetry writer onto a rebuilt worker (or off a stopped one)."""
+        with self._buffer_lock:
+            self._telemetry_worker = worker
+            self._telemetry_worker_changed = True
+            # The first _create_buffer subscribes before __init__ sets the buffer.
+            buffer = getattr(self, "_buffer_value", None)
+            if buffer is None:
+                return
+            try:
+                buffer.set_telemetry_handle(worker)
+            except Exception:
+                log.debug("Failed to re-point the native trace buffer at the telemetry worker", exc_info=True)
+
+    def _deliver_agent_response(self) -> None:
+        """Hand the last agent response to the sampler, if one arrived.
+
+        The native response handler runs on a libdatadog worker thread and must not touch Python, so
+        it parks the response body instead of calling back. Collect it here, on a Python thread.
+
+        Only write() and flush_queue() call this method. If the export ends before the call returns,
+        the sampler gets the new rates in that call. Otherwise, the sampler gets them on the next call.
+        SpanAggregator samples a trace before it calls write(), so the first trace after an update
+        still uses the old rates. A process that sends no traces keeps its old rates.
+        """
+        if self._response_cb is None or (buffer := self._buffer_value) is None:
+            return
+        body = buffer.take_agent_response()
+        if not body:
+            return
+        try:
+            raw_resp = Response(body=body).get_json()
+            if raw_resp and "rate_by_service" in raw_resp:
+                self._response_cb(AgentResponse(rate_by_service=raw_resp["rate_by_service"]))
+        except Exception:
+            # The body comes from the agent, and write() reaches this from span.finish(). A 2xx body of
+            # an unexpected shape must not raise into application code: a scalar fails the membership
+            # test, and a rate_by_service that is not a mapping fails inside the callback.
+            _safelog(log.warning, "failed to hand the agent response to the sampler", exc_info=True)
+
+    def drop_buffered_traces(self) -> None:
+        # Only MicroVM writers are replaced by an identity refresh, so elsewhere there is nothing to close.
+        writer_lock = self._writer_lock
+        if writer_lock is None:
+            return
+        # Taking the lock waits for an in-flight write, which the refresh would otherwise race
+        # when it shuts the buffer down.
+        with writer_lock:
+            self._accepting_writes = False
+            # The refresh discards this writer's traces without sending them. Closing the gate does
+            # not reach the buffer, whose worker would still export its queue and whose shutdown
+            # would flush it.
+            if (buffer := self._buffer_value) is None:
+                return
+            try:
+                buffer.discard(3_000_000_000)
+            except Exception:
+                _safelog(log.warning, "failed to discard the native trace buffer", exc_info=True)
+
+    def write(self, spans: Optional[Sequence[SpanData]] = None) -> None:
+        writer_lock = self._writer_lock
+        if writer_lock is None:
+            self._write_unlocked(spans)
+            return
+        # Hold the lock for the whole write: in sync mode it blocks on the export, and the refresh
+        # shuts the buffer down right after it closes this writer.
+        with writer_lock:
+            if not self._accepting_writes:
+                return
+            self._write_unlocked(spans)
+
+    def _write_unlocked(self, spans: Optional[Sequence[SpanData]] = None) -> None:
+        if not spans:
+            return
+        if self._usable_buffer() is None:
+            # A trace finished while the child fork hooks run, or after the writer stopped before
+            # it built its buffer, cannot reach a buffer.
+            _safelog(log.debug, "dropping a trace that finished without a native trace buffer")
+            return
+        # This writer has no periodic thread. Each write() adds the buckets that the periodic flush of
+        # NativeWriter adds, so the keep rate of both writers moves at the same pace.
+        if self._sync_mode or time.monotonic() - self._drop_rate_updated_at >= config._trace_writer_interval_seconds:
+            self._set_drop_rate(only_if_due=True)
+        # `_dd.tracer_kr` is wire data, not a health metric: the backend scales its dropped-trace
+        # estimate by it.
+        spans[0]._set_attribute(_KEEP_SPANS_RATE_KEY, 1.0 - self._drop_sma.get())
+        if self._otlp_endpoint is not None:
+            NativeWriter._set_otlp_trace_context(spans)
+
+        # Origin lives on the Context, not on the individual spans, so read it here and let the native
+        # side stamp `_dd.origin` on each span as it builds the wire form. `context` is a Span
+        # property, not part of the SpanData base this method is typed against.
+        ctx = getattr(spans[0], "context", None)
+        # write() reports a reason instead of raising, because it runs inside span.finish().
+        dd_origin = ctx.dd_origin if ctx is not None else None
+        buffer = self._buffer
+        reason = buffer.write(spans, dd_origin)
+        if reason is not None and reason.startswith("AlreadyClosed"):
+            successor = self._successor
+            if successor is not None:
+                # recreate() closed this writer's buffer, and the caller has not installed the
+                # replacement yet. The replacement takes the trace and does its own accounting.
+                successor.write(spans)
+                return
+            if buffer is not self._buffer:
+                # A rebuild closed the buffer that this write held. The new buffer takes the trace.
+                reason = self._buffer.write(spans, dd_origin)
+        # libdatadog also counts dropped spans, but NativeWriter counts traces. A keep rate in
+        # spans would weight a large trace above a small one.
+        # TODO: Move drop accounting and `_dd.tracer_kr` tagging into the TraceBuffer of
+        # libdatadog. This writer sees every reason string, but it counts only BatchFull.
+        # NativeWriter also counts unreadable spans and encode failures.
+        dropped = reason is not None and reason.startswith("BatchFull")
+        with self._trace_counts_lock:
+            self._accepted_traces += 1
+            if dropped:
+                self._dropped_traces += 1
+        if reason:
+            self._log_write_reason(reason)
+        self._deliver_agent_response()
+
+    def _set_drop_rate(self, only_if_due: bool = False) -> None:
+        # When another thread holds the lock, skip the update. The holder adds a bucket at the same
+        # moment, so flush_queue() can skip too.
+        if not self._drop_rate_lock.acquire(blocking=False):
+            return
+        try:
+            now = time.monotonic()
+            interval = config._trace_writer_interval_seconds
+            # The caller checks the interval before it takes the lock. Another thread can complete an
+            # update between that check and the acquire, and a second update would add the bucket twice.
+            if only_if_due and not self._sync_mode and now - self._drop_rate_updated_at < interval:
+                return
+            with self._trace_counts_lock:
+                dropped, accepted = self._dropped_traces, self._accepted_traces
+                self._dropped_traces = 0
+                self._accepted_traces = 0
+            self._drop_sma.set(dropped, accepted)
+            if not self._sync_mode and interval > 0:
+                # The periodic thread of NativeWriter adds an empty bucket for each idle interval, which
+                # ages old drops out of the average. Add the buckets that this writer missed while idle.
+                idle_intervals = int((now - self._drop_rate_updated_at) // interval) - 1
+                for _ in range(min(idle_intervals, DEFAULT_SMA_WINDOW)):
+                    self._drop_sma.set(0, 0)
+            self._drop_rate_updated_at = now
+        finally:
+            self._drop_rate_lock.release()
+
+    def _log_write_reason(self, reason: str) -> None:
+        """Log why the buffer did not take every span, at a level that matches the loss.
+
+        The reason is libdatadog's own error, which the native layer renders as the Rust variant name.
+        """
+        if reason.startswith("TimedOut"):
+            # A synchronous write reports this when the export takes longer than the agent timeout.
+            # libdatadog queues the chunk before it waits, so the next flush still sends it and nothing
+            # is lost. Calling it dropped spans would send the reader hunting for data loss.
+            _safelog(log.warning, "native trace buffer timed out waiting for the export: %s", reason)
+        elif self._stopped:
+            # Spans keep finishing while the tracer tears down, and every write after the shutdown
+            # reports AlreadyClosed. One warning per trace would bury the shutdown itself.
+            _safelog(log.debug, "native trace buffer dropped spans after shutdown: %s", reason)
+        else:
+            _safelog(log.warning, "native trace buffer dropped spans: %s", reason)
+
+    def flush_queue(self, raise_exc: bool = False) -> None:
+        if (buffer := self._usable_buffer()) is None:
+            return
+        try:
+            buffer.flush(_flush_timeout_ns())
+        except Exception as exc:
+            if raise_exc:
+                raise
+            self._log_flush_failure(exc)
+        finally:
+            self._set_drop_rate()
+        self._deliver_agent_response()
+
+    def _log_flush_failure(self, exc: Exception) -> None:
+        """Log why a blocking flush did not confirm delivery, at a level that matches the reason.
+
+        Unlike _log_write_reason, a flush failure is never "dropped spans": the data stays queued
+        after a timeout, and a shutdown drain can still export it after AlreadyClosed.
+        """
+        reason = str(exc)
+        if self._stopped:
+            _safelog(log.debug, "native trace buffer flush failed after shutdown: %s", reason)
+        elif reason.startswith("TimedOut"):
+            _safelog(log.warning, "native trace buffer timed out waiting for the export: %s", reason)
+        else:
+            _safelog(log.error, "failed to flush the native trace buffer: %s", reason)
+
+    def stop(self, timeout: Optional[float] = None) -> None:
+        # The shutdown blocks on an export already in flight, so a caller that passes no timeout still
+        # gets a bound. atexit and SpanAggregator.shutdown both reach here.
+        timeout_ns = int(timeout * 1e9) if timeout is not None else 3_000_000_000
+        # Under the build lock, so that a buffer is either built before, and shut down here, or never.
+        with self._buffer_build_lock:
+            self._stopped = True
+            if self._building_buffer:
+                # Reentered from a signal handler on the building thread: waiting for the build
+                # would never return. The build shuts its buffer down when it resumes.
+                return
+            buffer = self._buffer_value
+        # A forked child that never rebuilt its writer still holds the buffer of the parent. See
+        # _discard_buffer for why that buffer must not shut down here.
+        if os.getpid() != self._pid or buffer is None:
+            return
+        try:
+            buffer.shutdown(timeout_ns)
+        except Exception:
+            # Raising here would skip the rest of the caller's teardown and leave libdatadog's
+            # workers running.
+            _safelog(log.warning, "failed to shut down the native trace buffer", exc_info=True)
+
+    def _discard_buffer(self, buffer: "native.TraceBuffer") -> None:
+        """Shut down a buffer this writer no longer uses.
+
+        libdatadog reclaims the buffer's worker on shutdown only, so a replaced buffer that is merely
+        dropped keeps its worker registered on the runtime until the process ends.
+
+        A forked child skips the shutdown. libdatadog already dropped the worker there, so the shutdown
+        would report AlreadyStopped, and the flush it starts first would re-send spans that belong to
+        the parent.
+        """
+        if os.getpid() != self._pid:
+            return
+        try:
+            buffer.shutdown(3_000_000_000)
+        except Exception:
+            _safelog(log.warning, "failed to shut down the replaced native trace buffer", exc_info=True)
+
+    def set_test_session_token(self, token: Optional[str], compute_stats_enabled: Optional[bool] = None) -> None:
+        """Rebuild on the new token, because the token is fixed when the exporter is built.
+
+        tests/utils.py calls this on the active writer for every snapshot test.
+        """
+        self._test_session_token = token
+        if compute_stats_enabled is not None:
+            self._compute_stats_enabled = compute_stats_enabled
+        old_buffer = self._install_buffer()
+        if old_buffer is not None:
+            self._discard_buffer(old_buffer)
+
+    def _recreate(
+        self,
+        appsec_enabled: Optional[bool] = None,
+        llmobs_enabled: Optional[bool] = None,
+        compute_stats_enabled: Optional[bool] = None,
+        stats_opt_out: Optional[bool] = None,
+    ) -> "NativeTraceBuffer":
+        """Return a replacement writer and leave this one's buffer open.
+
+        The caller finishes this writer later with flush_queue() and stop(), outside any lock that
+        span start and finish take.
+        """
+        api_version = "v0.4" if (appsec_enabled or llmobs_enabled) else self._api_version
+        replacement = self.__class__(
+            intake_url=self.intake_url,
+            compute_stats_enabled=(
+                self._compute_stats_enabled if compute_stats_enabled is None else compute_stats_enabled
+            ),
+            client_side_stats_obfuscation=self._client_side_stats_obfuscation,
+            sync_mode=self._sync_mode,
+            api_version=api_version,
+            response_callback=self._response_cb,
+            test_session_token=self._test_session_token,
+            stats_opt_out=self._stats_opt_out if stats_opt_out is None else stats_opt_out,
+            otlp_endpoint=self._otlp_endpoint,
+            otlp_metrics_endpoint=self._otlp_metrics_endpoint,
+            resource_attributes=self._resource_attributes,
+        )
+        # Build the replacement first: a failure there leaves this writer usable.
+        # The caller installs the replacement after this method returns. Spans that finish in
+        # that gap, or after this writer's buffer closes, still reach this writer, so it hands them
+        # to the replacement.
+        self._successor = replacement
+        return replacement
+
+    def recreate(
+        self,
+        appsec_enabled: Optional[bool] = None,
+        llmobs_enabled: Optional[bool] = None,
+        compute_stats_enabled: Optional[bool] = None,
+        stats_opt_out: Optional[bool] = None,
+    ) -> "NativeTraceBuffer":
+        """Return a replacement writer and shut this one's buffer down.
+
+        `tracer.configure()` reaches this method on every ASM remote-config update, on an LLM
+        Observability enable and from CI Visibility, so a buffer left running here leaks a worker per
+        call. Shutting it down also sends what it still holds, which is what the caller asks for
+        outside a fork.
+
+        A forked child reaches this method too, and there _discard_buffer skips the shutdown: the
+        inherited spans belong to the parent.
+        """
+        replacement = self._recreate(appsec_enabled, llmobs_enabled, compute_stats_enabled, stats_opt_out)
+        if (buffer := self._buffer_value) is not None:
+            self._discard_buffer(buffer)
+        return replacement
+
+
 def _use_log_writer() -> bool:
     """Returns whether the LogWriter should be used in the environment by
     default.
@@ -1540,9 +2171,43 @@ def _drop_conflicting_otlp_metrics_endpoint(
     return otlp_metrics_endpoint
 
 
+def start_writer(writer: TraceWriter) -> None:
+    """Start the background thread of a writer that is created for use.
+
+    Writers start when they are created for use, never on their first write: writes come
+    from application threads, which must not start ddtrace threads, as they might be holding
+    locks of their own, e.g. logging's while the application configures logging.
+    """
+    if not isinstance(writer, periodic.PeriodicService) or getattr(writer, "_sync_mode", False):
+        return
+    if writer.status == service.ServiceStatus.RUNNING:
+        return
+    if uwsgi.will_fork_without_fork_hooks():
+        # A worker forked while a thread of the master holds the GIL hangs. Each worker
+        # rebuilds and starts the writer from the fork hooks that uwsgi runs after the fork.
+        return
+    try:
+        writer.start()
+    except service.ServiceStatusError:
+        # Another thread started it after the status check.
+        pass
+
+
 def create_trace_writer(
     response_callback: Optional[Callable[[AgentResponse], None]] = None,
     agentless: bool = False,
+    resource_attributes: Optional[dict[str, str]] = None,
+) -> TraceWriter:
+    """Create the trace writer for the current configuration, with its background thread running."""
+    writer = _create_trace_writer(response_callback, agentless, resource_attributes)
+    start_writer(writer)
+    return writer
+
+
+def _create_trace_writer(
+    response_callback: Optional[Callable[[AgentResponse], None]],
+    agentless: bool,
+    resource_attributes: Optional[dict[str, str]],
 ) -> TraceWriter:
     if _use_log_writer():
         return LogWriter()
@@ -1575,9 +2240,23 @@ def create_trace_writer(
             # combined with agentless. OTLP trace metrics are permitted, and go to the intake.
             otlp_metrics_endpoint=otlp_metrics_endpoint,
             agentless_stats_endpoint=agentless_stats_endpoint,
+            resource_attributes=resource_attributes,
         )
 
     verify_url(agent_config.trace_agent_url)
+
+    if config._trace_native_buffer_enabled:
+        return NativeTraceBuffer(
+            intake_url=agent_config.trace_agent_url,
+            sync_mode=_use_sync_mode(),
+            compute_stats_enabled=config._trace_compute_stats,
+            client_side_stats_obfuscation=config._client_side_stats_obfuscation,
+            response_callback=response_callback,
+            stats_opt_out=standalone_config.apm_opt_out,
+            otlp_endpoint=otlp_endpoint,
+            otlp_metrics_endpoint=otlp_metrics_endpoint,
+            resource_attributes=resource_attributes,
+        )
 
     return NativeWriter(
         intake_url=agent_config.trace_agent_url,
@@ -1589,5 +2268,6 @@ def create_trace_writer(
         response_callback=response_callback,
         stats_opt_out=standalone_config.apm_opt_out,
         otlp_endpoint=otlp_endpoint,
+        resource_attributes=resource_attributes,
         otlp_metrics_endpoint=otlp_metrics_endpoint,
     )

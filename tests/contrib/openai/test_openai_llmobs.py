@@ -130,6 +130,30 @@ def _decision_io(span):
     return json.loads(input_messages[0]["content"]), json.loads(output) if output else None
 
 
+def _server_tool_output_messages(web_query, file_queries):
+    """Expected output for the hosted tool items in response_server_tool_usage[_stream].yaml."""
+
+    def hosted(name, item_type, arguments, result):
+        return {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"name": name, "arguments": arguments, "tool_id": mock.ANY, "type": item_type}],
+            "tool_results": [{"name": name, "result": safe_json(result), "tool_id": mock.ANY, "type": "tool_result"}],
+        }
+
+    return [
+        hosted(
+            "web_search",
+            "web_search_call",
+            {"type": "search", "query": web_query, "queries": [web_query]},
+            {"status": "completed"},
+        ),
+        {"role": "assistant", "content": mock.ANY},
+        hosted("file_search", "file_search_call", {"queries": file_queries}, {"status": "completed"}),
+        {"role": "assistant", "content": mock.ANY},
+    ]
+
+
 class TestLLMObsOpenaiV1:
     @mock.patch("openai._base_client.SyncAPIClient.post")
     def test_completion_proxy(self, mock_completions_post, openai, openai_llmobs, test_spans):
@@ -1579,7 +1603,7 @@ MUL: "*"
 
     def test_completion_error(self, openai, openai_llmobs, test_spans):
         """Ensure erroneous llmobs records are emitted for completion endpoints when configured."""
-        with pytest.raises(Exception):
+        with pytest.raises(Exception) as exc_info:
             with get_openai_vcr(subdirectory_name="v1").use_cassette("completion_error.yaml"):
                 model = "babbage-002"
                 client = openai.OpenAI()
@@ -1606,7 +1630,7 @@ MUL: "*"
             metrics={},
             error={
                 "type": "openai.AuthenticationError",
-                "message": "Error code: 401 - {'error': {'message': 'Incorrect API key provided: <not-a-r****key>. You can find your API key at https://platform.openai.com/account/api-keys.', 'type': 'invalid_request_error', 'param': None, 'code': 'invalid_api_key'}}",  # noqa: E501
+                "message": str(exc_info.value),
                 "stack": spans[0].get_tag("error.stack"),
             },
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.openai", "integration": "openai"},
@@ -1614,7 +1638,7 @@ MUL: "*"
 
     def test_chat_completion_error(self, openai, openai_llmobs, test_spans):
         """Ensure erroneous llmobs records are emitted for chat completion endpoints when configured."""
-        with pytest.raises(Exception):
+        with pytest.raises(Exception) as exc_info:
             with get_openai_vcr(subdirectory_name="v1").use_cassette("chat_completion_error.yaml"):
                 model = "gpt-3.5-turbo"
                 client = openai.OpenAI()
@@ -1636,7 +1660,7 @@ MUL: "*"
             metrics={},
             error={
                 "type": "openai.AuthenticationError",
-                "message": "Error code: 401 - {'error': {'message': 'Incorrect API key provided: <not-a-r****key>. You can find your API key at https://platform.openai.com/account/api-keys.', 'type': 'invalid_request_error', 'param': None, 'code': 'invalid_api_key'}}",  # noqa: E501
+                "message": str(exc_info.value),
                 "stack": spans[0].get_tag("error.stack"),
             },
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.openai", "integration": "openai"},
@@ -2724,7 +2748,7 @@ MUL: "*"
     )
     def test_response_error(self, openai, openai_llmobs, test_spans, snapshot_tracer):
         """Ensure erroneous llmobs records are emitted for response function call stream endpoints when configured."""
-        with pytest.raises(Exception):
+        with pytest.raises(Exception) as exc_info:
             with get_openai_vcr(subdirectory_name="v1").use_cassette("response_error.yaml"):
                 model = "gpt-4.1"
                 client = openai.OpenAI()
@@ -2744,7 +2768,7 @@ MUL: "*"
             metrics={},
             error={
                 "type": "openai.AuthenticationError",
-                "message": "Error code: 401 - {'error': {'message': 'Incorrect API key provided: <not-a-r****key>. You can find your API key at https://platform.openai.com/account/api-keys.', 'type': 'invalid_request_error', 'param': None, 'code': 'invalid_api_key'}}",  # noqa: E501
+                "message": str(exc_info.value),
                 "stack": spans[0].get_tag("error.stack"),
             },
             tags={"ml_app": "<ml-app-name>", "service": "tests.contrib.openai", "integration": "openai"},
@@ -3180,6 +3204,10 @@ MUL: "*"
             name="OpenAI.createResponse",
             model_provider="openai",
             metrics={"web_search_count": 1, "storage_search_count": 1},
+            output_messages=_server_tool_output_messages(
+                "latest released version of requests Python package PyPI",
+                ["holiday policy", "company holiday policy", "leave policy", "paid holidays", "vacation policy"],
+            ),
         )
 
     @pytest.mark.skipif(
@@ -3205,6 +3233,10 @@ MUL: "*"
             name="OpenAI.createResponse",
             model_provider="openai",
             metrics={"web_search_count": 1, "storage_search_count": 1},
+            output_messages=_server_tool_output_messages(
+                "latest released version of Python package requests on PyPI",
+                ["holiday policy", "company holiday policy", "paid holidays", "paid time off", "PTO"],
+            ),
         )
 
     @pytest.mark.skipif(
@@ -3774,12 +3806,10 @@ def test_shadow_tags_chat_completion_when_llmobs_disabled(tracer):
     """Verify shadow tags are set on OpenAI spans when LLMObs is disabled."""
     from unittest.mock import MagicMock
 
+    from ddtrace.contrib.internal.openai._constants import BASE_URL
     from ddtrace.llmobs._integrations.openai import OpenAIIntegration
 
-    mock_openai = MagicMock()
-    mock_openai.version.VERSION = "1.0.0"
-    integration = OpenAIIntegration(MagicMock(), mock_openai)
-    integration._client = MagicMock(_base_url="https://api.openai.com/v1")
+    integration = OpenAIIntegration(MagicMock())
 
     response = MagicMock()
     response.usage.prompt_tokens = 10
@@ -3787,6 +3817,8 @@ def test_shadow_tags_chat_completion_when_llmobs_disabled(tracer):
     response.usage.total_tokens = 15
 
     with tracer.trace("openai.request") as span:
+        # The base URL the openai integration records for each request.
+        span._set_ctx_item(BASE_URL, "https://api.openai.com/v1")
         span._set_attribute("openai.response.model", "gpt-4o-mini")
         integration._set_apm_shadow_tags(span, [], {}, response=response, operation="chat")
 
@@ -3803,12 +3835,10 @@ def test_shadow_tags_chat_completion_with_cache_tokens(tracer):
     """Verify cache-token shadow metrics propagate from openai usage to APM span."""
     from unittest.mock import MagicMock
 
+    from ddtrace.contrib.internal.openai._constants import BASE_URL
     from ddtrace.llmobs._integrations.openai import OpenAIIntegration
 
-    mock_openai = MagicMock()
-    mock_openai.version.VERSION = "1.0.0"
-    integration = OpenAIIntegration(MagicMock(), mock_openai)
-    integration._client = MagicMock(_base_url="https://api.openai.com/v1")
+    integration = OpenAIIntegration(MagicMock())
 
     response = MagicMock()
     response.usage.prompt_tokens = 50
@@ -3821,6 +3851,8 @@ def test_shadow_tags_chat_completion_with_cache_tokens(tracer):
     response.usage.input_tokens_details.cache_write_tokens = 34
 
     with tracer.trace("openai.request") as span:
+        # The base URL the openai integration records for each request.
+        span._set_ctx_item(BASE_URL, "https://api.openai.com/v1")
         span._set_attribute("openai.response.model", "gpt-4o-mini")
         integration._set_apm_shadow_tags(span, [], {}, response=response, operation="chat")
 

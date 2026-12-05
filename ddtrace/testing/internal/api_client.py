@@ -8,6 +8,7 @@ import typing as t
 import uuid
 
 from ddtrace.internal.coverage.util import is_file_level_coverage_enabled
+from ddtrace.internal.logger import logger_name
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils.time import StopWatch
 from ddtrace.testing.internal.constants import EMPTY_NAME
@@ -27,7 +28,7 @@ from ddtrace.testing.internal.test_data import TestRef
 from ddtrace.testing.internal.test_data import TestTag
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 _DEFAULT_KNOWN_TESTS_MAX_PAGES = 10000
 
@@ -96,7 +97,7 @@ class APIClient:
                         "env": self.env,
                         "repository_url": self.env_tags[GitTag.REPOSITORY_URL],
                         "sha": self.env_tags[GitTag.COMMIT_SHA],
-                        "branch": self.env_tags[GitTag.BRANCH],
+                        "branch": self.env_tags.get(GitTag.BRANCH) or self.env_tags.get(GitTag.TAG) or "",
                         "configurations": self.configurations,
                     },
                 }
@@ -256,9 +257,12 @@ class APIClient:
             if statuses is not None:
                 attributes["statuses"] = list(statuses)
             else:
-                commit_message = self.env_tags.get(GitTag.COMMIT_HEAD_MESSAGE) or self.env_tags[GitTag.COMMIT_MESSAGE]
+                commit_message = self.env_tags.get(GitTag.COMMIT_HEAD_MESSAGE) or self.env_tags.get(
+                    GitTag.COMMIT_MESSAGE
+                )
                 commit_sha = self.env_tags.get(GitTag.COMMIT_HEAD_SHA) or self.env_tags[GitTag.COMMIT_SHA]
-                attributes["commit_message"] = commit_message
+                if commit_message is not None:
+                    attributes["commit_message"] = commit_message
                 attributes["sha"] = commit_sha
 
             request_data: dict[str, t.Any] = {

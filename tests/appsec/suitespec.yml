@@ -22,6 +22,10 @@ suites:
   appsec:
     paths:
       - '@bootstrap'
+      - '@core'
+      - '@tracing'
+      - ddtrace/contrib/internal/trace_utils.py
+      - ddtrace/internal/security/*
       - '@appsec'
       - tests/appsec/*
     pattern: appsec$
@@ -120,25 +124,245 @@ suites:
         - name: iast_aggregated_leak_testing
           dependencies: [anyio, pydantic, pydantic-settings, pytest-asyncio, requests]
   appsec_iast_packages:
-    venvs_per_job: 1
+    venvs_per_job: 15
     paths:
+      - '@bootstrap'
       - '@appsec_iast'
       - tests/appsec/iast_packages/*
       - tests/appsec/app.py
       - tests/appsec/appsec_utils.py
       - tests/appsec/ports.py
-    timeout: 50m
+      - tests/appsec/_shutdown.py
+    timeout: 40m
     matrix:
-      command: pytest -n auto --dist=worksteal {cmdargs}  -vvv -rxf tests/appsec/iast_packages/
+      command: pytest {cmdargs} -vvv -rxf tests/appsec/iast_packages/
       env:
-        DD_IAST_DEDUPLICATE_ENABLED: 'false'
+        DD_IAST_DEDUPLICATION_ENABLED: 'false'
         DD_IAST_REQUEST_SAMPLING: '100'
+        IAST_PACKAGES_TRACK: pinned
         PYTHONDONTWRITEBYTECODE: '1'
         _DD_IAST_PATCH_MODULES: benchmarks.,tests.appsec
       python: ['3.11', '3.12', '3.13', '3.14', '3.15']
       variants:
-        - name: appsec_iast_packages
-          dependencies: [requests, flask, 'pip==26.2.1', pytest-xdist, 'psutil==7.1.3']
+        - name: appsec_iast_packages:aws_sync
+          env:
+            IAST_PACKAGES_GROUP: aws_sync
+          dependencies: [flask, requests, 'psutil==7.1.3', 'boto3==1.34.110', 'botocore==1.34.110', 's3transfer==0.10.1', 'jmespath==1.0.1', 'pyopenssl==24.1.0']
+        - name: appsec_iast_packages:aws_async
+          env:
+            IAST_PACKAGES_GROUP: aws_async
+          dependencies: [flask, requests, 'psutil==7.1.3', 's3fs==2024.5.0', 'fsspec==2024.5.0', 'pyopenssl==24.1.0']
+        - name: appsec_iast_packages:google_core
+          env:
+            IAST_PACKAGES_GROUP: google_core
+          dependencies: [flask, requests, 'psutil==7.1.3', 'google-auth==2.35.0', 'google-api-core==2.22.0', 'google-cloud-storage==2.18.2']
+        - name: appsec_iast_packages:google_client
+          env:
+            IAST_PACKAGES_GROUP: google_client
+          dependencies: [flask, requests, 'psutil==7.1.3', 'google-api-python-client==2.111.0', 'google-auth-oauthlib==1.2.0', 'google-auth-httplib2==0.2.0', 'cryptography==42.0.7']
+        - name: appsec_iast_packages:pydantic
+          python: ['3.11', '3.12', '3.13', '3.14']
+          env:
+            IAST_PACKAGES_GROUP: pydantic
+          dependencies: [flask, requests, 'psutil==7.1.3', 'pydantic==2.12.5', 'pydantic-core==2.41.5', 'annotated-types==0.7.0']
+        - name: appsec_iast_packages:pydantic
+          python: ['3.15']
+          env:
+            IAST_PACKAGES_GROUP: pydantic
+          dependencies: [flask, requests, 'psutil==7.1.3', 'pydantic==2.14.1', 'pydantic-core==2.50.1', 'annotated-types==0.7.0']
+        - name: appsec_iast_packages:cryptography
+          env:
+            IAST_PACKAGES_GROUP: cryptography
+          dependencies: [flask, requests, 'psutil==7.1.3', 'cryptography==42.0.7', 'pynacl==1.5.0', 'pyjwt==2.8.0', 'asn1crypto==1.5.1', 'pyasn1==0.6.0', 'rsa==4.9']
+        - name: appsec_iast_packages:pyopenssl
+          env:
+            IAST_PACKAGES_GROUP: pyopenssl
+          dependencies: [flask, requests, 'psutil==7.1.3', 'pyopenssl==24.1.0']
+        - name: appsec_iast_packages:virtualenv
+          env:
+            IAST_PACKAGES_GROUP: virtualenv
+          dependencies: [flask, requests, 'psutil==7.1.3', 'virtualenv==20.26.2']
+        - name: appsec_iast_packages:flask
+          env:
+            IAST_PACKAGES_GROUP: flask
+          dependencies: ['flask==2.3.3']
+        - name: appsec_iast_packages:jinja
+          env:
+            IAST_PACKAGES_GROUP: jinja
+          dependencies: [flask, requests, 'psutil==7.1.3', 'jinja2==3.1.4', 'markupsafe==2.1.5']
+        - name: appsec_iast_packages:http_core
+          env:
+            IAST_PACKAGES_GROUP: http_core
+          dependencies: [flask, 'psutil==7.1.3', 'requests==2.31.0', 'urllib3==2.1.0', 'idna==3.6']
+        - name: appsec_iast_packages:http_clients
+          env:
+            IAST_PACKAGES_GROUP: http_clients
+          dependencies: [flask, requests, 'psutil==7.1.3', 'oauthlib==3.2.2', 'requests-oauthlib==2.0.0', 'requests-toolbelt==1.0.0', 'azure-core==1.30.1']
+        - name: appsec_iast_packages:aio_libs
+          env:
+            IAST_PACKAGES_GROUP: aio_libs
+          dependencies: [flask, requests, 'psutil==7.1.3', 'yarl==1.9.4', 'multidict==6.0.5', 'frozenlist==1.4.1', 'aiosignal==1.4.0']
+        - name: appsec_iast_packages:html_xml
+          python: ['3.11', '3.12', '3.13', '3.14']
+          env:
+            IAST_PACKAGES_GROUP: html_xml
+          dependencies: [flask, requests, 'psutil==7.1.3', 'beautifulsoup4==4.12.3', 'soupsieve==2.5', 'lxml==6.0.2', 'docutils==0.22.3', 'openpyxl==3.1.2']
+        - name: appsec_iast_packages:html_xml
+          python: ['3.15']
+          env:
+            IAST_PACKAGES_GROUP: html_xml
+          dependencies: [flask, requests, 'psutil==7.1.3', 'beautifulsoup4==4.12.3', 'soupsieve==2.5', 'lxml==6.1.3', 'docutils==0.22.3', 'openpyxl==3.1.2']
+        - name: appsec_iast_packages:pandas
+          python: ['3.11', '3.12', '3.13', '3.14']
+          env:
+            IAST_PACKAGES_GROUP: pandas
+          dependencies: [flask, requests, 'psutil==7.1.3', 'pandas==2.3.3']
+        - name: appsec_iast_packages:pandas
+          python: ['3.15']
+          env:
+            IAST_PACKAGES_GROUP: pandas
+          dependencies: [flask, requests, 'psutil==7.1.3', 'pandas==3.1.0']
+        - name: appsec_iast_packages:scipy
+          python: ['3.11', '3.12', '3.13', '3.14']
+          env:
+            IAST_PACKAGES_GROUP: scipy
+          dependencies: [flask, requests, 'psutil==7.1.3', 'scipy==1.16.3']
+        - name: appsec_iast_packages:scipy
+          python: ['3.15']
+          env:
+            IAST_PACKAGES_GROUP: scipy
+          dependencies: [flask, requests, 'psutil==7.1.3', 'scipy==1.18.1']
+        - name: appsec_iast_packages:grpcio
+          python: ['3.11', '3.12', '3.13', '3.14']
+          env:
+            IAST_PACKAGES_GROUP: grpcio
+          dependencies: ['grpcio==1.76.0']
+        - name: appsec_iast_packages:grpcio
+          python: ['3.15']
+          env:
+            IAST_PACKAGES_GROUP: grpcio
+          dependencies: ['grpcio==1.84.1']
+        - name: appsec_iast_packages:typing_extensions
+          python: ['3.11', '3.12', '3.13', '3.14']
+          env:
+            IAST_PACKAGES_GROUP: typing_extensions
+          dependencies: ['typing-extensions==4.11.0']
+        - name: appsec_iast_packages:typing_extensions
+          python: ['3.15']
+          env:
+            IAST_PACKAGES_GROUP: typing_extensions
+          dependencies: ['typing-extensions==4.16.0']
+        - name: appsec_iast_packages:leaves_pure
+          env:
+            IAST_PACKAGES_GROUP: leaves_pure
+          dependencies: [flask, requests, 'psutil==7.1.3', 'cachetools==5.3.3', 'decorator==5.1.1', 'distlib==0.3.8', 'filelock==3.14.0', 'importlib-resources==6.4.0', 'isodate==0.6.1', 'more-itertools==10.2.0', 'platformdirs==4.2.2', 'pyparsing==3.1.2', 'six==1.16.0', 'tomli==2.0.1', 'tomlkit==0.12.5', 'zipp==3.18.2']
+        - name: appsec_iast_packages:leaves_tooling
+          env:
+            IAST_PACKAGES_GROUP: leaves_tooling
+          dependencies: [flask, requests, 'iniconfig==2.0.0', 'jsonschema==4.22.0', 'psutil==5.9.8', 'pygments==2.18.0', 'setuptools==70.0.0']
+        - name: appsec_iast_packages:data_formats
+          env:
+            IAST_PACKAGES_GROUP: data_formats
+          dependencies: [flask, requests, 'psutil==7.1.3', 'attrs==23.2.0', 'PyYAML==6.0.3', 'sqlalchemy==2.0.44', 'babel==2.17.0']
+  # Refreshed manually on demand via:
+  #   scripts/test-requirements lock --upgrade appsec_iast_packages_latest
+  appsec_iast_packages_latest:
+    venvs_per_job: 20
+    paths:
+      - '@appsec_iast'
+      - tests/appsec/iast_packages/*
+    timeout: 40m
+    matrix:
+      command: pytest {cmdargs} -vvv -rxf tests/appsec/iast_packages/
+      env:
+        DD_IAST_DEDUPLICATION_ENABLED: 'false'
+        DD_IAST_REQUEST_SAMPLING: '100'
+        IAST_PACKAGES_TRACK: latest
+        PYTHONDONTWRITEBYTECODE: '1'
+        _DD_IAST_PATCH_MODULES: benchmarks.,tests.appsec
+      python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+      variants:
+        - name: appsec_iast_packages_latest:aws_sync
+          env:
+            IAST_PACKAGES_GROUP: aws_sync
+          dependencies: [boto3, botocore, s3transfer, jmespath]
+        - name: appsec_iast_packages_latest:aws_async
+          env:
+            IAST_PACKAGES_GROUP: aws_async
+          dependencies: [s3fs, fsspec]
+        - name: appsec_iast_packages_latest:google_client
+          env:
+            IAST_PACKAGES_GROUP: google_client
+          dependencies: [google-api-python-client]
+        - name: appsec_iast_packages_latest:pydantic
+          env:
+            IAST_PACKAGES_GROUP: pydantic
+          dependencies: [pydantic, pydantic-core, annotated-types]
+        - name: appsec_iast_packages_latest:cryptography
+          env:
+            IAST_PACKAGES_GROUP: cryptography
+          # cryptography>=51.0.0 moved Fernet to Rust, so cryptography.fernet has no AST-patchable Python code.
+          dependencies: ['cryptography<51', pynacl, pyjwt, asn1crypto, pyasn1, rsa]
+        - name: appsec_iast_packages_latest:pyopenssl
+          env:
+            IAST_PACKAGES_GROUP: pyopenssl
+          dependencies: [pyopenssl]
+        - name: appsec_iast_packages_latest:virtualenv
+          env:
+            IAST_PACKAGES_GROUP: virtualenv
+          dependencies: [virtualenv]
+        - name: appsec_iast_packages_latest:flask
+          env:
+            IAST_PACKAGES_GROUP: flask
+          dependencies: [flask]
+        - name: appsec_iast_packages_latest:jinja
+          env:
+            IAST_PACKAGES_GROUP: jinja
+          dependencies: [jinja2, markupsafe]
+        - name: appsec_iast_packages_latest:http_core
+          env:
+            IAST_PACKAGES_GROUP: http_core
+          dependencies: [requests, urllib3, idna]
+        - name: appsec_iast_packages_latest:http_clients
+          env:
+            IAST_PACKAGES_GROUP: http_clients
+          dependencies: [oauthlib, requests-oauthlib, requests-toolbelt, azure-core]
+        - name: appsec_iast_packages_latest:aio_libs
+          env:
+            IAST_PACKAGES_GROUP: aio_libs
+          dependencies: [yarl, multidict, frozenlist, aiosignal]
+        - name: appsec_iast_packages_latest:html_xml
+          env:
+            IAST_PACKAGES_GROUP: html_xml
+          dependencies: [beautifulsoup4, soupsieve, lxml, docutils, openpyxl]
+        - name: appsec_iast_packages_latest:pandas
+          env:
+            IAST_PACKAGES_GROUP: pandas
+          dependencies: [pandas]
+        - name: appsec_iast_packages_latest:scipy
+          env:
+            IAST_PACKAGES_GROUP: scipy
+          dependencies: [scipy]
+        - name: appsec_iast_packages_latest:grpcio
+          env:
+            IAST_PACKAGES_GROUP: grpcio
+          dependencies: [grpcio]
+        - name: appsec_iast_packages_latest:typing_extensions
+          env:
+            IAST_PACKAGES_GROUP: typing_extensions
+          dependencies: [typing-extensions]
+        - name: appsec_iast_packages_latest:leaves_pure
+          env:
+            IAST_PACKAGES_GROUP: leaves_pure
+          dependencies: [cachetools, decorator, distlib, filelock, importlib-resources, isodate, more-itertools, platformdirs, pyparsing, six, tomlkit, zipp]
+        - name: appsec_iast_packages_latest:leaves_tooling
+          env:
+            IAST_PACKAGES_GROUP: leaves_tooling
+          dependencies: [iniconfig, jsonschema, psutil, pygments]
+        - name: appsec_iast_packages_latest:data_formats
+          env:
+            IAST_PACKAGES_GROUP: data_formats
+          dependencies: [attrs, PyYAML, sqlalchemy]
   iast_tdd_propagation:
     paths:
       - '@bootstrap'
@@ -438,6 +662,7 @@ suites:
       env:
         DD_IAST_DEDUPLICATION_ENABLED: 'false'
         DD_IAST_REQUEST_SAMPLING: '100'
+        _DD_IAST_PATCH_MODULES: tests.appsec.
       variants:
         - name: appsec_integrations_aiohttp
           python: ['3.9', '3.11']

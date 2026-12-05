@@ -2,6 +2,9 @@ from concurrent import futures
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
+import socket
+import socketserver
+from threading import Event
 from threading import Thread
 
 
@@ -11,7 +14,11 @@ def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port
     server_factory = grpc.server if instrumented else getattr(grpc.server, "__wrapped__", grpc.server)
     server = server_factory(futures.ThreadPoolExecutor(max_workers=1))
     add_servicer_to_server(servicer, server)
-    assert server.add_insecure_port("[::]:%d" % port) == port
+    address = port if isinstance(port, str) else "[::]:%d" % port
+    bound_port = server.add_insecure_port(address)
+    assert bound_port > 0
+    if isinstance(port, int):
+        assert bound_port == port
     return server
 
 
@@ -134,7 +141,11 @@ def _capture_http_requests(port, request_type=None, include_headers=False):
         def log_message(self, format_string, *args):
             pass
 
-    server = HTTPServer(("127.0.0.1", port), RequestHandler)
+    server = (
+        socketserver.UnixStreamServer(port, RequestHandler)
+        if isinstance(port, str)
+        else HTTPServer(("127.0.0.1", port), RequestHandler)
+    )
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -177,3 +188,35 @@ def capture_otlp_signal(signal, protocol):
 
     with _capture_grpc_requests(servicer, add_servicer, response, 14317) as requests:
         yield requests
+
+
+@contextmanager
+def capture_dogstatsd_packets(port):
+    """Capture the DogStatsD packets sent to the UDP port of localhost while the context is open."""
+    packets = []
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", port))
+    sock.settimeout(0.05)
+    stopped = Event()
+
+    def receive():
+        while not stopped.is_set():
+            try:
+                packets.append(sock.recv(65535))
+            except socket.timeout:
+                pass
+
+    thread = Thread(target=receive, daemon=True)
+    thread.start()
+    try:
+        yield packets
+    finally:
+        stopped.set()
+        thread.join()
+        sock.setblocking(False)
+        try:
+            while True:
+                packets.append(sock.recv(65535))
+        except BlockingIOError:
+            pass
+        sock.close()
