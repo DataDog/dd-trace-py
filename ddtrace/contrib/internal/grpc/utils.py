@@ -57,6 +57,33 @@ def set_grpc_client_meta(span, host, port):
     span._set_attribute(constants.GRPC_SPAN_KIND_KEY, constants.GRPC_SPAN_KIND_VALUE_CLIENT)
 
 
+# URI schemes that gRPC resolvers accept in a channel target, see
+# https://github.com/grpc/grpc/blob/master/doc/naming.md
+_TARGET_SCHEME_RE = re.compile(r"^(dns|passthrough|ipv4|ipv6|unix|unix-abstract|vsock):(.*)$", re.DOTALL)
+
+
+def _strip_target_scheme(target):
+    """Return the ``host[:port]`` part of a gRPC target, or None when the target has no network address."""
+    match = _TARGET_SCHEME_RE.match(target)
+    if match is None:
+        return target
+
+    scheme, rest = match.groups()
+    if rest.isdigit():
+        # a host that happens to share a scheme's name, such as "dns:53"
+        return target
+    if scheme in ("unix", "unix-abstract", "vsock"):
+        return None
+
+    if rest.startswith("//"):
+        # "scheme://authority/address", the authority is usually empty
+        rest = rest[2:].partition("/")[2]
+    if scheme in ("ipv4", "ipv6"):
+        # the target may list several addresses, use the first one
+        rest = rest.partition(",")[0]
+    return rest
+
+
 def _parse_target_from_args(args, kwargs):
     if "target" in kwargs:
         target = kwargs["target"]
@@ -66,6 +93,10 @@ def _parse_target_from_args(args, kwargs):
     try:
         if target is None:
             return
+
+        target = _strip_target_scheme(target)
+        if target is None:
+            return None, None
 
         # ensure URI follows RFC 3986 and is preceded by double slash
         # https://tools.ietf.org/html/rfc3986#section-3.2
