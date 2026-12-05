@@ -1,0 +1,18 @@
+{
+  "version": "2.2",
+  "metadata": {"rules_version": "v2-local-demo"},
+  "rules": [{
+    "id": "v2-local-block",
+    "name": "Block the local demo user agent",
+    "tags": {"type": "security_scanner", "category": "attack_attempt"},
+    "conditions": [{
+      "operator": "match_regex",
+      "parameters": {
+        "inputs": [{"address": "server.request.headers.no_cookies", "key_path": ["user-agent"]}],
+        "regex": "v2-block-me"
+      }
+    }],
+    "on_match": ["block"]
+  }],
+  "actions": [{"id": "block", "type": "block_request", "parameters": {"status_code": 403, "type": "auto"}}]
+}

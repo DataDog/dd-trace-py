@@ -1106,6 +1106,7 @@ class LLMObs(Service):
 
         # Remove listener hooks for span events
         core.reset_listeners("trace.span_start", self._on_span_start)
+        core.reset_listeners("v2.llmobs.span.start", self._on_span_start)
         core.reset_listeners("trace.span_finish", self._on_span_finish)
         core.reset_listeners("http.span_inject", self._inject_llmobs_context)
         core.reset_listeners(
@@ -1280,6 +1281,7 @@ class LLMObs(Service):
 
             # Register hooks for span events
             core.on("trace.span_start", cls._instance._on_span_start)
+            core.on("v2.llmobs.span.start", cls._instance._on_span_start)
             core.on("trace.span_finish", cls._instance._on_span_finish)
             core.on("http.span_inject", cls._inject_llmobs_context)
             core.on(
@@ -2688,6 +2690,9 @@ class LLMObs(Service):
         integrations_to_patch.update(
             {k: asbool(v) for k, v in dd_patch_modules_to_str.items() if k in llm_integrations}
         )
+        for module in core.root.get_item("v2.integrations", ()):
+            if module in integrations_to_patch:
+                integrations_to_patch[module] = False
         patch(raise_errors=True, **integrations_to_patch)
         llm_patched_modules = [k for k, v in integrations_to_patch.items() if v]
         log.debug("Patched LLM integrations: %s", llm_patched_modules)

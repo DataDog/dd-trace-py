@@ -28,6 +28,18 @@ execute_sync bypasses execute and needs its own hook; do not add that hook on
 older versions, where it would duplicate execution spans. Middleware argument
 positions differ between execute and execute_sync and changed in 3.2.10 and 3.3.
 
+## Experimental OTel-backed sample
+
+`ddtrace/contrib/internal/v2/` contains opt-in Flask, psycopg2, confluent-kafka,
+Redis, and OpenAI adapters. Bootstrap is `ddtrace.internal.opentelemetry.instrumentation`;
+these are not registered with native `patch_all()`. Upstream instrumentations own
+operation span creation through the existing Datadog OTel provider. Product hooks
+emit core events and reuse native processors; they do not create duplicate operation
+spans. The OpenAI sample wires AI Guard and LLMObs through request events inside
+the upstream wrapper, so extraction and output enforcement precede span finish.
+Read the v2 README for its
+experimental limits before applying this pattern elsewhere.
+
 ## LLM / Generative AI Detail
 
 This APM reference lists LLM/AI integrations only to help choose comparable
