@@ -10,6 +10,9 @@
 #include <optional>
 #include <string_view>
 
+#include <sys/mman.h>
+#include <unistd.h>
+
 namespace {
 
 constexpr char STACK_CAPTURE_CONTEXT[] = "StackCaptureContext";
@@ -57,6 +60,18 @@ struct InterpreterWithAlternateGeneration
     PyInterpreterState interpreter{};
     uint64_t generation = 0;
 };
+
+void
+cache_frame(EchionSampler& echion, Frame::Key key)
+{
+    echion.frame_cache().get_or_create(key, []() { return std::make_unique<Frame>(10); });
+}
+
+bool
+frame_is_cached(EchionSampler& echion, Frame::Key key)
+{
+    return echion.frame_cache().get_or_create(key, []() { return Frame::Ptr(); }) != nullptr;
+}
 } // namespace
 #endif
 
@@ -119,6 +134,143 @@ TEST(SamplingCycleState, UnwindReplacesTaskAndGreenletStacksFromPriorCycle)
     EXPECT_TRUE(thread.current_greenlets.empty());
 }
 
+TEST(SamplingCycleState, InterpreterCycleStopsAtFirstRepeatedInterpreter)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState first{};
+    PyInterpreterState second{};
+    first.id = 2;
+    second.id = 1;
+    first.next = &second;
+    second.next = &first;
+    runtime.interpreters.head = &first;
+
+    std::vector<PyInterpreterState*> visited;
+    EXPECT_FALSE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &second }));
+}
+
+TEST(SamplingCycleState, InterpreterIdNotBelowPreviousStopsWalk)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState first{};
+    PyInterpreterState second{};
+    PyInterpreterState third{};
+    first.next = &second;
+    second.next = &third;
+    runtime.interpreters.head = &first;
+
+    std::vector<PyInterpreterState*> visited;
+    auto visit = [&](InterpreterInfo& info) { visited.push_back(info.interp); };
+
+    // Distinct interpreters sharing an id.
+    first.id = 2;
+    second.id = 2;
+    third.id = 1;
+    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first }));
+
+    // An id that increases along the list.
+    visited.clear();
+    first.id = 2;
+    second.id = 1;
+    third.id = 3;
+    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &second }));
+}
+
+TEST(SamplingCycleState, InterpreterWithZeroIdAndNextIsSkipped)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState initialising{};
+    PyInterpreterState older{};
+    PyInterpreterState main_interpreter{};
+    // A new head whose next store is visible before its id store: id still 0, next already set.
+    initialising.next = &older;
+    older.id = 1;
+    older.next = &main_interpreter;
+    runtime.interpreters.head = &initialising;
+
+    std::vector<PyInterpreterState*> visited;
+    EXPECT_FALSE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &older, &main_interpreter }));
+}
+
+namespace {
+// An interpreter whose next pointer is readable but whose id lies on an inaccessible page.
+class InterpreterWithUnreadableId
+{
+  public:
+    explicit InterpreterWithUnreadableId(PyInterpreterState* next)
+    {
+        static_assert(offsetof(PyInterpreterState, next) + sizeof(PyInterpreterState*) <=
+                      offsetof(PyInterpreterState, id));
+        const size_t page = static_cast<size_t>(getpagesize());
+        const size_t id_offset = offsetof(PyInterpreterState, id);
+        readable_size_ = (id_offset + page - 1) / page * page;
+        size_ = readable_size_ + (sizeof(PyInterpreterState) - id_offset + page - 1) / page * page;
+        pages_ = static_cast<char*>(mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        if (pages_ == MAP_FAILED) {
+            pages_ = nullptr;
+            return;
+        }
+        address_ = pages_ + readable_size_ - id_offset;
+        std::memcpy(address_ + offsetof(PyInterpreterState, next), &next, sizeof(next));
+        if (mprotect(pages_ + readable_size_, size_ - readable_size_, PROT_NONE) != 0) {
+            address_ = nullptr;
+        }
+    }
+
+    ~InterpreterWithUnreadableId()
+    {
+        if (pages_ != nullptr) {
+            munmap(pages_, size_);
+        }
+    }
+
+    InterpreterWithUnreadableId(const InterpreterWithUnreadableId&) = delete;
+    InterpreterWithUnreadableId& operator=(const InterpreterWithUnreadableId&) = delete;
+
+    PyInterpreterState* get() const { return reinterpret_cast<PyInterpreterState*>(address_); }
+
+  private:
+    char* pages_ = nullptr;
+    char* address_ = nullptr;
+    size_t readable_size_ = 0;
+    size_t size_ = 0;
+};
+} // namespace
+
+TEST(SamplingCycleState, UnreadableInterpreterIdKeepsPreviousBound)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState first{};
+    PyInterpreterState last{};
+    InterpreterWithUnreadableId unreadable(&last);
+    ASSERT_NE(unreadable.get(), nullptr);
+    first.id = 2;
+    first.next = unreadable.get();
+    runtime.interpreters.head = &first;
+
+    std::vector<PyInterpreterState*> visited;
+    auto visit = [&](InterpreterInfo& info) { visited.push_back(info.interp); };
+
+    // The walk continues past the unreadable id.
+    last.id = 1;
+    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &last }));
+
+    // The interpreter after it is still checked against the last id that was read.
+    visited.clear();
+    last.id = 2;
+    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first }));
+}
+
 #if PY_VERSION_HEX >= 0x030e0000
 TEST(SamplingCycleState, ReadsCodeObjectGenerationFromRuntimeOffset)
 {
@@ -141,7 +293,8 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
     _PyRuntimeState runtime{};
     std::vector<InterpreterWithAlternateGeneration> nodes(257);
     for (size_t i = 0; i < nodes.size(); ++i) {
-        nodes[i].interpreter.id = static_cast<int64_t>(i);
+        // The head is the newest interpreter, so ids decrease along the list.
+        nodes[i].interpreter.id = static_cast<int64_t>(nodes.size() - 1 - i);
         nodes[i].interpreter.next = i + 1 < nodes.size() ? &nodes[i + 1].interpreter : nullptr;
         nodes[i].generation = 1;
     }
@@ -162,25 +315,25 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
 
     ASSERT_TRUE(capture());
     EXPECT_EQ(captured.back().interp, &nodes[255].interpreter);
-    echion.frame_cache().store(key, std::make_unique<Frame>(10));
+    cache_frame(echion, key);
     ASSERT_TRUE(capture());
-    EXPECT_TRUE(echion.frame_cache().lookup(key));
+    EXPECT_TRUE(frame_is_cached(echion, key));
 
     nodes[255].generation++;
     ASSERT_TRUE(capture());
-    EXPECT_FALSE(echion.frame_cache().lookup(key));
+    EXPECT_FALSE(frame_is_cached(echion, key));
 
     // The omitted interpreter's generation is not part of the captured snapshot.
-    echion.frame_cache().store(key, std::make_unique<Frame>(10));
+    cache_frame(echion, key);
     nodes[256].generation++;
     ASSERT_TRUE(capture());
-    EXPECT_TRUE(echion.frame_cache().lookup(key));
+    EXPECT_TRUE(frame_is_cached(echion, key));
 
     // Changing the captured interpreter IDs invalidates the cache even though the count is unchanged.
     runtime.interpreters.head = &nodes[1].interpreter;
     ASSERT_TRUE(capture());
     EXPECT_EQ(captured.back().interp, &nodes[256].interpreter);
-    EXPECT_FALSE(echion.frame_cache().lookup(key));
+    EXPECT_FALSE(frame_is_cached(echion, key));
 }
 
 TEST(SamplingCycleState, CodeObjectGenerationInvalidatesFrameIdentityCache)
@@ -189,36 +342,36 @@ TEST(SamplingCycleState, CodeObjectGenerationInvalidatesFrameIdentityCache)
     constexpr Frame::Key key = 42;
 
     ASSERT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(2, 1) }, true));
-    echion.frame_cache().store(key, std::make_unique<Frame>(10));
+    cache_frame(echion, key);
 
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(2, 1), interpreter(1, 1) }, true));
-    EXPECT_TRUE(echion.frame_cache().lookup(key));
+    EXPECT_TRUE(frame_is_cached(echion, key));
 
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(2, 2) }, true));
-    EXPECT_FALSE(echion.frame_cache().lookup(key));
+    EXPECT_FALSE(frame_is_cached(echion, key));
 
     // Removing an interpreter invalidates, even when another one is added in its place.
-    echion.frame_cache().store(key, std::make_unique<Frame>(10));
+    cache_frame(echion, key);
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(3, 2) }, true));
-    EXPECT_FALSE(echion.frame_cache().lookup(key));
+    EXPECT_FALSE(frame_is_cached(echion, key));
 
     // A duplicated entry cannot stand in for a removed interpreter.
-    echion.frame_cache().store(key, std::make_unique<Frame>(10));
+    cache_frame(echion, key);
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(1, 1) }, true));
-    EXPECT_FALSE(echion.frame_cache().lookup(key));
+    EXPECT_FALSE(frame_is_cached(echion, key));
 
     // A newly added interpreter has nothing cached yet, so adding one keeps the cache.
     ASSERT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1) }, true));
-    echion.frame_cache().store(key, std::make_unique<Frame>(10));
+    cache_frame(echion, key);
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(4, 1), interpreter(1, 1) }, true));
-    EXPECT_TRUE(echion.frame_cache().lookup(key));
+    EXPECT_TRUE(frame_is_cached(echion, key));
 
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1) }, true));
-    EXPECT_FALSE(echion.frame_cache().lookup(key));
+    EXPECT_FALSE(frame_is_cached(echion, key));
 
-    echion.frame_cache().store(key, std::make_unique<Frame>(10));
+    cache_frame(echion, key);
     EXPECT_FALSE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(3, 2) }, false));
-    EXPECT_FALSE(echion.frame_cache().lookup(key));
+    EXPECT_FALSE(frame_is_cached(echion, key));
 }
 
 TEST(SamplingCycleState, CodeObjectGenerationInvalidatesStringIdentityCaches)
