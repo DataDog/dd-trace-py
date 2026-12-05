@@ -50,12 +50,10 @@ def get_version() -> str:
 class _TracedObject:
     """Forwarding base for traced cursors and connections.
 
-    This replaces ``wrapt.ObjectProxy`` on the per-call path: every DBAPI call
-    pays attribute dispatch, and wrapt's proxy adds a dispatch layer per
-    attribute access and method resolution. Attribute semantics match
-    ``wrapt.ObjectProxy``: names starting with ``_self_`` and ``__wrapped__``
-    stay on the wrapper, and every other name forwards to the wrapped object.
-    Subclasses must declare their ``_self_`` attributes in ``__slots__``.
+    Attribute semantics match ``wrapt.ObjectProxy``: names starting with
+    ``_self_`` and ``__wrapped__`` stay on the wrapper, and every other name
+    forwards to the wrapped object. Subclasses must declare their ``_self_``
+    attributes in ``__slots__``.
     """
 
     __slots__ = ("__wrapped__", "__weakref__")
@@ -69,6 +67,9 @@ class _TracedObject:
         return getattr(object.__getattribute__(self, "__wrapped__"), name)
 
     def __setattr__(self, name, value):
+        # Class-defined names (slots, properties, methods) also stay on the
+        # wrapper: forwarding them would let an assignment like
+        # ``traced.execute = ...`` monkeypatch the wrapped connection.
         if name.startswith("_self_") or name == "__wrapped__" or hasattr(type(self), name):
             object.__setattr__(self, name, value)
         else:
