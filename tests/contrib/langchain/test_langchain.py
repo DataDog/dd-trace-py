@@ -4,6 +4,7 @@ from operator import itemgetter
 import pytest
 
 from ddtrace.internal.utils.version import parse_version
+from tests.contrib.langchain.utils import add_tool
 
 
 def _installed_version(distribution):
@@ -312,15 +313,7 @@ def test_lcel_chain_non_dict_input(langchain_core):
 
 @pytest.mark.snapshot(ignores=IGNORE_FIELDS)
 def test_lcel_with_tools_openai(langchain_core, langchain_openai, openai_url):
-    @langchain_core.tools.tool
-    def add(a: int, b: int) -> int:
-        """Adds a and b.
-
-        Args:
-            a: first int
-            b: second int
-        """
-        return a + b
+    add = add_tool()
 
     llm = langchain_openai.ChatOpenAI(model="gpt-3.5-turbo-0125", temperature=0.7, n=1, base_url=openai_url)
     llm_with_tools = llm.bind_tools([add])
@@ -332,15 +325,7 @@ def test_lcel_with_tools_anthropic(langchain_core, langchain_anthropic, anthropi
     if parse_version(importlib.metadata.version("langchain_anthropic")) < (0, 2, 0):
         pytest.skip("langchain-anthropic <0.2.0 does not support tools outside of a beta function")
 
-    @langchain_core.tools.tool
-    def add(a: int, b: int) -> int:
-        """Adds a and b.
-
-        Args:
-            a: first int
-            b: second int
-        """
-        return a + b
+    add = add_tool()
 
     kwargs = dict(
         temperature=1,
