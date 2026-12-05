@@ -9,7 +9,7 @@ from ddtrace.internal import uwsgi as _uwsgi
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
 from ddtrace.profiling import collector
-from ddtrace.profiling.collector._fast_poisson import PoissonSampler
+from ddtrace.profiling.collector._fast_sampling import GeometricSampler
 
 
 LOG = logging.getLogger(__name__)
@@ -49,14 +49,14 @@ cdef class _SamplerState:
     cdef bint collect_message
     cdef int counter
     cdef int next_sample
-    cdef object sampler  # PoissonSampler
+    cdef object sampler  # GeometricSampler
 
     def __init__(self, int sampling_interval, bint collect_message) -> None:
         self.sampling_interval = sampling_interval
         self.collect_message = collect_message
         self.counter = 0
         self.next_sample = sampling_interval
-        self.sampler = PoissonSampler()
+        self.sampler = GeometricSampler()
 
 
 # Single module-level global: None when inactive, set by ExceptionCollector. This
@@ -139,8 +139,8 @@ cpdef void _on_exception(object code, int instruction_offset, object exception):
         if state.counter < state.next_sample:
             return
 
-        # sampling_interval=1 means sample every exception. Skip Poisson so
-        # variance cannot insert gaps of 2+.
+        # sampling_interval=1 means sample every exception, which is also what
+        # the geometric draw returns for it; skip the RNG call.
         if state.sampling_interval == 1:
             state.next_sample = 1
         else:
