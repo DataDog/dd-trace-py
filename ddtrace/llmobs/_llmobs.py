@@ -741,6 +741,14 @@ class LLMObs(Service):
             telemetry.record_span_started()
             self._do_annotations(span)
 
+    @classmethod
+    def _start_span_as_llm(cls, span: Span) -> None:
+        """Make an unfinished APM span an LLM span, for an integration that decides it after the span started."""
+        if not cls.enabled or span.finished:
+            return
+        span.span_type = SpanTypes.LLM
+        cls._instance._on_span_start(span)
+
     def _on_span_finish(self, span: Span) -> None:
         if not self.enabled or span.span_type != SpanTypes.LLM:
             return
