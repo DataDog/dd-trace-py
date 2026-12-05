@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where calling ``faulthandler.enable()`` or ``faulthandler.disable()``
+    while the stack profiler was running could block all other Python threads for up to 3 seconds.
