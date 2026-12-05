@@ -1,9 +1,9 @@
 """Memalloc alloc-path microbench: collector off vs on for a fixed allocate loop.
 
-Mirrors ``tests/profiling/collector/test_memalloc.py::test_memalloc_speed``
-(``_allocate_1k`` under ``MemoryCollector``) as a discoverable
-``scripts/run-benchmarks`` scenario. Deep-stack configs exercise stack-walk
-cost under different ``max_nframe`` caps.
+Mirrors tests/profiling/collector/test_memalloc.py::test_memalloc_speed
+(_allocate_1k under MemoryCollector) as a discoverable scripts/run-benchmarks
+scenario. Deep-stack configs exercise stack-walk cost under different
+max_nframe caps.
 """
 
 from typing import Callable
