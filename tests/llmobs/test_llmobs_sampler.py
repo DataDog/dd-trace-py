@@ -8,6 +8,7 @@ from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._sampler import LLMObsSampler
 from ddtrace.llmobs._sampler import LLMObsSamplingResolver
 from ddtrace.llmobs._sampler import LLMObsSamplingRule
+from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import get_llmobs_tags
 
 
@@ -195,7 +196,7 @@ class TestLLMObsSamplingResolver:
         resolver = self._resolver(rules='[{"tags": {"tier": "gold"}, "sample_rate": 0}]')
         root = self._rooted(resolver, _span(tags={}))
         # Tag lands after activation, as LLMObs.annotate() would do.
-        root._get_struct_tag(LLMOBS_STRUCT.KEY)[LLMOBS_STRUCT.TAGS]["tier"] = "gold"
+        _annotate_llmobs_span_data(root, tags={"tier": "gold"})
         assert resolver.resolve(root) == ("0", "0")
 
     def test_decision_is_frozen_after_first_resolve(self):
@@ -203,7 +204,7 @@ class TestLLMObsSamplingResolver:
         root = self._rooted(resolver, _span(tags={}))
         first = resolver.resolve(root)
         assert first == ("1", "1")  # no tag yet, so the global rate applied
-        root._get_struct_tag(LLMOBS_STRUCT.KEY)[LLMOBS_STRUCT.TAGS]["tier"] = "gold"
+        _annotate_llmobs_span_data(root, tags={"tier": "gold"})
         assert resolver.resolve(root) == first
 
     def test_child_resolves_through_its_root_pointer(self):

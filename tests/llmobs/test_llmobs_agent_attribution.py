@@ -14,6 +14,7 @@ import pytest
 
 from ddtrace import config
 from ddtrace.internal.settings.integration import IntegrationConfig
+from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._integrations.bedrock import BedrockIntegration
 from ddtrace.llmobs._integrations.crewai import CrewAIIntegration
 from ddtrace.llmobs._integrations.google_adk import GoogleAdkIntegration
@@ -43,6 +44,17 @@ def test_tool_under_agent_attributes_to_agent(llmobs, llmobs_events):
             pass
     tool_event = _event_by_name(llmobs_events, "my_tool")
     assert tool_event["meta"]["agent_attribution"] == {
+        "pagent_name": "my_agent",
+        "pagent_span_id": str(agent_span.span_id),
+    }
+
+
+def test_agent_attribution_reaches_meta_struct(llmobs, llmobs_events):
+    """The copy that rides the APM trace carries the attribution added when the event is built."""
+    with llmobs.agent(name="my_agent") as agent_span:
+        with llmobs.tool(name="my_tool") as tool_span:
+            pass
+    assert tool_span._get_struct_tag(LLMOBS_STRUCT.KEY)["meta"]["agent_attribution"] == {
         "pagent_name": "my_agent",
         "pagent_span_id": str(agent_span.span_id),
     }
