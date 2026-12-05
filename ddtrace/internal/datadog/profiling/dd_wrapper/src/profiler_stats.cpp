@@ -85,6 +85,7 @@ Datadog::ProfilerStats::reset_state()
     greenlet_count = std::nullopt;
     sample_capture_cpu_time_us = 0;
     // fast_copy_memory_* static fields are intentionally not reset (see setters).
+    // serialize_failed_count is not reset either: it counts earlier profiles, not this one.
 }
 
 void
@@ -195,6 +196,24 @@ void
 Datadog::ProfilerStats::add_pending_intern_failed_count()
 {
     intern_failed_count += take_pending_intern_failed_count();
+}
+
+void
+Datadog::ProfilerStats::add_serialize_failed_count(size_t count)
+{
+    serialize_failed_count += count;
+}
+
+size_t
+Datadog::ProfilerStats::get_serialize_failed_count() const
+{
+    return serialize_failed_count;
+}
+
+void
+Datadog::ProfilerStats::clear_serialize_failed_count()
+{
+    serialize_failed_count = 0;
 }
 
 void
@@ -426,6 +445,10 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
 
     internal_metadata_json += R"("intern_failed_count": )";
     append_to_string(internal_metadata_json, intern_failed_count);
+    internal_metadata_json += ",";
+
+    internal_metadata_json += R"("serialize_failed_count": )";
+    append_to_string(internal_metadata_json, serialize_failed_count);
     internal_metadata_json += ",";
 
     internal_metadata_json += R"("sample_capture_cpu_time_us": )";
