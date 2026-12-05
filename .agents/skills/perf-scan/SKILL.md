@@ -213,16 +213,25 @@ leave the mechanism alone.
 
 ## Hypothesize and verify
 
-### Step 7: Rank, then fix and verify, at most 3 times
+### Step 7: Rank, then fan the fixes out
 
 Rank confirmed findings by severity, then confidence
-(flag-with-confidence first), then multiplier. Take them in that order.
+(flag-with-confidence first), then multiplier. When the Datadog MCP is
+available, rank by production share instead: query the fleet call graph
+per [profiles.md](references/profiles.md) and order findings by their
+frame's `selfPercentOfTotal`. Fix at most the top 3.
+Report the rest; do not fix them in this run.
 
-For each finding that is new or partly covered, write the fix from the
-remedy in [remedies.md](../perf-review/references/remedies.md). Then
-verify, in order: the tests covering the change pass (`run-tests`), the
-mechanism is gone, and the behavior is preserved. Pick the measurement
-with the first section of `create-benchmarks`. At most 3 attempts.
+Fix the findings with one worker agent per fix, in parallel, each in its
+own worktree from `origin/main`. Give each worker: the finding with its
+`file:qualname`, the remedy from
+[remedies.md](../perf-review/references/remedies.md), and the rules below.
+
+Each worker writes the fix, then verifies, in order: the tests covering
+the change pass (`run-tests`), the mechanism is gone, and the behavior is
+preserved. At most 3 attempts per fix. Each worker picks the measurement
+with the first section of `create-benchmarks`. A `timeit` call is
+hypothesis evidence, not a measurement. Do not open the PR without one.
 A fix that does not verify goes to the log with its reason, not to a
 fourth try.
 
@@ -230,8 +239,8 @@ fourth try.
 
 ### Step 8: Open the PRs and report
 
-Before each PR, run `sdk-review` and a self review on the committed fix,
-as the repo AGENTS.md requires. Then open it with `gh pr create --draft`.
+Each worker runs `sdk-review` and a self review on its committed fix, as
+the repo AGENTS.md requires, then opens its PR with `gh pr create --draft`.
 The PR body is the finding's report: its perf-review fields, the tests,
 and the measurement.
 
