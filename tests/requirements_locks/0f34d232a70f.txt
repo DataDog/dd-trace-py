@@ -15,7 +15,7 @@ numpy==2.4.6
 openai[datalib, embeddings]==1.0.0
 packaging==26.4
 pandas==3.1.2
-pandas-stubs==3.1.0.261029
+pandas-stubs==3.1.2.261202
 pillow==9.5.0
 pluggy==1.7.0
 pydantic==2.14.4
