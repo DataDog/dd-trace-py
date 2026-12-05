@@ -1234,11 +1234,6 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
         _memalloc.stop()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(),
-    reason="memalloc_stop() nulls g_saved_alloc_pub, so the hooks tracemalloc.stop() reinstalls fail every allocation",
-)
 @pytest.mark.subprocess(err=None)
 def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
     import os
@@ -1246,16 +1241,17 @@ def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
 
     from ddtrace.profiling.collector import _memalloc
 
-    _memalloc.start(32, 512, False)
+    _memalloc.start(32, 512, True)
     tracemalloc.start()
     _memalloc.stop()
     tracemalloc.stop()
     try:
         bytes(1000)
+        bytearray(1000)
     except MemoryError:
-        # Nothing can allocate now, so write a constant and exit 78, which the subprocess marker reports as xfail.
-        os.write(1, b"bytes(1000) raised MemoryError\n")
-        os._exit(78)
+        # If nothing can allocate, write a constant and fail without running more Python.
+        os.write(1, b"allocating after tracemalloc.stop() raised MemoryError\n")
+        os._exit(1)
 
 
 @pytest.mark.xfail(
@@ -1281,29 +1277,31 @@ def test_stop_keeps_tracemalloc_tracing() -> None:
     os._exit(0 if traced >= 200 * len(objects) else 78)  # skip finalization, which would reinstall memalloc's hooks
 
 
-@pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.start() saves its own hooks and recurses")
-def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(python_process: PythonProcess) -> None:
+@pytest.mark.parametrize("mem_domain_enabled", (False, True), ids=("obj-only", "obj-and-mem"))
+def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(
+    python_process: PythonProcess, mem_domain_enabled: bool
+) -> None:
     code = (
         "import resource\n"
-        "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # crashing on purpose, no core dump\n"
+        "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the child crashes\n"
         "import tracemalloc\n"
         "from ddtrace.profiling.collector import _memalloc\n"
-        "_memalloc.start(32, 512, False)\n"
+        f"_memalloc.start(32, 512, {mem_domain_enabled})\n"
         "tracemalloc.start()\n"
         "_memalloc.stop()\n"
         "tracemalloc.stop()\n"
-        "_memalloc.start(32, 512, False)\n"
+        f"_memalloc.start(32, 512, {mem_domain_enabled})\n"
         "objects = [bytes(100) for _ in range(1000)]\n"
-        "del objects\n"
+        "buffers = [bytearray(100) for _ in range(1000)]\n"
+        "del objects, buffers\n"
         "_memalloc.stop()\n"
     )
     try:
         # A healthy child exits in well under a second.
         result = python_process(code, timeout=5)
     except subprocess.TimeoutExpired:
-        pytest.xfail("the process hung for 5 s after memalloc restarted, and was killed")
-    if result.returncode == -signal.SIGSEGV:
-        pytest.xfail("the process crashed with SIGSEGV after memalloc restarted")
+        pytest.fail("the process hung for 5 s after memalloc restarted, and was killed")
+    assert result.returncode != -signal.SIGSEGV, "the process crashed with SIGSEGV after memalloc restarted"
     assert result.returncode == 0, (
         f"the process exited with {result.returncode} after memalloc restarted: {result.stderr[-2000:]!r}"
     )
