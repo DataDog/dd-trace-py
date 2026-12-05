@@ -35,7 +35,7 @@ sniffio==1.3.1
 sortedcontainers==2.4.0
 tomli==2.5.0
 tqdm==4.70.1
-types-pytz==2026.6.0.20261122
+types-pytz==2026.6.0.20261202
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 tzdata==2026.6
