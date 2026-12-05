@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where flushing a nearly full v0.5 trace buffer can fail and
+    prevent subsequent traces from being sent, or raise an unhandled ``RuntimeError`` when
+    a trace exceeds the trace buffer string capacity.

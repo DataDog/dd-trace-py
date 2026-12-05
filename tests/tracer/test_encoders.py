@@ -1092,3 +1092,319 @@ def test_json_encoder_traces_bytes():
     assert "" == span_a["name"]
     assert "\x80span.b" == span_b["name"]
     assert "\x80span.b" == span_c["name"]
+
+
+@pytest.mark.parametrize("extra_tags,offset", [(0, 0), (0, 1), (0, 2), (0, 3), (0, 4), (10, 0), (10, 1), (10, 2)])
+def test_v05_flush_near_max_size_does_not_brick_encoder(extra_tags, offset):
+    span = Span("op", service="svc", resource="res")
+    for i in range(extra_tags):
+        span.set_tag(f"k{i}", f"v{i}")
+    span.finish()
+
+    probe = MsgpackEncoderV05(1 << 16, 1 << 16)
+    probe.put([span])
+    exact_size = probe.size
+
+    max_size = exact_size + offset
+    encoder = MsgpackEncoderV05(max_size, max_size)
+    encoder.put([span])
+    assert encoder.size == exact_size
+
+    encoded = encoder.encode()
+    assert len(encoded) == 1
+    payload, num_traces = encoded[0]
+    assert num_traces == 1
+    assert len(payload) == exact_size
+    decoded = decode(payload)
+    assert len(decoded) == 1
+    assert decoded[0][0][1] == b"op"
+
+    # Subsequent puts and flushes must continue working after reset.
+    followup = Span("ok", service="sv", resource="rs")
+    followup.finish()
+    encoder.put([followup])
+    encoded_after = encoder.encode()
+    assert len(encoded_after) == 1
+    decoded_after = decode(encoded_after[0][0])
+    assert len(decoded_after) == 1
+    assert decoded_after[0][0][1] == b"ok"
+
+
+def test_v05_put_16th_trace_array_prefix_growth_respects_max_size():
+    span = Span("op", service="svc", resource="res")
+    span.finish()
+
+    probe = MsgpackEncoderV05(1 << 16, 1 << 16)
+    for _ in range(15):
+        probe.put([span])
+    size_15 = probe.size
+    probe.put([span])
+    size_16 = probe.size
+    # Crossing from 15 to 16 traces grows the traces array prefix from 1 byte to 3 bytes.
+    assert size_16 - size_15 > (size_15 // 15)
+
+    # Choose max_size between the underestimated pre-increment size (size_16 - 2) and true size_16.
+    max_size = size_16 - 1
+    encoder = MsgpackEncoderV05(max_size, max_size)
+    for _ in range(15):
+        encoder.put([span])
+    assert len(encoder) == 15
+
+    with pytest.raises(BufferFull):
+        encoder.put([span])
+
+    assert len(encoder) == 15
+    assert encoder.size <= max_size
+    [(payload, num_traces)] = encoder.encode()
+    assert num_traces == 15
+    assert len(payload) <= max_size
+    assert len(decode(payload)) == 15
+
+
+@pytest.mark.parametrize("offset", [0, 1, 2, 3])
+def test_msgpack_string_table_flush_near_max_size(offset):
+    probe = MsgpackStringTable(1 << 12)
+    probe.index("hello")
+    exact_size = probe.size
+
+    max_size = exact_size + offset
+    table = MsgpackStringTable(max_size)
+    table.index("hello")
+    assert table.size == exact_size
+
+    encoded = table.flush()
+    assert len(encoded) == exact_size
+    assert len(table) == 2
+
+    table.index("world")
+    encoded_after = table.flush()
+    assert decode(encoded_after + b"\xc0", reconstruct=False) == [[b"", _ORIGIN_KEY, b"world"], None]
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "😀" * 20,  # 20 codepoints, 80 UTF-8 bytes (+2B str8 header)
+        "中" * 25,  # 25 codepoints, 75 UTF-8 bytes (+2B str8 header)
+        "é" * 40,  # 40 codepoints, 80 UTF-8 bytes (+2B str8 header)
+    ],
+)
+def test_msgpack_string_table_utf8_byte_length_accounting(sample):
+    utf8_len = len(sample.encode("utf-8"))
+    header_len = 1 if utf8_len < 32 else 2 if utf8_len < 256 else 3
+
+    # Base empty MsgpackStringTable size is 14 bytes (root + array + "" + "_dd.origin").
+    base_size = MsgpackStringTable(1 << 10).size
+
+    # Too small by 1 byte (even though codepoint len(sample) easily fits).
+    tight_table = MsgpackStringTable(base_size + utf8_len + header_len - 1)
+    assert base_size + len(sample) <= base_size + utf8_len + header_len - 1
+    with pytest.raises(BufferFull):
+        tight_table.index(sample)
+    assert sample not in tight_table
+    assert tight_table.size == base_size
+    assert len(tight_table.flush()) == base_size
+
+    # Exact fit succeeds and flushes cleanly.
+    exact_table = MsgpackStringTable(base_size + utf8_len + header_len)
+    idx = exact_table.index(sample)
+    assert idx == 2
+    assert exact_table.size == base_size + utf8_len + header_len
+    encoded = exact_table.flush()
+    assert len(encoded) == base_size + utf8_len + header_len
+
+
+@pytest.mark.parametrize("str_len,header_len", [(10, 1), (32, 2), (256, 3)])
+def test_msgpack_string_table_header_prefix_accounting(str_len, header_len):
+    sample = "a" * str_len
+    base_size = MsgpackStringTable(1 << 10).size
+
+    # Room for raw bytes only (missing header_len) must be rejected.
+    too_small = MsgpackStringTable(base_size + str_len + header_len - 1)
+    with pytest.raises(BufferFull):
+        too_small.index(sample)
+    assert sample not in too_small
+    assert too_small.size == base_size
+
+    # Exact room for header + bytes must succeed.
+    exact = MsgpackStringTable(base_size + str_len + header_len)
+    assert exact.index(sample) == 2
+    assert exact.size == base_size + str_len + header_len
+    assert len(exact.flush()) == base_size + str_len + header_len
+
+
+def test_msgpack_string_table_16th_entry_array_prefix_growth():
+    probe = MsgpackStringTable(1 << 10)
+    # 2 initial entries ("", "_dd.origin") + 13 entries = 15 entries (1-byte array prefix).
+    for i in range(13):
+        probe.index(f"s{i:02d}")
+    assert len(probe) == 15
+    size_15 = probe.size
+    # 16th entry grows the array prefix from 1 byte to 3 bytes (+2 bytes) plus 1B header + 3B payload = +6 bytes.
+    probe.index("s13")
+    assert len(probe) == 16
+    size_16 = probe.size
+    assert size_16 - size_15 == 6
+
+    # Too small by 1 byte for the 3-byte array16 header growth must be rejected cleanly.
+    tight = MsgpackStringTable(size_16 - 1)
+    for i in range(13):
+        tight.index(f"s{i:02d}")
+    with pytest.raises(BufferFull):
+        tight.index("s13")
+    assert "s13" not in tight
+    assert len(tight) == 15
+    assert tight.size == size_15
+    assert len(tight.flush()) == size_15
+
+    # Exact fit accepts the 16th entry and flushes cleanly.
+    exact = MsgpackStringTable(size_16)
+    for i in range(13):
+        exact.index(f"s{i:02d}")
+    assert exact.index("s13") == 15
+    assert exact.size == size_16
+    assert len(exact.flush()) == size_16
+
+
+def test_v05_string_table_overflow_empty_buffer_raises_buffer_item_too_large():
+    encoder = MsgpackEncoderV05(256, 256)
+    huge = Span("op", service="svc", resource="res")
+    huge.set_tag("big", "x" * 500)
+    huge.finish()
+
+    with pytest.raises(BufferItemTooLarge) as exc_info:
+        encoder.put([huge])
+    assert isinstance(exc_info.value.args[0], int)
+    assert exc_info.value.args[0] > 256
+    assert len(encoder) == 0
+    assert encoder.encode() == []
+
+    small = Span("ok", service="svc", resource="res")
+    small.finish()
+    encoder.put([small])
+
+    ref = MsgpackEncoderV05(1 << 16, 1 << 16)
+    ref.put([small])
+    assert encoder.encode() == ref.encode()
+
+
+def test_v05_string_table_overflow_nonempty_buffer_raises_buffer_full_and_rolls_back():
+    first = Span("first", service="svc", resource="res")
+    first.set_tag("t1", "a" * 180)
+    first.finish()
+
+    second = Span("second", service="svc", resource="res")
+    second.set_tag("t2", "b" * 180)
+    second.finish()
+
+    encoder = MsgpackEncoderV05(380, 380)
+    encoder.put([first])
+    assert len(encoder) == 1
+
+    with pytest.raises(BufferFull) as exc_info:
+        encoder.put([second])
+    assert isinstance(exc_info.value.args[0], int)
+    assert exc_info.value.args[0] > 0
+    assert len(encoder) == 1
+
+    ref = MsgpackEncoderV05(1 << 16, 1 << 16)
+    ref.put([first])
+    assert encoder.encode() == ref.encode()
+
+
+def test_v05_string_table_overflow_nonempty_buffer_huge_item_raises_buffer_item_too_large():
+    first = Span("first", service="svc", resource="res")
+    first.finish()
+
+    huge = Span("huge", service="svc", resource="res")
+    huge.set_tag("big", "x" * 600)
+    huge.finish()
+
+    encoder = MsgpackEncoderV05(512, 256)
+    encoder.put([first])
+
+    with pytest.raises(BufferItemTooLarge) as exc_info:
+        encoder.put([huge])
+    assert isinstance(exc_info.value.args[0], int)
+    assert exc_info.value.args[0] > 256
+    assert len(encoder) == 1
+
+    ref = MsgpackEncoderV05(1 << 16, 1 << 16)
+    ref.put([first])
+    assert encoder.encode() == ref.encode()
+
+
+def test_v05_string_table_overflow_mid_trace_and_dd_origin_roll_back_cleanly():
+    first = Span("first", service="svc", resource="res")
+    first.finish()
+
+    # Multi-span trace: span 0 inserts strings, span 1 overflows string table.
+    s0 = Span("span0", service="svc", resource="res0", trace_id=42)
+    s0.set_tag("k0", "p" * 120)
+    s0.finish()
+    s1 = Span("span1", service="svc", resource="res1", trace_id=42)
+    s1.set_tag("k1", "😀" * 100)  # 400 UTF-8 bytes
+    s1.finish()
+
+    encoder = MsgpackEncoderV05(400, 400)
+    encoder.put([first])
+
+    with pytest.raises(BufferItemTooLarge) as exc_info:
+        encoder.put([s0, s1])
+    assert isinstance(exc_info.value.args[0], int)
+    assert exc_info.value.args[0] > 400
+    assert len(encoder) == 1
+
+    # Overflow during dd_origin insertion must also raise BufferFull/BufferItemTooLarge and roll back.
+    origin_span = Span("origin_span", service="svc", resource="res", context=Context(dd_origin="o" * 450))
+    origin_span.finish()
+    with pytest.raises(BufferItemTooLarge) as exc_info:
+        encoder.put([origin_span])
+    assert isinstance(exc_info.value.args[0], int)
+    assert exc_info.value.args[0] > 400
+    assert len(encoder) == 1
+
+    ref = MsgpackEncoderV05(1 << 16, 1 << 16)
+    ref.put([first])
+    assert encoder.encode() == ref.encode()
+
+
+def test_v05_dd_origin_overflow_propagates_and_rolls_back():
+    # Empty buffer + oversized dd_origin raises BufferItemTooLarge without unraisable error.
+    empty_encoder = MsgpackEncoderV05(256, 256)
+    huge_origin_span = Span("op", service="svc", resource="res", context=Context(dd_origin="o" * 300))
+    huge_origin_span.finish()
+    with pytest.raises(BufferItemTooLarge) as exc_info:
+        empty_encoder.put([huge_origin_span])
+    assert isinstance(exc_info.value.args[0], int)
+    assert exc_info.value.args[0] > 256
+    assert len(empty_encoder) == 0
+
+    # Non-empty buffer + dd_origin fitting max_item_size raises BufferFull and preserves prior trace.
+    first = Span("first", service="svc", resource="res")
+    first.set_tag("t1", "a" * 200)
+    first.finish()
+
+    encoder = MsgpackEncoderV05(360, 360)
+    encoder.put([first])
+    assert len(encoder) == 1
+
+    overflow_origin_span = Span("second", service="svc", resource="res", context=Context(dd_origin="o" * 180))
+    overflow_origin_span.finish()
+    with pytest.raises(BufferFull) as exc_info:
+        encoder.put([overflow_origin_span])
+    assert isinstance(exc_info.value.args[0], int)
+    assert exc_info.value.args[0] > 0
+    assert len(encoder) == 1
+
+    ref = MsgpackEncoderV05(1 << 16, 1 << 16)
+    ref.put([first])
+    assert encoder.encode() == ref.encode()
+
+    # Empty dd_origin maps to string table index 0 (NULL pointer) and must still succeed under except? NULL.
+    empty_origin_span = Span("ok", service="svc", resource="res", context=Context(dd_origin=""))
+    empty_origin_span.finish()
+    empty_encoder.put([empty_origin_span])
+    [(payload, num_traces)] = empty_encoder.encode()
+    assert num_traces == 1
+    assert decode(payload)[0][0][1] == b"ok"
