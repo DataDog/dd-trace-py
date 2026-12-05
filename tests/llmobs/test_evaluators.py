@@ -681,3 +681,66 @@ class TestRemoteEvaluator:
                 evaluator.evaluate(ctx)
 
         assert "Internal server error" in str(exc_info.value)
+
+
+def _run_isolated(code: str):
+    import subprocess
+    import sys
+
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+
+
+def test_remote_evaluator_created_before_sdk_import_finds_service_later():
+    """A RemoteEvaluator built before ``ddtrace.llmobs._llmobs`` is imported must still resolve the service."""
+    result = _run_isolated(
+        "import sys\n"
+        "from ddtrace.llmobs._experiment import RemoteEvaluator\n"
+        "evaluator = RemoteEvaluator(eval_name='e')\n"
+        "assert 'ddtrace.llmobs._llmobs' not in sys.modules\n"
+        "from ddtrace.llmobs import LLMObs\n"
+        "assert evaluator._llmobs_service is LLMObs\n"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_remote_evaluator_loads_sdk_when_service_unregistered():
+    result = _run_isolated(
+        "import sys\n"
+        "from ddtrace.llmobs._experiment import RemoteEvaluator\n"
+        "evaluator = RemoteEvaluator(eval_name='e')\n"
+        "assert 'ddtrace.llmobs._llmobs' not in sys.modules\n"
+        "service = evaluator._llmobs_service\n"
+        "assert 'ddtrace.llmobs._llmobs' in sys.modules\n"
+        "assert service is sys.modules['ddtrace.llmobs._llmobs'].LLMObs\n"
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_sdk_import_does_not_load_unsafe_stdlib_modules():
+    """Importing the SDK may run on the Remote Config thread.
+
+    Module cloning forbids importing ``uuid``/``threading``-dependent stdlib modules there (see AGENTS.md).
+    Only imports made by ddtrace modules are checked; third-party libraries are out of our control.
+    """
+    result = _run_isolated(
+        "import builtins\n"
+        "import sys\n"
+        "import ddtrace.auto\n"
+        "unsafe = ('uuid', 'subprocess', 'queue')\n"
+        "for m in unsafe:\n"
+        "    sys.modules.pop(m, None)\n"
+        "importers = []\n"
+        "original = builtins.__import__\n"
+        "def tracking_import(name, globals=None, locals=None, fromlist=(), level=0):\n"
+        "    if name in unsafe and name not in sys.modules:\n"
+        "        importers.append((name, (globals or {}).get('__name__')))\n"
+        "    return original(name, globals, locals, fromlist, level)\n"
+        "builtins.__import__ = tracking_import\n"
+        "try:\n"
+        "    import ddtrace.llmobs._llmobs\n"
+        "finally:\n"
+        "    builtins.__import__ = original\n"
+        "bad = [i for i in importers if str(i[1]).startswith('ddtrace')]\n"
+        "assert not bad, bad\n"
+    )
+    assert result.returncode == 0, result.stderr

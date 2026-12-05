@@ -7,6 +7,7 @@ from copy import copy
 from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field
+import importlib
 import inspect
 import re
 import sys
@@ -28,8 +29,6 @@ try:
     from typing import TypeAlias
 except ImportError:
     from typing_extensions import TypeAlias  # Python < 3.10
-
-import uuid
 
 
 try:
@@ -53,6 +52,7 @@ from ddtrace.ext import git
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
+from ddtrace.internal.native import uuid4
 from ddtrace.internal.utils.formats import format_trace_id
 from ddtrace.llmobs._constants import DD_SITE_STAGING
 from ddtrace.llmobs._constants import DD_SITES_NEEDING_APP_SUBDOMAIN
@@ -572,9 +572,19 @@ class RemoteEvaluator(BaseEvaluator):
         self._eval_name = eval_name.strip()
         self._transform_fn = transform_fn if transform_fn is not None else _default_context_transform
 
-        # NOTE: Keep the registered class so LLMObs._instance replacements are observed
-        # without importing the public package back from the experiment engine.
-        self._llmobs_service = get_llmobs_service()
+    @property
+    def _llmobs_service(self) -> Any:
+        # Resolved on every access: the SDK registers the service when ``_llmobs`` is first imported,
+        # which can happen after this evaluator is constructed. Looking it up lazily also keeps
+        # ``LLMObs._instance`` replacements observable without importing the public package back.
+        service = get_llmobs_service()
+        if service is None:
+            # Imported by name on purpose: ``_llmobs`` depends on this module, so a static import
+            # here would be a circular dependency. Importing it registers the service.
+            importlib.import_module("ddtrace.llmobs._llmobs")
+
+            service = get_llmobs_service()
+        return service
 
     def evaluate(self, context: EvaluatorContext) -> Union[JSONType, EvaluatorResult]:
         """Evaluate using the remote LLM-as-Judge evaluator.
@@ -582,7 +592,8 @@ class RemoteEvaluator(BaseEvaluator):
         :param context: The evaluation context containing input, output, and metadata
         :return: RemoteEvaluatorResult or raw value if no reasoning or assessment is provided
         """
-        dne_client = getattr(getattr(self._llmobs_service, "_instance", None), "_dne_client", None)
+        service = self._llmobs_service
+        dne_client = getattr(getattr(service, "_instance", None), "_dne_client", None)
         if dne_client is None:
             raise ValueError("LLMObs experiments client is not initialized.")
 
@@ -1346,7 +1357,7 @@ class EvaluationResult(TypedDict):
 
 class _ExperimentRunInfo:
     def __init__(self, run_interation: int):
-        self._id = uuid.uuid4()
+        self._id = uuid4()
         # always increment the representation of iteration by 1 for readability
         self._run_iteration = run_interation + 1
 
@@ -1831,7 +1842,7 @@ class Dataset:
     def append(self, record: DatasetRecordNew) -> None:
         if record.get("tags"):
             validate_tags_list(record["tags"])
-        record_id: str = record.get("id") or uuid.uuid4().hex
+        record_id: str = record.get("id") or uuid4().replace("-", "")
         if record_id in self._records_by_id:
             raise ValueError(f"Record id {record_id!r} used more than once. ")
         # convert to DatasetRecord with required record_id
