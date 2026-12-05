@@ -976,9 +976,16 @@ AI Guard
        responses of requests whose MCP tools can ask for approval are buffered until that
        evaluation completes, even when DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED is off. So
        are streamed responses of requests that use a reusable prompt, unless DD_AI_GUARD_BLOCK
-       is false.
+       is false. The streams that ``.parse()`` returns for ``with_streaming_response``, such as those of the
+       OpenAI Agents SDK ``Runner.run_streamed``, are buffered the same way.
        Responses read through ``with_raw_response`` or ``with_streaming_response`` are not evaluated when
-       they are not streamed, or when their raw body is read without ``.parse()``.
+       they are not streamed, or when their raw body is read without ``.parse()``. Neither are approval
+       requests read through ``responses.retrieve()``, ``responses.stream(response_id=...)`` or the
+       Responses WebSocket mode. If the application approves one in a ``responses.create`` call whose input
+       does not replay the approval request, AI Guard lets the approval through without a verdict, sets the
+       tag ``ai_guard.mcp.unchecked_approval:true`` on the local root span and keeps the trace. It does the
+       same when another process evaluated the request, or when the evaluation failed. The tag only reports
+       the approval: the evaluation of the other input of the call can still block it.
 
        MCP tools converted with the Anthropic SDK ``mcp_tool`` and ``async_mcp_tool`` helpers are evaluated
        before each call is sent to the MCP server, without the conversation that requested the call. The

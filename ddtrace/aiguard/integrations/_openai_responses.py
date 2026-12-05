@@ -35,6 +35,7 @@ from ddtrace.aiguard._common import _get
 from ddtrace.aiguard._common import evaluate_auto
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._context import is_aiguard_context_active
+from ddtrace.aiguard._trace_utils import _aiguard_manual_keep
 from ddtrace.aiguard._types import Action
 from ddtrace.aiguard._types import Evaluation
 from ddtrace.aiguard.integrations._mcp import ApprovalDecision
@@ -45,6 +46,7 @@ from ddtrace.aiguard.integrations._mcp import referenced_mcp_servers
 from ddtrace.aiguard.integrations._openai import _wrap_abort_error
 from ddtrace.aiguard.integrations._openai_agents import add_agent_mcp_servers
 from ddtrace.aiguard.integrations._openai_agents import mark_agent_mcp_calls
+from ddtrace.internal import span_bus
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.settings.aiguard import aiguard_config
 
@@ -569,13 +571,22 @@ def _evaluate_mcp_approvals(
     return evaluation
 
 
+def _tag_unchecked_approval() -> None:
+    """Tag the local root span and keep its trace, so an approval let through without a verdict is visible."""
+    root_span = span_bus.get_root_span()
+    if root_span is not None:
+        root_span.set_tag(AI_GUARD.MCP_UNCHECKED_APPROVAL_TAG, "true")
+        _aiguard_manual_keep(root_span)
+
+
 def _authorize_mcp_approvals(
     client: AIGuardClient, input_: Any, messages: list[Message], mcp_servers: dict[str, MCPServer], tools: Any = None
 ) -> None:
     """Check approve: true responses: reuse a recorded decision, else evaluate the replayed request.
 
-    An approval with no recorded decision and no replayed request is let through fail-open.
+    An approval with neither, or whose evaluation fails, is let through fail-open and tagged on the trace.
     """
+    unchecked = False
     for approval_id in _approved_request_ids(input_):
         decision = approval_decisions.get(approval_id)
         if decision is not None:
@@ -592,6 +603,7 @@ def _authorize_mcp_approvals(
         )
         if index is None:
             logger.debug("AI Guard openai responses: MCP approval with no recorded decision let through")
+            unchecked = True
             continue
         try:
             _evaluate_mcp_approvals(client, messages[: index + 1], [approval_id], mcp_servers, tools)
@@ -599,6 +611,10 @@ def _authorize_mcp_approvals(
             raise _wrap_abort_error(e)
         except Exception:
             logger.debug("Failed to evaluate OpenAI MCP approval", exc_info=True)
+            unchecked = True
+    # After the loop, so a tagging error cannot skip the check of a later approval.
+    if unchecked:
+        _tag_unchecked_approval()
 
 
 def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]) -> None:
