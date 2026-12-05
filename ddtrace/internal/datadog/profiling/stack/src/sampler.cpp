@@ -17,6 +17,8 @@
 #include "echion/threads.h"
 #include "echion/vm.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -608,7 +610,14 @@ Sampler::sampling_thread(const uint64_t seq_num)
 void
 Sampler::set_interval(double new_interval_s)
 {
-    microsecond_t new_interval_us = static_cast<microsecond_t>(new_interval_s * 1e6);
+    if (!std::isfinite(new_interval_s)) {
+        new_interval_s = g_default_sampling_period_s;
+    }
+    // Clamp before the cast, which is undefined for out-of-range values.
+    const double clamped_interval_us = std::clamp(new_interval_s * 1e6,
+                                                  static_cast<double>(g_min_sampling_period_us),
+                                                  static_cast<double>(g_max_sampling_period_us));
+    const auto new_interval_us = static_cast<microsecond_t>(clamped_interval_us);
     sample_interval_us.store(new_interval_us);
     Sample::profile_borrow().stats().set_sampling_interval_us(new_interval_us);
 }
@@ -622,8 +631,9 @@ Sampler::set_max_frames(uint64_t value)
         return false;
     }
 
-    // Setting to 0 uses the default limit.
-    const size_t requested = value == 0 ? g_default_max_nframes : static_cast<size_t>(value);
+    // Setting to 0 uses the default limit. Unwinding never goes deeper than MAX_STACK_UNWIND_SAFETY_LIMIT.
+    const size_t requested = value == 0 ? g_default_max_nframes
+                                        : static_cast<size_t>(std::min<uint64_t>(value, MAX_STACK_UNWIND_SAFETY_LIMIT));
     echion->set_max_frames(requested);
     return true;
 }
@@ -1044,23 +1054,35 @@ Sampler::weak_link_tasks(PyObject* parent, PyObject* child)
     echion->weak_link_task(parent, child);
 }
 
+// Drops one tracked greenlet from the count of native_id, so that the thread leaves the greenlet
+// sampling path once it has no tracked greenlets left.
+static void
+release_greenlet_thread(std::unordered_map<uintptr_t, size_t>& greenlet_thread_map, unsigned long native_id)
+{
+    auto it = greenlet_thread_map.find(native_id);
+    if (it != greenlet_thread_map.end() && --it->second == 0) {
+        greenlet_thread_map.erase(it);
+    }
+}
+
 void
 Sampler::track_greenlet(uintptr_t greenlet_id, TaskName name, PyObject* frame)
 {
     const std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
 
+    auto info = std::make_unique<GreenletInfo>(greenlet_id, frame, std::move(name));
+    info->native_id = PyThread_get_thread_native_id();
+    echion->greenlet_thread_map()[info->native_id]++;
+
     auto& greenlet_info_map = echion->greenlet_info_map();
     auto entry = greenlet_info_map.find(greenlet_id);
     if (entry != greenlet_info_map.end()) {
         // Greenlet is already tracked so we update its info
-        entry->second = std::make_unique<GreenletInfo>(greenlet_id, frame, std::move(name));
+        release_greenlet_thread(echion->greenlet_thread_map(), entry->second->native_id);
+        entry->second = std::move(info);
     } else {
-        greenlet_info_map.emplace(greenlet_id, std::make_unique<GreenletInfo>(greenlet_id, frame, std::move(name)));
+        greenlet_info_map.emplace(greenlet_id, std::move(info));
     }
-
-    // Update the thread map
-    auto native_id = PyThread_get_thread_native_id();
-    echion->greenlet_thread_map()[native_id] = greenlet_id;
 }
 
 void
@@ -1071,11 +1093,11 @@ Sampler::untrack_greenlet(uintptr_t greenlet_id)
     auto& greenlet_info_map = echion->greenlet_info_map();
     auto entry = greenlet_info_map.find(greenlet_id);
     if (entry != greenlet_info_map.end()) {
+        release_greenlet_thread(echion->greenlet_thread_map(), entry->second->native_id);
         greenlet_info_map.erase(entry);
     }
 
     echion->greenlet_parent_map().erase(greenlet_id);
-    echion->greenlet_thread_map().erase(greenlet_id);
 }
 
 void

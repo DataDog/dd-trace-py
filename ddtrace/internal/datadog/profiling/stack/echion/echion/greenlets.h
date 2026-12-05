@@ -33,6 +33,8 @@ class GreenletInfo
     ID greenlet_id = 0;
     TaskName name;
     PyObject* frame = NULL;
+    // Native ID of the thread that tracked the greenlet
+    unsigned long native_id = 0;
 
     GreenletInfo(ID id, PyObject* frame, TaskName name)
       : greenlet_id(id)
