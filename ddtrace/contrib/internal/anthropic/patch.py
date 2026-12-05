@@ -132,14 +132,17 @@ def patch() -> None:
     wrap("anthropic", "resources.messages.AsyncMessages.stream", traced_chat_model_generate)
 
     if ANTHROPIC_VERSION >= (0, 37):
+        beta_messages = anthropic.resources.beta.messages.messages
         wrap("anthropic", "resources.beta.messages.messages.Messages.create", traced_chat_model_generate)
-        wrap("anthropic", "resources.beta.messages.messages.Messages.stream", traced_chat_model_generate)
+        if hasattr(beta_messages.Messages, "stream"):
+            wrap("anthropic", "resources.beta.messages.messages.Messages.stream", traced_chat_model_generate)
         wrap(
             "anthropic",
             "resources.beta.messages.messages.AsyncMessages.create",
             traced_async_chat_model_generate,
         )
-        wrap("anthropic", "resources.beta.messages.messages.AsyncMessages.stream", traced_chat_model_generate)
+        if hasattr(beta_messages.AsyncMessages, "stream"):
+            wrap("anthropic", "resources.beta.messages.messages.AsyncMessages.stream", traced_chat_model_generate)
 
     # Notify AI Guard (and any other plugin) that wrapping is complete so they
     # can install their own outermost wrappers on the same targets.
@@ -165,7 +168,10 @@ def unpatch() -> None:
     unwrap(anthropic.resources.messages.AsyncMessages, "stream")
 
     if ANTHROPIC_VERSION >= (0, 37):
-        unwrap(anthropic.resources.beta.messages.messages.Messages, "create")
-        unwrap(anthropic.resources.beta.messages.messages.Messages, "stream")
-        unwrap(anthropic.resources.beta.messages.messages.AsyncMessages, "create")
-        unwrap(anthropic.resources.beta.messages.messages.AsyncMessages, "stream")
+        beta_messages = anthropic.resources.beta.messages.messages
+        unwrap(beta_messages.Messages, "create")
+        if hasattr(beta_messages.Messages, "stream"):
+            unwrap(beta_messages.Messages, "stream")
+        unwrap(beta_messages.AsyncMessages, "create")
+        if hasattr(beta_messages.AsyncMessages, "stream"):
+            unwrap(beta_messages.AsyncMessages, "stream")
