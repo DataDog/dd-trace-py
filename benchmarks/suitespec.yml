@@ -494,3 +494,14 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  # Alloc-path overhead for the memory collector (off vs on; shallow vs deep).
+  # SLO entries use a loose placeholder threshold (no tight gate yet).
+  memalloc_alloc:
+    paths:
+      - ddtrace/profiling/collector/_memalloc*
+      - ddtrace/profiling/collector/memalloc.py
+      - benchmarks/memalloc_alloc/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
+

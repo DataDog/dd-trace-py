@@ -1,0 +1,25 @@
+# Baseline: no collector (same workload as collector-on configs).
+collector-off: &base
+  collector_enabled: false
+  heap_sample_size: 1048576
+  max_nframe: 64
+  stack_depth: 1
+  allocs_per_call: 1000
+
+# Collector on, shallow stack — relative overhead vs collector-off.
+collector-on:
+  <<: *base
+  collector_enabled: true
+
+# Deep call stack with the default 64-frame cap.
+collector-on-deep:
+  <<: *base
+  collector_enabled: true
+  stack_depth: 400
+
+# Same deep stack with a higher frame cap (exercises more of the walk).
+collector-on-deep-512:
+  <<: *base
+  collector_enabled: true
+  stack_depth: 400
+  max_nframe: 512
