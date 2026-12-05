@@ -149,21 +149,17 @@ GenInfo::create_impl(PyObject* gen_addr)
 Result<TaskInfo::Ptr>
 TaskInfo::create(EchionSampler& echion, TaskObj* task_addr)
 {
-    return create_impl(echion, task_addr, 0);
-}
-
-Result<TaskInfo::Ptr>
-TaskInfo::create_impl(EchionSampler& echion, TaskObj* task_addr, size_t recursion_depth)
-{
-    if (recursion_depth > MAX_RECURSION_DEPTH) {
-        return ErrorKind::TaskInfoError;
-    }
-
     TaskObj task;
     if (copy_type(task_addr, task)) {
         return ErrorKind::TaskInfoError;
     }
 
+    return create(echion, task_addr, task);
+}
+
+Result<TaskInfo::Ptr>
+TaskInfo::create(EchionSampler&, TaskObj* task_addr, const TaskObj& task)
+{
     auto maybe_coro = GenInfo::create(task.task_coro);
     if (!maybe_coro) {
         return ErrorKind::TaskInfoGeneratorError;
@@ -174,23 +170,8 @@ TaskInfo::create_impl(EchionSampler& echion, TaskObj* task_addr, size_t recursio
         return ErrorKind::TaskInfoError;
     }
 
-    auto task_name = std::move(*maybe_name);
-    auto task_loop = task.task_loop;
-
-    TaskInfo::Ptr task_waiter = nullptr;
-    if (task.task_fut_waiter) {
-        auto maybe_waiter =
-          TaskInfo::create_impl(echion, reinterpret_cast<TaskObj*>(task.task_fut_waiter), recursion_depth + 1);
-        if (maybe_waiter) {
-            task_waiter = std::move(*maybe_waiter);
-        }
-    }
-
-    return std::make_unique<TaskInfo>(reinterpret_cast<PyObject*>(task_addr),
-                                      task_loop,
-                                      std::move(*maybe_coro),
-                                      std::move(task_name),
-                                      std::move(task_waiter));
+    return std::make_unique<TaskInfo>(
+      reinterpret_cast<PyObject*>(task_addr), task.task_loop, std::move(*maybe_coro), std::move(*maybe_name));
 }
 
 // When uvloop.run() is used, the top-level Task contains a wrapper coroutine

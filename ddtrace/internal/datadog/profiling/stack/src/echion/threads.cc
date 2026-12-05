@@ -213,26 +213,28 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
         origin_map.emplace(task->origin, std::ref(*task));
 
         if (task->waiter != nullptr)
-            waitee_map.emplace(task->waiter->origin, std::ref(*task));
+            waitee_map.emplace(task->waiter, std::ref(*task));
         else if (parent_tasks.find(task->origin) == parent_tasks.end()) {
             leaf_tasks.push_back(std::ref(*task));
         }
     }
 
-    // Pre-compute per-task coroutine stacks so that each task's coroutine chain is walked exactly once.
-    // Without this, a parent task's coroutine chain would be walked once for each child task that
-    // references it in its task chain (e.g. 10 children from asyncio.gather = 10 redundant unwinds
-    // of the parent's coroutine chain).
+    // Per-task coroutine stacks are unwound on first use, so that only the tasks on the chains of the
+    // leaf tasks selected below are unwound, and each of them exactly once. Without the cache, a parent
+    // task's coroutine chain would be walked once for each child task that references it in its task
+    // chain (e.g. 10 children from asyncio.gather = 10 redundant unwinds of the parent's coroutine chain).
     // Off-CPU tasks keep only their innermost max_frames coroutine frames: rendering stops at
     // that limit, and tasks are stitched leaf first, so deeper frames would be dropped anyway.
     // The on-CPU task stays complete because its depth is needed to split the thread stack.
     const size_t max_frames = echion.stack_max_frames();
     std::unordered_map<PyObject*, FrameStack> task_coro_stacks;
-    for (auto& task : all_tasks) {
-        FrameStack task_stack;
-        task->unwind(echion, task_stack, using_uvloop, task->is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
-        task_coro_stacks.emplace(task->origin, std::move(task_stack));
-    }
+    auto get_task_coro_stack = [&](TaskInfo& task) -> const FrameStack& {
+        auto [it, inserted] = task_coro_stacks.try_emplace(task.origin);
+        if (inserted) {
+            task.unwind(echion, it->second, using_uvloop, task.is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
+        }
+        return it->second;
+    };
 
     // The thread's CPU time goes to one leaf, the running task. Before 3.14, that is the first leaf whose coroutine
     // executes. On 3.14+, CPython records the running task. Another leaf whose coroutine executes, such as the
@@ -336,20 +338,16 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             // ran in it.
             const bool leaf_owns_gc_marker = task_chain_depth == 1 && stack_info->on_cpu;
 
-            // Look up the pre-computed coroutine stack for this task.
+            // Get the coroutine stack for this task.
             // FrameStack order is leaf-to-root. For on-CPU tasks, synchronous frames from
             // python_stack must be appended before coroutine frames.
             // Decide how many coroutine frames to keep before appending the on-CPU sync frames below.
             // This preserves the previous task-stack truncation behavior while avoiding front insertion.
-            const FrameStack* task_stack = nullptr;
-            size_t task_stack_size = 0;
+            const FrameStack& task_stack = get_task_coro_stack(task);
+            const size_t task_stack_size = task_stack.size();
             size_t task_frames_to_push = 0;
-            if (auto it = task_coro_stacks.find(task.origin); it != task_coro_stacks.end()) {
-                task_stack = &it->second;
-                task_stack_size = task_stack->size();
-                if (stack.size() < MAX_STACK_UNWIND_SAFETY_LIMIT) {
-                    task_frames_to_push = std::min(task_stack_size, MAX_STACK_UNWIND_SAFETY_LIMIT - stack.size());
-                }
+            if (stack.size() < MAX_STACK_UNWIND_SAFETY_LIMIT) {
+                task_frames_to_push = std::min(task_stack_size, MAX_STACK_UNWIND_SAFETY_LIMIT - stack.size());
             }
             if (task.is_on_cpu) {
                 // Get the "bottom" part of the Python synchronous Stack, that is to say the
@@ -379,14 +377,12 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
                     stack.push_back(python_frame);
                 }
             }
-            if (task_stack != nullptr) {
-                for (size_t i = 0; i < task_frames_to_push; i++) {
-                    auto task_frame = (*task_stack)[i];
-                    if (!leaf_owns_gc_marker) {
-                        task_frame.is_in_gc = false;
-                    }
-                    stack.push_back(task_frame);
+            for (size_t i = 0; i < task_frames_to_push; i++) {
+                auto task_frame = task_stack[i];
+                if (!leaf_owns_gc_marker) {
+                    task_frame.is_in_gc = false;
                 }
+                stack.push_back(task_frame);
             }
 
             // Task labels are rendered separately from frames; do not add a synthetic
@@ -703,24 +699,56 @@ Result<std::vector<TaskInfo::Ptr>>
 ThreadInfo::get_all_tasks(EchionSampler& echion, PyThreadState* tstate)
 {
     std::vector<TaskInfo::Ptr> tasks;
+    // What each Task in tasks awaits (Task or Future), in the same order.
+    std::vector<PyObject*> fut_waiters;
+    // The task sources are shared by every event loop of the interpreter. Copy only the TaskObj of each candidate to
+    // check its event loop, and snapshot the coroutine chain and name only for this thread's Tasks.
+    std::unordered_map<PyObject*, TaskInfo::Ref> tasks_by_origin;
     auto result = for_each_task_address(echion, tstate, [&](TaskObj* task_addr) -> Result<void> {
-        auto maybe_task_info = TaskInfo::create(echion, task_addr);
-        if (maybe_task_info && reinterpret_cast<uintptr_t>((*maybe_task_info)->loop) == this->asyncio_loop) {
-            tasks.push_back(std::move(*maybe_task_info));
-        }
         // Individual unreadable Tasks are expected in a lock-free snapshot and remain best effort.
+        TaskObj task;
+        if (copy_type(task_addr, task) || reinterpret_cast<uintptr_t>(task.task_loop) != this->asyncio_loop) {
+            return Result<void>::ok();
+        }
+#if PY_VERSION_HEX >= 0x030e0000
+        // A Task may appear in multiple sources. Keep the earliest snapshot because it is closest to the thread stack
+        // captured for this sample.
+        if (tasks_by_origin.find(reinterpret_cast<PyObject*>(task_addr)) != tasks_by_origin.end()) {
+            return Result<void>::ok();
+        }
+#endif
+        // TODO: Every Task of this loop still has its whole coroutine chain walked here, before the per-sample cap.
+        // The root coroutine's frame state could pre-select on-CPU candidates, deferring full chains to selected Tasks.
+        auto maybe_task_info = TaskInfo::create(echion, task_addr, task);
+        if (maybe_task_info) {
+            tasks_by_origin.emplace((*maybe_task_info)->origin, std::ref(**maybe_task_info));
+            tasks.push_back(std::move(*maybe_task_info));
+            fut_waiters.push_back(task.task_fut_waiter);
+        }
         return Result<void>::ok();
     });
     if (!result) {
         return result.error();
     }
 
-#if PY_VERSION_HEX >= 0x030e0000
-    // A Task may appear in multiple sources. Keep the earliest snapshot because it is closest to the thread stack
-    // captured for this sample.
-    std::unordered_set<PyObject*> seen;
-    std::erase_if(tasks, [&seen](const TaskInfo::Ptr& task) { return !seen.insert(task->origin).second; });
-#endif
+    // A Task awaits another Task when its awaited object can be snapshotted as a Task. Most Tasks await plain Futures,
+    // and Tasks of this loop are already snapshotted, so check every other awaited object once per sample. Waiters are
+    // not followed further, so a cycle of Tasks awaiting each other cannot make this loop revisit a Task.
+    std::unordered_map<PyObject*, bool> fut_waiter_is_task;
+    for (size_t i = 0; i < tasks.size(); i++) {
+        PyObject* fut_waiter = fut_waiters[i];
+        if (fut_waiter == nullptr) {
+            continue;
+        }
+        auto [it, inserted] = fut_waiter_is_task.try_emplace(fut_waiter, true);
+        if (inserted && tasks_by_origin.find(fut_waiter) == tasks_by_origin.end()) {
+            it->second = static_cast<bool>(TaskInfo::create(echion, reinterpret_cast<TaskObj*>(fut_waiter)));
+        }
+        if (it->second) {
+            tasks[i]->waiter = fut_waiter;
+        }
+    }
+
     return tasks;
 }
 

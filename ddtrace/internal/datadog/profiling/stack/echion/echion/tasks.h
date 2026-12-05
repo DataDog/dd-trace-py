@@ -43,8 +43,7 @@
 
 class EchionSampler;
 
-// Max number of recursive calls GenInfo::GenInfo and TaskInfo::TaskInfo can do
-// before raising an error.
+// Max length of the coroutine await chains (GenInfo) and Task chains that are followed.
 const constexpr size_t MAX_RECURSION_DEPTH = 250;
 
 // This is a private type in CPython, so we need to define it here
@@ -108,10 +107,6 @@ class TaskInfo
     using Ptr = std::unique_ptr<TaskInfo>;
     using Ref = std::reference_wrapper<TaskInfo>;
 
-  private:
-    [[nodiscard]] static Result<TaskInfo::Ptr> create_impl(EchionSampler& echion, TaskObj*, size_t recursion_depth);
-
-  public:
     // The address of the Task PyObject* the TaskInfo represents
     PyObject* origin = nullptr;
 
@@ -129,19 +124,22 @@ class TaskInfo
     // or equivalent (e.g. asyncio.run, etc.)
     GenInfo::Ptr coro = nullptr;
 
-    // The Task that the current Task is awaiting, if any.
+    // The address of the Task that the current Task is awaiting, if any.
     // Note that this will not be set if the current Task's coroutine is awaiting another coroutine,
-    // only if it is awaiting another Task.
-    TaskInfo::Ptr waiter = nullptr;
+    // only if it is awaiting another Task. create() leaves it unset: the caller resolves it against
+    // the other Tasks of the same sample, so that each Task is snapshotted at most once per sample.
+    PyObject* waiter = nullptr;
 
-    [[nodiscard]] static Result<TaskInfo::Ptr> create(EchionSampler& echion, TaskObj*);
-    TaskInfo(PyObject* origin, PyObject* loop, GenInfo::Ptr coro, TaskName name, TaskInfo::Ptr waiter)
+    // Snapshot the Task at task_addr.
+    [[nodiscard]] static Result<TaskInfo::Ptr> create(EchionSampler& echion, TaskObj* task_addr);
+    // Snapshot the Task at task_addr from an already copied TaskObj, to avoid copying it twice.
+    [[nodiscard]] static Result<TaskInfo::Ptr> create(EchionSampler& echion, TaskObj* task_addr, const TaskObj& task);
+    TaskInfo(PyObject* origin, PyObject* loop, GenInfo::Ptr coro, TaskName name)
       : origin(origin)
       , loop(loop)
       , name(std::move(name))
       , is_on_cpu(coro && coro->is_running)
       , coro(std::move(coro))
-      , waiter(std::move(waiter))
     {
     }
 
