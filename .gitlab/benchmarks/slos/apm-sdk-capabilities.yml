@@ -38,6 +38,21 @@ experiments:
           - name: httppropagationextract-empty_headers
             thresholds:
               - execution_time < 0.01 ms
+          - name: httppropagationextract-environ_empty_headers
+            thresholds:
+              - execution_time < 0.01 ms
+          - name: httppropagationextract-environ_large_header_no_matches
+            thresholds:
+              - execution_time < 0.04 ms
+          - name: httppropagationextract-environ_medium_header_no_matches
+            thresholds:
+              - execution_time < 0.02 ms
+          - name: httppropagationextract-environ_medium_valid_headers_all
+            thresholds:
+              - execution_time < 0.02 ms
+          - name: httppropagationextract-environ_valid_headers_all
+            thresholds:
+              - execution_time < 0.01 ms
           - name: httppropagationextract-full_t_id_datadog_headers
             thresholds:
               - execution_time < 0.03 ms
@@ -59,6 +74,15 @@ experiments:
           - name: httppropagationextract-large_valid_headers_all
             thresholds:
               - execution_time < 0.04 ms
+          - name: httppropagationextract-lowercase_medium_header_no_matches
+            thresholds:
+              - execution_time < 0.02 ms
+          - name: httppropagationextract-lowercase_medium_valid_headers_all
+            thresholds:
+              - execution_time < 0.02 ms
+          - name: httppropagationextract-lowercase_valid_headers_all
+            thresholds:
+              - execution_time < 0.01 ms
           - name: httppropagationextract-medium_header_no_matches
             thresholds:
               - execution_time < 0.02 ms

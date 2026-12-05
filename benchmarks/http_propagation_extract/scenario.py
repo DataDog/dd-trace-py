@@ -12,6 +12,8 @@ class HTTPPropagationExtract(bm.Scenario):
     extra_headers: int
     wsgi_style: bool
     styles: str
+    # "generic" (HTTPPropagator.extract), "environ" (WSGI environ extractor) or "lowercase" (lower-case dict extractor)
+    carrier: str = "generic"
 
     def generate_headers(self):
         headers = json.loads(self.headers)
@@ -34,8 +36,15 @@ class HTTPPropagationExtract(bm.Scenario):
 
         headers = self.generate_headers()
 
+        # DEV: older versions of ddtrace do not have the integration specific extractors
+        extract = {
+            "generic": http.HTTPPropagator.extract,
+            "environ": getattr(http.HTTPPropagator, "_extract_environ", http.HTTPPropagator.extract),
+            "lowercase": getattr(http.HTTPPropagator, "_extract_lowercase", http.HTTPPropagator.extract),
+        }[self.carrier]
+
         def _(loops):
             for _ in range(loops):
-                http.HTTPPropagator.extract(headers)
+                extract(headers)
 
         yield _
