@@ -18,6 +18,7 @@ from opentelemetry.trace.propagation import get_current_span
 from opentelemetry.trace.span import DEFAULT_TRACE_OPTIONS
 from opentelemetry.trace.span import INVALID_SPAN
 
+from ddtrace.constants import SPAN_KIND
 from ddtrace.internal import core
 from ddtrace.internal.constants import SPAN_API_OTEL
 from ddtrace.internal.logger import get_logger
@@ -132,8 +133,17 @@ class Tracer(OtelTracer):
             # The global Datadog tracer has not been registered yet (ddtrace.trace has not been imported).
             return INVALID_SPAN
 
+        if kind is not OtelSpanKind.INTERNAL:
+            attributes = {SPAN_KIND: kind.name.lower(), **(attributes or {})}
+
         # Create a new Datadog span (not activated), then return a valid OTel span
-        dd_span = ddtracer._start_span(name, child_of=dd_active, activate=False, span_api=SPAN_API_OTEL)
+        dd_span = ddtracer._start_span(
+            name,
+            child_of=dd_active,
+            activate=False,
+            span_api=SPAN_API_OTEL,
+            attributes=attributes,
+        )
 
         if links:
             for link in links:
@@ -146,8 +156,6 @@ class Tracer(OtelTracer):
                 )
         return Span(
             dd_span,
-            kind=kind,
-            attributes=attributes,
             start_time=start_time,
             record_exception=record_exception,
             set_status_on_exception=set_status_on_exception,

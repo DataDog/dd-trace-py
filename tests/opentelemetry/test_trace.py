@@ -17,6 +17,14 @@ def test_otel_compatible_tracer_is_returned_by_tracer_provider():
     assert isinstance(otel_compatible_tracer, opentelemetry.trace.Tracer)
 
 
+def test_otel_creation_attributes(oteltracer):
+    attributes = {"customer.tier": "premium"}
+    with oteltracer.start_span("operation", kind=opentelemetry.trace.SpanKind.SERVER, attributes=attributes) as span:
+        assert span._ddspan.get_tag("customer.tier") == "premium"
+        assert span._ddspan.get_tag("span.kind") == "server"
+    assert attributes == {"customer.tier": "premium"}
+
+
 @pytest.mark.snapshot(wait_for_num_traces=2, ignores=["meta.error.stack"])
 def test_otel_start_span_record_exception(oteltracer):
     # Avoid mocking time_ns when Span is created. This is a workaround to resolve a rate limit bug.

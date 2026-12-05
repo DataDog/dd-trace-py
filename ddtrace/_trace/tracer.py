@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator
+from collections.abc import Mapping
 from contextlib import contextmanager
 import functools
 import inspect
@@ -574,6 +575,7 @@ class Tracer:
         span_type: Optional[str] = None,
         activate: bool = False,
         span_api: str = SPAN_API_DATADOG,
+        attributes: Optional[Mapping[str, Any]] = None,
     ) -> Span:
         """Return a span that represents an operation called ``name``.
 
@@ -587,6 +589,7 @@ class Tracer:
         :param str resource: an optional name of the resource being tracked.
         :param str span_type: an optional operation type.
         :param activate: activate the span once it is created.
+        :param attributes: span attributes written before activation and span start processors.
 
         To start a new root span::
 
@@ -762,6 +765,10 @@ class Tracer:
             ):
                 span._set_attribute(VERSION_KEY, config.version)
 
+        if attributes:
+            for key, value in attributes.items():
+                span._set_attribute(key, value)
+
         if activate:
             self.context_provider.activate(span)
 
@@ -788,8 +795,18 @@ class Tracer:
         span_type: Optional[str] = None,
         activate: bool = False,
         span_api: str = SPAN_API_DATADOG,
+        attributes: Optional[Mapping[str, Any]] = None,
     ) -> Span:
-        span = self._start_span(name, child_of, service, resource, span_type, activate, span_api)
+        span = self._start_span(
+            name,
+            child_of,
+            service,
+            resource,
+            span_type,
+            activate,
+            span_api,
+            attributes=attributes,
+        )
         log.warning(
             "Spans started after the tracer has been shut down will not be sent to the Datadog Agent: %s.", span
         )
