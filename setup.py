@@ -39,6 +39,8 @@ from distutils.util import get_platform  # isort: skip
 try:
     # ORDER MATTERS
     # Import this after setuptools or it will fail
+    # NB: Cython ships py.typed but unannotated defs, so calls to cythonize and
+    # CythonExtension below carry type: ignore[no-untyped-call].
     from Cython.Build import cythonize
     from Cython.Distutils.extension import Extension as CythonExtension
 except ImportError:
@@ -196,7 +198,7 @@ SCCACHE_START_MAX_ATTEMPTS = 3
 SCCACHE_START_TIMEOUT = 60
 
 
-def start_sccache_server(sccache_path):
+def start_sccache_server(sccache_path: Path) -> bool:
     """
     Start the sccache server up front and report whether it is usable.
 
@@ -240,7 +242,7 @@ def start_sccache_server(sccache_path):
     return False
 
 
-def interpose_sccache():
+def interpose_sccache() -> None:
     """
     Injects sccache into the relevant build commands if it's allowed and we think it'll work
     """
@@ -280,20 +282,20 @@ def interpose_sccache():
 
 
 def retry_download(
-    max_attempts=DOWNLOAD_MAX_RETRIES,
-    initial_delay=DOWNLOAD_INITIAL_DELAY,
-    max_delay=DOWNLOAD_MAX_DELAY,
-    backoff_factor=1.618,
-):
+    max_attempts: int = DOWNLOAD_MAX_RETRIES,
+    initial_delay: float = DOWNLOAD_INITIAL_DELAY,
+    max_delay: float = DOWNLOAD_MAX_DELAY,
+    backoff_factor: float = 1.618,
+) -> t.Callable[[t.Callable[..., t.Any]], t.Callable[..., t.Any]]:
     """
     Decorator to retry downloads with exponential backoff.
     Handles HTTP 429 and server errors, network errors from GitHub, and cargo install failures.
     Retriable errors: HTTP 429, 500, 502, 503, 504, network timeouts, and subprocess errors.
     """
 
-    def decorator(func):
+    def decorator(func: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
         @wraps(func)
-        def wrapper(*args, **kwargs):
+        def wrapper(*args: t.Any, **kwargs: t.Any) -> t.Any:
             for attempt in range(max_attempts):
                 try:
                     return func(*args, **kwargs)
@@ -343,14 +345,14 @@ def retry_download(
     return decorator
 
 
-def checksum_mismatch(data: bytes, expected_checksum: str, source) -> t.Optional[str]:
+def checksum_mismatch(data: bytes, expected_checksum: str, source: t.Union[Path, str]) -> t.Optional[str]:
     actual_checksum = hashlib.sha256(data).hexdigest()
     if actual_checksum == expected_checksum:
         return None
     return "Checksum mismatch for %s: expected %s, got %s" % (source, expected_checksum, actual_checksum)
 
 
-def is_64_bit_python():
+def is_64_bit_python() -> bool:
     return sys.maxsize > (1 << 32)
 
 
@@ -457,25 +459,25 @@ class ExtensionHashes(build_ext):
             raise e
 
 
-class CustomBuildRust(build_rust):
+class CustomBuildRust(build_rust):  # type: ignore[misc]  # setuptools_rust has no stubs
     """Custom build_rust command that handles dedup_headers and header copying."""
 
     def initialize_options(self) -> None:
         super().initialize_options()
 
-    def is_installed(self, bin_file):
+    def is_installed(self, bin_file: str) -> bool:
         """Check if a binary is installed in PATH."""
         for path in os.environ.get("PATH", "").split(os.pathsep):
             if os.path.isfile(os.path.join(path, bin_file)):
                 return True
         return False
 
-    def install_dedup_headers(self):
+    def install_dedup_headers(self) -> None:
         """Install dedup_headers if not already installed."""
         if not self.is_installed("dedup_headers"):
             # Create retry-wrapped cargo install function
             @retry_download(max_attempts=DOWNLOAD_MAX_RETRIES, initial_delay=2.0)
-            def cargo_install_with_retry():
+            def cargo_install_with_retry() -> None:
                 """Run cargo install with retry on network failures."""
                 subprocess.run(
                     [
@@ -540,7 +542,7 @@ class LibraryDownload:
     translate_suffix: dict[str, tuple[str, ...]] = {}
 
     @classmethod
-    def download_artifacts(cls):
+    def download_artifacts(cls) -> None:
         suffixes = cls.translate_suffix[CURRENT_OS]
         download_dir = Path(cls.download_dir)
         download_dir.mkdir(parents=True, exist_ok=True)  # No need to check if it exists
@@ -619,7 +621,7 @@ class LibraryDownload:
 
                 # Create retry-wrapped download function
                 @retry_download()
-                def download_file(url, dest):
+                def download_file(url: str, dest: str) -> t.Any:
                     """Download file with automatic retry on transient errors."""
                     return urlretrieve(url, str(dest))
 
@@ -675,11 +677,11 @@ class LibraryDownload:
         cls.download_artifacts()
 
     @classmethod
-    def get_package_name(cls, arch, os) -> str:
+    def get_package_name(cls, arch: str, os: str) -> str:
         raise NotImplementedError()
 
     @classmethod
-    def get_archive_name(cls, arch, os):
+    def get_archive_name(cls, arch: str, os: str) -> str:
         return cls.get_package_name(arch, os) + ".tar.gz"
 
 
@@ -697,12 +699,12 @@ class LibDDWafDownload(LibraryDownload):
     translate_suffix = {"Windows": (".dll",), "Darwin": (".dylib",), "Linux": (".so",)}
 
     @classmethod
-    def get_package_name(cls, arch, os):
+    def get_package_name(cls, arch: str, os: str) -> str:
         archive_dir = "lib%s-%s-%s-%s" % (cls.name, cls.version, os.lower(), arch)
         return archive_dir
 
     @classmethod
-    def get_archive_name(cls, arch, os):
+    def get_archive_name(cls, arch: str, os: str) -> str:
         os_name = os.lower()
         if os_name == "linux":
             archive_dir = "lib%s-%s-%s-linux-musl.tar.gz" % (cls.name, cls.version, arch)
@@ -781,7 +783,7 @@ class LibraryDownloader(BuildPyCommand):
         BuildPyCommand.run(self)
         self._strip_build_artifacts()
 
-    def _clean_staged_libddwaf(self):
+    def _clean_staged_libddwaf(self) -> None:
         """Drop a previously staged libddwaf so the wheel mirrors the source tree.
 
         Setuptools copies new and updated files into build_lib but never removes
@@ -793,12 +795,12 @@ class LibraryDownloader(BuildPyCommand):
             return
         shutil.rmtree(Path(self.build_lib) / LIBDDWAF_DOWNLOAD_DIR.relative_to(HERE), ignore_errors=True)
 
-    def find_data_files(self, package, src_dir):
+    def find_data_files(self, package: str, src_dir: str) -> list[str]:
         """Strip build/source artifacts from wheel data files."""
-        files = BuildPyCommand.find_data_files(self, package, src_dir)
+        files = BuildPyCommand.find_data_files(self, package, src_dir)  # type: ignore[no-untyped-call]
         return [f for f in files if os.path.splitext(f)[1].lower() not in _WHEEL_EXCLUDED_EXTENSIONS]
 
-    def _strip_build_artifacts(self):
+    def _strip_build_artifacts(self) -> None:
         """Remove source/build artifacts from the build_lib directory after copying.
 
         find_data_files() handles most setuptools code paths, but the PEP 517
@@ -1011,7 +1013,7 @@ class CustomBuildExt(build_ext):
             self.parallel = _cpu_count
         super().build_extensions()
 
-    def build_rust(self):
+    def build_rust(self) -> None:
         """Build the Rust component using CustomBuildRust command."""
         self.suffix = sysconfig.get_config_var("EXT_SUFFIX")
         native_name = f"_native{self.suffix}"
@@ -1084,7 +1086,7 @@ class CustomBuildExt(build_ext):
         elif CURRENT_OS == "Darwin":
             subprocess.run(["install_name_tool", "-id", native_name, library], check=True)
 
-    def build_libdd_wrapper(self):
+    def build_libdd_wrapper(self) -> None:
         """Build libdd_wrapper shared library as a dependency for profiling extensions."""
         dd_wrapper_dir = DDUP_DIR.parent / "dd_wrapper"
 
@@ -1310,7 +1312,7 @@ class CustomBuildExt(build_ext):
         print(f"{dep.name} built and installed to {dep.install_dir}")
 
     @staticmethod
-    def try_strip_symbols(so_file):
+    def try_strip_symbols(so_file: str) -> None:
         if CURRENT_OS == "Linux" and shutil.which("strip") is not None:
             try:
                 subprocess.run(["strip", "-g", so_file], check=True)
@@ -1380,7 +1382,7 @@ class CustomBuildExt(build_ext):
             if self.INCREMENTAL:
                 # get_ext_filename gives the package-relative path, e.g.
                 # "ddtrace/profiling/collector/_lock.cpython-313-darwin.so"
-                ext_inplace = Path(self.get_ext_filename(ext.name)).resolve()
+                ext_inplace = Path(self.get_ext_filename(ext.name)).resolve()  # type: ignore[no-untyped-call]
                 full_path = Path(self.get_ext_fullpath(ext.name))
 
                 # Use the .pyx sources (not the generated .c files) for the
@@ -1416,7 +1418,7 @@ class CustomBuildExt(build_ext):
                 print(f"WARNING: An error occurred while building the extension: {e}")
 
     @staticmethod
-    def _base_cmake_args(build_type: t.Optional[str] = None) -> list:
+    def _base_cmake_args(build_type: t.Optional[str] = None) -> list[str]:
         """CMake arguments shared by every invocation: build type, download cache, sccache.
 
         Both ``_build_shared_dep`` and ``_get_common_cmake_args`` use this so the two
@@ -1436,7 +1438,14 @@ class CustomBuildExt(build_ext):
             ]
         return args
 
-    def _get_common_cmake_args(self, source_dir, build_dir, output_dir, extension_name, build_type=None):
+    def _get_common_cmake_args(
+        self,
+        source_dir: Path,
+        build_dir: Path,
+        output_dir: Path,
+        extension_name: str,
+        build_type: t.Optional[str] = None,
+    ) -> list[str]:
         """Get common CMake arguments used by both libdd_wrapper and extensions."""
         # Use base_prefix (not prefix) to get the actual Python installation path even when in a venv
         # Resolve symlinks so CMake can find include/lib directories relative to the real installation
@@ -1620,7 +1629,7 @@ class DebugMetadata:
     phase_times: dict[str, int] = {}  # phase name → elapsed_ns
 
     @classmethod
-    def dump_metadata(cls):
+    def dump_metadata(cls) -> None:
         if not cls.enabled or not cls.build_times:
             return
 
@@ -1682,8 +1691,8 @@ class DebugMetadata:
                     f.write(f"\t{n}: {elapsed_s:0.2f}s ({ext_percent:0.2f}%)\n")
 
 
-def debug_build_extension(fn):
-    def wrapper(self, ext, *args, **kwargs):
+def debug_build_extension(fn: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
+    def wrapper(self: t.Any, ext: t.Any, *args: t.Any, **kwargs: t.Any) -> t.Any:
         start = time.time_ns()
         try:
             return fn(self, ext, *args, **kwargs)
@@ -1693,8 +1702,8 @@ def debug_build_extension(fn):
     return wrapper
 
 
-def debug_build_shared_dep(fn):
-    def wrapper(self, dep, *args, **kwargs):
+def debug_build_shared_dep(fn: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
+    def wrapper(self: t.Any, dep: t.Any, *args: t.Any, **kwargs: t.Any) -> t.Any:
         start = time.time_ns()
         try:
             return fn(self, dep, *args, **kwargs)
@@ -1705,7 +1714,7 @@ def debug_build_shared_dep(fn):
 
 
 @contextlib.contextmanager
-def _time_phase(name: str):
+def _time_phase(name: str) -> t.Iterator[None]:
     """Record elapsed time for a named build phase in DebugMetadata.phase_times."""
     start = time.time_ns()
     try:
@@ -1777,7 +1786,7 @@ class CMakeExtension(Extension):
         ]
 
 
-def check_rust_toolchain():
+def check_rust_toolchain() -> None:
     try:
         rustc_res = subprocess.run(["rustc", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         cargo_res = subprocess.run(["cargo", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -1918,7 +1927,7 @@ cython_exts = []
 if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
     with _time_phase("cythonize"):
         _cython_sources = [
-            CythonExtension(
+            CythonExtension(  # type: ignore[no-untyped-call]
                 "ddtrace.internal._tagset",
                 sources=["ddtrace/internal/_tagset.pyx"],
                 language="c",
@@ -1934,38 +1943,38 @@ if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
 
         if sys.version_info < (3, 16):
             _cython_sources += [
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling._threading",
                     sources=["ddtrace/profiling/_threading.pyx"],
                     language="c",
                 ),
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._task",
                     sources=["ddtrace/profiling/collector/_task.pyx"],
                     language="c",
                 ),
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._exception",
                     sources=["ddtrace/profiling/collector/_exception.pyx"],
                     language="c",
                 ),
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._fast_poisson",
                     sources=["ddtrace/profiling/collector/_fast_poisson.pyx"],
                     language="c",
                 ),
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._sampler",
                     sources=["ddtrace/profiling/collector/_sampler.pyx"],
                     language="c",
                 ),
-                CythonExtension(
+                CythonExtension(  # type: ignore[no-untyped-call]
                     "ddtrace.profiling.collector._lock",
                     sources=["ddtrace/profiling/collector/_lock.pyx"],
                     language="c",
                 ),
             ]
-        cython_exts = cythonize(
+        cython_exts = cythonize(  # type: ignore[no-untyped-call]
             _cython_sources,
             compile_time_env={
                 "PY_MAJOR_VERSION": sys.version_info.major,
