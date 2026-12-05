@@ -4520,11 +4520,25 @@
         "default": ""
       }
     ],
+    "DD_TRACE_GRAPHQL_ERROR_MESSAGES_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
     "DD_TRACE_GRAPHQL_RESOLVERS_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
         "default": "false"
+      }
+    ],
+    "DD_TRACE_GRAPHQL_SOURCE_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
       }
     ],
     "DD_TRACE_GRPC_AIO_CLIENT_ENABLED": [

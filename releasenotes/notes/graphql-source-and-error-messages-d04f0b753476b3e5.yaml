@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    graphql: Adds ``DD_TRACE_GRAPHQL_SOURCE_ENABLED`` and ``DD_TRACE_GRAPHQL_ERROR_MESSAGES_ENABLED``
+    (default ``true``). Set ``DD_TRACE_GRAPHQL_SOURCE_ENABLED=false`` to stop tagging spans with the
+    query text and use the operation type and name as the resource instead, and set
+    ``DD_TRACE_GRAPHQL_ERROR_MESSAGES_ENABLED=false`` to stop recording GraphQL error messages and
+    stack traces, which can include input values and lines of the query.
