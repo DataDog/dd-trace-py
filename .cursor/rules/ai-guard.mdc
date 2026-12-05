@@ -66,7 +66,8 @@ ddtrace/aiguard/
 ├── _streaming.py           # buffer-then-evaluate stream proxies
 ├── messages.py             # message formatting helpers
 └── integrations/           # provider listeners/converters + framework plugins
-    ├── litellm.py
+    ├── litellm.py          # LiteLLM proxy guardrail (DatadogAIGuardGuardrail)
+    ├── _litellm.py         # LiteLLM SDK subscriber of the litellm contrib call event
     ├── strands.py          # AIGuardStrandsPlugin / AIGuardStrandsHookProvider
     ├── _openai.py          # OpenAI common helpers (_wrap_abort_error)
     ├── _openai_chat.py     # Chat Completions API converters + listeners
@@ -320,7 +321,7 @@ logged at debug and ignored.
 
 ### 5. Double-scan avoidance (`_context.py`)
 
-A framework integration (LangChain, Strands, the LiteLLM proxy guardrail) and a
+A framework integration (LangChain, Strands, the LiteLLM SDK hook, the LiteLLM proxy guardrail) and a
 provider integration (OpenAI, Anthropic) can both fire for the same call. To
 avoid scanning twice, the framework claims the AI Guard context for its whole
 model call, and provider listeners short-circuit when `is_aiguard_context_active()`
@@ -331,13 +332,29 @@ returns `True`. The framework evaluates both the request and the response itself
 | LangChain `generate` / `agenerate` | `.before` to `.finally` |
 | LangChain `stream` / `astream` | iteration start to stream end (`.stream.started` / `.stream.finally`) |
 | Strands invocation | before-invocation to after-invocation |
+| LiteLLM SDK `completion` / `acompletion` / `text_completion` / `atext_completion` (not proxy requests, not the calls the Datadog guardrail checks fully) | `LlmCallEvent` (component `litellm`) `on_started` to `on_ended`; a stream until the stream object is returned |
 | LiteLLM proxy guardrail (chat, text completion, Responses API and Anthropic Messages requests, `pre_call` and `post_call` modes) | pre-call check to the end of the request (post-call hook, end of the model stream, or failure hook) |
 
 A claim is a shared object released by the handle `set_aiguard_context_active`
 returns, so a release from another asyncio task is seen by the claiming task.
 Strands keeps the handle on `invocation_state`; a LangChain generate keeps it on
 its `_CallScope`, and a stream on the per-stream state the contrib passes to
-both stream events.
+both stream events. The LiteLLM SDK hook keeps it on the `LlmCallEvent` context of the call, so a
+litellm call made inside another one never releases the outer claim. `on_ended` does not run when
+`on_started` raises, so a blocked prompt releases the claim in `on_started`.
+It does not claim a call when a claim is active, when the kwargs have a `proxy_server_request`, or when
+they have `fallbacks`: each fallback attempt is its own call, and a dict fallback can replace its
+messages. litellm runs the Datadog AI Guard guardrail of an SDK call only when the call is asynchronous,
+has a `guardrails` list, and `should_run_guardrail` passes for the hook; with several Datadog guardrails,
+the first one that runs a hook covers that hook (`_requested_guardrails`). The hook leaves to the guardrail
+what it checks with its own settings (the `acompletion` prompt in `pre_call`, the answer in `post_call`)
+and checks the rest: a cached chat answer, which skips the guardrail post-call hook, and an answer that
+another guardrail earlier in `litellm.callbacks` keeps from it. When the guardrail checks a call fully (the
+prompt, and the answer or a stream), the hook does not claim it, so the provider listeners also evaluate
+the prompt. For those
+calls it blocks as the guardrail of the same direction would (its `block` option, else
+`DD_AI_GUARD_BLOCK`; a per-request `block` can only turn blocking on); other calls, synchronous ones included, follow `DD_AI_GUARD_BLOCK`. It raises only
+the bare `AIGuardAbortError`: litellm and its Router catch, retry or wrap every `Exception`.
 
 The LiteLLM guardrail keeps the handle in a ContextVar of the request task. It claims only when
 the data has `proxy_server_request`, the `post_call` mode applies, and the post-call hooks evaluate
