@@ -134,8 +134,9 @@ def test_deep_suspended_task_keeps_innermost_frames() -> None:
                 ]
             )
 
-    # Samples taken before the task first runs, or while it unwinds after done.set(), are shallower.
-    suspended = [names for names in deep_stacks if names[0].endswith("wait")]
+    # Samples taken before the task first runs, or while it unwinds after done.set(), are shallower. A sample taken
+    # while the task completes can have no frames, since the sampler leaves out frames that change as it reads them.
+    suspended = [names for names in deep_stacks if names and names[0].endswith("wait")]
     assert suspended, deep_stacks
     for names in suspended:
         # The innermost frames fill the limit, and the outer coroutine frames are reported as omitted.
