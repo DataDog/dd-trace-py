@@ -1342,12 +1342,20 @@ def test_profiler_flushes_on_sigterm() -> None:
         # (unreachable: _raise_default re-raises SIGTERM with SIG_DFL, killing the process)
 
 
-def _returncode_after_sigterm_while_holding(python_process: PythonProcess, lock: str) -> Optional[int]:
-    """Return the exit status of a profiled process sent SIGTERM while holding lock, or None if it hung."""
+def _returncode_after_sigterm_while_holding(
+    python_process: PythonProcess, lock: str, only_profiler_handler: bool = False
+) -> Optional[int]:
+    """Return the exit status of a profiled process sent SIGTERM while holding lock, or None if it hung.
+
+    With only_profiler_handler, the profiler's handler chains directly onto the handler that re-raises the signal.
+    """
     code = (
         "import os, signal\n"
+        "from ddtrace.internal import threads\n"
+        "from ddtrace.internal.utils import signals\n"
         "from ddtrace.profiling import profiler\n"
-        "prof = profiler.Profiler()\n"
+        + ("signal.signal(signal.SIGTERM, signals._raise_default)\n" if only_profiler_handler else "")
+        + "prof = profiler.Profiler()\n"
         "prof.start()\n"
         "assert profiler.Profiler._exit_signal_handler is not None, 'the exit signal handler is not installed'\n"
         f"with {lock}:\n"
@@ -1367,23 +1375,54 @@ def _returncode_after_sigterm_while_holding(python_process: PythonProcess, lock:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
-@pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the service lock")
 def test_sigterm_terminates_while_main_thread_holds_service_lock(python_process: PythonProcess) -> None:
     returncode = _returncode_after_sigterm_while_holding(python_process, "prof._profiler._service_lock")
-    if returncode is None:
-        pytest.xfail("the process was still running 5 s after SIGTERM while holding the service lock")
+    assert returncode is not None, "the process was still running 5 s after SIGTERM while holding the service lock"
     assert returncode == -signal.SIGTERM, f"exit status {returncode}"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
-@pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the endpoint counter lock")
 def test_sigterm_terminates_while_main_thread_holds_endpoint_counts_lock(python_process: PythonProcess) -> None:
     returncode = _returncode_after_sigterm_while_holding(
         python_process, "prof._profiler.tracer._endpoint_call_counter_span_processor._endpoint_counts_lock"
     )
-    if returncode is None:
-        pytest.xfail("the process was still running 5 s after SIGTERM while holding the endpoint counter lock")
+    assert returncode is not None, (
+        "the process was still running 5 s after SIGTERM while holding the endpoint counter lock"
+    )
     assert returncode == -signal.SIGTERM, f"exit status {returncode}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
+def test_sigterm_terminates_while_main_thread_holds_forking_lock(python_process: PythonProcess) -> None:
+    # The main thread holds this lock whenever it starts a periodic thread.
+    # This pins only the profiler's handler: the exit signal handlers installed on import are dropped.
+    returncode = _returncode_after_sigterm_while_holding(
+        python_process, "threads._forking_lock", only_profiler_handler=True
+    )
+    assert returncode is not None, "the process was still running 5 s after SIGTERM while holding the forking lock"
+    assert returncode == -signal.SIGTERM, f"exit status {returncode}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
+@pytest.mark.subprocess(out="app handler\nflushed\n", err=None)
+def test_profiler_flushes_at_exit_after_sigterm_while_main_thread_holds_service_lock() -> None:
+    """A process that survives a SIGTERM the profiler could not handle must still flush at exit."""
+    import os
+    import signal
+    from unittest import mock
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling import profiler
+
+    signal.signal(signal.SIGTERM, lambda sig, frame: print("app handler", flush=True))
+
+    # Not a context manager: the patch must still be active when atexit runs.
+    mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)).start()
+
+    p = profiler.Profiler()
+    p.start()
+    with p._profiler._service_lock:
+        os.kill(os.getpid(), signal.SIGTERM)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")

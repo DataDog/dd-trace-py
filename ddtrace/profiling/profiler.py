@@ -14,6 +14,7 @@ from ddtrace import config
 from ddtrace.internal import atexit
 from ddtrace.internal import process_tags
 from ddtrace.internal import service
+from ddtrace.internal import threads
 from ddtrace.internal import uwsgi
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.forksafe import Lock
@@ -148,10 +149,13 @@ class Profiler:
         would deadlock. We use non-blocking acquire and bail out when the lock is unavailable:
         in that case start/stop is already in progress and will handle cleanup itself.
 
+        The same holds for the locks that stop takes further down, which the interrupted code
+        may hold too. If any of them is unavailable we skip the flush and leave the atexit hook
+        in place: the process exits without the last profile, rather than hanging, unless it
+        survives the signal and stops the profiler at exit.
+
         This mirrors the pattern used by the tracer's shutdown method.
         """
-        atexit.unregister(self.stop)
-
         if not Profiler._active_lock.acquire(blocking=False):
             # If the lock is unavailable, stop is already running on the main thread
             # (signal handlers are delivered between bytecodes of the main thread, so the main
@@ -163,15 +167,22 @@ class Profiler:
             return
 
         try:
-            self._profiler.stop(flush=True)
-        except service.ServiceStatusError:
-            pass
-        except Exception:
-            LOG.debug("[profiling] Exception while stopping profiler on exit signal", exc_info=True)
+            if not self._profiler._stop_locks_are_free():
+                LOG.debug("[profiling] Not flushing on exit signal: the interrupted code may hold a lock stop needs")
+                return
+
+            atexit.unregister(self.stop)
+            try:
+                self._profiler.stop(flush=True)
+            except service.ServiceStatusError:
+                pass
+            except Exception:
+                LOG.debug("[profiling] Exception while stopping profiler on exit signal", exc_info=True)
+            finally:
+                if Profiler._active_instance is self:
+                    Profiler._active_instance = None
+                telemetry_writer.product_activated(TELEMETRY_APM_PRODUCT.PROFILER, False)
         finally:
-            if Profiler._active_instance is self:
-                Profiler._active_instance = None
-            telemetry_writer.product_activated(TELEMETRY_APM_PRODUCT.PROFILER, False)
             Profiler._active_lock.release()
 
     def _start_on_fork(self) -> None:
@@ -546,6 +557,30 @@ class _ProfilerInstance(service.Service):
                 self._rollback_collector_start(col)
 
         self._disable_endpoint_collection()
+
+    def _stop_locks_are_free(self) -> bool:
+        """Return whether no thread holds a non-reentrant lock that stop takes, as far as known.
+
+        An exit signal handler on the main thread calls this before stopping: it may have
+        interrupted the main thread inside one of these locks, and stop would then wait on it
+        forever. The scheduler and collector service locks are left out because the main thread
+        only takes them while it holds _service_lock.
+        """
+        locks: list[Any] = [
+            self._service_lock,
+            # PeriodicThread start and stop take it, so the main thread holds it whenever it
+            # starts any ddtrace periodic thread.
+            threads._forking_lock,
+        ]
+        endpoint_processor = getattr(self.tracer, "_endpoint_call_counter_span_processor", None)
+        if endpoint_processor is not None:
+            locks.append(endpoint_processor._endpoint_counts_lock)
+
+        for lock in locks:
+            if not lock.acquire(blocking=False):
+                return False
+            lock.release()
+        return True
 
     def _disable_endpoint_collection(self) -> None:
         if not self.endpoint_collection_enabled:
