@@ -15,6 +15,8 @@
 #include <string_view>
 
 #include "dd_wrapper/include/sample.hpp"
+#include "origin_task_links.hpp"
+#include "span_links.hpp"
 
 #include "echion/frame.h"
 #include "echion/timing.h"
@@ -68,6 +70,9 @@ struct ThreadState
     // Whether a sample already holds cpu_time_ns. A thread's CPU time goes to one sample per sampling cycle.
     bool cpu_time_charged = false;
     int64_t now_time_ns = 0;
+    // The thread's span and origin task links, read once per thread pass before its stack is unwound.
+    std::optional<Span> active_span;
+    std::optional<OriginTask> origin_task;
 };
 
 class StackRenderer
@@ -90,6 +95,7 @@ class StackRenderer
     std::unordered_map<internal::PtrPair, function_id, internal::PtrPairHash, internal::PtrPairEq> function_id_cache;
 
     void push_thread_context();
+    void push_thread_links();
     void charge_cpu_time();
 
   public:
