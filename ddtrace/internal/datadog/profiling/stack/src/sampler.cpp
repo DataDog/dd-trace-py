@@ -1083,7 +1083,20 @@ Sampler::link_greenlets(uintptr_t parent, uintptr_t child)
 {
     std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
 
+    // Only untrack_greenlet(child) removes the link, so an untracked child would leave it forever.
+    if (!echion->greenlet_info_map().contains(child)) {
+        return;
+    }
+
     echion->greenlet_parent_map()[child] = parent;
+}
+
+void
+Sampler::unlink_greenlet(uintptr_t child)
+{
+    std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
+
+    echion->greenlet_parent_map().erase(child);
 }
 
 void

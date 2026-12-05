@@ -411,3 +411,34 @@ TEST(SamplingCycleState, GreenletSwitchPreservesLinkedParentFrame)
         echion.greenlet_parent_map().erase(child_id);
     }
 }
+
+TEST(SamplingCycleState, GreenletLinksOnlyTrackedChildren)
+{
+    constexpr GreenletInfo::ID child_id = 201;
+    constexpr GreenletInfo::ID untracked_child_id = 202;
+    constexpr GreenletInfo::ID parent_id = 203;
+    PyObject child_frame{};
+
+    Datadog::Sampler& sampler = Datadog::Sampler::get();
+    EchionSampler& echion = sampler.get_echion();
+    {
+        std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
+        echion.greenlet_info_map().emplace(
+          child_id, std::make_unique<GreenletInfo>(child_id, &child_frame, TaskName::from_literal("child")));
+    }
+
+    sampler.link_greenlets(parent_id, untracked_child_id);
+    sampler.link_greenlets(parent_id, child_id);
+    {
+        std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
+        EXPECT_FALSE(echion.greenlet_parent_map().contains(untracked_child_id));
+        EXPECT_EQ(echion.greenlet_parent_map().at(child_id), parent_id);
+    }
+
+    sampler.unlink_greenlet(child_id);
+    {
+        std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
+        EXPECT_FALSE(echion.greenlet_parent_map().contains(child_id));
+        echion.greenlet_info_map().erase(child_id);
+    }
+}

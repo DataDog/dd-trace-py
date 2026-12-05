@@ -674,6 +674,20 @@ link_greenlets(PyObject* Py_UNUSED(m), PyObject* args)
 }
 
 static PyObject*
+unlink_greenlet(PyObject* Py_UNUSED(m), PyObject* args)
+{
+    uintptr_t greenlet_id;
+    if (!PyArg_ParseTuple(args, "l", &greenlet_id))
+        return nullptr;
+
+    Py_BEGIN_ALLOW_THREADS;
+    Sampler::get().unlink_greenlet(greenlet_id);
+    Py_END_ALLOW_THREADS;
+
+    Py_RETURN_NONE;
+}
+
+static PyObject*
 record_greenlet_switch(PyObject* Py_UNUSED(m), PyObject* args)
 {
     uintptr_t origin_id;
@@ -1213,6 +1227,7 @@ static PyMethodDef stack_methods[] = {
     { "track_greenlet", track_greenlet, METH_VARARGS, "Map a greenlet with its identifier" },
     { "untrack_greenlet", untrack_greenlet, METH_VARARGS, "Untrack a terminated greenlet" },
     { "link_greenlets", link_greenlets, METH_VARARGS, "Link two greenlets" },
+    { "unlink_greenlet", unlink_greenlet, METH_VARARGS, "Remove the link from a greenlet to its parent" },
     { "record_greenlet_switch", record_greenlet_switch, METH_VARARGS, "Record a greenlet context switch" },
 
     { "set_adaptive_sampling", stack_set_adaptive_sampling, METH_VARARGS, "Set adaptive sampling" },

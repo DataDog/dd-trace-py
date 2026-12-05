@@ -183,9 +183,19 @@ def _untrack_greenlet_by_id(greenlet_id: int) -> None:
     """Untrack a greenlet by its ID. Idempotent."""
     if greenlet_id not in _tracked_greenlets:
         return
+    # The native untrack also removes the native link to the parent.
     stack.untrack_greenlet(greenlet_id)
     _tracked_greenlets.discard(greenlet_id)
-    _parent_greenlet_count.pop(greenlet_id, None)
+    _forget_parent_link(greenlet_id)
+    if _parent_greenlet_count.pop(greenlet_id, None):
+        # The greenlet finished while greenlets that it joined still run (e.g. the join timed out).
+        for child_id in [c for c, p in _greenlet_parent_map.items() if p == greenlet_id]:
+            del _greenlet_parent_map[child_id]
+            stack.unlink_greenlet(child_id)
+
+
+def _forget_parent_link(greenlet_id: int) -> None:
+    """Remove the Python-side link from a greenlet to its parent, if any."""
     if (parent_id := _greenlet_parent_map.pop(greenlet_id, None)) is not None:
         remaining = _parent_greenlet_count.get(parent_id, 0) - 1
         if remaining <= 0:
@@ -199,7 +209,14 @@ def untrack_greenlet(gl: _Greenlet) -> None:
 
 
 def link_greenlets(greenlet_id: int, parent_id: int) -> None:
+    # Links are only removed when the greenlet is untracked, so an untracked greenlet (one that has
+    # finished, or that never switched since profiling started) would keep its link forever.
+    # A greenlet that has finished but is still tracked is untracked, and unlinked, shortly after.
+    if greenlet_id not in _tracked_greenlets:
+        return
     stack.link_greenlets(greenlet_id, parent_id)
+    # A greenlet joined again (e.g. after a join timed out) moves to its new parent.
+    _forget_parent_link(greenlet_id)
     _parent_greenlet_count[parent_id] = _parent_greenlet_count.get(parent_id, 0) + 1
     _greenlet_parent_map[greenlet_id] = parent_id
 
