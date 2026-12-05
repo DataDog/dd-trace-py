@@ -8,6 +8,7 @@ from ddtrace.contrib._events.dbapi import DatabaseResultEvent
 from ddtrace.contrib.dbapi import FetchTracedCursor
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
+from ddtrace.contrib.dbapi import _TracedObject
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
@@ -782,3 +783,106 @@ def test_operation_tags_override_connection_tags(tracer, test_spans):
     traced._trace_method(cursor.execute, "sql.query", "SELECT 1", {"db.name": "override"}, None, "SELECT 1")
     (span,) = test_spans.spans
     assert span.get_tag("db.name") == "override"
+
+
+class _ForwardingRaw:
+    """A raw driver object with the protocols the forwarding base mirrors."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __enter__(self):
+        self.calls.append("enter")
+        return self
+
+    def __exit__(self, *args):
+        self.calls.append("exit")
+        return False
+
+    def __len__(self):
+        return 3
+
+    def __contains__(self, item):
+        return item == "x"
+
+    def __iter__(self):
+        return iter([1, 2])
+
+    def __eq__(self, other):
+        return other == 42
+
+    def __ne__(self, other):
+        return other != 42
+
+    def __hash__(self):
+        return 7
+
+    def __bool__(self):
+        return False
+
+    def __str__(self):
+        return "raw-thing"
+
+
+class _ToyTracedObject(_TracedObject):
+    __slots__ = ("_self_state",)
+
+
+class TestTracedObjectForwarding:
+    """Pin the wrapt-compat contract of _TracedObject: wrapper-local _self_ and
+    __wrapped__, everything else forwarded to the wrapped object.
+    """
+
+    def test_self_and_wrapped_stay_on_wrapper(self):
+        raw = _ForwardingRaw()
+        traced = _ToyTracedObject(raw)
+        traced._self_state = "state"
+        assert traced._self_state == "state"
+        assert "_self_state" not in raw.__dict__
+        assert traced.__wrapped__ is raw
+        # hasattr() is not the check here: __getattr__ forwards the wrapped
+        # object's __dict__. The wrapper itself must have no instance dict.
+        with pytest.raises(AttributeError):
+            object.__getattribute__(traced, "__dict__")
+
+    def test_getattr_forwards(self):
+        raw = _ForwardingRaw()
+        traced = _ToyTracedObject(raw)
+        assert traced.calls is raw.calls
+
+    def test_setattr_and_delattr_forward(self):
+        raw = _ForwardingRaw()
+        traced = _ToyTracedObject(raw)
+        traced.custom = 1
+        assert raw.custom == 1
+        assert "custom" not in dir(traced) or getattr(traced, "custom") == 1
+        del traced.custom
+        assert not hasattr(raw, "custom")
+
+    def test_class_forwarding(self):
+        raw = _ForwardingRaw()
+        traced = _ToyTracedObject(raw)
+        assert isinstance(traced, _ForwardingRaw)
+        assert type(traced) is _ToyTracedObject
+
+    def test_protocols_forward(self):
+        raw = _ForwardingRaw()
+        traced = _ToyTracedObject(raw)
+        assert len(traced) == 3
+        assert "x" in traced
+        assert "y" not in traced
+        assert list(traced) == [1, 2]
+        assert traced == 42
+        assert traced != 43
+        assert hash(traced) == 7
+        assert not traced
+        assert str(traced) == "raw-thing"
+        assert "calls" in dir(traced)
+        assert "_ForwardingRaw" in repr(traced)
+
+    def test_context_manager_forwards(self):
+        raw = _ForwardingRaw()
+        traced = _ToyTracedObject(raw)
+        with traced as entered:
+            assert entered is raw
+        assert raw.calls == ["enter", "exit"]

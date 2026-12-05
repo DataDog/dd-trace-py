@@ -10,8 +10,6 @@ from typing import Callable
 from typing import Optional
 from typing import cast
 
-import wrapt
-
 from ddtrace import config
 from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
 from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
@@ -49,8 +47,93 @@ def get_version() -> str:
     return ""
 
 
-class TracedCursor(wrapt.ObjectProxy):
+class _TracedObject:
+    """Forwarding base for traced cursors and connections.
+
+    Attribute semantics match ``wrapt.ObjectProxy``: names starting with
+    ``_self_`` and ``__wrapped__`` stay on the wrapper, and every other name
+    forwards to the wrapped object. Subclasses must declare their ``_self_``
+    attributes in ``__slots__``.
+    """
+
+    __slots__ = ("__wrapped__", "__weakref__")
+
+    def __init__(self, wrapped):
+        self.__wrapped__ = wrapped
+
+    def __getattr__(self, name):
+        # object.__getattribute__ keeps this recursion-free when the
+        # __wrapped__ slot is not set yet (e.g. a partially built copy).
+        return getattr(object.__getattribute__(self, "__wrapped__"), name)
+
+    def __setattr__(self, name, value):
+        # Class-defined names (slots, properties, methods) also stay on the
+        # wrapper: forwarding them would let an assignment like
+        # ``traced.execute = ...`` monkeypatch the wrapped connection.
+        if name.startswith("_self_") or name == "__wrapped__" or hasattr(type(self), name):
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self.__wrapped__, name, value)
+
+    def __delattr__(self, name):
+        if name.startswith("_self_") or name == "__wrapped__" or hasattr(type(self), name):
+            object.__delattr__(self, name)
+        else:
+            delattr(self.__wrapped__, name)
+
+    @property  # type: ignore[misc]
+    def __class__(self):
+        return self.__wrapped__.__class__
+
+    def __dir__(self):
+        return dir(self.__wrapped__)
+
+    def __str__(self):
+        return str(self.__wrapped__)
+
+    def __repr__(self):
+        wrapped = self.__wrapped__
+        return f"<{type(self).__name__} at 0x{id(self):x} for {type(wrapped).__name__} at 0x{id(wrapped):x}>"
+
+    def __eq__(self, other):
+        return self.__wrapped__ == other
+
+    def __ne__(self, other):
+        return self.__wrapped__ != other
+
+    def __hash__(self):
+        return hash(self.__wrapped__)
+
+    def __bool__(self):
+        return bool(self.__wrapped__)
+
+    def __iter__(self):
+        return iter(self.__wrapped__)
+
+    def __len__(self):
+        return len(self.__wrapped__)
+
+    def __contains__(self, item):
+        return item in self.__wrapped__
+
+    def __enter__(self):
+        return self.__wrapped__.__enter__()
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return self.__wrapped__.__exit__(exc_type, exc_val, exc_tb)
+
+
+class TracedCursor(_TracedObject):
     """TracedCursor wraps a psql cursor and traces its queries."""
+
+    __slots__ = (
+        "_self_datadog_name",
+        "_self_dbapi_span_name_prefix",
+        "_self_last_execute_operation",
+        "_self_config",
+        "_self_dbm_propagator",
+        "_self_db_tags",
+    )
 
     def __init__(
         self,
@@ -233,6 +316,8 @@ class FetchTracedCursor(TracedCursor):
     We do not trace these functions by default since they can get very noisy (e.g. `fetchone` with 100k rows).
     """
 
+    __slots__ = ()
+
     def fetchone(self, *args, **kwargs):
         """Wraps the cursor.fetchone method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchone")
@@ -265,8 +350,10 @@ class FetchTracedCursor(TracedCursor):
         )
 
 
-class TracedConnection(wrapt.ObjectProxy):
+class TracedConnection(_TracedObject):
     """TracedConnection wraps a Connection with tracing code."""
+
+    __slots__ = ("_self_datadog_name", "_self_cursor_cls", "_self_config", "_self_db_tags")
 
     def __init__(self, conn, pin=None, cfg=None, cursor_cls=None, db_tags: Optional[Mapping[str, str]] = None):
         if pin is not None:
@@ -286,8 +373,8 @@ class TracedConnection(wrapt.ObjectProxy):
         super().__init__(conn)
         name = _get_vendor(conn)
         self._self_datadog_name = f"{name}.connection"
-        # wrapt requires prefix of `_self` for attributes that are only in the
-        # proxy (since some of our source objects will use `__slots__`)
+        # Subclasses keep the `_self_` prefix for attributes that are only in
+        # the wrapper, since some of our source objects will use `__slots__`
         self._self_cursor_cls = cursor_cls
         self._self_config = cfg
         self._self_db_tags = _normalize_db_tags(db_tags)
@@ -322,7 +409,7 @@ class TracedConnection(wrapt.ObjectProxy):
                 return r
         elif hasattr(r, "execute"):
             # r is Cursor-like.
-            if iswrapped(r):
+            if iswrapped(r) or isinstance(r, TracedCursor):
                 return r
             return self._self_cursor_cls(r, cfg=self._self_config, db_tags=self._self_db_tags)
         else:

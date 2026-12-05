@@ -23,6 +23,8 @@ def get_version() -> str:
 
 
 class TracedAsyncCursor(TracedCursor):
+    __slots__ = ()
+
     async def __aenter__(self):
         # previous versions of the dbapi didn't support context managers. let's
         # reference the func that would be called to ensure that error
@@ -115,6 +117,8 @@ class TracedAsyncCursor(TracedCursor):
 class FetchTracedAsyncCursor(TracedAsyncCursor):
     """FetchTracedAsyncCursor for psycopg"""
 
+    __slots__ = ()
+
     async def fetchone(self, *args, **kwargs):
         """Wraps the cursor.fetchone method"""
         span_name = "{}.{}".format(self._self_datadog_name, "fetchone")
@@ -148,6 +152,8 @@ class FetchTracedAsyncCursor(TracedAsyncCursor):
 
 
 class TracedAsyncConnection(TracedConnection):
+    __slots__ = ()
+
     def __init__(self, conn, pin=None, cfg=config.dbapi2, cursor_cls=None, db_tags=None):
         if not cursor_cls:
             # Do not trace `fetch*` methods by default
@@ -188,7 +194,7 @@ class TracedAsyncConnection(TracedConnection):
                 return r
         elif hasattr(r, "execute"):
             # r is Cursor-like.
-            if iswrapped(r):
+            if iswrapped(r) or isinstance(r, TracedCursor):
                 return r
             return self._self_cursor_cls(r, cfg=self._self_config, db_tags=self._self_db_tags)
         else:
