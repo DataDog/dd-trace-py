@@ -57,3 +57,16 @@ experiments:
           - name: exceptionprofilermonitoring-bare-reraise-interval-1
             thresholds:
               - execution_time < 0.016 ms
+          # memallocalloc — loose placeholders until alloc-path numbers stabilize
+          - name: memallocalloc-collector-off
+            thresholds:
+              - execution_time < 10000 ms
+          - name: memallocalloc-collector-on
+            thresholds:
+              - execution_time < 10000 ms
+          - name: memallocalloc-collector-on-deep
+            thresholds:
+              - execution_time < 10000 ms
+          - name: memallocalloc-collector-on-deep-512
+            thresholds:
+              - execution_time < 10000 ms
