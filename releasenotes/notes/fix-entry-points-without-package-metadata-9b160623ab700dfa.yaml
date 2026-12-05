@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    internal: Fixes an issue where products such as profiling, Application Security and LLM Observability,
+    and the LLM Observability integrations, are not enabled when ddtrace's package metadata is unavailable,
+    such as in frozen or vendored applications.
