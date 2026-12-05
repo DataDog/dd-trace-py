@@ -14,6 +14,7 @@
 #include <echion/stacks.h>
 #include <echion/task_name.h>
 
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -56,3 +57,16 @@ struct GreenletSnapshot
     // Parent chain: (parent_name, parent_frame) pairs in order from immediate parent up
     std::vector<std::pair<TaskName, PyObject*>> parent_chain;
 };
+
+struct GreenletSnapshots
+{
+    // At most max_tasks_per_sample entries (all of them if it is 0); the on-CPU leaf, if any, is first.
+    std::vector<GreenletSnapshot> selected;
+    // Number of leaf greenlets that could have been selected.
+    size_t n_leaves = 0;
+};
+
+// Selects the leaf greenlets to unwind for the thread with the given native ID and copies their names and parent
+// chains, under greenlet_info_map_lock.
+GreenletSnapshots
+snapshot_greenlets(EchionSampler& echion, unsigned long native_id);

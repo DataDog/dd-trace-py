@@ -731,115 +731,16 @@ ThreadInfo::unwind_greenlets(EchionSampler& echion,
                              unsigned long cur_native_id,
                              microsecond_t wall_time_us)
 {
-    std::vector<GreenletSnapshot> snapshots;
-
     // Phase 1: Snapshot greenlet data under the lock.
     // This minimises the time we hold greenlet_info_map_lock, which is also
     // acquired by record_greenlet_switch() on every greenlet switch. Holding
     // the lock during the expensive unwind (Phase 2) would block ALL greenlet
     // switches and lead to resource exhaustion (e.g. DB connection pools).
-    {
-        const std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
+    GreenletSnapshots greenlet_snapshots = snapshot_greenlets(echion, cur_native_id);
+    auto& snapshots = greenlet_snapshots.selected;
+    const size_t n_greenlets_total = greenlet_snapshots.n_leaves;
+    const size_t n_selected_greenlets = snapshots.size();
 
-        auto& greenlet_info_map = echion.greenlet_info_map();
-        auto& greenlet_parent_map = echion.greenlet_parent_map();
-        auto& greenlet_thread_map = echion.greenlet_thread_map();
-
-        if (greenlet_thread_map.find(cur_native_id) == greenlet_thread_map.end())
-            return;
-
-        snapshots.reserve(greenlet_info_map.size());
-
-        std::unordered_set<GreenletInfo::ID> parent_greenlets;
-        parent_greenlets.reserve(greenlet_parent_map.size());
-
-        // Collect all parent greenlets
-        std::transform(greenlet_parent_map.cbegin(),
-                       greenlet_parent_map.cend(),
-                       std::inserter(parent_greenlets, parent_greenlets.begin()),
-                       [](const std::pair<GreenletInfo::ID, GreenletInfo::ID>& kv) { return kv.second; });
-
-        // Reuse visited set for cycle detection across all leaf greenlets to minimize allocations
-        // The limit here is arbitrary, but it should be more than enough for most use cases.
-        const size_t MAX_GREENLET_DEPTH = 512;
-        std::unordered_set<GreenletInfo::ID> visited;
-        visited.reserve(MAX_GREENLET_DEPTH);
-
-        // Snapshot the leaf greenlets and precompute their parent chains
-        for (auto& [gid, greenlet] : greenlet_info_map) {
-            if (parent_greenlets.contains(gid))
-                continue;
-
-            auto frame = greenlet->frame;
-            if (frame == FRAME_NOT_SET) {
-                // The greenlet has not been started yet or has finished
-                continue;
-            }
-
-            GreenletSnapshot snap{ gid, greenlet->name, frame, {} };
-
-            // Precompute parent chain while we still hold the lock
-            auto current_id = gid;
-            visited.clear();
-
-            // Safety: prevent infinite loops from cycles or corrupted parent maps
-            for (size_t iteration_count = 0; iteration_count < MAX_GREENLET_DEPTH; ++iteration_count) {
-                // Check for cycles
-                if (visited.contains(current_id))
-                    break;
-                visited.insert(current_id);
-
-                auto pit = greenlet_parent_map.find(current_id);
-                if (pit == greenlet_parent_map.end())
-                    break;
-
-                auto parent_id = pit->second;
-                auto git = greenlet_info_map.find(parent_id);
-                if (git == greenlet_info_map.end())
-                    break;
-
-                auto parent_frame = git->second->frame;
-                if (parent_frame == FRAME_NOT_SET || parent_frame == Py_None)
-                    break;
-
-                snap.parent_chain.emplace_back(git->second->name, parent_frame);
-
-                // Move up the greenlet chain
-                current_id = parent_id;
-            }
-
-            snapshots.push_back(std::move(snap));
-        }
-    } // Lock released here
-
-    // Move the on-CPU greenlet to slot 0 before reservoir sampling, so the on-CPU entry is always present.
-    bool found_on_cpu = false;
-    for (size_t i = 0; i < snapshots.size(); i++) {
-        if (snapshots[i].frame == Py_None) {
-            if (i > 0) {
-                std::swap(snapshots[i], snapshots[0]);
-            }
-            found_on_cpu = true;
-            break;
-        }
-    }
-
-    // Algorithm R reservoir sampling on the greenlet snapshots
-    const size_t n_greenlets_total = snapshots.size();
-    const unsigned int max_tasks = echion.max_tasks_per_sample();
-    size_t n_selected_greenlets = n_greenlets_total;
-    if (max_tasks > 0 && n_greenlets_total > static_cast<size_t>(max_tasks)) {
-        n_selected_greenlets = max_tasks;
-        auto& rng = echion.rng();
-        for (size_t i = max_tasks; i < n_greenlets_total; i++) {
-            std::uniform_int_distribution<size_t> dist(found_on_cpu ? 1 : 0, i);
-            const size_t j = dist(rng);
-            if (j < max_tasks) {
-                std::swap(snapshots[j], snapshots[i]);
-            }
-        }
-        snapshots.erase(snapshots.begin() + static_cast<std::ptrdiff_t>(n_selected_greenlets), snapshots.end());
-    }
     // Slot 0 keeps the unscaled thread wall time (the first entry on a thread reuses the sample created by
     // render_thread_begin, with no way to override it).
     const int64_t thread_walltime_ns_g = static_cast<int64_t>(1000) * static_cast<int64_t>(wall_time_us);
