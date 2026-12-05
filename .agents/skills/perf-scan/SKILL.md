@@ -242,7 +242,14 @@ fourth try.
 Each worker runs `sdk-review` and a self review on its committed fix, as
 the repo AGENTS.md requires, then opens its PR with `gh pr create --draft`.
 The PR body is the finding's report: its perf-review fields, the tests,
-and the measurement.
+the measurement, and the impact estimate.
+
+**Estimate the impact before opening the PR.** With a profile source,
+the finding's frame self share bounds the saving (see
+[profiles.md](references/profiles.md)). Without one, per-call saving
+times a stated call rate. A hygiene-level fix (under about 0.1% of a
+service's CPU) goes to the log, not to a PR. The PR body carries the
+estimate.
 
 End the scan with a summary in perf-review's
 [output format](../perf-review/SKILL.md#output-format), with these header

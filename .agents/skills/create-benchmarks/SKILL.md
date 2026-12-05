@@ -98,7 +98,13 @@ in both the candidate and the baseline wheel.
 
 `--dry-run` first, then a focused `--configs` run through `run-benchmarks`.
 Check the results file for every new config; a successful exit is not
-coverage. Then run 10 to 20 repetitions with the same code on both sides
+coverage. Resolve the baseline from a local checkout inside the worktree
+mount; GitHub-ref baselines fail, and the container sees only the mount.
+Run measurements one at a time per machine: concurrent runs skew each
+other (6 to 8% same-code skew observed). A delta must clear the measured
+same-code skew.
+
+Then run 10 to 20 repetitions with the same code on both sides
 and compute the CoV per
 [Measuring CoV](references/benchmark-design.md#measuring-cov). Above 2 to
 5% is not ready: fix the cause (state leaking between loops, work too

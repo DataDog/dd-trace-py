@@ -1,65 +1,69 @@
 # Production profiles for ranking
 
-How to query production profiles, what to look for, and how to read the
-numbers, verified 2026-12-05 on the Datadog HQ org.
+How to turn a profile source into ranked optimization targets. The recipe
+is the same for every source; only the query step and the claims change.
 
-## How to query
+## The recipe
 
-Access goes through the Datadog MCP `execute_code`. The unstable
-profiling endpoints reject API/APP-key auth for raw scripts; the MCP
-identity passes.
+Given a profile source:
 
-Use `getProfilingCallGraph` for ranking: it returns per-frame
-`selfPercentOfTotal` and `totalPercentOfTotal`, computed server-side.
-Use `getProfilingFlamegraph` only for stack context.
+1. **Query for per-frame self time.** Filter frames to `ddtrace/` paths.
+2. **Rank by self time.** A frame over 0.5% self is worth a look; over 5%
+   is a top target. The tracer's share is the sum of self time over its
+   frames.
+3. **Check the hot frames against the findings.** A finding whose frame is
+   hot goes first. A finding invisible in profiles goes last.
+4. **Label the claim before quoting the number.** Each source below says
+   what its numbers mean. Never quote one source's number as another's.
 
-Query shape, per profile type (`cpu-time`, `alloc-size`, `lock-hold-time`):
-
-```javascript
-import { client, v2 } from "@datadog/datadog-api-client";
-const api = new v2.ProfilingApi(client.createConfiguration());
-const res = await api.getProfilingCallGraph({
-  body: {
-    profileType: "cpu-time",
-    filter: { query: "family:python", from: dd.time.hoursAgo(24), to: dd.time.now() },
-    frameFilter: "*ddtrace*",   // glob; keeps tracer frames
-    limitTopNodes: 1000,
-    percentCutoff: 0,
-  },
-});
-// nodes: res.sortedNodes, each with frame.FILE, frame.FUNCTION,
-// selfPercentOfTotal, totalPercentOfTotal
-```
-
-Scope the query with `service:<name> family:python` for one service, or
-`family:python` for the fleet.
-
-## What to look for
-
-Rank by `selfPercentOfTotal`. A frame over 0.5% self is worth a look; over
-5% is a top target. The tracer's fleet share is the sum of
-`selfPercentOfTotal` over nodes whose `FILE` contains `/ddtrace/`.
-
-## How to interpret
+## How to read the numbers
 
 - **Rank on self, never on total.** Self is where time is spent; total
-  (cumulative) is where time passes through. Cumulative ancestry is not
-  cost: the profiler's thread hook shows ~88% cumulative and ~0 self,
-  because it hooks thread creation and everything runs beneath it.
-- **Never sum `percentOfTotal` over truncated stacks.** Truncation merges
-  parents and children and sums run past 100. Use the call graph for
-  shares; the flamegraph's stack percents double-count when cut.
-- **Units lie.** Stack values are ms/min while `totalValue` is s/min.
-  Convert before dividing, or use the server-computed percents.
-- **Fleet queries sample.** `numberOfProfiles` is about 100; shares are of
-  a sample, not the fleet. Treat small differences as noise.
-- **Internal services skew AppSec.** They run IAST and a dogfooding
-  build, so `appsec` frames read higher than on customer fleets.
+  (cumulative) is where time passes through. Ancestry is not cost: the
+  profiler's thread hook shows ~88% cumulative and ~0 self, because it
+  hooks thread creation and everything runs beneath it.
+- **Never sum percents over truncated stacks.** Truncation merges parents
+  and children and sums run past 100.
+- **Watch the units.** Datadog stack values are ms/min while `totalValue`
+  is s/min. Convert before dividing, or use server-computed percents.
+- **Small samples are noise.** Fleet queries aggregate about 100 profiles;
+  a nearly idle service gives meaningless shares.
 - **Self ~0 with huge total means infrastructure, not a target.**
+
+## The sources
+
+**Datadog production org (our services).** Query via the Datadog MCP
+`execute_code` and `getProfilingCallGraph`: `filter.query: "family:python"`
+or `service:<name> family:python`, `frameFilter: "*ddtrace*"`,
+`limitTopNodes: 1000`, `percentCutoff: 0`, 24h window. Profile types:
+`cpu-time`, `alloc-size`, `lock-hold-time`. Claims: where our services pay
+for the tracer today, and a prior for customer hotspots. Limits: a
+100-profile sample, internal services with IAST on and a dogfooding build.
+Raw API-key auth to these endpoints is gated; the MCP identity passes.
+
+**Customer profiles.** No direct access today. When a route exists,
+the same recipe claims priorities for the customer fleet. Expect a
+different mix: more WSGI/Django/Flask, less IAST. Do not use internal
+numbers as the customer ranking.
+
+**Speedlab full-host profiles.** Profiles from benchmark scenarios on the
+full host profiler. Claims: true overhead against a no-tracer baseline,
+and fix verification: fix the tracer, rerun the scenario, the frame's
+share should drop. Limits: synthetic scenarios; a frame hot there but
+cold in production is a scenario artifact. Full-host profiles include
+everything on the host, so attribute carefully.
+
+**Austin profiles (the repo's `profile` skill).** Local files from a
+workload you write, on your own checkout. Parse with `austin-query` or
+pprof tooling, then apply the recipe. Claims: whether your fix moves a
+frame on your branch, before anything ships. This is the before/after
+loop for a fix in progress. Limits: the workload is synthetic, and
+sub-microsecond per-call costs hide in sampling; small mechanisms go to
+`create-benchmarks` instead.
 
 ## Using it in a scan
 
-In Step 7, when the Datadog MCP is available, rank findings by production
-share: query the fleet call graph and order findings by their frame's
-`selfPercentOfTotal`. A finding that is invisible in profiles goes last,
-after every finding that shows a measurable share.
+In Step 7, when a profile source is available, rank findings by their
+frame's self share in the most production-like source at hand. A finding
+invisible in profiles goes last, after every finding that shows a
+measurable share.
