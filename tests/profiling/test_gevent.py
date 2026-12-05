@@ -413,11 +413,6 @@ def test_unpatch_then_patch_with_tracer_installed_on_top() -> None:
     not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=(),
-    reason="join, joinall and wait link finished greenlets, and those parent links are never removed",
-)
 @pytest.mark.subprocess(ddtrace_run=True, out=None, err=None)
 def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
     import gevent.monkey
@@ -425,7 +420,6 @@ def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
     gevent.monkey.patch_all()
 
     import gevent
-    import pytest
 
     from ddtrace.profiling import _gevent
     from ddtrace.profiling import profiler
@@ -447,5 +441,48 @@ def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
         p.stop()
 
     # Each pair is (_greenlet_parent_map entries, sum of _parent_greenlet_count).
-    if after != before:
-        pytest.xfail(f"parent links before joining: {before}, after: {after}")
+    assert after == before, f"parent links before joining: {before}, after: {after}"
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
+@pytest.mark.subprocess(ddtrace_run=True, out=None, err=None)
+def test_joiner_finishing_first_leaves_no_parent_links() -> None:
+    import gevent.monkey
+
+    gevent.monkey.patch_all()
+
+    import gevent
+
+    from ddtrace.profiling import _gevent
+    from ddtrace.profiling import profiler
+
+    def links() -> tuple[int, int]:
+        return len(_gevent._greenlet_parent_map), sum(_gevent._parent_greenlet_count.values())
+
+    p = profiler.Profiler()
+    p.start()
+    try:
+        before = links()
+        slow = gevent.spawn(gevent.sleep, 0.5)
+        while_joining: list[tuple[int, int]] = []
+
+        def joiner() -> None:
+            for _ in range(3):
+                slow.join(timeout=0.01)
+            while_joining.append(links())
+
+        gevent.spawn(joiner).join()
+        after_joiner = links()
+        slow.join()
+        after_slow = links()
+    finally:
+        p.stop()
+
+    # Each pair is (_greenlet_parent_map entries, sum of _parent_greenlet_count). While joining, the joiner
+    # is linked to the main greenlet and the slow greenlet is linked once to the joiner.
+    assert while_joining == [(before[0] + 2, before[1] + 2)], f"before: {before}, while joining: {while_joining}"
+    assert after_joiner == before, f"before: {before}, after the joiner finished: {after_joiner}"
+    assert after_slow == before, f"before: {before}, after the joined greenlet finished: {after_slow}"
