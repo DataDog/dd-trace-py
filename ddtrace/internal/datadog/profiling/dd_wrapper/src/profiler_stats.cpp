@@ -82,6 +82,7 @@ Datadog::ProfilerStats::reset_state()
     asyncio_interpreter_tasks_head_offset = std::nullopt;
     asyncio_thread_tasks_head_offset = std::nullopt;
     asyncio_task_count = std::nullopt;
+    asyncio_task_link_cap_drops = std::nullopt;
     greenlet_count = std::nullopt;
     sample_capture_cpu_time_us = 0;
     // fast_copy_memory_* static fields are intentionally not reset (see setters).
@@ -307,6 +308,18 @@ Datadog::ProfilerStats::get_asyncio_task_count() const
 }
 
 void
+Datadog::ProfilerStats::set_asyncio_task_link_cap_drops(size_t count)
+{
+    asyncio_task_link_cap_drops = count;
+}
+
+std::optional<size_t>
+Datadog::ProfilerStats::get_asyncio_task_link_cap_drops() const
+{
+    return asyncio_task_link_cap_drops;
+}
+
+void
 Datadog::ProfilerStats::set_greenlet_count(size_t count)
 {
     greenlet_count = count;
@@ -410,6 +423,13 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
     if (maybe_asyncio_task_count) {
         internal_metadata_json += R"("asyncio_task_count": )";
         append_to_string(internal_metadata_json, *maybe_asyncio_task_count);
+        internal_metadata_json += ",";
+    }
+
+    auto maybe_asyncio_task_link_cap_drops = get_asyncio_task_link_cap_drops();
+    if (maybe_asyncio_task_link_cap_drops) {
+        internal_metadata_json += R"("asyncio_task_link_cap_drops": )";
+        append_to_string(internal_metadata_json, *maybe_asyncio_task_link_cap_drops);
         internal_metadata_json += ",";
     }
 
