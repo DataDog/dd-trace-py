@@ -106,6 +106,21 @@ def test_register_on_exit_signal_exception_swallowed() -> None:
     os.kill(os.getpid(), signal.SIGTERM)
 
 
+@pytest.mark.subprocess(status=-15, out="second\n")
+def test_register_on_exit_signal_after_app_restores_default_sigterm_terminates() -> None:
+    """A later registration after the app restored SIG_DFL still terminates the process on SIGTERM."""
+    import os
+    import signal
+
+    from ddtrace.internal import atexit
+
+    atexit.register_on_exit_signal(lambda: print("first", flush=True))
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    atexit.register_on_exit_signal(lambda: print("second", flush=True))
+    os.kill(os.getpid(), signal.SIGTERM)
+    print("survived", flush=True)
+
+
 @pytest.mark.subprocess(out="still alive\n")
 def test_register_on_exit_signal_preserves_ignored_signal() -> None:
     """A signal that the application ignores neither terminates the process nor runs the handlers."""
@@ -142,3 +157,20 @@ def test_register_on_exit_signal_exception_reraised_when_testing_raise() -> None
 
     atexit.register_on_exit_signal(bad_handler)
     os.kill(os.getpid(), signal.SIGTERM)
+
+
+@pytest.mark.subprocess(status=-2, out="second\n")
+def test_register_on_exit_signal_after_app_restores_default_sigint_terminates() -> None:
+    """A later registration after the app restored SIG_DFL still terminates the process on SIGINT."""
+    import os
+    import signal
+
+    from ddtrace.internal import atexit
+
+    # SIGINT is only handled when it is not default_int_handler.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    atexit.register_on_exit_signal(lambda: print("first", flush=True))
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    atexit.register_on_exit_signal(lambda: print("second", flush=True))
+    os.kill(os.getpid(), signal.SIGINT)
+    print("survived", flush=True)

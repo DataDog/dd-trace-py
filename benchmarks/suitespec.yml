@@ -133,6 +133,15 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  datastreams_hooks:
+    paths:
+      - '@bootstrap'
+      - '@core'
+      - '@datastreams'
+      - benchmarks/datastreams_hooks/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
   wsgi_traced_iterable:
     paths:
       - ddtrace/_trace/trace_handlers.py
