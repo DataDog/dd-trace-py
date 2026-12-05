@@ -102,10 +102,36 @@ class APIManager(Service):
 
     def _stop_service(self) -> None:
         _asm_request_context.API_SEC_CALLBACK = None
+        _asm_request_context.API_SEC_MAY_COLLECT = None
         self._hashtable.clear()
 
     def _start_service(self) -> None:
         _asm_request_context.API_SEC_CALLBACK = self._schema_callback
+        _asm_request_context.API_SEC_MAY_COLLECT = self._may_collect_schema
+
+    def _endpoint_hash(self, env: ASM_Environment) -> Optional[int]:
+        method = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_METHOD)
+        status: Union[str, int] = env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_STATUS)  # type: ignore[assignment]
+        is_404 = status == "404" or status == 404
+
+        route = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_ROUTE)
+        if route is None and env.blocked is None and not is_404:
+            endpoint = env.entry_span._get_str_attribute(http.ENDPOINT)
+            if endpoint is None:
+                url = path_source_tag_value(env.entry_span)
+                endpoint = self.simplified_endpoint_computer.from_url(url)
+            route = endpoint
+
+        if method is None or route is None or status is None:
+            return None
+        return hash((route, method, status))
+
+    def _may_collect_schema(self, env: ASM_Environment) -> bool:
+        end_point_hash = self._endpoint_hash(env)
+        if end_point_hash is None:
+            return False
+        previous_time = self._hashtable.get(end_point_hash, M_INFINITY)
+        return bool(previous_time < time.monotonic() - asm_config._api_security_sample_delay)
 
     def _should_collect_schema(self, env: ASM_Environment, priority: NumericType) -> Optional[bool]:
         """
@@ -119,21 +145,12 @@ class APIManager(Service):
         if priority <= 0 and standalone_config.apm_tracing_enabled:
             return False
 
-        method = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_METHOD)
-        status: Union[str, int] = env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_STATUS)  # type: ignore[assignment]
-        is_404 = status == "404" or status == 404
-
-        route = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_ROUTE)
-        if route is None and env.blocked is None and not is_404:
-            endpoint = env.entry_span._get_str_attribute(http.ENDPOINT)
-            if endpoint is None:
-                url = path_source_tag_value(env.entry_span)
-                endpoint = self.simplified_endpoint_computer.from_url(url)
-            route = endpoint
-
-        # Framework is not fully supported
-        if method is None or route is None or status is None:
-            if is_404 or env.blocked:
+        end_point_hash = self._endpoint_hash(env)
+        if end_point_hash is None:
+            method = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_METHOD)
+            status = env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_STATUS)
+            route = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_ROUTE)
+            if status == "404" or status == 404 or env.blocked:
                 # We should not report missing route on 404 or blocked requests
                 return False
             log.debug(
@@ -143,7 +160,6 @@ class APIManager(Service):
                 bool(status),
             )
             return None
-        end_point_hash = hash((route, method, status))
         current_time = time.monotonic()
         previous_time = self._hashtable.get(end_point_hash, M_INFINITY)
         if previous_time >= current_time - asm_config._api_security_sample_delay:
@@ -157,7 +173,7 @@ class APIManager(Service):
         return True
 
     def _schema_callback(self, env: ASM_Environment) -> None:
-        if env.span is None or not asm_config._api_security_feature_active:
+        if env.span is None or not asm_config._api_security_feature_active or env.api_security_turned_away:
             return
         root = env.entry_span
         collected = self.BLOCK_COLLECTED if env.blocked else self.COLLECTED

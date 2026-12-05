@@ -2,6 +2,7 @@
 
 import collections
 import contextlib
+import functools
 import json
 import logging
 import typing
@@ -9,6 +10,7 @@ from typing import Any
 from typing import Optional
 from typing import TypedDict
 from typing import Union
+import zlib
 
 from ddtrace.appsec._constants import API_SECURITY
 from ddtrace.appsec._constants import APPSEC
@@ -231,6 +233,66 @@ class Telemetry_result:
         self.error = 0
 
 
+@functools.lru_cache(maxsize=1)
+def _get_zstd() -> Any:
+    try:
+        from compression import zstd
+    except ImportError:
+        return None
+    return zstd
+
+
+_SUPPORTED_CONTENT_CODINGS = frozenset(("gzip", "x-gzip", "deflate", "zstd"))
+
+
+def _decompress_body(data: Any, coding: str) -> bytes:
+    if isinstance(data, str):
+        raise ValueError("compressed response body is not bytes")
+    limit = API_SECURITY.MAX_PAYLOAD_SIZE
+    decompressor: Any
+    if coding in ("gzip", "x-gzip"):
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        result = decompressor.decompress(data, limit)
+    elif coding == "deflate":
+        decompressor = zlib.decompressobj(zlib.MAX_WBITS)
+        try:
+            result = decompressor.decompress(data, limit)
+        except zlib.error:
+            decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+            result = decompressor.decompress(data, limit)
+    elif coding == "zstd":
+        zstd = _get_zstd()
+        if zstd is None:
+            raise ValueError("zstd content coding is not supported by this interpreter")
+        decompressor = zstd.ZstdDecompressor()
+        result = decompressor.decompress(data, max_length=limit)
+    else:
+        raise ValueError(f"unsupported response content coding: {coding}")
+    if getattr(decompressor, "unconsumed_tail", b"") or not decompressor.eof:
+        raise ValueError(f"decompressed response body larger than {API_SECURITY.MAX_PAYLOAD_SIZE} bytes or truncated")
+    if decompressor.unused_data:
+        raise ValueError("trailing data after the compressed response body")
+    return bytes(result)
+
+
+_STREAMING_JSON_MARKERS = ("ndjson", "json-seq", "jsonl")
+
+
+def _is_parsable_content_type(content_type: str) -> bool:
+    if any(marker in content_type for marker in _STREAMING_JSON_MARKERS):
+        return False
+    return "json" in content_type or "xml" in content_type
+
+
+def is_parsable_response(headers: Any) -> bool:
+    if not headers:
+        return False
+    content_type = _get_header_value_case_insensitive(
+        {str(k): str(v) for k, v in dict(headers).items()}, "content-type"
+    )
+    return content_type is not None and _is_parsable_content_type(content_type.lower())
+
+
 def parse_response_body(raw_body: Any, headers: Any) -> Optional[Any]:
     if not raw_body:
         return None
@@ -240,18 +302,24 @@ def parse_response_body(raw_body: Any, headers: Any) -> Optional[Any]:
 
     if not headers:
         return None
-    content_type = _get_header_value_case_insensitive(
-        {str(k): str(v) for k, v in dict(headers).items()},
-        "content-type",
-    )
+    str_headers = {str(k): str(v) for k, v in dict(headers).items()}
+    content_type = _get_header_value_case_insensitive(str_headers, "content-type")
     if not content_type:
         return None
     # Media types are case-insensitive (RFC 9110).
     content_type = content_type.lower()
+    if not _is_parsable_content_type(content_type):
+        return None
+    content_encoding = _get_header_value_case_insensitive(str_headers, "content-encoding") or ""
+    codings = [c for c in (c.strip().lower() for c in content_encoding.split(",")) if c and c != "identity"]
 
     def access_body(bd: Any) -> Any:
         if isinstance(bd, list) and isinstance(bd[0], (str, bytes)):
             bd = bd[0][:0].join(bd)
+        for coding in reversed(codings):
+            if coding not in _SUPPORTED_CONTENT_CODINGS:
+                break
+            bd = _decompress_body(bd, coding)
         if getattr(bd, "decode", False):
             bd = bd.decode("UTF-8", errors="ignore")
         if len(bd) >= API_SECURITY.MAX_PAYLOAD_SIZE:

@@ -475,7 +475,7 @@ class TraceMiddleware:
                 if send_directly:
                     return await send(message)
                 self._handle_http_response(scope, message, span, method, response_headers)
-                core.dispatch("asgi.finalize_response", (message.get("body"), response_headers))
+                core.dispatch("asgi.finalize_response", (message.get("body"), response_headers, is_subapp))
                 blocked = get_blocked()
                 if blocked:
                     raise BlockingException(blocked)
