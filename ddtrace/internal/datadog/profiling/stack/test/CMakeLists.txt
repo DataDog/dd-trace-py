@@ -109,6 +109,10 @@ dd_wrapper_add_test(test_sample_lifecycle test_sample_lifecycle.cpp)
 target_link_libraries(test_sample_lifecycle PRIVATE dd_wrapper)
 configure_stack_internal_test(test_sample_lifecycle)
 
+dd_wrapper_add_test(test_sampler_stop_timeout test_sampler_stop_timeout.cpp)
+target_link_libraries(test_sampler_stop_timeout PRIVATE dd_wrapper)
+configure_stack_internal_test(test_sampler_stop_timeout)
+
 dd_wrapper_add_test(test_sampling_cycle_state test_sampling_cycle_state.cpp)
 configure_stack_internal_test(test_sampling_cycle_state)
 

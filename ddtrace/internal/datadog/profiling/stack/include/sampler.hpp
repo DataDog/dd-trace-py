@@ -154,8 +154,11 @@ class Sampler
     // Accessor for EchionSampler
     EchionSampler& get_echion() { return *echion; }
 
+    // Returns false without launching a thread if the previous sampling thread is still running.
     bool start();
-    void stop();
+    // Returns false if the sampling thread did not exit within the timeout. It keeps running until its
+    // current cycle ends, so the caller must not free state that the thread reads.
+    [[nodiscard]] bool stop();
     PauseResult pause();
     void resume();
     void register_fork_cleanup();

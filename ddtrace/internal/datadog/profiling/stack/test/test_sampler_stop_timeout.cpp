@@ -1,0 +1,88 @@
+#include "sampler.hpp"
+
+#include "dd_wrapper/include/ddup_interface.hpp"
+#include "dd_wrapper/include/profiler_state.hpp"
+#include "dd_wrapper/include/sample.hpp"
+#include "dd_wrapper/include/uploader_builder.hpp"
+#include "echion/vm.h"
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <thread>
+
+extern "C" PyObject*
+PyInit__stack(void); // NOLINT(bugprone-reserved-identifier)
+
+using namespace Datadog;
+
+namespace {
+
+bool
+wait_for_sampling_thread_exit(std::chrono::seconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (Sampler::get().is_running()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return true;
+}
+
+void
+call_stack_stop(PyObject* stack_module)
+{
+    PyObject* result = PyObject_CallMethod(stack_module, "stop", nullptr);
+    if (result == nullptr) {
+        PyErr_Print();
+    }
+    ASSERT_NE(result, nullptr);
+    Py_DECREF(result);
+}
+
+} // namespace
+
+TEST(SamplerStopTimeout, StuckSamplingThreadKeepsItsStateAndBlocksRestart)
+{
+    Py_Initialize();
+    _set_pid(getpid());
+    UploaderBuilder::set_service("test_service");
+    UploaderBuilder::set_env("test_env");
+    UploaderBuilder::set_version("0.0.1");
+    UploaderBuilder::set_url("http://localhost:8126");
+    ddup_start();
+
+    PyObject* stack_module = PyInit__stack();
+    ASSERT_NE(stack_module, nullptr);
+
+    auto& registry = ProfilerState::get().native_call_registry;
+    registry.register_call_site(0x1234, 2, 1, "native_function", "native_module");
+    ASSERT_EQ(registry.size(), 1);
+
+    Sampler& sampler = Sampler::get();
+    {
+        // The sampling thread borrows the profile when it starts, so holding the borrow keeps it from
+        // observing the stop request until the borrow is released.
+        auto borrow = Sample::profile_borrow();
+        ASSERT_TRUE(sampler.start());
+
+        call_stack_stop(stack_module);
+        EXPECT_TRUE(sampler.is_running());
+        EXPECT_EQ(registry.size(), 1) << "stop() cleared the native call registry under a running sampling thread";
+        EXPECT_FALSE(sampler.start()) << "start() launched a second sampling thread";
+    }
+
+    ASSERT_TRUE(wait_for_sampling_thread_exit(std::chrono::seconds(10)));
+
+    // Once the thread has exited, stop() clears the registry and the sampler can start again.
+    call_stack_stop(stack_module);
+    EXPECT_EQ(registry.size(), 0);
+
+    ASSERT_TRUE(sampler.start());
+    call_stack_stop(stack_module);
+    EXPECT_FALSE(sampler.is_running());
+
+    Py_DECREF(stack_module);
+}
