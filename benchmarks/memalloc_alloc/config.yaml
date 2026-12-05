@@ -11,7 +11,7 @@ collector-on:
   <<: *base
   collector_enabled: true
 
-# Deep call stack with the default 64-frame cap (parent PR max-frames path).
+# Deep call stack with the default 64-frame cap.
 collector-on-deep:
   <<: *base
   collector_enabled: true
