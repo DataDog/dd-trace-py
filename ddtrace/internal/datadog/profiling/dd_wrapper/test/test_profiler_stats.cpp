@@ -14,6 +14,20 @@ intern_failed_field(size_t count)
 
 } // namespace
 
+TEST(ProfilerStatsTest, AsyncioTaskLinkCapDrops)
+{
+    Datadog::ProfilerStats stats;
+    EXPECT_EQ(stats.get_internal_metadata_json().find("asyncio_task_link_cap_drops"), std::string::npos);
+
+    stats.set_asyncio_task_link_cap_drops(7);
+    EXPECT_EQ(stats.get_asyncio_task_link_cap_drops(), 7u);
+    const std::string metadata = stats.get_internal_metadata_json();
+    EXPECT_NE(metadata.find("\"asyncio_task_link_cap_drops\": 7,"), std::string::npos) << metadata;
+
+    stats.reset_state();
+    EXPECT_FALSE(stats.get_asyncio_task_link_cap_drops().has_value());
+}
+
 // UploaderBuilder::build swaps the stats, then adds the pending count onto the
 // object it swapped out. Rendering metadata later must not move skips that
 // happened after that snapshot onto this profile, or onto the next one.

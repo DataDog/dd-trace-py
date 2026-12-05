@@ -73,6 +73,9 @@ class ProfilerStats
     // cycle during the current profile period (see set_asyncio_task_count).
     std::optional<size_t> asyncio_task_count;
 
+    // Asyncio task links dropped because their map was full (cumulative over the stack sampler lifetime)
+    std::optional<size_t> asyncio_task_link_cap_drops;
+
     // Number of greenlets currently tracked by the stack profiler
     std::optional<size_t> greenlet_count;
 
@@ -144,6 +147,9 @@ class ProfilerStats
 
     void set_asyncio_task_count(size_t count);
     std::optional<size_t> get_asyncio_task_count() const;
+
+    void set_asyncio_task_link_cap_drops(size_t count);
+    std::optional<size_t> get_asyncio_task_link_cap_drops() const;
 
     void set_greenlet_count(size_t count);
     std::optional<size_t> get_greenlet_count() const;

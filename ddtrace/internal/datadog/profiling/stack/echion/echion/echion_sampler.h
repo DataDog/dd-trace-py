@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <unordered_map>
@@ -20,6 +21,7 @@
 #include <echion/frame.h>
 #include <echion/strings.h>
 #include <echion/threads.h>
+#include <echion/vm.h>
 
 #include "constants.hpp"
 #include "stack_renderer.hpp"
@@ -37,6 +39,23 @@ struct BoundaryFrame
     StringTable::Key filename = 0;
 };
 
+// The link of an asyncio child (a Task or Future) to its parent Task.
+struct TaskLink
+{
+    PyObject* parent = nullptr;
+    // Whether the child was missing from the last Task snapshot that pruned the links.
+    bool missing_from_last_snapshot = false;
+};
+
+using TaskLinkMap = std::unordered_map<PyObject*, TaskLink>; // Indexed by child
+
+// Maximum number of links in each Task link map. Links that do not fit are dropped and counted.
+inline constexpr size_t MAX_TASK_LINKS = 1 << 16;
+
+// Number of buckets of each Task link map checked per sampling cycle for children that are done. This bounds the
+// memory reads of a cycle, while a map at the cap is still covered within about a hundred cycles.
+inline constexpr size_t TASK_LINK_SWEEP_BUCKETS_PER_CYCLE = 1024;
+
 class EchionSampler
 {
     // Thread Info map (Thread ID -> ThreadInfo)
@@ -44,9 +63,18 @@ class EchionSampler
     std::mutex thread_info_map_lock_;
 
     // Task Link maps (Task -> Task relationships)
-    std::unordered_map<PyObject*, PyObject*> task_link_map_;
-    std::unordered_map<PyObject*, PyObject*> weak_task_link_map_;
+    TaskLinkMap task_link_map_;
+    TaskLinkMap weak_task_link_map_;
     std::mutex task_link_map_lock_;
+    // Sizes of the maps while with_detached_task_links has them, so that the cap still covers them. Guarded by
+    // task_link_map_lock_.
+    size_t detached_task_link_count_ = 0;
+    size_t detached_weak_task_link_count_ = 0;
+    // Links not made because their map was at MAX_TASK_LINKS, since the sampler was created or the process forked.
+    std::atomic<size_t> task_link_cap_drops_{ 0 };
+    // Next bucket of each map for erase_done_task_links. Only accessed from the sampling thread.
+    size_t task_link_sweep_bucket_ = 0;
+    size_t weak_task_link_sweep_bucket_ = 0;
 
     // Greenlet maps
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr> greenlet_info_map_;
@@ -65,10 +93,6 @@ class EchionSampler
     // Task unwinding state
     std::optional<BoundaryFrame> asyncio_boundary_frame_;
     std::optional<BoundaryFrame> uvloop_boundary_frame_;
-    // Linked children that were missing from the last Task snapshot. Always a subset of the keys of
-    // task_link_map_ and weak_task_link_map_ respectively. Guarded by task_link_map_lock_.
-    std::unordered_set<PyObject*> missing_link_children_;
-    std::unordered_set<PyObject*> missing_weak_link_children_;
 
     // Sampling-thread scratch buffer. Only the single sampling thread
     // (Sampler::sampling_thread) touches this. unwind_frame clears it on
@@ -146,9 +170,10 @@ class EchionSampler
     std::unordered_map<uintptr_t, ThreadInfo::Ptr>& thread_info_map() { return thread_info_map_; }
     std::mutex& thread_info_map_lock() { return thread_info_map_lock_; }
 
-    std::unordered_map<PyObject*, PyObject*>& task_link_map() { return task_link_map_; }
-    std::unordered_map<PyObject*, PyObject*>& weak_task_link_map() { return weak_task_link_map_; }
+    TaskLinkMap& task_link_map() { return task_link_map_; }
+    TaskLinkMap& weak_task_link_map() { return weak_task_link_map_; }
     std::mutex& task_link_map_lock() { return task_link_map_lock_; }
+    size_t task_link_cap_drops() const { return task_link_cap_drops_.load(std::memory_order_relaxed); }
 
   private:
     // Remove the links of children that are missing from two Task snapshots in a row. A child can be
@@ -157,22 +182,86 @@ class EchionSampler
     // would detach it from its parent for the rest of its life.
     // A child that finished before any snapshot saw it is missing from every snapshot, so it is removed
     // as well. Requiring the child to have been seen first would keep such links forever.
-    static void prune_links(std::unordered_map<PyObject*, PyObject*>& links,
-                            std::unordered_set<PyObject*>& missing_children,
-                            const std::unordered_set<PyObject*>& live_task_origins)
+    static void prune_links(TaskLinkMap& links, const std::unordered_set<PyObject*>& live_task_origins)
     {
         for (auto it = links.begin(); it != links.end();) {
-            PyObject* child = it->first;
-            if (live_task_origins.find(child) != live_task_origins.end()) {
-                missing_children.erase(child);
+            TaskLink& link = it->second;
+            if (live_task_origins.find(it->first) != live_task_origins.end()) {
+                link.missing_from_last_snapshot = false;
                 ++it;
-            } else if (missing_children.erase(child) > 0) {
+            } else if (link.missing_from_last_snapshot) {
                 it = links.erase(it);
             } else {
-                missing_children.insert(child);
+                link.missing_from_last_snapshot = true;
                 ++it;
             }
         }
+    }
+
+    // Whether the Future at future is still pending. A Task starts with the fields of a Future. A child that was freed
+    // can read as anything; it is only kept while it reads as pending, which the cap bounds.
+    static bool is_pending_future(PyObject* future)
+    {
+        fut_state state;
+        if (copy_generic(
+              reinterpret_cast<uintptr_t>(future) + offsetof(FutureObj, future_state), &state, sizeof(state))) {
+            return false;
+        }
+        return state == STATE_PENDING;
+    }
+
+    // Remove the links of children that are done, checking TASK_LINK_SWEEP_BUCKETS_PER_CYCLE buckets from next_bucket
+    // on, so that every link is checked once next_bucket has gone round the map.
+    static void erase_done_links(TaskLinkMap& links, size_t& next_bucket)
+    {
+        const size_t bucket_count = links.bucket_count();
+        if (next_bucket >= bucket_count) {
+            next_bucket = 0;
+        }
+        const size_t buckets_to_check = std::min(bucket_count, TASK_LINK_SWEEP_BUCKETS_PER_CYCLE);
+        for (size_t i = 0; i < buckets_to_check; i++) {
+            for (auto it = links.begin(next_bucket); it != links.end(next_bucket);) {
+                PyObject* child = it->first;
+                // Erasing a link only invalidates the iterators to it.
+                ++it;
+                if (!is_pending_future(child)) {
+                    links.erase(child);
+                }
+            }
+            next_bucket = (next_bucket + 1) % bucket_count;
+        }
+    }
+
+    // The caller must hold task_link_map_lock_.
+    void add_task_link(TaskLinkMap& links, size_t detached_count, PyObject* parent, PyObject* child)
+    {
+        if (auto it = links.find(child); it != links.end()) {
+            it->second = TaskLink{ parent };
+            return;
+        }
+        if (links.size() + detached_count >= MAX_TASK_LINKS) {
+            task_link_cap_drops_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        links.emplace(child, TaskLink{ parent });
+    }
+
+    // Make links and weak_links the Task link maps again, with the links made while they were detached. Those are
+    // newer, so they replace the links of the same children. links and weak_links are left with the links made while
+    // detached, for the caller to free outside the lock.
+    void attach_task_links(TaskLinkMap& links, TaskLinkMap& weak_links)
+    {
+        std::lock_guard<std::mutex> lock(task_link_map_lock_);
+        for (const auto& [child, link] : task_link_map_) {
+            links.insert_or_assign(child, link);
+        }
+        for (const auto& [child, link] : weak_task_link_map_) {
+            weak_links.insert_or_assign(child, link);
+        }
+        task_link_map_.swap(links);
+        weak_task_link_map_.swap(weak_links);
+        detached_task_link_count_ = 0;
+        detached_weak_task_link_count_ = 0;
     }
 
   public:
@@ -181,27 +270,68 @@ class EchionSampler
     // The caller must hold task_link_map_lock_.
     void link_task(PyObject* parent, PyObject* child)
     {
-        task_link_map_[child] = parent;
-        missing_link_children_.erase(child);
+        add_task_link(task_link_map_, detached_task_link_count_, parent, child);
     }
 
     // The caller must hold task_link_map_lock_.
     void weak_link_task(PyObject* parent, PyObject* child)
     {
-        weak_task_link_map_[child] = parent;
-        missing_weak_link_children_.erase(child);
+        add_task_link(weak_task_link_map_, detached_weak_task_link_count_, parent, child);
     }
 
-    // The caller must hold task_link_map_lock_.
-    void prune_task_links(const std::unordered_set<PyObject*>& live_task_origins)
+    // Run process on the Task link maps without holding task_link_map_lock_, so that linking, which the event loop
+    // does when it creates Tasks, never waits for work that grows with the number of links. The maps are swapped out
+    // for process, then the links made meanwhile are merged back, so the lock is only held for those.
+    // Sampling thread only. The links are not in the maps while process runs.
+    template<typename Process>
+    void with_detached_task_links(Process&& process)
     {
-        prune_links(task_link_map_, missing_link_children_, live_task_origins);
+        TaskLinkMap links;
+        TaskLinkMap weak_links;
+        {
+            std::lock_guard<std::mutex> lock(task_link_map_lock_);
+            if (task_link_map_.empty() && weak_task_link_map_.empty()) {
+                return;
+            }
+            links.swap(task_link_map_);
+            weak_links.swap(weak_task_link_map_);
+            detached_task_link_count_ = links.size();
+            detached_weak_task_link_count_ = weak_links.size();
+        }
+
+        try {
+            process(links, weak_links);
+        } catch (...) {
+            attach_task_links(links, weak_links);
+            throw;
+        }
+        attach_task_links(links, weak_links);
     }
 
-    // The caller must hold task_link_map_lock_.
-    void prune_weak_task_links(const std::unordered_set<PyObject*>& live_task_origins)
+    // Prune the links of children missing from Task snapshots (see prune_links), and return the parents of the
+    // remaining strong links. Like links made after the snapshot, links made while pruning are not included.
+    // Sampling thread only.
+    std::unordered_set<PyObject*> prune_task_links(const std::unordered_set<PyObject*>& live_task_origins)
     {
-        prune_links(weak_task_link_map_, missing_weak_link_children_, live_task_origins);
+        std::unordered_set<PyObject*> parents;
+        with_detached_task_links([&](TaskLinkMap& links, TaskLinkMap& weak_links) {
+            prune_links(links, live_task_origins);
+            prune_links(weak_links, live_task_origins);
+            for (const auto& [child, link] : links) {
+                parents.insert(link.parent);
+            }
+        });
+        return parents;
+    }
+
+    // Remove the links of children that are done, which no Task snapshot may cover: the Tasks of an event loop that is
+    // not tracked, or whose snapshot fails, are in none. Called once per sampling cycle. Sampling thread only.
+    void erase_done_task_links()
+    {
+        with_detached_task_links([this](TaskLinkMap& links, TaskLinkMap& weak_links) {
+            erase_done_links(links, task_link_sweep_bucket_);
+            erase_done_links(weak_links, weak_task_link_sweep_bucket_);
+        });
     }
 
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>& greenlet_info_map() { return greenlet_info_map_; }
@@ -359,13 +489,17 @@ class EchionSampler
         // between asyncio Tasks).
         // However, this is the only way to safely continue working after fork.
         new (&thread_info_map_) std::unordered_map<uintptr_t, ThreadInfo::Ptr>();
-        new (&task_link_map_) std::unordered_map<PyObject*, PyObject*>();
-        new (&weak_task_link_map_) std::unordered_map<PyObject*, PyObject*>();
+        new (&task_link_map_) TaskLinkMap();
+        new (&weak_task_link_map_) TaskLinkMap();
         new (&greenlet_info_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>();
         new (&greenlet_parent_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>();
         new (&greenlet_thread_map_) std::unordered_map<uintptr_t, GreenletInfo::ID>();
-        new (&missing_link_children_) std::unordered_set<PyObject*>();
-        new (&missing_weak_link_children_) std::unordered_set<PyObject*>();
+        // Maps detached by the sampling thread at fork are abandoned with it.
+        detached_task_link_count_ = 0;
+        detached_weak_task_link_count_ = 0;
+        task_link_cap_drops_.store(0, std::memory_order_relaxed);
+        task_link_sweep_bucket_ = 0;
+        weak_task_link_sweep_bucket_ = 0;
 
         asyncio_boundary_frame_.reset();
         uvloop_boundary_frame_.reset();

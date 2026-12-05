@@ -511,6 +511,9 @@ Sampler::sampling_thread(const uint64_t seq_num)
         try {
             const size_t sampled_thread_count = capture_samples(wall_time_us);
 
+            // Task snapshots only prune the links of the Tasks of tracked event loops, and only when they succeed.
+            echion->erase_done_task_links();
+
             // Collect greenlet count before acquiring the profile lock to avoid
             // holding two locks simultaneously (greenlet lock then profile lock).
             size_t greenlet_count;
@@ -549,6 +552,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 borrow.stats().set_asyncio_initialized(echion->asyncio_initialized());
                 borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
                 borrow.stats().set_asyncio_task_count(echion->asyncio_task_count());
+                borrow.stats().set_asyncio_task_link_cap_drops(echion->task_link_cap_drops());
 #if PY_VERSION_HEX >= 0x030e0000
                 const size_t asyncio_interpreter_offset = echion->asyncio_interpreter_tasks_head_offset();
                 const size_t asyncio_thread_offset = echion->asyncio_thread_tasks_head_offset();
