@@ -2,12 +2,15 @@ from abc import ABC
 from abc import abstractmethod
 from collections.abc import Awaitable
 from collections.abc import Iterator
+from collections.abc import Mapping
 from collections.abc import Sequence
 from copy import copy
 from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field
+import importlib
 import inspect
+import json
 import re
 import sys
 import time
@@ -29,22 +32,6 @@ try:
 except ImportError:
     from typing_extensions import TypeAlias  # Python < 3.10
 
-import uuid
-
-
-try:
-    from deepeval.metrics import BaseConversationalMetric
-    from deepeval.metrics import BaseMetric
-except ImportError:
-    BaseMetric = None
-    BaseConversationalMetric = None
-
-try:
-    from pydantic_evals.evaluators import Evaluator as PydanticEvaluator
-    from pydantic_evals.evaluators import ReportEvaluator as PydanticReportEvaluator
-except ImportError:
-    PydanticEvaluator = None
-    PydanticReportEvaluator = None
 from ddtrace import config
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
@@ -53,6 +40,7 @@ from ddtrace.ext import git
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
+from ddtrace.internal.native import uuid4
 from ddtrace.internal.utils.formats import format_trace_id
 from ddtrace.llmobs._constants import DD_SITE_STAGING
 from ddtrace.llmobs._constants import DD_SITES_NEEDING_APP_SUBDOMAIN
@@ -72,7 +60,11 @@ from ddtrace.version import __version__
 if TYPE_CHECKING:
     import asyncio
 
+    from deepeval.metrics import BaseConversationalMetric
+    from deepeval.metrics import BaseMetric
     import pandas as pd
+    from pydantic_evals.evaluators import Evaluator as PydanticEvaluator
+    from pydantic_evals.evaluators import ReportEvaluator as PydanticReportEvaluator
 
     from ddtrace.llmobs.types import ExportedLLMObsSpan
 
@@ -572,9 +564,19 @@ class RemoteEvaluator(BaseEvaluator):
         self._eval_name = eval_name.strip()
         self._transform_fn = transform_fn if transform_fn is not None else _default_context_transform
 
-        # NOTE: Keep the registered class so LLMObs._instance replacements are observed
-        # without importing the public package back from the experiment engine.
-        self._llmobs_service = get_llmobs_service()
+    @property
+    def _llmobs_service(self) -> Any:
+        # Resolved on every access: the SDK registers the service when ``_llmobs`` is first imported,
+        # which can happen after this evaluator is constructed. Looking it up lazily also keeps
+        # ``LLMObs._instance`` replacements observable without importing the public package back.
+        service = get_llmobs_service()
+        if service is None:
+            # Imported by name on purpose: ``_llmobs`` depends on this module, so a static import
+            # here would be a circular dependency. Importing it registers the service.
+            importlib.import_module("ddtrace.llmobs._llmobs")
+
+            service = get_llmobs_service()
+        return service
 
     def evaluate(self, context: EvaluatorContext) -> Union[JSONType, EvaluatorResult]:
         """Evaluate using the remote LLM-as-Judge evaluator.
@@ -582,7 +584,8 @@ class RemoteEvaluator(BaseEvaluator):
         :param context: The evaluation context containing input, output, and metadata
         :return: RemoteEvaluatorResult or raw value if no reasoning or assessment is provided
         """
-        dne_client = getattr(getattr(self._llmobs_service, "_instance", None), "_dne_client", None)
+        service = self._llmobs_service
+        dne_client = getattr(getattr(service, "_instance", None), "_dne_client", None)
         if dne_client is None:
             raise ValueError("LLMObs experiments client is not initialized.")
 
@@ -652,8 +655,10 @@ class BaseAsyncSummaryEvaluator(ABC):
         raise NotImplementedError("Subclasses must implement the evaluate method")
 
 
-# Evaluator types (defined after base classes)
-if BaseMetric is not None and BaseConversationalMetric is not None:
+# Evaluator types (defined after base classes). Keep third-party evaluator types under
+# TYPE_CHECKING so importing this module (for example during ddtrace-run startup when
+# DD_LLMOBS_ENABLED=true) never eagerly imports deepeval or pydantic_evals.
+if TYPE_CHECKING:
     _DeepEvalListType: TypeAlias = Union[list[BaseMetric], list[BaseConversationalMetric]]
     EvaluatorType: TypeAlias = Union[
         Callable[
@@ -662,6 +667,7 @@ if BaseMetric is not None and BaseConversationalMetric is not None:
         ],
         BaseEvaluator,
         _DeepEvalListType,
+        PydanticEvaluator,
     ]
     AsyncEvaluatorType: TypeAlias = Union[
         Callable[
@@ -670,29 +676,9 @@ if BaseMetric is not None and BaseConversationalMetric is not None:
         ],
         BaseAsyncEvaluator,
         _DeepEvalListType,
+        PydanticEvaluator,
     ]
-else:
-    EvaluatorType: TypeAlias = Union[  # type: ignore[no-redef,misc]
-        Callable[
-            [JSONType, JSONType, JSONType],
-            Union[JSONType, "EvaluatorResult", "MultiEvaluatorResult"],
-        ],
-        BaseEvaluator,
-    ]
-    AsyncEvaluatorType: TypeAlias = Union[  # type: ignore[no-redef,misc]
-        Callable[
-            [JSONType, JSONType, JSONType],
-            Awaitable[Union[JSONType, "EvaluatorResult", "MultiEvaluatorResult"]],
-        ],
-        BaseAsyncEvaluator,
-    ]
-if PydanticEvaluator is not None:
-    EvaluatorType = Union[EvaluatorType, PydanticEvaluator]  # type: ignore[misc]
-    AsyncEvaluatorType = Union[AsyncEvaluatorType, PydanticEvaluator]  # type: ignore[misc]
-
-# Summary evaluator types
-if PydanticReportEvaluator is not None:
-    SummaryEvaluatorType = Union[
+    SummaryEvaluatorType: TypeAlias = Union[
         Callable[
             [
                 Sequence[JSONType],
@@ -704,6 +690,46 @@ if PydanticReportEvaluator is not None:
         ],
         BaseSummaryEvaluator,
         PydanticReportEvaluator,
+    ]
+    AsyncSummaryEvaluatorType: TypeAlias = Union[
+        Callable[
+            [
+                Sequence[JSONType],
+                Sequence[JSONType],
+                Sequence[JSONType],
+                dict[str, Sequence[JSONType]],
+            ],
+            Awaitable[Union[JSONType, "EvaluatorResult", "MultiEvaluatorResult"]],
+        ],
+        BaseAsyncSummaryEvaluator,
+        PydanticReportEvaluator,
+    ]
+else:
+    EvaluatorType = Union[
+        Callable[
+            [JSONType, JSONType, JSONType],
+            Union[JSONType, "EvaluatorResult", "MultiEvaluatorResult"],
+        ],
+        BaseEvaluator,
+    ]
+    AsyncEvaluatorType = Union[
+        Callable[
+            [JSONType, JSONType, JSONType],
+            Awaitable[Union[JSONType, "EvaluatorResult", "MultiEvaluatorResult"]],
+        ],
+        BaseAsyncEvaluator,
+    ]
+    SummaryEvaluatorType = Union[
+        Callable[
+            [
+                Sequence[JSONType],
+                Sequence[JSONType],
+                Sequence[JSONType],
+                dict[str, Sequence[JSONType]],
+            ],
+            Union[JSONType, "EvaluatorResult", "MultiEvaluatorResult"],
+        ],
+        BaseSummaryEvaluator,
     ]
     AsyncSummaryEvaluatorType = Union[
         Callable[
@@ -716,33 +742,22 @@ if PydanticReportEvaluator is not None:
             Awaitable[Union[JSONType, "EvaluatorResult", "MultiEvaluatorResult"]],
         ],
         BaseAsyncSummaryEvaluator,
-        PydanticReportEvaluator,
     ]
-else:
-    SummaryEvaluatorType = Union[  # type: ignore[misc]
-        Callable[
-            [
-                Sequence[JSONType],
-                Sequence[JSONType],
-                Sequence[JSONType],
-                dict[str, Sequence[JSONType]],
-            ],
-            Union[JSONType, "EvaluatorResult", "MultiEvaluatorResult"],
-        ],
-        BaseSummaryEvaluator,
-    ]
-    AsyncSummaryEvaluatorType = Union[  # type: ignore[misc]
-        Callable[
-            [
-                Sequence[JSONType],
-                Sequence[JSONType],
-                Sequence[JSONType],
-                dict[str, Sequence[JSONType]],
-            ],
-            Awaitable[Union[JSONType, "EvaluatorResult", "MultiEvaluatorResult"]],
-        ],
-        BaseAsyncSummaryEvaluator,
-    ]
+
+
+def _has_module_in_mro(obj: Any, root_module: str) -> bool:
+    """Return whether any class in obj's MRO is defined under root_module.
+
+    Checking the MRO before importing optional third-party evaluation packages avoids
+    importing deepeval or pydantic_evals when callers use plain function or BaseEvaluator
+    evaluators, and keeps third-party PyO3 extensions out of sitecustomize startup.
+    """
+    prefix = f"{root_module}."
+    for cls in type(obj).__mro__:
+        mod = getattr(cls, "__module__", None)
+        if isinstance(mod, str) and (mod == root_module or mod.startswith(prefix)):
+            return True
+    return False
 
 
 def _is_class_evaluator(evaluator: Any) -> bool:
@@ -760,9 +775,14 @@ def _is_deep_eval_evaluator(evaluator: Any) -> bool:
     :param evaluator: The evaluator to check
     :return: True if it's a class-based deepeval evaluator, False otherwise
     """
-    if BaseMetric is None or BaseConversationalMetric is None:
+    if "deepeval.metrics" not in sys.modules and not _has_module_in_mro(evaluator, "deepeval"):
         return False
-    return isinstance(evaluator, BaseMetric) or isinstance(evaluator, BaseConversationalMetric)
+    try:
+        from deepeval.metrics import BaseConversationalMetric
+        from deepeval.metrics import BaseMetric
+    except ImportError:
+        return False
+    return isinstance(evaluator, (BaseMetric, BaseConversationalMetric))
 
 
 def _is_pydantic_evaluator(evaluator: Any) -> bool:
@@ -771,7 +791,11 @@ def _is_pydantic_evaluator(evaluator: Any) -> bool:
     :param evaluator: The evaluator to check
     :return: True if it's a pydantic evaluator, False otherwise
     """
-    if PydanticEvaluator is None:
+    if "pydantic_evals.evaluators" not in sys.modules and not _has_module_in_mro(evaluator, "pydantic_evals"):
+        return False
+    try:
+        from pydantic_evals.evaluators import Evaluator as PydanticEvaluator
+    except ImportError:
         return False
     return isinstance(evaluator, PydanticEvaluator)
 
@@ -781,7 +805,11 @@ def _is_pydantic_report_evaluator(evaluator: Any) -> bool:
     :param evaluator: The evaluator to check
     :return: True if it's a pydantic report evaluator with a scalar result, False otherwise
     """
-    if PydanticReportEvaluator is None:
+    if "pydantic_evals.evaluators" not in sys.modules and not _has_module_in_mro(evaluator, "pydantic_evals"):
+        return False
+    try:
+        from pydantic_evals.evaluators import ReportEvaluator as PydanticReportEvaluator
+    except ImportError:
         return False
     return isinstance(evaluator, PydanticReportEvaluator)
 
@@ -809,420 +837,382 @@ def _is_function_evaluator(evaluator: Any) -> bool:
     )
 
 
-if BaseMetric is not None and BaseConversationalMetric is not None:
+def _deep_eval_evaluator_wrapper(evaluator: Any) -> Any:
+    """Wrapper to run deep eval evaluators and convert their result to an EvaluatorResult.
 
-    def _deep_eval_evaluator_wrapper(evaluator: Any) -> Any:
+    :param evaluator: The deep eval evaluator to run
+    :return: A callable function that can be used as an evaluator
+    """
+    from deepeval.test_case import LLMTestCase
+
+    def wrapped_evaluator(
+        input_data: dict[str, Any],
+        output_data: Any,
+        expected_output: Optional[JSONType] = None,
+    ) -> EvaluatorResult:
         """Wrapper to run deep eval evaluators and convert their result to an EvaluatorResult.
 
-        :param evaluator: The deep eval evaluator to run
-        :return: A callable function that can be used as an evaluator
+        :param input_data: The input data
+        :param output_data: The output data
+        :param expected_output: The expected output
+        :return: An EvaluatorResult containing the score, reasoning, and assessment
         """
-        from deepeval.test_case import LLMTestCase
+        deepEvalTestCase = LLMTestCase(
+            input=str(input_data),
+            actual_output=str(output_data),
+            expected_output=str(expected_output),
+        )
+        evaluator.measure(deepEvalTestCase)
+        score = evaluator.score
+        reasoning = evaluator.reason
+        assessment = "pass" if evaluator.success else "fail"
+        metadata = evaluator.score_breakdown
+        eval_result = EvaluatorResult(
+            value=score,
+            reasoning=reasoning,
+            assessment=assessment,
+            metadata=metadata,
+        )
+        return eval_result
 
-        def wrapped_evaluator(
-            input_data: dict[str, Any],
-            output_data: Any,
-            expected_output: Optional[JSONType] = None,
-        ) -> EvaluatorResult:
-            """Wrapper to run deep eval evaluators and convert their result to an EvaluatorResult.
-
-            :param input_data: The input data
-            :param output_data: The output data
-            :param expected_output: The expected output
-            :return: An EvaluatorResult containing the score, reasoning, and assessment
-            """
-            deepEvalTestCase = LLMTestCase(
-                input=str(input_data),
-                actual_output=str(output_data),
-                expected_output=str(expected_output),
-            )
-            evaluator.measure(deepEvalTestCase)
-            score = evaluator.score
-            reasoning = evaluator.reason
-            assessment = "pass" if evaluator.success else "fail"
-            metadata = evaluator.score_breakdown
-            eval_result = EvaluatorResult(
-                value=score,
-                reasoning=reasoning,
-                assessment=assessment,
-                metadata=metadata,
-            )
-            return eval_result
-
-        wrapped_evaluator.__name__ = getattr(evaluator, "name", "deep_eval_evaluator")
-        return wrapped_evaluator
-
-    def _deep_eval_async_evaluator_wrapper(evaluator: Any) -> Any:
-        """Sync factory that returns an async callable for use with await in async experiments."""
-        from deepeval.test_case import LLMTestCase
-
-        async def wrapped_evaluator(
-            input_data: dict[str, Any],
-            output_data: Any,
-            expected_output: Optional[JSONType] = None,
-        ) -> EvaluatorResult:
-            deepEvalTestCase = LLMTestCase(
-                input=str(input_data),
-                actual_output=str(output_data),
-                expected_output=str(expected_output),
-            )
-            await evaluator.a_measure(deepEvalTestCase)
-            score = evaluator.score
-            reasoning = evaluator.reason
-            assessment = "pass" if evaluator.success else "fail"
-            metadata = evaluator.score_breakdown
-            eval_result = EvaluatorResult(
-                value=score,
-                reasoning=reasoning,
-                assessment=assessment,
-                metadata=metadata,
-            )
-            return eval_result
-
-        wrapped_evaluator.__name__ = getattr(evaluator, "name", "deep_eval_evaluator")
-        return wrapped_evaluator
-
-else:
-
-    def _deep_eval_evaluator_wrapper(evaluator: Any) -> Any:
-        """Dummy wrapper; should never be called but used to satisfy type checking.
-
-        :param evaluator: The deep eval evaluator to run
-        :return: A callable function that can be used as an evaluator
-        """
-        return evaluator
-
-    def _deep_eval_async_evaluator_wrapper(evaluator: Any) -> Any:
-        """Dummy wrapper; should never be called but used to satisfy type checking."""
-        return evaluator
+    wrapped_evaluator.__name__ = getattr(evaluator, "name", "deep_eval_evaluator")
+    return wrapped_evaluator
 
 
-if PydanticEvaluator is not None:
-    from collections.abc import Mapping
-    import json
+def _deep_eval_async_evaluator_wrapper(evaluator: Any) -> Any:
+    """Sync factory that returns an async callable for use with await in async experiments."""
+    from deepeval.test_case import LLMTestCase
 
-    from pydantic_evals.evaluators import EvaluatorContext as PydanticEvaluatorContext
+    async def wrapped_evaluator(
+        input_data: dict[str, Any],
+        output_data: Any,
+        expected_output: Optional[JSONType] = None,
+    ) -> EvaluatorResult:
+        deepEvalTestCase = LLMTestCase(
+            input=str(input_data),
+            actual_output=str(output_data),
+            expected_output=str(expected_output),
+        )
+        await evaluator.a_measure(deepEvalTestCase)
+        score = evaluator.score
+        reasoning = evaluator.reason
+        assessment = "pass" if evaluator.success else "fail"
+        metadata = evaluator.score_breakdown
+        eval_result = EvaluatorResult(
+            value=score,
+            reasoning=reasoning,
+            assessment=assessment,
+            metadata=metadata,
+        )
+        return eval_result
+
+    wrapped_evaluator.__name__ = getattr(evaluator, "name", "deep_eval_evaluator")
+    return wrapped_evaluator
+
+
+def get_mapping_result(_eval_result: Mapping[str, Any]) -> EvaluatorResult:
+    eval_result_list = list(_eval_result.values())
+    eval_result = EvaluatorResult(
+        value=None,
+        reasoning=None,
+        assessment=None,
+    )
+    if len(eval_result_list) == 1:
+        first_item = eval_result_list[0]
+        if hasattr(first_item, "value"):
+            first_item_value = first_item.value
+        else:
+            first_item_value = first_item
+        if hasattr(first_item, "reason"):
+            reasoning = first_item.reason
+        else:
+            reasoning = None
+        if isinstance(first_item_value, bool):
+            assessment = "pass" if first_item_value else "fail"
+        else:
+            assessment = None
+        eval_result.value = first_item_value
+        eval_result.reasoning = reasoning
+        eval_result.assessment = assessment
+    elif len(eval_result_list) == 2:
+        first_item = eval_result_list[0]
+        second_item = eval_result_list[1]
+        if hasattr(first_item, "value"):
+            first_item_value = first_item.value
+        else:
+            first_item_value = first_item
+        if hasattr(second_item, "value"):
+            second_item_value = second_item.value
+        else:
+            second_item_value = second_item
+        if isinstance(first_item_value, bool):
+            assessment = "pass" if first_item_value else "fail"
+            value = second_item_value
+        elif isinstance(second_item_value, bool):
+            assessment = "pass" if second_item_value else "fail"
+            value = first_item_value
+        else:
+            assessment = None
+            value = None
+        if hasattr(first_item, "reason") and hasattr(second_item, "reason") and first_item.reason == second_item.reason:
+            eval_result.value = value
+            eval_result.assessment = assessment
+            eval_result.reasoning = second_item.reason
+        elif first_item_value == second_item_value:
+            eval_result.value = value
+            eval_result.assessment = assessment
+        else:
+            eval_result.value = json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)
+    else:
+        eval_result.value = json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)
+    eval_result.metadata = {"raw_response": json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)}
+    return eval_result
+
+
+def get_pydantic_evaluator_result(
+    result: Any,
+) -> EvaluatorResult:
     from pydantic_evals.evaluators import EvaluatorOutput as PydanticEvaluatorOutput
-    from pydantic_evals.evaluators import ReportEvaluatorContext as PydanticReportEvaluatorContext
     from pydantic_evals.evaluators.evaluator import EvaluationReason as PydanticEvaluationReason
     from pydantic_evals.evaluators.evaluator import EvaluationScalar as PydanticEvaluationScalar
+
+    _eval_result = cast(PydanticEvaluatorOutput, result)
+    eval_result = EvaluatorResult(
+        value=None,
+        reasoning=None,
+        assessment=None,
+    )
+    if isinstance(_eval_result, PydanticEvaluationScalar):
+        eval_result.value = _eval_result
+        if isinstance(_eval_result, bool):
+            eval_result.assessment = "pass" if _eval_result else "fail"
+    elif isinstance(_eval_result, PydanticEvaluationReason):
+        eval_result.value = _eval_result.value
+        eval_result.reasoning = _eval_result.reason
+        if hasattr(_eval_result, "assessment") and isinstance(_eval_result.assessment, bool):
+            eval_result.assessment = "pass" if _eval_result.value else "fail"
+    elif isinstance(_eval_result, Mapping):
+        eval_result = get_mapping_result(_eval_result)
+    else:
+        eval_result.value = json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)
+        eval_result.metadata = {"raw_response": json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)}
+    return eval_result
+
+
+def _pydantic_evaluator_wrapper(evaluator: Any, duration: Optional[float] = None, idx: int = 1) -> Any:
+    """Wrapper to run pydantic evaluators and convert their result to an EvaluatorResult.
+
+    :param evaluator: The pydantic evaluator to run
+    :return: A callable function that can be used as an evaluator
+    """
+    from pydantic_evals.evaluators import EvaluatorContext as PydanticEvaluatorContext
+
+    def wrapped_evaluator(
+        input_data: dict[str, Any],
+        output_data: Any,
+        expected_output: Optional[JSONType] = None,
+        duration: Optional[float] = None,
+    ) -> EvaluatorResult:
+        asyncio = get_asyncio()
+        evalContext = PydanticEvaluatorContext(
+            name="",
+            inputs=input_data,
+            expected_output=expected_output,
+            output=output_data,
+            duration=duration,
+            metadata=None,
+            _span_tree=None,
+            attributes=None,
+            metrics=None,
+        )
+
+        if asyncio.iscoroutinefunction(evaluator.evaluate):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                result = asyncio.run(evaluator.evaluate(evalContext))
+            else:
+                import concurrent.futures
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    _result = pool.submit(asyncio.run, evaluator.evaluate(evalContext))
+                    result = _result.result()
+        else:
+            result = evaluator.evaluate(evalContext)
+        eval_result = get_pydantic_evaluator_result(result)
+        return eval_result
+
+    eval_name = evaluator.get_default_evaluation_name()
+    if idx > 1:
+        wrapped_evaluator.__name__ = f"{eval_name}_{idx}"
+    else:
+        wrapped_evaluator.__name__ = eval_name
+    return wrapped_evaluator
+
+
+def _pydantic_report_evaluator_wrapper(evaluator: Any) -> Any:
+    """Wrapper to run pydantic report evaluators and convert their result to an EvaluatorResult.
+    :param evaluator: The pydantic report evaluator to run
+    :return: A callable function that can be used as an evaluator
+    """
+    from pydantic_evals.evaluators import ReportEvaluatorContext as PydanticReportEvaluatorContext
     from pydantic_evals.reporting import EvaluationReport as PydanticEvaluationReport
     from pydantic_evals.reporting import ReportCase as PydanticReportCase
     from pydantic_evals.reporting import ScalarResult as PydanticScalarResult
 
-    def get_mapping_result(_eval_result: Mapping[str, Any]) -> EvaluatorResult:
-        eval_result_list = list(_eval_result.values())
-        eval_result = EvaluatorResult(
-            value=None,
-            reasoning=None,
-            assessment=None,
-        )
-        if len(eval_result_list) == 1:
-            first_item = eval_result_list[0]
-            if hasattr(first_item, "value"):
-                first_item_value = first_item.value
-            else:
-                first_item_value = first_item
-            if hasattr(first_item, "reason"):
-                reasoning = first_item.reason
-            else:
-                reasoning = None
-            if isinstance(first_item_value, bool):
-                assessment = "pass" if first_item_value else "fail"
-            else:
-                assessment = None
-            eval_result.value = first_item_value
-            eval_result.reasoning = reasoning
-            eval_result.assessment = assessment
-        elif len(eval_result_list) == 2:
-            first_item = eval_result_list[0]
-            second_item = eval_result_list[1]
-            if hasattr(first_item, "value"):
-                first_item_value = first_item.value
-            else:
-                first_item_value = first_item
-            if hasattr(second_item, "value"):
-                second_item_value = second_item.value
-            else:
-                second_item_value = second_item
-            if isinstance(first_item_value, bool):
-                assessment = "pass" if first_item_value else "fail"
-                value = second_item_value
-            elif isinstance(second_item_value, bool):
-                assessment = "pass" if second_item_value else "fail"
-                value = first_item_value
-            else:
-                assessment = None
-                value = None
-            if (
-                hasattr(first_item, "reason")
-                and hasattr(second_item, "reason")
-                and first_item.reason == second_item.reason
-            ):
-                eval_result.value = value
-                eval_result.assessment = assessment
-                eval_result.reasoning = second_item.reason
-            elif first_item_value == second_item_value:
-                eval_result.value = value
-                eval_result.assessment = assessment
-            else:
-                eval_result.value = json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)
-        else:
-            eval_result.value = json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)
-        eval_result.metadata = {"raw_response": json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)}
-        return eval_result
-
-    def get_pydantic_evaluator_result(
-        result: PydanticEvaluatorOutput,
-    ) -> EvaluatorResult:
-        _eval_result = cast(PydanticEvaluatorOutput, result)
-        eval_result = EvaluatorResult(
-            value=None,
-            reasoning=None,
-            assessment=None,
-        )
-        if isinstance(_eval_result, PydanticEvaluationScalar):
-            eval_result.value = _eval_result
-            if isinstance(_eval_result, bool):
-                eval_result.assessment = "pass" if _eval_result else "fail"
-        elif isinstance(_eval_result, PydanticEvaluationReason):
-            eval_result.value = _eval_result.value
-            eval_result.reasoning = _eval_result.reason
-            if hasattr(_eval_result, "assessment") and isinstance(_eval_result.assessment, bool):
-                eval_result.assessment = "pass" if _eval_result.value else "fail"
-        elif isinstance(_eval_result, Mapping):
-            eval_result = get_mapping_result(_eval_result)
-        else:
-            eval_result.value = json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)
-            eval_result.metadata = {"raw_response": json.dumps(_eval_result, default=lambda o: o.__dict__, indent=4)}
-        return eval_result
-
-    def _pydantic_evaluator_wrapper(evaluator: Any, duration: Optional[float] = None, idx: int = 1) -> Any:
-        """Wrapper to run pydantic evaluators and convert their result to an EvaluatorResult.
-
-        :param evaluator: The pydantic evaluator to run
-        :return: A callable function that can be used as an evaluator
-        """
-
-        def wrapped_evaluator(
-            input_data: dict[str, Any],
-            output_data: Any,
-            expected_output: Optional[JSONType] = None,
-            duration: Optional[float] = None,
-        ) -> EvaluatorResult:
-            asyncio = get_asyncio()
-            evalContext = PydanticEvaluatorContext(
-                name="",
-                inputs=input_data,
-                expected_output=expected_output,
-                output=output_data,
-                duration=duration,
-                metadata=None,
-                _span_tree=None,
-                attributes=None,
-                metrics=None,
-            )
-
-            if asyncio.iscoroutinefunction(evaluator.evaluate):
-                try:
-                    asyncio.get_running_loop()
-                except RuntimeError:
-                    result = asyncio.run(evaluator.evaluate(evalContext))
+    # Note: duration and total duration are not available as of 4-1-2026 and are set to 0
+    def wrapped_evaluator(
+        eval_context: SummaryEvaluatorContext,
+    ) -> JSONType:
+        cases = []
+        eval_results = eval_context.evaluation_results
+        eval_names = eval_results.keys()
+        for idx, input_data in enumerate(eval_context.inputs):
+            assertions = dict()
+            scores = dict()
+            labels = dict()
+            for eval_name in eval_names:
+                if isinstance(eval_results[eval_name][idx], bool):
+                    assertions[eval_name] = eval_results[eval_name][idx]
+                elif isinstance(eval_results[eval_name][idx], float) or isinstance(eval_results[eval_name][idx], int):
+                    scores[eval_name] = eval_results[eval_name][idx]
                 else:
-                    import concurrent.futures
-
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                        _result = pool.submit(asyncio.run, evaluator.evaluate(evalContext))
-                        result = _result.result()
-            else:
-                result = evaluator.evaluate(evalContext)
-            eval_result = get_pydantic_evaluator_result(result)
-            return eval_result
-
-        eval_name = evaluator.get_default_evaluation_name()
-        if idx > 1:
-            wrapped_evaluator.__name__ = f"{eval_name}_{idx}"
-        else:
-            wrapped_evaluator.__name__ = eval_name
-        return wrapped_evaluator
-
-    def _pydantic_report_evaluator_wrapper(evaluator: Any) -> Any:
-        """Wrapper to run pydantic report evaluators and convert their result to an EvaluatorResult.
-        :param evaluator: The pydantic report evaluator to run
-        :return: A callable function that can be used as an evaluator
-        """
-
-        # Note: duration and total duration are not available as of 4-1-2026 and are set to 0
-        def wrapped_evaluator(
-            eval_context: SummaryEvaluatorContext,
-        ) -> JSONType:
-            cases = []
-            eval_results = eval_context.evaluation_results
-            eval_names = eval_results.keys()
-            for idx, input_data in enumerate(eval_context.inputs):
-                assertions = dict()
-                scores = dict()
-                labels = dict()
-                for eval_name in eval_names:
-                    if isinstance(eval_results[eval_name][idx], bool):
-                        assertions[eval_name] = eval_results[eval_name][idx]
-                    elif isinstance(eval_results[eval_name][idx], float) or isinstance(
-                        eval_results[eval_name][idx], int
-                    ):
-                        scores[eval_name] = eval_results[eval_name][idx]
-                    else:
-                        labels[eval_name] = eval_results[eval_name][idx]
-                cases.append(
-                    PydanticReportCase(
-                        name=f"case_{idx}",
-                        inputs=input_data,
-                        metadata=eval_context.metadata[idx],
-                        expected_output=eval_context.expected_outputs[idx],
-                        output=eval_context.outputs[idx],
-                        assertions=assertions,
-                        scores=scores,
-                        labels=labels,
-                        task_duration=0,
-                        total_duration=0,
-                        attributes={},
-                        metrics={},
-                    )
+                    labels[eval_name] = eval_results[eval_name][idx]
+            cases.append(
+                PydanticReportCase(
+                    name=f"case_{idx}",
+                    inputs=input_data,
+                    metadata=eval_context.metadata[idx],
+                    expected_output=eval_context.expected_outputs[idx],
+                    output=eval_context.outputs[idx],
+                    assertions=assertions,
+                    scores=scores,
+                    labels=labels,
+                    task_duration=0,
+                    total_duration=0,
+                    attributes={},
+                    metrics={},
                 )
-            report_eval_context = PydanticReportEvaluatorContext(
-                name="",
-                report=PydanticEvaluationReport(
-                    name=evaluator.get_serialization_name(),
-                    cases=cases,
-                    experiment_metadata=eval_context.metadata,
-                ),
+            )
+        report_eval_context = PydanticReportEvaluatorContext(
+            name="",
+            report=PydanticEvaluationReport(
+                name=evaluator.get_serialization_name(),
+                cases=cases,
                 experiment_metadata=eval_context.metadata,
-            )
-            result = evaluator.evaluate(report_eval_context)
-            if not isinstance(result, PydanticScalarResult):
-                raise TypeError(
-                    "Pydantic report evaluator returned a non-scalar result; only a scalar result is allowed"
+            ),
+            experiment_metadata=eval_context.metadata,
+        )
+        result = evaluator.evaluate(report_eval_context)
+        if not isinstance(result, PydanticScalarResult):
+            raise TypeError("Pydantic report evaluator returned a non-scalar result; only a scalar result is allowed")
+        # pydantic_evals is untyped here; scalar result values are JSON-compatible.
+        scalar_value: JSONType = result.value
+        return scalar_value
+
+    wrapped_evaluator.__name__ = evaluator.get_serialization_name()
+    return wrapped_evaluator
+
+
+def _pydantic_async_evaluator_wrapper(evaluator: Any, duration: Optional[float] = None, idx: int = 1) -> Any:
+    """Wrapper to run pydantic evaluators and convert their result to an EvaluatorResult.
+
+    :param evaluator: The pydantic evaluator to run
+    :return: A callable function that can be used as an evaluator
+    """
+    from pydantic_evals.evaluators import EvaluatorContext as PydanticEvaluatorContext
+
+    async def wrapped_evaluator(
+        input_data: dict[str, Any],
+        output_data: Any,
+        expected_output: Optional[JSONType] = None,
+    ) -> EvaluatorResult:
+        evalContext = PydanticEvaluatorContext(
+            name="",
+            inputs=input_data,
+            expected_output=expected_output,
+            output=output_data,
+            duration=duration,
+            metadata=None,
+            _span_tree=None,
+            attributes=None,
+            metrics=None,
+        )
+
+        result = await evaluator.evaluate_async(evalContext)
+        eval_result = get_pydantic_evaluator_result(result)
+        return eval_result
+
+    eval_name = evaluator.get_default_evaluation_name()
+    if idx > 1:
+        wrapped_evaluator.__name__ = f"{eval_name}_{idx}"
+    else:
+        wrapped_evaluator.__name__ = eval_name
+    return wrapped_evaluator
+
+
+def _pydantic_async_report_evaluator_wrapper(evaluator: Any) -> Any:
+    """Wrapper to run pydantic report evaluators and convert their result to an EvaluatorResult.
+    :param evaluator: The pydantic report evaluator to run
+    :return: A callable function that can be used as an evaluator
+    """
+    from pydantic_evals.evaluators import ReportEvaluatorContext as PydanticReportEvaluatorContext
+    from pydantic_evals.reporting import EvaluationReport as PydanticEvaluationReport
+    from pydantic_evals.reporting import ReportCase as PydanticReportCase
+    from pydantic_evals.reporting import ScalarResult as PydanticScalarResult
+
+    # Note: duration and total duration are not available as of 4-1-2026 and are set to 0
+    async def wrapped_evaluator(
+        eval_context: SummaryEvaluatorContext,
+    ) -> JSONType:
+        cases = []
+        eval_results = eval_context.evaluation_results
+        eval_names = eval_results.keys()
+        for idx, input_data in enumerate(eval_context.inputs):
+            assertions = dict()
+            scores = dict()
+            labels = dict()
+            for eval_name in eval_names:
+                if isinstance(eval_results[eval_name][idx], bool):
+                    assertions[eval_name] = eval_results[eval_name][idx]
+                elif isinstance(eval_results[eval_name][idx], float) or isinstance(eval_results[eval_name][idx], int):
+                    scores[eval_name] = eval_results[eval_name][idx]
+                else:
+                    labels[eval_name] = eval_results[eval_name][idx]
+            cases.append(
+                PydanticReportCase(
+                    name=f"case_{idx}",
+                    inputs=input_data,
+                    metadata=eval_context.metadata[idx],
+                    expected_output=eval_context.expected_outputs[idx],
+                    output=eval_context.outputs[idx],
+                    assertions=assertions,
+                    scores=scores,
+                    labels=labels,
+                    task_duration=0,
+                    total_duration=0,
+                    attributes={},
+                    metrics={},
                 )
-            # pydantic_evals is untyped here; scalar result values are JSON-compatible.
-            scalar_value: JSONType = result.value
-            return scalar_value
-
-        wrapped_evaluator.__name__ = evaluator.get_serialization_name()
-        return wrapped_evaluator
-
-    def _pydantic_async_evaluator_wrapper(evaluator: Any, duration: Optional[float] = None, idx: int = 1) -> Any:
-        """Wrapper to run pydantic evaluators and convert their result to an EvaluatorResult.
-
-        :param evaluator: The pydantic evaluator to run
-        :return: A callable function that can be used as an evaluator
-        """
-
-        async def wrapped_evaluator(
-            input_data: dict[str, Any],
-            output_data: Any,
-            expected_output: Optional[JSONType] = None,
-        ) -> EvaluatorResult:
-            evalContext = PydanticEvaluatorContext(
-                name="",
-                inputs=input_data,
-                expected_output=expected_output,
-                output=output_data,
-                duration=duration,
-                metadata=None,
-                _span_tree=None,
-                attributes=None,
-                metrics=None,
             )
-
-            result = await evaluator.evaluate_async(evalContext)
-            eval_result = get_pydantic_evaluator_result(result)
-            return eval_result
-
-        eval_name = evaluator.get_default_evaluation_name()
-        if idx > 1:
-            wrapped_evaluator.__name__ = f"{eval_name}_{idx}"
-        else:
-            wrapped_evaluator.__name__ = eval_name
-        return wrapped_evaluator
-
-    def _pydantic_async_report_evaluator_wrapper(evaluator: Any) -> Any:
-        """Wrapper to run pydantic report evaluators and convert their result to an EvaluatorResult.
-        :param evaluator: The pydantic report evaluator to run
-        :return: A callable function that can be used as an evaluator
-        """
-
-        # Note: duration and total duration are not available as of 4-1-2026 and are set to 0
-        async def wrapped_evaluator(
-            eval_context: SummaryEvaluatorContext,
-        ) -> JSONType:
-            cases = []
-            eval_results = eval_context.evaluation_results
-            eval_names = eval_results.keys()
-            for idx, input_data in enumerate(eval_context.inputs):
-                assertions = dict()
-                scores = dict()
-                labels = dict()
-                for eval_name in eval_names:
-                    if isinstance(eval_results[eval_name][idx], bool):
-                        assertions[eval_name] = eval_results[eval_name][idx]
-                    elif isinstance(eval_results[eval_name][idx], float) or isinstance(
-                        eval_results[eval_name][idx], int
-                    ):
-                        scores[eval_name] = eval_results[eval_name][idx]
-                    else:
-                        labels[eval_name] = eval_results[eval_name][idx]
-                cases.append(
-                    PydanticReportCase(
-                        name=f"case_{idx}",
-                        inputs=input_data,
-                        metadata=eval_context.metadata[idx],
-                        expected_output=eval_context.expected_outputs[idx],
-                        output=eval_context.outputs[idx],
-                        assertions=assertions,
-                        scores=scores,
-                        labels=labels,
-                        task_duration=0,
-                        total_duration=0,
-                        attributes={},
-                        metrics={},
-                    )
-                )
-            report_eval_context = PydanticReportEvaluatorContext(
-                name="",
-                report=PydanticEvaluationReport(
-                    name=evaluator.get_serialization_name(),
-                    cases=cases,
-                    experiment_metadata=eval_context.metadata,
-                ),
+        report_eval_context = PydanticReportEvaluatorContext(
+            name="",
+            report=PydanticEvaluationReport(
+                name=evaluator.get_serialization_name(),
+                cases=cases,
                 experiment_metadata=eval_context.metadata,
-            )
-            result = await evaluator.evaluate_async(report_eval_context)
-            if not isinstance(result, PydanticScalarResult):
-                raise TypeError(
-                    "Pydantic report evaluator returned a non-scalar result; only a scalar result is allowed"
-                )
-            # pydantic_evals is untyped here; scalar result values are JSON-compatible.
-            scalar_value: JSONType = result.value
-            return scalar_value
+            ),
+            experiment_metadata=eval_context.metadata,
+        )
+        result = await evaluator.evaluate_async(report_eval_context)
+        if not isinstance(result, PydanticScalarResult):
+            raise TypeError("Pydantic report evaluator returned a non-scalar result; only a scalar result is allowed")
+        # pydantic_evals is untyped here; scalar result values are JSON-compatible.
+        scalar_value: JSONType = result.value
+        return scalar_value
 
-        wrapped_evaluator.__name__ = evaluator.get_serialization_name()
-        return wrapped_evaluator
-else:
-
-    def _pydantic_evaluator_wrapper(evaluator: Any, duration: Optional[float] = None, idx: int = 1) -> Any:
-        """Dummy wrapper; should never be called but used to satisfy type checking."""
-        return evaluator
-
-    def _pydantic_async_evaluator_wrapper(evaluator: Any, duration: Optional[float] = None, idx: int = 1) -> Any:
-        """Dummy wrapper; should never be called but used to satisfy type checking."""
-        return evaluator
-
-    def _pydantic_report_evaluator_wrapper(evaluator: Any) -> Any:
-        """Dummy wrapper; should never be called but used to satisfy type checking."""
-        return evaluator
-
-    def _pydantic_async_report_evaluator_wrapper(evaluator: Any) -> Any:
-        """Dummy wrapper; should never be called but used to satisfy type checking."""
-        return evaluator
+    wrapped_evaluator.__name__ = evaluator.get_serialization_name()
+    return wrapped_evaluator
 
 
 class Project(TypedDict):
@@ -1346,7 +1336,7 @@ class EvaluationResult(TypedDict):
 
 class _ExperimentRunInfo:
     def __init__(self, run_interation: int):
-        self._id = uuid.uuid4()
+        self._id = uuid4()
         # always increment the representation of iteration by 1 for readability
         self._run_iteration = run_interation + 1
 
@@ -1831,7 +1821,7 @@ class Dataset:
     def append(self, record: DatasetRecordNew) -> None:
         if record.get("tags"):
             validate_tags_list(record["tags"])
-        record_id: str = record.get("id") or uuid.uuid4().hex
+        record_id: str = record.get("id") or uuid4().replace("-", "")
         if record_id in self._records_by_id:
             raise ValueError(f"Record id {record_id!r} used more than once. ")
         # convert to DatasetRecord with required record_id

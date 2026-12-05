@@ -20,6 +20,7 @@ import sys
 
 import ddtrace.bootstrap.cloning as cloning
 from ddtrace.internal.logger import get_logger  # noqa:F401
+from ddtrace.internal.native_exceptions import is_recoverable_error
 from ddtrace.internal.settings import env
 from ddtrace.internal.telemetry import telemetry_writer
 
@@ -89,6 +90,8 @@ try:
     for f in preload.post_preload:
         f()
 
-except Exception:
+except BaseException as e:
+    if not is_recoverable_error(e):
+        raise
     loaded = False
     log.warning("error configuring Datadog tracing", exc_info=True)
