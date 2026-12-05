@@ -74,3 +74,8 @@ must not discard valid speech. Across aggregate gaps spanning turns, recover bot
 modality baselines and omit both counts until attribution is known again.
 The combined audio/text delta must fit within its aggregate delta. Preserve valid
 audio and omit conflicting text for that turn, while continuing to track baselines.
+
+
+Capture `get_llmobs_context()` at invocation and activate it only during turn serialization.
+Restore the receiver context with `activate_llmobs_context(previous)` in `finally`; see
+[tracing context storage](../../../../docs/contributing-architecture.rst#tracing-context-storage).

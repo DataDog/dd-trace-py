@@ -29,6 +29,7 @@ from ddtrace.llmobs._constants import PROPAGATED_SESSION_ID_KEY
 from ddtrace.llmobs._constants import ROOT_PARENT_ID
 from ddtrace.llmobs._constants import LLMObsSamplingDecision
 from ddtrace.llmobs._utils import _stamp_agent_attribution
+from ddtrace.llmobs._utils import get_llmobs_context
 from ddtrace.llmobs._utils import get_llmobs_ml_app
 from ddtrace.llmobs._utils import get_llmobs_parent_id
 from ddtrace.llmobs._utils import get_llmobs_sample_rate
@@ -757,14 +758,14 @@ def test_activate_distributed_context_stores_propagated_sample_rate(llmobs):
     ctx._meta[PROPAGATED_SAMPLE_RATE] = "0.5"
     ctx._meta[PROPAGATED_SAMPLING_DECISION] = LLMObsSamplingDecision.SAMPLED
     llmobs._instance._activate_llmobs_distributed_context({}, ctx)
-    active_ctx = llmobs._instance._llmobs_context_provider.active()
+    active_ctx = get_llmobs_context()
     assert active_ctx._meta.get(PROPAGATED_SAMPLE_RATE) == "0.5"
 
 
 def test_activate_distributed_context_without_sample_rate(llmobs):
     ctx = _make_upstream_llmobs_context(_DECIMAL_TRACE_ID)
     llmobs._instance._activate_llmobs_distributed_context({}, ctx)
-    active_ctx = llmobs._instance._llmobs_context_provider.active()
+    active_ctx = get_llmobs_context()
     assert PROPAGATED_SAMPLE_RATE not in active_ctx._meta
 
 
@@ -859,7 +860,7 @@ def test_activate_distributed_context_stores_propagated_sampling_decision(llmobs
     ctx._meta[PROPAGATED_SAMPLE_RATE] = "0.5"
     ctx._meta[PROPAGATED_SAMPLING_DECISION] = LLMObsSamplingDecision.DROPPED
     llmobs._instance._activate_llmobs_distributed_context({}, ctx)
-    active_ctx = llmobs._instance._llmobs_context_provider.active()
+    active_ctx = get_llmobs_context()
     assert active_ctx._meta.get(PROPAGATED_SAMPLING_DECISION) == LLMObsSamplingDecision.DROPPED
 
 

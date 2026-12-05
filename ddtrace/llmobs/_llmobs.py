@@ -37,6 +37,7 @@ from ddtrace.internal import core
 from ddtrace.internal import forksafe
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
 from ddtrace.internal.constants import MAX_UINT_64BITS
+from ddtrace.internal.core import Product
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
@@ -129,7 +130,6 @@ from ddtrace.llmobs._constants import UNKNOWN_MODEL_NAME
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_PROVIDER
 from ddtrace.llmobs._constants import VERTEXAI_APM_SPAN_NAME
 from ddtrace.llmobs._constants import LLMObsExportMode
-from ddtrace.llmobs._context import LLMObsContextProvider
 from ddtrace.llmobs._eval_metric import _build_evaluation_metric_event
 from ddtrace.llmobs._eval_metric import _build_feedback_metric_event
 from ddtrace.llmobs._eval_metric import _SubmissionTelemetryContext
@@ -202,9 +202,11 @@ from ddtrace.llmobs._utils import _sanitize_span_event_data
 from ddtrace.llmobs._utils import _stamp_agent_attribution
 from ddtrace.llmobs._utils import _trace_id_to_wire
 from ddtrace.llmobs._utils import _validate_prompt
+from ddtrace.llmobs._utils import activate_llmobs_context
 from ddtrace.llmobs._utils import add_span_link
 from ddtrace.llmobs._utils import enforce_message_role
 from ddtrace.llmobs._utils import get_asyncio
+from ddtrace.llmobs._utils import get_llmobs_context
 from ddtrace.llmobs._utils import get_llmobs_ml_app
 from ddtrace.llmobs._utils import get_llmobs_parent_id
 from ddtrace.llmobs._utils import get_llmobs_sample_rate
@@ -677,7 +679,7 @@ class LLMObs(Service):
     ) -> None:
         super().__init__()
         self.tracer = tracer or ddtrace.tracer
-        self._llmobs_context_provider = LLMObsContextProvider()
+        core.set_current_value(Product.LLMOBS, None)
         self._user_span_processor = span_processor
         agentless_enabled = should_use_agentless(user_defined_agentless_enabled=config._llmobs_agentless_enabled)
         if _env.get("DD_LLMOBS_OVERRIDE_ORIGIN", "") or not standalone_config.apm_tracing_enabled:
@@ -1366,7 +1368,7 @@ class LLMObs(Service):
         """Activates llmobs active trace context across asyncio task execution."""
         llmobs_ctx = task_data.get("llmobs_ctx")
         if llmobs_ctx is not None:
-            self._llmobs_context_provider.activate(llmobs_ctx)
+            activate_llmobs_context(llmobs_ctx)
 
     @classmethod
     def publish_evaluator(
@@ -2729,15 +2731,15 @@ class LLMObs(Service):
         Note that there may be an active span represented by a context object
         (i.e. a distributed trace) which will not be returned by this method.
         """
-        active = self._llmobs_context_provider.active()
+        active = get_llmobs_context()
         return active if isinstance(active, Span) else None
 
     def _on_bidirectional_stream(self, event: Any) -> None:
-        on_bidirectional_stream(event, self._llmobs_context_provider, self._current_trace_context)
+        on_bidirectional_stream(event, self._current_trace_context)
 
     def _current_trace_context(self) -> Optional[Context]:
         """Returns the context for the current LLMObs trace."""
-        active = self._llmobs_context_provider.active()
+        active = get_llmobs_context()
         if isinstance(active, Context):
             return active
         elif isinstance(active, Span):
@@ -2795,7 +2797,7 @@ class LLMObs(Service):
             # alone; there is simply no routing to restore in that case.
             context, routing = payload, None
         if context is not None:
-            self._llmobs_context_provider.activate(context)
+            activate_llmobs_context(context)
 
     def _resolve_sampling(self, span: Span) -> tuple[Optional[str], Optional[str]]:
         """Force this span's LLMObs trace to have a sampling decision, and return it.
@@ -2815,7 +2817,7 @@ class LLMObs(Service):
         ml_app precedence: parent span._store > distributed context > global config > service.
         session_id is optional and propagated from the parent span._store or the distributed context.
         """
-        llmobs_parent = self._llmobs_context_provider.active()
+        llmobs_parent = get_llmobs_context()
         # Resolve the nearest agent ancestor once, at activation: O(1) one-level lookup
         # (the parent already resolved its own attribution when it activated).
         parent_agent_name, parent_agent_span_id, parent_agent_version = _resolve_parent_agent(llmobs_parent)
@@ -2829,7 +2831,7 @@ class LLMObs(Service):
                 sampling_decision = get_llmobs_sampling_decision(llmobs_parent)
                 sampling_state = llmobs_parent._get_ctx_item(LLMOBS_SAMPLING)
             else:
-                parent_ctx = llmobs_parent
+                parent_ctx = cast(Context, llmobs_parent)
                 # Prefer the private canonical hex; only the decimal wire value needs normalizing.
                 llmobs_trace_id = parent_ctx._meta.get(LLMOBS_TRACE_ID_HEX_CTX_KEY) or _normalize_wire_trace_id_to_hex(
                     parent_ctx._meta.get(PROPAGATED_LLMOBS_TRACE_ID_KEY)
@@ -2920,7 +2922,7 @@ class LLMObs(Service):
         if span._local_root.get_tag("llmobs_trace_id") is None:
             span._local_root.set_tag("llmobs_trace_id", llmobs_trace_id)
             span._local_root.set_tag("llmobs_parent_id", str(span.span_id))
-        self._llmobs_context_provider.activate(span)
+        activate_llmobs_context(span)
 
     def _start_span(
         self,
@@ -3885,8 +3887,8 @@ class LLMObs(Service):
         if cls.enabled is False:
             return
 
-        active_span = cls._instance._llmobs_context_provider.active()
-        active_context = active_span.context if isinstance(active_span, Span) else active_span
+        active_span = get_llmobs_context()
+        active_context = active_span.context if isinstance(active_span, Span) else cast(Optional[Context], active_span)
 
         parent_id = str(active_context.span_id) if active_context is not None else ROOT_PARENT_ID
 
@@ -4053,14 +4055,14 @@ class LLMObs(Service):
                 log.debug("Failed to extract LLMObs parent ID from request headers.")
                 # A request without LLMObs context starts a new trace: clear the context an earlier
                 # request on this thread or task activated, so it is not taken as the parent.
-                cls._instance._llmobs_context_provider.activate(None)
+                activate_llmobs_context(None)
                 return
             try:
                 parent_id = int(_parent_id)
             except ValueError:
                 error = "invalid_parent_id"
                 log.warning("Failed to parse LLMObs parent ID from request headers.")
-                cls._instance._llmobs_context_provider.activate(None)
+                activate_llmobs_context(None)
                 return
             # Read explicitly, not through read(): baggage carries the canonical form, the tag carries decimal.
             hex_llmobs_trace_id = None
@@ -4104,7 +4106,7 @@ class LLMObs(Service):
                 value = read(propagated_key)
                 if value is not None:
                     llmobs_context._meta[propagated_key] = value
-            cls._instance._llmobs_context_provider.activate(llmobs_context)
+            activate_llmobs_context(llmobs_context)
         finally:
             telemetry.record_activate_distributed_headers(error, carrier=carrier_decision)
 

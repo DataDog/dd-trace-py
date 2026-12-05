@@ -28,6 +28,7 @@ from ddtrace.llmobs._integrations.elevenlabs import ElevenLabsIntegration
 from ddtrace.llmobs._integrations.elevenlabs_agents import ConversationState
 from ddtrace.llmobs._routing import get_routing_context
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from ddtrace.llmobs._utils import activate_llmobs_context
 from ddtrace.llmobs._utils import get_llmobs_trace_id
 from tests.llmobs._utils import assert_llmobs_span_data
 
@@ -1014,7 +1015,7 @@ def test_captured_parent_is_independent_of_event_processing_context(monkeypatch,
     if parent_kind == "finished_workflow":
         parent.finish()
     tracer.context_provider.activate(None)
-    LLMObs._instance._llmobs_context_provider.activate(None)
+    activate_llmobs_context(None)
     with LLMObs.workflow(name="unrelated-workflow") as unrelated:
         receive(value, metadata())
         input_audio(value)

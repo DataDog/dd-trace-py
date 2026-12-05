@@ -26,7 +26,7 @@ class TracerProtocol(Protocol):
     def context_provider(self) -> BaseContextProviderProtocol: ...
 
 
-_ContextActivationListener = Callable[[BaseContextProviderProtocol, Optional[Union[Context, SpanData]]], None]
+_ContextActivationListener = Callable[[object, Optional[Union[Context, SpanData]]], None]
 _ContextSwitchListener = Callable[[], None]
 _ThreadContextListeners = tuple[_ContextActivationListener, _ContextSwitchListener]
 
@@ -41,9 +41,7 @@ if sys.platform == "linux":
         def _sync_active_otel_thread_context() -> None:
             sync_otel_thread_context(tracer.context_provider.active())
 
-        def _on_context_provider_activate(
-            provider: BaseContextProviderProtocol, ctx: Optional[Union[Context, SpanData]]
-        ) -> None:
+        def _on_context_provider_activate(provider: object, ctx: Optional[Union[Context, SpanData]]) -> None:
             if provider is tracer.context_provider:
                 sync_otel_thread_context(ctx)
 

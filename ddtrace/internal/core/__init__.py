@@ -132,6 +132,11 @@ from typing import Generic
 from typing import Optional
 from typing import TypeVar
 
+from ddtrace.internal.native._native import Product as Product
+from ddtrace.internal.native._native import _get_execution_value
+from ddtrace.internal.native._native import _reset_execution_value
+from ddtrace.internal.native._native import _set_execution_value
+
 from . import event_hub as event_hub
 from .event_hub import EventResultDict as EventResultDict
 from .event_hub import dispatch as dispatch
@@ -150,6 +155,10 @@ log = logging.getLogger(__name__)
 
 
 ROOT_CONTEXT_ID = "__root"
+
+get_current_value = _get_execution_value
+set_current_value = _set_execution_value
+reset_current_value = _reset_execution_value
 
 ContextEventType_co = TypeVar("ContextEventType_co", bound=Event, covariant=True)
 

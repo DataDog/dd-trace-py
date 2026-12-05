@@ -200,6 +200,16 @@ fn set_default_attribute(
 
 #[pyo3::pymethods]
 impl SpanData {
+    #[staticmethod]
+    #[pyo3(signature = (current, span_type=None))]
+    fn _resolve_active_context<'py>(
+        py: Python<'py>,
+        current: Bound<'py, PyAny>,
+        span_type: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        super::utils::resolve_active_context(py, current, span_type)
+    }
+
     #[new]
     #[allow(unused_variables)]
     #[allow(clippy::too_many_arguments)]
