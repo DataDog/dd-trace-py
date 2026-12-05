@@ -8,8 +8,7 @@ from ddtrace.internal import forksafe
 from ddtrace.internal import uwsgi
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
-
-from ...internal.utils.importlib import require_modules
+from ddtrace.internal.utils.importlib import require_modules
 
 
 if TYPE_CHECKING:
