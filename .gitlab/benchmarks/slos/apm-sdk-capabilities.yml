@@ -302,6 +302,16 @@ experiments:
           - name: tracer-small
             thresholds:
               - execution_time < 0.42 ms
+          # dbapitraced: traced sqlite3 cursor execute loop (TracedCursor._trace_method).
+          # Thresholds from local Docker runs cov-dbapi-1..10 (means 9.99 ms / 19.31 ms,
+          # between-run CoV 0.45% / 0.41%) plus ~10% margin. Confirm from the first
+          # metal-runner pipeline and adjust.
+          - name: dbapitraced-execute
+            thresholds:
+              - execution_time < 11 ms
+          - name: dbapitraced-execute-fetch
+            thresholds:
+              - execution_time < 21.5 ms
           # wsgitracediterablescenario
           - name: wsgitracediterablescenario-single_chunk
             thresholds:

@@ -1,0 +1,9 @@
+# Traced cursor.execute loop on in-memory sqlite3: the TracedCursor._trace_method path.
+# execute: default integration settings, only execute is traced.
+# execute-fetch: DD_SQLITE_TRACE_FETCH_METHODS=1 population, fetchall is traced too.
+execute: &base
+  nqueries: 100
+  trace_fetch: false
+execute-fetch:
+  <<: *base
+  trace_fetch: true
