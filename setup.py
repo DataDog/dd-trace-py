@@ -780,6 +780,24 @@ class LibraryDownloader(BuildPyCommand):
         self._clean_staged_libddwaf()
         BuildPyCommand.run(self)
         self._strip_build_artifacts()
+        self._bake_static_version()
+
+    def _bake_static_version(self) -> None:
+        """Bake the build-time version into ddtrace/_static_version.py.
+
+        ddtrace/version.py prefers this file over importlib.metadata, which costs
+        milliseconds at import. The file exists only in built distributions; source
+        checkouts fall back to importlib.metadata. CI dev wheels get their version
+        rewritten after the build, and .gitlab/scripts/patch-wheel-versions.py
+        rewrites this file to match.
+        """
+        if not self.build_lib:
+            return
+        version_file = Path(self.build_lib) / "ddtrace" / "_static_version.py"
+        version_file.write_text(
+            '"""Baked at wheel build time by setup.py. Do not edit."""\n\n__version__ = "%s"\n'
+            % self.distribution.get_version()
+        )
 
     def _clean_staged_libddwaf(self):
         """Drop a previously staged libddwaf so the wheel mirrors the source tree.

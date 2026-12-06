@@ -15,6 +15,7 @@ The following locations inside the wheel are updated:
   - dist-info/ directory prefix in every arcname
   - .data/ directory prefix in every arcname (if present)
   - The "Version:" header in dist-info/METADATA
+  - The baked ddtrace/_static_version.py, when the wheel carries one
   - dist-info/RECORD (arcnames and METADATA sha256/size)
   - The output wheel filename
 """
@@ -83,6 +84,9 @@ def _patch_wheel(src: Path, dest_dir: Path, new_version: str) -> Path:
 
         record_arc = old_dist_info + "RECORD"
         metadata_arc = old_dist_info + "METADATA"
+        # The baked static version must agree with the patched METADATA, or wheels
+        # would report the unpatched build-time version at runtime.
+        static_version_arc = "ddtrace/_static_version.py"
 
         if record_arc not in names:
             raise ValueError(f"No RECORD found in {src.name}")
@@ -128,6 +132,16 @@ def _patch_wheel(src: Path, dest_dir: Path, new_version: str) -> Path:
 
                 if info.filename == metadata_arc:
                     data = new_metadata_bytes
+                elif info.filename == static_version_arc:
+                    data, count = re.subn(
+                        rb'__version__ = "[^"]*"',
+                        b'__version__ = "' + new_version.encode() + b'"',
+                        zf.read(info.filename),
+                    )
+                    if count != 1:
+                        raise ValueError(
+                            f"Expected 1 __version__ assignment in {static_version_arc} of {src.name}, found {count}"
+                        )
                 else:
                     data = zf.read(info.filename)
 
