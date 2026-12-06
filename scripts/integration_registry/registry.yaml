@@ -85,7 +85,7 @@ integrations:
   tested_versions_by_dependency:
     anthropic:
       min: 0.28.1
-      max: 2.16.0
+      max: 2.17.0
 
 - integration_name: anyio
   is_external_package: true
