@@ -274,3 +274,23 @@ experiments:
           - name: iastaspectsremodule-re_subn_noaspect
             thresholds:
               - execution_time < 5.00 ms
+
+          # appsecwaf (thresholds calibrated with ctypes)
+          - name: appsecwaf-request
+            thresholds:
+              - execution_time < 6.50 ms
+          - name: appsecwaf-request-rasp
+            thresholds:
+              - execution_time < 9.00 ms
+          - name: appsecwaf-request-metadata
+            thresholds:
+              - execution_time < 1.50 ms
+          - name: appsecwaf-wide-body
+            thresholds:
+              - execution_time < 16.00 ms
+          - name: appsecwaf-unicode-body
+            thresholds:
+              - execution_time < 4.50 ms
+          - name: appsecwaf-attack
+            thresholds:
+              - execution_time < 1.50 ms
