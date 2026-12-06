@@ -130,11 +130,17 @@ def test_iscoroutinefunction(func, expected):
 @pytest.mark.subprocess(env=dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="true"))
 def test_iscoroutinefunction_with_module_cloning():
     # The application gets a fresh copy of inspect, distinct from the one ddtrace imported.
-    import inspect
+    # Import ddtrace first: modules loaded before ddtrace are kept, not cloned.
     import sys
+
+    assert "inspect" not in sys.modules
 
     import ddtrace.auto  # noqa:F401  (runs cleanup_loaded_modules())
     from ddtrace.internal import compat
+
+    assert "inspect" not in sys.modules, "module cloning did not drop ddtrace's copy of inspect"
+
+    import inspect
 
     assert inspect is not compat.inspect, "module cloning did not give the application its own inspect"
 
