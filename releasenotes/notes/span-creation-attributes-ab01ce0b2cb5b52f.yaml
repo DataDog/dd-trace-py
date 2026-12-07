@@ -1,6 +1,4 @@
 features:
   - |
-    tracing: Adds an ``attributes`` argument to ``Tracer.start_span()`` so Datadog
-    applications can set tags when creating a span.
-    OpenTelemetry creation attributes use Datadog tag handling; call
-    ``Span.set_attribute()`` after creation for OpenTelemetry field remapping.
+    tracing: Adds an ``attributes`` argument to ``Tracer.start_span()`` to set tags
+    when creating a span.
