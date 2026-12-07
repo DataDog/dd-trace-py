@@ -1,4 +1,5 @@
 import os
+import sys
 from typing import Callable
 from typing import Optional
 
@@ -50,9 +51,10 @@ def forked_without_fork_hooks() -> bool:
     that walk the frames of every thread state, such as sys.monitoring.set_events and
     sys.monitoring.restart_events, read this memory and can crash.
     """
-    try:
-        import uwsgi
-    except ImportError:
+    # Look in sys.modules rather than ``import uwsgi``: under uwsgi the embedded module is always registered
+    # there, and a failing import outside uwsgi re-walks sys.meta_path and sys.path on every fork.
+    uwsgi = sys.modules.get("uwsgi")
+    if uwsgi is None:
         return False
 
     try:
@@ -76,9 +78,10 @@ def will_fork_without_fork_hooks() -> bool:
     another thread of the master holds the GIL waits for it forever, so the master must not have Python
     threads running at that point.
     """
-    try:
-        import uwsgi
-    except ImportError:
+    # Look in sys.modules rather than ``import uwsgi``: under uwsgi the embedded module is always registered
+    # there, and a failing import outside uwsgi re-walks sys.meta_path and sys.path on every fork.
+    uwsgi = sys.modules.get("uwsgi")
+    if uwsgi is None:
         return False
 
     try:
