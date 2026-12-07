@@ -1,9 +1,9 @@
 from google.protobuf.descriptor import FieldDescriptor
 
-from ddtrace.ext import schema as SCHEMA_TAGS
-from ddtrace.internal.datastreams import data_streams_processor
-from ddtrace.internal.datastreams.schemas.schema_builder import SchemaBuilder
-from ddtrace.internal.datastreams.schemas.schema_builder import SchemaIterator
+from ddtrace.internal import core
+from ddtrace.internal.core.events.schema import SchemaBuilder
+from ddtrace.internal.core.events.schema import SchemaIterator
+from ddtrace.internal.core.events.schema import SchemaOperationEvent
 
 # from google._upb._message import Descriptor
 from ddtrace.trace import Span
@@ -55,10 +55,6 @@ class SchemaExtractor(SchemaIterator):
             return False
         return True
 
-    @staticmethod
-    def extract_schemas(descriptor) -> bool:
-        return data_streams_processor().get_schema(descriptor.name, SchemaExtractor(descriptor))
-
     def iterate_over_schema(self, builder: SchemaBuilder):
         self.extract_schema(self.schema, builder, 0)
 
@@ -67,26 +63,16 @@ class SchemaExtractor(SchemaIterator):
         if descriptor is None or span is None:
             return
 
-        span.set_tag(SCHEMA_TAGS.SCHEMA_TYPE, SchemaExtractor.PROTOBUF)
-        span.set_tag(SCHEMA_TAGS.SCHEMA_NAME, descriptor.name)
-        span.set_tag(SCHEMA_TAGS.SCHEMA_OPERATION, operation)
-
-        if not data_streams_processor().can_sample_schema(operation):
-            return
-
-        prio = span.context.sampling_priority
-        if prio is None or prio <= 0:
-            return
-
-        weight = data_streams_processor().try_sample_schema(operation)
-        if weight == 0:
-            return
-
-        schema_data = SchemaExtractor.extract_schemas(descriptor)
-
-        span.set_tag(SCHEMA_TAGS.SCHEMA_DEFINITION, schema_data.definition)
-        span._set_attribute(SCHEMA_TAGS.SCHEMA_WEIGHT, weight)
-        span.set_tag(SCHEMA_TAGS.SCHEMA_ID, schema_data.id)
+        # Pass the schema unwalked; DSM walks it only when sampled.
+        core.dispatch_event(
+            SchemaOperationEvent(
+                span=span,
+                operation=operation,
+                schema_type=SchemaExtractor.PROTOBUF,
+                schema_name=descriptor.name,
+                iterator=SchemaExtractor(descriptor),
+            )
+        )
 
     @staticmethod
     def get_type_and_format(type_: int) -> tuple:

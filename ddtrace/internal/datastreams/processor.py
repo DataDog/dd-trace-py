@@ -18,6 +18,7 @@ from ddtrace.internal import compat
 from ddtrace.internal import process_tags
 from ddtrace.internal.atexit import register_on_exit_signal
 from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
+from ddtrace.internal.core.events.schema import SchemaIterator
 from ddtrace.internal.native import DDSketch
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings import env
@@ -36,6 +37,7 @@ from ..logger import get_logger
 from ..periodic import PeriodicService
 from .encoding import decode_var_int_64
 from .encoding import encode_var_int_64
+from .schemas.schema import Schema
 from .schemas.schema_builder import SchemaBuilder
 from .schemas.schema_sampler import SchemaSampler
 
@@ -387,19 +389,19 @@ class DataStreamsProcessor(PeriodicService):
         ctx.set_checkpoint(tags, now_sec=now_sec, payload_size=payload_size, span=span)
         return ctx
 
-    def try_sample_schema(self, topic):
+    def try_sample_schema(self, topic: str) -> int:
         now_ms = time.time() * 1000
 
         sampler = self._schema_samplers.setdefault(topic, SchemaSampler())
         return sampler.try_sample(now_ms)
 
-    def can_sample_schema(self, topic):
+    def can_sample_schema(self, topic: str) -> bool:
         now_ms = time.time() * 1000
 
         sampler = self._schema_samplers.setdefault(topic, SchemaSampler())
         return sampler.can_sample(now_ms)
 
-    def get_schema(self, schema_name, iterator):
+    def get_schema(self, schema_name: str, iterator: SchemaIterator) -> Schema:
         return SchemaBuilder.get_schema(schema_name, iterator)
 
 

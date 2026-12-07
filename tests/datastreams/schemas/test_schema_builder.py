@@ -1,11 +1,11 @@
 import json
 
+from ddtrace.internal.core.events import schema as schema_contracts
 from ddtrace.internal.datastreams.schemas.schema_builder import SchemaBuilder
-from ddtrace.internal.datastreams.schemas.schema_builder import SchemaIterator
 
 
-class Iterator(SchemaIterator):
-    def iterate_over_schema(self, builder: SchemaBuilder):
+class Iterator(schema_contracts.SchemaIterator):
+    def iterate_over_schema(self, builder: schema_contracts.SchemaBuilder):
         builder.add_property("person", "name", False, "string", "name of the person", None, None, None)
         builder.add_property("person", "phone_numbers", True, "string", None, None, None, None)
         builder.add_property("person", "person_name", False, "string", None, None, None, None)
