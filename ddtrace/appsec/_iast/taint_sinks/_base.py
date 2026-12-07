@@ -17,8 +17,8 @@ from .._constants import IAST_SPAN_TAGS
 from .._iast_env import _get_iast_env
 from .._iast_request_context import get_iast_reporter
 from .._iast_request_context import set_iast_reporter
+from .._report_types import Evidence
 from .._span_metrics import increment_iast_span_metric
-from ..reporter import Evidence
 from ..reporter import IastSpanReporter
 from ..reporter import Location
 from ..reporter import Vulnerability
@@ -38,26 +38,15 @@ class taint_sink_deduplication(deduplication):
         return args[2:]
 
 
-def _check_positions_contained(needle, container):
-    needle_start, needle_end = needle
-    container_start, container_end = container
-
-    return (
-        (container_start <= needle_start < container_end)
-        or (container_start < needle_end <= container_end)
-        or (needle_start <= container_start < needle_end)
-        or (needle_start < container_end <= needle_end)
-    )
-
-
 class VulnerabilityBase:
     vulnerability_type = ""
     secure_mark = 0
 
     @staticmethod
-    def has_quota():
+    def has_quota() -> bool:
         if context := _get_iast_env():
-            return context.vulnerability_budget < asm_config._iast_max_vulnerabilities_per_requests
+            max_vulnerabilities: int = asm_config._iast_max_vulnerabilities_per_requests
+            return context.vulnerability_budget < max_vulnerabilities
         return False
 
     @classmethod
@@ -78,7 +67,8 @@ class VulnerabilityBase:
 
         report = get_iast_reporter()
         span_id = 0
-        span = span_bus.get_root_span()
+        environment = _get_iast_env()
+        span = environment.span if environment is not None else span_bus.get_root_span()
         if span:
             span_id = span.span_id
             # Mark the span as kept to avoid being dropped by the agent.
@@ -97,7 +87,7 @@ class VulnerabilityBase:
         if report:
             report._append_vulnerability(vulnerability)
         else:
-            report = IastSpanReporter(vulnerabilities={vulnerability})
+            report = IastSpanReporter(vulnerabilities={vulnerability}, report_span=span)
         report.add_ranges_to_evidence_and_extract_sources(vulnerability)
 
         set_iast_reporter(report)
@@ -108,7 +98,7 @@ class VulnerabilityBase:
     def _create_evidence_and_report(
         cls,
         vulnerability_type: str,
-        evidence_value: TEXT_TYPES = "",
+        evidence_value: Optional[TEXT_TYPES] = None,
         dialect: Optional[str] = None,
         file_name: Optional[str] = None,
         line_number: Optional[int] = None,
@@ -122,14 +112,15 @@ class VulnerabilityBase:
                 evidence_value = evidence_value.decode("utf-8", "ignore")
             evidence = Evidence(value=evidence_value, dialect=dialect)
         else:
-            log.debug("Unexpected evidence_value type: %s", type(evidence_value))
+            if evidence_value is not None:
+                log.debug("Unexpected evidence_value type: %s", type(evidence_value))
             evidence = Evidence(value="", dialect=dialect)
         return cls._prepare_report(
             vulnerability_type, evidence, file_name, line_number, function_name, class_name, *args, **kwargs
         )
 
     @classmethod
-    def report(cls, evidence_value: TEXT_TYPES = "", dialect: Optional[str] = None) -> bool:
+    def report(cls, evidence_value: Optional[TEXT_TYPES] = None, dialect: Optional[str] = None) -> bool:
         """Build a IastSpanReporter instance to report it in the `AppSecIastSpanProcessor` as a string JSON"""
         result = False
         if should_process_vulnerability(cls.vulnerability_type):
@@ -144,8 +135,7 @@ class VulnerabilityBase:
             result = cls._create_evidence_and_report(
                 cls.vulnerability_type, evidence_value, dialect, file_name, line_number, function_name, class_name
             )
-            # If result is None that's mean deduplication raises and no vulnerability wasn't reported, with that,
-            # we need to restore the quota
+            # Restore the quota when deduplication prevents reporting a vulnerability.
             if not result:
                 rollback_quota(cls.vulnerability_type)
         return result
@@ -159,13 +149,8 @@ class VulnerabilityBase:
         1. It has one or more taint ranges (indicating user-controlled data)
         2. At least one of these ranges is NOT marked as secure with the current vulnerability type's secure mark
            (cls.secure_mark)
-        3. If origins_to_exclude is provided, at least one range must have an origin NOT in the excluded list
-           for the string to be considered tainted
-
-        The origins_to_exclude parameter allows filtering out specific taint sources:
-        - If any range has an origin different from those in origins_to_exclude, the string is considered tainted
-        - If ALL ranges come from excluded origins, the string is NOT considered tainted
-        - If origins_to_exclude is empty, only conditions 1 and 2 are checked
+        3. If origins_to_exclude is provided, at least one of the unsecured ranges must have an origin NOT in the
+           excluded list. If origins_to_exclude is empty, only conditions 1 and 2 are checked.
 
         Example:
         - origins_to_exclude=[COOKIE]
@@ -185,11 +170,16 @@ class VulnerabilityBase:
         """
         if len(ranges := get_ranges(string_to_check)) == 0:
             return False
-        if not all(_range.has_secure_mark(cls.secure_mark) for _range in ranges):
-            if origins_to_exclude:
-                return not all(_range.source.origin in origins_to_exclude for _range in ranges)
-            else:
+        secure_mark = cls.secure_mark
+        has_unsecured_range = False
+        for taint_range in ranges:
+            if taint_range.has_secure_mark(secure_mark):
+                continue
+            if not origins_to_exclude or taint_range.source.origin not in origins_to_exclude:
                 return True
-        else:
+            has_unsecured_range = True
+
+        # Origin filtering alone should not count as suppression by secure marks.
+        if not has_unsecured_range:
             increment_iast_span_metric(IAST_SPAN_TAGS.TELEMETRY_SUPPRESSED_VULNERABILITY, cls.vulnerability_type)
         return False

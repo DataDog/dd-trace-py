@@ -94,6 +94,13 @@ refreshes the editable ddtrace build.
 An ``-s`` after ``--`` still belongs to the test command and disables output capture.
 The legacy runner option ``-s`` before ``--`` is a no-op; use ``-r`` to refresh the installation.
 
+Profiler tests
+--------------
+
+For profiler-specific Python suites (gevent, uvloop, uWSGI, memalloc), native CTest,
+sanitizers, Valgrind, clang-tidy, and ``prof-correctness``, see the
+`profiler build and test guide <https://github.com/DataDog/dd-trace-py/tree/main/ddtrace/internal/datadog/profiling/docs/Testing.md>`_.
+
 Nightly coverage report upload
 ------------------------------
 
@@ -124,8 +131,16 @@ first. To refresh the snapshot from a reviewed upstream commit, run:
     $ scripts/run-tests --venv <environment-hash>
 
 ``SOURCE.md`` records the upstream commit. Do not edit the generated fixture files
-locally. Only ``ufc-config.json`` and ``evaluation-cases/*.json`` are copied;
-unexpected entries inside ``evaluation-cases/`` are rejected.
+locally. The updater copies ``ufc-config.json``, ``evaluation-cases/*.json``,
+``flag-selection/selection-vectors.json``, and the ``evaluation-suites/dependent-flags/``
+configuration and JSON cases. Unrelated suites, code, and documentation are excluded;
+symbolic links and unexpected case entries are rejected.
+
+The dependent suite runs through the public OpenFeature client with a fresh exposure
+cache per case. The runner honors Python platform controls and checks results,
+prerequisite/root evaluation records, and exposure eligibility against the shared
+expectations. Event expectations enforce counts and ``noUnmatchedEvents``. A case-count
+assertion prevents fixture changes from silently removing dependent-flag coverage.
 
 The ``Check FFE fixtures`` PR check fetches the exact commit recorded in
 ``SOURCE.md`` and compares the copied filenames and contents. It does not update
@@ -201,7 +216,9 @@ the locks and commit both changes:
 
   $ scripts/test-requirements lock <environment-name>
 
-Omit the environment name to generate all missing locks and prune locks that no longer have a corresponding
+The name is a variant name or an integration name; an integration name selects every variant that tests it
+(``pytest`` locks ``testing``, ``pytest:flaky`` and the other pytest variants).
+Omit the name to generate all missing locks and prune locks that no longer have a corresponding
 environment. Lock generation requires a Linux x86-64 host or the Linux x86-64 testrunner image used by CI.
 On Apple Silicon, select that image architecture explicitly:
 
@@ -257,6 +274,15 @@ How do I add a new test suite?
 Add the suite and its dependency variants to the nearest ``suitespec.yml`` file, then regenerate the dependency
 locks. See ``tests/README.md`` for the schema and use ``scripts/run-tests`` for local validation.
 
+How does CI select the ``vLLM`` GPU suite?
+------------------------------------------
+
+Pull requests run the mocked tests and use the changed files to select the GPU
+suite. Merge queue runs use the diff between the target and the queued commit.
+The GPU suite also runs on ``main``, for releases and nightly builds, and when
+explicitly requested.
+If CI cannot determine the diff, it runs the GPU suite.
+
 How do I update a test environment to use the latest version of a package?
 ----------------------------------------------------------------------------
 
@@ -295,6 +321,24 @@ Using ``@flaky`` comes with the responsibility of maintaining the test suite's c
 of using it, periodically set aside some time to ``grep -R 'flaky' tests`` and remove some of the decorators. This may require
 finding and fixing the root cause of the unreliable behavior. Upholding this responsibility is an important way to keep the test
 suite's coverage meaningfully broad while skipping tests.
+
+
+How does CI retry service startup failures?
+-------------------------------------------
+
+``tests/wait-for-services.py`` exits with status 75 (``EX_TEMPFAIL``) when a known service
+fails its readiness checks after polling. The failure log includes the service name and
+the underlying exception. Missing client libraries and usage errors exit with status 1.
+
+Azure test suites select ``.retry_on_infrastructure_or_service_failure`` using the
+``retry_policy`` key in their ``suitespec.yml`` definitions. This shared policy retries
+a job up to twice when either the existing infrastructure failure rules match or the job
+exits with status 75, including on ``main``. Ordinary test failures do not match this policy.
+Other suites keep their existing retry behavior.
+
+The shared policy also enables ``FF_USE_NEW_BASH_EVAL_STRATEGY`` so GitLab Runner preserves
+the readiness command's exit status. The legacy Bash evaluator can turn status 75 into 1,
+which would prevent the service-failure retry rule from matching.
 
 
 How do I find out if a slow or timed-out CI job ran on a slow machine?
@@ -354,6 +398,43 @@ environment variables. For example, to enable debug logs just for
 will set the ``DEBUG`` log level for any logger whose name is prefixed with
 ``ddtrace.debugging``.
 
+Isolated Python tests
+---------------------
+
+Use ``@pytest.mark.subprocess`` for isolated test logic and ``python_process``
+for applications with parent-side assertions:
+
+.. code-block:: python
+
+    @pytest.mark.subprocess(env={"DD_SERVICE": "example"})
+    def test_startup():
+        from ddtrace import config
+
+        assert config.service == "example"
+
+    def test_application(python_process):
+        out, err, status, pid = python_process("print('ready')", ddtrace_run=True)
+        assert status == 0, err
+        assert out == b"ready\n"
+
+Module-level scenarios need their imports inside the body. Class methods run
+through a minimal pytest session in the child, including setup and cleanup.
+Project ``conftest.py`` files, third-party plugins, and unrelated fixtures are
+not loaded. Pytest handles the ``unittest.TestCase`` lifecycle, including
+class/module setup and cleanups.
+Async unittest classes must inherit from ``unittest.IsolatedAsyncioTestCase``
+(or ``tests.contrib.asyncio.utils.AsyncioTestCase`` for tracer assertions), using
+``asyncSetUp`` and ``asyncTearDown`` for async fixtures. No event-loop wrapper is needed.
+Parent fixtures run only when explicitly requested with ``usefixtures``.
+
+The marker's ``env`` overrides inherited variables; a value of ``None`` removes
+that variable. ``python_process`` follows the standard subprocess ``env`` behavior:
+omit it to inherit the environment, or supply the complete child environment.
+
+Marked tests expect exit status zero and empty stdout/stderr unless ``status``,
+``out``, or ``err`` says otherwise. Processes time out after 60 seconds by default.
+
+
 Snapshot tests
 --------------
 
@@ -365,8 +446,7 @@ producers in the ``X-Datadog-Test-Session-Token`` header. Child processes must i
 Other test traffic gets a background token to keep it out of active snapshots.
 
 Finish spans and join background producers before leaving the context. Comparison
-runs once after successful execution. Unmatched traces retain their existing
-``xfail`` behavior; other snapshot differences fail the test. Concurrent
+runs once after successful execution, and mismatches fail the test. Concurrent
 contexts sharing a global writer remain unsupported; the agent also retains its
 legacy timing-based handling of untagged requests.
 

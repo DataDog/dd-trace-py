@@ -1,7 +1,10 @@
 from concurrent import futures
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
-from http.server import HTTPServer
+from http.server import ThreadingHTTPServer
+import socket
+import socketserver
+from threading import Event
 from threading import Thread
 
 
@@ -11,7 +14,11 @@ def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port
     server_factory = grpc.server if instrumented else getattr(grpc.server, "__wrapped__", grpc.server)
     server = server_factory(futures.ThreadPoolExecutor(max_workers=1))
     add_servicer_to_server(servicer, server)
-    assert server.add_insecure_port("[::]:%d" % port) == port
+    address = port if isinstance(port, str) else "[::]:%d" % port
+    bound_port = server.add_insecure_port(address)
+    assert bound_port > 0
+    if isinstance(port, int):
+        assert bound_port == port
     return server
 
 
@@ -112,32 +119,117 @@ def _capture_http_traces(port):
         yield requests
 
 
+class _CapturedHTTPRequests(list):
+    port: int
+
+
 @contextmanager
-def _capture_http_requests(port, request_type=None):
-    requests = []
+def _capture_http_requests(port, request_type=None, include_headers=False):
+    requests = _CapturedHTTPRequests()
 
     class RequestHandler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(5)
+
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            if request_type is None:
-                requests.append(body)
+            if include_headers:
+                request = (self.path, dict(self.headers), body)
+            elif request_type is None:
+                request = body
             else:
                 request = request_type()
                 request.ParseFromString(body)
-                requests.append(request)
+            requests.append(request)
             self.send_response(200)
             self.send_header("Content-Length", "0")
             self.end_headers()
+            self.wfile.flush()
 
         def log_message(self, format_string, *args):
             pass
 
-    server = HTTPServer(("127.0.0.1", port), RequestHandler)
+    if isinstance(port, str):
+        server = socketserver.UnixStreamServer(port, RequestHandler)
+    else:
+        server = ThreadingHTTPServer(("127.0.0.1", port), RequestHandler)
+        server.daemon_threads = False
+        requests.port = server.server_port
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
         yield requests
     finally:
-        server.shutdown()
+        try:
+            server.shutdown()
+            thread.join(timeout=5)
+        finally:
+            server.server_close()
+        assert not thread.is_alive(), "HTTP test receiver did not stop"
+
+
+@contextmanager
+def capture_otlp_signal(signal, protocol):
+    if protocol == "http/protobuf":
+        with _capture_http_requests(14319, include_headers=True) as requests:
+            yield requests
+        return
+
+    if signal == "logs":
+        from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+        from opentelemetry.proto.collector.logs.v1.logs_service_pb2_grpc import LogsServiceServicer
+        from opentelemetry.proto.collector.logs.v1.logs_service_pb2_grpc import add_LogsServiceServicer_to_server
+
+        servicer, add_servicer, response = (
+            LogsServiceServicer,
+            add_LogsServiceServicer_to_server,
+            ExportLogsServiceResponse,
+        )
+    else:
+        from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceResponse
+        from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2_grpc import MetricsServiceServicer
+        from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2_grpc import (
+            add_MetricsServiceServicer_to_server,
+        )
+
+        servicer, add_servicer, response = (
+            MetricsServiceServicer,
+            add_MetricsServiceServicer_to_server,
+            ExportMetricsServiceResponse,
+        )
+
+    with _capture_grpc_requests(servicer, add_servicer, response, 14317) as requests:
+        yield requests
+
+
+@contextmanager
+def capture_dogstatsd_packets(port):
+    """Capture the DogStatsD packets sent to the UDP port of localhost while the context is open."""
+    packets = []
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", port))
+    sock.settimeout(0.05)
+    stopped = Event()
+
+    def receive():
+        while not stopped.is_set():
+            try:
+                packets.append(sock.recv(65535))
+            except socket.timeout:
+                pass
+
+    thread = Thread(target=receive, daemon=True)
+    thread.start()
+    try:
+        yield packets
+    finally:
+        stopped.set()
         thread.join()
-        server.server_close()
+        sock.setblocking(False)
+        try:
+            while True:
+                packets.append(sock.recv(65535))
+        except BlockingIOError:
+            pass
+        sock.close()

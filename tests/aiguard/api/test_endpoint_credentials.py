@@ -8,6 +8,7 @@ Jira: https://datadoghq.atlassian.net/browse/APPSEC-70144
 
 import builtins
 import sys
+import time
 import traceback
 from unittest.mock import patch
 
@@ -146,12 +147,22 @@ class TestEveryUrlShapeIsRedacted:
                 "invalid base_url '://user:s3cret@proxy.example.com': relative URL without a base",
                 "invalid base_url ':<endpoint>': relative URL without a base",
             ),
+            # A scheme glued to a preceding digit: the authority, path and query are still redacted.
+            (
+                "connecting to 1https://user:s3cret@proxy.example.com/t0ken",
+                "connecting to 1https:<endpoint>",
+            ),
             # Nothing URL-shaped, so nothing is lost.
             ("client error (Connect)", "client error (Connect)"),
         ],
     )
     def test_url_shapes(self, message, expected):
         assert _scrub_urls(message) == expected
+
+    def test_long_scheme_like_run_takes_linear_time(self):
+        start = time.perf_counter()
+        _scrub_urls("A" * 100_000 + '"')
+        assert time.perf_counter() - start < 1
 
 
 class TestCredentialsNeverReachAFailureReport:

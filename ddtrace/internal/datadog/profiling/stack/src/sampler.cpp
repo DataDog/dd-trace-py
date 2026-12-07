@@ -52,6 +52,7 @@ update_fast_copy_stats(ProfilerStats& stats)
     stats.set_fast_copy_memory_capable(safe_memcpy_initialized);
     stats.set_fast_copy_memory_syscall_fallback(fast_copy_syscall_fallback);
     stats.set_fast_copy_memory_enabled(fast_copy_active);
+    stats.set_fast_copy_memory_desired(fast_copy_desired);
 }
 
 void
@@ -273,10 +274,11 @@ Sampler::adapt_sampling_interval()
     sampler_thread_count = new_sampler_thread_count;
 }
 
-void
+size_t
 Sampler::capture_samples(const microsecond_t wall_time_us)
 {
     auto* const runtime = &_PyRuntime;
+    size_t sampled_thread_count = 0;
 
     interpreter_candidates.clear();
     const bool all_interpreter_data_captured =
@@ -285,7 +287,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
     // This lock-free snapshot can race with code destruction during the sampling cycle. In that case, the current
     // cycle may use stale frame metadata; the next cycle observes the generation change and clears the cache.
     if (!echion->validate_code_object_generations(interpreter_candidates, all_interpreter_data_captured)) {
-        return;
+        return sampled_thread_count;
     }
 #else
     (void)all_interpreter_data_captured;
@@ -301,7 +303,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
                 auto gc_frame_scope = echion->use_gc_frame(gc_frame);
                 auto success = thread.sample(*echion, tstate, wall_time_us);
                 if (success) {
-                    Sample::profile_borrow().stats().increment_sample_count();
+                    sampled_thread_count++;
                 }
             });
         }
@@ -381,10 +383,12 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
             auto gc_frame_scope = echion->use_gc_frame(thread_candidates[i].gc_frame);
             auto success = it->second->sample(*echion, &thread_candidates[i].tstate, effective_wall_time_us);
             if (success) {
-                Sample::profile_borrow().stats().increment_sample_count();
+                sampled_thread_count++;
             }
         }
     }
+
+    return sampled_thread_count;
 }
 
 void
@@ -408,18 +412,11 @@ Sampler::sampling_thread(const uint64_t seq_num)
 {
     seed_fast_copy_profiler_stats();
 
-    // (Re)install our SIGSEGV/SIGBUS handlers once, but ONLY if we still own them.
-    //
-    // safe_memcpy recovers only when our handler owns BOTH signals (see danger.cc).
-    // We can chain on top of handlers we coordinate with (faulthandler, crashtracker:
-    // pause + uninstall/reinstall in stack.cpp / crashtracking.py). Libraries such as
-    // abseil (vLLM/gRPC) or PyTorch/CUDA install their own handlers independently—often
-    // lazily on other threads—so overwriting them breaks their crash path and faults
-    // during sampling may still reach their handler instead of our siglongjmp (PROF-14568).
-    // If a foreign owner is already authoritative, leave it in place and fall back to
-    // the syscall copy rather than reclaiming on top.
+    // (Re)install once only if we still own both handlers. Coordinated chains
+    // (faulthandler/crashtracker) are fine; foreign owners (abseil/vLLM, PyTorch/CUDA)
+    // must not be overwritten -- leave them and use the syscall copy.
     static std::once_flag segv_handler_once;
-    if (fast_copy_active) {
+    if (fast_copy_handler_ops_enabled()) {
         std::call_once(segv_handler_once, []() {
             if (segv_handler_installed()) {
                 init_segv_catcher();
@@ -431,22 +428,18 @@ Sampler::sampling_thread(const uint64_t seq_num)
     auto sample_time_prev = steady_clock::now();
     auto interval_adjust_time_prev = sample_time_prev;
 
-    // safe_memcpy recovery needs us to own both handlers (PROF-14568): warm up on the
-    // syscall copy, upgrade only if we still own them, then re-check and fall back.
-    const bool fast_copy_desired = fast_copy_active;
+    // Warm up on syscall copy; upgrade only if we still own both handlers.
+    // Keep fast_copy_desired set so faulthandler reclaim can reinstall during warmup.
 #if defined PL_LINUX
     const bool syscall_copy_available = process_vm_readv_available;
 #else
     const bool syscall_copy_available = true; // mach_vm_read_overwrite is always available
 #endif
-    // Warm up only when fast copy is wanted and a safe fallback path exists to run on.
-    const bool fast_copy_warmup = fast_copy_desired && syscall_copy_available;
+    const bool fast_copy_warmup = fast_copy_handler_ops_enabled() && syscall_copy_available;
     bool fast_copy_upgraded = !fast_copy_warmup;
-    bool handler_fallback_done = false;
     const auto fast_copy_warmup_deadline =
       sample_time_prev + duration_cast<steady_clock::duration>(duration<double>(fast_copy_warmup_seconds));
     if (fast_copy_warmup) {
-        // Drop to the safe syscall copy for the startup window.
         set_fast_copy_enabled(false);
     }
 
@@ -474,21 +467,15 @@ Sampler::sampling_thread(const uint64_t seq_num)
         auto wall_time_us = duration_cast<microseconds>(sample_time_now - sample_time_prev).count();
         sample_time_prev = sample_time_now;
 
-        // Foreign handler handling (see notes before the loop); faulthandler's
-        // transient swaps are safe since the sampler is paused around them.
-        if (fast_copy_desired) {
+        // Foreign-handler checks; faulthandler swaps are paused around (see notes above).
+        if (fast_copy_handler_ops_enabled()) {
             if (!fast_copy_upgraded) {
-                // Warmup window: still on the safe syscall copy. Once it elapses,
-                // upgrade to safe_memcpy only if we still own the handlers.
                 if (sample_time_now >= fast_copy_warmup_deadline) {
                     fast_copy_upgraded = true; // decide once
                     if (segv_handler_installed()) {
                         set_fast_copy_enabled(true);
                     } else {
-                        // Another component already owns a handler; stay on the safe
-                        // syscall copy (already active from warmup) for the life of
-                        // the process.
-                        handler_fallback_done = true;
+                        // Foreign owner: stay on syscall copy for this process and forks.
                         mark_fast_copy_syscall_fallback();
                         const SegvHandlerOwnership ownership = describe_segv_handler_ownership();
                         std::cerr << "ddtrace stack profiler: "
@@ -497,35 +484,32 @@ Sampler::sampling_thread(const uint64_t seq_num)
                                   << "Handler owners: " << ownership.owners << std::endl;
                     }
                 }
-            } else if (fast_copy_active && !handler_fallback_done && !segv_handler_installed()) {
-                // A handler was taken over after upgrading; fall back permanently
-                // (no debounce). This is not free: it pins the process to the slower
-                // syscall copy for its remaining lifetime, which can meaningfully
-                // degrade sample quality (e.g. on asyncio workloads). We still prefer
-                // it over the alternative, which is crashing under a foreign handler.
-                handler_fallback_done = true;
+            } else if (fast_copy_active && !segv_handler_installed()) {
+                // Post-upgrade foreign takeover: permanent syscall fallback beats crashing.
                 mark_fast_copy_syscall_fallback();
                 const SegvHandlerOwnership ownership = describe_segv_handler_ownership();
                 std::cerr << "ddtrace stack profiler: " << lost_ownership_clause("no longer owns", ownership.foreign)
                           << "; falling back to syscall-based memory copy to avoid crashing. "
                           << "Handler owners: " << ownership.owners << std::endl;
                 if (!set_fast_copy_enabled(false)) {
-                    // No safe fallback available (e.g. process_vm_readv blocked), so
-                    // safe_memcpy is still active; reading under a foreign handler would
-                    // crash - stop sampling instead.
+                    // No syscall fallback left; stop rather than read under a foreign handler.
                     std::cerr << "ddtrace stack profiler: no safe memory-copy fallback available; "
                                  "stopping stack sampling to avoid crashing. "
                               << "Handler owners: " << ownership.owners << std::endl;
+                    // mark_fast_copy_syscall_fallback() snapshotted enabled while still
+                    // active; we break before the end-of-cycle update, so reseed here.
+                    seed_fast_copy_profiler_stats();
+                    sampler_active_.store(false);
                     break;
                 }
             }
         }
 
-        // Reset per-cycle asyncio task accumulator before iterating sampled threads
-        echion->reset_asyncio_task_count();
+        // Reset per-cycle asyncio accumulators before iterating sampled threads.
+        echion->reset_asyncio_counts();
 
         try {
-            capture_samples(wall_time_us);
+            const size_t sampled_thread_count = capture_samples(wall_time_us);
 
             // Collect greenlet count before acquiring the profile lock to avoid
             // holding two locks simultaneously (greenlet lock then profile lock).
@@ -550,17 +534,29 @@ Sampler::sampling_thread(const uint64_t seq_num)
             // not counted as sampling overhead.
             auto sample_capture_cpu_after = get_thread_cpu_time_us();
 
-            // Update all end-of-cycle stats under a single borrow so they always land in
-            // the same upload window as the samples they describe. Without this, the uploader
+            // Update all end-of-cycle stats, including this cycle's sample count, under a single
+            // borrow so they always land in the same upload window. Without this, the uploader
             // could swap cur_profiler_stats between two separate borrow calls, silently
-            // shifting some counters (including sample_capture_cpu_time_us) into the next window.
+            // shifting some counters (including sample_capture_cpu_time_us) into the next window,
+            // or reporting a sampling event in a different window than its samples.
             {
                 auto borrow = Sample::profile_borrow();
 
+                borrow.stats().increment_sample_count(sampled_thread_count);
                 borrow.stats().increment_sampling_event_count();
                 borrow.stats().set_string_table_count(echion->string_table().size());
                 update_fast_copy_stats(borrow.stats());
+                borrow.stats().set_asyncio_initialized(echion->asyncio_initialized());
+                borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
                 borrow.stats().set_asyncio_task_count(echion->asyncio_task_count());
+#if PY_VERSION_HEX >= 0x030e0000
+                const size_t asyncio_interpreter_offset = echion->asyncio_interpreter_tasks_head_offset();
+                const size_t asyncio_thread_offset = echion->asyncio_thread_tasks_head_offset();
+                borrow.stats().set_asyncio_runtime_offsets_discovered(asyncio_interpreter_offset != 0 &&
+                                                                      asyncio_thread_offset != 0);
+                borrow.stats().set_asyncio_interpreter_tasks_head_offset(asyncio_interpreter_offset);
+                borrow.stats().set_asyncio_thread_tasks_head_offset(asyncio_thread_offset);
+#endif
                 borrow.stats().set_greenlet_count(greenlet_count);
 
                 if (copy_errors > 0) {
@@ -652,8 +648,10 @@ Sampler::Sampler()
 Sampler&
 Sampler::get()
 {
-    static Sampler instance;
-    return instance;
+    // uWSGI may call exit without running the atexit hooks that stop the sampler.
+    // Making this a raw pointer prevents crashes at exit.
+    static Sampler* const instance = new Sampler();
+    return *instance;
 }
 
 void
@@ -900,6 +898,13 @@ Sampler::start()
     static std::once_flag once;
     std::call_once(once, [this]() { this->one_time_setup(); });
 
+#if defined PL_LINUX
+    if (failed_safe_copy) {
+        sampler_active_.store(false);
+        return false;
+    }
+#endif
+
     sampler_active_.store(true);
 
     // Mark the thread as running before it is launched, not from the thread itself: otherwise an
@@ -1025,7 +1030,7 @@ Sampler::link_tasks(PyObject* parent, PyObject* child)
     }
 
     std::lock_guard<std::mutex> guard(echion->task_link_map_lock());
-    echion->task_link_map()[child] = parent;
+    echion->link_task(parent, child);
 }
 
 void
@@ -1036,7 +1041,7 @@ Sampler::weak_link_tasks(PyObject* parent, PyObject* child)
     }
 
     std::lock_guard<std::mutex> guard(echion->task_link_map_lock());
-    echion->weak_task_link_map()[child] = parent;
+    echion->weak_link_task(parent, child);
 }
 
 void

@@ -1,3 +1,5 @@
+import sys
+from types import ModuleType
 from unittest import mock
 
 import pytest
@@ -8,6 +10,9 @@ from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.vertica.patch import _dispatch_query_event
+from ddtrace.contrib.internal.vertica.patch import _find_routine_config
+from ddtrace.contrib.internal.vertica.patch import _install
+from ddtrace.contrib.internal.vertica.patch import cursor_span_end
 from ddtrace.contrib.internal.vertica.patch import patch
 from ddtrace.contrib.internal.vertica.patch import unpatch
 from ddtrace.internal import core
@@ -15,6 +20,7 @@ from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.compat import is_wrapted
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from ddtrace.internal.settings._config import _deepmerge
+from ddtrace.internal.settings.integration import IntegrationConfig
 from tests.contrib.config import VERTICA_CONFIG
 from tests.utils import TracerSpanContainer
 from tests.utils import TracerTestCase
@@ -24,14 +30,7 @@ from tests.utils import assert_is_measured
 TEST_TABLE = "test_table"
 
 
-@pytest.fixture(scope="function")
-def test_tracer(request, tracer):
-    request.cls.test_tracer = tracer
-    return tracer
-
-
-@pytest.fixture(scope="function")
-def test_conn(request, test_tracer):
+def _open_connection(test_tracer):
     patch()
 
     import vertica_python  # must happen AFTER installing with patch()
@@ -49,7 +48,6 @@ def test_conn(request, test_tracer):
     )
     TracerSpanContainer(test_tracer).pop()
 
-    request.cls.test_conn = (conn, cur)
     return conn, cur
 
 
@@ -70,7 +68,7 @@ class TestVerticaPatching(TracerTestCase):
                 with pytest.raises(BlockingException):
                     _dispatch_query_event(method, args, {})
 
-            dispatch_event.assert_called_once_with(DbQueryEvent(query=args[0], span_name_prefix="vertica"))
+            dispatch_event.assert_called_once_with(DbQueryEvent(query=args[0], db_system="vertica"))
 
     def test_non_string_query_does_not_dispatch_event(self):
         with mock.patch.object(core, "dispatch_event") as dispatch_event:
@@ -140,8 +138,12 @@ class TestVerticaPatching(TracerTestCase):
         assert not is_wrapted(vertica_python.vertica.cursor.Cursor.execute)
 
 
-@pytest.mark.usefixtures("test_tracer", "test_conn")
 class TestVertica(TracerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.test_conn = _open_connection(self.tracer)
+        self.addCleanup(self.test_conn[0].close)
+
     def tearDown(self):
         super().tearDown()
 
@@ -374,8 +376,7 @@ class TestVertica(TracerTestCase):
         assert spans[1].name == "vertica.query"
         assert spans[1].resource == "COMMIT;"
 
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="mysvc"), use_pytest=True)
-    @pytest.mark.usefixtures("test_tracer", "test_conn")
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="mysvc"))
     def test_user_specified_service_default(self):
         """
         v0 (default): When a user specifies a service for the app
@@ -395,10 +396,7 @@ class TestVertica(TracerTestCase):
         span = spans[0]
         assert span.service != "mysvc"
 
-    @TracerTestCase.run_in_subprocess(
-        env_overrides=dict(DD_SERVICE="mysvc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"), use_pytest=True
-    )
-    @pytest.mark.usefixtures("test_tracer", "test_conn")
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="mysvc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"))
     def test_user_specified_service_v0(self):
         """
         v0: When a user specifies a service for the app
@@ -418,10 +416,7 @@ class TestVertica(TracerTestCase):
         span = spans[0]
         assert span.service == "vertica"
 
-    @TracerTestCase.run_in_subprocess(
-        env_overrides=dict(DD_SERVICE="mysvc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"), use_pytest=True
-    )
-    @pytest.mark.usefixtures("test_tracer", "test_conn")
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="mysvc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
     def test_user_specified_service_v1(self):
         """
         v1: When a user specifies a service for the app
@@ -441,8 +436,7 @@ class TestVertica(TracerTestCase):
         span = spans[0]
         assert span.service == "mysvc"
 
-    @pytest.mark.usefixtures("test_tracer", "test_conn")
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"), use_pytest=True)
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"))
     def test_unspecified_service_v0(self):
         """
         v1: When a service is unspecified, vertica
@@ -458,8 +452,7 @@ class TestVertica(TracerTestCase):
         span = spans[0]
         assert span.service == "vertica"
 
-    @pytest.mark.usefixtures("test_tracer", "test_conn")
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"), use_pytest=True)
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
     def test_unspecified_service_v1(self):
         """
         v1: When a service is unspecified, vertica
@@ -475,8 +468,7 @@ class TestVertica(TracerTestCase):
         span = spans[0]
         assert span.service == DEFAULT_SPAN_SERVICE_NAME
 
-    @pytest.mark.usefixtures("test_tracer", "test_conn")
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"), use_pytest=True)
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v0"))
     def test_operation_name_v0(self):
         """
         v0: Vertica has several different names for operations, including 'fetchall, 'fetchone', and 'query'
@@ -519,8 +511,7 @@ class TestVertica(TracerTestCase):
         assert spans[3].name == "vertica.fetchone"
         assert spans[4].name == "vertica.fetchall"
 
-    @pytest.mark.usefixtures("test_tracer", "test_conn")
-    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"), use_pytest=True)
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
     def test_operation_name_v1(self):
         """
         v1: Vertica should use 'query' for all operation names
@@ -562,3 +553,75 @@ class TestVertica(TracerTestCase):
         assert spans[2].name == "vertica.query"  # previously fetchone
         assert spans[3].name == "vertica.query"  # previously fetchone
         assert spans[4].name == "vertica.query"  # previously fetchall
+
+
+def test_routine_config_prefers_subclass():
+    class Connection:
+        pass
+
+    class CustomConnection(Connection):
+        pass
+
+    conf = {
+        "patch": {
+            f"{Connection.__module__}.{Connection.__name__}": {"routines": {"cursor": {"trace_enabled": False}}},
+            f"{CustomConnection.__module__}.{CustomConnection.__name__}": {
+                "routines": {"cursor": {"trace_enabled": True}}
+            },
+        }
+    }
+    assert _find_routine_config(conf, CustomConnection(), "cursor") == {"trace_enabled": True}
+    assert _find_routine_config(conf, Connection(), "cursor") == {"trace_enabled": False}
+
+
+def test_cursor_metadata_isolation():
+    from types import SimpleNamespace
+
+    cursors = []
+    for host in ("primary", "replica"):
+        connection = SimpleNamespace(options={"host": host, "port": 5433, "database": host})
+        cursor = SimpleNamespace()
+        cursor_span_end(connection, cursor, None, {})
+        cursors.append(cursor)
+    assert cursors[0]._datadog_db_tags["out.host"] == "primary"
+    assert cursors[1]._datadog_db_tags["out.host"] == "replica"
+
+
+@pytest.mark.parametrize("trace_enabled", [False, True])
+def test_cursor_creation_preserves_driver_error(monkeypatch, tracer, trace_enabled):
+    error = RuntimeError("cursor creation failed")
+    module = ModuleType("vertica_cursor_error_test")
+
+    class Connection:
+        options = {"host": "localhost", "port": 5433}
+
+        def cursor(self):
+            raise error
+
+    Connection.__module__ = module.__name__
+    module.Connection = Connection
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    cfg = IntegrationConfig(
+        config,
+        "vertica",
+        {
+            "_default_service": "vertica",
+            "patch": {
+                f"{module.__name__}.Connection": {
+                    "routines": {
+                        "cursor": {
+                            "trace_enabled": trace_enabled,
+                            "operation_name": "vertica.cursor",
+                            "span_end": cursor_span_end,
+                        }
+                    }
+                }
+            },
+        },
+    )
+    _install(cfg)
+
+    with pytest.raises(RuntimeError) as caught:
+        module.Connection().cursor()
+
+    assert caught.value is error

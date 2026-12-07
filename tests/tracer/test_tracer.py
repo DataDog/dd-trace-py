@@ -29,6 +29,8 @@ from ddtrace.constants import USER_REJECT
 from ddtrace.constants import VERSION_KEY
 from ddtrace.contrib.internal.trace_utils import set_user
 from ddtrace.ext import user
+from ddtrace.internal.constants import _SERVICE_SOURCE
+from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
@@ -741,7 +743,9 @@ class TracerTestCases(TracerTestCase):
         # After shutdown, the wrap executor should be reset
         assert self.tracer._wrap_executor is None
 
-    def test_tracer_defers_writer_recreation_after_fork(self):
+    def test_tracer_recreates_writer_in_child_after_fork(self):
+        # The child fork hook rebuilds the writer, so that spans never start the writer thread
+        # on an application thread.
         aggregator = self.tracer._span_aggregator
         inherited_writer = aggregator.writer
         with (
@@ -752,8 +756,9 @@ class TracerTestCases(TracerTestCase):
             mock.patch.object(inherited_writer, "flush_queue", wraps=inherited_writer.flush_queue) as flush_queue,
         ):
             self.tracer._child_after_fork()
-            recreate.assert_not_called()
+            recreate.assert_called_once_with(reset_buffer=False, flush_writer=False)
             reset_trace_buffer.assert_called_once_with()
+            assert not self.tracer._post_fork_writer_pending
 
             for _ in range(10):
                 with self.trace("child-span"):
@@ -794,7 +799,8 @@ class TracerTestCases(TracerTestCase):
         self.tracer.context_provider.activate(None)
 
     def test_tracer_post_fork_writer_recreation_is_single_flight(self):
-        self.tracer._child_after_fork()
+        # A pending rebuild, as left by a failed runtime identity refresh.
+        self.tracer._post_fork_writer_pending = True
         recreate_entered = threading.Event()
         release_recreate = threading.Event()
         second_thread_started = threading.Event()
@@ -836,10 +842,12 @@ class TracerTestCases(TracerTestCase):
         assert len(recreate_calls) == 1
         assert not self.tracer._new_process
 
-    def test_tracer_shutdown_after_fork_does_not_recreate_writer(self):
+    def test_tracer_shutdown_with_pending_writer_rebuild_does_not_recreate_writer(self):
         writer = self.tracer._span_aggregator.writer
         with mock.patch.object(self.tracer, "_recreate", wraps=self.tracer._recreate) as recreate:
-            self.tracer._child_after_fork()
+            # A pending rebuild, as left by a failed runtime identity refresh.
+            self.tracer._post_fork_writer_pending = True
+            self.tracer._new_process = True
             self.tracer.shutdown()
 
         recreate.assert_not_called()
@@ -847,7 +855,8 @@ class TracerTestCases(TracerTestCase):
         assert not self.tracer._new_process
 
     def test_tracer_shutdown_waits_for_in_flight_post_fork_writer_recreation(self):
-        self.tracer._child_after_fork()
+        # A pending rebuild, as left by a failed runtime identity refresh.
+        self.tracer._post_fork_writer_pending = True
         aggregator = self.tracer._span_aggregator
         inherited_writer = aggregator.writer
         recreate_entered = threading.Event()
@@ -890,7 +899,8 @@ class TracerTestCases(TracerTestCase):
 
     def test_tracer_shutdown_timeout_does_not_bound_post_fork_wait_outside_microvm(self):
         # Only MicroVM bounds this wait by the shutdown timeout; elsewhere shutdown still waits out the rebuild.
-        self.tracer._child_after_fork()
+        # A pending rebuild, as left by a failed runtime identity refresh.
+        self.tracer._post_fork_writer_pending = True
         recreate_entered = threading.Event()
         release_recreate = threading.Event()
         recreate = self.tracer._recreate
@@ -1832,17 +1842,20 @@ def test_get_report_hostname_disabled(get_hostname, tracer, test_spans):
     assert child.get_tag(_HOSTNAME_KEY) is None
 
 
-@mock.patch("ddtrace.internal.hostname.get_hostname")
-def test_get_report_hostname_default(get_hostname, tracer, test_spans):
-    get_hostname.return_value = "test-hostname"
-    with override_global_config(dict(_report_hostname=False)):
-        with tracer.trace("span"):
-            with tracer.trace("child"):
+@pytest.mark.subprocess(env={"DD_TRACE_REPORT_HOSTNAME": None, "DD_AGENTLESS_ENABLED": None}, err=None)
+def test_get_report_hostname_default():
+    from unittest import mock
+
+    from ddtrace import config
+    from ddtrace.constants import _HOSTNAME_KEY
+    from ddtrace.trace import tracer
+
+    assert config._report_hostname is False
+    with mock.patch("ddtrace.internal.hostname.get_hostname", return_value="test-hostname"):
+        with tracer.trace("span") as root:
+            with tracer.trace("child") as child:
                 pass
 
-    spans = test_spans.pop()
-    root = spans[0]
-    child = spans[1]
     assert root.get_tag(_HOSTNAME_KEY) is None
     assert child.get_tag(_HOSTNAME_KEY) is None
 
@@ -1875,6 +1888,29 @@ def test_non_active_span(tracer, test_spans):
     traces = test_spans.pop_traces()
     assert len(traces) == 1
     assert len(traces[0]) == 2
+
+
+@pytest.mark.parametrize(
+    "user_provided,initial_source,expected_source",
+    [
+        # DD_SERVICE equals the inferred service: the user-provided source is kept.
+        (True, "m", "m"),
+        # No DD_SERVICE and no source yet: the span gets the integration name.
+        (False, None, "myint"),
+    ],
+)
+def test_service_source_for_inferred_base_service(tracer, user_provided, initial_source, expected_source):
+    with override_global_config(dict(service="myapp")):
+        with mock.patch.object(config, "_inferred_base_service", "myapp"):
+            with mock.patch.object(config, "_is_user_provided_service", user_provided):
+                with tracer.trace("op") as span:
+                    span.service = "myapp"
+                    span._set_attribute(COMPONENT, "myint")
+                    if initial_source is not None:
+                        span._set_attribute(_SERVICE_SOURCE, initial_source)
+
+    assert span.service == "myapp"
+    assert span.get_tag(_SERVICE_SOURCE) == expected_source
 
 
 def test_service_mapping():
@@ -2127,15 +2163,19 @@ def test_fork_pid():
 @pytest.mark.subprocess(err=None, env={"PYTHONWARNINGS": "ignore::DeprecationWarning"})
 def test_fork_republishes_tracer_metadata_linux():
     import os
+    from unittest.mock import patch
 
     import msgpack
 
     import ddtrace.auto  # noqa
     from ddtrace.internal.runtime import get_runtime_id
+    from ddtrace.trace import tracer
 
-    pid = os.fork()
+    with patch.object(tracer, "_store_metadata", wraps=tracer._store_metadata) as store_metadata:
+        pid = os.fork()
 
     if pid == 0:
+        store_metadata.assert_called_once_with()
         metadata = []
         for fd in os.listdir("/proc/self/fd"):
             path = "/proc/self/fd/" + fd
@@ -2393,3 +2433,154 @@ def test_standalone_shadows_compute_stats(tracer, initial_compute_stats, stats_w
                 assert config._trace_compute_stats is expected_stats
             finally:
                 tracer.configure(appsec_enabled=False, iast_enabled=False, apm_tracing_disabled=False)
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30, err=None)
+def test_span_finished_under_logging_lock_after_fork_does_not_deadlock():
+    """Finishing a span must not start ddtrace threads on the application's thread.
+
+    After a fork, the thread restart timer logs while holding the fork lock, and a cold logger
+    cache makes that take logging's lock. If finishing a span started the trace writer, an
+    application thread holding logging's lock, e.g. inside logging.config.dictConfig, would wait
+    for the fork lock while the timer waits for logging's lock.
+    """
+    import ddtrace.auto  # noqa:F401,I001
+
+    import logging
+    import os
+    import time
+
+    from ddtrace.internal.threads import PeriodicThread
+    from ddtrace.trace import tracer
+
+    # A running periodic thread makes the fork arm the thread restart timer.
+    worker = PeriodicThread(60, lambda: None, name="test-worker")
+    worker.start()
+
+    pid = os.fork()
+    if pid == 0:
+        # As logging.config.dictConfig does, clear the level caches and hold logging's lock past
+        # the restart timer's tick, finishing a span meanwhile.
+        logging.Logger.manager._clear_cache()
+        with logging._lock:
+            time.sleep(0.2)
+            with tracer.trace("child"):
+                pass
+            time.sleep(0.2)
+        os._exit(0)
+
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+    worker.stop()
+    worker.join()
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=60, err=None)
+def test_writer_is_rebuilt_in_children_forked_repeatedly_from_threads():
+    """Every child, whichever thread forks it, gets a running writer of its own from the fork hooks."""
+    import ddtrace.auto  # noqa:F401,I001
+
+    import os
+    import threading
+
+    from ddtrace.internal.service import ServiceStatus
+    from ddtrace.trace import tracer
+
+    parent_writer = tracer._span_aggregator.writer
+    failures = []
+
+    def fork_children():
+        for _ in range(3):
+            pid = os.fork()
+            if pid == 0:
+                writer = tracer._span_aggregator.writer
+                rebuilt = (
+                    writer is not parent_writer
+                    and writer.status is ServiceStatus.RUNNING
+                    and not tracer._post_fork_writer_pending
+                )
+                with tracer.trace("child"):
+                    pass
+                os._exit(0 if rebuilt else 1)
+            _, status = os.waitpid(pid, 0)
+            if not (os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0):
+                failures.append(status)
+
+    forkers = [threading.Thread(target=fork_children) for _ in range(2)]
+    for forker in forkers:
+        forker.start()
+    for forker in forkers:
+        forker.join()
+
+    assert failures == []
+    assert tracer._span_aggregator.writer is parent_writer
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30, err=None)
+def test_child_fork_hook_does_not_wait_for_an_aggregator_lock_held_at_fork():
+    """The child rebuilds its writer in its fork hook, which must not wait for a lock another thread held."""
+    import ddtrace.auto  # noqa:F401,I001
+
+    import os
+    import threading
+
+    from ddtrace.trace import tracer
+
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with tracer._span_aggregator._lock:
+            held.set()
+            release.wait(timeout=10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(timeout=5)
+
+    pid = os.fork()
+    if pid == 0:
+        with tracer.trace("child"):
+            pass
+        os._exit(0)
+
+    release.set()
+    holder.join()
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status
+
+
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30, err=None)
+def test_child_fork_hook_does_not_wait_for_a_writer_service_lock_held_at_fork():
+    """The rebuild in the child fork hook stops the inherited writer, which takes its service lock."""
+    import ddtrace.auto  # noqa:F401,I001
+
+    import os
+    import threading
+
+    from ddtrace.trace import tracer
+
+    held = threading.Event()
+    release = threading.Event()
+
+    def hold():
+        with tracer._span_aggregator.writer._service_lock:
+            held.set()
+            release.wait(timeout=10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(timeout=5)
+
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+
+    release.set()
+    holder.join()
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, status

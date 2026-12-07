@@ -5,7 +5,12 @@
 FROM debian:trixie-slim@sha256:4ffb3a1511099754cddc70eb1b12e50ffdb67619aa0ab6c13fcd800a78ef7c7a
 
 ARG TARGETARCH
-ARG UV_VERSION=0.11.14
+ARG UV_VERSION=0.13.5
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && update-ca-certificates -f \
+    && rm -rf /var/lib/apt/lists/*
 
 # http://bugs.python.org/issue19846
 # > At the moment, setting "LANG=C" on a Linux system *fundamentally breaks Python 3*, and that's not OK.
@@ -25,14 +30,6 @@ RUN useradd -ms /bin/bash -u 1000 bits \
 # Install system dependencies
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
-    && curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 2 --retry-connrefused https://mariadb.org/mariadb_release_signing_key.pgp -o /tmp/mariadb_key.pgp \
-    && gpg --no-default-keyring --keyring /tmp/mariadb_keyring.gpg --import /tmp/mariadb_key.pgp 2>/dev/null \
-    && gpg --no-default-keyring --keyring /tmp/mariadb_keyring.gpg --with-colons --fingerprint 2>/dev/null \
-       | grep -qi "^fpr:.*:177F4010FE56CA3336300305F1656F24C74CD1D8:$" \
-    && gpg --no-default-keyring --keyring /tmp/mariadb_keyring.gpg --export > /etc/apt/trusted.gpg.d/mariadb.gpg \
-    && rm -f /tmp/mariadb_key.pgp /tmp/mariadb_keyring.gpg /tmp/mariadb_keyring.gpg~ \
-    && echo "deb [arch=amd64,arm64] https://mirror.mariadb.org/repo/11.rolling/debian/ trixie main" > /etc/apt/sources.list.d/mariadb.list \
-    && apt-get update \
     && apt-get install -y --no-install-recommends \
       apt-transport-https \
       autoconf \
@@ -42,6 +39,8 @@ RUN apt-get update \
       git \
       jq \
       libbz2-dev \
+      libc6-dbg \
+      libclang-dev \
       libenchant-2-dev \
       libffi-dev \
       libjemalloc2 \
@@ -69,6 +68,7 @@ RUN apt-get update \
     # Install azure-functions-core-tools-4, only supported on amd64 architecture for Linux
     # https://github.com/Azure/azure-functions-core-tools/issues/3112
     # Note: Using bookworm repo as trixie is not yet available
+    # The func host is .NET and aborts on startup without ICU (libicu76).
     && if [ "$TARGETARCH" = "amd64" ]; \
     then \
       curl --proto '=https' --tlsv1.2 -sSf --retry 5 --retry-delay 2 --retry-connrefused https://packages.microsoft.com/keys/microsoft.asc -o /tmp/microsoft_key.asc \
@@ -79,7 +79,7 @@ RUN apt-get update \
       && rm -f /tmp/microsoft_key.asc /tmp/ms_keyring.gpg /tmp/ms_keyring.gpg~ \
       && echo "deb [arch=amd64] https://packages.microsoft.com/repos/microsoft-debian-bookworm-prod bookworm main" > /etc/apt/sources.list.d/dotnetdev.list \
       && apt-get update \
-      && apt-get install -y --no-install-recommends azure-functions-core-tools-4=4.1.0-1; \
+      && apt-get install -y --no-install-recommends azure-functions-core-tools-4=4.1.0-1 libicu76; \
     fi \
     # Cleaning up apt cache space
     && rm -rf /var/lib/apt/lists/*
@@ -126,6 +126,23 @@ RUN git clone --depth 1 --branch "v2.8.9" https://github.com/pyenv/pyenv "${PYEN
     "${PYENV_ROOT}"/versions/3.[89].*/lib/python3.[89]/config-3.[89]*/libpython3.[89].a \
   && cd -
 
+# Upgrade every pyenv interpreter's certificate bundle, including pip's vendored copy.
+# Python 3.8 and 3.9 cannot install pip 26, so copy the fixed certifi bundle there too.
+RUN set -eu; \
+    for python in "${PYENV_ROOT}"/versions/*/bin/python; do \
+      "$python" -m pip install --no-cache-dir -U "certifi>=2026.10.19"; \
+      if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then \
+        "$python" -m pip install --no-cache-dir -U "pip>=26.2.2"; \
+      fi; \
+      cp "$("$python" -c 'import certifi; print(certifi.where())')" \
+        "$("$python" -c 'import pathlib, pip; print(pathlib.Path(pip.__file__).parent / "_vendor/certifi/cacert.pem")')"; \
+      # venv bootstraps pip from the bundled ensurepip wheel, so patch its vendored bundle too.
+      "$python" -c 'import certifi,glob,os,shutil,sysconfig,zipfile;p=open(certifi.where(),"rb").read();f=lambda w:(lambda zi,zo:([zo.writestr(i,p if i.filename.endswith("pip/_vendor/certifi/cacert.pem") else zi.read(i.filename)) for i in zi.infolist()],zi.close(),zo.close(),shutil.move(w+".tmp",w)))(zipfile.ZipFile(w),zipfile.ZipFile(w+".tmp","w",zipfile.ZIP_DEFLATED));[f(w) for w in glob.glob(os.path.join(sysconfig.get_paths()["stdlib"],"ensurepip","_bundled","pip-*.whl"))]'; \
+    done
+
 RUN pip install --no-cache-dir -U "uv==${UV_VERSION}"
+
+# Python builds and installers can leave extracted CA bundles in temporary files.
+RUN find /tmp -maxdepth 1 -type f -name 'tmp*' -delete
 
 CMD ["/bin/bash"]

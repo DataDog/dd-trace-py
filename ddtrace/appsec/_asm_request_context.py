@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from collections.abc import Mapping
 import contextlib
 import json
@@ -12,10 +13,10 @@ from typing import Protocol
 from typing import Union
 from urllib import parse
 
+from ddtrace.appsec._constants import API_SECURITY
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import SPAN_DATA_NAMES
-from ddtrace.appsec._iast_context import iast_suppress_context
 from ddtrace.appsec._metrics import UNKNOWN_VERSION
 from ddtrace.appsec._metrics import report_waf_run_error
 from ddtrace.appsec._metrics import report_waf_truncation
@@ -23,6 +24,7 @@ from ddtrace.appsec._metrics import set_waf_request_metrics
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import Telemetry_result
 from ddtrace.appsec._utils import get_triggers
+from ddtrace.appsec._utils import is_parsable_response
 from ddtrace.contrib.internal.trace_utils_base import _normalize_tag_name
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
@@ -35,6 +37,7 @@ import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.security._context import _ASM_CONTEXT
 from ddtrace.internal.security._context import get_entry_span as get_entry_span
+from ddtrace.internal.security._taint_sources import iast_suppress_context
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 
@@ -80,6 +83,7 @@ log_extra = {"product": "appsec", "stack_limit": 4, "exec_limit": 4}
 _WAF_ADDRESSES: Literal["waf_addresses"] = "waf_addresses"
 _TELEMETRY: Literal["telemetry"] = "telemetry"
 API_SEC_CALLBACK: Optional[Callable[["ASM_Environment"], None]] = None
+API_SEC_MAY_COLLECT: Optional[Callable[["ASM_Environment"], Optional[bool]]] = None
 
 
 def report_error_on_entry_span(error: str, message: str) -> None:
@@ -132,6 +136,9 @@ class ASM_Environment:
         self.downstream_requests: int = 0
         # Idempotency flag for ``_dd.appsec.normalized_route`` — Django's sync path dispatches twice.
         self.normalized_route_emitted: bool = False
+        self.response_body_chunks: Optional[bytearray] = None
+        self.response_body_size: int = 0
+        self.api_security_turned_away: bool = False
 
 
 def _get_asm_context() -> Optional[ASM_Environment]:
@@ -183,12 +190,26 @@ def should_analyze_body_response(env: ASM_Environment) -> bool:
     )
 
 
-# SSRF shares one subcontext across an outgoing request's SSRF_REQ + SSRF_RES calls, which may run
-# in different core contexts (e.g. httpx: request on the inner send context, final response on the
-# outer). A mutable holder is stored on the owning context; both calls resolve it via find_item
-# (which walks up the context tree), and it is released when that scope ends.
+# An outgoing request's SSRF_REQ and SSRF_RES calls share one subcontext, held on the request's core
+# context and resolved through find_item from the contexts underneath it. The layer that opened the
+# nearest holder is recorded next to it, so a transport can tell whether it runs for the client
+# above it or for a separate request started from that client's hooks.
 
 _RASP_SUBCONTEXT = "asm::rasp_subcontext"
+_RASP_SUBCONTEXT_LAYER = "asm::rasp_subcontext_layer"
+
+
+class SsrfLayer:
+    """Names of the instrumented HTTP clients and transports, for open_rasp_subcontext_scope."""
+
+    AIOHTTP = "aiohttp"
+    HTTP_CLIENT = "http.client"
+    HTTPX = "httpx"
+    REQUESTS = "requests"
+    URLLIB = "urllib"
+    URLLIB3 = "urllib3"
+    WEBBROWSER = "webbrowser"
+
 
 _SSRF_RULE_TYPES = frozenset(
     (
@@ -206,20 +227,20 @@ class _RaspSubcontextHolder:
         self.subctx: Optional[Any] = None
 
 
-def open_rasp_subcontext_scope() -> None:
-    """Establish the current core context as the owner of an SSRF subcontext.
+def open_rasp_subcontext_scope(layer: str, *, inherit_from: Collection[str]) -> None:
+    """Set up the SSRF subcontext of the outgoing request handled by the current core context.
 
-    Called by SSRF integrations from the per-outgoing-request core context (``url_open_analysis``,
-    httpx's request context, or urllib3's own ``context_with_data``) so the request's SSRF_REQ and
-    SSRF_RES WAF calls share one subcontext, created lazily on the first RASP call within the scope.
-    Because the holder lives on that per-request context, concurrent outgoing requests (each in its
-    own context) get distinct subcontexts, and dropping the context releases the holder.
-
-    Reentrant: if an enclosing scope already owns a holder (e.g. ``requests`` driving ``urllib3``),
-    this is a no-op and the inner operation shares the outer subcontext.
+    Call it from a per-outgoing-request core context. layer names the instrumented client or
+    transport. The enclosing holder is reused only when the nearest enclosing layer is in
+    inherit_from, i.e. a layer that drives this one for the same request (urllib3 under requests).
+    Any other enclosing layer means the request was started from that layer's hooks or auth flow,
+    and it gets its own subcontext so libddwaf reports its matches independently.
     """
-    if core.find_item(_RASP_SUBCONTEXT) is None:
-        core.set_item(_RASP_SUBCONTEXT, _RaspSubcontextHolder())
+    inherit = core.find_item(_RASP_SUBCONTEXT_LAYER) in inherit_from
+    core.set_item(_RASP_SUBCONTEXT_LAYER, layer)
+    if inherit and core.find_item(_RASP_SUBCONTEXT) is not None:
+        return
+    core.set_item(_RASP_SUBCONTEXT, _RaspSubcontextHolder())
 
 
 def get_or_create_rasp_subcontext(ddwaf: Any, ctx: Any, rule_type: Optional[str]) -> Optional[Any]:
@@ -245,6 +266,35 @@ def get_framework() -> str:
     return env.framework
 
 
+_QVALUE = re.compile(r"[01](?:\.[0-9]*)?")
+_ACCEPT_MEDIA_RANGES = frozenset(("text/html", "text/*", "application/json", "application/*"))
+
+
+def _split_unquoted(value: str, sep: str) -> list[str]:
+    """Split *value* on *sep*, ignoring separators inside double-quoted strings."""
+    if '"' not in value:
+        return value.split(sep)
+    parts: list[str] = []
+    start = 0
+    in_quotes = False
+    escaped = False
+    for idx, ch in enumerate(value):
+        if escaped:
+            escaped = False
+        elif in_quotes:
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quotes = False
+        elif ch == '"':
+            in_quotes = True
+        elif ch == sep:
+            parts.append(value[start:idx])
+            start = idx + 1
+    parts.append(value[start:])
+    return parts
+
+
 def _use_html(headers: Mapping[str, str]) -> bool:
     """decide if the response should be html or json.
 
@@ -255,21 +305,33 @@ def _use_html(headers: Mapping[str, str]) -> bool:
         return False
     html_score = 0.0
     json_score = 0.0
-    ctypes = ctype.split(",")
+    ctypes = _split_unquoted(ctype, ",")
     for ct in ctypes:
         if len(ct) > 128:
             # ignore long (and probably malicious) headers to avoid performances issues
             continue
-        m = re.match(r"([^/;]+/[^/;]+)(?:;q=([01](?:\.\d*)?))?", ct.strip())
-        if m:
-            if m.group(1) == "text/html":
-                html_score = max(html_score, min(1.0, float(1.0 if m.group(2) is None else m.group(2))))
-            elif m.group(1) == "text/*":
-                html_score = max(html_score, min(1.0, float(0.2 if m.group(2) is None else m.group(2))))
-            elif m.group(1) == "application/json":
-                json_score = max(json_score, min(1.0, float(1.0 if m.group(2) is None else m.group(2))))
-            elif m.group(1) == "application/*":
-                json_score = max(json_score, min(1.0, float(0.2 if m.group(2) is None else m.group(2))))
+        # The weight may follow other media type parameters, with optional whitespace around ";"
+        media_range, sep, rest = ct.partition(";")
+        media_range = media_range.strip()
+        if media_range not in _ACCEPT_MEDIA_RANGES:
+            continue
+        weight: Optional[float] = None
+        if sep:
+            for param in _split_unquoted(rest, ";"):
+                name, _, value = param.partition("=")
+                if name.strip().lower() == "q":
+                    value = value.strip()
+                    if _QVALUE.fullmatch(value):
+                        weight = min(1.0, float(value))
+                        break
+        if media_range == "text/html":
+            html_score = max(html_score, 1.0 if weight is None else weight)
+        elif media_range == "text/*":
+            html_score = max(html_score, 0.2 if weight is None else weight)
+        elif media_range == "application/json":
+            json_score = max(json_score, 1.0 if weight is None else weight)
+        elif media_range == "application/*":
+            json_score = max(json_score, 0.2 if weight is None else weight)
     return html_score > json_score
 
 
@@ -375,6 +437,9 @@ def finalize_asm_env(env: ASM_Environment) -> None:
     env.finalized = True
     if API_SEC_CALLBACK is not None:
         API_SEC_CALLBACK(env)
+    if env.response_body_chunks is not None:
+        env.waf_addresses.pop(SPAN_DATA_NAMES.RESPONSE_BODY, None)
+        env.response_body_chunks = None
     flush_waf_triggers(env)
     set_waf_request_metrics(env.telemetry)
     entry_span = env.entry_span
@@ -687,6 +752,35 @@ def _set_headers_and_response(response: Any, headers: Any, *_: Any) -> None:
             set_headers_response(list_headers)
         if response and asm_config._api_security_parse_response_body:
             set_body_response(response)
+
+
+def _set_headers_and_response_chunk(body_chunk: Optional[bytes], headers: Any, is_subapp: bool = False) -> None:
+    if is_subapp or not asm_config._asm_enabled or not asm_config._api_security_feature_active:
+        return
+    if headers:
+        _set_headers_and_response(None, headers)
+    if not body_chunk or not asm_config._api_security_parse_response_body:
+        return
+    env = _get_asm_context()
+    if env is None or env.blocked or env.response_body_size < 0:
+        return
+    if env.response_body_chunks is None:
+        if not is_parsable_response(env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)):
+            env.response_body_size = -1
+            return
+        may_collect = API_SEC_MAY_COLLECT(env) if API_SEC_MAY_COLLECT is not None else None
+        if not may_collect:
+            env.response_body_size = -1
+            env.api_security_turned_away = may_collect is False
+            return
+        env.response_body_chunks = bytearray()
+        set_body_response(env.response_body_chunks)
+    env.response_body_size += len(body_chunk)
+    if env.response_body_size >= API_SECURITY.MAX_PAYLOAD_SIZE:
+        env.response_body_size = -1
+        env.response_body_chunks.clear()
+        return
+    env.response_body_chunks += body_chunk
 
 
 def _call_waf_first(integration: Any, *_: Any) -> None:

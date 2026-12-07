@@ -1,6 +1,12 @@
 import logging
 import os
+from pathlib import Path
+import signal
+import socketserver
+import subprocess
 import sys
+from threading import Event
+from threading import Thread
 import time
 from typing import Any
 from typing import Callable
@@ -29,6 +35,8 @@ from ddtrace.profiling.collector import stack
 from ddtrace.profiling.collector import threading
 from tests.profiling._profiler_helpers import TestProfiler
 from tests.profiling._profiler_helpers import install_recording_watchdog
+from tests.subprocesstest import ManagedProcess
+from tests.subprocesstest import PythonProcess
 
 
 TESTING_GEVENT = os.getenv("DD_PROFILE_TEST_GEVENT") or False
@@ -202,13 +210,21 @@ def test_failed_start_collector(caplog: pytest.LogCaptureFixture, monkeypatch: p
         return [t for t in tuples if t[0].startswith("ddtrace.profiling")]
 
     assert profiling_tuples(caplog.record_tuples) == [
-        ("ddtrace.profiling.profiler", logging.ERROR, "Failed to start collector %r, disabling." % err_collector)
+        (
+            "ddtrace.profiling.profiler",
+            logging.ERROR,
+            "[profiling] Failed to start collector %r, disabling." % err_collector,
+        )
     ]
     time.sleep(2)
     p.stop()
     assert err_collector.snapshot.call_count == 0
     assert profiling_tuples(caplog.record_tuples) == [
-        ("ddtrace.profiling.profiler", logging.ERROR, "Failed to start collector %r, disabling." % err_collector)
+        (
+            "ddtrace.profiling.profiler",
+            logging.ERROR,
+            "[profiling] Failed to start collector %r, disabling." % err_collector,
+        )
     ]
 
 
@@ -327,21 +343,21 @@ def test_runtime_collector_start_failure_cleans_up_partial_resources(
 
 
 def test_failed_lock_collector_start_preserves_patch_target() -> None:
-    original_lock = profiler.threading.ThreadingLockCollector.MODULE.Lock
-
     class FailingLockCollector(profiler.threading.ThreadingLockCollector):
         def patch(self) -> None:
             raise RuntimeError("patch failed")
 
+    failing_collector = FailingLockCollector(module=sys.modules["threading"])
+    original_lock = failing_collector.MODULE.Lock
     p = _bare_profiler_instance()
-    p._collectors = [FailingLockCollector()]
+    p._collectors = [failing_collector]
     p._scheduler = None
 
     try:
         p.start()
-        installed_lock = profiler.threading.ThreadingLockCollector.MODULE.Lock
+        installed_lock = failing_collector.MODULE.Lock
     finally:
-        profiler.threading.ThreadingLockCollector.MODULE.Lock = original_lock
+        failing_collector.MODULE.Lock = original_lock
 
     assert installed_lock is original_lock
     p.stop(flush=False)
@@ -486,7 +502,7 @@ def test_lock_collectors_keep_their_tracer(pytorch_enabled: bool, monkeypatch: p
     try:
         for module, hook in registered_hooks:
             if module in ("threading", "asyncio"):
-                hook(None)
+                hook(sys.modules[module])
 
         locks = [c for c in p._profiler._collectors if isinstance(c, _lock.LockCollector)]
         assert locks, "expected lock collectors"
@@ -1326,6 +1342,50 @@ def test_profiler_flushes_on_sigterm() -> None:
         # (unreachable: _raise_default re-raises SIGTERM with SIG_DFL, killing the process)
 
 
+def _returncode_after_sigterm_while_holding(python_process: PythonProcess, lock: str) -> Optional[int]:
+    """Return the exit status of a profiled process sent SIGTERM while holding lock, or None if it hung."""
+    code = (
+        "import os, signal\n"
+        "from ddtrace.profiling import profiler\n"
+        "prof = profiler.Profiler()\n"
+        "prof.start()\n"
+        "assert profiler.Profiler._exit_signal_handler is not None, 'the exit signal handler is not installed'\n"
+        f"with {lock}:\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+    )
+    env = dict(
+        os.environ,
+        DD_TRACE_AGENT_URL="http://127.0.0.1:9",  # the final flush fails fast
+        DD_INSTRUMENTATION_TELEMETRY_ENABLED="false",
+        DD_REMOTE_CONFIGURATION_ENABLED="false",
+    )
+    try:
+        # A healthy child exits in under 0.5 s, and under 1.5 s on a 2x oversubscribed host.
+        return python_process(code, env=env, timeout=5).returncode
+    except subprocess.TimeoutExpired:
+        return None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
+@pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the service lock")
+def test_sigterm_terminates_while_main_thread_holds_service_lock(python_process: PythonProcess) -> None:
+    returncode = _returncode_after_sigterm_while_holding(python_process, "prof._profiler._service_lock")
+    if returncode is None:
+        pytest.xfail("the process was still running 5 s after SIGTERM while holding the service lock")
+    assert returncode == -signal.SIGTERM, f"exit status {returncode}"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
+@pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the endpoint counter lock")
+def test_sigterm_terminates_while_main_thread_holds_endpoint_counts_lock(python_process: PythonProcess) -> None:
+    returncode = _returncode_after_sigterm_while_holding(
+        python_process, "prof._profiler.tracer._endpoint_call_counter_span_processor._endpoint_counts_lock"
+    )
+    if returncode is None:
+        pytest.xfail("the process was still running 5 s after SIGTERM while holding the endpoint counter lock")
+    assert returncode == -signal.SIGTERM, f"exit status {returncode}"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
 @pytest.mark.subprocess(out="flushed\napp handler\n", err=None)
 def test_restart_registers_again_after_app_replaces_sigterm_handler() -> None:
@@ -1555,6 +1615,139 @@ def test_profiler_singleton_after_fork() -> None:
         _, status = os.waitpid(pid, 0)
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"Child exited with status {status}"
         p.stop(flush=False)
+
+
+class _BlackHoleAgentHandler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        if b" /profiling/" in self.rfile.readline():
+            cast(_BlackHoleAgent, self.server).upload_started.set()
+        # Drain the request until the client goes away, and never reply.
+        while self.rfile.read1(65536):
+            pass
+
+
+class _BlackHoleAgent(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _BlackHoleAgentHandler)
+        self.upload_started = Event()
+
+
+@pytest.fixture
+def black_hole_agent() -> Generator[_BlackHoleAgent, None, None]:
+    agent = _BlackHoleAgent()
+    serve_thread = Thread(target=agent.serve_forever, daemon=True)
+    serve_thread.start()
+    try:
+        yield agent
+    finally:
+        agent.shutdown()
+        agent.server_close()
+        serve_thread.join(timeout=5)
+
+
+# Waits for stdin to close, which the test does once a profile upload is in flight, then exits or forks.
+_UPLOAD_IN_FLIGHT_APP = """
+import os
+import sys
+import time
+
+from ddtrace.profiling import Profiler
+
+Profiler().start()
+sys.stdin.read()
+if sys.argv[1] == "exit":
+    sys.exit(0)
+start = time.monotonic()
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+fork_seconds = time.monotonic() - start
+os.waitpid(pid, 0)
+with open(sys.argv[2] + ".tmp", "w") as f:
+    f.write(str(fork_seconds))
+os.replace(sys.argv[2] + ".tmp", sys.argv[2])
+os._exit(0)
+"""
+
+# Uploads take up to DD_PROFILING_API_TIMEOUT_MS (30 s here) against the black-hole agent.
+_UPLOAD_IN_FLIGHT_BUDGET_SECONDS = 5.0
+
+
+def _upload_in_flight_env(agent: _BlackHoleAgent) -> dict[str, str]:
+    return dict(
+        os.environ,
+        DD_TRACE_AGENT_URL="http://127.0.0.1:%d" % agent.server_address[1],
+        DD_PROFILING_UPLOAD_INTERVAL="1",
+        DD_PROFILING_API_TIMEOUT_MS="30000",
+        DD_INSTRUMENTATION_TELEMETRY_ENABLED="false",
+        DD_REMOTE_CONFIGURATION_ENABLED="false",
+        DD_CRASHTRACKING_ENABLED="false",
+    )
+
+
+def _close_stdin_once_upload_in_flight(app: ManagedProcess, agent: _BlackHoleAgent) -> None:
+    app.wait_until(agent.upload_started.is_set, timeout=30)
+    assert app.process.stdin is not None
+    app.process.stdin.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="fork test only on linux")
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="the before-fork hook in ddtrace.internal.threads joins the profile Scheduler with no timeout, "
+    "so os.fork() waits for the in-flight upload to time out",
+)
+def test_fork_does_not_wait_for_inflight_upload(
+    black_hole_agent: _BlackHoleAgent, python_process: PythonProcess, tmp_path: Path
+) -> None:
+    fork_seconds_path = tmp_path / "fork_seconds"
+    with python_process.start(
+        _UPLOAD_IN_FLIGHT_APP,
+        args=("fork", str(fork_seconds_path)),
+        env=_upload_in_flight_env(black_hole_agent),
+        stdin=subprocess.PIPE,
+    ) as app:
+        _close_stdin_once_upload_in_flight(app, black_hole_agent)
+        try:
+            result = app.wait(timeout=_UPLOAD_IN_FLIGHT_BUDGET_SECONDS)
+        except subprocess.TimeoutExpired:
+            app.process.kill()
+            pytest.xfail(
+                f"os.fork() had not returned {_UPLOAD_IN_FLIGHT_BUDGET_SECONDS} s after it was called during an upload"
+            )
+
+    result.check_returncode()
+    assert float(fork_seconds_path.read_text()) < _UPLOAD_IN_FLIGHT_BUDGET_SECONDS
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="Profiler._stop_service and the native _threads atexit hook join the profile Scheduler with no timeout, "
+    "and the final flush is synchronous, so exit waits for the in-flight and final uploads to time out",
+)
+def test_exit_does_not_wait_for_inflight_upload(
+    black_hole_agent: _BlackHoleAgent, python_process: PythonProcess
+) -> None:
+    with python_process.start(
+        _UPLOAD_IN_FLIGHT_APP,
+        args=("exit",),
+        env=_upload_in_flight_env(black_hole_agent),
+        stdin=subprocess.PIPE,
+    ) as app:
+        _close_stdin_once_upload_in_flight(app, black_hole_agent)
+        try:
+            result = app.wait(timeout=_UPLOAD_IN_FLIGHT_BUDGET_SECONDS)
+        except subprocess.TimeoutExpired:
+            app.process.kill()
+            pytest.xfail(
+                f"the process was still running {_UPLOAD_IN_FLIGHT_BUDGET_SECONDS} s after sys.exit(0) during an upload"
+            )
+
+    result.check_returncode()
 
 
 @pytest.mark.skipif(not TESTING_GEVENT, reason="gevent is not available")

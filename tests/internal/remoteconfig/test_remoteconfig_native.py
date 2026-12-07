@@ -17,11 +17,13 @@ from http.server import HTTPServer
 import json
 import os
 import threading
+import time
 
 import pytest
 
 from ddtrace.internal.native import RemoteConfigCapabilities
 from ddtrace.internal.native import RemoteConfigProduct
+from ddtrace.internal.remoteconfig import Payload
 from ddtrace.internal.remoteconfig import RCCallback
 from ddtrace.internal.remoteconfig.client import RemoteConfigClient
 
@@ -583,6 +585,64 @@ def test_fork_of_fork_broadcast():
     assert json.loads(content) == {"asm": {"enabled": True}}
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+def test_child_subscriber_does_not_delay_fork():
+    # Regression test for #21388: the before-fork hook stops and joins the child
+    # subscriber's thread. If the subscriber waited for changes inside its target
+    # rather than in the PeriodicThread's interruptible wait, every fork from a
+    # forked worker (e.g. a uvloop subprocess spawn) would stall until that wait
+    # timed out, i.e. half the poll interval.
+    from ddtrace.internal.remoteconfig._subscribers import RemoteConfigSubscriber
+    from tests.utils import override_global_config
+
+    with _MockAgent([RESPONSES[1]]) as agent, override_global_config(dict(_remote_config_poll_interval=20.0)):
+        client, _ = _client(agent.url)
+        client.enable_shared_memory()
+        assert client.request() is True
+
+        read_fd, write_fd = os.pipe()
+        pid = os.fork()
+        if pid == 0:  # child
+            os.close(read_fd)
+            try:
+                dispatched = threading.Event()
+
+                def dispatch(records, enabled):
+                    client.dispatch_native_changes(records, enabled)
+                    dispatched.set()
+
+                client._product_callbacks[RemoteConfigProduct.AsmFeatures] = _Sink()
+                subscriber = RemoteConfigSubscriber(
+                    client.make_reader(), dispatch, "test", client.enabled_product_names
+                )
+                subscriber.start()
+                try:
+                    assert dispatched.wait(5.0)
+
+                    start = time.monotonic()
+                    cpid = os.fork()
+                    if cpid == 0:  # grandchild
+                        os._exit(0)
+                    elapsed = time.monotonic() - start
+                    os.waitpid(cpid, 0)
+                finally:
+                    subscriber.stop()
+                    subscriber.join()
+                os.write(write_fd, ("%f" % elapsed).encode())
+            finally:
+                os.close(write_fd)
+                os._exit(0)
+
+        os.close(write_fd)
+        out = os.read(read_fd, 4096).decode()
+        os.close(read_fd)
+        os.waitpid(pid, 0)
+
+    assert out, "child did not report the fork duration"
+    # Before the fix, the fork waited for the subscriber's 10s blocking wait.
+    assert float(out) < 2.0
+
+
 def test_poller_runs_periodic_every_cycle_even_when_fetch_fails():
     # Product periodic() housekeeping must run every poller cycle regardless of
     # fetch outcome, so stale-state timeouts (e.g. tracer-flare expiry, DI
@@ -605,6 +665,104 @@ def test_poller_runs_periodic_every_cycle_even_when_fetch_fails():
     poller.periodic()
 
     assert ticks == [1, 1]
+
+
+class PanicException(BaseException):
+    """Stands in for pyo3_runtime.PanicException, the BaseException a Rust panic raises."""
+
+
+# is_panic_exception matches on the module and class name of pyo3_runtime.PanicException.
+PanicException.__module__ = "pyo3_runtime"
+
+
+def test_poller_thread_survives_a_panic():
+    # The periodic thread ends for good when its target raises. A Rust panic is
+    # not an Exception, so it used to get past every handler in the poller and
+    # end the thread: the process then kept every configuration it had applied,
+    # including probes removed afterwards, until it restarted.
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+
+    polls = []
+    polled_again = threading.Event()
+
+    def poll():
+        polls.append(None)
+        if len(polls) == 1:
+            raise PanicException("simulated panic in the native fetch")
+        polled_again.set()
+
+    poller = RemoteConfigPoller()
+    poller._client._enabled_products.add(RemoteConfigProduct.AsmFeatures)
+    poller._state = poll
+    poller.interval = poller._poll_interval = 0.01
+
+    poller.start()
+    try:
+        assert polled_again.wait(timeout=5), "the poller thread did not survive the panic"
+    finally:
+        poller.stop()
+        poller.join()
+
+
+def test_poller_propagates_non_recoverable_base_exceptions():
+    from ddtrace.internal.remoteconfig.worker import RemoteConfigPoller
+
+    def poll():
+        raise SystemExit(1)
+
+    poller = RemoteConfigPoller()
+    poller._client._enabled_products.add(RemoteConfigProduct.AsmFeatures)
+    poller._state = poll
+
+    with pytest.raises(SystemExit):
+        poller.periodic()
+
+
+def test_request_reports_a_panic_in_the_native_fetch_as_a_failure(monkeypatch):
+    class _PanickingNative:
+        def fetch(self, products, extra_services):
+            raise PanicException("simulated panic in the native fetch")
+
+    client = RemoteConfigClient()
+    client.enable_product(RemoteConfigProduct.AsmFeatures)
+    monkeypatch.setattr(client, "ensure_native", _PanickingNative)
+
+    assert client.request() is False
+
+
+def test_a_panic_in_one_product_does_not_cost_the_others_their_payloads():
+    # The changes of a fetch are not delivered again, so a product that panics
+    # must not take the payloads of the products after it down with it.
+    class _PanickingSink(_Sink):
+        def __call__(self, payloads):
+            raise PanicException("simulated panic in a product callback")
+
+        def periodic(self):
+            raise PanicException("simulated panic in a product periodic")
+
+    client = RemoteConfigClient()
+    sink = _Sink()
+    client.register_callback(RemoteConfigProduct.AsmFeatures, _PanickingSink())
+    client.register_callback(RemoteConfigProduct.ApmTracing, sink)
+    payload = Payload(None, "datadog/2/APM_TRACING/config/config", {})
+
+    client.run_periodic()
+    client._dispatch_payloads({RemoteConfigProduct.AsmFeatures: [payload], RemoteConfigProduct.ApmTracing: [payload]})
+
+    assert sink.batches == [[payload]]
+
+
+def test_child_subscriber_survives_a_panic():
+    from ddtrace.internal.remoteconfig._subscribers import RemoteConfigSubscriber
+
+    class _PanickingReader:
+        def read(self, enabled):
+            raise PanicException("simulated panic in the native reader")
+
+    subscriber = RemoteConfigSubscriber(_PanickingReader(), lambda records, enabled: None, "test", lambda: [])
+
+    # Raising here would end the subscriber thread.
+    subscriber.periodic()
 
 
 def test_enable_builds_native_runtime_before_registering_fork_hook(monkeypatch):
