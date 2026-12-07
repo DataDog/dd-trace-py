@@ -98,13 +98,22 @@ def report_error_on_entry_span(error: str, message: str) -> None:
 
 
 class _TimeBudget:
-    """Shared cumulative time budget (in milliseconds) for a single request."""
+    """Shared cumulative time budget (in milliseconds) for a single request.
+
+    Intentionally lock-free: a rare lost update between context-propagated threads only drops one
+    call's elapsed time on a soft cap, whereas a per-request lock adds contention and fork-safety
+    overhead on the hot path.
+    """
 
     __slots__ = ("_limit_ms", "_elapsed_ms")
 
     def __init__(self, limit_ms: float) -> None:
         self._limit_ms = limit_ms
         self._elapsed_ms = 0.0
+
+    @property
+    def exhausted(self) -> bool:
+        return (self._limit_ms - self._elapsed_ms) < 0.001
 
     @contextlib.contextmanager
     def acquire(self, per_call_ms: float) -> Iterator[Optional[float]]:
@@ -278,12 +287,10 @@ def open_rasp_subcontext_scope(layer: str, *, inherit_from: Collection[str]) -> 
     core.set_item(_RASP_SUBCONTEXT, _RaspSubcontextHolder())
 
 
-def acquire_rasp_timeout(per_call_ms: float) -> contextlib.AbstractContextManager[Optional[float]]:
-    """Acquire a bounded per-call timeout from the request's shared RASP budget."""
+def get_rasp_budget() -> Optional[_TimeBudget]:
+    """Return the active request's shared RASP time budget, if enabled."""
     env = _get_asm_context()
-    if env is None or env.rasp_budget is None:
-        return contextlib.nullcontext(per_call_ms)
-    return env.rasp_budget.acquire(per_call_ms)
+    return env.rasp_budget if env is not None else None
 
 
 def get_or_create_rasp_subcontext(ddwaf: Any, ctx: Any, rule_type: Optional[str]) -> Optional[Any]:

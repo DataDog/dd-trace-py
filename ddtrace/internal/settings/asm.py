@@ -36,8 +36,8 @@ def _parse_rasp_timeout(raw: str) -> float:
             return value
     except (TypeError, ValueError):
         pass
-    log.warning("Invalid value for _DD_APPSEC_RASP_TIMEOUT: %r; using default 250.0 ms", raw)
-    return 250.0
+    log.warning("Invalid value for _DD_APPSEC_RASP_TIMEOUT: %r; using default %s ms", raw, WAF_DEFAULTS.RASP_TIMEOUT)
+    return WAF_DEFAULTS.RASP_TIMEOUT
 
 
 def _validate_percentage(r: float) -> None:
@@ -129,7 +129,7 @@ class ASMConfig(DDConfig):
     _rasp_timeout = DDConfig.var(
         float,
         "_DD_APPSEC_RASP_TIMEOUT",
-        default=250.0,
+        default=WAF_DEFAULTS.RASP_TIMEOUT,
         parser=_parse_rasp_timeout,
         help_type="float",
         help="Cumulative timeout in milliseconds shared across all RASP evaluations in a request (0 for unlimited)",

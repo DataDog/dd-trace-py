@@ -305,6 +305,17 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             if not custom_data or not custom_data.get("PROCESSOR_SETTINGS", {}).get("extract-schema", False):
                 return None
 
+        rasp_budget = _asm_request_context.get_rasp_budget() if rule_type is not None else None
+        if rasp_budget is not None and custom_data and rasp_budget.exhausted:
+            # Skip address collection and serialization once the request's RASP budget is spent;
+            # still report a standard timeout result so existing rasp.timeout telemetry tracks it.
+            waf_results = self._rasp_timeout_result(self._ddwaf)
+            _asm_request_context.set_waf_info(lambda: self._ddwaf.info)  # type: ignore
+            _asm_request_context.set_waf_telemetry_results(
+                self._ddwaf.info.version, False, waf_results, rule_type, False
+            )
+            return waf_results
+
         # Single data object per eval (persistence is decided by the target). Persistent addresses
         # are tracked in data_already_sent so they are not re-sent on later calls in this request.
         data: dict[str, Any] = {}
@@ -349,7 +360,7 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                     # Request-related data -> main per-request context.
                     waf_results = self._ddwaf.run(ctx, data, timeout_ms=asm_config._waf_timeout)
                 else:
-                    rasp_results = self._run_rasp(self._ddwaf, ctx, data, rule_type)
+                    rasp_results = self._run_rasp(self._ddwaf, ctx, data, rule_type, rasp_budget)
                     if rasp_results is None:
                         return None
                     waf_results = rasp_results
@@ -432,21 +443,38 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
 
         return waf_results
 
+    @staticmethod
+    def _rasp_timeout_result(ddwaf: DDWaf) -> DDWaf_result:
+        return DDWaf_result(0, [], {}, 0.0, 0.0, True, ddwaf.empty_observator, {})
+
+    @staticmethod
+    def _eval_rasp(
+        ddwaf: DDWaf, ctx: DDWafContext, data: dict[str, Any], rule_type: str, timeout_ms: float
+    ) -> Optional[DDWaf_result]:
+        # RASP data is non-persisting -> subcontext (per guarded operation; shared across
+        # an SSRF request's req + res). If the subcontext can't be created, bypass the RASP
+        # check rather than running the data on the main context (which would persist it).
+        subctx = _asm_request_context.get_or_create_rasp_subcontext(ddwaf, ctx, rule_type)
+        if subctx is None:
+            log.debug("appsec::processor::waf::rasp_subcontext_unavailable")
+            return None
+        return ddwaf.run(subctx, data, timeout_ms=timeout_ms)
+
     def _run_rasp(
-        self, ddwaf: DDWaf, ctx: DDWafContext, data: dict[str, Any], rule_type: str
+        self,
+        ddwaf: DDWaf,
+        ctx: DDWafContext,
+        data: dict[str, Any],
+        rule_type: str,
+        budget: Optional[_asm_request_context._TimeBudget],
     ) -> Optional[DDWaf_result]:
         # Budget covers full RASP step (subcontext init + eval); exhaustion reports a standard timeout.
-        with _asm_request_context.acquire_rasp_timeout(asm_config._waf_timeout) as timeout_ms:
+        if budget is None:
+            return self._eval_rasp(ddwaf, ctx, data, rule_type, asm_config._waf_timeout)
+        with budget.acquire(asm_config._waf_timeout) as timeout_ms:
             if timeout_ms is None:
-                return DDWaf_result(0, [], {}, 0.0, 0.0, True, ddwaf.empty_observator, {})
-            # RASP data is non-persisting -> subcontext (per guarded operation; shared across
-            # an SSRF request's req + res). If the subcontext can't be created, bypass the RASP
-            # check rather than running the data on the main context (which would persist it).
-            subctx = _asm_request_context.get_or_create_rasp_subcontext(ddwaf, ctx, rule_type)
-            if subctx is None:
-                log.debug("appsec::processor::waf::rasp_subcontext_unavailable")
-                return None
-            return ddwaf.run(subctx, data, timeout_ms=timeout_ms)
+                return self._rasp_timeout_result(ddwaf)
+            return self._eval_rasp(ddwaf, ctx, data, rule_type, timeout_ms)
 
     def _is_needed(self, address: str) -> bool:
         return address in self._addresses_to_keep
