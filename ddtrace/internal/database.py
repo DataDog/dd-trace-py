@@ -4,8 +4,6 @@ from typing import Any
 from typing import Optional
 from typing import Union
 
-from ddtrace._trace.events import DatabaseOperationEvent as DatabaseOperationEvent
-from ddtrace._trace.events import DatabaseResultEvent as DatabaseResultEvent
 from ddtrace.internal import core
 from ddtrace.internal.core.events import Event
 
@@ -16,7 +14,8 @@ class DatabaseQueryPrepareEvent(Event):
 
     event_name = "database.query.prepare"
 
-    context: core.ExecutionContext[DatabaseOperationEvent]
+    # Holds a DatabaseOperationEvent context; typed loosely because internal code cannot import tracing events.
+    context: core.ExecutionContext[Any]
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
     supports_query_rewriting: bool = True
