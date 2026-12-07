@@ -408,6 +408,9 @@ class ExtensionHashes(build_ext):
                     # in any of them can affect compiled output for any Cython
                     # extension that imports it.
                     sources = [Path(_) for _ in ext.sources]
+                    # cythonize() lists the C headers a .pyx includes in ext.depends. Their
+                    # contents never reach the generated .c, so hash them directly.
+                    sources.extend(Path(_) for _ in ext.depends)
                     sources.extend(p for p in (HERE / "ddtrace").glob("**/*.pxd") if p.is_file())
 
                 sources_hash = hashlib.sha256()
@@ -1396,6 +1399,7 @@ class CustomBuildExt(build_ext):
                     return str(pyx.resolve()) if pyx.exists() else str(p.resolve())
 
                 sources_for_check = [_pyx_or_c(s) for s in ext.sources]
+                sources_for_check.extend(str(Path(_).resolve()) for _ in ext.depends)
                 # Also include all .pxd files so declaration changes invalidate the cache.
                 sources_for_check.extend(str(p.resolve()) for p in (HERE / "ddtrace").glob("**/*.pxd") if p.is_file())
                 cached = _first_up_to_date([ext_inplace, full_path.resolve()], sources_for_check)
