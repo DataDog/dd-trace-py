@@ -372,6 +372,10 @@ Datadog::StackRenderer::postfork_child()
     new (&function_id_cache)
       std::unordered_map<internal::PtrPair, function_id, internal::PtrPairHash, internal::PtrPairEq>();
 
+    // The sampling thread may have been assigning one of thread_state's strings when fork was called, leaving the
+    // child a freed buffer. Abandon the inherited contents instead of destroying or reassigning them.
+    new (&thread_state) ThreadState();
+
     // The vanished sampling thread may have been mutating this Sample when fork captured it. Clearing or returning the
     // child copy could traverse inconsistent vectors, so intentionally abandon at most this one in-flight child copy.
     [[maybe_unused]] Sample* abandoned_sample = sample.release();
