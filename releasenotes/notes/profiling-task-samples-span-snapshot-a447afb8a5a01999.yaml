@@ -1,5 +1,6 @@
 ---
 fixes:
   - |
-    profiling: Fixes an issue where asyncio task samples taken at the same moment on one thread could carry
-    different span IDs and endpoints, or none, when a span started or finished while the samples were recorded.
+    profiling: Fixes an issue where asyncio task and gevent greenlet samples taken at the same moment on one thread
+    could carry different span IDs and endpoints, or none, when a span started or finished while the samples were
+    recorded.
