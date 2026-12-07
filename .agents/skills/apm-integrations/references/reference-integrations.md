@@ -41,6 +41,9 @@ Read the v2 README for its
 experimental limits before applying this pattern elsewhere.
 Use `ddtrace/contrib/internal/v2/MIGRATION.md` for the migration checklist and
 `V1_V2_AUDIT.md` beside it for the event/listener inventory and known parity gaps.
+V2 HTTP adapters use `set_http_meta(..., set_tracing_tags=False)` to forward product
+inputs without writing a second set of HTTP tracing attributes. Keep product
+admission, source/sink hooks, and upstream span ownership separate.
 
 ## LLM / Generative AI Detail
 

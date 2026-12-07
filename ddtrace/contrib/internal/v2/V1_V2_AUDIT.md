@@ -2,6 +2,10 @@
 
 Review target: `c10649f9790af595384db7918c7f271cf23ebe7e`, based on ddtrace-py `v4.18.0rc1`. Review date: December 7, 2026. Scope: Flask, psycopg/psycopg2, confluent-kafka, Redis, and OpenAI. This is a review, not a parity certification or an implementation change.
 
+This audit and its source inventory describe that fixed revision. Subsequent HTTP
+work separates product data forwarding from tracing writes; see the current
+[attribute ownership contract](README.md#attribute-ownership-and-additive-products).
+
 ## Conclusion
 
 The prototype proves that selected upstream-created operations can carry native Datadog product data. It is not yet a drop-in replacement for the v1 integrations. Event names alone are an incomplete migration inventory: direct calls, helper calls, typed events, generated lifecycle events, configuration, discovery and teardown all matter. The prior local demo proves individual paths; it does not prove product or integration parity.

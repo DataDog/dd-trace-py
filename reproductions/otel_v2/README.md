@@ -113,3 +113,31 @@ python reproductions/otel_v2/inventory_events.py --output /tmp/event-inventory.j
 The source list is intentionally fixed for this one-shot review. When comparing a
 different source tree, use `--root /path/to/checkout`, record its revision, and
 review the file list again. Matching search output is not evidence of feature parity.
+
+## HTTP metadata ownership
+
+From this directory, run:
+
+```sh
+python http_meta_demo.py
+```
+
+The example creates a span through the OTel API and calls
+`set_http_meta(..., set_tracing_tags=False)` for synthetic request and response
+data. It enables native header capture and client-IP resolution to check that
+neither causes tracing writes in this mode. A local listener captures the existing
+security event. Expected output reports unchanged span metadata, two events, and
+the resolved forwarded address `8.8.8.8`.
+
+Products are disabled in this focused example to isolate the helper's writes.
+The combined `demo.py` separately exercises the real native product listeners.
+See the [ownership contract](../../ddtrace/contrib/internal/v2/README.md#attribute-ownership-and-additive-products)
+for product reporting and compatibility fields outside this helper.
+
+For this change, a local comparison of the default helper against the previous
+source matched tags, metrics, resource/error state, event data, and tag state at
+dispatch for statuses 200, 404, 503, and invalid text, with both native semantics
+modes. The repository HTTP unit-test run was attempted through `scripts/run-tests`
+but stopped while Docker created its volume with a host I/O error; it did not
+execute the unit tests. Validation used the published RC native wheel with the
+modified Python sources overlaid, rather than a clean native source build.

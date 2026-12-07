@@ -56,10 +56,9 @@ def _request(span: Any, environ: dict[str, Any]) -> None:
         set_http_meta(
             native,
             config.flask,
+            set_tracing_tags=False,
             method=request.method,
-            url=request.url,
             raw_uri=request.url,
-            query=request.query_string.decode("latin-1"),
             parsed_query=request.args.to_dict(flat=False),
             request_headers=dict(request.headers),
             request_cookies=request.cookies,
@@ -75,7 +74,13 @@ def _request(span: Any, environ: dict[str, Any]) -> None:
 
 def _response(span: Any, status: str, headers: Any) -> None:
     if getattr(span, "_ddspan", None) is not None:
-        set_http_meta(span._ddspan, config.flask, status_code=status.split()[0], response_headers=dict(headers))
+        set_http_meta(
+            span._ddspan,
+            config.flask,
+            status_code=status.split()[0],
+            response_headers=dict(headers),
+            set_tracing_tags=False,
+        )
 
 
 def _block() -> Any:

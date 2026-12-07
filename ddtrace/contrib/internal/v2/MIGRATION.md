@@ -12,6 +12,12 @@ continues to own native context management, deactivate-on-finish behavior, span
 processing, sampling, and encoding. A product adapter enriches that same operation
 and preserves application behavior. It must not create a duplicate operation span.
 
+OTel owns the operation's semantic attributes as well as its creation model.
+Products should read those attributes or receive raw inputs through their events.
+Add product-specific findings, payloads, and correlation data instead of copying
+HTTP/database/messaging fields into a parallel Datadog attribute scheme. Native
+classification needed to route product processing is separate from OTel semantics.
+
 This experiment does not change the OTel-to-Datadog span/context bridge. If upstream
 instrumentation requires behavior the bridge does not implement, record the gap.
 Do not hide it by changing parents, creating a replacement trace, or finishing an
@@ -89,6 +95,13 @@ Document any dependency on upstream private classes.
   owner for each API. There must be one clear owner for each action.
 - [ ] Inspect upstream internals for API-only assumptions: SDK-only span fields,
   concrete SDK processors, context detach behavior, and instrumentation suppression.
+- [ ] Keep OTel-owned names, semantic attributes, status, parents/links and lifetime
+  intact. Audit every added field for an existing upstream equivalent.
+- [ ] For HTTP data forwarding, use `set_http_meta(..., set_tracing_tags=False)`.
+  It retains the existing security event without the helper's tracing writes.
+  Keep product admission and source/sink hooks separate from metadata forwarding.
+- [ ] Reuse an existing helper and product event when their contract fits. Add a
+  product-specific helper only when different inputs, timing, or behavior require it.
 - [ ] Confirm that hooks receive the operation span rather than an active parent,
   stale consumer span, finished span, or no-op span.
 - [ ] Keep context alive until all dependent finish callbacks complete. Restore

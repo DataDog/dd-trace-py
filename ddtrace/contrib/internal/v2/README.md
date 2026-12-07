@@ -8,6 +8,52 @@ The Datadog provider, span translation, context activation, deactivate-on-finish
 behavior, sampling, aggregation, and encoding are unchanged. This does not install
 an upstream tracing SDK provider or a second trace exporter.
 
+## Attribute ownership and additive products
+
+The target is to keep the OTel operation intact. Upstream instrumentation owns
+its name, semantic attributes, kind, status, parent/links, and operation lifetime.
+Datadog products consume that operation and add product data or enforcement that
+OTel instrumentation does not provide. An adapter should read existing attributes
+or pass original inputs to a product, rather than write a second Datadog alias for
+the same HTTP method, URL, status, route, address, or header.
+
+| Owner | Responsibility |
+| --- | --- |
+| OTel instrumentation | Operation creation, parenting, semantic attributes, status, and finish boundary. |
+| Existing Datadog bridge/core | Native context/lifecycle, span storage, sampling, processing, and encoding. |
+| Datadog products | Security findings and blocking, IAST sources/sinks, DBM/DSM correlation, LLMObs payloads, and other product-specific data. |
+
+For HTTP product data, v2 Flask uses the existing helper with tracing writes disabled:
+
+```python
+set_http_meta(
+    native_span,
+    config.flask,
+    method=request.method,
+    raw_uri=request.url,
+    request_headers=dict(request.headers),
+    parsed_query=request.args.to_dict(flat=False),
+    set_tracing_tags=False,
+)
+```
+
+This mode resolves the security client IP and emits the existing
+`set_http_meta_for_asm` event with the supplied request/response data. The helper
+does not write HTTP attributes, configured header/query tags, scan-marker tags,
+resource names, or error status. Product listeners retain their own admission,
+capture, and reporting rules; they may add product metadata. Raw headers, cookies,
+bodies, and parsed parameters remain product inputs, not extra tracing tags.
+IAST admission and source tainting remain separate hooks.
+
+The default `set_tracing_tags=True` preserves the full helper's existing behavior
+for native integrations, including their HTTP tags and security event. The option
+does not control product enablement or suppress product listeners.
+
+This HTTP split is one step toward the target. Other adapters still set native
+classification and compatibility fields for product consumers. Existing product
+processors can also add reporting fields. Those writes need their own contract
+review before claiming that every v2 product path preserves all OTel attributes.
+
 ## Install and enable
 
 From this branch:

@@ -382,10 +382,13 @@ def set_http_meta(
     response_cookies: Optional[dict[str, str]] = None,
     query_tagged_separately: bool = False,
     trace_query_string: Optional[bool] = None,
+    *,
+    set_tracing_tags: bool = True,
 ) -> None:
     """
-    Set HTTP metas on the span
+    Set tracing metadata and forward HTTP data to security listeners.
 
+    :param set_tracing_tags: set to false to forward security data without changing tracing metadata
     :param method: the HTTP method
     :param url: the HTTP URL
     :param status_code: the HTTP status code
@@ -403,43 +406,45 @@ def set_http_meta(
         ``view_args``, ...), or a positional sequence of values for regex routes with only unnamed captures (Django
         ``resolver_match.args``, Tornado ``path_args``).
     """
-    otel_http = OTelHTTPSpanAttributes(span, integration_config) if config._otel_trace_semantics_enabled else None
-    if otel_http is not None:
-        _set_http_meta_otel(
-            otel_http,
-            method=method,
-            url=url,
-            raw_uri=raw_uri,
-            target_host=target_host,
-            server_address=server_address,
-            status_code=status_code,
-            query=query,
-            query_tagged_separately=query_tagged_separately,
-            trace_query_string=trace_query_string,
-            request_headers=request_headers,
-            headers_are_case_sensitive=headers_are_case_sensitive,
-            route=route,
-        )
-    else:
-        _set_http_meta(
-            span,
-            integration_config,
-            method=method,
-            url=url,
-            target_host=target_host,
-            server_address=server_address,
-            status_code=status_code,
-            query=query,
-            trace_query_string=trace_query_string,
-            request_headers=request_headers,
-            headers_are_case_sensitive=headers_are_case_sensitive,
-        )
+    otel_http = None
+    if set_tracing_tags:
+        otel_http = OTelHTTPSpanAttributes(span, integration_config) if config._otel_trace_semantics_enabled else None
+        if otel_http is not None:
+            _set_http_meta_otel(
+                otel_http,
+                method=method,
+                url=url,
+                raw_uri=raw_uri,
+                target_host=target_host,
+                server_address=server_address,
+                status_code=status_code,
+                query=query,
+                query_tagged_separately=query_tagged_separately,
+                trace_query_string=trace_query_string,
+                request_headers=request_headers,
+                headers_are_case_sensitive=headers_are_case_sensitive,
+                route=route,
+            )
+        else:
+            _set_http_meta(
+                span,
+                integration_config,
+                method=method,
+                url=url,
+                target_host=target_host,
+                server_address=server_address,
+                status_code=status_code,
+                query=query,
+                trace_query_string=trace_query_string,
+                request_headers=request_headers,
+                headers_are_case_sensitive=headers_are_case_sensitive,
+            )
 
-    if status_msg is not None:
-        span._set_attribute(http.STATUS_MSG, status_msg)
+        if status_msg is not None:
+            span._set_attribute(http.STATUS_MSG, status_msg)
 
     request_ip = peer_ip
-    if request_headers:
+    if set_tracing_tags and request_headers:
         # Extract referrer host if referer header is present
         referrer_host = _get_request_header_referrer_host(request_headers, headers_are_case_sensitive)
         if referrer_host:
@@ -463,14 +468,14 @@ def set_http_meta(
             # Not calculated: framework does not support IP blocking or testing env
             request_ip = _get_request_header_client_ip(request_headers, peer_ip, headers_are_case_sensitive) or peer_ip
 
-        if otel_http is None or not otel_http.is_client:
+        if set_tracing_tags and (otel_http is None or not otel_http.is_client):
             # Under OTel semantics an outgoing request has no client address, so client spans report none.
             set_client_address_tags(span, request_ip, peer_ip)
 
-    if response_headers is not None and integration_config.is_header_tracing_configured:
+    if set_tracing_tags and response_headers is not None and integration_config.is_header_tracing_configured:
         _store_response_headers(response_headers, span, integration_config)
 
-    if retries_remain is not None:
+    if set_tracing_tags and retries_remain is not None:
         span._set_attribute(http.RETRIES_REMAIN, str(retries_remain))
 
     core.dispatch(
@@ -494,7 +499,7 @@ def set_http_meta(
         ),
     )
 
-    if route is not None:
+    if set_tracing_tags and route is not None:
         span._set_attribute(http.ROUTE, route)
 
 
