@@ -111,6 +111,7 @@ ddtrace/internal/compat.py          @DataDog/apm-python-guild  @DataDog/apm-core
 ddtrace/internal/endpoints.py       @DataDog/apm-python-guild  @DataDog/k9-appsec-python
 ddtrace/internal/settings/_config.py          @DataDog/apm-python-guild  @DataDog/apm-sdk-capabilities
 ddtrace/vendor/                     @DataDog/apm-python-guild  @DataDog/apm-core-python
+ddtrace/vendor/otel_exporters/      @DataDog/apm-sdk-capabilities
 ddtrace/version.py                  @DataDog/apm-python-guild  @DataDog/apm-core-python
 # tests files
 tests/commands/                     @DataDog/apm-python-guild  @DataDog/apm-core-python

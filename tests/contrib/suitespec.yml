@@ -1985,6 +1985,20 @@ suites:
           dependencies: [pytest-randomly, 'pytest-asyncio==0.21.1', opentelemetry-instrumentation-flask, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp]
           env:
             SDK_EXPORTER_INSTALLED: '1'
+  opentelemetry_exporters:
+    paths:
+      - ddtrace/vendor/otel_exporters/**
+      - ddtrace/internal/opentelemetry/exporters/**
+      - tests/opentelemetry/test_*exporter*.py
+    matrix:
+      command: pytest {cmdargs} tests/opentelemetry/test_*exporter*.py
+      variants:
+        - name: opentelemetry_exporters
+          python: ['3.9', '3.12', '3.15']
+          dependencies: ['pytest<9.2', pytest-randomly, 'opentelemetry-sdk~=1.41.1', 'opentelemetry-exporter-otlp-proto-common~=1.41.1', 'googleapis-common-protos~=1.52', 'grpclib>=0.4.8,<0.5', 'trustme~=1.2']
+        - name: opentelemetry_exporters
+          python: ['3.10', '3.12', '3.15']
+          dependencies: ['pytest<9.2', pytest-randomly, 'opentelemetry-sdk~=1.46.1', 'opentelemetry-exporter-otlp-proto-common~=1.46.1', 'googleapis-common-protos~=1.52', 'grpclib>=0.4.8,<0.5', 'trustme~=1.2']
   protobuf:
     retry: 2
     paths:
