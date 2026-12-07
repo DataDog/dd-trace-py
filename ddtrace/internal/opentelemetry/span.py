@@ -125,8 +125,6 @@ class Span(OtelSpan):
     def __init__(
         self,
         datadog_span: _DDSpanProtocol,
-        kind: SpanKind = SpanKind.INTERNAL,
-        attributes: Optional[Mapping[str, AttributeValue]] = None,
         start_time: Optional[int] = None,
         record_exception: Optional[bool] = None,
         set_status_on_exception: Optional[bool] = None,
@@ -140,13 +138,6 @@ class Span(OtelSpan):
             self._record_exception = record_exception
         if set_status_on_exception is not None:
             self._set_status_on_exception = set_status_on_exception
-
-        if kind is not SpanKind.INTERNAL:
-            # Only set if it isn't "internal" to save on bytes
-            self.set_attribute(SPAN_KIND, kind.name.lower())
-
-        if attributes:
-            self.set_attributes(attributes)
 
     @property
     def _record_exception(self) -> bool:
