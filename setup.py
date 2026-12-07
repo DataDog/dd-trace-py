@@ -1930,6 +1930,8 @@ if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
             Extension(
                 "ddtrace.internal._encoding",
                 ["ddtrace/internal/_encoding.pyx"],
+                # cythonize() records pack.h but not the headers it #includes.
+                depends=["ddtrace/internal/pack_template.h", "ddtrace/internal/sysdep.h"],
                 include_dirs=["."],
                 libraries=encoding_libraries,
                 define_macros=[(f"__{sys.byteorder.upper()}_ENDIAN__", "1")],
