@@ -1056,7 +1056,6 @@ def test_agentless_stays_on_the_agent_when_the_build_lacks_support(monkeypatch):
     from ddtrace.internal.remoteconfig import worker as worker_mod
 
     monkeypatch.setattr(client_mod, "REMOTE_CONFIG_AGENTLESS_SUPPORTED", False)
-    monkeypatch.setattr(worker_mod, "REMOTE_CONFIG_AGENTLESS_SUPPORTED", False)
     monkeypatch.setattr("ddtrace.internal.native.RemoteConfigClient", lambda _runtime, **kwargs: object())
 
     with _agentless_settings(DD_AGENTLESS_ENABLED="true", DD_API_KEY="an-api-key"):
