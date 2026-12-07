@@ -233,7 +233,7 @@ def _assert_uncompressed_grpc_channel(signal):
 
     exporter_class = get_exporter("grpc")
     if "grpclib" in exporter_class.__module__:
-        from grpclib.client import Channel
+        from ddtrace.internal.opentelemetry.exporters._adapters.grpc import Channel
 
         exporter = exporter_class()
         try:
@@ -441,6 +441,9 @@ def _assert_explicit_compression_override(signal, protocol):
 def test_otlp_explicit_compression_override_preserves_constructor_value(
     signal, protocol, run_python_code_in_subprocess
 ):
+    if protocol == "grpc":
+        pytest.importorskip("opentelemetry.exporter.otlp.proto.grpc")
+
     if protocol == "grpc":
         pytest.importorskip("opentelemetry.exporter.otlp.proto.grpc")
 

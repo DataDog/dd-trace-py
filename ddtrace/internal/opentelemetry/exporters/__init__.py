@@ -19,120 +19,69 @@ from ddtrace.internal.settings._opentelemetry import otel_config
 log = get_logger(__name__)
 
 _MINIMUM_SUPPORTED_VERSION = (1, 15, 0)
-_MINIMUM_LIGHTWEIGHT_VERSION = (1, 18, 0)
+_MINIMUM_LIGHTWEIGHT_VERSION = (1, 41, 1)
 
 
 def get_metrics_exporter(protocol: str, compression: Any = None) -> type[Any] | None:
-    """Return the metrics exporter class for protocol, if one is available."""
-    if protocol not in ("grpc", "http/protobuf"):
-        log.warning(
-            "OpenTelemetry Metrics exporter protocol '%s' is not supported. Use 'grpc' or 'http/protobuf'.",
-            protocol,
-        )
-        return None
-    try:
-        exporter_version = _exporter_version(protocol)
-        if not _is_supported(exporter_version):
-            log.warning(
-                "OpenTelemetry Metrics exporter for %s requires version %r or higher, but found version %r.",
-                protocol,
-                _MINIMUM_SUPPORTED_VERSION,
-                exporter_version,
-            )
-            return None
-
-        if protocol == "grpc":
-            if (
-                _supports_lightweight_exporter(exporter_version)
-                and not _grpc_compression_configured("metrics", compression)
-                and not _grpc_proxy_configured("metrics")
-            ):
-                try:
-                    from ddtrace.internal.opentelemetry.exporters.grpclib_metric_exporter import (
-                        OTLPMetricExporter as GRPCMetricExporter,
-                    )
-
-                    return _exporter_with_compression(GRPCMetricExporter, "metrics")
-                except ImportError:
-                    pass
-            module = import_module("opentelemetry.exporter.otlp.proto.grpc.metric_exporter")
-            return metrics_exporter_with_telemetry(module.OTLPMetricExporter, "grpc")
-
-        if protocol == "http/protobuf":
-            if _supports_lightweight_exporter(exporter_version):
-                from ddtrace.internal.opentelemetry.exporters.http_metric_exporter import (
-                    OTLPMetricExporter as HTTPMetricExporter,
-                )
-
-                return _exporter_with_compression(HTTPMetricExporter, "metrics")
-            module = import_module("opentelemetry.exporter.otlp.proto.http.metric_exporter")
-            return metrics_exporter_with_telemetry(module.OTLPMetricExporter, "http")
-
-    except ImportError as e:
-        log.warning(
-            "OpenTelemetry Metrics exporter for %s is not available. "
-            "Install ddtrace[opentelemetry] before enabling OpenTelemetry Metrics support: %s",
-            protocol,
-            str(e),
-        )
-    return None
+    return _get_exporter("metrics", protocol, compression)
 
 
 def get_logs_exporter(protocol: str, compression: Any = None) -> type[Any] | None:
-    """Return the logs exporter class for protocol, if one is available."""
+    return _get_exporter("logs", protocol, compression)
+
+
+def _get_exporter(signal: str, protocol: str, compression: Any) -> type[Any] | None:
+    name = signal.title()
     if protocol not in ("grpc", "http/protobuf"):
         log.warning(
-            "OpenTelemetry Logs exporter protocol '%s' is not supported. Use 'grpc' or 'http/protobuf'.",
+            "OpenTelemetry %s exporter protocol '%s' is not supported. Use 'grpc' or 'http/protobuf'.",
+            name,
             protocol,
         )
         return None
+    transport = "grpc" if protocol == "grpc" else "http"
+    exporter_name = "OTLPMetricExporter" if signal == "metrics" else "OTLPLogExporter"
+    module_name = "metric_exporter" if signal == "metrics" else "_log_exporter"
     try:
         exporter_version = _exporter_version(protocol)
         if not _is_supported(exporter_version):
             log.warning(
-                "OpenTelemetry Logs exporter for %s requires version %r or higher, but found version %r. "
-                "Please upgrade the appropriate opentelemetry-exporter package.",
+                "OpenTelemetry %s exporter for %s requires version %r or higher, but found version %r.",
+                name,
                 protocol,
                 _MINIMUM_SUPPORTED_VERSION,
                 exporter_version,
             )
             return None
-
-        if protocol == "grpc":
-            if (
-                _supports_lightweight_exporter(exporter_version)
-                and not _grpc_compression_configured("logs", compression)
-                and not _grpc_proxy_configured("logs")
-            ):
-                try:
-                    from ddtrace.internal.opentelemetry.exporters.grpclib_log_exporter import (
-                        OTLPLogExporter as GRPCLogExporter,
-                    )
-
-                    return _exporter_with_compression(GRPCLogExporter, "logs")
-                except ImportError:
-                    pass
-            module = import_module("opentelemetry.exporter.otlp.proto.grpc._log_exporter")
-            return logs_exporter_with_telemetry(module.OTLPLogExporter, "grpc")
-
-        if protocol == "http/protobuf":
-            if _supports_lightweight_exporter(exporter_version):
-                from ddtrace.internal.opentelemetry.exporters.http_log_exporter import (
-                    OTLPLogExporter as HTTPLogExporter,
-                )
-
-                return _exporter_with_compression(HTTPLogExporter, "logs")
-            module = import_module("opentelemetry.exporter.otlp.proto.http._log_exporter")
-            return logs_exporter_with_telemetry(module.OTLPLogExporter, "http")
-
-    except ImportError as e:
-        log.warning(
-            "OpenTelemetry Logs exporter for %s is not available. "
-            "Install ddtrace[opentelemetry] before enabling OpenTelemetry Logs support: %s",
-            protocol,
-            str(e),
+        use_builtin = _supports_lightweight_exporter(exporter_version) and not _custom_transport_configured(
+            transport, signal
         )
-    return None
+        if transport == "grpc":
+            use_builtin = use_builtin and not (
+                _grpc_compression_configured(signal, compression) or _grpc_proxy_configured(signal)
+            )
+        if use_builtin:
+            implementation = "grpclib" if transport == "grpc" else "http"
+            try:
+                module = import_module(
+                    f"ddtrace.internal.opentelemetry.exporters.{implementation}_{signal[:-1]}_exporter"
+                )
+                return _exporter_with_compression(getattr(module, exporter_name), signal)
+            except ImportError:
+                pass
+        module = import_module(f"opentelemetry.exporter.otlp.proto.{transport}.{module_name}")
+        wrap = metrics_exporter_with_telemetry if signal == "metrics" else logs_exporter_with_telemetry
+        return wrap(getattr(module, exporter_name), transport)
+    except ImportError as error:
+        log.warning(
+            "OpenTelemetry %s exporter for %s is not available. "
+            "Install ddtrace[opentelemetry] before enabling OpenTelemetry %s support: %s",
+            name,
+            protocol,
+            name,
+            str(error),
+        )
+        return None
 
 
 def _exporter_version(protocol: str) -> str:
@@ -162,12 +111,27 @@ def _exporter_with_compression(exporter_class: type[Any], signal: str) -> type[A
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             if kwargs.get("compression") is None:
                 kwargs["compression"] = getattr(otel_config.exporter, signal.upper() + "_COMPRESSION")
+            compression = kwargs.get("compression")
+            if isinstance(compression, str):
+                if exporter_class.__module__.rsplit(".", 1)[-1].startswith("http_"):
+                    from ddtrace.vendor.otel_exporters.http import Compression
+
+                    kwargs["compression"] = Compression(compression.lower())
+                elif compression.lower() in ("", "none", "nocompression"):
+                    from ddtrace.internal.opentelemetry.exporters._adapters.grpc import Compression as GRPCCompression
+
+                    kwargs["compression"] = GRPCCompression.NoCompression
             super().__init__(*args, **kwargs)
 
     ConfiguredExporter.__module__ = exporter_class.__module__
     ConfiguredExporter.__name__ = exporter_class.__name__
     ConfiguredExporter.__qualname__ = exporter_class.__qualname__
     return ConfiguredExporter
+
+
+def _custom_transport_configured(protocol: str, signal: str) -> bool:
+    prefix = f"OTEL_PYTHON_EXPORTER_OTLP_{protocol.upper()}"
+    return bool(env.get(f"{prefix}_{signal.upper()}_CREDENTIAL_PROVIDER") or env.get(f"{prefix}_CREDENTIAL_PROVIDER"))
 
 
 def _grpc_compression_configured(signal: str, compression: Any = None) -> bool:
@@ -188,7 +152,7 @@ def _grpc_proxy_configured(signal: str) -> bool:
     if proxy_bypass(bypass_host):
         return False
     proxies = getproxies()
-    return bool(proxies.get("grpc") or proxies.get(parsed.scheme or "https") or proxies.get("all"))
+    return any(proxies.get(name) for name in ("grpc", "https", "http", "all"))
 
 
 def _parse_version(exporter_version: str) -> tuple[int, int, int]:

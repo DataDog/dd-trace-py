@@ -657,7 +657,8 @@ computation to the OpenTelemetry Collector or Datadog intake by default.
      description: |
         When used with ``ddtrace-run`` this configuration enables support for exporting OTLP metrics generated
         by the OpenTelemetry Metrics API. Install ``ddtrace[opentelemetry]`` to include the lightweight
-        gRPC and HTTP/protobuf exporters. gRPC compression and proxy support require installing
+        gRPC and HTTP/protobuf exporters without requiring ``grpcio`` or ``requests``.
+        gRPC compression and proxy support require installing
         ``opentelemetry-exporter-otlp-proto-grpc`` separately.
 
      version_added:
@@ -1458,7 +1459,8 @@ Logs
          by the OpenTelemetry Logging API. Setting ``OTEL_LOGS_EXPORTER=otlp`` also enables this support, while
          ``OTEL_LOGS_EXPORTER=none`` disables it. If both environment variables are set,
          ``DD_LOGS_OTEL_ENABLED`` takes precedence. Install ``ddtrace[opentelemetry]`` to include the lightweight
-         gRPC and HTTP/protobuf exporters. gRPC compression and proxy support require installing
+         gRPC and HTTP/protobuf exporters without requiring ``grpcio`` or ``requests``.
+         gRPC compression and proxy support require installing
          ``opentelemetry-exporter-otlp-proto-grpc`` separately.
 
      version_added:
