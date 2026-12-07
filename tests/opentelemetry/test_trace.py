@@ -242,7 +242,17 @@ def otel_flask_app_env(flask_wsgi_application):
 # Flask 2.2 removed the before_first_request hook and its corresponding integration span.
 @pytest.mark.snapshot(
     wait_for_num_traces=1,
-    ignores=["metrics.net.peer.port", "meta.traceparent", "meta.tracestate", "meta.flask.version"],
+    # The flask app listens on a per-xdist-worker port, which shows up in these tags.
+    ignores=[
+        "metrics.net.peer.port",
+        "metrics.net.host.port",
+        "meta.http.url",
+        "meta.http.host",
+        "meta.net.host.name",
+        "meta.traceparent",
+        "meta.tracestate",
+        "meta.flask.version",
+    ],
     variants={"220": flask_version >= (2, 2, 0), "": flask_version < (2, 2, 0)},
 )
 def test_distributed_trace_with_flask_app(flask_client, oteltracer):  # noqa:F811
