@@ -116,7 +116,10 @@ class Channel:
         self._lock = Lock()
         self._loop = asyncio.new_event_loop()
         self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
-        self._channel = _Channel(self._host, self._port, ssl=self._ssl, loop=self._loop)
+        self._channel = _run_sync(self._loop, self._create_channel())
+
+    async def _create_channel(self) -> _Channel:
+        return _Channel(self._host, self._port, ssl=self._ssl, loop=self._loop)
 
     def unary_unary(
         self,

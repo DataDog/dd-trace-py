@@ -406,3 +406,17 @@ def test_http_configuration_and_shutdown(monkeypatch, signal):
     finally:
         exporter.shutdown()
     assert exporter._session._closed
+
+
+def test_grpc_channel_initializes_on_its_loop(monkeypatch):
+    from ddtrace.internal.opentelemetry.exporters._adapters import grpc
+
+    original = grpc._Channel
+
+    def create_channel(*args, **kwargs):
+        assert asyncio.get_running_loop() is kwargs["loop"]
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(grpc, "_Channel", create_channel)
+    channel = grpc.insecure_channel("localhost:4317")
+    channel.close()
