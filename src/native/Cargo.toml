@@ -15,6 +15,9 @@ crashtracker = ["dep:libdd-crashtracker", "dep:pyo3-ffi", "dep:libc"]
 profiling = ["dep:libdd-profiling-ffi"]
 ffe = ["dep:libdd-ffe"]
 stats = ["dep:libdd-ddsketch"]
+# Agentless Remote Config (TUF verification of backend responses). Off in
+# serverless builds: the Lambda wrapper turns Remote Config off.
+rc-agentless = ["libdd-remote-config/agentless"]
 
 [dependencies]
 anyhow = { version = "1.0" }
@@ -37,9 +40,7 @@ uuid = { version = "1", default-features = false }
 libdd-ffe = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1", optional = true, features = ["pyo3"] }
 libdd-ipc = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1", features = ["one_way_shm_futex"] }
 libdd-live-debugger = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1" }
-libdd-remote-config = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1", features = [
-  "agentless",
-] }
+libdd-remote-config = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1" }
 libdd-telemetry = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1" }
 libdd-tracer-flare = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1" }
 libdd-crashtracker = { git = "https://github.com/DataDog/libdatadog", rev = "v51.0.1", optional = true }
