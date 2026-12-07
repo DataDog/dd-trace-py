@@ -186,11 +186,11 @@ that calls it after the subscriber package loads through contrib. Waiting for th
 package to finish avoids registering against partially initialized subscriber bases
 and preserves lightweight bare tracer imports.
 The subscriber package also explicitly activates `MANUAL_SUBSCRIBER_BUNDLES` for
-manual instrumentation, including when global tracer creation is deferred. Web request
-and span exception bundles retain their existing activation timing. OpenAI also activates
-the span exception bundle through a tracing-owned import hook when its patch module
-loads. This preserves error recording for manually patched requests and streams with
-deferred tracer initialization. Unpatch keeps the listener for requests still in flight. Listeners remain
+manual instrumentation, including when global tracer creation is deferred. Span exception
+recording is part of this bundle, so adapters can report failures without depending on
+product startup or an integration-specific import hook. Repeated manual activation
+restores both request lifecycle and exception listeners after a reset. Web request
+activation retains its existing product-startup timing. Listeners remain
 available with `DD_TRACE_ENABLED=false` so existing integrations can finish their spans
 without enabling tracing. Repeated activation restores reset listeners without duplicating spans.
 All subscribers require explicit registration. Integrations emit events without
