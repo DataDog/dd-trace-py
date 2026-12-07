@@ -65,3 +65,51 @@ control produced no LLMObs structures.
 
 The loopback Agent fixture is incomplete. A debugger compatibility warning can
 appear; it does not qualify debugger support or backend product discovery.
+
+## Review reproductions
+
+`review.py` compares three specific differences found in the
+[v1/v2 audit](../../ddtrace/contrib/internal/v2/V1_V2_AUDIT.md).
+Use the same installed environment for both modes and run each command as a fresh
+process from this directory. These cases do not need PostgreSQL or a Kafka broker.
+
+```sh
+python review.py v1 redis --output /tmp/v1-redis.json
+python review.py v2 redis --output /tmp/v2-redis.json
+python review.py v1 flask-redirect --output /tmp/v1-flask.json
+python review.py v2 flask-redirect --output /tmp/v2-flask.json
+python review.py v1 openai-iterable --output /tmp/v1-openai.json
+python review.py v2 openai-iterable --output /tmp/v2-openai.json
+```
+
+| Case | V1 observation | V2 observation at the audited revision |
+| --- | --- | --- |
+| Redis | GET has `db.row_count=1`; pipeline span has Redis component/type. | Row count is absent; pipeline component/type are absent. Application values match. |
+| Flask redirect | Synthetic WAF action returns 302 with `Location: https://example.invalid/blocked`. | Returns 302 without `Location`. Both modes skip the handler. |
+| OpenAI iterable | Mock wire contains `alpha`/`beta`; LLMObs input contains both text parts. | Mock wire is identical; LLMObs input contains a generator object string. |
+
+The Redis case uses fakeredis. Flask uses the native WAF with a synthetic local
+rule. OpenAI uses an HTTPX mock transport, with no model network request. Trace
+processors retain native spans and stop APM export. The script sets product flags
+for its selected case and points Agent requests at an unused loopback port; it
+uses no real credentials. Generator object addresses are nondeterministic and
+should not be compared literally. These are review examples, not regression tests
+or evidence of full parity. See the audit for source-only findings and open coverage.
+
+### Source inventory
+
+[event-inventory.json](event-inventory.json) records 79 curated source files,
+their hashes, and 314 syntactic dispatch/context/listener call sites at the audited
+revision. It is a search aid, not 314 distinct events or a dependency graph.
+The audit resolves dynamic names, typed lifecycle phases, listeners, and reachable
+branches manually. Other reviewed product files are described in its source scope.
+
+To repeat the inventory from the repository root with Python 3.9 or newer:
+
+```sh
+python reproductions/otel_v2/inventory_events.py --output /tmp/event-inventory.json
+```
+
+The source list is intentionally fixed for this one-shot review. When comparing a
+different source tree, use `--root /path/to/checkout`, record its revision, and
+review the file list again. Matching search output is not evidence of feature parity.

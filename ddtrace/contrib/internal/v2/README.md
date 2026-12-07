@@ -50,6 +50,11 @@ tracing's `patch_all()`.
 
 ## Product support in the draft
 
+Read the [v1/v2 event and feature audit](V1_V2_AUDIT.md) for known parity gaps.
+The table below records individual feature demonstrations, rather than full v1
+compatibility. Use the [migration checklist and guidelines](MIGRATION.md) when
+adding another adapter.
+
 | Integration | Upstream instrumentation | Datadog addition |
 | --- | --- | --- |
 | Flask | `opentelemetry-instrumentation-flask` | Request metadata, native AppSec and IAST admission, automatic IAST sources, inbound WAF blocking. |
@@ -64,7 +69,8 @@ These statuses describe this draft, not general Datadog product support.
 **Demonstrated** means the local demo exercised the path and captured its native
 payload or observable effect. **Not validated** means code is reused or wired,
 but the demo does not establish support. **Not implemented** means the v2 product
-adapter does not provide the feature. None of these statuses implies backend or
+adapter does not provide the feature. **Known gap** means the review found missing
+or incorrect behavior on an existing path. None of these statuses implies backend or
 production qualification.
 
 | Product / integration | Subfeature | Status | Scope or remaining gap |
@@ -73,15 +79,21 @@ production qualification.
 | Bootstrap | Explicit enablement, installed-package discovery, unpatch/repatch | Demonstrated | Only the five adapters listed above are discovered. |
 | DBM / Postgres | Service and full trace correlation comments on `execute` | Demonstrated | SQL contains the native query span ID; backend correlation is not validated. |
 | DBM / Postgres | Composable SQL, cursor factories, batch/prepared operations | Not validated | Existing injector is reused; demo uses one ordinary synchronous cursor. |
+| AppSec / Postgres | SQL RASP original-query inspection and blocking | Not implemented | V2 omits typed `db.query`; the IAST `db_query_check` event does not replace it. |
 | DSM / Kafka | Produce/consume checkpoints and pathway header propagation | Demonstrated | Uses a librdkafka mock cluster and the existing DSM handlers. |
 | DSM / Kafka | Delivery offsets and synchronous explicit commit tracking | Demonstrated | Local offset statistics are captured. |
+| DSM / Kafka | Cluster-qualified pathway and offset attribution | Not implemented | V2 does not supply the cluster ID expected by the existing handlers. |
 | DSM / Kafka | Auto-commit, retries, failures, rebalances, serializing clients | Not validated | Real-broker and alternate-client qualification remains. |
-| AppSec / Flask | Header-based WAF detection and inbound request blocking | Demonstrated | A synthetic rule returns 403 before the handler runs. |
+| AppSec / Flask | Header-based WAF detection and inbound 403 blocking | Demonstrated | A synthetic rule returns 403 before the handler runs. |
+| AppSec / Flask | Redirect block action | Known gap | V2 returns the configured redirect status without `Location`. |
 | AppSec / Flask | URL/query, cookies, path parameters, response status/headers | Not validated | Metadata is wired; inspection of each address is not demonstrated. |
 | AppSec / Flask | Request/response body inspection, response replacement, RASP parity | Not implemented | Requires additional lifecycle and product hooks. |
 | IAST / Flask + Postgres | Automatic HTTP query source, string propagation, SQL-injection sink | Demonstrated | The existing IAST machinery reports a finding on the request span. |
+| IAST / Flask | View path-argument taint; response/debugger stacktrace-leak hooks | Not implemented | The required v1 view/finalization/debugger events are absent. |
 | IAST | Other sources, sinks, vulnerability types, async drivers | Not validated | This is not an IAST parity audit. |
-| Redis | Native cache span classification | Demonstrated | No additional DBM, DSM, or security adapter is provided for Redis. |
+| Flask discovery | Endpoint collection and Code Origin handler registration | Not implemented | V2 does not replace the v1 route collector or entrypoint notification. |
+| Redis | Native classification for individual commands | Demonstrated | No additional DBM, DSM, or security adapter is provided for Redis. |
+| Redis | Pipeline classification and native command row counts | Known gap | Upstream pipeline paths omit the request hook; v2 also omits native post-command events. |
 | AI Guard / OpenAI | Prompt evaluation, output evaluation, prompt/output DENY enforcement | Demonstrated | Nonstreaming Chat and Responses `create` are wired; DENY examples use Chat. |
 | AI Guard / OpenAI | Async calls | Demonstrated | Evaluation still blocks synchronously in the async method. |
 | AI Guard / OpenAI | Streaming enforcement | Not implemented | Streaming `create` is rejected. Other streaming APIs are outside the product adapter. |
@@ -109,6 +121,7 @@ LLMObs data capture settings before enabling it for real traffic.
 | LLMObs subfeature | Status | Details |
 | --- | --- | --- |
 | Chat input/output messages and roles | Demonstrated | Nonstreaming `chat.completions.create`, sync and async. |
+| Iterable/generator message content | Known gap | The wire payload is correct, but LLMObs can capture a generator string instead of its text parts. |
 | Responses input/output messages | Demonstrated | Nonstreaming `responses.create`, sync and async. |
 | Requested and returned model names | Demonstrated | Returned model wins when available. |
 | Model provider detection | Not validated | Reuses native URL-based detection. The loopback fixture correctly reports `unknown`; OpenAI/Azure endpoints are not exercised. |
@@ -121,6 +134,7 @@ LLMObs data capture settings before enabling it for real traffic.
 | Model exceptions and denied output | Demonstrated | Native error status is preserved. Inputs remain available on failures; a denied response retains output and usage. Full exception-detail parity is not established. |
 | Denied prompt | Demonstrated | The model is never called and no model LLMObs span is submitted. The AI Guard evaluation span remains. |
 | Native payload preparation and encoding | Demonstrated | LLMObs data rides the same native APM span through the existing processor and encoder. |
+| Native LLMObs shadow usage/model tags with LLMObs disabled | Not implemented | V2's product admission returns before the shared shadow-tag path. OTel attributes may still be present. |
 | Agentless delivery, backend ingestion, sampling/routing policies, sessions and evaluations | Not validated | Existing LLMObs services are reused; no new transport or policy implementation is added. |
 | Proxy model classification, Azure OpenAI, other OpenAI-compatible providers | Not validated | Reuses native classification rules; provider-specific behavior needs qualification. |
 | Streaming `create` | Not implemented | Explicitly raises `NotImplementedError` before the model call. |

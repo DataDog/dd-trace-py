@@ -1,0 +1,3612 @@
+{
+  "sha": "c10649f9790af595384db7918c7f271cf23ebe7e",
+  "scope": "Curated syntactic search inventory, not all distinct events or a complete transitive dependency graph. Shared files contain unrelated branches. Resolve dynamic expressions, typed events, aliases and reachability manually using the audit.",
+  "files": [
+    {
+      "path": "ddtrace/_trace/http_meta.py",
+      "sha256": "39fa67d9d8452e5f23fecf874992b5be86dd253a8d47a793c221aa386d065db8"
+    },
+    {
+      "path": "ddtrace/_trace/propagation.py",
+      "sha256": "191dcdd8b0afc486f99de5e0ca8aba963fd09350ec89201481e59012d3c647e4"
+    },
+    {
+      "path": "ddtrace/_trace/subscribers/_base.py",
+      "sha256": "5b859094502511c7c87abded82b677612fd44c07e19376ee3e0a770884f43a6e"
+    },
+    {
+      "path": "ddtrace/_trace/subscribers/kafka.py",
+      "sha256": "54cd1cb8b406fa873f88074b0b96b5ca176380872e85b9997f6c0ddd3415f9fd"
+    },
+    {
+      "path": "ddtrace/_trace/subscribers/llm.py",
+      "sha256": "01c1d802385a403eba50ba415f039899ed7163f31088fa1d3c087a5a2dd5020f"
+    },
+    {
+      "path": "ddtrace/_trace/subscribers/messaging.py",
+      "sha256": "0e4f89b46fc8eb0465960f3cda5969b378889e3d48329a1e9ad5b685f34c8cec"
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "sha256": "7d68aa579d28ac11fc1f1587e1dcf4eb988ecd9817980feb52fdfb2c5649336c"
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "sha256": "e73ecae96aed75c6976bc954c8c92814fdb34e40822558c26587a5fa0471f50d"
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/dbapi/subscribers.py",
+      "sha256": "875860e6d073c734a065fe45502a6b6cc1f2eb0f12c81e67408e2b98a268aca0"
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "sha256": "8158a2e3bc2b1eed6b8c4ca7a1d62a0a23d3cbfeae4ff436d1bf080cad060ec2"
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/openai/handlers.py",
+      "sha256": "449a45b2d9c91a227ddace95370f6a182d64e8b2abdc3acfdfa11ecca86876e9"
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_handlers.py",
+      "sha256": "745be4d45255b878b110fc00eef0c3f3a72d8c47797e97b5cdf6760fa7b32b94"
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "sha256": "ebc491fd1d7639acc6838e34ded73d9de9e1738156fccff0fdad934717b212f2"
+    },
+    {
+      "path": "ddtrace/contrib/_events/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "ddtrace/contrib/_events/aws_durable.py",
+      "sha256": "c6047bdca78ea5378095cb78d6a19b84d53353f443d551048f3d1005b0766a79"
+    },
+    {
+      "path": "ddtrace/contrib/_events/aws_sdk_bedrock_runtime.py",
+      "sha256": "25cc0f80ce12ae9cccdf5083a11d81d6ca0e604d8ceef4eb571681ab8012bc2d"
+    },
+    {
+      "path": "ddtrace/contrib/_events/dbapi.py",
+      "sha256": "7aabfab24fe97dff064a884c21c06b4d0440f64b5b1965a32a9e9f887b04551d"
+    },
+    {
+      "path": "ddtrace/contrib/_events/exception.py",
+      "sha256": "832abdfa3c7fdae6d40f07a02d4652a075463cd2a38a0180c529ca0b3b13908e"
+    },
+    {
+      "path": "ddtrace/contrib/_events/http.py",
+      "sha256": "8a86ec8193761ca7f55849e0fc37157c79af465650cd8cfac6007a5581b6f51c"
+    },
+    {
+      "path": "ddtrace/contrib/_events/http_client.py",
+      "sha256": "2af374c94fe165686af418362b10636002b0090015126b6f83bb1902fa62efaf"
+    },
+    {
+      "path": "ddtrace/contrib/_events/kafka.py",
+      "sha256": "e1fe39058b62eb0f20a56b1a57f6b57653ebfc7a36bfc43e143e65f0ee371880"
+    },
+    {
+      "path": "ddtrace/contrib/_events/llm.py",
+      "sha256": "ae57c4cc0cb57d7e5a91e16ebaa05b6198700fab4509f277bf7810d7dbc8d83c"
+    },
+    {
+      "path": "ddtrace/contrib/_events/messaging.py",
+      "sha256": "eeb15b6fa519a77ff0196aaa6fe8e75ba21a8d13cc941a117d0564454b676766"
+    },
+    {
+      "path": "ddtrace/contrib/_events/molten.py",
+      "sha256": "107155ffc5ea085dd24e8a206f11520bf4080822a434e2afa4a2f4305d98dd23"
+    },
+    {
+      "path": "ddtrace/contrib/_events/openai_realtime.py",
+      "sha256": "19a23affb615bbdf26449d4294d27269239849c9a8cf4f38710b3edcf9f018f5"
+    },
+    {
+      "path": "ddtrace/contrib/_events/ray.py",
+      "sha256": "ff86e68613a5f1849acf1b14d45926b7afd9e7da254f4f697bb1a8242ee325d7"
+    },
+    {
+      "path": "ddtrace/contrib/_events/subprocess.py",
+      "sha256": "19328b7b77ac6067a535b8a365a3914c8d32f33f1ee2698d63941b4602ae4bef"
+    },
+    {
+      "path": "ddtrace/contrib/_events/web_framework.py",
+      "sha256": "787ea0ed123d2785207499b85a8f6b7915ab445498971a0ea7030bc560b95dae"
+    },
+    {
+      "path": "ddtrace/contrib/dbapi.py",
+      "sha256": "851b70c8c949fa1a6f502eb8b18dfd751e4851cb5f91f403a88b7c80f1155946"
+    },
+    {
+      "path": "ddtrace/contrib/dbapi_async.py",
+      "sha256": "f1090995a5270b7173bff8bd8a98e73379f268f35d0b17912ef2ca2faa4b2ca7"
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/__init__.py",
+      "sha256": "5fb96993eb84b9a027ec7d84102884e800152fe37818925f51cdbc213290eeb0"
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "sha256": "fca61534a46defdab59c45b5e5f564e7633d466427c35844d77d1eb891b30c16"
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/wrappers.py",
+      "sha256": "fd01d28d90977740cd3a40484213f083632257b641db1f426b6339e40bd95ee3"
+    },
+    {
+      "path": "ddtrace/contrib/internal/kafka/__init__.py",
+      "sha256": "a7c42ccab683b55b3882bb9158363e1b5bb8a59d92141dee6090442d011dc75b"
+    },
+    {
+      "path": "ddtrace/contrib/internal/kafka/patch.py",
+      "sha256": "fe52c313750e428be588f362e89c0f0aa63b2c3c369fd377ea94d4207cd19f5f"
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/__init__.py",
+      "sha256": "4fd6d54db28e615bd4adec876012a04999073cfc6e5c18ed8b4eabaec2198dbf"
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/_constants.py",
+      "sha256": "1508fa9a0a93e3dcd640037dd0b348cfe4015f35ed3f4a916c59bb8a5cf9e73c"
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/_endpoint_hooks.py",
+      "sha256": "6a0ebfcd9fc9ec54ec3513a18d22fe7ce0d0829be48cedf9b38186dc2921a0f2"
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/_realtime.py",
+      "sha256": "da8064786e29b3f4c438097f8c0f167e3628299ffdc1567b82b6aa4ce431d647"
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/patch.py",
+      "sha256": "0a42c799df164e50fc0e2474f43e3a7e973b8441abb9ea0a32cb8d24a9831711"
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/utils.py",
+      "sha256": "876cb5a3a765fc503472720b7d1e87acf2de9c07d23b8f60beeae8ba5022c615"
+    },
+    {
+      "path": "ddtrace/contrib/internal/psycopg/__init__.py",
+      "sha256": "2c43b25e84854def9a5810fea645ab94d56349c95662e8cc76e15fc970e0128d"
+    },
+    {
+      "path": "ddtrace/contrib/internal/psycopg/async_connection.py",
+      "sha256": "c11079838ade0a7a98e091a3b801c4c47bfc3eb5320f8b49df424808a4238155"
+    },
+    {
+      "path": "ddtrace/contrib/internal/psycopg/async_cursor.py",
+      "sha256": "9a732b8221ceaef478b9d49b0bb41375d0016ebc412725f691ca80c2354a21b8"
+    },
+    {
+      "path": "ddtrace/contrib/internal/psycopg/connection.py",
+      "sha256": "477846eab85a32baec94f6938e8f4afe00d2cdedced3ed566cef8d4e952fc399"
+    },
+    {
+      "path": "ddtrace/contrib/internal/psycopg/cursor.py",
+      "sha256": "a0edd8566922d20296d5b845c4ba76f505187fd4bd56780652d712f83e542443"
+    },
+    {
+      "path": "ddtrace/contrib/internal/psycopg/extensions.py",
+      "sha256": "3d08c55c2ac2fd0f696588f443d9833c22c720185bb8616ab802f0c872f122ab"
+    },
+    {
+      "path": "ddtrace/contrib/internal/psycopg/patch.py",
+      "sha256": "47e8bb6b0ab216041f9d1b306fa70a91993b7d77e57a9ff976d5b20c669ac9f7"
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis/__init__.py",
+      "sha256": "f913fefdcc00355d446efc4a5374900ac6521ce708b6f46fe3fa96fe2e90368e"
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis/asyncio_patch.py",
+      "sha256": "cdfda3857af7ffc72c9dd9016a23fa7b8d7e0b1d5227ed9eeb813de4599fcb56"
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis/patch.py",
+      "sha256": "906cdadd1bf98263bf64eca7a8d85eb2ade5d2fa0d4af6b36eb8180998137045"
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis_utils.py",
+      "sha256": "03a1340c251399bae8219c05832f39f448ee74269e9b1361ec86eb2200298614"
+    },
+    {
+      "path": "ddtrace/contrib/internal/trace_utils.py",
+      "sha256": "da2fc6e73fff96c3ee800d877d6339b35eac2f77eb52b7725774cb61f094ce63"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/__init__.py",
+      "sha256": "b8ebb5b46a2d980906c0af0044d7d470a73bc743e68bf8d8b4828827bd77c33a"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/_utils.py",
+      "sha256": "fa0f9c923c9945d4fd2e3673d997312b5ba60ed51bf00e30e5d3893b88f3f127"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/flask/__init__.py",
+      "sha256": "f6b91c1dba34afcdc6dabc403cded17c4d6a09b20f3adb9ab541a5b9121138bd"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/flask/patch.py",
+      "sha256": "6f4b340cefbdb26467b3f9202c8c61ba05f343475b75adef26a4cbfbb44327e7"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/kafka/__init__.py",
+      "sha256": "6ba25cef2011c0f09d4a9866e15b258646951f430ef0e5a220fb708b810bcf96"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/kafka/patch.py",
+      "sha256": "9b5784895d0170d4e4f179bbb084010200902d7ab7811c8ab5f55be8a1826890"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/openai/__init__.py",
+      "sha256": "50d0a3bcac1c4fb990fb08711c9c304d3b216e3c8aacb72af883e0a368f946ba"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/openai/patch.py",
+      "sha256": "e13389a7d157d9c9468f349d347e9bd8d5975bdc122386ca591360735eae8d2e"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/psycopg/__init__.py",
+      "sha256": "ac8687fa311c245e6f88335147296bb8171bee1d9f729b7262ad4993ac50d0ae"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/psycopg/patch.py",
+      "sha256": "752a51f27ae3f31c3ce6bbb5bb9789ca6a13b2302813a23f70a82dd8df1682aa"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/redis/__init__.py",
+      "sha256": "2c8ec4e16e18aebc864db370033c0b36a49b64f50e47bb198a5ce20fef14d71d"
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/redis/patch.py",
+      "sha256": "acae19652724214b474cd22ac85af15b23f80b404279bca1544869eb545a1c6e"
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "sha256": "b25783446d1626abb1649048dffe297775d146c7a7e7b3bafc3290056312b63f"
+    },
+    {
+      "path": "ddtrace/internal/core/__init__.py",
+      "sha256": "c6f769431f538e2b8107d485541a8087c1168144d195deb4c15fd5fbe23e8ca6"
+    },
+    {
+      "path": "ddtrace/internal/core/span_lifecycle.py",
+      "sha256": "6c436c92767a7dceff486051b3542ac37272a38c23acf60e496268581636bd7f"
+    },
+    {
+      "path": "ddtrace/internal/datastreams/kafka.py",
+      "sha256": "1bde16446dea4cc44b45a886b991c5e76d2463e3720481336e5fdfc6871a13c6"
+    },
+    {
+      "path": "ddtrace/internal/opentelemetry/context.py",
+      "sha256": "d864da3de3a7b85deaf4cfda23be95506b09e47f14707d316395f002876a05c8"
+    },
+    {
+      "path": "ddtrace/internal/opentelemetry/instrumentation.py",
+      "sha256": "28083bdc2f3a35a3b2127e3d9a5d779785279f3fd0477b123a8e103a1a261ff3"
+    },
+    {
+      "path": "ddtrace/internal/opentelemetry/span.py",
+      "sha256": "237c519f47b3616af3ce4ea63aa7d46ce2534918b71438c408285c6c83b3d86e"
+    },
+    {
+      "path": "ddtrace/internal/opentelemetry/trace.py",
+      "sha256": "45df9d1909ebef5dd74549648b0a8ac257b9d137b87d7776cd85dccefebd360f"
+    },
+    {
+      "path": "ddtrace/llmobs/_contrib/openai/__init__.py",
+      "sha256": "8cca91529e917d2b032101d9593db03fe22185c43b757825350af4237f4406d3"
+    },
+    {
+      "path": "ddtrace/llmobs/_integrations/openai.py",
+      "sha256": "47fa8507313bef41e2c5754407eb21530dc45b42c83ff7205325501a2d50d3a7"
+    },
+    {
+      "path": "ddtrace/llmobs/_integrations/utils.py",
+      "sha256": "93fa3a708baf25ed957a364345b53dcb4e8da438396a57fe9b17c95f726918eb"
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "sha256": "52dbdc891c13d4258373b4bc81194148e2ca992ed632191775229bda179eff11"
+    },
+    {
+      "path": "ddtrace/llmobs/_subscribers.py",
+      "sha256": "bf39b4d6f07b7f1c006d3880c6605332becab1efae882fdb51e0210545dd79df"
+    },
+    {
+      "path": "ddtrace/propagation/_database_monitoring.py",
+      "sha256": "d14ef7290743ccd05a46e569d30e75f377ae2ab17c91133f05a7a8ed6ffac527"
+    }
+  ],
+  "entries": [
+    {
+      "path": "ddtrace/_trace/http_meta.py",
+      "line": 476,
+      "call": "core.dispatch",
+      "event_expression": "'set_http_meta_for_asm'",
+      "arguments": [
+        "(span, request_ip, raw_uri, route, method, request_headers, request_cookies, parsed_query, request_path_params, request_body, status_code, response_headers, response_cookies, peer_ip, headers_are_case_sensitive)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/propagation.py",
+      "line": 77,
+      "call": "core.dispatch",
+      "event_expression": "'http.activate_distributed_headers'",
+      "arguments": [
+        "(request_headers, context)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/propagation.py",
+      "line": 79,
+      "call": "dispatch",
+      "event_expression": "'distributed_context.activated'",
+      "arguments": [
+        "(context,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/subscribers/_base.py",
+      "line": 88,
+      "call": "core.dispatch",
+      "event_expression": "'inferred_proxy.start'",
+      "arguments": [
+        "(ctx, span_kwargs, event.use_active_context)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/subscribers/_base.py",
+      "line": 111,
+      "call": "core.dispatch",
+      "event_expression": "'inferred_proxy.finish'",
+      "arguments": [
+        "(ctx,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/subscribers/_base.py",
+      "line": 171,
+      "call": "core.dispatch",
+      "event_expression": "f'{SpanLifecycleEvents.SPAN_STARTING.value}.{ctx.identifier}'",
+      "arguments": [
+        "(ctx,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/subscribers/_base.py",
+      "line": 173,
+      "call": "core.dispatch",
+      "event_expression": "f'{SpanLifecycleEvents.SPAN_STARTED.value}.{ctx.identifier}'",
+      "arguments": [
+        "(ctx,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/subscribers/_base.py",
+      "line": 182,
+      "call": "core.dispatch",
+      "event_expression": "f'{SpanLifecycleEvents.SPAN_FINISHING.value}.{ctx.identifier}'",
+      "arguments": [
+        "(ctx,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1776,
+      "call": "core.on",
+      "event_expression": "'wsgi.request.prepare'",
+      "arguments": [
+        "_on_request_prepare"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1777,
+      "call": "core.on",
+      "event_expression": "'wsgi.request.prepared'",
+      "arguments": [
+        "_on_request_prepared"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1778,
+      "call": "core.on",
+      "event_expression": "'wsgi.app.success'",
+      "arguments": [
+        "_on_app_success"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1779,
+      "call": "core.on",
+      "event_expression": "'wsgi.app.exception'",
+      "arguments": [
+        "_on_app_exception"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1780,
+      "call": "core.on",
+      "event_expression": "'wsgi.request.complete'",
+      "arguments": [
+        "_on_request_complete",
+        "'traced_iterable'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1781,
+      "call": "core.on",
+      "event_expression": "'wsgi.response.prepared'",
+      "arguments": [
+        "_on_response_prepared"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1782,
+      "call": "core.on",
+      "event_expression": "'flask.start_response.pre'",
+      "arguments": [
+        "_on_start_response_pre"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1783,
+      "call": "core.on",
+      "event_expression": "'flask.request_call_modifier'",
+      "arguments": [
+        "_on_request_span_modifier"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1784,
+      "call": "core.on",
+      "event_expression": "'flask.request_call_modifier.post'",
+      "arguments": [
+        "_on_request_span_modifier_post"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1785,
+      "call": "core.on",
+      "event_expression": "'flask.render'",
+      "arguments": [
+        "_on_flask_render"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1786,
+      "call": "core.on",
+      "event_expression": "'context.started.wsgi.response'",
+      "arguments": [
+        "_maybe_start_http_response_span"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1787,
+      "call": "core.on",
+      "event_expression": "'context.started.flask._patched_request'",
+      "arguments": [
+        "_on_traced_request_context_started_flask"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1788,
+      "call": "core.on",
+      "event_expression": "'django.traced_get_response.pre'",
+      "arguments": [
+        "_on_traced_get_response_pre"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1789,
+      "call": "core.on",
+      "event_expression": "'django.finalize_response.pre'",
+      "arguments": [
+        "_on_django_finalize_response_pre"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1790,
+      "call": "core.on",
+      "event_expression": "'django.start_response'",
+      "arguments": [
+        "_on_django_start_response"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1791,
+      "call": "core.on",
+      "event_expression": "'django.func.wrapped'",
+      "arguments": [
+        "_on_django_func_wrapped"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1792,
+      "call": "core.on",
+      "event_expression": "'django.block_request_callback'",
+      "arguments": [
+        "_on_django_block_request"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1793,
+      "call": "core.on",
+      "event_expression": "'django.after_request_headers.post'",
+      "arguments": [
+        "_on_django_after_request_headers_post"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1794,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_api_call.exception'",
+      "arguments": [
+        "_on_botocore_patched_api_call_exception"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1795,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_api_call.success'",
+      "arguments": [
+        "_on_botocore_patched_api_call_success"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1796,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_kinesis_api_call.success'",
+      "arguments": [
+        "_on_botocore_patched_api_call_success"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1797,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_kinesis_api_call.exception'",
+      "arguments": [
+        "_on_botocore_patched_api_call_exception"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1798,
+      "call": "core.on",
+      "event_expression": "'botocore.prep_context_injection.post'",
+      "arguments": [
+        "_on_botocore_trace_context_injection_prepared"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1799,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_api_call.started'",
+      "arguments": [
+        "_on_botocore_patched_api_call_started"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1800,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_kinesis_api_call.started'",
+      "arguments": [
+        "_on_botocore_patched_api_call_started"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1801,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_kinesis_api_call.exception'",
+      "arguments": [
+        "_on_botocore_patched_api_call_exception"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1802,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_kinesis_api_call.success'",
+      "arguments": [
+        "_on_botocore_patched_api_call_success"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1803,
+      "call": "core.on",
+      "event_expression": "'botocore.kinesis.update_record'",
+      "arguments": [
+        "_on_botocore_kinesis_update_record"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1804,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_sqs_api_call.started'",
+      "arguments": [
+        "_on_botocore_patched_api_call_started"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1805,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_sqs_api_call.exception'",
+      "arguments": [
+        "_on_botocore_patched_api_call_exception"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1806,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_sqs_api_call.success'",
+      "arguments": [
+        "_on_botocore_patched_api_call_success"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1807,
+      "call": "core.on",
+      "event_expression": "'botocore.sqs_sns.update_messages'",
+      "arguments": [
+        "_on_botocore_update_messages"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1808,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_stepfunctions_api_call.started'",
+      "arguments": [
+        "_on_botocore_patched_api_call_started"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1809,
+      "call": "core.on",
+      "event_expression": "'botocore.patched_stepfunctions_api_call.exception'",
+      "arguments": [
+        "_on_botocore_patched_api_call_exception"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1810,
+      "call": "core.on",
+      "event_expression": "'botocore.stepfunctions.update_input'",
+      "arguments": [
+        "_on_botocore_patched_stepfunctions_update_input"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1811,
+      "call": "core.on",
+      "event_expression": "'botocore.eventbridge.update_messages'",
+      "arguments": [
+        "_on_botocore_update_messages"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1812,
+      "call": "core.on",
+      "event_expression": "'botocore.client_context.update_messages'",
+      "arguments": [
+        "_on_botocore_update_messages"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1813,
+      "call": "core.on",
+      "event_expression": "'botocore.sqs.ReceiveMessage.post'",
+      "arguments": [
+        "_on_botocore_sqs_recvmessage_post"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1814,
+      "call": "core.on",
+      "event_expression": "'botocore.kinesis.GetRecords.post'",
+      "arguments": [
+        "_on_botocore_kinesis_getrecords_post"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1815,
+      "call": "core.on",
+      "event_expression": "'redis.async_command.post'",
+      "arguments": [
+        "_on_redis_command_post"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1816,
+      "call": "core.on",
+      "event_expression": "'redis.command.post'",
+      "arguments": [
+        "_on_redis_command_post"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1817,
+      "call": "core.on",
+      "event_expression": "'redis.execute_pipeline'",
+      "arguments": [
+        "_on_redis_execute_pipeline"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1818,
+      "call": "core.on",
+      "event_expression": "'valkey.async_command.post'",
+      "arguments": [
+        "_on_valkey_command_post"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1819,
+      "call": "core.on",
+      "event_expression": "'valkey.command.post'",
+      "arguments": [
+        "_on_valkey_command_post"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1820,
+      "call": "core.on",
+      "event_expression": "'context.started.azure_cosmos.request'",
+      "arguments": [
+        "_on_azure_cosmos_request_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1821,
+      "call": "core.on",
+      "event_expression": "'azure.eventhubs.message_modifier'",
+      "arguments": [
+        "_on_azure_message_modifier"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1822,
+      "call": "core.on",
+      "event_expression": "'azure.durable_functions.trigger_call_modifier'",
+      "arguments": [
+        "_on_azure_functions_trigger_span_modifier"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1823,
+      "call": "core.on",
+      "event_expression": "'azure.functions.event_hubs_trigger_modifier'",
+      "arguments": [
+        "_on_azure_functions_message_trigger_span_modifier"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1824,
+      "call": "core.on",
+      "event_expression": "'azure.functions.request_call_modifier'",
+      "arguments": [
+        "_on_azure_functions_request_span_modifier"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1825,
+      "call": "core.on",
+      "event_expression": "'azure.functions.start_response'",
+      "arguments": [
+        "_on_azure_functions_start_response"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1826,
+      "call": "core.on",
+      "event_expression": "'azure.functions.trigger_call_modifier'",
+      "arguments": [
+        "_on_azure_functions_trigger_span_modifier"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1827,
+      "call": "core.on",
+      "event_expression": "'azure.functions.service_bus_trigger_modifier'",
+      "arguments": [
+        "_on_azure_functions_message_trigger_span_modifier"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1828,
+      "call": "core.on",
+      "event_expression": "'azure.servicebus.message_modifier'",
+      "arguments": [
+        "_on_azure_message_modifier"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1829,
+      "call": "core.on",
+      "event_expression": "'asgi.websocket.receive.message'",
+      "arguments": [
+        "_on_asgi_websocket_receive_message"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1830,
+      "call": "core.on",
+      "event_expression": "'asgi.websocket.send.message'",
+      "arguments": [
+        "_on_asgi_websocket_send_message"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1831,
+      "call": "core.on",
+      "event_expression": "'asgi.websocket.disconnect.message'",
+      "arguments": [
+        "_on_asgi_websocket_disconnect_message"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1832,
+      "call": "core.on",
+      "event_expression": "'asgi.websocket.close.message'",
+      "arguments": [
+        "_on_asgi_websocket_close_message"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1833,
+      "call": "core.on",
+      "event_expression": "'context.started.asgi.request'",
+      "arguments": [
+        "_on_asgi_request"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1834,
+      "call": "core.on",
+      "event_expression": "'context.started.google_cloud_pubsub.request'",
+      "arguments": [
+        "_on_pubsub_request_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1835,
+      "call": "core.on",
+      "event_expression": "'context.started.google_cloud_pubsub.send'",
+      "arguments": [
+        "_on_pubsub_send_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1836,
+      "call": "core.on",
+      "event_expression": "'google_cloud_pubsub.send.completed'",
+      "arguments": [
+        "_on_pubsub_send_complete"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1837,
+      "call": "core.on",
+      "event_expression": "'context.started.google_cloud_pubsub.receive'",
+      "arguments": [
+        "_on_pubsub_receive_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1840,
+      "call": "core.on",
+      "event_expression": "'web.request.start'",
+      "arguments": [
+        "_on_web_framework_start_request"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1841,
+      "call": "core.on",
+      "event_expression": "'web.request.finish'",
+      "arguments": [
+        "_on_web_framework_finish_request"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1842,
+      "call": "core.on",
+      "event_expression": "'web.request.final_tags'",
+      "arguments": [
+        "_on_web_request_final_tags"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1845,
+      "call": "core.on",
+      "event_expression": "'inferred_proxy.start'",
+      "arguments": [
+        "_on_inferred_proxy_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1846,
+      "call": "core.on",
+      "event_expression": "'inferred_proxy.finish'",
+      "arguments": [
+        "_on_inferred_proxy_finish"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1848,
+      "call": "core.on",
+      "event_expression": "'rq.worker.perform_job'",
+      "arguments": [
+        "_after_job_execution"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1849,
+      "call": "core.on",
+      "event_expression": "'rq.worker.after.perform.job'",
+      "arguments": [
+        "_on_end_of_traced_method_in_fork"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1850,
+      "call": "core.on",
+      "event_expression": "'rq.queue.enqueue_job'",
+      "arguments": [
+        "_propagate_context"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1851,
+      "call": "core.on",
+      "event_expression": "'mlflow.new.run'",
+      "arguments": [
+        "_on_mlflow_new_run"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1852,
+      "call": "core.on",
+      "event_expression": "'mlflow.end.run'",
+      "arguments": [
+        "_on_mlflow_end_run"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1853,
+      "call": "core.on",
+      "event_expression": "'mlflow.new.step'",
+      "arguments": [
+        "_on_mlflow_new_step"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1854,
+      "call": "core.on",
+      "event_expression": "'mlflow.end.step'",
+      "arguments": [
+        "_on_mlflow_end_step"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1855,
+      "call": "core.on",
+      "event_expression": "'mlflow.log'",
+      "arguments": [
+        "_on_mlflow_log"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1858,
+      "call": "core.on",
+      "event_expression": "'ray.serve.request.metadata.inject'",
+      "arguments": [
+        "_on_ray_serve_request_metadata_inject"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1859,
+      "call": "core.on",
+      "event_expression": "'ray.serve.grpc.context.inject'",
+      "arguments": [
+        "_on_ray_serve_grpc_context_inject"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1860,
+      "call": "core.on",
+      "event_expression": "'ray.serve.deployment.resource.set'",
+      "arguments": [
+        "_on_ray_serve_deployment_resource_set"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1862,
+      "call": "core.on",
+      "event_expression": "'context.started.ray.assign.request'",
+      "arguments": [
+        "_on_ray_assign_request"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1863,
+      "call": "core.on",
+      "event_expression": "'context.started.ray.deployment.remote'",
+      "arguments": [
+        "_on_ray_deployment_remote"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1864,
+      "call": "core.on",
+      "event_expression": "'context.started.ray.handle.request.with.rejection'",
+      "arguments": [
+        "_on_ray_handle_request_with_rejection_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1866,
+      "call": "core.on",
+      "event_expression": "'context.ended.ray.proxy.request'",
+      "arguments": [
+        "_on_proxy_request_end"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1867,
+      "call": "core.on",
+      "event_expression": "'context.ended.ray.handle.request.with.rejection'",
+      "arguments": [
+        "_on_ray_handle_request_with_rejection_end"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1969,
+      "call": "core.on",
+      "event_expression": "'context.ended.django.cache'",
+      "arguments": [
+        "_on_django_cache"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1970,
+      "call": "core.on",
+      "event_expression": "'context.ended.azure_cosmos.request'",
+      "arguments": [
+        "_on_azure_cosmos_request_finish"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 204,
+      "call": "core.dispatch",
+      "event_expression": "'inferred_proxy.start'",
+      "arguments": [
+        "(ctx, span_kwargs, call_trace)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 226,
+      "call": "core.dispatch",
+      "event_expression": "'inferred_proxy.finish'",
+      "arguments": [
+        "(ctx,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1925,
+      "call": "core.on",
+      "event_expression": "f'context.started.{context_name}'",
+      "arguments": [
+        "_start_span"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/_trace/trace_handlers.py",
+      "line": 1966,
+      "call": "core.on",
+      "event_expression": "f'context.ended.{name}'",
+      "arguments": [
+        "_finish_span"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 70,
+      "call": "core.on",
+      "event_expression": "'set_http_meta_for_asm'",
+      "arguments": [
+        "_on_set_http_meta_for_ai_guard"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 81,
+      "call": "core.on",
+      "event_expression": "'langchain.patch'",
+      "arguments": [
+        "partial(_langchain_patch, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 82,
+      "call": "core.on",
+      "event_expression": "'langchain.unpatch'",
+      "arguments": [
+        "_langchain_unpatch"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 84,
+      "call": "core.on",
+      "event_expression": "'langchain.chatmodel.generate.before'",
+      "arguments": [
+        "partial(_langchain_chatmodel_generate_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 85,
+      "call": "core.on",
+      "event_expression": "'langchain.chatmodel.agenerate.before'",
+      "arguments": [
+        "partial(_langchain_chatmodel_generate_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 86,
+      "call": "core.on",
+      "event_expression": "'langchain.chatmodel.stream.before'",
+      "arguments": [
+        "partial(_langchain_chatmodel_stream_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 88,
+      "call": "core.on",
+      "event_expression": "'langchain.llm.generate.before'",
+      "arguments": [
+        "partial(_langchain_llm_generate_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 89,
+      "call": "core.on",
+      "event_expression": "'langchain.llm.agenerate.before'",
+      "arguments": [
+        "partial(_langchain_llm_generate_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 90,
+      "call": "core.on",
+      "event_expression": "'langchain.llm.stream.before'",
+      "arguments": [
+        "partial(_langchain_llm_stream_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 97,
+      "call": "core.on",
+      "event_expression": "'langchain.chatmodel.generate.after'",
+      "arguments": [
+        "partial(_langchain_chatmodel_generate_after, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 98,
+      "call": "core.on",
+      "event_expression": "'langchain.chatmodel.agenerate.after'",
+      "arguments": [
+        "partial(_langchain_chatmodel_generate_after, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 99,
+      "call": "core.on",
+      "event_expression": "'langchain.llm.generate.after'",
+      "arguments": [
+        "partial(_langchain_llm_generate_after, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 100,
+      "call": "core.on",
+      "event_expression": "'langchain.llm.agenerate.after'",
+      "arguments": [
+        "partial(_langchain_llm_generate_after, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 108,
+      "call": "core.on",
+      "event_expression": "'langchain.chatmodel.stream.started'",
+      "arguments": [
+        "_langchain_stream_started"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 109,
+      "call": "core.on",
+      "event_expression": "'langchain.llm.stream.started'",
+      "arguments": [
+        "_langchain_stream_started"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 113,
+      "call": "core.on",
+      "event_expression": "'langchain.chatmodel.generate.finally'",
+      "arguments": [
+        "_langchain_generate_finally"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 114,
+      "call": "core.on",
+      "event_expression": "'langchain.chatmodel.agenerate.finally'",
+      "arguments": [
+        "_langchain_generate_finally"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 115,
+      "call": "core.on",
+      "event_expression": "'langchain.llm.generate.finally'",
+      "arguments": [
+        "_langchain_generate_finally"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 116,
+      "call": "core.on",
+      "event_expression": "'langchain.llm.agenerate.finally'",
+      "arguments": [
+        "_langchain_generate_finally"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 117,
+      "call": "core.on",
+      "event_expression": "'langchain.chatmodel.stream.finally'",
+      "arguments": [
+        "_langchain_stream_finally"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 118,
+      "call": "core.on",
+      "event_expression": "'langchain.llm.stream.finally'",
+      "arguments": [
+        "_langchain_stream_finally"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 128,
+      "call": "core.on",
+      "event_expression": "'openai.chat.completions.create.before'",
+      "arguments": [
+        "partial(_openai_chat_completion_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 129,
+      "call": "core.on",
+      "event_expression": "'openai.chat.completions.create.after'",
+      "arguments": [
+        "partial(_openai_chat_completion_after, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 130,
+      "call": "core.on",
+      "event_expression": "'openai.responses.create.before'",
+      "arguments": [
+        "partial(_openai_response_create_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 131,
+      "call": "core.on",
+      "event_expression": "'openai.responses.create.after'",
+      "arguments": [
+        "partial(_openai_response_create_after, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 132,
+      "call": "core.on",
+      "event_expression": "'openai.patch'",
+      "arguments": [
+        "partial(_install_openai_wrappers, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 133,
+      "call": "core.on",
+      "event_expression": "'openai.unpatch'",
+      "arguments": [
+        "_uninstall_openai_wrappers"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 141,
+      "call": "core.on",
+      "event_expression": "'openai_agents.mcp.invoke_tool.before'",
+      "arguments": [
+        "partial(_openai_agents_mcp_invoke_tool_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 142,
+      "call": "core.on",
+      "event_expression": "'openai_agents.mcp.call_tool.before'",
+      "arguments": [
+        "partial(_openai_agents_mcp_call_tool_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 416,
+      "call": "core.on",
+      "event_expression": "'anthropic.messages.create.before'",
+      "arguments": [
+        "partial(_anthropic_messages_create_before, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 417,
+      "call": "core.on",
+      "event_expression": "'anthropic.messages.create.after'",
+      "arguments": [
+        "partial(_anthropic_messages_create_after, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 418,
+      "call": "core.on",
+      "event_expression": "'anthropic.patch'",
+      "arguments": [
+        "partial(_install_anthropic_wrappers, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 419,
+      "call": "core.on",
+      "event_expression": "'anthropic.unpatch'",
+      "arguments": [
+        "_uninstall_anthropic_wrappers"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 420,
+      "call": "core.on",
+      "event_expression": "'anthropic.patch'",
+      "arguments": [
+        "partial(install_anthropic_mcp, client)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/aiguard/_listener.py",
+      "line": 421,
+      "call": "core.on",
+      "event_expression": "'anthropic.unpatch'",
+      "arguments": [
+        "uninstall_anthropic_mcp"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 199,
+      "call": "core.dispatch",
+      "event_expression": "'flask.blocked_request_callable'",
+      "arguments": [
+        "(span,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 223,
+      "call": "core.on",
+      "event_expression": "'flask.block.request.content'",
+      "arguments": [
+        "callback",
+        "'block_requested'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 267,
+      "call": "core.on",
+      "event_expression": "'flask.request_call_modifier'",
+      "arguments": [
+        "_on_request_span_modifier",
+        "'request_body'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 268,
+      "call": "core.on",
+      "event_expression": "'flask.blocked_request_callable'",
+      "arguments": [
+        "_on_flask_blocked_request"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 269,
+      "call": "core.on",
+      "event_expression": "'flask.start_response.blocked'",
+      "arguments": [
+        "_on_start_response_blocked"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 270,
+      "call": "core.on",
+      "event_expression": "'wsgi.block.started'",
+      "arguments": [
+        "_wsgi_make_block_content",
+        "'status_headers_content'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 272,
+      "call": "core.on",
+      "event_expression": "'flask.finalize_request.post'",
+      "arguments": [
+        "_set_headers_and_response"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 273,
+      "call": "core.on",
+      "event_expression": "'flask.wrapped_view'",
+      "arguments": [
+        "_on_wrapped_view",
+        "'callbacks'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 274,
+      "call": "core.on",
+      "event_expression": "'flask._patched_request'",
+      "arguments": [
+        "_on_pre_tracedrequest"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 275,
+      "call": "core.on",
+      "event_expression": "'wsgi.block_decided'",
+      "arguments": [
+        "_on_block_decided"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 276,
+      "call": "core.on",
+      "event_expression": "'flask.start_response'",
+      "arguments": [
+        "_call_waf_first"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/flask/__init__.py",
+      "line": 278,
+      "call": "core.on",
+      "event_expression": "'context.ended.wsgi.__call__'",
+      "arguments": [
+        "_on_context_ended"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/openai/handlers.py",
+      "line": 24,
+      "call": "core.on",
+      "event_expression": "'openai.chat.completions.create.before'",
+      "arguments": [
+        "_on_openai_llm_call"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/openai/handlers.py",
+      "line": 25,
+      "call": "core.on",
+      "event_expression": "'openai.responses.create.before'",
+      "arguments": [
+        "_on_openai_llm_call"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_contrib/openai/handlers.py",
+      "line": 26,
+      "call": "core.on",
+      "event_expression": "'openai.completions.create.before'",
+      "arguments": [
+        "_on_openai_llm_call"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 33,
+      "call": "core.on",
+      "event_expression": "'sql.patch'",
+      "arguments": [
+        "_on_sql_patch"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 34,
+      "call": "core.on",
+      "event_expression": "'django.patch'",
+      "arguments": [
+        "_on_django_patch"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 35,
+      "call": "core.on",
+      "event_expression": "'flask.patch'",
+      "arguments": [
+        "_on_flask_patch"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 36,
+      "call": "core.on",
+      "event_expression": "'fastapi.patch'",
+      "arguments": [
+        "_on_iast_fastapi_patch"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 37,
+      "call": "core.on",
+      "event_expression": "'langchain.patch'",
+      "arguments": [
+        "_on_langchain_patch"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 38,
+      "call": "core.on",
+      "event_expression": "'langchain.unpatch'",
+      "arguments": [
+        "_on_langchain_unpatch"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 50,
+      "call": "core.on",
+      "event_expression": "'grpc.client.response.message'",
+      "arguments": [
+        "_on_grpc_response"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 51,
+      "call": "core.on",
+      "event_expression": "'grpc.server.response.message'",
+      "arguments": [
+        "_on_grpc_server_response"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 53,
+      "call": "core.on",
+      "event_expression": "'django.wsgi_environ'",
+      "arguments": [
+        "_on_wsgi_environ",
+        "'wrapped_result'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 54,
+      "call": "core.on",
+      "event_expression": "'django.finalize_response.pre'",
+      "arguments": [
+        "_on_django_finalize_response_pre"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 55,
+      "call": "core.on",
+      "event_expression": "'django.func.wrapped'",
+      "arguments": [
+        "_on_django_func_wrapped"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 66,
+      "call": "core.on",
+      "event_expression": "'django.technical_500_response'",
+      "arguments": [
+        "_on_django_technical_500_response"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 68,
+      "call": "core.on",
+      "event_expression": "'flask.request_init'",
+      "arguments": [
+        "_on_request_init"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 69,
+      "call": "core.on",
+      "event_expression": "'flask.set_request_tags'",
+      "arguments": [
+        "_on_set_request_tags_iast"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 70,
+      "call": "core.on",
+      "event_expression": "'flask.wrapped_view'",
+      "arguments": [
+        "_iast_on_wrapped_view",
+        "'check_kwargs'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 71,
+      "call": "core.on",
+      "event_expression": "'flask._patched_request'",
+      "arguments": [
+        "_on_pre_tracedrequest_iast"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 72,
+      "call": "core.on",
+      "event_expression": "'asgi.finalize_response'",
+      "arguments": [
+        "_on_asgi_finalize_response"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 73,
+      "call": "core.on",
+      "event_expression": "'flask.finalize_request.post'",
+      "arguments": [
+        "_on_flask_finalize_request_post"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 74,
+      "call": "core.on",
+      "event_expression": "'werkzeug.render_debugger_html'",
+      "arguments": [
+        "_on_werkzeug_render_debugger_html"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 75,
+      "call": "core.on",
+      "event_expression": "'aiohttp.request.response'",
+      "arguments": [
+        "_on_aiohttp_response"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 77,
+      "call": "core.on",
+      "event_expression": "'starlette.route.handle'",
+      "arguments": [
+        "_iast_instrument_starlette_scope"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 78,
+      "call": "core.on",
+      "event_expression": "'aiohttp.request.start'",
+      "arguments": [
+        "_on_aiohttp_request_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 80,
+      "call": "core.on",
+      "event_expression": "'context.ended.wsgi.__call__'",
+      "arguments": [
+        "_iast_context_end"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 81,
+      "call": "core.on",
+      "event_expression": "'context.ended.asgi.__call__'",
+      "arguments": [
+        "_iast_context_end"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 84,
+      "call": "core.on",
+      "event_expression": "'db_query_check'",
+      "arguments": [
+        "_on_report_sqli"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/appsec/_iast/_listener.py",
+      "line": 65,
+      "call": "core.on",
+      "event_expression": "f'context.started.{event}'",
+      "arguments": [
+        "_on_django_middleware"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/dbapi.py",
+      "line": 125,
+      "call": "core.dispatch",
+      "event_expression": "'db_query_check'",
+      "arguments": [
+        "(args, kwargs, self._self_config.integration_name, method)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/dbapi.py",
+      "line": 150,
+      "call": "core.dispatch_event",
+      "event_expression": "DbQueryEvent(query=query, span_name_prefix=self._self_dbapi_span_name_prefix, get_encoding=self._dbapi_query_encoding)",
+      "arguments": [],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/dbapi.py",
+      "line": 177,
+      "call": "core.dispatch_event",
+      "event_expression": "DbQueryEvent(query=query, span_name_prefix=self._self_dbapi_span_name_prefix, get_encoding=self._dbapi_query_encoding)",
+      "arguments": [],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/dbapi.py",
+      "line": 130,
+      "call": "core.dispatch_with_results",
+      "event_expression": "f'{self._self_config.integration_name}.execute'",
+      "arguments": [
+        "(self._self_config, s, args, kwargs)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/dbapi_async.py",
+      "line": 80,
+      "call": "core.dispatch",
+      "event_expression": "'db_query_check'",
+      "arguments": [
+        "(args, kwargs, self._self_config.integration_name, method)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/dbapi_async.py",
+      "line": 101,
+      "call": "core.dispatch_event",
+      "event_expression": "DbQueryEvent(query=query, span_name_prefix=self._self_dbapi_span_name_prefix, get_encoding=self._dbapi_query_encoding)",
+      "arguments": [],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/dbapi_async.py",
+      "line": 128,
+      "call": "core.dispatch_event",
+      "event_expression": "DbQueryEvent(query=query, span_name_prefix=self._self_dbapi_span_name_prefix, get_encoding=self._dbapi_query_encoding)",
+      "arguments": [],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/dbapi_async.py",
+      "line": 85,
+      "call": "core.dispatch_with_results",
+      "event_expression": "f'{self._self_config.integration_name}.execute'",
+      "arguments": [
+        "(self._self_config, s, args, kwargs)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 180,
+      "call": "core.dispatch",
+      "event_expression": "'flask.patch'",
+      "arguments": [
+        "(flask_version,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 495,
+      "call": "core.dispatch",
+      "event_expression": "'werkzeug.render_debugger_html'",
+      "arguments": [
+        "(res,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 577,
+      "call": "core.dispatch",
+      "event_expression": "'flask.render'",
+      "arguments": [
+        "(template, config.flask)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 121,
+      "call": "core.dispatch",
+      "event_expression": "'flask.start_response.pre'",
+      "arguments": [
+        "(flask.request, ctx, config.flask, status_code, headers)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 168,
+      "call": "core.dispatch",
+      "event_expression": "'flask.request_call_modifier.post'",
+      "arguments": [
+        "(ctx, config.flask, request, req_body)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 489,
+      "call": "core.dispatch",
+      "event_expression": "'flask.finalize_request.post'",
+      "arguments": [
+        "(rv.response, rv.headers)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 534,
+      "call": "core.dispatch",
+      "event_expression": "'service_entrypoint.patch'",
+      "arguments": [
+        "(unwrap(func),)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 635,
+      "call": "core.context_with_data",
+      "event_expression": "'flask.jsonify'",
+      "arguments": [],
+      "keywords": {
+        "span_name": "'flask.jsonify'",
+        "flask_config": "config.flask",
+        "tags": "{COMPONENT: config.flask.integration_name}"
+      },
+      "generated_events": [
+        "context.started.flask.jsonify",
+        "context.ended.flask.jsonify"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 123,
+      "call": "core.dispatch",
+      "event_expression": "'flask.start_response'",
+      "arguments": [
+        "('Flask',)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 153,
+      "call": "core.dispatch_with_results",
+      "event_expression": "'flask.request_call_modifier'",
+      "arguments": [
+        "(ctx, config.flask, request, environ, _HAS_JSON_MIXIN, FLASK_VERSION, flask_version_str, BadRequest)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 507,
+      "call": "core.dispatch",
+      "event_expression": "'service_entrypoint.patch'",
+      "arguments": [
+        "(unwrap(view_func),)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 552,
+      "call": "core.context_with_data",
+      "event_expression": "'flask.render_template'",
+      "arguments": [],
+      "keywords": {
+        "span_name": "name",
+        "flask_config": "config.flask",
+        "tags": "{COMPONENT: config.flask.integration_name}",
+        "span_type": "SpanTypes.TEMPLATE",
+        "integration_config": "config.flask"
+      },
+      "generated_events": [
+        "context.started.flask.render_template",
+        "context.ended.flask.render_template"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 599,
+      "call": "core.context_with_data",
+      "event_expression": "'flask._patched_request'",
+      "arguments": [],
+      "keywords": {
+        "span_name": "'.'.join(('flask', name))",
+        "service": "trace_utils.int_service(None, config.flask)",
+        "flask_config": "config.flask",
+        "flask_request": "flask.request",
+        "ignored_exception_type": "NotFound",
+        "tags": "{COMPONENT: config.flask.integration_name}",
+        "integration_config": "config.flask"
+      },
+      "generated_events": [
+        "context.started.flask._patched_request",
+        "context.ended.flask._patched_request"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 611,
+      "call": "core.dispatch",
+      "event_expression": "'flask._patched_request'",
+      "arguments": [
+        "(ctx,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 137,
+      "call": "core.dispatch",
+      "event_expression": "'flask.start_response.blocked'",
+      "arguments": [
+        "(ctx, config.flask, response_headers, block_config.status_code)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/patch.py",
+      "line": 126,
+      "call": "core.dispatch_with_results",
+      "event_expression": "'flask.block.request.content'",
+      "arguments": [
+        "()"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/wrappers.py",
+      "line": 27,
+      "call": "core.context_with_data",
+      "event_expression": "'flask.call'",
+      "arguments": [],
+      "keywords": {
+        "span_name": "name",
+        "resource": "resource",
+        "service": "trace_utils.int_service(None, config.flask)",
+        "span_type": "span_type",
+        "tags": "tags",
+        "integration_config": "config.flask"
+      },
+      "generated_events": [
+        "context.started.flask.call",
+        "context.ended.flask.call"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/flask/wrappers.py",
+      "line": 39,
+      "call": "core.dispatch_with_results",
+      "event_expression": "'flask.wrapped_view'",
+      "arguments": [
+        "(kwargs,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/kafka/patch.py",
+      "line": 354,
+      "call": "core.dispatch",
+      "event_expression": "'kafka.commit.start'",
+      "arguments": [
+        "(instance, args, kwargs)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/kafka/patch.py",
+      "line": 227,
+      "call": "core.context_with_event",
+      "event_expression": "event",
+      "arguments": [],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/kafka/patch.py",
+      "line": 231,
+      "call": "core.dispatch",
+      "event_expression": "'kafka.produce.start'",
+      "arguments": [
+        "(instance, args, kwargs, isinstance(instance, _SerializingProducer), span)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/kafka/patch.py",
+      "line": 301,
+      "call": "core.context_with_event",
+      "event_expression": "event",
+      "arguments": [],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/kafka/patch.py",
+      "line": 313,
+      "call": "core.dispatch",
+      "event_expression": "'kafka.consume.start'",
+      "arguments": [
+        "(instance, message, span)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/_realtime.py",
+      "line": 71,
+      "call": "core.dispatch_event",
+      "event_expression": "event",
+      "arguments": [],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/patch.py",
+      "line": 159,
+      "call": "core.dispatch",
+      "event_expression": "'openai.patch'",
+      "arguments": [
+        "tuple()"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/patch.py",
+      "line": 174,
+      "call": "core.dispatch",
+      "event_expression": "'openai.unpatch'",
+      "arguments": [
+        "tuple()"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/patch.py",
+      "line": 312,
+      "call": "core.dispatch",
+      "event_expression": "f'{event}.before'",
+      "arguments": [
+        "(kwargs,)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/patch.py",
+      "line": 315,
+      "call": "core.dispatch",
+      "event_expression": "f'{event}.after'",
+      "arguments": [
+        "(kwargs, resp)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/patch.py",
+      "line": 288,
+      "call": "core.dispatch",
+      "event_expression": "f'{event}.before'",
+      "arguments": [
+        "(kwargs,)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/patch.py",
+      "line": 467,
+      "call": "core.dispatch",
+      "event_expression": "f'{event}.before'",
+      "arguments": [
+        "(kwargs,)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/patch.py",
+      "line": 510,
+      "call": "core.dispatch",
+      "event_expression": "f'{event}.after'",
+      "arguments": [
+        "(kwargs, resp)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/patch.py",
+      "line": 500,
+      "call": "core.dispatch",
+      "event_expression": "f'{event}.before'",
+      "arguments": [
+        "(kwargs,)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/openai/utils.py",
+      "line": 65,
+      "call": "core.context_with_event",
+      "event_expression": "event",
+      "arguments": [],
+      "keywords": {
+        "dispatch_end_event": "False"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/psycopg/async_connection.py",
+      "line": 51,
+      "call": "core.context_with_data",
+      "event_expression": "'psycopg.patched_connect'",
+      "arguments": [],
+      "keywords": {
+        "span_name": "f'{connect_func.__module__}.{connect_func.__name__}'",
+        "service": "ext_service(pin, pin._config)",
+        "span_type": "SpanTypes.SQL",
+        "pin": "pin",
+        "tags": "{SPAN_KIND: SpanKind.CLIENT, COMPONENT: pin._config.integration_name, db.SYSTEM: pin._config.dbms_name}",
+        "measured": "True",
+        "integration_config": "config.psycopg"
+      },
+      "generated_events": [
+        "context.started.psycopg.patched_connect",
+        "context.ended.psycopg.patched_connect"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/psycopg/connection.py",
+      "line": 107,
+      "call": "core.context_with_data",
+      "event_expression": "'psycopg.patched_connect'",
+      "arguments": [],
+      "keywords": {
+        "span_name": "f'{connect_func.__module__}.{connect_func.__name__}'",
+        "service": "ext_service(pin, pin._config)",
+        "span_type": "SpanTypes.SQL",
+        "pin": "pin",
+        "tags": "{SPAN_KIND: SpanKind.CLIENT, COMPONENT: pin._config.integration_name, db.SYSTEM: pin._config.dbms_name}",
+        "measured": "True",
+        "integration_config": "config.psycopg"
+      },
+      "generated_events": [
+        "context.started.psycopg.patched_connect",
+        "context.ended.psycopg.patched_connect"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis/patch.py",
+      "line": 122,
+      "call": "core.dispatch",
+      "event_expression": "'redis.command.post'",
+      "arguments": [
+        "(ctx, rowcount)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis_utils.py",
+      "line": 78,
+      "call": "core.dispatch",
+      "event_expression": "'redis.async_command.post'",
+      "arguments": [
+        "(ctx, rowcount)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis_utils.py",
+      "line": 156,
+      "call": "core.context_with_data",
+      "event_expression": "'redis.execute_pipeline'",
+      "arguments": [],
+      "keywords": {
+        "span_name": "schematize_cache_operation(redisx.CMD, cache_provider=redisx.APP)",
+        "resource": "resource",
+        "service": "trace_utils.ext_service(None, config_integration)",
+        "span_type": "SpanTypes.REDIS",
+        "measured": "True",
+        "tags": "_build_tags(cmd_string, instance, config_integration.integration_name)",
+        "integration_config": "config_integration"
+      },
+      "generated_events": [
+        "context.started.redis.execute_pipeline",
+        "context.ended.redis.execute_pipeline"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis_utils.py",
+      "line": 166,
+      "call": "core.dispatch",
+      "event_expression": "'redis.execute_pipeline'",
+      "arguments": [
+        "(ctx, config_integration, None, instance, cmd_string)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis_utils.py",
+      "line": 173,
+      "call": "core.context_with_data",
+      "event_expression": "'redis.command'",
+      "arguments": [],
+      "keywords": {
+        "span_name": "schematize_cache_operation(redisx.CMD, cache_provider=redisx.APP)",
+        "service": "trace_utils.ext_service(None, config_integration)",
+        "span_type": "SpanTypes.REDIS",
+        "resource": "query.split(' ')[0] if config_integration.resource_only_command else query",
+        "measured": "True",
+        "tags": "_build_tags(query, instance, config_integration.integration_name)",
+        "integration_config": "config_integration"
+      },
+      "generated_events": [
+        "context.started.redis.command",
+        "context.ended.redis.command"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/redis_utils.py",
+      "line": 183,
+      "call": "core.dispatch",
+      "event_expression": "'redis.execute_pipeline'",
+      "arguments": [
+        "(ctx, config_integration, args, instance, query)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/trace_utils.py",
+      "line": 91,
+      "call": "core.dispatch",
+      "event_expression": "WebFrameworkEvents.WEB_REQUEST_STARTING.value",
+      "arguments": [
+        "(environ.get('REQUEST_METHOD'), path)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/trace_utils.py",
+      "line": 104,
+      "call": "core.dispatch",
+      "event_expression": "WebFrameworkEvents.WEB_REQUEST_STARTING.value",
+      "arguments": [
+        "(scope.get('method'), path)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/flask/patch.py",
+      "line": 46,
+      "call": "core.context_with_data",
+      "event_expression": "'v2.flask.request'",
+      "arguments": [],
+      "keywords": {
+        "span": "native"
+      },
+      "generated_events": [
+        "context.started.v2.flask.request",
+        "context.ended.v2.flask.request"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/flask/patch.py",
+      "line": 107,
+      "call": "core.dispatch",
+      "event_expression": "'flask.patch'",
+      "arguments": [
+        "(tuple((int(part) for part in get_version().split('.')[:3])),)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/flask/patch.py",
+      "line": 52,
+      "call": "core.dispatch",
+      "event_expression": "'v2.web.request.start'",
+      "arguments": [
+        "(native,)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/flask/patch.py",
+      "line": 55,
+      "call": "core.dispatch",
+      "event_expression": "'flask.set_request_tags'",
+      "arguments": [
+        "(request, native, config.flask)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/flask/patch.py",
+      "line": 70,
+      "call": "core.dispatch",
+      "event_expression": "'v2.web.request.waf'",
+      "arguments": [
+        "()"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/kafka/patch.py",
+      "line": 67,
+      "call": "core.dispatch",
+      "event_expression": "'kafka.commit.start'",
+      "arguments": [
+        "(_consumer(instance), args, kwargs)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/kafka/patch.py",
+      "line": 50,
+      "call": "core.context_with_data",
+      "event_expression": "'v2.kafka.produce'",
+      "arguments": [],
+      "keywords": {
+        "kafka_topic": "topic"
+      },
+      "generated_events": [
+        "context.started.v2.kafka.produce",
+        "context.ended.v2.kafka.produce"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/kafka/patch.py",
+      "line": 51,
+      "call": "core.dispatch",
+      "event_expression": "'kafka.produce.start'",
+      "arguments": [
+        "(instance, args, kwargs, False, span)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/kafka/patch.py",
+      "line": 61,
+      "call": "core.context_with_data",
+      "event_expression": "'v2.kafka.consume'",
+      "arguments": [],
+      "keywords": {
+        "kafka_topic": "message.topic()"
+      },
+      "generated_events": [
+        "context.started.v2.kafka.consume",
+        "context.ended.v2.kafka.consume"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/kafka/patch.py",
+      "line": 62,
+      "call": "core.dispatch",
+      "event_expression": "'kafka.consume.start'",
+      "arguments": [
+        "(_consumer(instance), message, span)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/openai/patch.py",
+      "line": 40,
+      "call": "core.dispatch",
+      "event_expression": "event + '.before'",
+      "arguments": [
+        "(kwargs,)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/openai/patch.py",
+      "line": 81,
+      "call": "core.dispatch",
+      "event_expression": "'v2.openai.request.started'",
+      "arguments": [
+        "(span, instance, kwargs, operation)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/openai/patch.py",
+      "line": 91,
+      "call": "core.dispatch",
+      "event_expression": "event + '.after'",
+      "arguments": [
+        "(kwargs, response)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/openai/patch.py",
+      "line": 102,
+      "call": "core.dispatch",
+      "event_expression": "event + '.after'",
+      "arguments": [
+        "(kwargs, response)"
+      ],
+      "keywords": {
+        "allow_raise": "True"
+      }
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/openai/patch.py",
+      "line": 95,
+      "call": "core.dispatch",
+      "event_expression": "'v2.openai.request.finished'",
+      "arguments": [
+        "(span, args, kwargs, response, operation)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/openai/patch.py",
+      "line": 106,
+      "call": "core.dispatch",
+      "event_expression": "'v2.openai.request.finished'",
+      "arguments": [
+        "(span, args, kwargs, response, operation)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/psycopg/patch.py",
+      "line": 69,
+      "call": "core.dispatch",
+      "event_expression": "'sql.patch'",
+      "arguments": [
+        "()"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/v2/psycopg/patch.py",
+      "line": 49,
+      "call": "core.dispatch",
+      "event_expression": "'db_query_check'",
+      "arguments": [
+        "(call_args, call_kwargs, 'psycopg', execute)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 412,
+      "call": "core.dispatch",
+      "event_expression": "'wsgi.request.prepared'",
+      "arguments": [
+        "(self, req_span, url, request_headers, environ)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 415,
+      "call": "core.dispatch",
+      "event_expression": "'wsgi.response.prepared'",
+      "arguments": [
+        "(resp_span, response)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 112,
+      "call": "core.context_with_data",
+      "event_expression": "'wsgi.__call__'",
+      "arguments": [],
+      "keywords": {
+        "remote_addr": "environ.get('REMOTE_ADDR')",
+        "headers": "headers",
+        "headers_case_sensitive": "True",
+        "service": "trace_utils.int_service(None, self._config)",
+        "span_type": "SpanTypes.WEB",
+        "span_name": "self._request_call_name if hasattr(self, '_request_call_name') else self._request_span_name",
+        "middleware_config": "self._config",
+        "integration_config": "self._config",
+        "distributed_headers": "environ",
+        "environ": "environ",
+        "middleware": "self",
+        "span_key": "'req_span'",
+        "activate_distributed_headers": "True"
+      },
+      "generated_events": [
+        "context.started.wsgi.__call__",
+        "context.ended.wsgi.__call__"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 146,
+      "call": "core.dispatch",
+      "event_expression": "'wsgi.block_decided'",
+      "arguments": [
+        "(blocked_view,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 211,
+      "call": "core.context_with_data",
+      "event_expression": "'wsgi.response'",
+      "arguments": [],
+      "keywords": {
+        "middleware": "self",
+        "request_span": "request_span",
+        "parent_call": "app_span",
+        "status": "status",
+        "environ": "environ",
+        "span_type": "SpanTypes.WEB",
+        "service": "trace_utils.int_service(None, self._config)",
+        "start_span": "False",
+        "tags": "{COMPONENT: self._config.integration_name, SPAN_KIND: SpanKind.SERVER}"
+      },
+      "generated_events": [
+        "context.started.wsgi.response",
+        "context.ended.wsgi.response"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 391,
+      "call": "core.context_with_data",
+      "event_expression": "'wsgi.response'",
+      "arguments": [],
+      "keywords": {
+        "middleware": "self",
+        "request_span": "request_span",
+        "parent_call": "app_span",
+        "status": "status",
+        "environ": "environ",
+        "span_type": "SpanTypes.WEB",
+        "span_name": "'wsgi.start_response'",
+        "service": "trace_utils.int_service(None, self._config)",
+        "start_span": "True",
+        "tags": "{COMPONENT: self._config.integration_name, SPAN_KIND: SpanKind.SERVER}",
+        "integration_config": "self._config"
+      },
+      "generated_events": [
+        "context.started.wsgi.response",
+        "context.ended.wsgi.response"
+      ]
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 150,
+      "call": "core.dispatch",
+      "event_expression": "'wsgi.request.prepare'",
+      "arguments": [
+        "(ctx, start_response)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 189,
+      "call": "core.dispatch_with_results",
+      "event_expression": "'wsgi.request.complete'",
+      "arguments": [
+        "(ctx, closing_iterable, self.app_is_iterator)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 131,
+      "call": "core.dispatch_with_results",
+      "event_expression": "'wsgi.block.started'",
+      "arguments": [
+        "(ctx, construct_url)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 187,
+      "call": "core.dispatch",
+      "event_expression": "'wsgi.app.success'",
+      "arguments": [
+        "(ctx, closing_iterable)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 197,
+      "call": "core.dispatch",
+      "event_expression": "'wsgi.app.success'",
+      "arguments": [
+        "(ctx, closing_iterable)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 158,
+      "call": "core.dispatch",
+      "event_expression": "'wsgi.app.exception'",
+      "arguments": [
+        "(ctx,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 177,
+      "call": "core.dispatch",
+      "event_expression": "'wsgi.app.exception'",
+      "arguments": [
+        "(ctx,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 179,
+      "call": "core.dispatch",
+      "event_expression": "'wsgi.app.exception'",
+      "arguments": [
+        "(ctx,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/contrib/internal/wsgi/wsgi.py",
+      "line": 183,
+      "call": "core.dispatch_with_results",
+      "event_expression": "'wsgi.block.started'",
+      "arguments": [
+        "(ctx, construct_url)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/internal/core/__init__.py",
+      "line": 269,
+      "call": "dispatch",
+      "event_expression": "'context.ended.' + self.identifier",
+      "arguments": [
+        "(self, (exc_type, exc_value, traceback))"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/internal/core/__init__.py",
+      "line": 194,
+      "call": "dispatch",
+      "event_expression": "'context.started.' + self.identifier",
+      "arguments": [
+        "(self,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/internal/core/__init__.py",
+      "line": 235,
+      "call": "dispatch",
+      "event_expression": "'context.ended.' + self.identifier",
+      "arguments": [
+        "(self, (exc_type, exc_value, traceback))"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/internal/core/span_lifecycle.py",
+      "line": 34,
+      "call": "core.on",
+      "event_expression": "event_name",
+      "arguments": [
+        "handler"
+      ],
+      "keywords": {
+        "name": "f'{cls.__name__}.{phase.name}'"
+      }
+    },
+    {
+      "path": "ddtrace/internal/core/span_lifecycle.py",
+      "line": 39,
+      "call": "core.reset_listeners",
+      "event_expression": "event_name",
+      "arguments": [
+        "handler"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/internal/datastreams/kafka.py",
+      "line": 193,
+      "call": "core.on",
+      "event_expression": "'kafka.produce.start'",
+      "arguments": [
+        "dsm_kafka_message_produce"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/internal/datastreams/kafka.py",
+      "line": 194,
+      "call": "core.on",
+      "event_expression": "'kafka.consume.start'",
+      "arguments": [
+        "dsm_kafka_message_consume"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/internal/datastreams/kafka.py",
+      "line": 195,
+      "call": "core.on",
+      "event_expression": "'kafka.commit.start'",
+      "arguments": [
+        "dsm_kafka_message_commit"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_contrib/openai/__init__.py",
+      "line": 40,
+      "call": "core.dispatch",
+      "event_expression": "'v2.llmobs.span.start'",
+      "arguments": [
+        "(span,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_contrib/openai/__init__.py",
+      "line": 71,
+      "call": "core.on",
+      "event_expression": "OpenAIRealtimeSessionEvent.event_name",
+      "arguments": [
+        "_on_realtime_session"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_contrib/openai/__init__.py",
+      "line": 72,
+      "call": "core.on",
+      "event_expression": "'v2.openai.request.started'",
+      "arguments": [
+        "_on_v2_started"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_contrib/openai/__init__.py",
+      "line": 73,
+      "call": "core.on",
+      "event_expression": "'v2.openai.request.finished'",
+      "arguments": [
+        "_on_v2_finished"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_contrib/openai/__init__.py",
+      "line": 78,
+      "call": "core.reset_listeners",
+      "event_expression": "OpenAIRealtimeSessionEvent.event_name",
+      "arguments": [
+        "_on_realtime_session"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_contrib/openai/__init__.py",
+      "line": 79,
+      "call": "core.reset_listeners",
+      "event_expression": "'v2.openai.request.started'",
+      "arguments": [
+        "_on_v2_started"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_integrations/utils.py",
+      "line": 738,
+      "call": "core.dispatch",
+      "event_expression": "DISPATCH_ON_TOOL_CALL_OUTPUT_USED",
+      "arguments": [
+        "(tool_call_id, span)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_integrations/utils.py",
+      "line": 860,
+      "call": "core.dispatch",
+      "event_expression": "DISPATCH_ON_LLM_TOOL_CHOICE",
+      "arguments": [
+        "(tool_id, tool_name, tool_args_str, {'trace_id': format_trace_id(llm_span.trace_id), 'span_id': str(llm_span.span_id)}, get_tool_version_from_llm_span(llm_span, tool_name))"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_integrations/utils.py",
+      "line": 952,
+      "call": "core.dispatch",
+      "event_expression": "DISPATCH_ON_TOOL_CALL_OUTPUT_USED",
+      "arguments": [
+        "(tool_name + tool_input, span)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_integrations/utils.py",
+      "line": 954,
+      "call": "core.dispatch",
+      "event_expression": "DISPATCH_ON_LLM_TOOL_CHOICE",
+      "arguments": [
+        "(tool_name + tool_input, tool_name, tool_input, {'trace_id': format_trace_id(span.trace_id), 'span_id': str(span.span_id)}, get_tool_version_from_llm_span(span, tool_name))"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1097,
+      "call": "core.reset_listeners",
+      "event_expression": "'aws_sdk_bedrock_runtime.bidirectional_stream'",
+      "arguments": [
+        "self._on_bidirectional_stream"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1100,
+      "call": "core.reset_listeners",
+      "event_expression": "'trace.span_start'",
+      "arguments": [
+        "self._on_span_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1101,
+      "call": "core.reset_listeners",
+      "event_expression": "'v2.llmobs.span.start'",
+      "arguments": [
+        "self._on_span_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1102,
+      "call": "core.reset_listeners",
+      "event_expression": "'trace.span_finish'",
+      "arguments": [
+        "self._on_span_finish"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1103,
+      "call": "core.reset_listeners",
+      "event_expression": "'http.span_inject'",
+      "arguments": [
+        "self._inject_llmobs_context"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1104,
+      "call": "core.reset_listeners",
+      "event_expression": "'http.activate_distributed_headers'",
+      "arguments": [
+        "self._activate_llmobs_distributed_context"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1108,
+      "call": "core.reset_listeners",
+      "event_expression": "'elevenlabs.conversation.start'",
+      "arguments": [
+        "create_conversation_state"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1109,
+      "call": "core.reset_listeners",
+      "event_expression": "'threading.submit'",
+      "arguments": [
+        "self._on_threading_submit"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1110,
+      "call": "core.reset_listeners",
+      "event_expression": "'threading.execution'",
+      "arguments": [
+        "self._on_threading_execution"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1111,
+      "call": "core.reset_listeners",
+      "event_expression": "'asyncio.create_task'",
+      "arguments": [
+        "self._on_asyncio_create_task"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1112,
+      "call": "core.reset_listeners",
+      "event_expression": "'asyncio.execute_task'",
+      "arguments": [
+        "self._on_asyncio_execute_task"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1114,
+      "call": "core.reset_listeners",
+      "event_expression": "DISPATCH_ON_LLM_TOOL_CHOICE",
+      "arguments": [
+        "self._link_tracker.on_llm_tool_choice"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1115,
+      "call": "core.reset_listeners",
+      "event_expression": "DISPATCH_ON_TOOL_CALL",
+      "arguments": [
+        "self._link_tracker.on_tool_call"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1116,
+      "call": "core.reset_listeners",
+      "event_expression": "DISPATCH_ON_TOOL_CALL_OUTPUT_USED",
+      "arguments": [
+        "self._link_tracker.on_tool_call_output_used"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1121,
+      "call": "core.reset_listeners",
+      "event_expression": "DISPATCH_ON_GUARDRAIL_SPAN_START",
+      "arguments": [
+        "self._link_tracker.on_guardrail_span_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1122,
+      "call": "core.reset_listeners",
+      "event_expression": "DISPATCH_ON_LLM_SPAN_FINISH",
+      "arguments": [
+        "self._link_tracker.on_llm_span_finish"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1123,
+      "call": "core.reset_listeners",
+      "event_expression": "DISPATCH_ON_OPENAI_AGENT_SPAN_FINISH",
+      "arguments": [
+        "self._link_tracker.on_openai_agent_span_finish"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 749,
+      "call": "core.dispatch",
+      "event_expression": "DISPATCH_ON_LLM_SPAN_FINISH",
+      "arguments": [
+        "(span,)"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1272,
+      "call": "core.on",
+      "event_expression": "'aws_sdk_bedrock_runtime.bidirectional_stream'",
+      "arguments": [
+        "cls._instance._on_bidirectional_stream"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1275,
+      "call": "core.on",
+      "event_expression": "'trace.span_start'",
+      "arguments": [
+        "cls._instance._on_span_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1276,
+      "call": "core.on",
+      "event_expression": "'v2.llmobs.span.start'",
+      "arguments": [
+        "cls._instance._on_span_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1277,
+      "call": "core.on",
+      "event_expression": "'trace.span_finish'",
+      "arguments": [
+        "cls._instance._on_span_finish"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1278,
+      "call": "core.on",
+      "event_expression": "'http.span_inject'",
+      "arguments": [
+        "cls._inject_llmobs_context"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1279,
+      "call": "core.on",
+      "event_expression": "'http.activate_distributed_headers'",
+      "arguments": [
+        "cls._activate_llmobs_distributed_context"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1283,
+      "call": "core.on",
+      "event_expression": "'elevenlabs.conversation.start'",
+      "arguments": [
+        "create_conversation_state",
+        "'state'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1284,
+      "call": "core.on",
+      "event_expression": "'threading.submit'",
+      "arguments": [
+        "cls._instance._on_threading_submit",
+        "'llmobs_ctx'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1285,
+      "call": "core.on",
+      "event_expression": "'threading.execution'",
+      "arguments": [
+        "cls._instance._on_threading_execution"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1286,
+      "call": "core.on",
+      "event_expression": "'asyncio.create_task'",
+      "arguments": [
+        "cls._instance._on_asyncio_create_task"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1287,
+      "call": "core.on",
+      "event_expression": "'asyncio.execute_task'",
+      "arguments": [
+        "cls._instance._on_asyncio_execute_task"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1289,
+      "call": "core.on",
+      "event_expression": "DISPATCH_ON_LLM_TOOL_CHOICE",
+      "arguments": [
+        "cls._instance._link_tracker.on_llm_tool_choice"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1293,
+      "call": "core.on",
+      "event_expression": "DISPATCH_ON_TOOL_CALL",
+      "arguments": [
+        "cls._instance._link_tracker.on_tool_call"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1294,
+      "call": "core.on",
+      "event_expression": "DISPATCH_ON_TOOL_CALL_OUTPUT_USED",
+      "arguments": [
+        "cls._instance._link_tracker.on_tool_call_output_used"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1299,
+      "call": "core.on",
+      "event_expression": "DISPATCH_ON_GUARDRAIL_SPAN_START",
+      "arguments": [
+        "cls._instance._link_tracker.on_guardrail_span_start"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1303,
+      "call": "core.on",
+      "event_expression": "DISPATCH_ON_LLM_SPAN_FINISH",
+      "arguments": [
+        "cls._instance._link_tracker.on_llm_span_finish"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/llmobs/_llmobs.py",
+      "line": 1307,
+      "call": "core.on",
+      "event_expression": "DISPATCH_ON_OPENAI_AGENT_SPAN_FINISH",
+      "arguments": [
+        "cls._instance._link_tracker.on_openai_agent_span_finish"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/propagation/_database_monitoring.py",
+      "line": 194,
+      "call": "core.reset_listeners",
+      "event_expression": "'asyncpg.execute'",
+      "arguments": [
+        "handle_dbm_injection_asyncpg"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/propagation/_database_monitoring.py",
+      "line": 188,
+      "call": "core.on",
+      "event_expression": "'asyncpg.execute'",
+      "arguments": [
+        "handle_dbm_injection_asyncpg",
+        "'result'"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/propagation/_database_monitoring.py",
+      "line": 193,
+      "call": "core.reset_listeners",
+      "event_expression": "event",
+      "arguments": [
+        "handle_dbm_injection"
+      ],
+      "keywords": {}
+    },
+    {
+      "path": "ddtrace/propagation/_database_monitoring.py",
+      "line": 187,
+      "call": "core.on",
+      "event_expression": "event",
+      "arguments": [
+        "handle_dbm_injection",
+        "'result'"
+      ],
+      "keywords": {}
+    }
+  ]
+}

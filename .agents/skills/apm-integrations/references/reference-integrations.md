@@ -39,6 +39,8 @@ spans. The OpenAI sample wires AI Guard and LLMObs through request events inside
 the upstream wrapper, so extraction and output enforcement precede span finish.
 Read the v2 README for its
 experimental limits before applying this pattern elsewhere.
+Use `ddtrace/contrib/internal/v2/MIGRATION.md` for the migration checklist and
+`V1_V2_AUDIT.md` beside it for the event/listener inventory and known parity gaps.
 
 ## LLM / Generative AI Detail
 
