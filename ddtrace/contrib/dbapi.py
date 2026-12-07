@@ -18,6 +18,7 @@ from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace.internal import core
 from ddtrace.internal.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.database import DbQueryEvent
+from ddtrace.internal.database import configure_database
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils import ArgumentError
@@ -34,6 +35,7 @@ from .internal.trace_utils import iswrapped
 
 
 log = get_logger(__name__)
+_UNSET = object()
 
 
 config._add(
@@ -86,11 +88,26 @@ class TracedCursor(wrapt.ObjectProxy):
         self._self_last_execute_operation = None
         self._self_config = cast(IntegrationConfig, cfg or config.dbapi2)
         # Retain the legacy cursor extension interface; propagation remains listener-owned.
-        self._self_dbm_propagator = getattr(self._self_config, "_dbm_propagator", None)
+        self._self_dbm_propagator_override = _UNSET
         self._self_db_tags = _normalize_db_tags(db_tags)
         self._self_db_system = sql._normalize_db_system(
             _db_system if _db_system is not None else self._self_db_tags.get(db.SYSTEM)
         )
+
+    @property
+    def _self_dbm_propagator(self) -> Any:
+        # Configure the shared connection config even when this cursor overrides propagation, so other cursors
+        # on the same config still receive it. This is the only per-query configuration attempt.
+        if "_dbm_propagator" not in self._self_config:
+            configure_database(self._self_config)
+        if self._self_dbm_propagator_override is not _UNSET:
+            return self._self_dbm_propagator_override
+        # dict.get, not getattr: a missing key makes AttrDict.__getattr__ raise, which costs ~0.9 µs per query.
+        return self._self_config.get("_dbm_propagator")
+
+    @_self_dbm_propagator.setter
+    def _self_dbm_propagator(self, value: Any) -> None:
+        self._self_dbm_propagator_override = value
 
     def __iter__(self):
         return self.__wrapped__.__iter__()
@@ -142,10 +159,11 @@ class TracedCursor(wrapt.ObjectProxy):
             # Security and IAST validations run against the original query.
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
-            if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
-                prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
-                core.dispatch_event(prepare)
-                args, kwargs = prepare.args, prepare.kwargs
+            if core.has_listeners(DatabaseQueryPrepareEvent.event_name):
+                if dbm_propagator:
+                    prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+                    core.dispatch_event(prepare)
+                    args, kwargs = prepare.args, prepare.kwargs
 
             try:
                 yield args, kwargs

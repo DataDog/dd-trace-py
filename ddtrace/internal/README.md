@@ -98,10 +98,31 @@ aliases. Span lifecycle consumers import directly from `ddtrace.internal.core.sp
 The shared tracing subscriber base and web request subscriber import these contracts
 and tracing-owned HTTP metadata and propagation helpers directly, without depending
 on the contrib compatibility modules. This separates their dependencies from integration
-import side effects. Web request subscribers retain explicit activation through tracing
-product startup or the normal global tracer initialization hook. With global tracer
-initialization disabled, importing the subscriber package alone does not activate the
-web request bundle.
+import side effects. See [product activation](#product-activation) for registration timing.
+
+### Database event contracts
+
+Shared query events and `DatabaseQueryAdapter` live in `ddtrace.internal.database`.
+Tracing owns `DatabaseOperationEvent` and `DatabaseResultEvent` in `ddtrace._trace.events`.
+Import contracts directly from their owning modules.
+
+Database integrations emit `DatabaseOperationEvent` through `core.context_with_event()`.
+`DatabaseTracingSubscriber` extends the shared `TracingSubscriber` lifecycle and applies
+connection and result metadata. DB-API cursor subclasses override
+`_get_post_execute_result(context)` to add result metadata such as driver query IDs.
+
+Declare driver query handling with `DatabaseQueryAdapter` and notify
+`ddtrace.internal.integration_hooks` after patching and on unpatching.
+DBM owns comment rendering and propagation policy through optional hooks;
+integrations must work without those hooks.
+
+Emit `DbQueryEvent` for security subscribers before checking whether tracing is enabled.
+`DatabaseQueryPrepareEvent` exposes mutable query arguments after span metadata is ready.
+Keep the original query as the span resource and preserve each driver's injection exclusions
+for fetches, stored procedures, and prepared statements.
+
+See the [DB-API wrappers](../contrib/dbapi.py) and
+[database tracing subscriber](../_trace/subscribers/database.py) for the implementation.
 
 ## Subscriber bundles
 
@@ -157,27 +178,77 @@ completion listeners after `stop()` returns.
 `start()`, or remaining active while `enabled()` is false, must arrange their own
 cleanup because the manager skips `stop()` for disabled products.
 
+### Deferred context completion
+
+An event remains available through its synchronous `context.ended` subscriber dispatch
+and is released immediately afterward. Deferred integrations set `dispatch_end_event=False`,
+attach all final event data, and then call `ctx.dispatch_ended_event()`.
+See [the Core API](core/__init__.py) for event lifetime and context restoration.
+
 Deferred integrations report exceptions synchronously with `ContextExceptionEvent`.
-The event in `ddtrace.contrib._events.exception` carries any execution context and its exception
-information. `SpanExceptionSubscriber` annotates only a span already stored on that context; it
-never creates one or borrows an active parent. It consumes the live exception immediately;
-deferred contexts never store the exception or its traceback. Completion dispatch carries response metadata, while
-exception details are available during the separate notification. Consumers must not retain
+The event in `ddtrace.internal.core.exception` carries any execution context and its exception
+information. The previous `ddtrace.contrib._events.exception` path remains a compatibility alias.
+`SpanExceptionSubscriber` annotates only a span already stored on that context; it
+never creates one or borrows an active parent; see [context span lookup](#context-span-lookup).
+It consumes the live exception immediately. Deferred contexts never store the exception
+or its traceback. Completion dispatch carries response metadata, while exception details
+are available during the separate notification. Consumers must not retain
 that notification or its exception tuple. Late errors can update a finished span object, but
 cannot guarantee updating an already exported trace.
 
-Aiohttp coordinates the handler task, final response metadata, and tasks executing response
-preparation/sending. A middleware-created child task ending does not by itself finish the request.
-Each request keeps its captured context for completion, including IAST reporting. Same-task
-completion uses the live context only while the request context is still active; after middleware
-returns, completion re-enters the captured context. Connection
-closure is only an abort fallback; all task callbacks and captured state are removed at completion
-so completed requests do not accumulate on keep-alive connections.
-HTTP 101 protocol upgrades complete at preparation, so WebSocket request spans cover
-only the handshake and message processing does not join the completed request trace.
-Each nested middleware callback retains its own context, and response preparation visits every context
-shared by request clones. The existing `disable_stream_timing_for_mem_leak` option still
-completes at header preparation to release request state sooner.
+### Web framework completion
+
+Aiohttp coordinates handler completion, final response metadata, and response preparation/sending.
+A middleware-created child task ending does not by itself finish the request.
+Complete in the captured request context, including IAST state. Use the live context only
+while the owning request context is still active in the same task; early preparation clears
+ContextVars there. After middleware returns, re-enter the captured context: task identity alone
+is insufficient.
+
+Each nested middleware callback retains its own execution context, and response preparation
+visits every context shared by request clones. For clones created before instrumentation
+attaches request state, resolve active contexts from the app-owned connection registry and
+match the shared `match_info` object to isolate consecutive requests.
+
+Connection closure is only an abort fallback. Keep a task-completion fallback for failures
+or cancellation that never prepare a response. Store callback handles and remove all task
+and abort callbacks at completion so keep-alive connections cannot retain completed requests.
+Release completed task references immediately.
+Report exceptions synchronously without retaining them. Cancellation completes without
+requiring a response or tagging an error. Retain the returned response until deferred
+completion as a fallback if an earlier preparation callback fails, preserving metadata from
+successful preparation.
+
+HTTP 101 upgrades complete at preparation, using the protocol status rather than response-class
+checks. WebSocket spans cover only the handshake; message processing does not join the completed
+request trace. The existing `disable_stream_timing_for_mem_leak` option still completes at header
+preparation to release request state sooner.
+
+Bottle maps request and response metadata into `WebFrameworkRequestEvent` and leaves
+propagation, spans, and HTTP error policy to `WebFrameworkRequestSubscriber`. Raised
+`HTTPResponse` objects set `response_from_exception` so the subscriber applies status-based
+OpenTelemetry error semantics without deferring and re-raising the framework exception.
+Set response classification before fallible header collection; header failures must not
+discard a known status or alter its error classification. Completion stays at the synchronous
+route callback boundary, before response iteration.
+
+By default, `WebFrameworkRequestSubscriber` tags request metadata only when the request ends.
+Products that read it while the handler runs, such as AI Guard's client IP and anomaly-detection
+tags, then see nothing. An integration opts into request-start tagging by setting
+`tag_request_on_start=True` and passing the connection's `peer_ip` (aiohttp uses
+`request.remote`). The subscriber then calls `set_http_meta` with the request headers and
+the peer IP when the span starts, and leaves both out of the end-of-request call. With AppSec
+enabled, its own request-start call runs afterwards and replaces the request headers it records
+with its cookie-free copy before the WAF runs.
+
+### Product activation
+
+Products own subscriber activation. Integrations emit events without importing product bundle
+declarations or registering subscribers themselves. Unpatching one integration must retain
+shared listeners needed by other integrations and active requests.
+Web request subscribers retain explicit activation through tracing product startup or the normal
+global tracer initialization hook. With global tracer initialization disabled, importing the
+subscriber package alone does not activate the web request bundle.
 
 Tracing declares SDK-independent subscriber bundles in `ddtrace._trace._registration`.
 Its `register_subscribers()` helper activates every declared bundle. Product startup
@@ -186,12 +257,12 @@ that calls it after the subscriber package loads through contrib. Waiting for th
 package to finish avoids registering against partially initialized subscriber bases
 and preserves lightweight bare tracer imports.
 The subscriber package also explicitly activates `MANUAL_SUBSCRIBER_BUNDLES` for
-manual instrumentation, including when global tracer creation is deferred. Web request
-and span exception bundles retain their existing activation timing. Listeners remain
-available with `DD_TRACE_ENABLED=false` so existing integrations can finish their spans
+manual instrumentation, including when global tracer creation is deferred. This does not require
+starting the product manager. The generic span bundle registers `TracingSubscriber` directly.
+Custom subclasses call `register()` or belong to a product-owned bundle. Span exception bundles
+retain their existing activation timing. Listeners remain available with `DD_TRACE_ENABLED=false` so existing integrations can finish their spans
 without enabling tracing. Repeated activation restores reset listeners without duplicating spans.
-All subscribers require explicit registration. Integrations emit events without
-registering tracing listeners themselves. Ray's SDK-dependent bundle remains separate:
+Ray's SDK-dependent bundle remains separate:
 a tracing-owned import hook activates it after `ddtrace.contrib.internal.ray.patch` finishes loading.
 This also supports manual patching with deferred global tracer initialization, without
 importing Ray during ordinary tracing startup. Repeated tracing startup restores Ray
