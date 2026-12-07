@@ -227,7 +227,7 @@ heap_tracker_t::next_sample_size_no_cpython(uint64_t sample_size)
     std::exponential_distribution<double> dist(1.0 / (static_cast<double>(sample_size) + 1.0));
     const double draw = dist(rng);
     // Converting a double that doesn't fit is undefined behaviour, so clamp the (vanishingly rare) huge draws.
-    constexpr auto max_draw = static_cast<double>(std::numeric_limits<uint64_t>::max() / 2);
+    constexpr auto max_draw = static_cast<double>(std::numeric_limits<int64_t>::max());
     return draw < max_draw ? static_cast<uint64_t>(draw) : static_cast<uint64_t>(max_draw);
 }
 
