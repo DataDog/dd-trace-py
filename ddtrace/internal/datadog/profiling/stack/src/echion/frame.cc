@@ -257,28 +257,29 @@ Frame::get(EchionSampler& echion, PyCodeObject* code_addr, int lasti)
 
     auto frame_key = Frame::key(code_addr, lasti, firstlineno);
 
-    Frame* frame = echion.frame_cache().get_or_create(frame_key, [&]() -> Frame::Ptr {
-        PyCodeObject code;
-        if (copy_type(code_addr, code)) {
-            return nullptr;
-        }
+    auto maybe_frame = echion.frame_cache().lookup(frame_key);
+    if (maybe_frame) {
+        return *maybe_frame;
+    }
 
-        auto maybe_new_frame = Frame::create(echion, &code, lasti);
-        if (!maybe_new_frame) {
-            return nullptr;
-        }
-
-        auto new_frame = std::move(*maybe_new_frame);
-        new_frame->cache_key = frame_key;
-        new_frame->code_object = reinterpret_cast<uintptr_t>(code_addr);
-        new_frame->lasti = lasti;
-        new_frame->first_lineno = firstlineno;
-        return new_frame;
-    });
-    if (frame == nullptr) {
+    PyCodeObject code;
+    if (copy_type(code_addr, code)) {
         return std::ref(INVALID_FRAME);
     }
-    return std::ref(*frame);
+
+    auto maybe_new_frame = Frame::create(echion, &code, lasti);
+    if (!maybe_new_frame) {
+        return std::ref(INVALID_FRAME);
+    }
+
+    auto new_frame = std::move(*maybe_new_frame);
+    new_frame->cache_key = frame_key;
+    new_frame->code_object = reinterpret_cast<uintptr_t>(code_addr);
+    new_frame->lasti = lasti;
+    new_frame->first_lineno = firstlineno;
+    auto& f = *new_frame;
+    echion.frame_cache().store(frame_key, std::move(new_frame));
+    return std::ref(f);
 }
 
 // ----------------------------------------------------------------------------
@@ -287,10 +288,14 @@ Frame::get(EchionSampler& echion, StringTable::Key name)
 {
     uintptr_t frame_key = static_cast<uintptr_t>(name);
 
-    // make() never returns nullptr, so the result is never null.
-    return *echion.frame_cache().get_or_create(frame_key, [&]() {
-        auto frame = std::make_unique<Frame>(name);
-        frame->cache_key = frame_key;
-        return frame;
-    });
+    auto maybe_frame = echion.frame_cache().lookup(frame_key);
+    if (maybe_frame) {
+        return *maybe_frame;
+    }
+
+    auto frame = std::make_unique<Frame>(name);
+    frame->cache_key = frame_key;
+    auto& f = *frame;
+    echion.frame_cache().store(frame_key, std::move(frame));
+    return f;
 }
