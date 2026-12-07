@@ -101,10 +101,15 @@ target_compile_definitions(${EXTENSION_NAME} PRIVATE UNWIND_NATIVE_DISABLE)
 target_include_directories(
     ${EXTENSION_NAME} PRIVATE .. # include dd_wrapper from the root in order to make its paths transparent in the code
                               include)
-target_include_directories(
-    ${EXTENSION_NAME} SYSTEM
-    PRIVATE ${Python3_INCLUDE_DIRS} echion include/vendored include/util
-            ../../../../../src/native/target${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/include/)
+# setup.py passes RUST_GENERATED_HEADERS_DIR (derived from CARGO_TARGET_DIR); standalone builds use the in-repo default.
+if(NOT DEFINED RUST_GENERATED_HEADERS_DIR)
+    set(RUST_GENERATED_HEADERS_DIR
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../../../src/native/target${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/include
+    )
+endif()
+
+target_include_directories(${EXTENSION_NAME} SYSTEM PRIVATE ${Python3_INCLUDE_DIRS} echion include/vendored
+                                                            include/util ${RUST_GENERATED_HEADERS_DIR})
 
 # Echion sources need to be given the current platform
 if(APPLE)

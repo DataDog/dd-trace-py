@@ -162,6 +162,18 @@ These environment variables modify aspects of the build process.
     version_added:
         v2.12.0:
 
+  DD_NATIVE_SHARED_TARGET:
+    type: Boolean
+    default: False
+
+    description: |
+        If set to 1, the Rust native build writes to ``~/.cache/dd-native/target<major>.<minor>`` (with a ``t``
+        suffix on free-threaded builds) instead of ``src/native/target<major>.<minor>`` in the checkout, so
+        several copies of the repository on one machine share a single cargo target directory per Python minor.
+        Cargo locks the directory, so concurrent builds wait for each other. The generated C headers in
+        ``include/`` are shared too, so repository copies that pin different libdatadog revisions can see each other's
+        headers. Set ``_DD_NATIVE_CARGO_TARGET_DIR`` to choose another directory explicitly; it takes precedence.
+
   DD_COMPILE_MODE:
     type: String
     default: Release
