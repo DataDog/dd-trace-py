@@ -167,10 +167,15 @@ class RemoteConfigClient:
             self._unconfirmed = set(self._applied)
         return self._native
 
-    def switch_to_agentless(self) -> None:
+    def switch_to_agentless(self) -> bool:
+        """Point the client at the intake. Returns False when this build lacks agentless support."""
+        if not REMOTE_CONFIG_AGENTLESS_SUPPORTED:
+            log.debug("Cannot switch remote configuration to agentless mode: not supported by this build")
+            return False
         self.agentless = True
         self._native = None
         self._reader = None
+        return True
 
     def renew_id(self) -> None:
         self.id = uuid4()
