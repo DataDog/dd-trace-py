@@ -38,12 +38,12 @@ from tests.llmobs._model_ab_utils import ModelABCase
 from tests.llmobs._model_ab_utils import ProviderError
 from tests.llmobs._model_ab_utils import assert_model_ab_tags
 from tests.llmobs._model_ab_utils import assert_wire_and_tags
+from tests.llmobs._model_ab_utils import create_model_ab_flag
 from tests.llmobs._model_ab_utils import openai_chat
 from tests.llmobs._model_ab_utils import openai_chat_async
 from tests.llmobs._model_ab_utils import openai_raw_response_stream
 from tests.llmobs._model_ab_utils import parametrize_cases
 from tests.openfeature.config_helpers import create_config
-from tests.openfeature.config_helpers import create_model_ab_flag
 from tests.utils import override_global_config
 
 
@@ -988,7 +988,7 @@ class TestSafety:
             from ddtrace.llmobs._constants import REQUEST_BASE_URL
             from ddtrace.llmobs._model_ab import resolve
             from tests.openfeature.config_helpers import create_config
-            from tests.openfeature.config_helpers import create_model_ab_flag
+            from tests.llmobs._model_ab_utils import create_model_ab_flag
 
             flag = create_model_ab_flag("__llmobs__.model.ddtrace-run-app", "gpt-3.5-turbo", {"v": "gpt-4o-mini"})
             process_ffe_configuration(create_config(flag))
