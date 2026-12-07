@@ -1987,8 +1987,8 @@ suites:
             SDK_EXPORTER_INSTALLED: '1'
   opentelemetry_exporters:
     paths:
-      - ddtrace/vendor/otel_exporters/**
-      - ddtrace/internal/opentelemetry/exporters/**
+      - '@vendor'
+      - '@opentelemetry'
       - tests/opentelemetry/test_*exporter*.py
     matrix:
       command: pytest {cmdargs} tests/opentelemetry/test_*exporter*.py
