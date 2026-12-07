@@ -9,6 +9,7 @@ from ddtrace.internal import agent
 from ddtrace.internal import forksafe
 from ddtrace.internal import periodic
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native import REMOTE_CONFIG_AGENTLESS_SUPPORTED
 from ddtrace.internal.native_exceptions import is_recoverable_error
 from ddtrace.internal.remoteconfig import RCCallback
 from ddtrace.internal.remoteconfig.client import RemoteConfigClient
@@ -183,6 +184,9 @@ class RemoteConfigPoller(periodic.AwakeablePeriodicService):
     def switch_to_agentless(self) -> bool:
         if self._client.agentless:
             return True
+        if not REMOTE_CONFIG_AGENTLESS_SUPPORTED:
+            log.debug("Cannot switch remote configuration to agentless mode: not supported by this build")
+            return False
         if not ddconfig._dd_api_key:
             log.debug("Cannot switch remote configuration to agentless mode: no Datadog API key found")
             return False

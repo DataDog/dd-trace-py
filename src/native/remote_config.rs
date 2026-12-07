@@ -214,9 +214,9 @@ impl RemoteConfigClient {
             }
             None => None,
         };
-        // Built without agentless support (serverless builds, where Remote Config
-        // is disabled by default): the agentless arguments are ignored and the
-        // client talks to the agent.
+        // Built without agentless support (serverless builds): the agentless
+        // arguments are ignored and the client talks to the agent. Python checks
+        // REMOTE_CONFIG_AGENTLESS_SUPPORTED and does not select agentless mode.
         #[cfg(not(feature = "rc-agentless"))]
         let agentless: Option<std::convert::Infallible> = {
             let _ = (site, api_key, hostname, config_root, director_root);
@@ -495,6 +495,12 @@ impl RemoteConfigReader {
 
 pub fn register_remote_config(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RemoteConfigClient>()?;
+    // False in builds without the `rc-agentless` feature (serverless builds), which
+    // ignore the agentless arguments of RemoteConfigClient and always use the agent.
+    m.add(
+        "REMOTE_CONFIG_AGENTLESS_SUPPORTED",
+        cfg!(feature = "rc-agentless"),
+    )?;
     m.add_class::<RemoteConfigReader>()?;
     m.add_class::<ChangeRecord>()?;
     // These register their class *and* populate one attribute per enum variant.
