@@ -371,7 +371,7 @@ def _apply_pr_paths(
             selected.add(suite)
             continue
         lock_paths = {env.lockfile.as_posix() for env in get_test_environments(nightly=False).get(suite, ())}
-        if pr_matches_patterns(set(pr_paths) | lock_paths):
+        if pr_matches_patterns(set(pr_paths) | lock_paths, merge_queue_suite=suite):
             selected.add(suite)
         else:
             selected.discard(suite)

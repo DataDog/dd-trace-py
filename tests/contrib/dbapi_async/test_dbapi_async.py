@@ -7,6 +7,9 @@ from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.dbapi_async import FetchTracedAsyncCursor
 from ddtrace.contrib.dbapi_async import TracedAsyncConnection
 from ddtrace.contrib.dbapi_async import TracedAsyncCursor
+from ddtrace.ext import SpanTypes
+from ddtrace.ext import db
+from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.settings._config import Config
@@ -36,15 +39,31 @@ class TestTracedAsyncCursor(AsyncioTestCase):
     async def test_query_is_blocked_before_execution(self):
         for query in ("SELECT 1", b"SELECT 1"):
             for method in ("execute", "executemany"):
-                cursor = TracedAsyncCursor(self.cursor, cfg={"_dbapi_span_name_prefix": "postgres"})
+                cursor = TracedAsyncCursor(
+                    self.cursor,
+                    cfg={"_dbapi_span_name_prefix": "postgres"},
+                    db_tags={db.SYSTEM: "PostgreSQL"},
+                )
                 with mock.patch.object(core, "dispatch_event", side_effect=BlockingException) as dispatch_event:
                     with pytest.raises(BlockingException):
                         await getattr(cursor, method)(query)
 
                 dispatch_event.assert_called_once_with(
-                    DbQueryEvent(query=query, span_name_prefix="postgres", get_encoding=cursor._dbapi_query_encoding)
+                    DbQueryEvent(query=query, db_system="postgresql", get_encoding=cursor._dbapi_query_encoding)
                 )
                 getattr(self.cursor, method).assert_not_awaited()
+
+    async def test_query_event_defaults_to_other_sql_when_db_system_missing(self):
+        for method in ("execute", "executemany"):
+            cursor = TracedAsyncCursor(self.cursor, cfg={"_dbapi_span_name_prefix": "postgres"})
+            with mock.patch.object(core, "dispatch_event", side_effect=BlockingException) as dispatch_event:
+                with pytest.raises(BlockingException):
+                    await getattr(cursor, method)("SELECT 1")
+
+            dispatch_event.assert_called_once_with(
+                DbQueryEvent(query="SELECT 1", db_system=_DEFAULT_DB_SYSTEM, get_encoding=cursor._dbapi_query_encoding)
+            )
+            getattr(self.cursor, method).assert_not_awaited()
 
     @AsyncioTestCase.run_in_subprocess(env_overrides=dict(DD_DBM_PROPAGATION_MODE="full"))
     async def test_dbm_propagation_not_supported(self):
@@ -724,7 +743,7 @@ async def test_transaction_failure_restores_parent(tracer, test_spans, method_na
     assert span.parent_id == parent.span_id
     assert span.finished
     assert span.error == 1
-    assert span.span_type is None
+    assert span.span_type == SpanTypes.SQL
     assert_is_not_measured(span)
 
 
