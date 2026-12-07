@@ -99,6 +99,10 @@ def _assignment_for_trace(span: _LLMObsSpan, model: str) -> Optional[Assignment]
     if subject_ is None:
         return None
     if subject_.value not in entry.by_subject:
+        if resolve.flag_subject_type(span) != entry.subject_type:
+            # The flag now keys on another subject type: evaluating would bucket and expose the wrong subject.
+            entry.by_subject[subject_.value] = None
+            return None
         try:
             entry.by_subject[subject_.value] = resolve.resolve_assignment(span, model, subject_)
         except Exception:

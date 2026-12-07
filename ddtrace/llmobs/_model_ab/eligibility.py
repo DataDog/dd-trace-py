@@ -5,6 +5,7 @@ tagged) even when no experiment exists, so the UI can tell which ML apps the one
 can be offered for at all.
 """
 
+from collections.abc import Mapping
 from typing import Any
 from typing import NamedTuple
 from typing import Optional
@@ -18,11 +19,13 @@ from ddtrace.llmobs._constants import REQUEST_BASE_URL
 from ddtrace.llmobs._model_ab import resolve
 from ddtrace.llmobs._routing import get_routing_context
 from ddtrace.llmobs._span import _LLMObsSpan
+from ddtrace.llmobs._utils import IN_OFFLINE_EXPERIMENT_EVALUATION
 from ddtrace.llmobs._utils import _get_nearest_llmobs_ancestor
 
 
 # Reasons a call is not eligible for model A/B, logged at debug level.
 NO_MODEL = "no_model"
+MODEL_IN_EXTRA_BODY = "model_in_extra_body"
 UNKNOWN_PROVIDER = "unknown_provider"
 OFFLINE_EXPERIMENT = "offline_experiment"
 NO_ENV = "no_env"
@@ -51,6 +54,10 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Eligibility:
     model = kwargs.get("model")
     if not isinstance(model, str) or not model.strip():
         return Eligibility(False, NO_MODEL)
+    # The SDK merges extra_body over the request, so a model there is the one sent, whatever we swap.
+    extra_body = kwargs.get("extra_body")
+    if isinstance(extra_body, Mapping) and "model" in extra_body:
+        return Eligibility(False, MODEL_IN_EXTRA_BODY)
     # The openai integration records the base URL of the requests it traces under its own key; spans
     # LLMObs starts itself carry REQUEST_BASE_URL.
     base_url = span._get_ctx_item(OPENAI_BASE_URL) or span._get_ctx_item(REQUEST_BASE_URL)
@@ -74,6 +81,9 @@ def _is_openai_host(host: Optional[str]) -> bool:
 
 
 def _in_offline_experiment(span: _LLMObsSpan) -> bool:
+    # Evaluators (e.g. an LLM judge) run after the experiment span closes, so they carry no experiment id.
+    if IN_OFFLINE_EXPERIMENT_EVALUATION.get():
+        return True
     # Offline experiments propagate their id as baggage; it can also sit on the span or an ancestor.
     if span.context.get_baggage_item(EXPERIMENT_ID_KEY):
         return True

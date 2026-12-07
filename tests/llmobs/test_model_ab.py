@@ -582,6 +582,20 @@ class TestAssignmentStability:
 
         assert [c.kwargs["targeting_key"] for c in ctx.call_args_list] == ["subject-1", "subject-2"]
 
+    def test_a_subject_type_change_mid_trace_does_not_evaluate_new_subjects(self, captured, model_ab_enabled, llmobs):
+        """A new subject under the old type must not be bucketed and exposed by a flag keyed on another type."""
+        deliver(swap_flag(subject_type="subject_identifier"))
+        with mock.patch.object(resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context) as ctx:
+            with llmobs.workflow("agent"):
+                with llmobs.annotation_context(tags={"subject_identifier": "subject-1"}):
+                    openai_chat(captured, model=ORIGINAL)
+                deliver(swap_flag(subject_type="@session_id"))
+                with llmobs.annotation_context(tags={"subject_identifier": "subject-2"}):
+                    openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT, ORIGINAL]
+        assert ctx.call_count == 1
+
     def test_two_ml_apps_in_one_trace_consult_their_own_flags(self, captured, model_ab_enabled, llmobs):
         """Caching on the model alone would let one ML app inherit another's assignment.
 
@@ -679,6 +693,36 @@ class TestEligibility:
         deliver(swap_flag())
         with llmobs.routing_context(dd_api_key="other-org-key"):
             openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [ORIGINAL]
+        assert_model_ab_tags(one_llm_span(test_spans), {})
+
+    def test_offline_experiment_evaluators_are_never_touched(self, captured, model_ab_enabled, llmobs):
+        """Evaluators, e.g. an LLM judge, run after the experiment span closes, in tasks and threads."""
+        import asyncio
+
+        from ddtrace.llmobs._experiment import Experiment
+        from ddtrace.llmobs._utils import offline_experiment_evaluation
+
+        assert all(
+            getattr(getattr(Experiment, name), "__wrapped__", None)
+            for name in ("_evaluate_record", "_run_summary_evaluators")
+        ), "evaluator entry points must be marked as offline experiment work"
+        deliver(swap_flag(subject_type="@trace_id"))
+
+        @offline_experiment_evaluation
+        async def judge():
+            await asyncio.to_thread(openai_chat, captured, ORIGINAL)
+
+        asyncio.run(judge())
+        openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [ORIGINAL, REPLACEMENT], "the marker must not outlive the evaluation"
+
+    def test_a_model_in_extra_body_makes_a_call_ineligible(self, captured, model_ab_enabled, llmobs, test_spans):
+        """The SDK sends extra_body's model over ours, so a swap would record an exposure for a model never sent."""
+        deliver(swap_flag())
+        openai_chat(captured, model=ORIGINAL, extra_body={"model": ORIGINAL})
 
         assert captured.models == [ORIGINAL]
         assert_model_ab_tags(one_llm_span(test_spans), {})
