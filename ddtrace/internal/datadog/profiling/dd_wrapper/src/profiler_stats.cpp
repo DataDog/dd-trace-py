@@ -76,6 +76,7 @@ Datadog::ProfilerStats::reset_state()
     (void)take_pending_intern_failed_count();
     heap_tracker_size = std::nullopt;
     heap_tracker_cap_drops = std::nullopt;
+    heap_tracker_failed_drops = std::nullopt;
     asyncio_initialized = std::nullopt;
     asyncio_loop_tracked = std::nullopt;
     asyncio_runtime_offsets_discovered = std::nullopt;
@@ -265,6 +266,18 @@ Datadog::ProfilerStats::get_heap_tracker_cap_drops() const
 }
 
 void
+Datadog::ProfilerStats::set_heap_tracker_failed_drops(size_t count)
+{
+    heap_tracker_failed_drops = count;
+}
+
+std::optional<size_t>
+Datadog::ProfilerStats::get_heap_tracker_failed_drops() const
+{
+    return heap_tracker_failed_drops;
+}
+
+void
 Datadog::ProfilerStats::set_asyncio_initialized(bool initialized)
 {
     asyncio_initialized = initialized;
@@ -403,6 +416,13 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
     if (maybe_heap_cap_drops) {
         internal_metadata_json += R"("heap_tracker_cap_drops": )";
         append_to_string(internal_metadata_json, *maybe_heap_cap_drops);
+        internal_metadata_json += ",";
+    }
+
+    auto maybe_heap_failed_drops = get_heap_tracker_failed_drops();
+    if (maybe_heap_failed_drops) {
+        internal_metadata_json += R"("heap_tracker_failed_drops": )";
+        append_to_string(internal_metadata_json, *maybe_heap_failed_drops);
         internal_metadata_json += ",";
     }
 

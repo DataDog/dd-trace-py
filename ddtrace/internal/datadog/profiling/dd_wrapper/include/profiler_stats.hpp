@@ -62,6 +62,10 @@ class ProfilerStats
     // Samples dropped because the cap was reached (cumulative over tracker lifetime)
     std::optional<size_t> heap_tracker_cap_drops;
 
+    // Samples dropped because building or exporting them threw, e.g. out of memory
+    // (cumulative over tracker lifetime)
+    std::optional<size_t> heap_tracker_failed_drops;
+
     // Asyncio diagnostics used to distinguish hook, loop tracking, offset discovery, and task traversal failures.
     std::optional<bool> asyncio_initialized;
     // Whether any sampled thread had a tracked asyncio loop during the current profile period.
@@ -134,6 +138,9 @@ class ProfilerStats
 
     void set_heap_tracker_cap_drops(size_t count);
     std::optional<size_t> get_heap_tracker_cap_drops() const;
+
+    void set_heap_tracker_failed_drops(size_t count);
+    std::optional<size_t> get_heap_tracker_failed_drops() const;
 
     void set_asyncio_initialized(bool initialized);
     void set_asyncio_loop_tracked(bool tracked);
