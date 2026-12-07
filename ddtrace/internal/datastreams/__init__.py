@@ -4,8 +4,12 @@ import importlib
 from typing import TYPE_CHECKING
 from typing import Optional
 
+from ddtrace.ext import schema as SCHEMA_TAGS
+from ddtrace.internal import core
 from ddtrace.internal import forksafe
 from ddtrace.internal import uwsgi
+from ddtrace.internal.core.events.data_streams import DataStreamsProcessorLookupEvent
+from ddtrace.internal.core.events.schema import SchemaOperationEvent
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
 
@@ -77,3 +81,44 @@ def data_streams_processor(reset: bool = False) -> Optional[DataStreamsProcessor
                 pass
 
     return _processor
+
+
+def _on_schema_operation(event: SchemaOperationEvent) -> None:
+    """Sample a schema operation and enrich its span with the schema."""
+    # Captured once: the processor can go away between calls.
+    processor = data_streams_processor()
+    if processor is None:
+        return
+
+    span = event.span
+    operation = event.operation
+    span.set_tag(SCHEMA_TAGS.SCHEMA_TYPE, event.schema_type)
+    span.set_tag(SCHEMA_TAGS.SCHEMA_NAME, event.schema_name)
+    span.set_tag(SCHEMA_TAGS.SCHEMA_OPERATION, operation)
+
+    if not processor.can_sample_schema(operation):
+        return
+
+    prio = span.context.sampling_priority
+    if prio is None or prio <= 0:
+        return
+
+    weight = processor.try_sample_schema(operation)
+    if weight == 0:
+        return
+
+    schema = processor.get_schema(event.schema_name, event.iterator)
+
+    span.set_tag(SCHEMA_TAGS.SCHEMA_DEFINITION, schema.definition)
+    span._set_attribute(SCHEMA_TAGS.SCHEMA_WEIGHT, weight)
+    span.set_tag(SCHEMA_TAGS.SCHEMA_ID, schema.id)
+
+
+def _on_processor_lookup(event: DataStreamsProcessorLookupEvent) -> None:
+    event.processor = data_streams_processor()
+
+
+# Listen whether or not DSM is enabled: each listener reads the processor on every call and
+# does nothing without one.
+core.on(SchemaOperationEvent.event_name, _on_schema_operation, name="datastreams_schema_operation")
+core.on(DataStreamsProcessorLookupEvent.event_name, _on_processor_lookup, name="datastreams_processor_lookup")

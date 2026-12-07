@@ -10,9 +10,7 @@ from typing import Union
 import asyncpg
 
 from ddtrace import config
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
@@ -22,6 +20,8 @@ from ddtrace.contrib.internal.trace_utils_async import with_traced_module
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name

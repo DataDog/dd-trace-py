@@ -7,10 +7,10 @@ from typing import Union
 
 import ddtrace
 from ddtrace import config as dd_config
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
 from ddtrace.internal import core
 from ddtrace.internal import process_tags
 from ddtrace.internal.constants import PROPAGATED_HASH
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.peer_service import _ps_config
 from ddtrace.internal.span_bus import find_span_on_context

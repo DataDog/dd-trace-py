@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import abc
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field
@@ -9,15 +8,10 @@ from typing import Any
 from typing import ClassVar
 from typing import Optional
 
+from ddtrace.internal.core.events.schema import SchemaIterator
 from ddtrace.internal.utils.fnv import fnv1_64
 
 from .schema import Schema
-
-
-class SchemaIterator:
-    @abc.abstractmethod
-    def iterate_over_schema(self, builder: SchemaBuilder) -> None:
-        pass
 
 
 class SchemaBuilder:

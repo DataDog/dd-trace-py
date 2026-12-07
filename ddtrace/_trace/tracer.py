@@ -51,6 +51,7 @@ from ddtrace.internal.constants import LOG_ATTR_VERSION
 from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.constants import SPAN_API_DATADOG
 from ddtrace.internal.constants import TRACE_SOURCE_PROPAGATION_KEY
+from ddtrace.internal.core.events.data_streams import DataStreamsProcessorLookupEvent
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import PyTracerMetadata
@@ -269,15 +270,16 @@ class Tracer:
 
     @property
     def data_streams_processor(self):
-        from ddtrace.internal.datastreams import data_streams_processor
-
         deprecate(
             prefix="Tracer.data_streams_processor is deprecated",
             message="Use ddtrace.data_streams.data_streams_processor() instead.",
             removal_version="5.0.0",
             category=DDTraceDeprecationWarning,
         )
-        return data_streams_processor()
+        # DSM answers the lookup while it is loaded, so tracing does not import it.
+        lookup = DataStreamsProcessorLookupEvent()
+        core.dispatch_event(lookup)
+        return lookup.processor
 
     @data_streams_processor.setter
     def data_streams_processor(self, value):
