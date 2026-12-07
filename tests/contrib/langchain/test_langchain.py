@@ -342,8 +342,11 @@ def test_lcel_with_tools_anthropic(langchain_core, langchain_anthropic, anthropi
         """
         return a + b
 
+    # Pin max_tokens: langchain-anthropic's default varies by version and is part of the request
+    # body, so an unpinned value stops matching the recorded cassette.
     kwargs = dict(
         temperature=1,
+        max_tokens=1024,
         model_name="claude-sonnet-4-5-20250929",
     )
 
