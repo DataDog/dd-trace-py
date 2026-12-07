@@ -377,7 +377,9 @@ class BedrockIntegration(BaseLLMIntegration):
                 if index is not None:
                     current_message["content_block_indicies"].append(index)
                     if "start" in block_start and "toolUse" in block_start["start"]:
-                        tool_content_blocks[index] = block_start["start"]["toolUse"]
+                        # Copy the block: the application receives the same chunk objects, and
+                        # accumulating deltas into its dict would corrupt the tool input it reads.
+                        tool_content_blocks[index] = dict(block_start["start"]["toolUse"])
 
             if "contentBlockDelta" in chunk:
                 content_block_delta = chunk["contentBlockDelta"]
