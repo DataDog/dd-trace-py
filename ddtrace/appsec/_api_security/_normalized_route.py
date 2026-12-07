@@ -275,7 +275,7 @@ def _parse_django_segment(
     used_paramN: AbstractSet[int],
     next_paramN_start: int,
 ) -> Optional[tuple[list[tuple[Any, ...]], int, int]]:
-    """Tokenize one URL segment (no slashes) into atoms.
+    r"""Tokenize one URL segment (no slashes) into atoms.
 
     Returns ``(atoms, new_capture_idx, new_next_paramN)`` on success, or ``None`` when the segment can't be safely
     interpreted (per RFC-1103: omit the tag rather than emit a guess).
@@ -297,7 +297,9 @@ def _parse_django_segment(
 
     ``is_regex`` is True for ``re_path()``-shaped routes (caller-detected from the original string). On regex routes,
     top-level ``|*+?`` outside any group are rejected — alternation or quantifiers on a preceding literal that we can't
-    safely interpret. On ``path()`` routes the same characters are valid path literals and become URL-encoded statics.
+    safely interpret — and so are ASCII alphanumeric escapes such as ``\d`` or ``\w``, which match a character class
+    or position rather than a literal. On ``path()`` routes the same characters are valid path literals and become
+    URL-encoded statics.
     """
     atoms: list[tuple[Any, ...]] = []
     i = 0
@@ -391,6 +393,10 @@ def _parse_django_segment(
             # or a ``{n,m}`` repetition quantifier — none representable in RFC-1103 syntax without guessing.
             return None
         elif c == "\\" and i + 1 < n:
+            if is_regex and segment[i + 1].isascii() and segment[i + 1].isalnum():
+                # ``\d``, ``\w``, ``\s``, backreferences and anchors match a class of characters or a position, not
+                # the escaped letter. Other escapes (``\.``, ``\-``) are literals.
+                return None
             static_buf.append(segment[i + 1])
             i += 2
         else:
