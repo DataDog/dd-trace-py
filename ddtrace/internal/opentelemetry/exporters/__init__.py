@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from functools import cache
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version
@@ -10,8 +9,7 @@ from urllib.request import getproxies
 from urllib.request import proxy_bypass
 
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.opentelemetry.exporters.exporter_telemetry import logs_exporter_with_telemetry
-from ddtrace.internal.opentelemetry.exporters.exporter_telemetry import metrics_exporter_with_telemetry
+from ddtrace.internal.opentelemetry.exporters.exporter_telemetry import exporter_with_telemetry
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._opentelemetry import otel_config
 
@@ -41,7 +39,6 @@ def _get_exporter(signal: str, protocol: str, compression: Any) -> type[Any] | N
         return None
     transport = "grpc" if protocol == "grpc" else "http"
     exporter_name = "OTLPMetricExporter" if signal == "metrics" else "OTLPLogExporter"
-    module_name = "metric_exporter" if signal == "metrics" else "_log_exporter"
     try:
         exporter_version = _exporter_version(protocol)
         if not _is_supported(exporter_version):
@@ -60,18 +57,8 @@ def _get_exporter(signal: str, protocol: str, compression: Any) -> type[Any] | N
             use_builtin = use_builtin and not (
                 _grpc_compression_configured(signal, compression) or _grpc_proxy_configured(signal)
             )
-        if use_builtin:
-            implementation = "grpclib" if transport == "grpc" else "http"
-            try:
-                module = import_module(
-                    f"ddtrace.internal.opentelemetry.exporters.{implementation}_{signal[:-1]}_exporter"
-                )
-                return _exporter_with_compression(getattr(module, exporter_name), signal)
-            except ImportError:
-                pass
-        module = import_module(f"opentelemetry.exporter.otlp.proto.{transport}.{module_name}")
-        wrap = metrics_exporter_with_telemetry if signal == "metrics" else logs_exporter_with_telemetry
-        return wrap(getattr(module, exporter_name), transport)
+        module = _discover_exporter(signal, transport, use_builtin)
+        return exporter_with_telemetry(getattr(module, exporter_name), signal, transport, module.Compression)
     except ImportError as error:
         log.warning(
             "OpenTelemetry %s exporter for %s is not available. "
@@ -105,28 +92,14 @@ def _supports_lightweight_exporter(exporter_version: str) -> bool:
     return _parse_version(exporter_version) >= _MINIMUM_LIGHTWEIGHT_VERSION
 
 
-@cache
-def _exporter_with_compression(exporter_class: type[Any], signal: str) -> type[Any]:
-    class ConfiguredExporter(exporter_class):  # type: ignore[misc]
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            if kwargs.get("compression") is None:
-                kwargs["compression"] = getattr(otel_config.exporter, signal.upper() + "_COMPRESSION")
-            compression = kwargs.get("compression")
-            if isinstance(compression, str):
-                if exporter_class.__module__.rsplit(".", 1)[-1].startswith("http_"):
-                    from ddtrace.vendor.otel_exporters.http import Compression
-
-                    kwargs["compression"] = Compression(compression.lower())
-                elif compression.lower() in ("", "none", "nocompression"):
-                    from ddtrace.internal.opentelemetry.exporters._adapters.grpc import Compression as GRPCCompression
-
-                    kwargs["compression"] = GRPCCompression.NoCompression
-            super().__init__(*args, **kwargs)
-
-    ConfiguredExporter.__module__ = exporter_class.__module__
-    ConfiguredExporter.__name__ = exporter_class.__name__
-    ConfiguredExporter.__qualname__ = exporter_class.__qualname__
-    return ConfiguredExporter
+def _discover_exporter(signal: str, transport: str, use_builtin: bool) -> Any:
+    module_name = "metric_exporter" if signal == "metrics" else "_log_exporter"
+    if use_builtin:
+        try:
+            return import_module(f"ddtrace.vendor.otel_exporters.{transport}.{module_name}")
+        except ImportError:
+            pass
+    return import_module(f"opentelemetry.exporter.otlp.proto.{transport}.{module_name}")
 
 
 def _custom_transport_configured(protocol: str, signal: str) -> bool:

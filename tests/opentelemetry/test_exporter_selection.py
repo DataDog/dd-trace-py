@@ -15,6 +15,7 @@ if tuple(map(int, version("opentelemetry-sdk").split(".")[:3])) < (1, 41, 1):
 
 from ddtrace.internal.opentelemetry import exporters  # noqa: E402
 from ddtrace.internal.opentelemetry.exporters import exporter_telemetry  # noqa: E402
+from ddtrace.vendor.otel_exporters.http import Compression  # noqa: E402
 
 
 @pytest.fixture(params=list(product(("metrics", "logs"), ("grpc", "http/protobuf"))))
@@ -30,8 +31,13 @@ def selection(request, monkeypatch):
 
 def test_selects_vendored_exporter(selection):
     signal, protocol, select = selection
-    transport = "grpclib" if protocol == "grpc" else "http"
-    assert select(protocol).__module__ == f"ddtrace.internal.opentelemetry.exporters.{transport}_{signal[:-1]}_exporter"
+    transport = "grpc" if protocol == "grpc" else "http"
+    module_name = "metric_exporter" if signal == "metrics" else "_log_exporter"
+    module = import_module(f"ddtrace.vendor.otel_exporters.{transport}.{module_name}")
+    base = module.OTLPMetricExporter if signal == "metrics" else module.OTLPLogExporter
+    cls = select(protocol)
+    assert base in cls.__bases__
+    assert select(protocol) is cls
 
 
 @pytest.mark.parametrize("reason", ["old_version", "compression", "proxy", "provider", "missing_builtin"])
@@ -50,7 +56,7 @@ def test_optional_upstream_fallback(monkeypatch, selection, reason):
                 raise ImportError("Unavailable transport")
             return import_module(module)
         imported.append(module)
-        return SimpleNamespace(**{name: upstream})
+        return SimpleNamespace(Compression=Compression, **{name: upstream})
 
     monkeypatch.setattr(exporters, "import_module", load)
     if reason == "old_version":
@@ -101,7 +107,7 @@ def test_exporter_telemetry(monkeypatch, selection, upstream):
     monkeypatch.setattr(
         exporter_telemetry.telemetry_writer,
         "add_count_metric",
-        lambda namespace, name, count, tags: counts.append((name, count)),
+        lambda namespace, name, count, tags: counts.append((name, count, tags)),
     )
     if upstream:
 
@@ -115,12 +121,12 @@ def test_exporter_telemetry(monkeypatch, selection, upstream):
 
         name = "OTLPMetricExporter" if signal == "metrics" else "OTLPLogExporter"
         monkeypatch.setattr(exporters, "_exporter_version", lambda _: "1.34.0")
-        monkeypatch.setattr(exporters, "import_module", lambda _: SimpleNamespace(**{name: Exporter}))
-        monkeypatch.setattr(exporter_telemetry, "get_sdk_compression", lambda *args: None)
+        monkeypatch.setattr(
+            exporters, "import_module", lambda _: SimpleNamespace(Compression=Compression, **{name: Exporter})
+        )
     cls = select(protocol)
     if not upstream:
-        module = import_module(cls.__module__)
-        base = module._OTLPMetricExporter if signal == "metrics" else module._OTLPLogExporter
+        base = cls.__bases__[-1]
         monkeypatch.setattr(base, "export", lambda *args, **kwargs: result)
     exporter = cls(endpoint="http://localhost:4317")
     try:
@@ -128,8 +134,9 @@ def test_exporter_telemetry(monkeypatch, selection, upstream):
     finally:
         if not upstream:
             exporter.shutdown()
+    tags = (("protocol", "grpc" if protocol == "grpc" else "http"), ("encoding", "protobuf"))
     assert counts == (
-        [("otel.log_records", 2)]
+        [("otel.log_records", 2, tags)]
         if signal == "logs"
-        else [("otel.metrics_export_attempts", 1), ("otel.metrics_export_successes", 1)]
+        else [("otel.metrics_export_attempts", 1, tags), ("otel.metrics_export_successes", 1, tags)]
     )

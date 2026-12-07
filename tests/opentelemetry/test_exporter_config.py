@@ -232,7 +232,7 @@ def _assert_uncompressed_grpc_channel(signal):
         from ddtrace.internal.opentelemetry.exporters import get_metrics_exporter as get_exporter
 
     exporter_class = get_exporter("grpc")
-    if "grpclib" in exporter_class.__module__:
+    if exporter_class.__bases__[-1].__module__.startswith("ddtrace.vendor."):
         from ddtrace.internal.opentelemetry.exporters._adapters.grpc import Channel
 
         exporter = exporter_class()

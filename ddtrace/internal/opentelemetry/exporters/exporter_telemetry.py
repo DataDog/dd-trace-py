@@ -1,8 +1,8 @@
+from enum import Enum
 from functools import cache
 import logging
 from typing import Any
 
-from ddtrace.internal.opentelemetry.utils import get_sdk_compression
 from ddtrace.internal.opentelemetry.utils import set_http_exporter_marker
 from ddtrace.internal.settings._opentelemetry import otel_config
 from ddtrace.internal.telemetry import telemetry_writer
@@ -55,23 +55,6 @@ class _MetricsExporterTelemetry:
         return result
 
 
-@cache
-def metrics_exporter_with_telemetry(exporter_class: type[Any], protocol: str) -> type[Any]:
-    class MetricsExporter(_MetricsExporterTelemetry, exporter_class):  # type: ignore[misc]
-        _protocol = protocol
-
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            if kwargs.get("compression") is None:
-                kwargs["compression"] = get_sdk_compression(otel_config.exporter.METRICS_COMPRESSION, protocol)
-            super().__init__(*args, **kwargs)
-            if protocol == "http":
-                set_http_exporter_marker(self)
-
-    MetricsExporter.__name__ = exporter_class.__name__
-    MetricsExporter.__qualname__ = exporter_class.__qualname__
-    return MetricsExporter
-
-
 class _LogsExporterTelemetry:
     _protocol: str
 
@@ -82,17 +65,27 @@ class _LogsExporterTelemetry:
 
 
 @cache
-def logs_exporter_with_telemetry(exporter_class: type[Any], protocol: str) -> type[Any]:
-    class LogsExporter(_LogsExporterTelemetry, exporter_class):  # type: ignore[misc]
+def exporter_with_telemetry(
+    exporter_class: type[Any], signal: str, protocol: str, compression_type: type[Enum]
+) -> type[Any]:
+    telemetry = _MetricsExporterTelemetry if signal == "metrics" else _LogsExporterTelemetry
+
+    class Exporter(telemetry, exporter_class):  # type: ignore[misc, valid-type]
         _protocol = protocol
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            if kwargs.get("compression") is None:
-                kwargs["compression"] = get_sdk_compression(otel_config.exporter.LOGS_COMPRESSION, protocol)
+            compression = kwargs.get("compression")
+            if compression is None:
+                compression = getattr(otel_config.exporter, signal.upper() + "_COMPRESSION")
+            if isinstance(compression, str):
+                compression = compression_type[
+                    {"none": "NoCompression", "gzip": "Gzip", "deflate": "Deflate"}[compression.lower()]
+                ]
+            kwargs["compression"] = compression
             super().__init__(*args, **kwargs)
             if protocol == "http":
                 set_http_exporter_marker(self)
 
-    LogsExporter.__name__ = exporter_class.__name__
-    LogsExporter.__qualname__ = exporter_class.__qualname__
-    return LogsExporter
+    Exporter.__name__ = exporter_class.__name__
+    Exporter.__qualname__ = exporter_class.__qualname__
+    return Exporter

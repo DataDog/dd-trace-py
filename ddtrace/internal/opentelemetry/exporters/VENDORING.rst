@@ -10,7 +10,9 @@ the upstream 1.42 and later packages require Python 3.10.
 Installation does not require requests, grpcio, or either upstream transport exporter
 package. The OpenTelemetry SDK, proto-common encoders, protobuf messages, and
 Google common protos remain dependencies. grpclib provides HTTP/2 for gRPC.
-The activation policy and Datadog telemetry wrappers live outside the copied code.
+The activation policy and Datadog telemetry wrapper live outside the copied code.
+Discovery selects an available vendored or installed upstream exporter before one
+cached subclass adds telemetry, validated compression settings, and HTTP markers.
 Activation uses the upstream SDK requirement (~=1.41.1); the 1.46.1 tests exercise
 exporter compatibility only, since later SDKs also changed logging setup.
 
