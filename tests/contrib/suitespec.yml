@@ -383,7 +383,14 @@ suites:
         - name: aiokafka
           dependencies: [pytest-asyncio, pytest-randomly, 'aiokafka~=0.9.0']
         - name: aiokafka
+          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: [pytest-asyncio, pytest-randomly, aiokafka]
+        # TODO: aiokafka>=0.15 requires compression.zstd on Python 3.14+, which the
+        # testrunner image's CPython builds lack (no libzstd-dev). Drop this cap
+        # once the image is rebuilt with zstd support.
+        - name: aiokafka
+          python: ['3.14', '3.15']
+          dependencies: [pytest-asyncio, pytest-randomly, 'aiokafka<0.15']
   aiopg:
     venvs_per_job: 8
     paths:
@@ -1049,13 +1056,14 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/django_hosts
+      # django_hosts<7 imports pkg_resources, which setuptools 82 removed.
       variants:
         - name: django:django_hosts
           python: ['3.9', '3.10']
-          dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, setuptools, 'django_hosts~=4.0', 'django~=3.2']
+          dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, 'setuptools<82', 'django_hosts~=4.0', 'django~=3.2']
         - name: django:django_hosts
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, setuptools, 'django_hosts~=5.0', 'django~=4.0']
+          dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, 'setuptools<82', 'django_hosts~=5.0', 'django~=4.0']
         - name: django:django_hosts
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: ['pytest-django[testing]==3.10.0', pytest-randomly, setuptools, django_hosts, 'django~=4.0']

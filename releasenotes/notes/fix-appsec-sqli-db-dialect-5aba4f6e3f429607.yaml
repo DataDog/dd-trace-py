@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where SQL injection exploit prevention falls back to the
+    generic SQL dialect for ``mariadb`` and ``pyodbc`` queries instead of selecting the
+    database-specific dialect (such as MySQL for MariaDB, or the database reported by the ODBC
+    driver).
