@@ -767,9 +767,13 @@ class Tracer:
 
         # Only call span processors if the tracer is enabled (even if APM opted out)
         if self.enabled or standalone_config.apm_opt_out or config._llmobs_enabled:
-            for p in chain(self._span_processors, SpanProcessor.__processors__, [self._span_aggregator]):
+            for p in self._span_processors:
                 if p:
                     p.on_span_start(span)
+            for p in SpanProcessor.__processors__:
+                if p:
+                    p.on_span_start(span)
+            self._span_aggregator.on_span_start(span)
         # A refresh can fail after this span observed the new generation, leaving the discarded writer
         # installed. Retry before returning the span so it cannot finish into the closed writer.
         if identity is not None and not post_fork_writer_pending and self._post_fork_writer_pending:
@@ -831,9 +835,13 @@ class Tracer:
 
         # Only call span processors if the tracer is enabled (even if APM opted out)
         if self.enabled or standalone_config.apm_opt_out or config._llmobs_enabled:
-            for p in chain(self._span_processors, SpanProcessor.__processors__, [self._span_aggregator]):
+            for p in self._span_processors:
                 if p:
                     p.on_span_finish(span)
+            for p in SpanProcessor.__processors__:
+                if p:
+                    p.on_span_finish(span)
+            self._span_aggregator.on_span_finish(span)
 
         log.debug("finishing span - %r (enabled:%s)", span, self.enabled)
         if identity_refresh_enabled:
