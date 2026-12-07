@@ -759,7 +759,7 @@ integrations:
   tested_versions_by_dependency:
     openai:
       min: 1.0.0
-      max: 3.63.0
+      max: 3.65.0
 
 - integration_name: openai_agents
   is_external_package: true
