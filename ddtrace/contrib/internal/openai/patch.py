@@ -1,6 +1,5 @@
 import asyncio
 import importlib
-import sys
 
 import openai
 from openai import version
@@ -18,6 +17,7 @@ from ddtrace.contrib.trace_utils import wrap
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
 from ddtrace.internal._exceptions import DDBlockException
+from ddtrace.internal.core.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.formats import deep_getattr
@@ -252,7 +252,7 @@ def _traced_endpoint(endpoint_hook, instance, args, kwargs):
 
         # Record any error information
         if err is not None:
-            span.set_exc_info(*sys.exc_info())
+            core.dispatch_event(ContextExceptionEvent(context=ctx, exc_info=(type(err), err, err.__traceback__)))
 
         # Pass the response and the error to the hook
         try:

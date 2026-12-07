@@ -76,6 +76,11 @@ handling, the patch dispatches a `core` event. Define the event names in the con
 `_constants.py`; the hook module subscribes in `listen()` and looks the integration up with
 `get_integration()` (`ddtrace/llmobs/_contrib/crewai/`, `ddtrace/llmobs/_contrib/mcp/`).
 
+OpenAI reports request and stream errors through the synchronous
+`ContextExceptionEvent` from `ddtrace.internal.core.exception`. The tracing subscriber records
+the exception before endpoint processing and LLMObs finishing. The adapter supplies its request
+context and the exception's own traceback; it does not record the span error itself.
+
 LLMObs tagging runs in the finishing phase, before the span records an exception passed to
 `dispatch_ended_event()`. When extraction reads `span.error`, record it first with
 `span_from_context(ctx).set_exc_info(...)` (`ddtrace/contrib/internal/mcp/utils.py`). To finish a
