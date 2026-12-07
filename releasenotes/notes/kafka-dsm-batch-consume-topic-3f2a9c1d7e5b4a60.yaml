@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    kafka: Fixes Data Streams Monitoring checkpoints for ``confluent-kafka`` ``Consumer.consume()``
+    batches that contain messages from several topics. Each message is now checkpointed with its own
+    topic and cluster id instead of the first message's.
