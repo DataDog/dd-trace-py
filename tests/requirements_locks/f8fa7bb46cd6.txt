@@ -12,8 +12,8 @@ anyio==4.16.0
 async-timeout==5.0.1
 attrs==26.1.0
 backports-asyncio-runner==1.2.0
-boto3==1.44.17
-botocore==1.44.17
+boto3==1.44.19
+botocore==1.44.19
 certifi==2026.11.20
 charset-normalizer==3.5.3
 click==8.5.1
@@ -29,9 +29,9 @@ httpcore==1.0.9
 httpcore2==2.14.0
 httpx==0.29.0
 httpx2==2.14.0
-huggingface-hub==2.5.0
+huggingface-hub==2.6.0
 hypothesis==6.45.0
-idna==3.20
+idna==3.21
 importlib-metadata==9.0.1
 iniconfig==2.3.1
 jinja2==3.1.6
