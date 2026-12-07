@@ -16,8 +16,8 @@ import pytest
 
 
 pytest.importorskip("opentelemetry.sdk")
-MANIFEST_PATH = Path(__file__).resolve().parents[2] / "ddtrace/internal/opentelemetry/exporters/upstream.manifest.json"
-VENDOR_VERSION = json.loads(MANIFEST_PATH.read_text())["version"]
+EXPORTERS_ROOT = Path(import_module("ddtrace.internal.opentelemetry.exporters").__file__).parent
+MANIFEST_PATH = EXPORTERS_ROOT / "upstream.manifest.json"
 if tuple(map(int, version("opentelemetry-sdk").split(".")[:2])) < (1, 41):
     pytest.skip("The vendored exporters require OpenTelemetry SDK 1.41.1 or later", allow_module_level=True)
 pytest.importorskip("grpclib")
@@ -156,17 +156,12 @@ def test_upstream_exporters_provenance():
     from ddtrace.vendor.otel_exporters.grpc.version import __version__ as grpc_version
     from ddtrace.vendor.otel_exporters.http.version import __version__ as http_version
 
-    root = Path(__file__).resolve().parents[2] / "ddtrace/internal/opentelemetry/exporters"
-    manifest = json.loads((root / "upstream.manifest.json").read_text())
+    root = Path(import_module("ddtrace.vendor.otel_exporters").__file__).parent
+    manifest = json.loads(MANIFEST_PATH.read_text())
     assert http_version == grpc_version == manifest["version"]
     assert len(manifest["commit"]) == 40
     for item in manifest["files"]:
-        assert (
-            hashlib.sha256(
-                (root.parents[2] / "vendor" / "otel_exporters" / item["local_path"]).read_bytes()
-            ).hexdigest()
-            == item["local_sha256"]
-        )
+        assert hashlib.sha256((root / item["local_path"]).read_bytes()).hexdigest() == item["local_sha256"]
 
 
 def test_upstream_exporters_explicit_transport_limits():
