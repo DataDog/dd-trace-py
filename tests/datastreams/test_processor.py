@@ -516,3 +516,32 @@ def test_fork_child_starts_with_empty_buckets():
     assert os.WEXITSTATUS(status) == 0
     assert processor._buckets
     processor._buckets.clear()
+
+
+def test_periodic_waits_for_an_in_flight_flush_to_finish():
+    import threading
+
+    processor = DataStreamsProcessor("http://localhost:8126")
+    started = threading.Event()
+    finish = threading.Event()
+
+    def hold_flush():
+        with processor._upload_lock:
+            started.set()
+            assert finish.wait(5)
+
+    holder = threading.Thread(target=hold_flush)
+    holder.start()
+    assert started.wait(5)
+
+    def flush():
+        processor.periodic()
+
+    flusher = threading.Thread(target=flush)
+    flusher.start()
+    time.sleep(0.2)
+    assert flusher.is_alive()
+    finish.set()
+    holder.join(5)
+    flusher.join(5)
+    assert not flusher.is_alive()
