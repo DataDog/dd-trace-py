@@ -1033,6 +1033,37 @@ def _site_with_dist(root: Path, name: str, module: str) -> Path:
     return root
 
 
+def test_path_finder_subclasses_scan_each_distribution_once(
+    tmp_path: Path, reset_packages_caches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import importlib.metadata as importlib_metadata
+
+    from ddtrace.internal import packages as _p
+
+    site = _site_with_dist(tmp_path / "site", "on-path", "on_path")
+    other = _write_dist_info(tmp_path / "custom", "from-finder", "1.0")
+
+    class ImportFinder(PathFinder):
+        pass
+
+    class DistributionFinder(PathFinder):
+        def find_distributions(self, context):
+            return [importlib_metadata.PathDistribution(other)]
+
+    monkeypatch.setattr(sys, "path", [str(site)])
+    monkeypatch.setattr(sys, "meta_path", [ImportFinder(), DistributionFinder(), PathFinder])
+
+    assert sorted(r[0] for r in _p._installed_distributions()) == ["from-finder", "on-path"]
+
+
+def test_finders_without_distribution_discovery_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ddtrace.internal import packages as _p
+
+    monkeypatch.delattr(PathFinder, "find_distributions", raising=False)
+    monkeypatch.setattr(sys, "meta_path", [object()])
+    assert _p._meta_path_layout() == ()
+
+
 def test_scan_does_not_reimport_importlib_metadata(
     tmp_path: Path, reset_packages_caches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
