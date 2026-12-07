@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes a segmentation fault on Python 3.12+ that could occur when the profiler is stopped
+    while a C function call is being recorded for native frame attribution.
