@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    Resolves an issue introduced on ``main`` after ``4.17.2`` where a plain ``import ddtrace``
+    installed wrapt's ``ImportHookFinder`` at the front of ``sys.meta_path``. With pytest's
+    assertion rewriting active, notably under CI Visibility code coverage, importing namespace
+    packages could abort pytest with ``INTERNALERROR``. ``import ddtrace`` no longer modifies
+    ``sys.meta_path``: subscriber bundles activate with the ``ddtrace._trace.subscribers``
+    package, and the ray bundle with its integration module.
