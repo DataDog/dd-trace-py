@@ -11,6 +11,7 @@ from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
 from ddtrace.contrib._events.dbapi import DatabaseResultEvent
 from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
+from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import db
 from ddtrace.ext import net
@@ -59,7 +60,7 @@ async def patched_connect(connect_func, _, args, kwargs):
             tags[tag] = _convert_to_string(getattr(conn, attr, None))
     tags[db.SYSTEM] = "mysql"
 
-    return AIOTracedConnection(conn, db_tags=tags)
+    return AIOTracedConnection(conn, db_tags=_normalize_db_tags(tags))
 
 
 class AIOTracedCursor(wrapt.ObjectProxy):
@@ -86,8 +87,7 @@ class AIOTracedCursor(wrapt.ObjectProxy):
             operation_name=self._self_datadog_name,
             resource=resource,
             service=trace_utils.ext_service(None, config.aiomysql),
-            connection_tags=self._self_db_tags,
-            tags=dict(extra_tags),
+            tags={**self._self_db_tags, **extra_tags} if extra_tags else self._self_db_tags,
         )
         with core.context_with_event(event) as ctx:
             # dispatch DBM
