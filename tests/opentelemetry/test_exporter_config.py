@@ -4,8 +4,6 @@ import os
 from opentelemetry import version
 import pytest
 
-from tests.opentelemetry.utils import worker_port
-
 
 pytestmark = pytest.mark.skipif(
     os.getenv("SDK_EXPORTER_INSTALLED", "").lower() not in ("true", "1")
@@ -46,9 +44,7 @@ def _otlp_test_env(signal, protocol):
             "DD_TRACE_LOGGING_RATE": "0",
             "DD_INSTRUMENTATION_TELEMETRY_ENABLED": "false",
             "OTEL_EXPORTER_OTLP_ENDPOINT": (
-                f"http://127.0.0.1:{worker_port(14317)}"
-                if protocol == "grpc"
-                else f"http://127.0.0.1:{worker_port(14319)}"
+                "http://127.0.0.1:14317" if protocol == "grpc" else "http://127.0.0.1:14319"
             ),
         }
     )
