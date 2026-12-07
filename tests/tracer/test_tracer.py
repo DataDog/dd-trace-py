@@ -52,6 +52,13 @@ def test_start_span_creation_attributes(tracer):
     assert attributes == {"customer.tier": "premium", "attempts": 2, "sample.rate": 0.5}
 
 
+@pytest.mark.parametrize("key, priority", [(MANUAL_KEEP_KEY, USER_KEEP), (MANUAL_DROP_KEY, USER_REJECT)])
+def test_start_span_creation_attributes_sampling(tracer, key, priority):
+    with tracer.start_span("operation", attributes={key: ""}) as span:
+        assert span.context.sampling_priority == priority
+        assert span.get_tag(key) is None
+
+
 @pytest.mark.parametrize("shutdown", [False, True])
 def test_start_span_creation_attributes_positional(tracer, shutdown):
     if shutdown:

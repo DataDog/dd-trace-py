@@ -75,6 +75,7 @@ def test_otel_start_span_without_default_args(oteltracer):
         record_exception=False,
         set_status_on_exception=False,
     )
+    assert otel_span._ddspan.start_ns == 0
     with pytest.raises(Exception, match="Sorry Otel Span, I failed you"):
         with otel_span:
             otel_span.update_name("rename-start-span")
@@ -265,9 +266,9 @@ def test_otel_start_as_current_span_decorator(oteltracer):
     def tracer_wrap_with_operation_name():
         pass
 
-    @oteltracer.start_as_current_span("with-service-name", attributes={"service.name": "my-service"})
+    @oteltracer.start_as_current_span("with-service-name")
     def tracer_wrap_with_service():
-        pass
+        opentelemetry.trace.get_current_span().set_attribute("service.name", "my-service")
 
     @oteltracer.start_as_current_span("with-manual-keep", attributes={"manual.keep": None})
     def tracer_wrap_dd_keep_sampling():

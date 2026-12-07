@@ -589,7 +589,7 @@ class Tracer:
         :param str resource: an optional name of the resource being tracked.
         :param str span_type: an optional operation type.
         :param activate: activate the span once it is created.
-        :param attributes: span attributes written before activation and span start processors.
+        :param attributes: span tags applied before activation and span start processors.
 
         To start a new root span::
 
@@ -766,8 +766,7 @@ class Tracer:
                 span._set_attribute(VERSION_KEY, config.version)
 
         if attributes:
-            for key, value in attributes.items():
-                span._set_attribute(key, value)
+            span.set_tags(cast(dict[str, str], attributes))
 
         if activate:
             self.context_provider.activate(span)

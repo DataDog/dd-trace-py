@@ -145,6 +145,9 @@ class Tracer(OtelTracer):
             attributes=attributes,
         )
 
+        if start_time is not None:
+            dd_span.start_ns = start_time
+
         if links:
             for link in links:
                 dd_span.set_link(
@@ -156,7 +159,6 @@ class Tracer(OtelTracer):
                 )
         return Span(
             dd_span,
-            start_time=start_time,
             record_exception=record_exception,
             set_status_on_exception=set_status_on_exception,
         )

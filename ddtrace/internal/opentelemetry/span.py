@@ -125,14 +125,9 @@ class Span(OtelSpan):
     def __init__(
         self,
         datadog_span: _DDSpanProtocol,
-        start_time: Optional[int] = None,
         record_exception: Optional[bool] = None,
         set_status_on_exception: Optional[bool] = None,
     ) -> None:
-        if start_time is not None:
-            # start_time should be set in nanoseconds
-            datadog_span.start_ns = start_time
-
         self._ddspan = datadog_span
         if record_exception is not None:
             self._record_exception = record_exception
