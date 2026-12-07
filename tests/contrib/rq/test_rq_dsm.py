@@ -357,3 +357,17 @@ def test_payload_size_counts_positional_and_keyword_arguments():
 
     assert _payload_size(SimpleNamespace(args=("abc", b"de", 7), kwargs={"k": "vw"})) == 8
     assert _payload_size(SimpleNamespace(args=None, kwargs=None)) == 0
+
+
+def test_after_perform_job_flushes_only_in_a_fork_child():
+    from unittest import mock
+
+    from ddtrace.internal.datastreams import rq as dsm_rq
+
+    with mock.patch("ddtrace.internal.datastreams._processor") as processor:
+        with mock.patch("ddtrace.internal.forksafe.is_fork_child", return_value=False):
+            dsm_rq.dsm_rq_after_perform_job(None)
+            processor.periodic.assert_not_called()
+        with mock.patch("ddtrace.internal.forksafe.is_fork_child", return_value=True):
+            dsm_rq.dsm_rq_after_perform_job(None)
+            processor.periodic.assert_called_once()

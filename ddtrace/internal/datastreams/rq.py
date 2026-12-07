@@ -7,6 +7,7 @@ from typing import Optional
 
 from ddtrace import config
 from ddtrace.internal import core
+from ddtrace.internal import forksafe
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
@@ -77,7 +78,7 @@ def dsm_rq_perform_job(job: Any, span: Optional[Any]) -> None:
 def dsm_rq_after_perform_job(ctx: Any) -> None:
     from . import _processor
 
-    if _processor is not None:
+    if _processor is not None and forksafe.is_fork_child():
         _processor.periodic()
 
 
