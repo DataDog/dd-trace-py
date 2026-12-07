@@ -22,6 +22,8 @@ from ddtrace.internal.datadog.profiling.util import sanitize_string
 from ddtrace.internal.runtime import get_process_role
 from ddtrace.internal.runtime import get_runtime_id
 from ddtrace.internal.settings._agent import config as agent_config
+from ddtrace.internal.telemetry import telemetry_writer
+from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 
 
 ctypedef void (*func_ptr_t)(string_view)
@@ -127,13 +129,19 @@ cdef extern from "uploader_builder.hpp" namespace "Datadog":
         void set_max_timeout_ms(uint64_t max_timeout_ms)
 
 cdef extern from "ddup_interface.hpp":
+    # This module is cythonized in C mode, which cannot declare the C++ enum class, so name its values.
+    ctypedef enum UploadResult:
+        UploadResult_Ok "UploadResult::Ok"
+        UploadResult_Failed "UploadResult::Failed"
+        UploadResult_SerializeFailed "UploadResult::SerializeFailed"
+
     void ddup_set_profiler_settings_json(string_view settings_json)
 
     bint ddup_is_initialized()
     void ddup_start()
     void ddup_profile_set_endpoints(unordered_map[int64_t, string_view] span_ids_to_endpoints)
     void ddup_profile_add_endpoint_counts(unordered_map[string_view, int64_t] trace_endpoints_to_counts)
-    bint ddup_upload() nogil
+    UploadResult ddup_upload() nogil
     bint ddup_reset() nogil
 
 
@@ -480,8 +488,11 @@ def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Op
             call_code_provenance_set_file_path(code_provenance_file)
             _code_provenance_set = True
 
+    cdef UploadResult result
     with nogil:
-        ddup_upload()
+        result = ddup_upload()
+    if result == UploadResult_SerializeFailed:
+        telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.PROFILER, "serialize_failed", 1)
 
 
 def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:

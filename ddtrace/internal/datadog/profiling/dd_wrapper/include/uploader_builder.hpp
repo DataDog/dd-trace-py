@@ -9,6 +9,12 @@
 
 namespace Datadog {
 
+// Returned by UploaderBuilder::build when the profile could not be serialized, and so was dropped.
+struct SerializeError
+{
+    std::string message;
+};
+
 // UploaderBuilder provides static methods to configure and build an Uploader.
 // Configuration state is stored in the ProfilerState singleton.
 class UploaderBuilder
@@ -31,7 +37,7 @@ class UploaderBuilder
     static void set_output_filename(std::string_view _output_filename);
     static void set_max_timeout_ms(uint64_t _max_timeout_ms);
 
-    static std::variant<Uploader, std::string> build();
+    static std::variant<Uploader, std::string, SerializeError> build();
 };
 
 } // namespace Datadog

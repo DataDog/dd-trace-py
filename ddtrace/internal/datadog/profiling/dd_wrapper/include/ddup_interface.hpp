@@ -4,6 +4,13 @@
 #include <string_view>
 #include <unordered_map>
 
+enum class UploadResult : std::uint8_t
+{
+    Ok,
+    Failed,
+    SerializeFailed, // the profile could not be serialized, and was dropped
+};
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -27,7 +34,7 @@ extern "C"
       // NOLINTNEXTLINE(performance-unnecessary-value-param)
       std::unordered_map<std::string_view, int64_t> trace_endpoints_to_counts);
 
-    bool ddup_upload();
+    UploadResult ddup_upload();
 
     // Discards the samples and stats collected so far and restarts the profile window at the current time.
     bool ddup_reset();

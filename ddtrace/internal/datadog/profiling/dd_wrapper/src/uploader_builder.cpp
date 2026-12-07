@@ -130,7 +130,7 @@ join(const std::vector<std::string>& vec, const std::string& delim)
                            });
 }
 
-std::variant<Datadog::Uploader, std::string>
+std::variant<Datadog::Uploader, std::string, Datadog::SerializeError>
 Datadog::UploaderBuilder::build()
 {
     auto& state = ProfilerState::get();
@@ -220,7 +220,7 @@ Datadog::UploaderBuilder::build()
             std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
             ddog_Error_drop(&err);
             ddog_prof_Exporter_drop(ddog_exporter);
-            return errmsg;
+            return SerializeError{ std::move(errmsg) };
         }
     }
 
@@ -231,10 +231,10 @@ Datadog::UploaderBuilder::build()
     // when the temporary Uploader object goes out of scope.
     // This was necessary to avoid double-free from calling ddog_prof_Exporter_drop()
     // in the destructor of Uploader. See comments in uploader.hpp for more details.
-    return std::variant<Datadog::Uploader, std::string>{ std::in_place_type<Datadog::Uploader>,
-                                                         state.output_filename,
-                                                         *ddog_exporter,
-                                                         encoded.ok,
-                                                         stats,
-                                                         state.process_tags };
+    return std::variant<Datadog::Uploader, std::string, SerializeError>{ std::in_place_type<Datadog::Uploader>,
+                                                                         state.output_filename,
+                                                                         *ddog_exporter,
+                                                                         encoded.ok,
+                                                                         stats,
+                                                                         state.process_tags };
 }

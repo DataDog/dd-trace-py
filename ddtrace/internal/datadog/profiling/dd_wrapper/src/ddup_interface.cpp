@@ -45,7 +45,7 @@ ddup_cleanup()
     Datadog::ProfilerState::get().cleanup();
 }
 
-bool
+UploadResult
 ddup_upload() // cppcheck-suppress unusedFunction
 {
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
@@ -54,7 +54,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
             already_warned = true;
             std::cerr << "ddup_upload() called before ddup_start()" << std::endl;
         }
-        return false;
+        return UploadResult::Failed;
     }
 
     // Acquire the upload lock before building the uploader.
@@ -72,12 +72,16 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // be modified. It gets cleared and released as soon as serialization is complete (or has failed).
     auto uploader_or_err = Datadog::UploaderBuilder::build();
 
-    if (std::holds_alternative<std::string>(uploader_or_err)) {
+    if (!std::holds_alternative<Datadog::Uploader>(uploader_or_err)) {
+        const auto* serialize_error = std::get_if<Datadog::SerializeError>(&uploader_or_err);
         if (!already_warned) {
             already_warned = true;
-            std::cerr << "Failed to create uploader: " << std::get<std::string>(uploader_or_err) << std::endl;
+            std::cerr << "Failed to create uploader: "
+                      << (serialize_error != nullptr ? serialize_error->message
+                                                     : std::get<std::string>(uploader_or_err))
+                      << std::endl;
         }
-        return false;
+        return serialize_error != nullptr ? UploadResult::SerializeFailed : UploadResult::Failed;
     }
 
     // Get the reference to the uploader
@@ -86,9 +90,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // Upload while holding the lock (encoding has already been done in UploaderBuilder::build)
     // This also cancels inflight uploads. There are better ways to do this, but this is what
     // we have for now.
-    bool result = uploader.upload_unlocked();
-
-    return result;
+    return uploader.upload_unlocked() ? UploadResult::Ok : UploadResult::Failed;
 }
 
 bool

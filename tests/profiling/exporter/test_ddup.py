@@ -260,6 +260,37 @@ def test_serialize_failures_are_not_counted_in_forked_child() -> None:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_serialize_failure_is_reported_to_telemetry() -> None:
+    import base64
+    import os
+    import tempfile
+    from unittest import mock
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.telemetry import telemetry_writer
+    from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+
+    def push_samples(count: int, frame_name_bytes: int) -> None:
+        for _ in range(count):
+            handle = ddup.SampleHandle()
+            handle.push_walltime(1, 1)
+            handle.push_frame(base64.b64encode(os.urandom(frame_name_bytes)).decode(), "f.py", 0, 1)
+            handle.flush_sample()
+
+    ddup.config(service="test", output_filename=os.path.join(tempfile.mkdtemp(), "profile"))
+    ddup.start()
+    with mock.patch.object(telemetry_writer, "add_count_metric") as add_count_metric:
+        push_samples(20, 1024 * 1024)  # too large to serialize, see test_serialize_failures_are_counted_in_next_profile
+        ddup.upload()
+        add_count_metric.assert_called_once_with(TELEMETRY_NAMESPACE.PROFILER, "serialize_failed", 1)
+
+        push_samples(1, 16)
+        ddup.upload()
+        add_count_metric.assert_called_once()
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
 def test_push_span_without_span_id() -> None:
     """
     Test that push_span handles span objects without span_id attribute gracefully.
