@@ -26,6 +26,11 @@ Given a profile source:
   and children and sums run past 100.
 - **Watch the units.** Datadog stack values are ms/min while `totalValue`
   is s/min. Convert before dividing, or use server-computed percents.
+- **Self time includes native callees.** The sampler sees Python frames
+  only, so time in a C or Cython call is billed to the calling Python
+  frame. A hot wrapper (`return orig(*args)` with a native `orig`) can be
+  mostly the callee's work. Before treating a frame as a target, ask what
+  of it is the frame's own bytecode.
 - **Small samples are noise.** Fleet queries aggregate about 100 profiles;
   a nearly idle service gives meaningless shares.
 - **Self ~0 with huge total means infrastructure, not a target.**

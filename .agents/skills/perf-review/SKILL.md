@@ -37,6 +37,9 @@ Read these two files before you look at the diff. They set the posture:
 - [references/posture.md](references/posture.md): do no harm, assume hot,
   precision over recall, verify-don't-verdict, the confidence axis, the
   severity scale, and the lessons from the skill's evaluation.
+- Read the diff's own tree, not your checkout. Files and symbols in
+  review findings must exist on the branch under review; verify a name
+  before flagging it.
 - [references/hotness.md](references/hotness.md): the dd-trace-py hot-path
   map, the multiplier for each path, and what counts as evidence of cold.
 

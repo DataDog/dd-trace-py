@@ -3,8 +3,10 @@ name: perf-scan
 description: >
   Scan the dd-trace-py tree for existing instances of the perf-review
   anti-patterns, category by category: grep the check's hints, read hits
-  with callers and callees, verify reachability, then fix the top findings
-  and verify each fix. The output is a draft PR per verified fix. Use whenever the user asks to find perf issues,
+  with callers and callees, verify reachability, dedup against in-flight
+  fixes, and rank what's left by severity and production share. The
+  output is a ranked findings report; fixing belongs to perf-optimize.
+  Use whenever the user asks to find perf issues,
   scan for perf, look for existing instances of a pattern, or asks "where
   else do we do this?" after a perf fix, even if they never say
   "perf-scan". For a diff, branch, or PR, use perf-review instead.
@@ -24,10 +26,9 @@ This skill scans existing instances of the performance anti-patterns that
 rubric, different trigger: `perf-review` reacts to a change, `perf-scan`
 goes looking.
 
-The output is a fix. Each verified fix becomes a draft PR, and the PR body
-is the report: the finding, the diff, the tests, and the measurement. A
-finding without a verified fix goes to the findings log. The skill never
-edits check files and never merges.
+The output is a ranked findings report, plus a findings-log entry. Fixes,
+measurement, and PRs belong to `perf-optimize`; hand the ranked findings
+to it. The skill never edits check files and never merges.
 
 ## The rubric lives in perf-review
 
@@ -103,8 +104,8 @@ rg -n "${SCOPE[@]}" -e '<pattern>' ddtrace | head -50                          #
 ## Workflow
 
 The parts follow the architecture: Localization finds the candidates,
-Filtering keeps the real ones, Hypothesize and verify produces the fix,
-Resolution publishes it, Learning feeds the scan back in.
+Filtering keeps the real ones, Reporting ranks and hands off, Learning
+feeds the scan back in. Fixes belong to `perf-optimize`.
 
 ## Localization
 
@@ -119,8 +120,9 @@ time, starting with the checks whose severity reaches SEV-1:
 is its own scan, with its own verification pass, report section, and log
 entry.
 
-Note the commit you scan (`git rev-parse --short HEAD`). A local checkout
-can trail upstream `main` by hundreds of commits.
+Note the commit you scan (`git rev-parse --short HEAD`). Scan a fresh
+`origin/main`, not the local checkout: a stale tree re-finds instances
+already fixed upstream, and their fix-state checks all say merged.
 
 ### Step 2: Read the check, then grep its hints
 
@@ -211,47 +213,19 @@ git merge-base --is-ancestor <fix-sha> HEAD; echo $?   # 1: the fix is not in th
 Read the PR diff before you decide. A PR that touches the same function can
 leave the mechanism alone.
 
-## Hypothesize and verify
+## Reporting
 
-### Step 7: Rank, then fan the fixes out
+### Step 7: Rank, report, and hand off
 
 Rank confirmed findings by severity, then confidence
 (flag-with-confidence first), then multiplier. When the Datadog MCP is
 available, rank by production share instead: query the fleet call graph
 per [profiles.md](references/profiles.md) and order findings by their
-frame's `selfPercentOfTotal`. Fix at most the top 3.
-Report the rest; do not fix them in this run.
+frame's `selfPercentOfTotal`. When using a pre-scan snapshot, verify its
+freshness first: re-query each frame you intend to trust, and drop any
+that fell below the top slice.
 
-Fix the findings with one worker agent per fix, in parallel, each in its
-own worktree from `origin/main`. Give each worker: the finding with its
-`file:qualname`, the remedy from
-[remedies.md](../perf-review/references/remedies.md), and the rules below.
-
-Each worker writes the fix, then verifies, in order: the tests covering
-the change pass (`run-tests`), the mechanism is gone, and the behavior is
-preserved. At most 3 attempts per fix. Each worker picks the measurement
-with the first section of `create-benchmarks`. A `timeit` call is
-hypothesis evidence, not a measurement. Do not open the PR without one.
-A fix that does not verify goes to the log with its reason, not to a
-fourth try.
-
-## Resolution
-
-### Step 8: Open the PRs and report
-
-Each worker runs `sdk-review` and a self review on its committed fix, as
-the repo AGENTS.md requires, then opens its PR with `gh pr create --draft`.
-The PR body is the finding's report: its perf-review fields, the tests,
-the measurement, and the impact estimate.
-
-**Estimate the impact before opening the PR.** With a profile source,
-the finding's frame self share bounds the saving (see
-[profiles.md](references/profiles.md)). Without one, per-call saving
-times a stated call rate. A hygiene-level fix (under about 0.1% of a
-service's CPU) goes to the log, not to a PR. The PR body carries the
-estimate.
-
-End the scan with a summary in perf-review's
+Report in perf-review's
 [output format](../perf-review/SKILL.md#output-format), with these header
 changes:
 
@@ -273,8 +247,8 @@ If nothing passes the confidence bar, say so: "No high-confidence
 instances of <check ID>. Here is what I searched and cleared." A clean scan
 is a valid result, and its log entry still records the hints.
 
-Link each finding to its PR. Findings without a verified fix stay in the
-log.
+Hand the ranked findings to `perf-optimize` for fixes. Findings it does
+not take stay in the log.
 
 ## Learning
 

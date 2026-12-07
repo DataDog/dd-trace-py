@@ -101,7 +101,10 @@ Check the results file for every new config; a successful exit is not
 coverage. Resolve the baseline from a local checkout inside the worktree
 mount; GitHub-ref baselines fail, and the container sees only the mount.
 Run measurements one at a time per machine: concurrent runs skew each
-other (6 to 8% same-code skew observed). A delta must clear the measured
+other (6 to 8% same-code skew observed). Serialize with the bench lock:
+acquire `while ! mkdir ~/bench.lock 2>/dev/null; do sleep 20; done`,
+release with `rmdir ~/bench.lock`, and break it if it is older than one
+hour. A delta must clear the measured
 same-code skew.
 
 Then run 10 to 20 repetitions with the same code on both sides
