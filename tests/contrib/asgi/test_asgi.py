@@ -1258,8 +1258,10 @@ async def test_asgi_request_does_not_chain_to_previous_request_context():
     loop = asyncio.get_running_loop()
     for _ in range(request_count):
         # Run in a context copied inside the previous request, like a server that resumes
-        # reading the connection from the request task.
-        await loop.create_task(request(), context=captured[-1] if captured else contextvars.copy_context())
+        # reading the connection from the request task. Context.run keeps this compatible
+        # with Python 3.9/3.10, where loop.create_task() has no context parameter; the
+        # task still captures the given context as its own.
+        await (captured[-1] if captured else contextvars.copy_context()).run(loop.create_task, request())
 
     assert chain_depths == [1] * request_count
     gc.collect()
