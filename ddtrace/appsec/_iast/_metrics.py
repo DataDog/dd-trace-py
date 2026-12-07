@@ -1,8 +1,6 @@
-from __future__ import annotations
-
-from typing import TYPE_CHECKING
 from typing import Callable
 from typing import Optional
+from typing import Protocol
 from typing import TypeVar
 from typing import Union
 
@@ -14,6 +12,7 @@ from ddtrace.appsec._iast._taint_tracking import origin_to_str
 from ddtrace.appsec._iast._taint_tracking._context import _num_objects_tainted_in_request
 from ddtrace.appsec._iast._utils import _is_iast_debug_enabled
 from ddtrace.internal import telemetry
+from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.security._deduplications import deduplication
 from ddtrace.internal.settings.asm import config as asm_config
@@ -22,14 +21,15 @@ from ddtrace.internal.telemetry.metrics import MetricRecorder
 from ddtrace.internal.telemetry.metrics import get_metric_recorder
 
 
-if TYPE_CHECKING:
-    from typing_extensions import ParamSpec
+_F = TypeVar("_F", bound=Callable[..., object])
 
-    from ddtrace.internal.compat import ExcInfoType
 
-    _P = ParamSpec("_P")
+class _DisabledMetric(Protocol):
+    def __call__(self, *args: object, **kwargs: object) -> None: ...
 
-_R = TypeVar("_R")
+
+class _MetricVerbosityDecorator(Protocol):
+    def __call__(self, f: _F) -> Union[_F, _DisabledMetric]: ...
 
 
 log = get_logger(__name__)
@@ -46,15 +46,15 @@ def get_iast_metrics_report_lvl(*args: object, **kwargs: object) -> int:
     return report_lvl
 
 
-def metric_verbosity(lvl: int) -> Callable[[Callable[_P, _R]], Callable[_P, Optional[_R]]]:
-    def wrapper(f: Callable[_P, _R]) -> Callable[_P, Optional[_R]]:
+def metric_verbosity(lvl: int) -> _MetricVerbosityDecorator:
+    def wrapper(f: _F) -> Union[_F, _DisabledMetric]:
         if lvl >= get_iast_metrics_report_lvl():
             try:
                 return f
             except Exception:
                 log.warning("iast::metrics::error::metric_verbosity", exc_info=True)
 
-        def disabled(*args: _P.args, **kwargs: _P.kwargs) -> None:
+        def disabled(*args: object, **kwargs: object) -> None:
             return None
 
         return disabled
