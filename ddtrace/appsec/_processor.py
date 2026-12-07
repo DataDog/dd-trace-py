@@ -349,14 +349,10 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                     # Request-related data -> main per-request context.
                     waf_results = self._ddwaf.run(ctx, data, timeout_ms=asm_config._waf_timeout)
                 else:
-                    # RASP data is non-persisting -> subcontext (per guarded operation; shared across
-                    # an SSRF request's req + res). If the subcontext can't be created, bypass the RASP
-                    # check rather than running the data on the main context (which would persist it).
-                    subctx = _asm_request_context.get_or_create_rasp_subcontext(self._ddwaf, ctx, rule_type)
-                    if subctx is None:
-                        log.debug("appsec::processor::waf::rasp_subcontext_unavailable")
+                    rasp_results = self._run_rasp(self._ddwaf, ctx, data, rule_type)
+                    if rasp_results is None:
                         return None
-                    waf_results = self._ddwaf.run(subctx, data, timeout_ms=asm_config._waf_timeout)
+                    waf_results = rasp_results
             except Exception:
                 log.debug("appsec::processor::waf::run", exc_info=True)
                 waf_results = Binding_error
@@ -435,6 +431,22 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             _asm_manual_keep(entry_span)
 
         return waf_results
+
+    def _run_rasp(
+        self, ddwaf: DDWaf, ctx: DDWafContext, data: dict[str, Any], rule_type: str
+    ) -> Optional[DDWaf_result]:
+        # Budget covers full RASP step (subcontext init + eval); exhaustion reports a standard timeout.
+        with _asm_request_context.acquire_rasp_timeout(asm_config._waf_timeout) as timeout_ms:
+            if timeout_ms is None:
+                return DDWaf_result(0, [], {}, 0.0, 0.0, True, ddwaf.empty_observator, {})
+            # RASP data is non-persisting -> subcontext (per guarded operation; shared across
+            # an SSRF request's req + res). If the subcontext can't be created, bypass the RASP
+            # check rather than running the data on the main context (which would persist it).
+            subctx = _asm_request_context.get_or_create_rasp_subcontext(ddwaf, ctx, rule_type)
+            if subctx is None:
+                log.debug("appsec::processor::waf::rasp_subcontext_unavailable")
+                return None
+            return ddwaf.run(subctx, data, timeout_ms=timeout_ms)
 
     def _is_needed(self, address: str) -> bool:
         return address in self._addresses_to_keep

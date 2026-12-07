@@ -1,3 +1,4 @@
+import math
 import os.path
 from platform import machine
 from platform import system
@@ -10,6 +11,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.internal import _libddwaf_platform
 from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.compat import is_at_most_py
+from ddtrace.internal.logger import get_logger
 from ddtrace.internal.security._constants import ENABLED_ORIGIN
 from ddtrace.internal.security._constants import LOGIN_EVENTS_MODE
 from ddtrace.internal.security._constants import WAF_DEFAULTS
@@ -19,9 +21,23 @@ from ddtrace.internal.settings._config import config as tracer_config
 from ddtrace.internal.settings._core import DDConfig
 
 
+log = get_logger(__name__)
+
+
 def _validate_non_negative_int(r: int) -> None:
     if r < 0:
         raise ValueError("value must be non negative")
+
+
+def _parse_rasp_timeout(raw: str) -> float:
+    try:
+        value = float(raw)
+        if math.isfinite(value) and value >= 0.0:
+            return value
+    except (TypeError, ValueError):
+        pass
+    log.warning("Invalid value for _DD_APPSEC_RASP_TIMEOUT: %r; using default 250.0 ms", raw)
+    return 250.0
 
 
 def _validate_percentage(r: float) -> None:
@@ -109,6 +125,14 @@ class ASMConfig(DDConfig):
         default=WAF_DEFAULTS.TIMEOUT,
         help_type="float",
         help="Timeout in milliseconds for WAF computations",
+    )
+    _rasp_timeout = DDConfig.var(
+        float,
+        "_DD_APPSEC_RASP_TIMEOUT",
+        default=250.0,
+        parser=_parse_rasp_timeout,
+        help_type="float",
+        help="Cumulative timeout in milliseconds shared across all RASP evaluations in a request (0 for unlimited)",
     )
     _asm_deduplication_enabled = DDConfig.var(bool, "_DD_APPSEC_DEDUPLICATION_ENABLED", default=True)
     _asm_obfuscation_parameter_key_regexp = DDConfig.var(
@@ -221,6 +245,7 @@ class ASMConfig(DDConfig):
         "_dr_sample_rate",
         "_dr_body_limit_per_request",
         "_waf_timeout",
+        "_rasp_timeout",
         "_iast_redaction_enabled",
         "_iast_redaction_name_pattern",
         "_iast_redaction_value_pattern",
