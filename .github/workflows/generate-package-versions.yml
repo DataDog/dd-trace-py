@@ -159,6 +159,13 @@ jobs:
           patch-file: ${{ runner.temp }}/generated-package-versions/generated.patch
           profile: package-versions
 
+      # Runs the summary script from the main checkout. It only reads the applied patch as data and writes outside
+      # the repository, so the patch cannot change what runs here or what gets committed.
+      - name: Write PR description
+        env:
+          DROPPED: ${{ needs.update-test-locks.outputs.dropped }}
+        run: python3 scripts/package_bump_summary.py --dropped "$DROPPED" --output "$RUNNER_TEMP/pr-body.md"
+
       - uses: DataDog/dd-octo-sts-action@96a25462dbcb10ebf0bfd6e2ccc917d2ab235b9a # v1.0.4
         id: octo-sts
         with:
@@ -177,13 +184,7 @@ jobs:
           base: main
           title: "chore: update latest versions of outdated packages"
           labels: changelog/no-changelog
-          body: |
-            Update the lockfiles of every outdated package in one batch. This performs the following updates:
-              1) Locks that use a package's `latest` get that package and its dependencies updated.
-              2) Locks that pin a package but use the latest version of another package get those dependencies updated.
-
-            Packages whose CI suites fail are removed from this PR when its pipeline finishes and get their own
-            `upgrade-latest-<package>-version` PR.
+          body-path: ${{ runner.temp }}/pr-body.md
 
   split-dropped-packages:
     name: Open per-package PRs for dropped packages

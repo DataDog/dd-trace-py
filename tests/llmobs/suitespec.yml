@@ -43,6 +43,7 @@ components:
     - ddtrace/contrib/internal/crewai/*
   openai_agents:
     - ddtrace/contrib/internal/openai_agents/*
+    - ddtrace/contrib/_events/openai_agents_realtime.py
   pydantic_ai:
     - ddtrace/contrib/internal/pydantic_ai/*
   vllm:
@@ -397,29 +398,29 @@ suites:
     snapshot: true
     matrix:
       command: pytest {cmdargs} tests/contrib/openai
+      # pytest<9.2 on every row: pytest 9.2+ breaks pytest-asyncio 0.21.1, which these rows pin.
       variants:
         - name: openai
           python: ['3.9', '3.10', '3.11']
-          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai[embeddings,datalib]==1.0.0', 'pillow==9.5.0', 'httpx==0.27.2']
+          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai[embeddings,datalib]==1.0.0', 'pillow==9.5.0', 'httpx==0.27.2', 'pytest<9.2']
         - name: openai
           python: ['3.9', '3.10', '3.11']
-          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai[embeddings,datalib]==1.30.1', 'pillow==9.5.0', 'httpx==0.27.2']
-        # pytest<9.2: pytest 9.2+ breaks pytest-asyncio 0.21.1, which this row pins.
+          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai[embeddings,datalib]==1.30.1', 'pillow==9.5.0', 'httpx==0.27.2', 'pytest<9.2']
         - name: openai
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, openai, pillow, 'pytest<9.2', websockets]
         - name: openai
           python: ['3.10', '3.13', '3.14']
-          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai~=3.26.0', pillow]
+          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai~=3.26.0', pillow, 'pytest<9.2']
         - name: openai
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai<2.0.0', pillow]
+          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai<2.0.0', pillow, 'pytest<9.2']
         - name: openai
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai~=1.76.2', pillow]
+          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai~=1.76.2', pillow, 'pytest<9.2']
         - name: openai
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai==1.66.0', pillow]
+          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai==1.66.0', pillow, 'pytest<9.2']
   langgraph:
     venvs_per_job: 8
     paths:
@@ -479,10 +480,11 @@ suites:
           python: ['3.10', '3.11', '3.12', '3.13']
           dependencies: [pytest-asyncio, openai, crewai, 'vcrpy==8.3.0']
   openai_agents:
-    venvs_per_job: 5
+    venvs_per_job: 8
     paths:
       - '@bootstrap'
       - '@openai_agents'
+      - '@openai'
       - '@llmobs'
       - tests/contrib/openai_agents/*
       - tests/snapshots/tests.contrib.openai_agents.*
@@ -509,6 +511,18 @@ suites:
           # PR #20079: Python 3.14 is covered by the latest dependency row only.
           python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [vcrpy, pytest-asyncio, openai, openai-agents]
+        - name: openai_agents
+          python: ['3.10', '3.12']
+          dependencies: [vcrpy, pytest-asyncio, 'openai==1.93.1', 'openai-agents==0.2.0', 'websockets==14.0']
+        - name: openai_agents
+          python: ['3.10', '3.12']
+          dependencies: [vcrpy, pytest-asyncio, 'openai==2.7.1', 'openai-agents==0.5.0', 'websockets==14.0']
+        - name: openai_agents
+          python: ['3.10', '3.12']
+          dependencies: [vcrpy, pytest-asyncio, 'openai-agents==0.19.3']
+        - name: openai_agents
+          python: ['3.10', '3.12', '3.14']
+          dependencies: [vcrpy, pytest-asyncio, 'openai-agents==0.24.0']
   pydantic_ai:
     venvs_per_job: 8
     paths:
@@ -571,12 +585,15 @@ suites:
         # The CI image has no CUDA toolkit, so use the PyTorch sampler.
         VLLM_USE_FLASHINFER_SAMPLER: '0'
       variants:
+        # pytest-asyncio 0.21.1 reads pytest internals that pytest 9.2 removed, and every cell here
+        # runs Python 3.10+ and resolves pytest 9.2. pytest-asyncio 1.3 is the first release that
+        # supports pytest 9, so the cells take it as a floor.
         - name: vllm
           python: ['3.10', '3.11', '3.12', '3.13']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, torch, 'vllm~=0.10.2', 'transformers<5']
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, torch, 'vllm~=0.10.2', 'transformers<5']
         - name: vllm
           python: ['3.12', '3.13', '3.14']
-          dependencies: ['pytest-asyncio==0.21.1', pytest-randomly, torch, vllm]
+          dependencies: ['pytest-asyncio>=1.3', pytest-randomly, torch, vllm]
   vllm_mocked:
     paths:
       - '@vllm'
