@@ -102,8 +102,9 @@ import side effects. See [product activation](#product-activation) for registrat
 
 ### Database event contracts
 
-Shared query events and `DatabaseQueryAdapter` live in `ddtrace.internal.database`.
-Tracing owns `DatabaseOperationEvent` and `DatabaseResultEvent` in `ddtrace._trace.events`.
+Shared query events, `DatabaseResultEvent`, `DatabaseOperationBaseEvent` and `DatabaseQueryAdapter` live in
+`ddtrace.internal.core.events.database`. Tracing owns `DatabaseOperationEvent` in `ddtrace._trace.events`,
+which extends `DatabaseOperationBaseEvent`.
 Import contracts directly from their owning modules.
 
 Database integrations emit `DatabaseOperationEvent` through `core.context_with_event()`.

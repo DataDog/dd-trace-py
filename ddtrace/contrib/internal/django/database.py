@@ -17,7 +17,7 @@ from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.ext import sql as sqlx
 from ddtrace.internal.compat import is_wrapted
-from ddtrace.internal.database import DatabaseQueryAdapter
+from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings.integration import IntegrationConfig

@@ -163,7 +163,7 @@ class Test_Flask(_Test_Flask_Base, utils.Contrib_TestClass_For_Threats):
 
         import ddtrace.auto  # noqa: F401
         from ddtrace.internal import core
-        from ddtrace.internal.database import DbQueryEvent
+        from ddtrace.internal.core.events.database import DbQueryEvent
         from tests.appsec.contrib_appsec.flask_app.app import app
 
         rasp_enabled = os.environ["DD_APPSEC_RASP_ENABLED"] == "true"

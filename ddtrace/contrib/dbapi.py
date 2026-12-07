@@ -14,11 +14,11 @@ import wrapt
 
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace.internal import core
-from ddtrace.internal.database import DatabaseQueryPrepareEvent
-from ddtrace.internal.database import DbQueryEvent
-from ddtrace.internal.database import configure_database
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
+from ddtrace.internal.core.events.database import configure_database
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils import ArgumentError

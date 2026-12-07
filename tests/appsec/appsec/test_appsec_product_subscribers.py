@@ -16,7 +16,7 @@ from ddtrace.contrib._events.http_client import HttpClientRequestEvent
 from ddtrace.internal import core
 from ddtrace.internal.appsec import product
 from ddtrace.internal.appsec import product_subscribers
-from ddtrace.internal.database import DbQueryEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.span_bus import span_from_context
 

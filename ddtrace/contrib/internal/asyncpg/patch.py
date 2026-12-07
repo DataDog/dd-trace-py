@@ -11,7 +11,6 @@ import asyncpg
 
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
@@ -22,9 +21,10 @@ from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
-from ddtrace.internal.database import DatabaseQueryAdapter
-from ddtrace.internal.database import DatabaseQueryPrepareEvent
-from ddtrace.internal.database import configure_database
+from ddtrace.internal.core.events.database import DatabaseQueryAdapter
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import configure_database
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
