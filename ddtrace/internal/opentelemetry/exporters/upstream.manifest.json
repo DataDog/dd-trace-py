@@ -1,0 +1,103 @@
+{
+  "repository": "https://github.com/open-telemetry/opentelemetry-python",
+  "version": "1.41.1",
+  "tag": "v1.41.1",
+  "commit": "760e0248edbd01ae817941c1dfa61c07241b0727",
+  "license": "Apache-2.0",
+  "sdk_requirement": ">=1.41.1,<2; tested with 1.41.1 and 1.46.1",
+  "scope": [
+    "metrics",
+    "logs"
+  ],
+  "files": [
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/__init__.py",
+      "local_path": "http/__init__.py",
+      "upstream_sha256": "de275400161f33eed6c97046b36043a0f025645aee3dc7f4cbe3da05a6c49e5f",
+      "local_sha256": "de275400161f33eed6c97046b36043a0f025645aee3dc7f4cbe3da05a6c49e5f"
+    },
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/version/__init__.py",
+      "local_path": "http/version/__init__.py",
+      "upstream_sha256": "ccee2a6870e9e0e10f7bb18a5a790ccd8c63a325eb42f8d8ca68e18446d9eaf7",
+      "local_sha256": "ccee2a6870e9e0e10f7bb18a5a790ccd8c63a325eb42f8d8ca68e18446d9eaf7"
+    },
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/metric_exporter/__init__.py",
+      "local_path": "http/metric_exporter/__init__.py",
+      "upstream_sha256": "003b4f43464a6b834559369ef0e01cc7fbdaa8359f70246d3bc9a83f4c14513f",
+      "local_sha256": "353f31aa0a07d032fab53a467331d7ce0a8de422de8ab9eb6daebeccb2ac4090"
+    },
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/_log_exporter/__init__.py",
+      "local_path": "http/_log_exporter/__init__.py",
+      "upstream_sha256": "30643bee21e9fcb1d50bb52398e37108a832cc0a7832e982b46b4b5ad46cb3c2",
+      "local_sha256": "6f5266eca098387bf4324725b92673ea9319889ceb3bb2145534c58229fa459d"
+    },
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/_common/__init__.py",
+      "local_path": "http/_common/__init__.py",
+      "upstream_sha256": "6b4d18c1002054f2f87aa009f5b7502db9c31c812ecc8556d82ef393b51cd3bb",
+      "local_sha256": "789a1b807710954d79fcfceb7a71b6e4bf3cac4001271babe13d4dd0351f3380"
+    },
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-grpc/src/opentelemetry/exporter/otlp/proto/grpc/__init__.py",
+      "local_path": "grpc/__init__.py",
+      "upstream_sha256": "b21265329d81836fd83a36de71324f6fb1ce060d47e38efba794a2c9627e8a31",
+      "local_sha256": "b21265329d81836fd83a36de71324f6fb1ce060d47e38efba794a2c9627e8a31"
+    },
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-grpc/src/opentelemetry/exporter/otlp/proto/grpc/version/__init__.py",
+      "local_path": "grpc/version/__init__.py",
+      "upstream_sha256": "ccee2a6870e9e0e10f7bb18a5a790ccd8c63a325eb42f8d8ca68e18446d9eaf7",
+      "local_sha256": "ccee2a6870e9e0e10f7bb18a5a790ccd8c63a325eb42f8d8ca68e18446d9eaf7"
+    },
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-grpc/src/opentelemetry/exporter/otlp/proto/grpc/metric_exporter/__init__.py",
+      "local_path": "grpc/metric_exporter/__init__.py",
+      "upstream_sha256": "5090b38900038f53f41b41fed48d0518b906ebb2579c8016352f9114933a1288",
+      "local_sha256": "70b2a030ff58fd15146fc28076ff1e6afcc1d5eb788434e0c700270525b29977"
+    },
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-grpc/src/opentelemetry/exporter/otlp/proto/grpc/_log_exporter/__init__.py",
+      "local_path": "grpc/_log_exporter/__init__.py",
+      "upstream_sha256": "769d333fe1469f79d466a47ade00eb5485e8f63f99c0abfd82936227dc2c980c",
+      "local_sha256": "45415fff0708cbbaf347ae8727ab8727865e13095e3eaa25cb4e2af6164220e7"
+    },
+    {
+      "upstream_path": "exporter/opentelemetry-exporter-otlp-proto-grpc/src/opentelemetry/exporter/otlp/proto/grpc/exporter.py",
+      "local_path": "grpc/exporter.py",
+      "upstream_sha256": "9e4b42161ac7a5374558a13b9aa8525d9d002849d700beec5178fdff4179c556",
+      "local_sha256": "e44a4d9f2b261726f06cc8165f376c1a62f42825f58c6ce5ef4ae8f2ce65b619"
+    },
+    {
+      "upstream_path": "LICENSE",
+      "local_path": "LICENSE",
+      "upstream_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "local_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+    }
+  ],
+  "packages": {
+    "opentelemetry-exporter-otlp-proto-http": "1.41.1",
+    "opentelemetry-exporter-otlp-proto-grpc": "1.41.1"
+  },
+  "retained_dependencies": [
+    "opentelemetry-sdk~=1.41.1",
+    "opentelemetry-exporter-otlp-proto-common==1.41.1",
+    "opentelemetry-proto==1.41.1",
+    "googleapis-common-protos~=1.52",
+    "typing-extensions>=4.5.0"
+  ],
+  "replacement_dependencies": [
+    "grpclib>=0.4.8,<0.5"
+  ],
+  "patches": [
+    {
+      "name": "bounded-grpclib-shutdown",
+      "path": "grpc/exporter.py",
+      "reason": "Forward the existing exporter shutdown deadline to the synchronous grpclib bridge.",
+      "before": "        if self._channel:\n            self._channel.close()",
+      "after": "        if self._channel:\n            self._channel.close(timeout=max(0, timeout_millis / 1000))"
+    }
+  ]
+}
