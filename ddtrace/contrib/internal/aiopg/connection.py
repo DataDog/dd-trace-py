@@ -108,7 +108,7 @@ class AIOTracedCursor(wrapt.ObjectProxy):
         # with different libs.
         if isinstance(query, (str, bytes, bytearray, memoryview)):
             core.dispatch_event(
-                DbQueryEvent(query=query, span_name_prefix="postgres", get_encoding=self._dbapi_query_encoding)
+                DbQueryEvent(query=query, db_system="postgresql", get_encoding=self._dbapi_query_encoding)
             )
         result = await self._trace_method(
             self.__wrapped__.executemany, query, {"sql.executemany": "true"}, query, *args, **kwargs
@@ -118,7 +118,7 @@ class AIOTracedCursor(wrapt.ObjectProxy):
     async def execute(self, query, *args, **kwargs):
         if isinstance(query, (str, bytes, bytearray, memoryview)):
             core.dispatch_event(
-                DbQueryEvent(query=query, span_name_prefix="postgres", get_encoding=self._dbapi_query_encoding)
+                DbQueryEvent(query=query, db_system="postgresql", get_encoding=self._dbapi_query_encoding)
             )
         result = await self._trace_method(self.__wrapped__.execute, query, {}, query, *args, **kwargs)
         return result
