@@ -10,6 +10,11 @@ from ddtrace.internal.opentelemetry.logs import API_VERSION
 from ddtrace.internal.opentelemetry.logs import MINIMUM_SUPPORTED_VERSION
 
 
+# These tests bind fixed local ports (OTLP/DogStatsD capture servers, flask), so they run in one xdist group,
+# serially on a single worker, instead of colliding across workers.
+pytestmark = pytest.mark.xdist_group("otel-fixed-ports")
+
+
 try:
     from opentelemetry.exporter.otlp.version import __version__ as exporter_version
 

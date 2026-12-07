@@ -5,11 +5,14 @@ from opentelemetry import version
 import pytest
 
 
-pytestmark = pytest.mark.skipif(
-    os.getenv("SDK_EXPORTER_INSTALLED", "").lower() not in ("true", "1")
-    or tuple(int(x) for x in version.__version__.split(".")[:3]) < (1, 15, 0),
-    reason="OpenTelemetry exporters and API version 1.15 or higher are required",
-)
+pytestmark = [
+    pytest.mark.xdist_group("otel-fixed-ports"),
+    pytest.mark.skipif(
+        os.getenv("SDK_EXPORTER_INSTALLED", "").lower() not in ("true", "1")
+        or tuple(int(x) for x in version.__version__.split(".")[:3]) < (1, 15, 0),
+        reason="OpenTelemetry exporters and API version 1.15 or higher are required",
+    ),
+]
 
 
 OTLP_EXPORT_PROBE = "otlp.configuration.probe"

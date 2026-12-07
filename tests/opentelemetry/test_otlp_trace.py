@@ -4,6 +4,11 @@ import sys
 import pytest
 
 
+# These tests bind fixed local ports (OTLP/DogStatsD capture servers, flask), so they run in one xdist group,
+# serially on a single worker, instead of colliding across workers.
+pytestmark = pytest.mark.xdist_group("otel-fixed-ports")
+
+
 requires_grpc_test_server = pytest.mark.skipif(
     importlib.util.find_spec("grpc") is None,
     reason="The gRPC test receiver is not available in this environment",
