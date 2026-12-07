@@ -12,6 +12,7 @@ from ddtrace.aiguard.integrations._anthropic import _anthropic_messages_create_a
 from ddtrace.aiguard.integrations._anthropic import _anthropic_messages_create_before
 from ddtrace.aiguard.integrations._anthropic import _convert_anthropic_messages
 from ddtrace.aiguard.integrations._anthropic import _convert_anthropic_response
+from ddtrace.contrib.internal.anthropic.patch import ANTHROPIC_VERSION
 from tests.aiguard.anthropic.conftest import MessagesTransport
 from tests.aiguard.anthropic.conftest import async_client
 from tests.aiguard.anthropic.conftest import payloads
@@ -312,7 +313,19 @@ def test_sdk_create(mock_execute_request, anthropic_sdk):
 
 @needs_connector
 @patch(EXECUTE_REQUEST)
-@pytest.mark.parametrize("single_use", [iter, lambda blocks: _SingleUse(iter(blocks))], ids=["iterator", "wrapper"])
+@pytest.mark.parametrize(
+    "single_use",
+    [
+        pytest.param(iter, id="iterator"),
+        pytest.param(
+            lambda blocks: _SingleUse(iter(blocks)),
+            marks=pytest.mark.skipif(
+                ANTHROPIC_VERSION >= (1, 0), reason="the anthropic SDK 1.0 JSON encoder rejects iterable wrappers"
+            ),
+            id="wrapper",
+        ),
+    ],
+)
 def test_sdk_single_use_result_content_reaches_anthropic(mock_execute_request, anthropic_sdk, single_use):
     """Result content that may be single-use is left to the SDK, which sends it intact; AI Guard skips it."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")

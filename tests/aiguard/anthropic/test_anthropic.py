@@ -19,6 +19,7 @@ from ddtrace.llmobs._integrations import AnthropicIntegration
 from ddtrace.llmobs._utils import get_llmobs_output_messages
 from ddtrace.trace import tracer
 from tests.aiguard.anthropic.conftest import MessagesTransport
+from tests.aiguard.anthropic.conftest import httpx
 from tests.aiguard.anthropic.conftest import payloads
 from tests.aiguard.anthropic.conftest import sync_client
 from tests.aiguard.utils import mock_evaluate_response
@@ -1700,6 +1701,9 @@ def _load_cassette_replay(cassette_name):
             f"curated cassette {cassette_name!r} has no decodable JSON response body "
             "(streaming or error cassettes should not be in _E2E_REPLAY_CASSETTES)."
         )
+    if ANTHROPIC_VERSION >= (1, 0):
+        # anthropic 1.0 removed the sampling parameters from ``messages.create``.
+        request.pop("temperature", None)
     # Re-serialise as plain JSON so the SDK does not have to negotiate gzip.
     return request, json.dumps(parsed).encode()
 
@@ -1713,7 +1717,6 @@ def anthropic_client_replay(anthropic_sdk):
     response for every request, which is sufficient for single-call cassette
     replays.
     """
-    import httpx
 
     def _factory(response_bytes):
         class _ReplayTransport(httpx.BaseTransport):

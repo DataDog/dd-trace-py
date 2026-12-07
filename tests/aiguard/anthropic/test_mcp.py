@@ -32,6 +32,7 @@ from ddtrace.aiguard import AIGuardAbortError  # noqa: E402
 from ddtrace.aiguard.integrations._mcp import mcp_server  # noqa: E402
 from ddtrace.aiguard.integrations._mcp import safe_stdio_args  # noqa: E402
 from ddtrace.aiguard.integrations._mcp import stdio_program  # noqa: E402
+from ddtrace.contrib.internal.anthropic.patch import ANTHROPIC_VERSION  # noqa: E402
 from tests.aiguard.anthropic.conftest import async_client  # noqa: E402
 from tests.aiguard.anthropic.conftest import payloads as _payloads  # noqa: E402
 from tests.aiguard.anthropic.conftest import sync_client  # noqa: E402
@@ -62,6 +63,14 @@ def _call_result(text="echoed"):
 def _tool_call_payloads(mock_execute_request):
     """Evaluations whose target is an assistant tool call: the model responses and the call checks."""
     return [p for p in _payloads(mock_execute_request) if p["messages"][-1].get("tool_calls")]
+
+
+def _call_check_payloads(mock_execute_request):
+    """The call checks: a lone assistant tool call, unlike the model responses that follow a request history.
+
+    anthropic>=1.0 evaluates the response of each tool runner turn, as the sdk's parse goes through create.
+    """
+    return [p for p in _tool_call_payloads(mock_execute_request) if len(p["messages"]) == 1]
 
 
 def _remote_server(url=REMOTE_SENT_URL, transport="streamable_http", tools=None):
@@ -406,8 +415,8 @@ def _text_body():
 
 
 def _assert_call_check(mock_execute_request, server):
-    """The only tool call evaluation is the call check: neither the parse-based runner nor an unanalyzed stream is."""
-    (payload,) = _tool_call_payloads(mock_execute_request)
+    """The only lone tool call evaluation is the call check, whatever the runner's responses evaluate."""
+    (payload,) = _call_check_payloads(mock_execute_request)
     _assert_direct_call(payload, server)
 
 
@@ -592,7 +601,11 @@ async def test_async_streaming_tool_runner(mock_execute_request, request, buffer
     _assert_direct_call(call, _remote_server())
     # The next request evaluates the MCP tool call of its history as an ordinary tool call.
     last_request = [p for p in _payloads(mock_execute_request) if p["messages"][-1]["role"] == "tool"][-1]
-    assert "mcp" not in last_request["messages"][1]["tool_calls"][0]
+    if ANTHROPIC_VERSION >= (1, 0):
+        # anthropic>=1.0 evaluated the call before, so only the tool result is new.
+        assert [m["role"] for m in last_request["messages"]] == ["tool"]
+    else:
+        assert "mcp" not in last_request["messages"][1]["tool_calls"][0]
     assert "mcp_servers" not in last_request
 
 
@@ -726,8 +739,16 @@ async def test_unidentified_server_direct_sync_call_block(mock_execute_request, 
 @pytest.mark.parametrize("url", UNIDENTIFIED_URLS)
 @patch(EXECUTE_REQUEST)
 async def test_unidentified_server_tool_runner_block(mock_execute_request, anthropic_sdk, url):
-    """messages.parse has no evaluation, so the call check is the only one of the non-streaming runner."""
-    mock_execute_request.return_value = mock_evaluate_response("DENY")
+    """The call check is the evaluation that blocks, whether or not the runner's responses are evaluated."""
+    # Only the call check is denied: anthropic>=1.0 also evaluates the runner's model response.
+    deny = mock_evaluate_response("DENY")
+    allow = mock_evaluate_response("ALLOW")
+
+    def evaluate(_, body, *args, **kwargs):
+        messages = body["data"]["attributes"]["messages"]
+        return deny if len(messages) == 1 and messages[0].get("tool_calls") else allow
+
+    mock_execute_request.side_effect = evaluate
     async with _remote_session(url) as session:
         tool = async_mcp_tool(_mcp_tool_def(), session)
         client = async_client(anthropic_sdk, [_tool_use_body(), _text_body()])
@@ -737,7 +758,7 @@ async def test_unidentified_server_tool_runner_block(mock_execute_request, anthr
                 pass
 
     session.call_tool.assert_not_called()
-    (payload,) = _tool_call_payloads(mock_execute_request)
+    (payload,) = _call_check_payloads(mock_execute_request)
     _assert_direct_call(payload, None)
 
 
@@ -755,7 +776,7 @@ async def test_unidentified_server_streaming_tool_runner_block(mock_execute_requ
                 await stream.get_final_message()
 
     session.call_tool.assert_not_called()
-    (payload,) = _tool_call_payloads(mock_execute_request)
+    (payload,) = _call_check_payloads(mock_execute_request)
     _assert_direct_call(payload, None)
 
 

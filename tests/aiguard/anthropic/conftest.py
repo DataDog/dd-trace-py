@@ -2,14 +2,24 @@
 
 import json
 
-import httpx
+import anthropic
 import pytest
 
 from ddtrace.aiguard._initialization import load_ai_guard
 from ddtrace.contrib.internal.anthropic.patch import patch
 from ddtrace.contrib.internal.anthropic.patch import unpatch
+from ddtrace.internal.utils.version import parse_version
 from tests.aiguard.utils import override_ai_guard_config
 from tests.utils import override_env
+
+
+# anthropic>=1.0 swapped httpx for the drop-in fork httpx2; the mock transports need the client classes
+# of the module the installed SDK uses. Select by SDK version, not importability: httpx2 can be installed
+# alongside older SDKs as another package's dependency.
+if parse_version(anthropic.__version__) >= (1, 0):
+    import httpx2 as httpx
+else:
+    import httpx
 
 
 @pytest.fixture(scope="session", autouse=True)
