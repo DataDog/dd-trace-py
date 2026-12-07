@@ -714,7 +714,9 @@ def _anthropic_messages_create_before(client: AIGuardClient, kwargs: dict[str, A
     return None
 
 
-def _anthropic_messages_create_after(client: AIGuardClient, kwargs: dict[str, Any], resp: Any) -> None:
+def _anthropic_messages_create_after(
+    client: AIGuardClient, kwargs: dict[str, Any], resp: Any, *, buffered: bool = False
+) -> None:
     """Listener for ``anthropic.messages.create.after``.
 
     Evaluates the full conversation (request + response) after the model
@@ -725,8 +727,9 @@ def _anthropic_messages_create_after(client: AIGuardClient, kwargs: dict[str, An
     On block: raises an ``AnthropicAIGuardAbortError`` (or plain
     ``AIGuardAbortError`` when the Anthropic SDK is not importable). Allow /
     skip paths return ``None``.
+    buffered: a stream whose buffer decided on its first read that no framework owns the call.
     """
-    if is_aiguard_context_active():
+    if not buffered and is_aiguard_context_active():
         logger.debug("AI Guard anthropic after-hook skipped: framework context active (e.g. LangChain)")
         return None
 

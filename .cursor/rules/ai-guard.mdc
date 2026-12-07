@@ -152,7 +152,7 @@ converted in `_anthropic.py`:
   `extra_body` dict (the caller's stays intact). Nested content (tool result, document source,
   web search result) is read only when it is a list or tuple: any other iterable may be single-use, so it
   is left unread (`_may_be_single_use`), the SDK still sends it, and AI Guard does not evaluate it.
-  Buffered streams evaluate with the contrib stream handler's `request_kwargs`, that same dict.
+  Buffered streams evaluate with the request body the SDK sent (`stream.response.request`).
 - The contrib stream rebuild drops `server_name` and renames `mcp_tool_result` to `tool_result`;
   `reconstruct_anthropic` restores both from the `content_block_start` chunks and leaves the contrib
   shape that LLM Obs reads unchanged.
@@ -169,7 +169,7 @@ Client-managed MCP (Anthropic `anthropic.lib.tools.mcp`) is wired in `_anthropic
   `tool_use` ID), off the event loop for async tools. It carries the MCP metadata when the session comes from
   a known transport and its server has a url or command; otherwise it is an ordinary tool call. The
   `messages.create` hooks evaluate the model response without MCP metadata, so `beta.messages.tool_runner`
-  gets the response evaluation and then the call check, like openai-agents and LangChain. Exceptions: before
+  gets the response evaluation and then the call check, like LangChain. Exceptions: before
   anthropic 2.2.0 the non-streaming `beta.messages.tool_runner` calls `beta.messages.parse`, which is not
   instrumented, so it gets the call check alone (from 2.2.0 its message thread sends each turn with
   `beta.messages.create`). Streams without stream analysis get the request evaluation and the call check, but
@@ -180,6 +180,25 @@ Client-managed MCP (Anthropic `anthropic.lib.tools.mcp`) is wired in `_anthropic
   including the Anthropic-compatible wrapper, into a tool result and would keep running.
 - Do not wrap async generator functions with `ddtrace.internal.wrapping.wrap`: its trampoline calls
   `athrow` on the inner generator while it is awaiting (for example on anyio cancellation).
+
+openai-agents client-managed MCP (`MCPServerStdio`, `MCPServerSse`, `MCPServerStreamableHttp`) is wired in
+`_openai_agents.py`, on the openai-agents contrib events:
+- `openai_agents.run.before` / `.finally` scope each `AgentRunner.run` and `run_streamed` call in a ContextVar
+  (a streamed run loop task keeps its copy). `openai_agents.mcp.to_function_tool.after` records each MCP tool of
+  the run under its function tool name, the name the model calls with any server prefix, with its server, original
+  name and `params_json_schema`. Older SDKs list the tools before each turn, so the scope is the run, not the turn.
+- A request tool links to one of those tools only when its `parameters` equal that `params_json_schema` (recent
+  SDKs send a rebuilt copy, so not by identity), never by name alone: ordinary tools that share a name stay ordinary.
+  The OpenAI Responses and Chat Completions listeners give every call to a linked tool, history included,
+  its `mcp` reference and `mcp_servers` entry, numbered after the hosted servers of the request (each
+  evaluation rewrites the references of the messages it gets). Once the evaluation of a model response returns,
+  the calls of its last message replace the marks of the run as (call ID, arguments, MCP server, original tool
+  name), and a failed or skipped one leaves none: the backend applies tool policies to the last message only, and
+  the Responses converter gives each parallel call its own message. `invoke_tool.before` skips a marked call. Any
+  other agent call (response not evaluated, evaluation error, other model provider, other arguments, other server
+  or tool) is evaluated alone, and so is every direct `server.call_tool`.
+- Recent SDKs stream through `responses.with_streaming_response`, which AI Guard does not evaluate, so the
+  calls of streamed runs get the lone check.
 
 LangChain client-managed MCP (`managed_by: client`) is captured in `_langchain.py` by wrapping
 `langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool` with a plain `wrap()` on
@@ -256,6 +275,11 @@ into AI Guard's canonical `Message` / `ToolCall` / `Function` types
 `client.evaluate(messages, options)`. Use
 the shared `_get()` helper (`_common.py`) to read fields, since inputs may be
 plain dicts *or* SDK objects.
+
+AI Guard applies its tool policies to the tool calls of the last message only, so the calls of one assistant turn
+must share one message. Chat Completions and LangChain send them that way, and Anthropic client calls join the last
+assistant message. The Responses answer converter adds every `function_call` / `custom_tool_call` of an answer to its
+last assistant message, as it does for approval requests; in request history, consecutive calls share a message.
 
 ### 4. Evaluation + span enrichment
 

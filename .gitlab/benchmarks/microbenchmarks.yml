@@ -172,14 +172,23 @@ baseline:build:
     if [ ! -f "${CACHED_WHL}" ];
     then
       .gitlab/benchmarks/steps/build-baseline.sh
-      mv *.whl baseline-wheel/
+      if [ "$(cat wheel-source.txt)" = "source" ];
+      then
+        # From-scratch wheels are biased: keep them out of the cache but still
+        # pass them to the benchmark jobs as artifacts.
+        mkdir -p scratch-wheel
+        mv *.whl scratch-wheel/
+      else
+        mv *.whl baseline-wheel/
+      fi
     else
       echo "Using wheel from cache for ${BASELINE_BRANCH}:${BASELINE_COMMIT_SHA}:${CACHED_WHL}"
     fi
 
-    echo "BASELINE_WHL=$(ls baseline-wheel/*.whl | head -n 1)" | tee -a baseline.env
+    echo "BASELINE_WHL=$(ls baseline-wheel/*.whl scratch-wheel/*.whl 2>/dev/null | head -n 1)" | tee -a baseline.env
+  # Bump the v<N>- prefix to flush wheels cached by an older baseline:build scheme.
   cache:
-    - key: v1-microbenchmarks-baseline-build-${BASELINE_COMMIT_SHA}
+    - key: v2-microbenchmarks-baseline-build-${BASELINE_COMMIT_SHA}
       paths:
         - "baseline-wheel/*.whl"
   artifacts:
@@ -187,6 +196,7 @@ baseline:build:
       dotenv: baseline.env
     paths:
       - "baseline-wheel/*.whl"
+      - "scratch-wheel/*.whl"
 
 candidate:
   image: $PACKAGE_IMAGE

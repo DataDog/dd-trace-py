@@ -59,7 +59,10 @@ repository by the manual `build-benchmark-ci-images` job (see
   branch it picks the merge base with the base branch.
 * `build-baseline.sh` — obtains the baseline wheel: from PyPI when the baseline is a released
   tag that is already published there, otherwise from the `dd-trace-py-builds` S3 bucket by
-  commit SHA, and only failing that builds it from source.
+  commit SHA, and only failing that builds it from source. A fresh merge-base's wheel may not
+  be in S3 yet, so the S3 download is retried for a while first: a from-scratch build is
+  biased (5-9% slower on short scenarios) and is only a last resort, and its wheel is never
+  cached.
 * `combine-results.sh` — merges the per-config `results.*.json` files a scenario produces
   into one `results.json`, keeping a single copy of the shared metadata.
 
