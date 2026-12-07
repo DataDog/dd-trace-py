@@ -399,7 +399,7 @@ tags, and completion.
 
 ``ExampleRequestBlockingSubscriber`` in
 ``tests/contrib/bottle/test_request_hooks.py`` supplies a test-only blocking
-policy. Products own subscriber registration and teardown. Subscribers should
+policy. Products own subscriber registration and cleanup. Subscribers should
 finish evaluation before assigning a response: a later listener exception does
 not clear it.
 
