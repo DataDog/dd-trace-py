@@ -230,3 +230,15 @@ def test_will_fork_without_fork_hooks_worker_id_unavailable(fake_uwsgi, monkeypa
     fake = fake_uwsgi(opt={"enable-threads": True, "master": True}, numproc=2)
     monkeypatch.delattr(type(fake), "worker_id")
     assert uwsgi.will_fork_without_fork_hooks() is False
+
+
+def test_get_uwsgi_returns_registered_module(fake_uwsgi):
+    fake = fake_uwsgi()
+    assert uwsgi._get_uwsgi() is fake
+
+
+def test_get_uwsgi_absent(monkeypatch):
+    monkeypatch.delitem(sys.modules, "uwsgi", raising=False)
+    assert uwsgi._get_uwsgi() is None
+    monkeypatch.setitem(sys.modules, "uwsgi", None)
+    assert uwsgi._get_uwsgi() is None

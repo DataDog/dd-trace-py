@@ -1,5 +1,6 @@
 import os
 import sys
+from types import ModuleType
 from typing import Callable
 from typing import Optional
 
@@ -41,6 +42,17 @@ def should_register_atexit() -> bool:
         return True
 
 
+def _get_uwsgi() -> Optional[ModuleType]:
+    """Return the embedded ``uwsgi`` module if running under uwsgi, None otherwise.
+
+    This looks in sys.modules rather than using ``import uwsgi``: uwsgi registers its embedded module there
+    before any application or ``--import`` code runs, and a failed import is never cached, so outside uwsgi
+    it would re-walk sys.meta_path and every sys.path entry on each call (once per forked child).
+    Meant for code that runs on every fork; one-time startup checks can keep using ``import uwsgi``.
+    """
+    return sys.modules.get("uwsgi")
+
+
 def forked_without_fork_hooks() -> bool:
     """Check if the uwsgi master forked this process without running the Python fork hooks.
 
@@ -51,9 +63,7 @@ def forked_without_fork_hooks() -> bool:
     that walk the frames of every thread state, such as sys.monitoring.set_events and
     sys.monitoring.restart_events, read this memory and can crash.
     """
-    # Look in sys.modules rather than ``import uwsgi``: under uwsgi the embedded module is always registered
-    # there, and a failing import outside uwsgi re-walks sys.meta_path and sys.path on every fork.
-    uwsgi = sys.modules.get("uwsgi")
+    uwsgi = _get_uwsgi()
     if uwsgi is None:
         return False
 
@@ -78,9 +88,7 @@ def will_fork_without_fork_hooks() -> bool:
     another thread of the master holds the GIL waits for it forever, so the master must not have Python
     threads running at that point.
     """
-    # Look in sys.modules rather than ``import uwsgi``: under uwsgi the embedded module is always registered
-    # there, and a failing import outside uwsgi re-walks sys.meta_path and sys.path on every fork.
-    uwsgi = sys.modules.get("uwsgi")
+    uwsgi = _get_uwsgi()
     if uwsgi is None:
         return False
 
