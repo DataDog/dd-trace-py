@@ -4,7 +4,7 @@
   "tag": "v1.41.1",
   "commit": "760e0248edbd01ae817941c1dfa61c07241b0727",
   "license": "Apache-2.0",
-  "sdk_requirement": ">=1.41.1,<2; tested with 1.41.1 and 1.46.1",
+  "sdk_requirement": "~=1.41.1 (upstream requirement); exporter-only compatibility also tested with 1.46.1",
   "scope": [
     "metrics",
     "logs"

@@ -11,6 +11,8 @@ Installation does not require requests, grpcio, or either upstream transport exp
 package. The OpenTelemetry SDK, proto-common encoders, protobuf messages, and
 Google common protos remain dependencies. grpclib provides HTTP/2 for gRPC.
 The activation policy and Datadog telemetry wrappers live outside the copied code.
+Activation uses the upstream SDK requirement (~=1.41.1); the 1.46.1 tests exercise
+exporter compatibility only, since later SDKs also changed logging setup.
 
 Reproducing and upgrading
 ------------------------

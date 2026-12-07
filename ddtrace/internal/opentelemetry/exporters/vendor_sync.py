@@ -134,6 +134,7 @@ def main() -> None:
                 generated.splitlines(True),
                 fromfile="upstream/" + item["upstream_path"],
                 tofile="ddtrace/vendor/otel_exporters/" + item["local_path"],
+                n=0,
             )
         )
         changed_lines += sum(line.startswith(("+", "-")) and not line.startswith(("+++", "---")) for line in diff)

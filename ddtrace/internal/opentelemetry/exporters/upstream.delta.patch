@@ -1,187 +1,82 @@
 --- upstream/exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/metric_exporter/__init__.py
 +++ ddtrace/vendor/otel_exporters/http/metric_exporter/__init__.py
-@@ -15,7 +15,7 @@
- import gzip
- import logging
- import random
+@@ -18 +18 @@
 -import threading
 +from ddtrace.internal._unpatched import _threading as threading
- import zlib
- from io import BytesIO
- from os import environ
-@@ -29,8 +29,8 @@
-     Optional,
- )
- 
+@@ -32,2 +32,2 @@
 -import requests
 -from requests.exceptions import ConnectionError
 +from ddtrace.internal.opentelemetry.exporters._adapters import http as requests
 +from ddtrace.internal.opentelemetry.exporters._adapters.http import TransportError as ConnectionError
- from typing_extensions import deprecated
- 
- from opentelemetry.exporter.otlp.proto.common._internal import (
-@@ -42,11 +42,11 @@
- from opentelemetry.exporter.otlp.proto.common.metrics_encoder import (
-     encode_metrics,
- )
+@@ -45 +45 @@
 -from opentelemetry.exporter.otlp.proto.http import (
 +from ddtrace.vendor.otel_exporters.http import (
-     _OTLP_HTTP_HEADERS,
-     Compression,
- )
+@@ -49 +49 @@
 -from opentelemetry.exporter.otlp.proto.http._common import (
 +from ddtrace.vendor.otel_exporters.http._common import (
-     _is_retryable,
-     _load_session_from_envvar,
- )
 --- upstream/exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/_log_exporter/__init__.py
 +++ ddtrace/vendor/otel_exporters/http/_log_exporter/__init__.py
-@@ -15,22 +15,22 @@
- import gzip
- import logging
- import random
+@@ -18 +18 @@
 -import threading
 +from ddtrace.internal._unpatched import _threading as threading
- import zlib
- from io import BytesIO
- from os import environ
- from time import time
- from typing import Dict, Optional, Sequence
- 
+@@ -25,2 +25,2 @@
 -import requests
 -from requests.exceptions import ConnectionError
 +from ddtrace.internal.opentelemetry.exporters._adapters import http as requests
 +from ddtrace.internal.opentelemetry.exporters._adapters.http import TransportError as ConnectionError
- 
- from opentelemetry.exporter.otlp.proto.common._log_encoder import encode_logs
+@@ -29 +29 @@
 -from opentelemetry.exporter.otlp.proto.http import (
 +from ddtrace.vendor.otel_exporters.http import (
-     _OTLP_HTTP_HEADERS,
-     Compression,
- )
+@@ -33 +33 @@
 -from opentelemetry.exporter.otlp.proto.http._common import (
 +from ddtrace.vendor.otel_exporters.http._common import (
-     _is_retryable,
-     _load_session_from_envvar,
- )
 --- upstream/exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/_common/__init__.py
 +++ ddtrace/vendor/otel_exporters/http/_common/__init__.py
-@@ -15,7 +15,7 @@
- from os import environ
- from typing import Literal, Optional
- 
+@@ -18 +18 @@
 -import requests
 +from ddtrace.internal.opentelemetry.exporters._adapters import http as requests
- 
- from opentelemetry.sdk.environment_variables import (
-     _OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER,
 --- upstream/exporter/opentelemetry-exporter-otlp-proto-grpc/src/opentelemetry/exporter/otlp/proto/grpc/metric_exporter/__init__.py
 +++ ddtrace/vendor/otel_exporters/grpc/metric_exporter/__init__.py
-@@ -19,14 +19,14 @@
- from typing import Iterable, List, Tuple, Union
- from typing import Sequence as TypingSequence
- 
+@@ -22 +22 @@
 -from grpc import ChannelCredentials, Compression
 +from ddtrace.internal.opentelemetry.exporters._adapters.grpc import ChannelCredentials, Compression
- from opentelemetry.exporter.otlp.proto.common._internal.metrics_encoder import (
-     OTLPMetricExporterMixin,
- )
- from opentelemetry.exporter.otlp.proto.common.metrics_encoder import (
-     encode_metrics,
- )
+@@ -29 +29 @@
 -from opentelemetry.exporter.otlp.proto.grpc.exporter import (  # noqa: F401
 +from ddtrace.vendor.otel_exporters.grpc.exporter import (  # noqa: F401
-     OTLPExporterMixin,
-     _get_credentials,
-     environ_to_compression,
-@@ -35,7 +35,7 @@
- from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
-     ExportMetricsServiceRequest,
- )
+@@ -38 +38 @@
 -from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2_grpc import (
 +from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
-     MetricsServiceStub,
- )
- from opentelemetry.proto.common.v1.common_pb2 import (  # noqa: F401
 --- upstream/exporter/opentelemetry-exporter-otlp-proto-grpc/src/opentelemetry/exporter/otlp/proto/grpc/_log_exporter/__init__.py
 +++ ddtrace/vendor/otel_exporters/grpc/_log_exporter/__init__.py
-@@ -15,9 +15,9 @@
- from typing import Dict, Literal, Optional, Sequence, Tuple, Union
- from typing import Sequence as TypingSequence
- 
+@@ -18 +18 @@
 -from grpc import ChannelCredentials, Compression
 +from ddtrace.internal.opentelemetry.exporters._adapters.grpc import ChannelCredentials, Compression
- from opentelemetry.exporter.otlp.proto.common._log_encoder import encode_logs
+@@ -20 +20 @@
 -from opentelemetry.exporter.otlp.proto.grpc.exporter import (
 +from ddtrace.vendor.otel_exporters.grpc.exporter import (
-     OTLPExporterMixin,
-     _get_credentials,
-     environ_to_compression,
-@@ -25,7 +25,7 @@
- from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
-     ExportLogsServiceRequest,
- )
+@@ -28 +28 @@
 -from opentelemetry.proto.collector.logs.v1.logs_service_pb2_grpc import (
 +from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
-     LogsServiceStub,
- )
- from opentelemetry.sdk._logs import ReadableLogRecord
 --- upstream/exporter/opentelemetry-exporter-otlp-proto-grpc/src/opentelemetry/exporter/otlp/proto/grpc/exporter.py
 +++ ddtrace/vendor/otel_exporters/grpc/exporter.py
-@@ -21,7 +21,7 @@
- """
- 
- import random
+@@ -24 +24 @@
 -import threading
 +from ddtrace.internal._unpatched import _threading as threading
- from abc import ABC, abstractmethod
- from collections.abc import Sequence  # noqa: F401
- from logging import getLogger
-@@ -47,7 +47,7 @@
- from google.rpc.error_details_pb2 import RetryInfo
- from typing_extensions import deprecated
- 
+@@ -50 +50 @@
 -from grpc import (
 +from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
-     ChannelCredentials,
-     Compression,
-     RpcError,
-@@ -59,25 +59,25 @@
- from opentelemetry.exporter.otlp.proto.common._internal import (
-     _get_resource_data,
- )
+@@ -62 +62 @@
 -from opentelemetry.exporter.otlp.proto.grpc import (
 +from ddtrace.vendor.otel_exporters.grpc import (
-     _OTLP_GRPC_CHANNEL_OPTIONS,
- )
- from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
-     ExportLogsServiceRequest,
- )
+@@ -68 +68 @@
 -from opentelemetry.proto.collector.logs.v1.logs_service_pb2_grpc import (
 +from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
-     LogsServiceStub,
- )
- from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
-     ExportMetricsServiceRequest,
- )
+@@ -74 +74 @@
 -from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2_grpc import (
 +from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
-     MetricsServiceStub,
- )
- from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
-     ExportTraceServiceRequest,
- )
+@@ -80 +80 @@
 -from opentelemetry.proto.collector.trace.v1.trace_service_pb2_grpc import (
 +from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
-     TraceServiceStub,
- )
- from opentelemetry.proto.common.v1.common_pb2 import (  # noqa: F401
-@@ -498,7 +498,7 @@
-         self._shutdown = True
-         self._shutdown_in_progress.set()
-         if self._channel:
+@@ -501 +501 @@
 -            self._channel.close()
 +            self._channel.close(timeout=max(0, timeout_millis / 1000))
- 
-     @property
-     @abstractmethod

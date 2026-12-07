@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
-from enum import IntEnum
+from enum import Enum
 import os
 from pathlib import Path
 import socket
@@ -29,7 +29,7 @@ from ddtrace.internal.threads import Lock
 from ddtrace.internal.threads import Thread
 
 
-class Compression(IntEnum):
+class Compression(Enum):
     NoCompression = 0
     Deflate = 1
     Gzip = 2

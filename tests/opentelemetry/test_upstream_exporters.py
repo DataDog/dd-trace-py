@@ -171,6 +171,7 @@ def test_upstream_exporters_explicit_transport_limits():
     from ddtrace.internal.opentelemetry.exporters._adapters.grpc import Compression
     from ddtrace.internal.opentelemetry.exporters._adapters.grpc import insecure_channel
 
+    assert bool(Compression.NoCompression)
     with pytest.raises(NotImplementedError, match="compression"):
         insecure_channel("localhost:4317", compression=Compression.Gzip)
     with pytest.raises(NotImplementedError, match="channel option"):
