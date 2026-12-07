@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    dynamic instrumentation: Fixes an issue where deleted probes could keep emitting data
+    until the application restarted, after an internal error stopped Remote Configuration
+    updates from being applied.

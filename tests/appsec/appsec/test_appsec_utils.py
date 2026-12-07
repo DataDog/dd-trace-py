@@ -211,3 +211,19 @@ def test_user_info_retriever_preserves_id_and_stringifies_extra_values(login_fie
             3 if login_field == "email" else 1,
             {"login": "3" if login_field == "email" else "2", "email": "3", "name": "4"},
         )
+
+
+@pytest.mark.parametrize(
+    "content_type,body,expected",
+    [
+        ("application/json", b'{"a": 1}', {"a": 1}),
+        ("Application/JSON; charset=utf-8", b'{"a": 1}', {"a": 1}),
+        ("APPLICATION/VND.API+JSON", b'{"a": 1}', {"a": 1}),
+        ("text/xml", b"<a>1</a>", {"a": "1"}),
+        ("Text/XML", b"<a>1</a>", {"a": "1"}),
+    ],
+)
+def test_parse_response_body_matches_content_type_case_insensitively(content_type, body, expected):
+    from ddtrace.appsec._utils import parse_response_body
+
+    assert parse_response_body(body, {"Content-Type": content_type}) == expected
