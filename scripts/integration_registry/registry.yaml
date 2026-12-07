@@ -768,7 +768,7 @@ integrations:
   - openai-agents
   tested_versions_by_dependency:
     openai-agents:
-      min: 0.0.19
+      min: 0.0.16
       max: 0.26.2
 
 - integration_name: protobuf
