@@ -24,6 +24,7 @@ from ddtrace.internal.service import Service
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.settings.standalone import standalone_config
 from ddtrace.internal.utils.endpoint import SimplifiedEndpointComputer
+from ddtrace.internal.utils.endpoint import path_source_tag_value
 
 
 log = ddlogger.get_logger(__name__)
@@ -101,10 +102,51 @@ class APIManager(Service):
 
     def _stop_service(self) -> None:
         _asm_request_context.API_SEC_CALLBACK = None
+        _asm_request_context.API_SEC_MAY_COLLECT = None
         self._hashtable.clear()
 
     def _start_service(self) -> None:
         _asm_request_context.API_SEC_CALLBACK = self._schema_callback
+        _asm_request_context.API_SEC_MAY_COLLECT = self._may_collect_schema
+
+    def _endpoint_key(self, env: ASM_Environment) -> tuple[Any, Any, Optional[Union[str, int]]]:
+        method = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_METHOD)
+        status: Optional[Union[str, int]] = env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_STATUS)
+        is_404 = status == "404" or status == 404
+
+        route = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_ROUTE)
+        if route is None and env.blocked is None and not is_404:
+            endpoint = env.entry_span._get_str_attribute(http.ENDPOINT)
+            if endpoint is None:
+                url = path_source_tag_value(env.entry_span)
+                endpoint = self.simplified_endpoint_computer.from_url(url)
+            route = endpoint
+        return method, route, status
+
+    @staticmethod
+    def _known_priority(env: ASM_Environment) -> Optional[NumericType]:
+        root = env.entry_span
+        if root.context.sampling_priority is None and env.span.context.sampling_priority is None:
+            return None
+        priorities = (root.context.sampling_priority or 0, env.span.context.sampling_priority or 0)
+        if constants.USER_KEEP in priorities:
+            return constants.USER_KEEP
+        if constants.USER_REJECT in priorities:
+            return constants.USER_REJECT
+        return max(priorities)
+
+    def _sample_slot_is_free(self, end_point_hash: int, current_time: float) -> bool:
+        previous_time = self._hashtable.get(end_point_hash, M_INFINITY)
+        return bool(previous_time < current_time - asm_config._api_security_sample_delay)
+
+    def _may_collect_schema(self, env: ASM_Environment) -> Optional[bool]:
+        priority = self._known_priority(env)
+        if priority is not None and priority <= 0 and standalone_config.apm_tracing_enabled:
+            return None
+        method, route, status = self._endpoint_key(env)
+        if method is None or route is None or status is None:
+            return None
+        return self._sample_slot_is_free(hash((route, method, status)), time.monotonic())
 
     def _should_collect_schema(self, env: ASM_Environment, priority: NumericType) -> Optional[bool]:
         """
@@ -118,21 +160,9 @@ class APIManager(Service):
         if priority <= 0 and standalone_config.apm_tracing_enabled:
             return False
 
-        method = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_METHOD)
-        status: Union[str, int] = env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_STATUS)  # type: ignore[assignment]
-        is_404 = status == "404" or status == 404
-
-        route = env.waf_addresses.get(SPAN_DATA_NAMES.REQUEST_ROUTE)
-        if route is None and env.blocked is None and not is_404:
-            endpoint = env.entry_span._get_str_attribute(http.ENDPOINT)
-            if endpoint is None:
-                url = env.entry_span._get_str_attribute(http.URL)
-                endpoint = self.simplified_endpoint_computer.from_url(url)
-            route = endpoint
-
-        # Framework is not fully supported
+        method, route, status = self._endpoint_key(env)
         if method is None or route is None or status is None:
-            if is_404 or env.blocked:
+            if status == "404" or status == 404 or env.blocked:
                 # We should not report missing route on 404 or blocked requests
                 return False
             log.debug(
@@ -144,9 +174,9 @@ class APIManager(Service):
             return None
         end_point_hash = hash((route, method, status))
         current_time = time.monotonic()
-        previous_time = self._hashtable.get(end_point_hash, M_INFINITY)
-        if previous_time >= current_time - asm_config._api_security_sample_delay:
+        if not self._sample_slot_is_free(end_point_hash, current_time):
             return False
+        previous_time = self._hashtable.get(end_point_hash, M_INFINITY)
         if previous_time is M_INFINITY:
             if len(self._hashtable) >= MAX_HASHTABLE_SIZE:
                 self._hashtable.popitem(last=False)
@@ -156,7 +186,7 @@ class APIManager(Service):
         return True
 
     def _schema_callback(self, env: ASM_Environment) -> None:
-        if env.span is None or not asm_config._api_security_feature_active:
+        if env.span is None or not asm_config._api_security_feature_active or env.api_security_turned_away:
             return
         root = env.entry_span
         collected = self.BLOCK_COLLECTED if env.blocked else self.COLLECTED
@@ -166,19 +196,8 @@ class APIManager(Service):
         try:
             # check both current span and root span for sampling priority
             # if sampling has not yet run for the span, we default to treating it as sampled
-            priorities: tuple[NumericType, ...]
-            if root.context.sampling_priority is None and env.span.context.sampling_priority is None:
-                priorities = (1,)
-            else:
-                priorities = (root.context.sampling_priority or 0, env.span.context.sampling_priority or 0)
-            # if any of them is set to USER_KEEP or USER_REJECT, we should respect it
-            priority: NumericType
-            if constants.USER_KEEP in priorities:
-                priority = constants.USER_KEEP
-            elif constants.USER_REJECT in priorities:
-                priority = constants.USER_REJECT
-            else:
-                priority = max(priorities)
+            known_priority = self._known_priority(env)
+            priority: NumericType = 1 if known_priority is None else known_priority
             should_collect = self._should_collect_schema(env, priority)
             if should_collect is None:
                 report_api_security(False, 0, env.framework)

@@ -1,10 +1,12 @@
 import _thread
+from contextlib import ExitStack
 import inspect
 import os
 from pathlib import Path
 import sys
 import threading
 import time
+from types import CodeType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
@@ -13,7 +15,6 @@ from unittest import mock
 
 import pytest
 
-from ddtrace.internal import service
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.profiling.collector import exception
 from ddtrace.trace import Tracer
@@ -164,135 +165,341 @@ def test_exception_config_defaults() -> None:
     assert profiling_config.exception.collect_message is False
 
 
-def test_exception_monitoring_setup_failure_releases_tool_id(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_monitoring_setup_failure_releases_registration():
+    """A failed registration rolls the multiplexer back so a later start can succeed.
+
+    On Python 3.15+ the asyncio monitoring hook registers with the shared
+    multiplexer at import time, so the tool is only fully released when no
+    ambient registration exists.
+    """
+    import sys
+
+    import pytest
+
+    from ddtrace.internal import monitoring
+    from ddtrace.internal import service
+    from ddtrace.profiling.collector import exception
+
     real_set_events = sys.monitoring.set_events
-    failed = False
+    # The subprocess harness runs the function body as module-level code, so a
+    # mutable container replaces the nonlocal flag a closure would normally use.
+    failed = [False]
 
     def fail_first_enable(tool_id: int, events: int) -> None:
-        nonlocal failed
-        if events == sys.monitoring.events.RAISE and not failed:
-            failed = True
+        if events == sys.monitoring.events.RAISE and not failed[0]:
+            failed[0] = True
             raise RuntimeError("set events failed")
         real_set_events(tool_id, events)
 
-    monkeypatch.setattr(sys.monitoring, "set_events", fail_first_enable)
+    sys.monitoring.set_events = fail_first_enable
     first = exception.ExceptionCollector(sampling_interval=1)
 
     with pytest.raises(RuntimeError, match="set events failed"):
         first.start()
 
-    assert sys.monitoring.get_tool(4) is None
+    ambient = len(monitoring._registry)
+    assert monitoring._global_raise_handler is None
+    if not ambient:
+        assert monitoring._tool_id is None
+        assert sys.monitoring.get_tool(3) is None
 
+    sys.monitoring.set_events = real_set_events
     second = exception.ExceptionCollector(sampling_interval=1)
     second.start()
     try:
         assert second.status == service.ServiceStatus.RUNNING
-        assert sys.monitoring.get_tool(4) == "dd-trace-exception-profiler"
+        tool_id = monitoring.get_tool_id()
+        assert sys.monitoring.get_tool(tool_id) == "ddtrace"
+        assert sys.monitoring.get_events(tool_id) & sys.monitoring.events.RAISE
     finally:
         second.stop()
 
 
-@pytest.mark.parametrize("setup_method", ["set_events", "register_callback"])
-def test_exception_monitoring_setup_cleanup_retries_free_tool_id(
-    monkeypatch: pytest.MonkeyPatch, setup_method: str
-) -> None:
-    real_setup = getattr(sys.monitoring, setup_method)
-    real_free_tool_id = sys.monitoring.free_tool_id
-    setup_failed = False
-    free_failed = False
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_stop_unregistration_failure_is_contained():
+    """A failed unregister during stop must not wedge the collector.
 
-    def fail_first_setup(*args: object) -> object:
-        nonlocal setup_failed
-        if not setup_failed:
-            setup_failed = True
-            raise RuntimeError("monitoring setup failed")
-        return real_setup(*args)
+    On Python 3.15+ the asyncio monitoring hook registers with the shared
+    multiplexer at import time, so the tool is only fully released when no
+    ambient registration exists.
+    """
+    from ddtrace.internal import monitoring
+    from ddtrace.internal import service
+    from ddtrace.profiling.collector import _exception as _exc
+    from ddtrace.profiling.collector import exception
 
-    def fail_first_free(tool_id: int) -> None:
-        nonlocal free_failed
-        if not free_failed:
-            free_failed = True
-            raise RuntimeError("free tool failed")
-        real_free_tool_id(tool_id)
+    def failing_unregister(handler: object) -> None:
+        raise RuntimeError("unregister failed")
 
-    monkeypatch.setattr(sys.monitoring, setup_method, fail_first_setup)
-    monkeypatch.setattr(sys.monitoring, "free_tool_id", fail_first_free)
-    first = exception.ExceptionCollector(sampling_interval=1)
-
-    with pytest.raises(RuntimeError, match="free tool failed"):
-        first.start()
-
-    assert sys.monitoring.get_tool(4) == "dd-trace-exception-profiler"
-    first._rollback_start()
-    assert sys.monitoring.get_tool(4) is None
-
-    second = exception.ExceptionCollector(sampling_interval=1)
-    second.start()
-    try:
-        assert second.status == service.ServiceStatus.RUNNING
-        assert sys.monitoring.get_tool(4) == "dd-trace-exception-profiler"
-    finally:
-        second.stop()
-
-
-def test_exception_monitoring_stop_retries_free_tool_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    real_free_tool_id = sys.monitoring.free_tool_id
-    free_failed = False
-
-    def fail_first_free(tool_id: int) -> None:
-        nonlocal free_failed
-        if not free_failed:
-            free_failed = True
-            raise RuntimeError("free tool failed")
-        real_free_tool_id(tool_id)
-
-    monkeypatch.setattr(sys.monitoring, "free_tool_id", fail_first_free)
+    real_unregister = monitoring.unregister_global
+    monitoring.unregister_global = failing_unregister
     collector = exception.ExceptionCollector(sampling_interval=1)
     collector.start()
 
-    with pytest.raises(RuntimeError, match="free tool failed"):
-        collector.stop()
+    collector.stop()
+    assert collector.status == service.ServiceStatus.STOPPED
+    assert monitoring._global_raise_handler is _exc._exception_handler
 
-    assert collector.status == service.ServiceStatus.RUNNING
-    assert sys.monitoring.get_tool(4) == "dd-trace-exception-profiler"
+    monitoring.unregister_global = real_unregister
+    monitoring.unregister_global(_exc._exception_handler)
+    assert monitoring._global_raise_handler is None
+    if not len(monitoring._registry):
+        assert monitoring._tool_id is None
+
+
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_stop_releases_shared_tool_when_last_registration():
+    """Stopping the last registration frees the shared tool and removes the RAISE callback.
+
+    On Python 3.15+ the asyncio monitoring hook registers with the shared
+    multiplexer at import time, so the tool is only fully released when no
+    ambient registration exists.
+    """
+    import sys
+
+    from ddtrace.internal import monitoring
+    from ddtrace.internal import service
+    from ddtrace.profiling.collector import exception
+
+    ambient = len(monitoring._registry)
+    collector = exception.ExceptionCollector(sampling_interval=1)
+    collector.start()
+    tool_id = monitoring.get_tool_id()
 
     collector.stop()
     assert collector.status == service.ServiceStatus.STOPPED
-    assert sys.monitoring.get_tool(4) is None
+    assert monitoring._global_raise_handler is None
+    assert not (sys.monitoring.get_events(tool_id) & sys.monitoring.events.RAISE)
+    if ambient:
+        assert monitoring._tool_id == tool_id
+    else:
+        assert monitoring._tool_id is None
+        assert sys.monitoring.get_tool(tool_id) is None
+        assert sys.monitoring.get_events(tool_id) == 0
 
 
-def test_exception_sampler_setup_failure_does_not_claim_tool_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    real_urandom = os.urandom
-    monkeypatch.setattr(os, "urandom", mock.Mock(side_effect=RuntimeError("sampler setup failed")))
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_monitoring_unavailable_raises_collector_unavailable():
+    """With every candidate slot taken, start surfaces CollectorUnavailable."""
+    import sys
+
+    import pytest
+
+    sys.monitoring.use_tool_id(3, "external-3")
+    sys.monitoring.use_tool_id(4, "external-4")
+
+    from ddtrace.internal import service
+    from ddtrace.profiling import collector
+    from ddtrace.profiling.collector import exception
+
+    collector_instance = exception.ExceptionCollector(sampling_interval=1)
+    with pytest.raises(collector.CollectorUnavailable):
+        collector_instance.start()
+    assert collector_instance.status == service.ServiceStatus.STOPPED
+    assert sys.monitoring.get_tool(3) == "external-3"
+    assert sys.monitoring.get_tool(4) == "external-4"
+
+
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_skipped_in_uwsgi_worker_without_fork_hooks():
+    """The collector does not enable sys.monitoring in a uWSGI worker forked without the Python fork hooks."""
+    from unittest import mock
+
+    from ddtrace.internal import monitoring
+    from ddtrace.profiling.collector import exception
+
+    collector_instance = exception.ExceptionCollector(sampling_interval=1)
+    with (
+        mock.patch("ddtrace.internal.uwsgi.forked_without_fork_hooks", return_value=True),
+        mock.patch.object(monitoring, "register_global") as register_global,
+    ):
+        collector_instance.start()
+
+    register_global.assert_not_called()
+    assert monitoring._global_raise_handler is None
+    collector_instance.stop()
+
+
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_second_collector_start_is_rejected():
+    """A second collector cannot run alongside the active one or clear its state.
+
+    On Python 3.15+ the asyncio monitoring hook registers with the shared
+    multiplexer at import time, so the tool is only fully released when no
+    ambient registration exists.
+    """
+    import sys
+
+    import pytest
+
+    from ddtrace.internal import monitoring
+    from ddtrace.internal import service
+    from ddtrace.profiling import collector
+    from ddtrace.profiling.collector import exception
+
     first = exception.ExceptionCollector(sampling_interval=1)
+    first.start()
+
+    second = exception.ExceptionCollector(sampling_interval=1)
+    with pytest.raises(collector.CollectorUnavailable):
+        second.start()
+    assert second.status == service.ServiceStatus.STOPPED
+
+    # The active collector is untouched by the rejected start.
+    assert monitoring._global_raise_handler is not None
+    tool_id = monitoring.get_tool_id()
+    assert sys.monitoring.get_events(tool_id) & sys.monitoring.events.RAISE
+
+    first.stop()
+    assert monitoring._global_raise_handler is None
+    if not len(monitoring._registry):
+        assert monitoring._tool_id is None
+
+
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_sampler_setup_failure_does_not_claim_tool():
+    """A sampler failure must not leave a global registration behind.
+
+    On Python 3.15+ the asyncio monitoring hook registers with the shared
+    multiplexer at import time, so the tool is only fully released when no
+    ambient registration exists.
+    """
+    import os
+    import sys
+    from unittest import mock
+
+    import pytest
+
+    from ddtrace.internal import monitoring
+    from ddtrace.internal import service
+    from ddtrace.profiling.collector import exception
+
+    real_urandom = os.urandom
+    os.urandom = mock.Mock(side_effect=RuntimeError("sampler setup failed"))
+    first = exception.ExceptionCollector(sampling_interval=1)
+
+    ambient = len(monitoring._registry)
 
     with pytest.raises(RuntimeError, match="sampler setup failed"):
         first.start()
 
-    assert sys.monitoring.get_tool(4) is None
+    assert monitoring._global_raise_handler is None
+    if not ambient:
+        assert monitoring._tool_id is None
 
-    monkeypatch.setattr(os, "urandom", real_urandom)
+    os.urandom = real_urandom
     second = exception.ExceptionCollector(sampling_interval=1)
     second.start()
     try:
         assert second.status == service.ServiceStatus.RUNNING
-        assert sys.monitoring.get_tool(4) == "dd-trace-exception-profiler"
+        assert sys.monitoring.get_events(monitoring.get_tool_id()) & sys.monitoring.events.RAISE
     finally:
         second.stop()
 
 
-def test_poisson_sampling_distribution() -> None:
+@pytest.mark.parametrize("lam", [5, 100])
+def test_poisson_sampling_distribution(lam: int) -> None:
     """Test that Poisson sampling mean is close to the configured lambda."""
     from ddtrace.profiling.collector._fast_poisson import PoissonSampler
 
     sampler = PoissonSampler()
-    samples = [sampler.sample(100) for _ in range(1000)]
+    n = 10_000
+    samples = [sampler.sample(lam) for _ in range(n)]
 
     assert all(s >= 0 for s in samples), "All samples should be non-negative"
 
-    mean = sum(samples) / len(samples)
-    # Mean of 1000 exponential(100) samples has std ≈ 3.16; use wide bounds to avoid flakes
-    assert 80 <= mean <= 120, f"Expected mean ~100, got {mean}"
+    mean = sum(samples) / n
+    # The sample mean has std sqrt(lam / n); 10 std keeps flakes out.
+    assert abs(mean - lam) <= 10 * (lam / n) ** 0.5, f"Expected mean ~{lam}, got {mean}"
+
+
+# NaN and +inf used to loop forever in the PTRS rejection loop; the timeout keeps a regression from hanging the suite.
+@pytest.mark.subprocess(timeout=30)
+def test_poisson_sampling_non_finite_lambda_returns_zero() -> None:
+    from ddtrace.profiling.collector._fast_poisson import PoissonSampler
+
+    sampler = PoissonSampler()
+    assert sampler.sample(float("nan")) == 0
+    assert sampler.sample(float("inf")) == 0
+    assert sampler.sample(float("-inf")) == 0
+
+
+@pytest.mark.subprocess(timeout=30)
+def test_poisson_sampling_huge_lambda_is_clamped_to_int_max() -> None:
+    import sys
+
+    from ddtrace.profiling.collector._fast_poisson import PoissonSampler
+
+    int_max = 2**31 - 1
+    sampler = PoissonSampler()
+    for lam in (int_max, sys.float_info.max):
+        samples = [sampler.sample(lam) for _ in range(1000)]
+        assert all(0 <= s <= int_max for s in samples), (lam, min(samples))
+
+
+@pytest.mark.parametrize("profiler_first", [False, True])
+def test_exception_profiler_shares_tool_with_handled_exceptions(profiler_first: bool) -> None:
+    """Profiler and handled-error startup order does not change global event ownership."""
+    from ddtrace.internal import monitoring
+    from ddtrace.profiling.collector._exception import _exception_handler
+
+    class HandledExceptionHandler(monitoring.MonitoringEventHandler):
+        def on_exception_handled(
+            self, code: CodeType, instruction_offset: int, handled_exception: BaseException
+        ) -> None:
+            pass
+
+    handled_handler = HandledExceptionHandler()
+    collector = exception.ExceptionCollector(sampling_interval=100)
+
+    with ExitStack() as stack:
+        if profiler_first:
+            stack.enter_context(collector)
+            monitoring.register_global(handled_handler)
+            stack.callback(monitoring.unregister_global, handled_handler)
+        else:
+            monitoring.register_global(handled_handler)
+            stack.callback(monitoring.unregister_global, handled_handler)
+            stack.enter_context(collector)
+
+        tool_id = monitoring.get_tool_id()
+        sys_monitoring = getattr(sys, "monitoring")
+        events = sys_monitoring.get_events(tool_id)
+        assert events & sys_monitoring.events.EXCEPTION_HANDLED
+        assert events & sys_monitoring.events.RAISE
+        assert monitoring._global_exception_handled_handler is handled_handler
+        assert monitoring._global_raise_handler is _exception_handler
+        # Direct delivery: CPython calls the profiler's guarded Cython callback,
+        # while the wrapped EXCEPTION_HANDLED callback stays multiplexer-owned.
+        assert (
+            sys_monitoring.register_callback(tool_id, sys.monitoring.events.RAISE, _exception_handler.on_raise)
+            is _exception_handler.on_raise
+        )
+        assert (
+            sys_monitoring.register_callback(
+                tool_id, sys_monitoring.events.EXCEPTION_HANDLED, monitoring._on_exception_handled
+            )
+            is monitoring._on_exception_handled
+        )
+
+
+@pytest.mark.parametrize("attribute", ["__class__", "__traceback__"])
+def test_exception_callback_contains_attribute_failure(attribute: str) -> None:
+    """A failing exception attribute lookup cannot recurse into user code."""
+
+    class FailingTracebackError(Exception):
+        def __getattribute__(self, name: str):
+            if name == attribute:
+                raise RuntimeError("attribute lookup failed")
+            return super().__getattribute__(name)
+
+    error = FailingTracebackError("application error")
+    with exception.ExceptionCollector(sampling_interval=100):
+        try:
+            raise error
+        except FailingTracebackError as caught:
+            assert caught is error
 
 
 # Pprof profile tests
@@ -1010,3 +1217,109 @@ def test_exception_captures_full_python_stack(tmp_path: Path) -> None:
         ),
         print_samples_on_failure=True,
     )
+
+
+def test_sampled_exception_count_scales_to_real_volume(tmp_path: Path) -> None:
+    """With sampling_interval=10 and 1000 exceptions, the reported count should
+    approximate the real volume thanks to the per-sample weight.
+
+    Each sampled exception is weighted by the number of exceptions since the
+    previous sample (the counter value), so the sum of weights should track the
+    true count. With 1000 exceptions and Poisson sampling at rate 10, we expect
+    ~100 samples whose weights sum to ~1000. I'm gonna choose to use 700, ~3 sigma
+    below the expected 1000.
+    """
+    output_filename = _setup_profiler(tmp_path, "test_scaled_count")
+    n_exceptions = 1000
+
+    with exception.ExceptionCollector(sampling_interval=10):
+        for _ in range(n_exceptions):
+            try:
+                raise ValueError("scaled count test")
+            except ValueError:
+                pass
+
+    ddup.upload()
+
+    profile: pprof_pb2.Profile = pprof_utils.parse_newest_profile(output_filename)
+    samples: list[pprof_pb2.Sample] = pprof_utils.get_samples_with_value_type(profile, "exception-samples")
+    assert len(samples) > 0
+
+    sample_type_idx = pprof_utils.get_sample_type_index(profile, "exception-samples")
+    total_reported = 0
+    for s in samples:
+        label = pprof_utils.get_label_with_key(profile.string_table, s, "exception type")
+        if label is not None and "ValueError" in profile.string_table[label.str]:
+            total_reported += s.value[sample_type_idx]
+
+    assert total_reported >= 700, (
+        f"Expected scaled exception count >= 700 (from {n_exceptions} real exceptions "
+        f"with sampling_interval=10), got {total_reported}"
+    )
+
+
+@pytest.mark.xfail(
+    sys.version_info < (3, 13),
+    strict=True,
+    raises=(),
+    reason="_exception.pyx calls threading.current_thread(), which adds a _DummyThread to threading._active for a "
+    "thread not started by threading, and CPython before 3.13 never removes it",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_exception_on_raw_thread_leaves_no_dummy_thread() -> None:
+    import _thread
+    import os
+    import sys
+    import tempfile
+    import threading
+    import time
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import exception
+    from tests.profiling.collector import pprof_utils
+
+    test_name = "test_exception_on_raw_thread_leaves_no_dummy_thread"
+    pprof_prefix = os.path.join(tempfile.mkdtemp(prefix=test_name), test_name)
+    ddup.config(env="test", service=test_name, version="1.0", output_filename=pprof_prefix)
+    ddup.start()
+
+    n_threads = 20
+    thread_ids: list[int] = []
+    thread_ids_lock = _thread.allocate_lock()
+
+    def raise_and_exit() -> None:
+        for _ in range(10):
+            try:
+                raise ValueError("raw thread")
+            except ValueError:
+                pass
+        with thread_ids_lock:
+            thread_ids.append(_thread.get_ident())
+
+    active_before = len(threading._active)  # type: ignore[attr-defined]
+    with exception.ExceptionCollector(sampling_interval=1):
+        for _ in range(n_threads):
+            _thread.start_new_thread(raise_and_exit, ())
+        deadline = time.monotonic() + 10
+        while len(thread_ids) < n_threads:
+            if time.monotonic() > deadline:
+                pytest.fail(f"only {len(thread_ids)} of {n_threads} threads finished")
+            time.sleep(0.01)
+
+    ddup.upload()
+    profile = pprof_utils.parse_newest_profile(pprof_prefix + "." + str(os.getpid()))
+    samples = pprof_utils.get_samples_with_value_type(profile, "exception-samples")
+    thread_id_labels = [pprof_utils.get_label_with_key(profile.string_table, s, "thread id") for s in samples]
+    sampled_thread_ids = {label.num for label in thread_id_labels if label is not None}
+    assert sampled_thread_ids & set(thread_ids), "no exception was sampled on the raw threads"
+
+    # The threads have finished their work; give them time to exit.
+    deadline = time.monotonic() + 5
+    while len(threading._active) > active_before and time.monotonic() < deadline:  # type: ignore[attr-defined]
+        time.sleep(0.01)
+    leaked = len(threading._active) - active_before  # type: ignore[attr-defined]
+    if sys.version_info < (3, 13) and leaked > 0:
+        pytest.xfail(f"{leaked} _DummyThread objects left in threading._active by {n_threads} exited threads")
+    assert leaked == 0, f"{leaked} entries left in threading._active by {n_threads} exited threads"

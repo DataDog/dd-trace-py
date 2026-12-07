@@ -43,6 +43,7 @@ The suite schema is as follows:
     timeout: # The timeout for the job
     pattern: # The pattern/environment name (if different from the suite name)
     paths: # The paths/components that trigger the job
+    pr_paths: # Optional PR override with literal globs. An empty list runs on every PR.
     services: # The services to start before running the suite, defined in .gitlab/services.yml
     no_proxy: # Add the suite's external test domains to NO_PROXY and no_proxy
     matrix: # Shared configuration and named dependency variants
@@ -71,6 +72,49 @@ Components do not need to be declared within the same `suitespec.yml` file. They
 can be declared in any file within the `/tests` sub-tree. The CI configuration
 generator will aggregate all the components and suites to build the full test
 suite specification and resolve the components after that.
+
+### Discovered dependencies
+
+A suite can use `pr_paths` to override GitLab PR selection when its normal
+`paths` would trigger an expensive job for unrelated changes. List file globs
+directly in `pr_paths`. For a nonempty list, the generator also checks the
+suite's dependency lockfiles. Main, nightly, and explicitly requested suite
+runs can still run the full suite.
+
+The vLLM mock suite runs on every PR without vLLM or CUDA. The GPU matrix still
+runs on main and on PRs that change the vLLM integration, GPU tests, snapshots,
+LLMObs suite configuration, or vLLM dependency lockfiles.
+Request it explicitly with `ci:llmobs::vllm` in the commit message.
+
+A suite's `paths` only need the code it tests, plus the dependencies that
+imports cannot reveal. A reference to a component declared in the same
+`suitespec.yml` is shorthand for that component's patterns, and is replaced by
+them when the file is loaded. The suite's explicit patterns that point into
+`ddtrace/` then pull in the components that the matching sources import
+directly. For example, the debugger suite references `@debugging`, whose
+sources import the tracer, core and remote configuration code, so changes
+there trigger the suite without being listed.
+
+Discovery goes one hop only: the components it adds are not expanded further,
+and neither are references to components declared in other `suitespec.yml`
+files, such as `@bootstrap`. Those are taken as they are.
+
+An imported file belongs to the component with the most specific matching
+pattern (an exact path beats a glob, a longer prefix beats a shorter one).
+Discovery counts imports inside functions, but not imports under
+`TYPE_CHECKING`. It also counts imports in Cython files, and names that a
+package resolves lazily through a module-level `__getattr__` and a
+name-to-module dict.
+
+Declare these in `paths` explicitly, because imports cannot reveal them:
+
+- `@bootstrap`, which tests enter through `ddtrace-run` and `sitecustomize`;
+- integration components, which `ddtrace/_monkey.py` imports by name;
+- code loaded dynamically, such as product plugins and the Data Streams
+  integrations;
+- dependencies of a component declared in another `suitespec.yml`.
+
+Discovery only adds patterns: the declared ones always apply.
 
 For suites using the `postgres` service, set `POSTGRES_IMAGE` in the suite's `env`
 to select a different CI PostgreSQL image. The shared default is PostgreSQL 12;

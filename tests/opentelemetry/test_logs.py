@@ -286,7 +286,7 @@ def test_grpc_compression_uses_upstream_exporter(monkeypatch):
         imported.append(module_name)
         return SimpleNamespace(OTLPLogExporter=UpstreamExporter)
 
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_LOGS_COMPRESSION", "gzip")
+    monkeypatch.setattr(exporters.otel_config.exporter, "LOGS_COMPRESSION", "gzip")
     monkeypatch.setattr(exporters, "_exporter_version", lambda protocol: "1.41.0")
     monkeypatch.setattr(exporters, "import_module", import_exporter)
 
@@ -486,9 +486,9 @@ def test_otel_logs_support_not_enabled():
         "deployment.environment.name=tag_env",
         "DD_TRACE_REPORT_HOSTNAME": "true",
         "DD_HOSTNAME": "ddhost",
-        "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
         "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:14318",
     },
+    parametrize={"OTEL_EXPORTER_OTLP_PROTOCOL": [None, "", "http/protobuf"]},
     err=None,
 )
 def test_otel_logs_exporter_auto_configured_http():
@@ -555,10 +555,16 @@ def test_otel_logs_exporter_auto_configured_http():
         "DD_LOGS_INJECTION": "false",
         "OTEL_EXPORTER_OTLP_PROTOCOL": "http/json",
     },
-    err=b"OpenTelemetry Logs exporter protocol 'http/json' is not supported. Use 'grpc' or 'http/protobuf'.\n",
+    err=None,
 )
 def test_otel_logs_exporter_otlp_protocol_unsupported():
     import opentelemetry._logs  # noqa: F401
+
+    from ddtrace.internal.opentelemetry.logs import DD_LOGS_PROVIDER_CONFIGURED
+    from ddtrace.internal.settings._opentelemetry import otel_config
+
+    assert DD_LOGS_PROVIDER_CONFIGURED
+    assert otel_config.exporter.LOGS_PROTOCOL == "http/protobuf"
 
 
 @pytest.mark.skipif(
@@ -567,8 +573,7 @@ def test_otel_logs_exporter_otlp_protocol_unsupported():
 )
 @pytest.mark.subprocess(
     ddtrace_run=True,
-    env={"DD_LOGS_OTEL_ENABLED": "true"},
-    parametrize={"OTEL_EXPORTER_OTLP_PROTOCOL": ["grpc", None]},
+    env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"},
     err=None,
 )
 def test_otel_logs_exporter_auto_configured_grpc():
@@ -613,6 +618,7 @@ def test_otel_logs_exporter_auto_configured_grpc():
     ddtrace_run=True,
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
         "DD_ENV": "test_env",
@@ -672,6 +678,7 @@ def test_ddtrace_log_injection_otlp_enabled():
     ddtrace_run=True,
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
         "DD_TRACE_OTEL_ENABLED": None,
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
@@ -742,6 +749,7 @@ def test_ddtrace_log_correlation():
     ddtrace_run=True,
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
         "DD_TRACE_OTEL_ENABLED": "true",
         "OTEL_RESOURCE_ATTRIBUTES": "service.name=test_service,service.version=1.0,"
         "deployment.environment=test_env,host.name=test_host",
@@ -807,7 +815,9 @@ def test_otel_trace_log_correlation():
     EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION,
     reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
 )
-@pytest.mark.subprocess(ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true"}, err=None)
+@pytest.mark.subprocess(
+    ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc"}, err=None
+)
 def test_otel_logs_exporter_excludes_self_telemetry():
     """Test that the OTLP logs handler does not capture the tracer's own telemetry.
 
@@ -863,7 +873,9 @@ def test_otel_logs_exporter_excludes_self_telemetry():
     EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION,
     reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
 )
-@pytest.mark.subprocess(ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true"})
+@pytest.mark.subprocess(
+    ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc"}
+)
 def test_otel_logs_does_not_generate_client_grpc_spans():
     """
     Test that OpenTelemetry grpc logs exporter does not generate client grpc spans.

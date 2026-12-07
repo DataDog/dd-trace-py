@@ -9,7 +9,6 @@ import logging
 import math
 from secrets import SystemRandom
 import ssl
-from threading import Event
 from time import monotonic
 from time import time
 from typing import Any
@@ -30,6 +29,7 @@ from opentelemetry.util.re import parse_env_headers
 
 from ddtrace.internal.http_client import HTTPClient
 from ddtrace.internal.settings import env
+from ddtrace.internal.threads import original_Event as Event
 
 
 log = logging.getLogger(__name__)

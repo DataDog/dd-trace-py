@@ -515,28 +515,6 @@ def test_grpclib_exporter_shutdown_honors_timeout(monkeypatch):
     assert exporter._loop.is_closed()
 
 
-@skipif(exporter_not_installed=True)
-def test_resource_attributes_preserve_types(monkeypatch):
-    from ddtrace.internal.opentelemetry import metrics
-
-    monkeypatch.setattr(
-        metrics,
-        "config",
-        SimpleNamespace(
-            tags={"enabled": True, "retries": 2, "regions": ("us", "eu")},
-            service="test",
-            version=None,
-            env=None,
-            _report_hostname=False,
-        ),
-    )
-    attributes = metrics._build_resource().attributes
-
-    assert attributes["enabled"] is True
-    assert attributes["retries"] == 2
-    assert attributes["regions"] == ("us", "eu")
-
-
 @pytest.mark.parametrize(
     ("protocol", "module"),
     [
@@ -602,7 +580,7 @@ def test_grpc_compression_uses_upstream_exporter(monkeypatch):
         imported.append(module_name)
         return SimpleNamespace(OTLPMetricExporter=UpstreamExporter)
 
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip")
+    monkeypatch.setattr(exporters.otel_config.exporter, "METRICS_COMPRESSION", "gzip")
     monkeypatch.setattr(exporters, "_exporter_version", lambda protocol: "1.41.0")
     monkeypatch.setattr(exporters, "import_module", import_exporter)
 
@@ -782,3 +760,27 @@ def test_otel_metrics_export_does_not_generate_client_spans():
 
     assert "test.metric" in metric_names(metric_requests)
     assert trace_requests == []
+
+
+@skipif(exporter_not_installed=True, unsupported_otel_version=True)
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env={
+        "DD_METRICS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "http://127.0.0.1:14319/v1/metrics",
+    },
+    parametrize={"OTEL_EXPORTER_OTLP_PROTOCOL": [None, "", "http/protobuf"]},
+)
+def test_otel_metrics_export_defaults_to_http_protobuf():
+    from opentelemetry.metrics import get_meter
+    from opentelemetry.metrics import get_meter_provider
+    from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import ExportMetricsServiceRequest
+
+    from tests.opentelemetry.utils import _capture_http_requests
+    from tests.opentelemetry.utils import metric_names
+
+    with _capture_http_requests(14319, ExportMetricsServiceRequest) as requests:
+        get_meter("test.metrics").create_counter("test.default.protocol").add(1)
+        assert get_meter_provider().force_flush()
+
+    assert "test.default.protocol" in metric_names(requests)

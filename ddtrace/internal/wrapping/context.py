@@ -222,6 +222,11 @@ def _release_storage_var(name: str, var: StorageVar) -> None:
 # function return value. The wrapped function can be accessed via the
 # __wrapped__ attribute. Context-specific values can be stored and retrieved
 # with the set and get methods.
+#
+# The stored values live only while the wrapped call runs. When the call ends,
+# __return__ or __exit__ empties the storage. Read every value before you call
+# super().__return__ or super().__exit__. Reading or writing the storage after
+# that, for example from a callback or a copied Context, is not supported.
 
 CONTEXT_HEAD = Assembly()
 CONTEXT_RETURN = Assembly()
@@ -518,13 +523,16 @@ class BaseWrappingContext(ABC):
 
         return self
 
-    def _pop_storage(self) -> dict[str, t.Any]:
+    def _pop_storage(self) -> None:
+        """End the storage of the current call and make the storage of the enclosing call current again."""
         storage = t.cast(t.Optional[WrappingContextStorage], self._storage.get())
         if storage is None:
-            return {}
+            return
         self._storage.set(storage.pop(_STORAGE_PREV))
-        del storage[_STORAGE_OWNER]
-        return storage
+        # Code can copy the current Context during the call, for example when it creates a gRPC channel.
+        # The copy keeps this dict alive after the call ends. Empty the dict, because it holds the frame
+        # of the call, and the frame holds the local variables.
+        storage.clear()
 
     def __return__(self, value: T) -> T:
         self._pop_storage()
@@ -651,20 +659,24 @@ else:
 
                 def trampoline(_: t.Any, args: tuple[t.Any, ...], kwargs: dict[str, t.Any]) -> t.Any:
                     with tl:
-                        f = t.cast(WrappedFunction, self.__wrapped__)
-                        if is_wrapped_with(t.cast(FunctionType, self.__wrapped__), trampoline):
+                        target = t.cast(FunctionType, self.__wrapped__)
+                        f = t.cast(WrappedFunction, target)
+                        if is_wrapped_with(target, trampoline):
+                            # unwrap() returns the function to proceed with the call, which is
+                            # the inner copy of an outer layer if there is one. The registry is
+                            # keyed by the wrapped function itself.
                             f = t.cast(WrappedFunction, unwrap(f, trampoline))
 
                             self._trampoline = None
 
                             inconsistent: bool = False
                             with _registry_lock:
-                                record: t.Optional[_ContextRecord] = _registry.get(t.cast(FunctionType, f))
+                                record: t.Optional[_ContextRecord] = _registry.get(target)
                                 if record is not None:
                                     inconsistent = self not in record.lazy_contexts
                                     record.lazy_contexts.discard(self)
                                     if not record.lazy_contexts and record.uwc is None:
-                                        _registry.pop(t.cast(FunctionType, f), None)
+                                        _registry.pop(target, None)
                             if inconsistent:
                                 log.warning("Inconsistent lazy wrapping context state")
 

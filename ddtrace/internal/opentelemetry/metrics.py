@@ -3,13 +3,12 @@ from typing import Optional
 
 import opentelemetry.version
 
-from ddtrace import config
-from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.opentelemetry.exporters import get_metrics_exporter
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.settings._opentelemetry import otel_config
+from ddtrace.internal.settings._opentelemetry import otel_resource_attributes
 
 
 log = get_logger(__name__)
@@ -73,28 +72,13 @@ def _should_configure_metrics_exporter() -> bool:
     return True
 
 
-# TODO: We should build one set of resource attributes for both logs and metrics.
+# TODO: Share Resource construction between logs and metrics.
 def _build_resource() -> Optional[Any]:
     """Build an OpenTelemetry Resource using DD_TAGS and OTEL_RESOURCE_ATTRIBUTES."""
     try:
         from opentelemetry.sdk.resources import Resource
-        from opentelemetry.util.types import AttributeValue
 
-        resource_attributes: dict[str, AttributeValue | None] = {
-            k: v for k, v in config.tags.items() if k not in ("service", "version", "env")
-        }
-        resource_attributes.update(
-            {
-                "service.name": config.service,
-                "service.version": config.version,
-                "deployment.environment.name": config.env,
-            }
-        )
-
-        if config._report_hostname and "host.name" not in resource_attributes:
-            resource_attributes["host.name"] = get_hostname()
-
-        return Resource.create({key: value for key, value in resource_attributes.items() if value is not None})
+        return Resource.create(otel_resource_attributes())
     except ImportError:
         log.warning(
             "OpenTelemetry SDK is not installed, opentelemetry metrics will not be enabled. "

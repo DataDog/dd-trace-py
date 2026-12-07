@@ -7,7 +7,6 @@ import logging
 import os
 import socket
 import ssl
-from threading import Thread as ResolverThread
 from time import monotonic
 from time import sleep
 from typing import Any
@@ -23,6 +22,7 @@ from grpclib.exceptions import GRPCError
 from opentelemetry.util.re import parse_env_headers
 
 from ddtrace.internal import forksafe
+from ddtrace.internal._unpatched import _threading
 from ddtrace.internal.settings import env
 from ddtrace.internal.threads import Lock
 from ddtrace.internal.threads import Thread
@@ -269,7 +269,7 @@ async def _getaddrinfo(
         except RuntimeError:
             pass
 
-    ResolverThread(target=resolve, name="ddtrace-otel-dns", daemon=True).start()
+    _threading.Thread(target=resolve, name="ddtrace-otel-dns", daemon=True).start()
     return await future
 
 

@@ -5,12 +5,12 @@ from typing import Optional
 import opentelemetry.version
 
 from ddtrace import config
-from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.opentelemetry.exporters import get_logs_exporter
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.settings._opentelemetry import otel_config
+from ddtrace.internal.settings._opentelemetry import otel_resource_attributes
 
 
 log = get_logger(__name__)
@@ -84,21 +84,7 @@ def _build_resource() -> Optional[Any]:
     try:
         from opentelemetry.sdk.resources import Resource
 
-        resource_attributes = {k: v for k, v in config.tags.items() if k not in ("service", "version", "env")}
-        resource_attributes.update(
-            {
-                "service.name": config.service,
-                "service.version": config.version,
-                "deployment.environment.name": config.env,
-            }
-        )
-
-        if config._report_hostname and "host.name" not in resource_attributes:
-            resource_attributes["host.name"] = get_hostname()
-
-        resource_attributes = {k: str(v) if v is not None else "" for k, v in resource_attributes.items()}
-
-        return Resource.create(resource_attributes)
+        return Resource.create(otel_resource_attributes())
     except ImportError:
         log.warning(
             "OpenTelemetry SDK is not installed, opentelemetry logs will not be enabled. "

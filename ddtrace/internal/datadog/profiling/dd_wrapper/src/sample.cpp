@@ -9,12 +9,14 @@
 
 #include "sample.hpp"
 
+#include "constants.hpp"
 #include "libdatadog_helpers.hpp"
 #include "profiler_state.hpp"
 #include "pymacro.hpp"
 #include "python_helpers.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <datadog/profiling.h>
 #include <string_view>
@@ -33,8 +35,12 @@ Datadog::intern_string(std::string_view s)
     auto insert_str_res = ddog_prof_ProfilesDictionary_insert_str(
       &string_id, *maybe_dict, to_slice(s), ddog_prof_Utf8Option::DDOG_PROF_UTF8_OPTION_CONVERT_LOSSY);
 
-    if (insert_str_res.flags) {
-        std::cerr << "Error inserting string: " << insert_str_res.err << std::endl;
+    if (status_is_error(insert_str_res)) {
+        // Under memory pressure this fails for every frame, so only report it once.
+        static std::atomic<bool> already_warned{ false };
+        if (!already_warned.exchange(true, std::memory_order_relaxed)) {
+            std::cerr << "Error inserting string: " << insert_str_res.err << std::endl;
+        }
         return std::nullopt;
     }
 
@@ -58,8 +64,11 @@ Datadog::intern_function(string_id name, string_id filename)
 
     ddog_prof_FunctionId2 function_id;
     auto insert_function_res = ddog_prof_ProfilesDictionary_insert_function(&function_id, *maybe_dict, &my_function);
-    if (insert_function_res.flags) {
-        std::cerr << "Error inserting function: " << insert_function_res.err << std::endl;
+    if (status_is_error(insert_function_res)) {
+        static std::atomic<bool> already_warned{ false };
+        if (!already_warned.exchange(true, std::memory_order_relaxed)) {
+            std::cerr << "Error inserting function: " << insert_function_res.err << std::endl;
+        }
         return std::nullopt;
     }
 
@@ -100,7 +109,7 @@ Datadog::internal::StringArena::insert(std::string_view s)
 }
 
 Datadog::Sample::Sample(SampleType _type_mask, unsigned int _max_nframes)
-  : max_nframes{ _max_nframes }
+  : max_nframes{ std::min(_max_nframes, g_backend_max_nframes) }
   , type_mask{ _type_mask }
 {
     // Initialize values
@@ -117,13 +126,16 @@ Datadog::Sample::push_frame_impl(std::string_view name, std::string_view filenam
     auto maybe_name_id = intern_string(name);
     auto maybe_filename_id = intern_string(filename);
 
-    // Skip frame if interning failed (e.g., dictionary not available)
+    // Skip the frame if interning failed (for example, the dictionary is gone).
+    // Count it once even when both strings failed to intern.
     if (!maybe_name_id || !maybe_filename_id) {
+        ProfilerStats::incr_intern_failed_count();
         return;
     }
 
     auto maybe_func_id = intern_function(*maybe_name_id, *maybe_filename_id);
     if (!maybe_func_id) {
+        ProfilerStats::incr_intern_failed_count();
         return;
     }
 
@@ -291,7 +303,7 @@ Datadog::Sample::push_label(const ExportLabelKey key, std::string_view val)
     }
 
     std::string_view val_str = string_storage.insert(val);
-    const static std::string unit_str = "";
+    constexpr std::string_view unit_str = "";
 
     // Otherwise, persist the val string and add the label
     labels.push_back({
@@ -301,7 +313,7 @@ Datadog::Sample::push_label(const ExportLabelKey key, std::string_view val)
       .str = to_slice(val_str),
       .num = 0,
       // Do not intern this because it could be a memory leak if values are high-cardinality.
-      .num_unit = to_slice(unit_str.c_str()),
+      .num_unit = to_slice(unit_str),
     });
     return true;
 }

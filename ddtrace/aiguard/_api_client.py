@@ -1,11 +1,11 @@
 """AI Guard client for security evaluation of agentic AI workflows."""
 
+from collections.abc import Iterator
 from copy import deepcopy
 import json
 import re
 from typing import Any
-from typing import Literal
-from typing import Optional  # noqa:F401
+from typing import Optional
 from typing import TypedDict
 from urllib.parse import urlparse
 
@@ -13,11 +13,22 @@ from ddtrace import config
 from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard._redaction import redact_messages
 from ddtrace.aiguard._trace_utils import _aiguard_manual_keep
-from ddtrace.aiguard._types import ContentPart  # noqa:F401
-from ddtrace.aiguard._types import Function  # noqa:F401
-from ddtrace.aiguard._types import ImageURL  # noqa:F401
+from ddtrace.aiguard._types import MCP
+from ddtrace.aiguard._types import ContentPart
+from ddtrace.aiguard._types import Evaluation
+from ddtrace.aiguard._types import Function
+from ddtrace.aiguard._types import ImageURL
+from ddtrace.aiguard._types import MCPServer
 from ddtrace.aiguard._types import Message
-from ddtrace.aiguard._types import ToolCall  # noqa:F401
+from ddtrace.aiguard._types import Policy
+from ddtrace.aiguard._types import PolicyEvaluation
+from ddtrace.aiguard._types import ResourceTarget
+from ddtrace.aiguard._types import ToolCall
+from ddtrace.aiguard.middleware import _MIDDLEWARES
+from ddtrace.aiguard.middleware import AIGuardContext
+from ddtrace.aiguard.middleware import AIGuardRequest
+from ddtrace.aiguard.middleware import EvaluationDirection
+from ddtrace.aiguard.middleware import EvaluationTarget
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import ENV_KEY
 from ddtrace.constants import MANUAL_DROP_KEY
@@ -25,7 +36,9 @@ from ddtrace.constants import MANUAL_KEEP_KEY
 from ddtrace.constants import SERVICE_KEY
 from ddtrace.constants import SERVICE_VERSION_KEY
 from ddtrace.constants import VERSION_KEY
+from ddtrace.contrib.internal.trace_utils_base import set_client_address_tags
 from ddtrace.ext import http
+from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
 from ddtrace.internal import telemetry
@@ -38,6 +51,7 @@ from ddtrace.internal.native import HttpIoError
 from ddtrace.internal.native import InvalidConfigError
 from ddtrace.internal.native import TimedOutError
 from ddtrace.internal.native._native import SpanData
+from ddtrace.internal.otel_semantics import http as otel_http
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.telemetry import TELEMETRY_NAMESPACE
 from ddtrace.internal.telemetry.constants import MetricTagType
@@ -45,7 +59,7 @@ from ddtrace.internal.utils.http import Response
 from ddtrace.version import __version__
 
 
-__all__ = ["ToolCall", "Message", "Function", "ContentPart", "ImageURL"]
+__all__ = ["ToolCall", "Message", "Function", "ContentPart", "ImageURL", "Evaluation", "MCP", "MCPServer"]
 
 
 logger = ddlogger.get_logger(__name__)
@@ -62,6 +76,9 @@ _RESERVED_EXTRA_TAGS = frozenset(
         AI_GUARD.ACTION_TAG,
         AI_GUARD.REASON_TAG,
         AI_GUARD.TARGET_TAG,
+        AI_GUARD.DIRECTION_TAG,
+        AI_GUARD.SOURCE_TAG,
+        AI_GUARD.INTEGRATION_TAG,
         AI_GUARD.TOOL_NAME_TAG,
         AI_GUARD.BLOCKED_TAG,
         AI_GUARD.REDACTED_TAG,
@@ -76,18 +93,28 @@ _RESERVED_EXTRA_TAGS = frozenset(
         _SPAN_MEASURED_KEY,
     )
 )
-_RESERVED_EXTRA_STRUCT_KEYS = frozenset(("messages", "attack_categories", "sds", "tag_probs"))
+_RESERVED_EXTRA_STRUCT_KEYS = frozenset(("messages", "mcp_servers", "attack_categories", "sds", "tag_probs"))
+# Root span tags that anomaly detection reads under their OTel names when OTel semantics are enabled.
+_OTEL_ANOMALY_SOURCE_TAGS = {
+    http.USER_AGENT: otel_http.USER_AGENT_ORIGINAL,
+    http.CLIENT_IP: otel_http.CLIENT_ADDRESS,
+    net.CLIENT_IP: otel_http.NETWORK_PEER_ADDRESS,
+}
+_SKIPPED_REASON = "skipped by middleware"
 
 
-class Evaluation(TypedDict):
-    action: Literal["ALLOW", "DENY", "ABORT"]
-    reason: str
-    tags: list[str]
-    sds: list[Any]
-    tag_probs: dict[str, float]
-    # The evaluated conversation, redacted when the AI Guard service asked for it and otherwise
-    # the very same list passed to evaluate. It can carry sensitive data: never log it.
-    messages: list[Message]
+def _call_hook(hook: Any, context: AIGuardContext) -> Any:
+    """Call a customer middleware hook; a failing hook must never break the evaluation."""
+    try:
+        return hook(context)
+    except Exception:
+        logger.debug("AI Guard middleware hook %r raised, ignoring it", hook, exc_info=True)
+        return None
+
+
+def _get_direction(message: Message) -> EvaluationDirection:
+    """An assistant message is what the LLM produced; anything else is fed into it."""
+    return EvaluationDirection.OUTPUT if message.get("role") == "assistant" else EvaluationDirection.INPUT
 
 
 class Options(TypedDict, total=False):
@@ -171,13 +198,49 @@ def _status_tag(status: Optional[int]) -> str:
     return str(status) if status in AI_GUARD.STATUSES else AI_GUARD.STATUS_OTHER
 
 
+def _target_result(body: Any) -> Optional[dict[str, Any]]:
+    """The result for the first target of a policy evaluation, or None unless exactly one result matches it.
+
+    A result matches if its target_index is the int 0, or if it has no target_index and is the only result.
+    """
+    try:
+        results = body["data"]["attributes"]["results"]
+    except Exception:
+        return None
+    if not isinstance(results, list):
+        return None
+    if len(results) == 1 and isinstance(results[0], dict) and "target_index" not in results[0]:
+        return results[0]
+    # With several results, any result without target_index makes the answer ambiguous, in any order.
+    if any(isinstance(result, dict) and "target_index" not in result for result in results):
+        return None
+    # bool is a subclass of int, so the exact type check also rejects False.
+    matches = [
+        result
+        for result in results
+        if isinstance(result, dict) and type(result["target_index"]) is int and result["target_index"] == 0
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _policy_field(policy: Any, key: str) -> Optional[str]:
+    """A field of the result policy as a string. The service can send it as a string or as an integer."""
+    value = policy.get(key) if isinstance(policy, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    # An empty string identifies nothing, so it gives no tag, as an empty reason does.
+    return str(value) if value != "" else None
+
+
 # What replaces an endpoint anywhere it would otherwise be reported.
 _REDACTED = "<endpoint>"
 
 # A URL in any shape an endpoint override reaches the transport as: absolute, scheme-relative, or
 # the bare authority left when the scheme is missing. The last character cannot be punctuation, so
-# a URL ending a sentence does not swallow what closes it.
-_URL_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]*:)?//[^\s'\"]*[^\s'\"(),.;]")
+# a URL ending a sentence does not swallow what closes it. The lookbehind only lets a scheme start
+# where a run of scheme characters starts; otherwise each position inside a long run rescans the
+# rest of it (quadratic).
+_URL_RE = re.compile(r"(?:(?<![A-Za-z0-9+.\-])[A-Za-z][A-Za-z0-9+.\-]*:)?//[^\s'\"]*[^\s'\"(),.;]")
 
 
 def _scrub_urls(text: str) -> str:
@@ -187,6 +250,31 @@ def _scrub_urls(text: str) -> str:
     the endpoint is kept.
     """
     return _URL_RE.sub(_REDACTED, text)
+
+
+def _copy_request_tags(span: Any, root_span: Any) -> None:
+    """Set the client IPs on the root span, and copy its anomaly-detection tags to the ai_guard span."""
+    # Populate client IPs on the service-entry span only when an ai_guard span
+    # is actually created, mirroring the AppSec spec. The candidate IPs were
+    # stashed earlier by set_http_meta when DD_AI_GUARD_ENABLED=true.
+    # Discard the key after use so a later evaluate() call can't inherit a
+    # stale IP from an earlier request that shared this context tree.
+    client_ips = core.find_item(AI_GUARD.CLIENT_IP_CORE_KEY)
+    core.discard_item(AI_GUARD.CLIENT_IP_CORE_KEY)
+    if client_ips:
+        client_ip, peer_ip = client_ips
+        set_client_address_tags(root_span, client_ip, peer_ip)
+    # Copy anomaly-detection attributes from the root span onto the
+    # ai_guard span with the `ai_guard.` prefix, so intake processing has them
+    # even when the root span arrives in a later trace chunk.
+    source_tags = _OTEL_ANOMALY_SOURCE_TAGS if config._otel_trace_semantics_enabled else {}
+    for tag_name in AI_GUARD.ANOMALY_DETECTION_TAGS:
+        tag_value = root_span.get_tag(source_tags.get(tag_name, tag_name))
+        if tag_value is None:
+            # Inferred proxy roots keep the Datadog attribute names under OTel semantics.
+            tag_value = root_span.get_tag(tag_name)
+        if tag_value is not None:
+            span.set_tag(f"{AI_GUARD.TAG}.{tag_name}", tag_value)
 
 
 class AIGuardClient:
@@ -249,7 +337,7 @@ class AIGuardClient:
                 1,
                 (("type", "messages"),) + call_path_tags,
             )
-        messages = messages[-max_messages_length:]
+        messages = messages[-max_messages_length:] if max_messages_length else []
 
         max_content_size = aiguard_config._ai_guard_max_content_size
         content_truncated = False
@@ -324,32 +412,43 @@ class AIGuardClient:
         return None
 
     @staticmethod
-    def _apply_extra_tags(span: SpanData, meta_struct: dict[str, Any], extra_tags: object) -> None:
-        """Copy backend-provided tags to the span, scalars as tags and structured values to meta_struct.
+    def _extra_entries(field: str, entries: object) -> Iterator[tuple[str, Any]]:
+        """Yield the (key, value) pairs of a backend list of {"key": ..., "value": ...} objects.
+
+        Keys are dotted, which is why the backend sends a list instead of a JSON object.
+        """
+        if entries is None:
+            return
+        if not isinstance(entries, list):
+            logger.debug("Ignoring AI Guard %s of type %s", field, type(entries).__name__)
+            return
+        for entry in entries:
+            key = entry.get("key") if isinstance(entry, dict) else None
+            if isinstance(key, str) and key:
+                yield key, entry.get("value")
+            else:
+                logger.debug("Ignoring malformed AI Guard %s entry", field)
+
+    @staticmethod
+    def _apply_extra_tags(
+        span: SpanData, meta_struct: dict[str, Any], extra_tags: object, extra_metastruct: object
+    ) -> None:
+        """Copy backend-provided extra_tags to the span and extra_metastruct to the ai_guard meta_struct.
 
         Best effort: a malformed payload is skipped and must never change the evaluation outcome.
         """
-        if extra_tags is None:
-            return
         try:
-            if not isinstance(extra_tags, dict):
-                logger.debug("Ignoring AI Guard extra_tags of type %s", type(extra_tags).__name__)
-                return
-            for key, value in extra_tags.items():
-                if not isinstance(key, str) or not key:
+            for key, value in AIGuardClient._extra_entries("extra_tags", extra_tags):
+                if key in _RESERVED_EXTRA_TAGS:
                     continue
-                if isinstance(value, bool):
-                    # Lowercase like every other boolean AI Guard tag, not Python's str(True).
-                    if key not in _RESERVED_EXTRA_TAGS:
-                        span._set_attribute(key, "true" if value else "false")
-                elif isinstance(value, (str, int, float)):
-                    if key not in _RESERVED_EXTRA_TAGS:
-                        span._set_attribute(key, value)
-                elif isinstance(value, (dict, list)):
-                    if key not in _RESERVED_EXTRA_STRUCT_KEYS:
-                        meta_struct[key] = value
+                if isinstance(value, str):
+                    span._set_attribute(key, value)
                 else:
                     logger.debug("Ignoring AI Guard extra tag %s of type %s", key, type(value).__name__)
+
+            for key, value in AIGuardClient._extra_entries("extra_metastruct", extra_metastruct):
+                if value is not None and key not in _RESERVED_EXTRA_STRUCT_KEYS:
+                    meta_struct[key] = value
         except Exception:
             logger.debug("Could not apply AI Guard extra_tags", exc_info=True)
 
@@ -368,6 +467,7 @@ class AIGuardClient:
         source: str = AI_GUARD.SOURCE_SDK,
         integration: str = AI_GUARD.INTEGRATION_NONE,
         tags: Optional[dict[str, Any]] = None,
+        mcp_servers: Optional[list[MCPServer]] = None,
     ) -> Evaluation:
         """Evaluate if the list of messages are safe to execute.
 
@@ -383,18 +483,25 @@ class AIGuardClient:
                 telemetry tag. Only meaningful when source is auto; otherwise reported as none.
             tags: Optional custom tags set on the AI Guard span, e.g. to filter evaluations in
                 queries. Keys under the reserved ai_guard. prefix are ignored.
+            mcp_servers: MCP servers referenced by the mcp.server_id of the tool calls in
+                messages. Sent along with the messages; omitted when empty.
 
         Returns:
             EvaluationResult containing action and reason
 
         Raises:
             AIGuardAbortError: If execution should be aborted and block is set to true
-            AIGuardClientError: If evaluation request fails
+            AIGuardClientError: If evaluation request fails or no global tracer has been initialized
         """
         if not messages or len(messages) == 0:
             raise ValueError("Messages must not be empty")
 
-        from ddtrace.trace import tracer
+        # The tracer comes from the core registry rather than ddtrace.trace so AI Guard doesn't depend on the
+        # tracing product. The verdict is reported on the ai_guard span, so evaluating without a tracer would
+        # silently drop it.
+        tracer = core.root.get_item("tracer")
+        if tracer is None:
+            raise AIGuardClientError("AI Guard requires the global tracer, but no tracer has been initialized")
 
         # Classifies the error metric when a raise below escapes. Transport and response paths
         # each set their own type, so anything still holding the default failed inside our own
@@ -403,6 +510,31 @@ class AIGuardClient:
         error_type: str = AI_GUARD.ERROR_INTERNAL
         error_status: Optional[int] = None
         call_path_tags = self._call_path_tags(source, integration)
+        (_, clamped_source), (_, clamped_integration) = call_path_tags
+
+        last = messages[-1]
+        # role "tool" counts on its own: converters emit legacy function results with an empty tool_call_id.
+        target = (
+            EvaluationTarget.TOOL
+            if self._has_tool_calls(last) or self._has_tool_call_id(last) or last.get("role") == "tool"
+            else EvaluationTarget.PROMPT
+        )
+        context = None
+        if _MIDDLEWARES:
+            request = AIGuardRequest(clamped_source, clamped_integration, _get_direction(last), target, messages)
+            context = AIGuardContext(request, span_bus.get_root_span())
+            for middleware in _MIDDLEWARES:
+                # Only an explicit False skips: a None, a truthy value or a failing hook evaluates.
+                if _call_hook(middleware.should_evaluate, context) is False:
+                    self._add_request_to_telemetry((("skipped", "true"),) + call_path_tags)
+                    return Evaluation(
+                        action="ALLOW",
+                        reason=_SKIPPED_REASON,
+                        tags=[],
+                        sds=[],
+                        tag_probs=None,  # type: ignore[typeddict-item]
+                        messages=messages,
+                    )
 
         with tracer.trace(AI_GUARD.RESOURCE_TYPE) as span:
             if tags:
@@ -412,14 +544,25 @@ class AIGuardClient:
                     if not key.startswith(_RESERVED_TAG_PREFIX):
                         span.set_tag(key, value)
             try:
-                payload = {"data": {"attributes": {"messages": messages, "meta": self._meta}}}
-                last = messages[-1]
-                tool_name = self._get_tool_name(last, messages)
-                if tool_name:
-                    span.set_tag(AI_GUARD.TARGET_TAG, "tool")
-                    span.set_tag(AI_GUARD.TOOL_NAME_TAG, tool_name)
-                else:
-                    span.set_tag(AI_GUARD.TARGET_TAG, "prompt")
+                request_attributes: dict[str, Any] = {"messages": messages, "meta": self._meta}
+                if mcp_servers:
+                    request_attributes["mcp_servers"] = mcp_servers
+                payload = {"data": {"attributes": request_attributes}}
+                span.set_tag(AI_GUARD.TARGET_TAG, target.value)
+                if target is EvaluationTarget.TOOL:
+                    # The tool name is best effort: a tool result whose call is not in the
+                    # conversation is still a tool target, it just has no name to report.
+                    tool_name = self._get_tool_name(last, messages)
+                    if tool_name:
+                        span.set_tag(AI_GUARD.TOOL_NAME_TAG, tool_name)
+                span.set_tag(AI_GUARD.DIRECTION_TAG, _get_direction(last).value)
+                span.set_tag(AI_GUARD.SOURCE_TAG, clamped_source)
+                span.set_tag(AI_GUARD.INTEGRATION_TAG, clamped_integration)
+                # After the core tags, so middlewares see a fully tagged span.
+                if context is not None:
+                    context.ai_guard_span = span
+                    for middleware in _MIDDLEWARES:
+                        _call_hook(middleware.pre_evaluate, context)
 
                 transport_error = None
                 try:
@@ -433,7 +576,7 @@ class AIGuardClient:
                     raise transport_error
 
                 try:
-                    result = response.get_json() or {}  # type: ignore[no-untyped-call]
+                    result = response.get_json() or {}
                 except Exception as e:
                     # A body we cannot decode is a response problem, not a transport one, unless
                     # the status code already explains the failure.
@@ -462,6 +605,7 @@ class AIGuardClient:
                         # metadata only and never drive redaction.
                         redaction_replacements = attributes.get("redaction_replacements")
                         extra_tags = attributes.get("extra_tags")
+                        extra_metastruct = attributes.get("extra_metastruct")
                     except Exception as e:
                         error_type = AI_GUARD.ERROR_BAD_RESPONSE
                         value = json.dumps(result, indent=2)[:500]
@@ -492,7 +636,12 @@ class AIGuardClient:
                     if redaction_enabled:
                         span.set_tag(AI_GUARD.REDACTED_TAG, "true" if redacted else "false")
 
-                    meta_struct = {"messages": self._messages_for_meta_struct(redacted_messages, call_path_tags)}
+                    meta_struct: dict[str, Any] = {
+                        "messages": self._messages_for_meta_struct(redacted_messages, call_path_tags)
+                    }
+                    # Resolves the mcp.server_id of the tool calls in messages to the server it names.
+                    if mcp_servers:
+                        meta_struct["mcp_servers"] = deepcopy(mcp_servers)
                     span._set_struct_tag(AI_GUARD.STRUCT, meta_struct)
 
                     if attack_categories:
@@ -503,7 +652,7 @@ class AIGuardClient:
                         meta_struct.update({"sds": sds_findings})
                     if tag_probs is not None:
                         meta_struct.update({"tag_probs": tag_probs})
-                    self._apply_extra_tags(span, meta_struct, extra_tags)
+                    self._apply_extra_tags(span, meta_struct, extra_tags, extra_metastruct)
                 else:
                     error_type = AI_GUARD.ERROR_BAD_STATUS
                     error_status = response.status
@@ -522,31 +671,24 @@ class AIGuardClient:
                 # No tag at all when redaction is off, so absent is distinguishable from "nothing redacted".
                 if redaction_enabled:
                     telemetry_tags.append(("redacted", "true" if redacted else "false"))
+                telemetry_tags.append(("skipped", "false"))
                 telemetry_tags.extend(call_path_tags)
                 self._add_request_to_telemetry(tuple(telemetry_tags))
                 root_span = span_bus.get_root_span()
                 if root_span:
                     _aiguard_manual_keep(root_span)
                     root_span.set_tag(AI_GUARD.EVENT_TAG, "true")
-                    # Populate client IPs on the service-entry span only when an ai_guard span
-                    # is actually created, mirroring the AppSec spec. The candidate IPs were
-                    # stashed earlier by set_http_meta when DD_AI_GUARD_ENABLED=true.
-                    # Discard the key after use so a later evaluate() call can't inherit a
-                    # stale IP from an earlier request that shared this context tree.
-                    client_ips = core.find_item(AI_GUARD.CLIENT_IP_CORE_KEY)
-                    core.discard_item(AI_GUARD.CLIENT_IP_CORE_KEY)
-                    if client_ips:
-                        client_ip, peer_ip = client_ips
-                        root_span._set_attribute(http.CLIENT_IP, client_ip)
-                        if peer_ip:
-                            root_span._set_attribute("network.client.ip", peer_ip)
-                    # Copy anomaly-detection attributes from the root span onto the
-                    # ai_guard span with the `ai_guard.` prefix, so intake processing has them
-                    # even when the root span arrives in a later trace chunk.
-                    for tag_name in AI_GUARD.ANOMALY_DETECTION_TAGS:
-                        tag_value = root_span.get_tag(tag_name)
-                        if tag_value is not None:
-                            span.set_tag(f"{AI_GUARD.TAG}.{tag_name}", tag_value)
+                    _copy_request_tags(span, root_span)
+                evaluation = Evaluation(
+                    action=action,
+                    reason=reason,
+                    tags=attack_categories,
+                    sds=sds_findings,
+                    tag_probs=tag_probs,
+                    messages=redacted_messages,
+                )
+                if context is not None:
+                    context.result = evaluation
                 if should_block:
                     span.set_tag(AI_GUARD.BLOCKED_TAG, "true")
                     raise AIGuardAbortError(
@@ -557,20 +699,17 @@ class AIGuardClient:
                         tag_probs=tag_probs,
                     )
 
-                return Evaluation(
-                    action=action,
-                    reason=reason,
-                    tags=attack_categories,
-                    sds=sds_findings,
-                    tag_probs=tag_probs,
-                    messages=redacted_messages,
-                )
+                return evaluation
 
-            except AIGuardAbortError:
+            except AIGuardAbortError as e:
+                if context is not None:
+                    context.error = e
                 raise
 
-            except Exception:
-                self._add_request_to_telemetry((("error", "true"),) + call_path_tags)
+            except Exception as e:
+                if context is not None:
+                    context.error = e
+                self._add_request_to_telemetry((("error", "true"), ("skipped", "false")) + call_path_tags)
                 error_tags = call_path_tags
                 # Only bad_status has a status to report, and an absent tag stays distinguishable
                 # from a status we deliberately clamped away.
@@ -583,6 +722,155 @@ class AIGuardClient:
                 logger.debug(
                     "AI Guard evaluation failed (%s) for %d messages", error_type, len(messages), exc_info=True
                 )
+                raise
+
+            finally:
+                # Inside the span so post hooks can still tag it, whatever the outcome.
+                if context is not None:
+                    for middleware in _MIDDLEWARES:
+                        _call_hook(middleware.post_evaluate, context)
+
+    def _evaluate_policies(
+        self,
+        target: ResourceTarget,
+        options: Optional[Options] = None,
+        source: str = AI_GUARD.SOURCE_SDK,
+        integration: str = AI_GUARD.INTEGRATION_NONE,
+    ) -> PolicyEvaluation:
+        """Evaluate one target, for example an MCP server connection, against the AI Guard policies.
+
+        Raises AIGuardAbortError if the decision must block, and AIGuardClientError if the evaluation fails.
+        The caller builds the target from sanitized metadata: the method sends and reports it as it is.
+        """
+        tracer = core.root.get_item("tracer")
+        if tracer is None:
+            raise AIGuardClientError("AI Guard requires the global tracer, but no tracer has been initialized")
+
+        # As in evaluate: a failure that no step below classifies is a failure in our own code.
+        error_type: str = AI_GUARD.ERROR_INTERNAL
+        error_status: Optional[int] = None
+        call_path_tags = self._call_path_tags(source, integration)
+        (_, clamped_source), (_, clamped_integration) = call_path_tags
+
+        with tracer.trace(AI_GUARD.RESOURCE_TYPE) as span:
+            try:
+                span.set_tag(AI_GUARD.TARGET_TAG, target["type"])
+                span.set_tag(AI_GUARD.SOURCE_TAG, clamped_source)
+                span.set_tag(AI_GUARD.INTEGRATION_TAG, clamped_integration)
+                attributes = {
+                    "profile": AI_GUARD.POLICY_PROFILE_CUSTOM_AGENTS,
+                    "targets": [target],
+                    "meta": self._meta,
+                }
+
+                transport_error = None
+                try:
+                    response = self._execute_request(
+                        f"{self._endpoint}/policies/evaluate", {"data": {"attributes": attributes}}
+                    )
+                except Exception as e:
+                    error_type = _classify_transport_error(e)
+                    transport_error = AIGuardClientError(message=self._describe_transport_error(e))
+                if transport_error is not None:
+                    # As in evaluate, the raise is outside the handler, so that no exception chain
+                    # includes the transport failure.
+                    raise transport_error
+
+                try:
+                    body = response.get_json() or {}
+                except Exception as e:
+                    if response.status == 200:
+                        error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                    else:
+                        error_type = AI_GUARD.ERROR_BAD_STATUS
+                        error_status = response.status
+                    raise AIGuardClientError(
+                        message=f"AI Guard service returned an undecodable response body: {e}",
+                        status=response.status,
+                    ) from e
+
+                if response.status != 200:
+                    error_type = AI_GUARD.ERROR_BAD_STATUS
+                    error_status = response.status
+                    raise AIGuardClientError(
+                        message=f"AI Guard service call failed, status: {response.status}",
+                        status=response.status,
+                        errors=body.get("errors") if isinstance(body, dict) else None,
+                    )
+
+                result = _target_result(body)
+                if result is None:
+                    error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                    value = json.dumps(body, indent=2)[:500]
+                    raise AIGuardClientError(
+                        message=f"AI Guard service returned no single result for the target: {value}",
+                        status=response.status,
+                    )
+                action = result.get("action")
+                if action not in ACTIONS:
+                    error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                    raise AIGuardClientError(
+                        f"AI Guard service returned unrecognized action: '{action}'. Expected {ACTIONS}",
+                        status=response.status,
+                    )
+                blocking_enabled = result.get("is_blocking_enabled", False)
+                if not isinstance(blocking_enabled, bool):
+                    # A string such as "false" is truthy, so a non-boolean flag must not decide the block.
+                    error_type = AI_GUARD.ERROR_BAD_RESPONSE
+                    raise AIGuardClientError(
+                        "AI Guard service returned a non-boolean is_blocking_enabled value", status=response.status
+                    )
+
+                span.set_tag(AI_GUARD.ACTION_TAG, action)
+                reason = result.get("reason")
+                if not isinstance(reason, str):
+                    reason = ""
+                if reason:
+                    span.set_tag(AI_GUARD.REASON_TAG, reason)
+                evaluation = PolicyEvaluation(action=action, reason=reason)
+                policy = Policy()
+                result_policy = result.get("policy")
+                policy_id = _policy_field(result_policy, "id")
+                policy_version = _policy_field(result_policy, "version")
+                if policy_id is not None:
+                    span.set_tag(AI_GUARD.POLICY_ID_TAG, policy_id)
+                    policy["id"] = policy_id
+                if policy_version is not None:
+                    span.set_tag(AI_GUARD.POLICY_VERSION_TAG, policy_version)
+                    policy["version"] = policy_version
+                if policy:
+                    evaluation["policy"] = policy
+                # A copy, so that a later change to the target cannot change what the span reports.
+                span._set_struct_tag(AI_GUARD.STRUCT, {"targets": [deepcopy(target)]})
+
+                should_block = self._is_blocking_enabled(options, blocking_enabled) and action != ALLOW
+                self._add_request_to_telemetry(
+                    (
+                        ("action", action),
+                        ("block", "true" if should_block else "false"),
+                        ("error", "false"),
+                        ("skipped", "false"),
+                    )
+                    + call_path_tags
+                )
+                root_span = span_bus.get_root_span()
+                if root_span:
+                    _aiguard_manual_keep(root_span)
+                    root_span.set_tag(AI_GUARD.EVENT_TAG, "true")
+                    _copy_request_tags(span, root_span)
+                if should_block:
+                    span.set_tag(AI_GUARD.BLOCKED_TAG, "true")
+                    raise AIGuardAbortError(action=action, reason=reason)
+                return evaluation
+
+            # AIGuardAbortError is a BaseException, so a block is not reported as a failure.
+            except Exception:
+                self._add_request_to_telemetry((("error", "true"), ("skipped", "false")) + call_path_tags)
+                error_tags = call_path_tags
+                if error_status is not None:
+                    error_tags += (("http_status", _status_tag(error_status)),)
+                self._add_error_to_telemetry(error_type, error_tags)
+                logger.debug("AI Guard policy evaluation failed (%s)", error_type, exc_info=True)
                 raise
 
     def _scrub(self, text: str) -> str:
@@ -619,7 +907,7 @@ class AIGuardClient:
             target = parsed.path + (f"?{parsed.query}" if parsed.query else "")
             conn.request("POST", target, json_body, self._headers)
             resp = conn.getresponse()
-            return Response.from_http_response(resp)  # type: ignore[no-any-return,no-untyped-call]
+            return Response.from_http_response(resp)
         finally:
             conn.close()
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from functools import cache
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version
@@ -12,6 +13,7 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.opentelemetry.exporters.exporter_telemetry import logs_exporter_with_telemetry
 from ddtrace.internal.opentelemetry.exporters.exporter_telemetry import metrics_exporter_with_telemetry
 from ddtrace.internal.settings import env
+from ddtrace.internal.settings._opentelemetry import otel_config
 
 
 log = get_logger(__name__)
@@ -20,7 +22,7 @@ _MINIMUM_SUPPORTED_VERSION = (1, 15, 0)
 _MINIMUM_LIGHTWEIGHT_VERSION = (1, 18, 0)
 
 
-def get_metrics_exporter(protocol: str) -> type[Any] | None:
+def get_metrics_exporter(protocol: str, compression: Any = None) -> type[Any] | None:
     """Return the metrics exporter class for protocol, if one is available."""
     if protocol not in ("grpc", "http/protobuf"):
         log.warning(
@@ -42,7 +44,7 @@ def get_metrics_exporter(protocol: str) -> type[Any] | None:
         if protocol == "grpc":
             if (
                 _supports_lightweight_exporter(exporter_version)
-                and not _grpc_compression_configured("metrics")
+                and not _grpc_compression_configured("metrics", compression)
                 and not _grpc_proxy_configured("metrics")
             ):
                 try:
@@ -50,7 +52,7 @@ def get_metrics_exporter(protocol: str) -> type[Any] | None:
                         OTLPMetricExporter as GRPCMetricExporter,
                     )
 
-                    return GRPCMetricExporter
+                    return _exporter_with_compression(GRPCMetricExporter, "metrics")
                 except ImportError:
                     pass
             module = import_module("opentelemetry.exporter.otlp.proto.grpc.metric_exporter")
@@ -62,7 +64,7 @@ def get_metrics_exporter(protocol: str) -> type[Any] | None:
                     OTLPMetricExporter as HTTPMetricExporter,
                 )
 
-                return HTTPMetricExporter
+                return _exporter_with_compression(HTTPMetricExporter, "metrics")
             module = import_module("opentelemetry.exporter.otlp.proto.http.metric_exporter")
             return metrics_exporter_with_telemetry(module.OTLPMetricExporter, "http")
 
@@ -76,7 +78,7 @@ def get_metrics_exporter(protocol: str) -> type[Any] | None:
     return None
 
 
-def get_logs_exporter(protocol: str) -> type[Any] | None:
+def get_logs_exporter(protocol: str, compression: Any = None) -> type[Any] | None:
     """Return the logs exporter class for protocol, if one is available."""
     if protocol not in ("grpc", "http/protobuf"):
         log.warning(
@@ -99,7 +101,7 @@ def get_logs_exporter(protocol: str) -> type[Any] | None:
         if protocol == "grpc":
             if (
                 _supports_lightweight_exporter(exporter_version)
-                and not _grpc_compression_configured("logs")
+                and not _grpc_compression_configured("logs", compression)
                 and not _grpc_proxy_configured("logs")
             ):
                 try:
@@ -107,7 +109,7 @@ def get_logs_exporter(protocol: str) -> type[Any] | None:
                         OTLPLogExporter as GRPCLogExporter,
                     )
 
-                    return GRPCLogExporter
+                    return _exporter_with_compression(GRPCLogExporter, "logs")
                 except ImportError:
                     pass
             module = import_module("opentelemetry.exporter.otlp.proto.grpc._log_exporter")
@@ -119,7 +121,7 @@ def get_logs_exporter(protocol: str) -> type[Any] | None:
                     OTLPLogExporter as HTTPLogExporter,
                 )
 
-                return HTTPLogExporter
+                return _exporter_with_compression(HTTPLogExporter, "logs")
             module = import_module("opentelemetry.exporter.otlp.proto.http._log_exporter")
             return logs_exporter_with_telemetry(module.OTLPLogExporter, "http")
 
@@ -154,11 +156,26 @@ def _supports_lightweight_exporter(exporter_version: str) -> bool:
     return _parse_version(exporter_version) >= _MINIMUM_LIGHTWEIGHT_VERSION
 
 
-def _grpc_compression_configured(signal: str) -> bool:
-    configured = env.get(f"OTEL_EXPORTER_OTLP_{signal.upper()}_COMPRESSION")
-    if configured is None:
-        configured = env.get("OTEL_EXPORTER_OTLP_COMPRESSION")
-    return configured is not None and configured.strip().lower() not in ("", "none")
+@cache
+def _exporter_with_compression(exporter_class: type[Any], signal: str) -> type[Any]:
+    class ConfiguredExporter(exporter_class):  # type: ignore[misc]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            if kwargs.get("compression") is None:
+                kwargs["compression"] = getattr(otel_config.exporter, signal.upper() + "_COMPRESSION")
+            super().__init__(*args, **kwargs)
+
+    ConfiguredExporter.__module__ = exporter_class.__module__
+    ConfiguredExporter.__name__ = exporter_class.__name__
+    ConfiguredExporter.__qualname__ = exporter_class.__qualname__
+    return ConfiguredExporter
+
+
+def _grpc_compression_configured(signal: str, compression: Any = None) -> bool:
+    configured = (
+        compression if compression is not None else getattr(otel_config.exporter, signal.upper() + "_COMPRESSION")
+    )
+    name = str(getattr(configured, "name", configured)).strip().lower()
+    return name not in ("", "none", "nocompression")
 
 
 def _grpc_proxy_configured(signal: str) -> bool:
