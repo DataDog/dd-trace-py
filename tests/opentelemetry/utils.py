@@ -150,11 +150,12 @@ def _capture_http_requests(port, request_type=None, include_headers=False):
         def log_message(self, format_string, *args):
             pass
 
-    server = (
-        socketserver.UnixStreamServer(port, RequestHandler)
-        if isinstance(port, str)
-        else HTTPServer(("127.0.0.1", port), RequestHandler)
-    )
+    if isinstance(port, str):
+        server = socketserver.UnixStreamServer(port, RequestHandler)
+    else:
+        server = ThreadingHTTPServer(("127.0.0.1", port), RequestHandler)
+        server.daemon_threads = False
+        requests.port = server.server_port
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
