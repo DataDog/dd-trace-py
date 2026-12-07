@@ -4,6 +4,7 @@ from operator import itemgetter
 import os
 import sys
 from unittest import mock
+import warnings
 
 import pytest
 
@@ -1303,6 +1304,8 @@ class TestTraceStructureWithLLMIntegrations(SubprocessTestCase):
         llm = Anthropic(**kwargs)
         llm.invoke("When do you use 'whom' instead of 'who'?")
 
+    # The google_genai helpers do not set temperature: langchain-google-genai>=4.5.4 ignores sampling
+    # parameters for gemini-2.5-flash and warns on stderr, which fails the subprocess tests.
     @staticmethod
     def _call_google_genai_chat(ChatGoogleGenerativeAI):
         from google.genai import types
@@ -1323,7 +1326,7 @@ class TestTraceStructureWithLLMIntegrations(SubprocessTestCase):
 
         # Mock below ddtrace-patched generate_content so the google_genai span is still created.
         with mock.patch("google.genai.models.Models._generate_content", return_value=mock_response):
-            llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0, max_output_tokens=15)
+            llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", max_output_tokens=15)
             llm.invoke("When do you use 'whom' instead of 'who'?")
 
     @staticmethod
@@ -1345,7 +1348,7 @@ class TestTraceStructureWithLLMIntegrations(SubprocessTestCase):
         )
 
         with mock.patch("google.genai.models.Models._generate_content_stream", return_value=iter([mock_chunk])):
-            llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0, max_output_tokens=15)
+            llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", max_output_tokens=15)
             for _ in llm.stream("When do you use 'whom' instead of 'who'?"):
                 pass
 
@@ -1375,7 +1378,7 @@ class TestTraceStructureWithLLMIntegrations(SubprocessTestCase):
                 def generate_content(*args, **kwargs):
                     return mock_response
 
-        llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0, max_output_tokens=15)
+        llm = ChatGoogleGenerativeAI(model="gemini-2.5-flash", max_output_tokens=15)
         llm.client = _LegacyClient()
         llm.invoke("When do you use 'whom' instead of 'who'?")
 
@@ -1397,9 +1400,13 @@ class TestTraceStructureWithLLMIntegrations(SubprocessTestCase):
             ),
         )
 
+        # GoogleGenerativeAI always sends a default temperature for pre-Gemini-3 models, so the
+        # "fixed sampling defaults" warning cannot be avoided by leaving temperature unset.
         with mock.patch("google.genai.models.Models._generate_content", return_value=mock_response):
-            llm = GoogleGenerativeAI(model="gemini-2.5-flash", temperature=0, max_output_tokens=15)
-            llm.invoke("When do you use 'whom' instead of 'who'?")
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message=".*uses fixed sampling defaults", category=UserWarning)
+                llm = GoogleGenerativeAI(model="gemini-2.5-flash", max_output_tokens=15)
+                llm.invoke("When do you use 'whom' instead of 'who'?")
 
     @run_in_subprocess(env_overrides=openai_env_config)
     def test_llmobs_with_openai_enabled(self):

@@ -75,7 +75,7 @@ integrations:
   tested_versions_by_dependency:
     algoliasearch:
       min: 2.6.3
-      max: 4.52.0
+      max: 4.53.1
 
 - integration_name: anthropic
   is_external_package: true
@@ -591,7 +591,7 @@ integrations:
   tested_versions_by_dependency:
     langchain-core:
       min: 0.1.53
-      max: 1.8.5
+      max: 1.9.1
 
 - integration_name: langgraph
   is_external_package: true
