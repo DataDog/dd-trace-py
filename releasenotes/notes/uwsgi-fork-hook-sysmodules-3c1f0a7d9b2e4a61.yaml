@@ -1,4 +1,0 @@
----
-fixes:
-  - |
-    Avoids a failing ``import uwsgi`` in every forked child process when not running under uWSGI.
