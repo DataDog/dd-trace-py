@@ -518,8 +518,8 @@ def test_normalize_route_django_rejects_brace_quantifier_on_regex_routes(route):
 @pytest.mark.parametrize(
     "route",
     [
-        # A top-level ``\d`` / ``\w`` / ``\s`` matches a class of characters, not the escaped letter, so emitting
-        # ``/api/vd/users/`` would be inaccurate — omit the tag instead.
+        # A top-level \d / \w / \s matches a class of characters, not the escaped letter, so emitting
+        # /api/vd/users/ would be inaccurate — omit the tag instead.
         r"^api/v\d/users/$",
         r"^year/\d\d\d\d/$",
         r"^(?P<id>[0-9]+)/\w$",

@@ -394,8 +394,8 @@ def _parse_django_segment(
             return None
         elif c == "\\" and i + 1 < n:
             if is_regex and segment[i + 1].isascii() and segment[i + 1].isalnum():
-                # ``\d``, ``\w``, ``\s``, backreferences and anchors match a class of characters or a position, not
-                # the escaped letter. Other escapes (``\.``, ``\-``) are literals.
+                # \d, \w, \s, backreferences and anchors match a class of characters or a position, not
+                # the escaped letter. Other escapes (\., \-) are literals.
                 return None
             static_buf.append(segment[i + 1])
             i += 2
