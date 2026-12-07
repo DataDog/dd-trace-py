@@ -136,6 +136,11 @@ def build_wheel(tree: Path, out_dir: Path, image: str, log_path: Path, cargo_cac
         "-e", f"PIP_CONSTRAINT={container_path(tree, str(CONSTRAINTS_FILE), mount)}",
         # rustup installs the pinned toolchain on first use inside the container.
         "-e", f"RUSTUP_TOOLCHAIN={RUST_TOOLCHAIN}",
+        # The mounted tree can appear owned by another user inside the container (after a Colima restart, for
+        # example), and git then refuses the repositories CMake clones into it ("dubious ownership").
+        "-e", "GIT_CONFIG_COUNT=1",
+        "-e", "GIT_CONFIG_KEY_0=safe.directory",
+        "-e", "GIT_CONFIG_VALUE_0=*",
         "--entrypoint", "pip", image,
         "wheel", "--verbose", "--no-deps", "--retries", "10", "--timeout", "120",
         "-w", container_path(tree, str(out_dir.resolve().relative_to(tree.resolve())), mount), f"{mount}/",
