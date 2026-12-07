@@ -1,11 +1,37 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from dataclasses import field
 from typing import Any
 from typing import Optional
 from typing import Union
 
 from ddtrace.internal import core
 from ddtrace.internal.core.events import Event
+from ddtrace.internal.core.events import event_field
+from ddtrace.internal.settings.integration import IntegrationConfig
+
+
+@dataclass
+class DatabaseOperationBaseEvent(Event):
+    """Database operation data shared by integrations, tracing, and other products.
+
+    Tracing extends it with span metadata as ddtrace._trace.events.DatabaseOperationEvent.
+    """
+
+    integration_config: IntegrationConfig = event_field()
+    result: Optional["DatabaseResultEvent"] = event_field(default=None)
+
+
+@dataclass
+class DatabaseResultEvent(Event):
+    """Cursor metadata collected before the operation ends."""
+
+    event_name = "database.result"
+
+    context: core.ExecutionContext[DatabaseOperationBaseEvent]
+    row_count: Any = None
+    row_number: Any = None
+    tags: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -14,8 +40,7 @@ class DatabaseQueryPrepareEvent(Event):
 
     event_name = "database.query.prepare"
 
-    # Holds a DatabaseOperationEvent context; typed loosely because internal code cannot import tracing events.
-    context: core.ExecutionContext[Any]
+    context: core.ExecutionContext[DatabaseOperationBaseEvent]
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
     supports_query_rewriting: bool = True

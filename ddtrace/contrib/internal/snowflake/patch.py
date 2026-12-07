@@ -2,13 +2,13 @@ import wrapt
 
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils.formats import asbool

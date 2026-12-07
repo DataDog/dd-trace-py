@@ -4,7 +4,7 @@ from ddtrace.contrib.internal.pyodbc.patch import patch
 from ddtrace.contrib.internal.pyodbc.patch import unpatch
 from ddtrace.ext.sql import _normalize_db_system
 from ddtrace.internal import core
-from ddtrace.internal.database import DbQueryEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from tests.utils import TracerTestCase
 from tests.utils import assert_is_measured

@@ -6,7 +6,6 @@ import wrapt
 
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace._trace.events import DatabaseResultEvent
 from ddtrace.contrib import trace_utils
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
 from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
@@ -14,8 +13,9 @@ from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal.database import DatabaseQueryPrepareEvent
-from ddtrace.internal.database import DbQueryEvent
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
