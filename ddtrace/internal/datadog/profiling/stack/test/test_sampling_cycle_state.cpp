@@ -60,18 +60,6 @@ struct InterpreterWithAlternateGeneration
     PyInterpreterState interpreter{};
     uint64_t generation = 0;
 };
-
-void
-cache_frame(EchionSampler& echion, Frame::Key key)
-{
-    echion.frame_cache().get_or_create(key, []() { return std::make_unique<Frame>(10); });
-}
-
-bool
-frame_is_cached(EchionSampler& echion, Frame::Key key)
-{
-    return echion.frame_cache().get_or_create(key, []() { return Frame::Ptr(); }) != nullptr;
-}
 } // namespace
 #endif
 
@@ -315,25 +303,25 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
 
     ASSERT_TRUE(capture());
     EXPECT_EQ(captured.back().interp, &nodes[255].interpreter);
-    cache_frame(echion, key);
+    echion.frame_cache().store(key, std::make_unique<Frame>(10));
     ASSERT_TRUE(capture());
-    EXPECT_TRUE(frame_is_cached(echion, key));
+    EXPECT_TRUE(echion.frame_cache().lookup(key));
 
     nodes[255].generation++;
     ASSERT_TRUE(capture());
-    EXPECT_FALSE(frame_is_cached(echion, key));
+    EXPECT_FALSE(echion.frame_cache().lookup(key));
 
     // The omitted interpreter's generation is not part of the captured snapshot.
-    cache_frame(echion, key);
+    echion.frame_cache().store(key, std::make_unique<Frame>(10));
     nodes[256].generation++;
     ASSERT_TRUE(capture());
-    EXPECT_TRUE(frame_is_cached(echion, key));
+    EXPECT_TRUE(echion.frame_cache().lookup(key));
 
     // Changing the captured interpreter IDs invalidates the cache even though the count is unchanged.
     runtime.interpreters.head = &nodes[1].interpreter;
     ASSERT_TRUE(capture());
     EXPECT_EQ(captured.back().interp, &nodes[256].interpreter);
-    EXPECT_FALSE(frame_is_cached(echion, key));
+    EXPECT_FALSE(echion.frame_cache().lookup(key));
 }
 
 TEST(SamplingCycleState, CodeObjectGenerationInvalidatesFrameIdentityCache)
@@ -342,36 +330,36 @@ TEST(SamplingCycleState, CodeObjectGenerationInvalidatesFrameIdentityCache)
     constexpr Frame::Key key = 42;
 
     ASSERT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(2, 1) }, true));
-    cache_frame(echion, key);
+    echion.frame_cache().store(key, std::make_unique<Frame>(10));
 
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(2, 1), interpreter(1, 1) }, true));
-    EXPECT_TRUE(frame_is_cached(echion, key));
+    EXPECT_TRUE(echion.frame_cache().lookup(key));
 
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(2, 2) }, true));
-    EXPECT_FALSE(frame_is_cached(echion, key));
+    EXPECT_FALSE(echion.frame_cache().lookup(key));
 
     // Removing an interpreter invalidates, even when another one is added in its place.
-    cache_frame(echion, key);
+    echion.frame_cache().store(key, std::make_unique<Frame>(10));
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(3, 2) }, true));
-    EXPECT_FALSE(frame_is_cached(echion, key));
+    EXPECT_FALSE(echion.frame_cache().lookup(key));
 
     // A duplicated entry cannot stand in for a removed interpreter.
-    cache_frame(echion, key);
+    echion.frame_cache().store(key, std::make_unique<Frame>(10));
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(1, 1) }, true));
-    EXPECT_FALSE(frame_is_cached(echion, key));
+    EXPECT_FALSE(echion.frame_cache().lookup(key));
 
     // A newly added interpreter has nothing cached yet, so adding one keeps the cache.
     ASSERT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1) }, true));
-    cache_frame(echion, key);
+    echion.frame_cache().store(key, std::make_unique<Frame>(10));
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(4, 1), interpreter(1, 1) }, true));
-    EXPECT_TRUE(frame_is_cached(echion, key));
+    EXPECT_TRUE(echion.frame_cache().lookup(key));
 
     EXPECT_TRUE(echion.validate_code_object_generations({ interpreter(1, 1) }, true));
-    EXPECT_FALSE(frame_is_cached(echion, key));
+    EXPECT_FALSE(echion.frame_cache().lookup(key));
 
-    cache_frame(echion, key);
+    echion.frame_cache().store(key, std::make_unique<Frame>(10));
     EXPECT_FALSE(echion.validate_code_object_generations({ interpreter(1, 1), interpreter(3, 2) }, false));
-    EXPECT_FALSE(frame_is_cached(echion, key));
+    EXPECT_FALSE(echion.frame_cache().lookup(key));
 }
 
 TEST(SamplingCycleState, CodeObjectGenerationInvalidatesStringIdentityCaches)
