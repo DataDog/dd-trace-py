@@ -1,4 +1,4 @@
 ---
 features:
   - |
-    OpenTelemetry: The ``opentelemetry`` extra now provides OTLP metrics and logs export over HTTP/protobuf and lightweight gRPC without requiring ``grpcio``.
+    OpenTelemetry: The ``opentelemetry`` extra now provides OTLP metrics and logs export over HTTP/protobuf and lightweight gRPC without requiring ``grpcio`` or ``requests``. It uses OpenTelemetry SDK 1.41.x to match the vendored exporters.
