@@ -560,6 +560,28 @@ class TestAssignmentStability:
 
         assert captured.models == [REPLACEMENT, REPLACEMENT]
 
+    def test_a_call_without_the_subject_is_not_given_another_calls_assignment(self, captured, model_ab_enabled, llmobs):
+        """The cache is per trace, but every call must still carry the subject the flag is keyed on."""
+        deliver(swap_flag(subject_type="subject_identifier"))
+        with mock.patch.object(resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context) as ctx:
+            with llmobs.workflow("agent"):
+                with llmobs.annotation_context(tags={"subject_identifier": "subject-1"}):
+                    openai_chat(captured, model=ORIGINAL)
+                openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [REPLACEMENT, ORIGINAL]
+        assert ctx.call_count == 1
+
+    def test_different_subjects_in_one_trace_are_evaluated_separately(self, captured, model_ab_enabled, llmobs):
+        deliver(swap_flag(subject_type="subject_identifier"))
+        with mock.patch.object(resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context) as ctx:
+            with llmobs.workflow("agent"):
+                for subject_ in ("subject-1", "subject-2", "subject-1"):
+                    with llmobs.annotation_context(tags={"subject_identifier": subject_}):
+                        openai_chat(captured, model=ORIGINAL)
+
+        assert [c.kwargs["targeting_key"] for c in ctx.call_args_list] == ["subject-1", "subject-2"]
+
     def test_two_ml_apps_in_one_trace_consult_their_own_flags(self, captured, model_ab_enabled, llmobs):
         """Caching on the model alone would let one ML app inherit another's assignment.
 
@@ -649,6 +671,17 @@ class TestEligibility:
 
         assert result.eligible is False
         assert result.reason == "offline_experiment"
+
+    def test_calls_routed_to_another_organization_are_never_touched(
+        self, captured, model_ab_enabled, llmobs, test_spans
+    ):
+        """Flags and exposures belong to the default organization, not the one the call is routed to."""
+        deliver(swap_flag())
+        with llmobs.routing_context(dd_api_key="other-org-key"):
+            openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [ORIGINAL]
+        assert_model_ab_tags(one_llm_span(test_spans), {})
 
     def test_missing_env_makes_a_call_ineligible(self, llmobs):
         """Feature Flags are scoped by environment; without DD_ENV there is nothing to resolve against."""
@@ -751,6 +784,17 @@ class TestRetry:
 
         assert captured.models == [REPLACEMENT]
         assert TAG_ERROR not in (get_llmobs_tags(one_llm_span(test_spans)) or {})
+
+    def test_the_fallback_resends_arguments_passed_as_iterators(self, model_ab_enabled, llmobs):
+        """A generator of tools would be empty on the second send."""
+        tool = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}
+        captured = CapturedRequests(fail_models={REPLACEMENT: ProviderError.model_not_found(REPLACEMENT)})
+        deliver(swap_flag())
+
+        openai_chat(captured, model=ORIGINAL, tools=(t for t in [tool]))
+
+        assert captured.models == [REPLACEMENT, ORIGINAL]
+        assert [body["tools"] for _, body in captured.requests] == [[tool], [tool]]
 
     def test_the_retry_happens_at_most_once(self, model_ab_enabled, llmobs):
         """If the original fails too, the application sees that error - not a retry storm."""

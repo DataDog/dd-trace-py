@@ -8,6 +8,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.internal.logger import get_logger
 from ddtrace.llmobs._model_ab import eligibility
 from ddtrace.llmobs._model_ab import resolve
+from ddtrace.llmobs._model_ab import subject
 from ddtrace.llmobs._model_ab.resolve import Assignment
 from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
@@ -61,8 +62,21 @@ def apply_assignment(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Optional[Assi
         return None
 
 
+class _TraceEntry:
+    """What one LLMObs trace resolved for an (ml_app, model): the flag's subject type, then per subject."""
+
+    __slots__ = ("subject_type", "by_subject")
+
+    def __init__(self, subject_type: Optional[str]) -> None:
+        self.subject_type = subject_type
+        self.by_subject: dict[str, Optional[Assignment]] = {}
+
+
 def _assignment_for_trace(span: _LLMObsSpan, model: str) -> Optional[Assignment]:
-    """Resolve once per LLMObs trace and (ml_app, model), so a flag change never reassigns a running trace.
+    """Resolve once per LLMObs trace, (ml_app, model) and subject, so a flag change never reassigns a running trace.
+
+    The subject is checked on every call: a call without one gets no override even when another call in
+    the trace has one, and calls for different subjects are assigned, and exposed, separately.
 
     Held on the topmost LLMObs span, not the APM local root: one web request can run many LLMObs
     traces for different subjects, and they must not share an assignment.
@@ -70,18 +84,27 @@ def _assignment_for_trace(span: _LLMObsSpan, model: str) -> Optional[Assignment]
     root = span
     while (parent := _get_nearest_llmobs_ancestor(root)) is not None:
         root = parent
-    cache: Optional[dict[tuple[Optional[str], str], Optional[Assignment]]] = root._get_ctx_item(_ASSIGNMENTS_CTX_KEY)
+    cache: Optional[dict[tuple[Optional[str], str], _TraceEntry]] = root._get_ctx_item(_ASSIGNMENTS_CTX_KEY)
     if cache is None:
         cache = {}
         root._set_ctx_item(_ASSIGNMENTS_CTX_KEY, cache)
     key = (get_llmobs_ml_app(span), model)
-    if key not in cache:
+    entry = cache.get(key)
+    if entry is None:
+        # Fixed for the trace: a flag delivered or changed mid-trace applies to the next trace.
+        entry = cache[key] = _TraceEntry(resolve.flag_subject_type(span))
+    if entry.subject_type is None:
+        return None
+    subject_ = subject.resolve_subject(span, entry.subject_type)
+    if subject_ is None:
+        return None
+    if subject_.value not in entry.by_subject:
         try:
-            cache[key] = resolve.resolve_assignment(span, model)
+            entry.by_subject[subject_.value] = resolve.resolve_assignment(span, model, subject_)
         except Exception:
             log.debug("model A/B: flag evaluation raised", exc_info=True)
-            cache[key] = None
-    return cache[key]
+            entry.by_subject[subject_.value] = None
+    return entry.by_subject[subject_.value]
 
 
 def tag_assignment_error(span: _LLMObsSpan, reason: str) -> None:

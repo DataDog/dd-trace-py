@@ -12,9 +12,11 @@ from urllib.parse import urlparse
 
 from ddtrace import config
 from ddtrace.contrib.internal.openai._constants import BASE_URL as OPENAI_BASE_URL
+from ddtrace.llmobs._constants import CACHED_LLMOBS_ROUTING_CTX_KEY
 from ddtrace.llmobs._constants import EXPERIMENT_ID_KEY
 from ddtrace.llmobs._constants import REQUEST_BASE_URL
 from ddtrace.llmobs._model_ab import resolve
+from ddtrace.llmobs._routing import get_routing_context
 from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _get_nearest_llmobs_ancestor
 
@@ -25,6 +27,7 @@ UNKNOWN_PROVIDER = "unknown_provider"
 OFFLINE_EXPERIMENT = "offline_experiment"
 NO_ENV = "no_env"
 FLAGS_UNAVAILABLE = "flags_unavailable"
+ROUTED = "routed"
 
 # OpenAI's API host; its regional data residency hosts (e.g. eu.api.openai.com) are subdomains of it.
 # An OpenAI-compatible endpoint is not enough: we cannot know which models a proxy actually serves,
@@ -55,6 +58,9 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Eligibility:
         return Eligibility(False, UNKNOWN_PROVIDER)
     if _in_offline_experiment(span):
         return Eligibility(False, OFFLINE_EXPERIMENT)
+    # Flags and exposures are the default organization's; a call routed to another one must not use them.
+    if span._get_ctx_item(CACHED_LLMOBS_ROUTING_CTX_KEY) is not None or get_routing_context() is not None:
+        return Eligibility(False, ROUTED)
     if not config.env:
         return Eligibility(False, NO_ENV)
     # Agentless LLMObs never resolves managed flags (prompts skips them too), so no override can apply.

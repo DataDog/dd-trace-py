@@ -92,16 +92,8 @@ def _openfeature_installed() -> bool:
     return importlib.util.find_spec("openfeature") is not None
 
 
-def resolve_assignment(span: _LLMObsSpan, model: str) -> Optional[Assignment]:
-    """Return the assignment for an LLM call about to use ``model``, or None to leave it alone.
-
-    Returns None whenever the request must not be touched: no allocation targets this model, the
-    flag is absent or disabled, the provider is not ready, the variant is malformed, or evaluation
-    failed. Never raises.
-
-    Evaluates on every call; the caller (apply_assignment) caches the result per trace, keyed on
-    (ml_app, model).
-    """
+def flag_subject_type(span: _LLMObsSpan) -> Optional[str]:
+    """The subject type the span's ML app flag names, or None if there is no usable flag. Never raises."""
     try:
         if span is None or not flags_available():
             return None
@@ -111,8 +103,33 @@ def resolve_assignment(span: _LLMObsSpan, model: str) -> Optional[Assignment]:
         snapshot = _get_ffe_snapshot()
         if flag_key is None or snapshot is None:
             return None
-        # The flag names the subject type; a call without that subject gets no evaluation and no exposure.
-        subject_ = subject.resolve_subject(span, subject.subject_type(snapshot.raw_flags.get(flag_key)))
+        return subject.subject_type(snapshot.raw_flags.get(flag_key))
+    except Exception:
+        log.debug("model A/B: could not read the flag's subject type", exc_info=True)
+        return None
+
+
+def resolve_assignment(
+    span: _LLMObsSpan, model: str, subject_: Optional[subject.Subject] = None
+) -> Optional[Assignment]:
+    """Return the assignment for an LLM call about to use ``model``, or None to leave it alone.
+
+    Returns None whenever the request must not be touched: no allocation targets this model, the
+    flag is absent or disabled, the provider is not ready, the variant is malformed, or evaluation
+    failed. Never raises.
+
+    ``subject_`` is the call's subject; without it, it is resolved from the flag. Evaluates on every
+    call; the caller (apply_assignment) caches the result per trace and subject.
+    """
+    try:
+        if span is None or not flags_available():
+            return None
+        flag_key = flag_key_for_ml_app(get_llmobs_ml_app(span))
+        if flag_key is None:
+            return None
+        if subject_ is None:
+            # The flag names the subject type; a call without that subject gets no evaluation and no exposure.
+            subject_ = subject.resolve_subject(span, flag_subject_type(span))
         if subject_ is None:
             return None
         openfeature_api, evaluation_context = _openfeature_api, _evaluation_context

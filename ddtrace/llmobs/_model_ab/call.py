@@ -9,6 +9,7 @@ model. OpenAI documents no complete list of error codes, so a new or unknown one
 The retry lives here, not in ``apply``, because only the call site holds the callable to re-issue.
 """
 
+from collections.abc import Iterator
 from typing import Any
 from typing import Awaitable
 from typing import Callable
@@ -62,6 +63,7 @@ def call_with_assignment(
     assignment = apply_assignment(span, kwargs)
     if assignment is None or assignment.is_control:
         return invoke()
+    _make_replayable(kwargs)
     try:
         return invoke()
     except Exception as exc:
@@ -85,6 +87,7 @@ async def acall_with_assignment(
     assignment = apply_assignment(span, kwargs)
     if assignment is None or assignment.is_control:
         return await invoke()
+    _make_replayable(kwargs)
     try:
         return await invoke()
     except Exception as exc:
@@ -92,6 +95,13 @@ async def acall_with_assignment(
             raise
         _fall_back(span, kwargs, assignment, exc)
     return await invoke()
+
+
+def _make_replayable(kwargs: dict[str, Any]) -> None:
+    """Turn one-shot iterators (e.g. a generator of tools or messages) into lists, so a fallback resends them."""
+    for key, value in kwargs.items():
+        if isinstance(value, Iterator):
+            kwargs[key] = list(value)
 
 
 def _fall_back(span: _LLMObsSpan, kwargs: dict[str, Any], assignment: Assignment, exc: Exception) -> None:
