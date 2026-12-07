@@ -486,7 +486,11 @@ def _scans_sys_path(finder: t.Any) -> bool:
     # PathFinder, or the importlib_metadata backport's MetadataPathFinder, which
     # finds the same distributions.
     name = finder.__name__ if isinstance(finder, type) else type(finder).__name__
-    return finder is PathFinder or name == "MetadataPathFinder"
+    if finder is PathFinder or name == "MetadataPathFinder":
+        return True
+    # A finder can customize module imports while inheriting the standard distribution scan
+    standard_scan = getattr(PathFinder, "find_distributions", None)
+    return standard_scan is not None and getattr(finder, "find_distributions", None) is standard_scan
 
 
 def _meta_path_layout() -> tuple[t.Any, ...]:
