@@ -18,7 +18,10 @@ class DatabaseOperationBaseEvent(Event):
     Tracing extends it with span metadata as ddtrace._trace.events.DatabaseOperationEvent.
     """
 
-    integration_config: IntegrationConfig = event_field()
+    # TracingEvent declares the same field; subclasses list this base first, so this declaration wins.
+    # Keep it a plain required field() like TracingEvent's: event_field() would make it keyword-only, and
+    # on Python 3.9 optional with a None default.
+    integration_config: IntegrationConfig = field()
     result: Optional["DatabaseResultEvent"] = event_field(default=None)
 
 

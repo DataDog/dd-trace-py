@@ -764,6 +764,12 @@ def test_query_preparation_is_product_neutral(tracer, test_spans, method_name, c
         assert test_spans.spans[0].resource == "SELECT 1"
 
 
+def test_operation_event_requires_integration_config():
+    # Both DatabaseOperationBaseEvent and TracingEvent declare integration_config; it must stay required.
+    with pytest.raises(TypeError):
+        DatabaseOperationEvent(component="db-test", operation_name="sql.query")
+
+
 def test_missing_operation_span_does_not_borrow_parent(tracer, test_spans):
     propagator = mock.Mock()
     cfg = IntegrationConfig(Config(), "db-test", _dbm_propagator=propagator)
