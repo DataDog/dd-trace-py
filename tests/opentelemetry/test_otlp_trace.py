@@ -3,10 +3,7 @@ import sys
 
 import pytest
 
-
-# These tests bind fixed local ports (OTLP/DogStatsD capture servers, flask), so they run in one xdist group,
-# serially on a single worker, instead of colliding across workers.
-pytestmark = pytest.mark.xdist_group("otel-fixed-ports")
+from tests.opentelemetry.utils import worker_port
 
 
 requires_grpc_test_server = pytest.mark.skipif(
@@ -135,7 +132,7 @@ def test_otlp_traces_and_trace_metrics_sent_via_http_unix_socket():
     env={
         "OTEL_TRACES_EXPORTER": "otlp",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json",
-        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:14318/v1/traces",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"http://127.0.0.1:{worker_port(14318)}/v1/traces",
         "DD_TRACE_SAMPLE_RATE": "1",
         "DD_TAGS": "team:core,region:us1,workers:7",
     },
@@ -191,6 +188,7 @@ def test_otlp_resource_attributes():
     env={
         "OTEL_TRACES_EXPORTER": "otlp",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"http://127.0.0.1:{worker_port(4317)}",
         "DD_TRACE_SAMPLE_RATE": "1",
     }
 )
@@ -221,6 +219,7 @@ def test_otlp_traces_sent_via_grpc():
         "OTEL_TRACES_EXPORTER": "otlp",
         "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
         "OTEL_EXPORTER_OTLP_TRACES_HEADERS": "X-Test-Header=value",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"http://127.0.0.1:{worker_port(4317)}",
         "DD_TRACE_SAMPLE_RATE": "1",
     }
 )
