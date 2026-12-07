@@ -1,5 +1,5 @@
 variables:
-  TESTRUNNER_IMAGE: registry.ddbuild.io/dd-trace-py:v156901345-13895ba-testrunner@sha256:e2183f2c277745f9718063b57c05b430aa96bb831c4c5d078efbba611163683e
+  TESTRUNNER_IMAGE: registry.ddbuild.io/dd-trace-py:v157900237-daf1ba5-testrunner@sha256:5a4d385966b2034321d659f2290e4b858667f97cd0be1fd733255d898f56de26
 
 .testrunner:
   extends: .retry_on_infrastructure_failure
