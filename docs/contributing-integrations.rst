@@ -385,13 +385,14 @@ The following is the check list for ensuring you have all of the components to h
 Demonstrating synchronous request inspection
 -------------------------------------------
 
-Bottle dispatches ``WebFrameworkRequestInspectEvent`` from
-``ddtrace.contrib._events.web_framework`` before the matched callback, inside its
-existing request context. A subscriber reads metadata from ``request_event`` and
-leaves ``response`` unset to run the callback, or supplies a tuple of status code,
-header mapping, and byte body. Bottle converts the tuple to an ``HTTPResponse``
-and skips the callback; the shared ``WebFrameworkRequestSubscriber`` still owns
-propagation, spans, HTTP tags, and completion.
+Bottle dispatches its existing ``WebFrameworkRequestEvent`` a second time, under
+``WebFrameworkEvents.WEB_REQUEST_INSPECT`` (``web.request.inspect``), before the
+matched callback and inside its existing request context. A subscriber reads
+request metadata from the event and leaves ``response_override`` unset to run the
+callback, or supplies a tuple of status code, header mapping, and byte body.
+Bottle converts the tuple to an ``HTTPResponse`` and skips the callback; the
+shared ``WebFrameworkRequestSubscriber`` still owns propagation, spans, HTTP
+tags, and completion.
 
 ``ExampleRequestBlockingSubscriber`` in
 ``tests/contrib/bottle/test_request_hooks.py`` supplies a test-only blocking

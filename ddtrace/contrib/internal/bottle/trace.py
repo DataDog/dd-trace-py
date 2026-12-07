@@ -9,8 +9,8 @@ from bottle import request
 from bottle import response
 
 from ddtrace import config
+from ddtrace.contrib._events.web_framework import WebFrameworkEvents
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
-from ddtrace.contrib._events.web_framework import WebFrameworkRequestInspectEvent
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
@@ -68,12 +68,11 @@ class TracePlugin:
             )
             with core.context_with_event(event):
                 try:
-                    inspection = WebFrameworkRequestInspectEvent(request_event=event)
-                    core.dispatch_event(inspection)
-                    if inspection.response is None:
+                    core.dispatch(WebFrameworkEvents.WEB_REQUEST_INSPECT.value, (event,))
+                    if event.response_override is None:
                         result = callback(*args, **kwargs)
                     else:
-                        status, headers, body = inspection.response
+                        status, headers, body = event.response_override
                         result = HTTPResponse(body=body, status=status, headers=headers)
                 except BaseException as error:
                     _complete_request(event, None, error)

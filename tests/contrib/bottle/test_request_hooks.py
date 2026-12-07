@@ -9,7 +9,8 @@ import bottle
 import pytest
 import webtest
 
-from ddtrace.contrib._events.web_framework import WebFrameworkRequestInspectEvent
+from ddtrace.contrib._events.web_framework import WebFrameworkEvents
+from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.contrib.internal.bottle import trace
 from ddtrace.contrib.internal.bottle.patch import TracePlugin
 from ddtrace.internal import core
@@ -334,13 +335,14 @@ def test_response_header_conversion_failure_preserves_status(app, test_spans, ra
 class ExampleRequestBlockingSubscriber(Subscriber):
     """Test policy only; a product owns its real policy and subscriber lifecycle."""
 
-    event_names = (WebFrameworkRequestInspectEvent.event_name,)
+    event_names = (WebFrameworkEvents.WEB_REQUEST_INSPECT.value,)
 
     @classmethod
-    def on_event(cls, inspection: WebFrameworkRequestInspectEvent) -> None:
-        event = inspection.request_event
+    def on_event(cls, event: WebFrameworkRequestEvent) -> None:
+        # The inspected event is the request context's own event, not a copy.
+        assert core.current.event is event
         if event.component == "bottle" and event.request_headers.get("X-Demo-Block") == "yes":
-            inspection.response = (403, {"Content-Type": "text/plain", "X-Demo-Response": "blocked"}, b"blocked")
+            event.response_override = (403, {"Content-Type": "text/plain", "X-Demo-Response": "blocked"}, b"blocked")
 
 
 @pytest.fixture
@@ -399,11 +401,11 @@ def test_inspection_exception_preserves_identity_and_parent(app, tracer, test_sp
         calls.append("hello")
         return "hello"
 
-    def inspect(inspection):
+    def inspect(event):
         raise failure
 
     initial_context = core.current
-    core.on(WebFrameworkRequestInspectEvent.event_name, inspect)
+    core.on(WebFrameworkEvents.WEB_REQUEST_INSPECT.value, inspect)
     try:
         # BaseException must propagate even with production error handling.
         with override_global_config({"_raise": False}), tracer.trace("parent") as parent:
@@ -414,7 +416,7 @@ def test_inspection_exception_preserves_identity_and_parent(app, tracer, test_sp
             assert tracer.current_span() is parent
         assert core.current is initial_context
     finally:
-        core.reset_listeners(WebFrameworkRequestInspectEvent.event_name, inspect)
+        core.reset_listeners(WebFrameworkEvents.WEB_REQUEST_INSPECT.value, inspect)
     spans = test_spans.pop()
     assert len(spans) == 2
     assert all(span.finished for span in spans)
