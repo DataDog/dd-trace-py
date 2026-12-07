@@ -372,7 +372,7 @@ class TestSubjectIdentity:
 
         assert subject == (expected or get_llmobs_trace_id(span), source)
 
-    @pytest.mark.parametrize("source", ["@usr.id", "@session_id", "@subject_identifier"])
+    @pytest.mark.parametrize("source", ["@usr.id", "@session_id", "subject_identifier"])
     def test_a_missing_subject_has_no_fallback(self, llmobs, source):
         with llmobs.llm(model_name=ORIGINAL) as span:
             assert resolve_subject(span, source) is None
@@ -383,35 +383,27 @@ class TestSubjectIdentity:
 
         with llmobs.llm(model_name=ORIGINAL) as span:
             set_user(tracer, "user-1")
-            assert resolve_subject(span, "@subject_identifier") is None
+            assert resolve_subject(span, "subject_identifier") is None
 
     def test_subject_identifier_set_with_annotation_context(self, llmobs):
         with llmobs.annotation_context(tags={"subject_identifier": "subject-1"}):
             with llmobs.llm(model_name=ORIGINAL) as span:
-                assert resolve_subject(span, "@subject_identifier") == ("subject-1", "@subject_identifier")
+                assert resolve_subject(span, "subject_identifier") == ("subject-1", "subject_identifier")
 
-    def test_subject_identifier_set_on_an_ancestor(self, llmobs):
-        """The LLM call runs before its own span can be annotated, so a trace's subject sits higher up."""
+    def test_subject_identifier_on_an_ancestor_is_not_used(self, llmobs):
+        """The tag must be on the LLM call itself: that is the span whose evals join to the exposure."""
         with llmobs.workflow("agent") as workflow:
             llmobs.annotate(workflow, tags={"subject_identifier": "subject-1"})
-            with llmobs.task("step"):
-                with llmobs.llm(model_name=ORIGINAL) as span:
-                    assert resolve_subject(span, "@subject_identifier") == ("subject-1", "@subject_identifier")
-
-    def test_the_nearest_subject_identifier_wins(self, llmobs):
-        with llmobs.workflow("agent") as workflow:
-            llmobs.annotate(workflow, tags={"subject_identifier": "outer"})
-            with llmobs.annotation_context(tags={"subject_identifier": "inner"}):
-                with llmobs.llm(model_name=ORIGINAL) as span:
-                    assert resolve_subject(span, "@subject_identifier") == ("inner", "@subject_identifier")
+            with llmobs.llm(model_name=ORIGINAL) as span:
+                assert resolve_subject(span, "subject_identifier") is None
 
     @pytest.mark.parametrize(
         "values,expected",
         [
             ([{"subject": "@usr.id"}, {"model": REPLACEMENT, "subject": "@usr.id"}], "@usr.id"),
             (
-                [{"subject": "@subject_identifier"}, {"model": REPLACEMENT, "subject": "@subject_identifier"}],
-                "@subject_identifier",
+                [{"subject": "subject_identifier"}, {"model": REPLACEMENT, "subject": "subject_identifier"}],
+                "subject_identifier",
             ),
             ([{}, {"model": REPLACEMENT, "subject": "@session_id"}], "@session_id"),
             ([{"subject": "@usr.id"}, {"model": REPLACEMENT, "subject": "@session_id"}], None),
@@ -437,7 +429,7 @@ class TestSubjectIdentity:
         flag = {"variations": {str(i): {"key": str(i), "value": value} for i, value in enumerate(values)}}
         assert subject_type(flag) == expected
 
-    @pytest.mark.parametrize("source", ["@usr.id", "@session_id", "@trace_id", "@subject_identifier"])
+    @pytest.mark.parametrize("source", ["@usr.id", "@session_id", "@trace_id", "subject_identifier"])
     def test_the_flag_picks_the_targeting_key(self, captured, model_ab_enabled, llmobs, tracer, source):
         from ddtrace.contrib.internal.trace_utils_base import set_user
         from ddtrace.llmobs._utils import get_llmobs_trace_id
@@ -447,15 +439,15 @@ class TestSubjectIdentity:
             resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context
         ) as context:
             with llmobs.workflow("agent", session_id="session-1") as workflow:
-                llmobs.annotate(workflow, tags={"subject_identifier": "subject-1"})
                 set_user(tracer, "user-1")
-                openai_chat(captured, model=ORIGINAL)
+                with llmobs.annotation_context(tags={"subject_identifier": "subject-1"}):
+                    openai_chat(captured, model=ORIGINAL)
 
         expected = {
             "@usr.id": "user-1",
             "@session_id": "session-1",
             "@trace_id": get_llmobs_trace_id(workflow),
-            "@subject_identifier": "subject-1",
+            "subject_identifier": "subject-1",
         }
         assert context.call_args.kwargs["targeting_key"] == expected[source]
         assert captured.models == [REPLACEMENT]
@@ -493,7 +485,7 @@ class TestSubjectIdentity:
         targeting_key = context.call_args.kwargs["targeting_key"]
         assert get_llmobs_tags(one_llm_span(test_spans))["subject_identifier"] == targeting_key == "user-1"
 
-    @pytest.mark.parametrize("subject_type", ["@usr.id", "@session_id", "@subject_identifier", None, "@session.id"])
+    @pytest.mark.parametrize("subject_type", ["@usr.id", "@session_id", "subject_identifier", None, "@session.id"])
     def test_no_subject_means_no_override_and_no_evaluation(
         self, captured, model_ab_enabled, llmobs, test_spans, subject_type
     ):

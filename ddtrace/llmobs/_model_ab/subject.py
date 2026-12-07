@@ -14,7 +14,6 @@ from typing import Optional
 from ddtrace.ext import user
 from ddtrace.llmobs._constants import SUBJECT_IDENTIFIER_TAG
 from ddtrace.llmobs._span import _LLMObsSpan
-from ddtrace.llmobs._utils import _get_nearest_llmobs_ancestor
 from ddtrace.llmobs._utils import get_llmobs_session_id
 from ddtrace.llmobs._utils import get_llmobs_tags
 from ddtrace.llmobs._utils import get_llmobs_trace_id
@@ -22,11 +21,12 @@ from ddtrace.llmobs._utils import get_llmobs_trace_id
 
 SUBJECT_KEY = "subject"
 
-# Subject Type attributes, verbatim, so exposures join to the experiment's Subject Type.
+# Subject Types, verbatim, so exposures join to the experiment's Subject Type: span attributes, plus
+# the subject_identifier tag.
 USR_ID = "@usr.id"
 SESSION_ID = "@session_id"
 TRACE_ID = "@trace_id"
-SUBJECT_IDENTIFIER = "@subject_identifier"
+SUBJECT_IDENTIFIER = "subject_identifier"
 SUBJECT_TYPES = frozenset({USR_ID, SESSION_ID, TRACE_ID, SUBJECT_IDENTIFIER})
 
 
@@ -69,25 +69,8 @@ def resolve_subject(span: _LLMObsSpan, source: Optional[str]) -> Optional[Subjec
     elif source == TRACE_ID:
         value = get_llmobs_trace_id(span)
     elif source == SUBJECT_IDENTIFIER:
-        value = _subject_identifier_tag(span)
+        # Only the LLM span's own tag, e.g. from annotation_context, which tags the span when it starts.
+        value = (get_llmobs_tags(span) or {}).get(SUBJECT_IDENTIFIER_TAG)
     else:
         return None
     return Subject(str(value), source) if value else None
-
-
-def _subject_identifier_tag(span: _LLMObsSpan) -> Optional[str]:
-    """The subject_identifier tag on this span, or on its nearest LLMObs ancestor that has one.
-
-    annotation_context tags the LLM span when it starts; a tag set for a whole trace with annotate
-    sits on an ancestor, since the LLM call runs before its own span can be annotated.
-
-    shortcut: an ancestor that already finished carries the usr.id copied into its tag at finish, so a
-    call outliving its workflow span would read the user; skip finished ancestors if that shows up.
-    """
-    current: Optional[_LLMObsSpan] = span
-    while current is not None:
-        value = (get_llmobs_tags(current) or {}).get(SUBJECT_IDENTIFIER_TAG)
-        if value:
-            return value
-        current = _get_nearest_llmobs_ancestor(current)
-    return None
