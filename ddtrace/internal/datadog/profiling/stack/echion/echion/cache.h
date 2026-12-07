@@ -17,7 +17,7 @@ class LRUCache
 {
   public:
     LRUCache(size_t capacity)
-      : capacity(capacity)
+      : capacity(std::max<size_t>(capacity, 1))
     {
         assert(capacity > 0);
     }
