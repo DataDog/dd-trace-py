@@ -172,14 +172,23 @@ baseline:build:
     if [ ! -f "${CACHED_WHL}" ];
     then
       .gitlab/benchmarks/steps/build-baseline.sh
-      mv *.whl baseline-wheel/
+      if [ "$(cat wheel-source.txt)" = "source" ];
+      then
+        # From-scratch wheels are biased: keep them out of the cache but still
+        # pass them to the benchmark jobs as artifacts.
+        mkdir -p scratch-wheel
+        mv *.whl scratch-wheel/
+      else
+        mv *.whl baseline-wheel/
+      fi
     else
       echo "Using wheel from cache for ${BASELINE_BRANCH}:${BASELINE_COMMIT_SHA}:${CACHED_WHL}"
     fi
 
-    echo "BASELINE_WHL=$(ls baseline-wheel/*.whl | head -n 1)" | tee -a baseline.env
+    echo "BASELINE_WHL=$(ls baseline-wheel/*.whl scratch-wheel/*.whl 2>/dev/null | head -n 1)" | tee -a baseline.env
+  # Bump the v<N>- prefix to flush wheels cached by an older baseline:build scheme.
   cache:
-    - key: v1-microbenchmarks-baseline-build-${BASELINE_COMMIT_SHA}
+    - key: v2-microbenchmarks-baseline-build-${BASELINE_COMMIT_SHA}
       paths:
         - "baseline-wheel/*.whl"
   artifacts:
@@ -187,6 +196,7 @@ baseline:build:
       dotenv: baseline.env
     paths:
       - "baseline-wheel/*.whl"
+      - "scratch-wheel/*.whl"
 
 candidate:
   image: $PACKAGE_IMAGE
@@ -209,7 +219,7 @@ candidate:
     paths:
       - "candidate-wheel/*.whl"
 
-benchmarks-pr-comment:
+.benchmarks-report:
   image: $MICROBENCHMARKS_CI_IMAGE
   tags: ["arch:amd64"]
   stage: report
@@ -217,26 +227,36 @@ benchmarks-pr-comment:
     - pipeline: $PARENT_PIPELINE_ID
       job: tests-gen
     - job: microbenchmarks
-  when: always
+  rules:
+    - when: always
   allow_failure: true
-  script: |
+  before_script: |
     export REPORTS_DIR="$(pwd)/reports/" && (mkdir "${REPORTS_DIR}" || :)
     if [[ -n "$CI_JOB_TOKEN" ]];
     then
       git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.ddbuild.io/DataDog/".insteadOf "https://github.com/DataDog/"
     fi
     export PATH="$PATH:${CI_PROJECT_DIR}/.gitlab/benchmarks/steps"
-
-    (for i in {1..2}; do upload-results-to-benchmarking-api.sh && break; done) || :
-    if [ "$CI_COMMIT_REF_NAME" != "main" ];
-    then
-      post-pr-comment.sh || :
-    fi
   variables:
     UPSTREAM_PROJECT_ID: $CI_PROJECT_ID # The ID of the current project. This ID is unique across all projects on the GitLab instance.
     UPSTREAM_PROJECT_NAME: $CI_PROJECT_NAME # "dd-trace-py"
     UPSTREAM_BRANCH: $CI_COMMIT_REF_NAME # The branch or tag name for which project is built.
     UPSTREAM_COMMIT_SHA: $CI_COMMIT_SHA # The commit revision the project is built for.
+
+benchmarks-upload:
+  extends: .benchmarks-report
+  script: |
+    upload-results-to-benchmarking-api.sh || :
+
+# Merge queue and main pipelines have no pull request to comment on.
+benchmarks-pr-comment:
+  extends: .benchmarks-report
+  rules:
+    - if: $CI_COMMIT_REF_NAME == "main" || $CI_COMMIT_REF_NAME =~ /^mq-working-branch-.*$/
+      when: never
+    - when: always
+  script: |
+    post-pr-comment.sh || :
 
 # Unlike pre-release SLO checks that run unconditionally (which have
 # "when: always"), this PR-level check runs only if benchmarks succeed.

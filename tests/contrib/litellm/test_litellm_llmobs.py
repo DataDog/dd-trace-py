@@ -4,11 +4,15 @@ from unittest import mock
 import pytest
 
 from ddtrace._monkey import patch
+from ddtrace.contrib._events.llm import LlmCallEvent
 from ddtrace.contrib.internal.litellm.patch import get_version
+from ddtrace.internal._exceptions import DDBlockException
+from ddtrace.internal.core.subscriber import ContextSubscriber
 from ddtrace.internal.utils.formats import _get_attr
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.llmobs import LLMObs
 from ddtrace.llmobs._constants import CACHED_LLMOBS_EVENT_CTX_KEY
+from ddtrace.llmobs._constants import LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
 from ddtrace.llmobs._utils import get_llmobs_input_messages
 from ddtrace.llmobs._utils import get_llmobs_metadata
@@ -1689,3 +1693,110 @@ def test_completion_with_direct_fallback_after_proxy_primary_keeps_llm_span(lite
         )
     spans = [s for trace in test_spans.pop_traces() for s in trace]
     assert [(s.name, get_llmobs_span_kind(s)) for s in spans if s.span_type == "llm"] == [("litellm.request", "llm")]
+
+
+class _BlockedCall(DDBlockException):
+    pass
+
+
+@pytest.fixture
+def blocking_call_subscriber():
+    """Stops every LiteLLM call before it reaches the provider, as a product block does."""
+    seen = []
+
+    class BlockingSubscriber(ContextSubscriber[LlmCallEvent]):
+        event_names = (LlmCallEvent.event_name,)
+
+        @classmethod
+        def on_started(cls, ctx):
+            seen.append(ctx.event)
+            raise _BlockedCall()
+
+    BlockingSubscriber.register()
+    try:
+        yield seen
+    finally:
+        BlockingSubscriber.unregister()
+
+
+def _never_called(*args, **kwargs):
+    raise AssertionError("the provider call must not run")
+
+
+async def _never_called_async(*args, **kwargs):
+    raise AssertionError("the provider call must not run")
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_blocked_call_with_downstream_openai_span_submits_litellm_llm_span(
+    litellm, litellm_llmobs, test_spans, blocking_call_subscriber, is_async
+):
+    """A call stopped before the OpenAI SDK runs has no OpenAI span, so the litellm span becomes the LLM span."""
+    from ddtrace.contrib.internal.litellm.patch import traced_acompletion
+    from ddtrace.contrib.internal.litellm.patch import traced_completion
+
+    kwargs = {"model": "gpt-4o-mini", "messages": FALLBACK_MESSAGES}
+    with mock.patch(_OPENAI_ENABLED, return_value=True), mock.patch(_SENDS_POST, return_value=False):
+        with pytest.raises(_BlockedCall):
+            if is_async:
+                await traced_acompletion(_never_called_async, None, (), kwargs)
+            else:
+                traced_completion(_never_called, None, (), kwargs)
+
+    assert [event.provider_span_expected for event in blocking_call_subscriber] == [True]
+    spans = [s for trace in test_spans.pop_traces() for s in trace]
+    assert [(s.name, s.span_type, s.error) for s in spans] == [("litellm.request", "llm", 1)]
+    assert get_llmobs_span_kind(spans[0]) == "llm"
+    assert spans[0]._get_ctx_item(CACHED_LLMOBS_EVENT_CTX_KEY)["status"] == "error"
+
+
+def test_blocked_call_without_downstream_span_keeps_litellm_llm_span(
+    litellm, litellm_llmobs, test_spans, blocking_call_subscriber
+):
+    from ddtrace.contrib.internal.litellm.patch import traced_completion
+
+    with pytest.raises(_BlockedCall):
+        traced_completion(
+            _never_called, None, (), {"model": "anthropic/claude-3-5-haiku", "messages": FALLBACK_MESSAGES}
+        )
+
+    assert [event.provider_span_expected for event in blocking_call_subscriber] == [False]
+    spans = [s for trace in test_spans.pop_traces() for s in trace]
+    assert [(s.name, s.span_type, s.error) for s in spans] == [("litellm.request", "llm", 1)]
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_failed_call_after_provider_start_defers_to_openai_span(litellm, litellm_llmobs, test_spans, is_async):
+    """Once the provider call starts, the OpenAI integration owns the LLM span, even when the call fails."""
+    from ddtrace.contrib.internal.litellm.patch import traced_acompletion
+    from ddtrace.contrib.internal.litellm.patch import traced_completion
+
+    def failing_completion(*args, **kwargs):
+        raise RuntimeError("provider error")
+
+    async def failing_acompletion(*args, **kwargs):
+        raise RuntimeError("provider error")
+
+    kwargs = {"model": "gpt-4o-mini", "messages": FALLBACK_MESSAGES}
+    with mock.patch(_OPENAI_ENABLED, return_value=True), mock.patch(_SENDS_POST, return_value=False):
+        with pytest.raises(RuntimeError):
+            if is_async:
+                await traced_acompletion(failing_acompletion, None, (), kwargs)
+            else:
+                traced_completion(failing_completion, None, (), kwargs)
+
+    spans = [s for trace in test_spans.pop_traces() for s in trace]
+    assert [(s.name, s.span_type, s.error) for s in spans] == [("litellm.request", None, 1)]
+
+
+def test_blocked_call_with_downstream_openai_span_llmobs_disabled(litellm, test_spans, blocking_call_subscriber):
+    """With LLMObs disabled the blocked span stays an APM span and only reports the shadow metric."""
+    from ddtrace.contrib.internal.litellm.patch import traced_completion
+
+    with mock.patch(_OPENAI_ENABLED, return_value=True), mock.patch(_SENDS_POST, return_value=False):
+        with pytest.raises(_BlockedCall):
+            traced_completion(_never_called, None, (), {"model": "gpt-4o-mini", "messages": FALLBACK_MESSAGES})
+
+    spans = [s for trace in test_spans.pop_traces() for s in trace]
+    assert [(s.name, s.span_type, s.error) for s in spans] == [("litellm.request", None, 1)]
+    assert spans[0].get_metric(LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY) == 0
