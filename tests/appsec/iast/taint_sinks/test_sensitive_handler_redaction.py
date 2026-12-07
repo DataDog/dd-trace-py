@@ -9,8 +9,15 @@ import pytest
 from ddtrace.appsec._iast._evidence_redaction._sensitive_handler import SensitiveHandler
 from ddtrace.appsec._iast._evidence_redaction.default_sensitive_analyzer import default_sensitive_analyzer
 from ddtrace.appsec._iast._report_types import Evidence
+from ddtrace.appsec._iast._taint_tracking import OriginType
+from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
+from ddtrace.appsec._iast._taint_tracking.aspects import add_aspect
 from ddtrace.appsec._iast.constants import MAX_REDACTION_VALUE_LENGTH
+from ddtrace.appsec._iast.constants import VULN_SQL_INJECTION
+from ddtrace.appsec._iast.reporter import IastSpanReporter
+from ddtrace.appsec._iast.reporter import Location
 from ddtrace.appsec._iast.reporter import Source
+from ddtrace.appsec._iast.reporter import Vulnerability
 from ddtrace.internal.settings.asm import config as asm_config
 
 
@@ -186,33 +193,185 @@ class TestSensitiveSpanningTaintedBoundary:
         assert "password" not in full_text, "Sensitive content leaked across tainted boundary"
 
 
-class TestRemoveMethod:
-    """Unit tests for SensitiveHandler._remove."""
+class TestOverlapRedaction:
+    """Regression tests for overlapping sensitive/tainted ranges and shared sources."""
 
-    def test_no_intersection(self):
+    def test_sensitive_before_transformed_taint_does_not_leak(self):
         handler = SensitiveHandler()
-        result = handler._remove({"start": 0, "end": 5}, {"start": 10, "end": 15})
-        assert result == [{"start": 0, "end": 5}]
+        src = _make_source(name="user", value="world")
+        sensitive = [{"start": 7, "end": 9}]  # "Be"
+        tainted = [{"start": 8, "end": 10, "source": src}]  # "ea" (transformed; not in "world")
 
-    def test_full_containment(self):
-        handler = SensitiveHandler()
-        result = handler._remove({"start": 5, "end": 10}, {"start": 0, "end": 15})
-        assert result == []
+        result = handler.to_redacted_json("X-Hdr: Bearer", sensitive, tainted, [src])
 
-    def test_partial_overlap_left(self):
-        handler = SensitiveHandler()
-        result = handler._remove({"start": 5, "end": 15}, {"start": 0, "end": 10})
-        assert result == [{"start": 10, "end": 15}]
+        assert result["redacted_value_parts"] == [
+            {"value": "X-Hdr: "},
+            {"redacted": True},
+            {"redacted": True, "source": 0, "pattern": "*"},
+            {"value": "a", "source": 0},
+            {"value": "rer"},
+        ]
+        assert result["redacted_sources"] == [0]
+        # Caller input lists are not mutated.
+        assert sensitive == [{"start": 7, "end": 9}]
+        assert tainted == [{"start": 8, "end": 10, "source": src}]
 
-    def test_partial_overlap_right(self):
+    def test_multi_source_sensitive_first_redacts_matching_source(self):
         handler = SensitiveHandler()
-        result = handler._remove({"start": 0, "end": 10}, {"start": 5, "end": 15})
-        assert result == [{"start": 0, "end": 5}]
+        s0 = _make_source(name="page", value="1")
+        s1 = _make_source(name="user", value="alice")
 
-    def test_remove_middle_produces_two_residuals(self):
+        result = handler.to_redacted_json(
+            "SELECT 'alice'",
+            [{"start": 7, "end": 14}],
+            [{"start": 8, "end": 13, "source": s1}],
+            [s0, s1],
+        )
+
+        assert result["redacted_value_parts"] == [
+            {"value": "SELECT "},
+            {"redacted": True},
+            {"redacted": True, "source": 1, "pattern": "abcde"},
+            {"redacted": True},
+        ]
+        assert result["redacted_sources"] == [1]
+        assert s0.redacted is None
+        assert s1.redacted is True
+
+    @pytest.mark.parametrize("sensitive", [[], [{"start": 11, "end": 13}]], ids=["no-analyzer", "contained-analyzer"])
+    @pytest.mark.parametrize("reverse_order", [False, True])
+    def test_overlapping_tainted_ranges_preserve_sensitive_source_and_avoid_crash(self, sensitive, reverse_order):
         handler = SensitiveHandler()
-        result = handler._remove({"start": 0, "end": 20}, {"start": 5, "end": 15})
-        assert result == [{"start": 0, "end": 5}, {"start": 15, "end": 20}]
+        ordinary = _make_source(name="q", value="blueRED")
+        secret = _make_source(name="password", value="RED")
+        ranges = [
+            {"start": 7, "end": 14, "source": ordinary},
+            {"start": 11, "end": 14, "source": secret},
+        ]
+        if reverse_order:
+            ranges.reverse()
+
+        result = handler.to_redacted_json("SELECT blueRED", sensitive, ranges, [ordinary, secret])
+
+        assert result["redacted_value_parts"] == [
+            {"value": "SELECT "},
+            {"value": "blue", "source": 0},
+            {"redacted": True, "source": 1, "pattern": "abc"},
+        ]
+        # Both sources are marked so the overlapping ordinary source cannot expose "RED" in sources[].value.
+        assert result["redacted_sources"] == [0, 1]
+
+    def test_overlapping_sensitive_sources_coalesce_winner_and_mark_both_redacted(self):
+        handler = SensitiveHandler()
+        pwd1 = _make_source(name="password", value="ABCD")
+        pwd2 = _make_source(name="secret", value="BC")
+
+        result = handler.to_redacted_json(
+            "ABCD",
+            [],
+            [{"start": 0, "end": 4, "source": pwd1}, {"start": 1, "end": 3, "source": pwd2}],
+            [pwd1, pwd2],
+        )
+
+        assert result["redacted_value_parts"] == [{"redacted": True, "source": 0, "pattern": "abcd"}]
+        assert result["redacted_sources"] == [0, 1]
+
+    def test_touching_same_source_ranges_stay_separate(self):
+        handler = SensitiveHandler()
+        src = _make_source(name="q", value="ab")
+
+        result = handler.to_redacted_json(
+            "ab", [], [{"start": 0, "end": 1, "source": src}, {"start": 1, "end": 2, "source": src}], [src]
+        )
+
+        assert result["redacted_value_parts"] == [{"value": "a", "source": 0}, {"value": "b", "source": 0}]
+
+    @pytest.mark.parametrize(
+        "evidence,sensitive,tainted,expected",
+        [
+            ("SELECT ''", [{"start": 8, "end": 8}], [], [{"value": "SELECT '"}, {"redacted": True}, {"value": "'"}]),
+            ("abcd", [{"start": 0, "end": 2}, {"start": 2, "end": 4}], [], [{"redacted": True}]),
+            (
+                "abc",
+                [{"start": 0, "end": 2}, {"start": 2, "end": 2}],
+                [],
+                [{"redacted": True}, {"redacted": True}, {"value": "c"}],
+            ),
+            ("abc", [{"start": -5, "end": 2}, {"start": 2, "end": 1}], [], [{"redacted": True}, {"value": "c"}]),
+            (
+                "abc",
+                [],
+                [{"start": 0, "end": 2, "source": _make_source(name="missing", value="ab")}],
+                [{"redacted": True}, {"value": "c"}],
+            ),
+        ],
+    )
+    def test_empty_marker_out_of_bounds_and_unresolved_source(self, evidence, sensitive, tainted, expected):
+        result = SensitiveHandler().to_redacted_json(evidence, sensitive, tainted, [])
+        assert result["redacted_value_parts"] == expected
+
+    @pytest.mark.parametrize("bounds", [(1, 1), (50, 55)], ids=["zero-length", "clipped"])
+    def test_zero_length_or_clipped_sensitive_taint_still_redacts_source(self, bounds):
+        src = _make_source(name="password", value="secret")
+        result = SensitiveHandler().to_redacted_json(
+            "SELECT 1", [], [{"start": bounds[0], "end": bounds[1], "source": src}], [src]
+        )
+        assert result["redacted_sources"] == [0]
+        assert src.redacted is True
+
+    def test_cleared_sensitive_name_source_keeps_none_pattern_and_conflicting_value_fails_closed(self):
+        handler = SensitiveHandler()
+        cleared = _make_source(name="password", value=None)
+        res_cleared = handler.to_redacted_json("ab", [], [{"start": 0, "end": 2, "source": cleared}], [cleared])
+        assert res_cleared["redacted_value_parts"] == [{"redacted": True, "source": 0, "pattern": "**"}]
+        assert cleared.redacted is True and cleared.pattern is None
+
+        public = _make_source(name="q", value="public")
+        incoming = _make_source(name="q", value="other")
+        res_conflict = handler.to_redacted_json("other", [], [{"start": 0, "end": 5, "source": incoming}], [public])
+        assert res_conflict["redacted_value_parts"] == [{"redacted": True}]
+
+    def test_same_name_different_value_redacts_matching_source(self):
+        handler = SensitiveHandler()
+        s0 = _make_source(name="id", value="x")
+        s1 = _make_source(name="id", value="2")
+
+        result = handler.to_redacted_json(
+            "SELECT x, 42",
+            [{"start": 10, "end": 12}],
+            [{"start": 7, "end": 8, "source": s0}, {"start": 11, "end": 12, "source": s1}],
+            [s0, s1],
+        )
+
+        assert result["redacted_sources"] == [1]
+        assert s0.redacted is None
+        assert s1.redacted is True
+
+    def test_shared_source_redacted_across_multiple_vulnerabilities(self, iast_context_defaults):
+        t1 = taint_pyobject(pyobject="QX", source_name="param", source_value="QXMN", source_origin=OriginType.PARAMETER)
+        t2 = taint_pyobject(pyobject="MN", source_name="param", source_value="QXMN", source_origin=OriginType.PARAMETER)
+        v1 = Vulnerability(
+            type=VULN_SQL_INJECTION,
+            evidence=Evidence(value=add_aspect("SELECT '", add_aspect(t1, "'"))),
+            location=Location(path="a.py", line=1, spanId=1),
+        )
+        v2 = Vulnerability(
+            type=VULN_SQL_INJECTION,
+            evidence=Evidence(value=add_aspect("SELECT '", add_aspect(t2, "'"))),
+            location=Location(path="a.py", line=2, spanId=1),
+        )
+        report = IastSpanReporter(vulnerabilities={v1, v2})
+        for v in report.vulnerabilities:
+            report.add_ranges_to_evidence_and_extract_sources(v)
+
+        result = report.build_and_scrub_value_parts()
+
+        assert len(result["sources"]) == 1
+        assert result["sources"][0]["redacted"] is True
+        assert "value" not in result["sources"][0]
+        by_line = {v["location"]["line"]: v["evidence"]["valueParts"] for v in result["vulnerabilities"]}
+        assert by_line[1] == [{"value": "SELECT '"}, {"redacted": True, "source": 0, "pattern": "ab"}, {"value": "'"}]
+        assert by_line[2] == [{"value": "SELECT '"}, {"redacted": True, "source": 0, "pattern": "cd"}, {"value": "'"}]
 
 
 _JWT = (

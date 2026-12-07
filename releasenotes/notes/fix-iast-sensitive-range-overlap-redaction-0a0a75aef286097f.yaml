@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Code Security: Fixed an issue where sensitive characters could appear unredacted in reported IAST evidence or be attributed to the wrong source.
+  - |
+    Code Security: Fixed an issue where sharing a tainted input across multiple scrubbed findings in the same span could clear its value too early and leave subsequent findings unredacted.
