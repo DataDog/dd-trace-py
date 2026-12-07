@@ -386,7 +386,7 @@ The following is the check list for ensuring you have all of the components to h
 
 
 Demonstrating synchronous request inspection
--------------------------------------------
+--------------------------------------------
 
 Bottle dispatches its existing ``WebFrameworkRequestEvent`` a second time, under
 ``WebFrameworkEvents.WEB_REQUEST_INSPECT`` (``web.request.inspect``), before the
