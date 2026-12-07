@@ -8,12 +8,12 @@ change.
 Cite only what exists. Before you name a helper, confirm it is in the tree
 with `grep`. The paths below were current when this file was written.
 
-| Remedy | Check ID | Where it lives | Landed | Watch for |
-
 Route by fix substrate. A Python edit goes to the fix loop. A native
 change (Rust, C++, Cython) or a packaging change is a different blast
 radius: report it with the mechanism and a proposed owner instead of
 hill-climbing it.
+
+| Remedy | Check ID | Where it lives | Landed | Watch for |
 |---|---|---|---|---|
 | Module-level constant | `recompute` | the module that uses it | #17473 | Moves the cost to import time; say so. |
 | Module-level compiled regex | `regex-backtracking`, `recompute` | `re.compile(...)` at module level | #22215 | Compile moves to startup; the fix must anchor the pattern first. |

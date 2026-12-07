@@ -1,6 +1,6 @@
 # Findings log
 
-Append-only. The `perf-find` skill adds one entry per scan at the end of
+Append-only. The `perf-scan` skill adds one entry per scan at the end of
 this file, in the format below. It never edits or deletes an earlier entry.
 
 Every proposed update is a proposal, never a silent edit. A human reviews

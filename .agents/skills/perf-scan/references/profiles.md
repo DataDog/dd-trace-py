@@ -10,7 +10,8 @@ Given a profile source:
 1. **Query for per-frame self time.** Filter frames to `ddtrace/` paths.
 2. **Rank by self time.** A frame over 0.5% self is worth a look; over 5%
    is a top target. The tracer's share is the sum of self time over its
-   frames.
+   frames. A fix whose ceiling is under about 0.1% of a service's CPU is
+   hygiene: log it, do not PR it.
 3. **Check the hot frames against the findings.** A finding whose frame is
    hot goes first. A finding invisible in profiles goes last.
 4. **Label the claim before quoting the number.** Each source below says
