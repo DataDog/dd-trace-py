@@ -32,7 +32,7 @@ from ddtrace.aiguard import AIGuardAbortError  # noqa: E402
 from ddtrace.aiguard.integrations._mcp import mcp_server  # noqa: E402
 from ddtrace.aiguard.integrations._mcp import safe_stdio_args  # noqa: E402
 from ddtrace.aiguard.integrations._mcp import stdio_program  # noqa: E402
-from ddtrace.contrib.internal.anthropic.patch import ANTHROPIC_VERSION  # noqa: E402
+from tests.aiguard.anthropic.conftest import SDK_THREADS  # noqa: E402
 from tests.aiguard.anthropic.conftest import async_client  # noqa: E402
 from tests.aiguard.anthropic.conftest import payloads as _payloads  # noqa: E402
 from tests.aiguard.anthropic.conftest import sync_client  # noqa: E402
@@ -68,7 +68,7 @@ def _tool_call_payloads(mock_execute_request):
 def _call_check_payloads(mock_execute_request):
     """The call checks: a lone assistant tool call, unlike the model responses that follow a request history.
 
-    anthropic>=1.0 evaluates the response of each tool runner turn, as the sdk's parse goes through create.
+    With SDK message threads the tool runner goes through create, so each turn's response is evaluated too.
     """
     return [p for p in _tool_call_payloads(mock_execute_request) if len(p["messages"]) == 1]
 
@@ -601,8 +601,8 @@ async def test_async_streaming_tool_runner(mock_execute_request, request, buffer
     _assert_direct_call(call, _remote_server())
     # The next request evaluates the MCP tool call of its history as an ordinary tool call.
     last_request = [p for p in _payloads(mock_execute_request) if p["messages"][-1]["role"] == "tool"][-1]
-    if ANTHROPIC_VERSION >= (1, 0):
-        # anthropic>=1.0 evaluated the call before, so only the tool result is new.
+    if SDK_THREADS:
+        # A thread turn sends only the tool result and continues the server-held history, so no history is sent.
         assert [m["role"] for m in last_request["messages"]] == ["tool"]
     else:
         assert "mcp" not in last_request["messages"][1]["tool_calls"][0]
@@ -740,7 +740,7 @@ async def test_unidentified_server_direct_sync_call_block(mock_execute_request, 
 @patch(EXECUTE_REQUEST)
 async def test_unidentified_server_tool_runner_block(mock_execute_request, anthropic_sdk, url):
     """The call check is the evaluation that blocks, whether or not the runner's responses are evaluated."""
-    # Only the call check is denied: anthropic>=1.0 also evaluates the runner's model response.
+    # Only the call check is denied: with SDK message threads the runner also evaluates the runner's model response.
     deny = mock_evaluate_response("DENY")
     allow = mock_evaluate_response("ALLOW")
 

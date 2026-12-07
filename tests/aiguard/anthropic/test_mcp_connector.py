@@ -320,7 +320,7 @@ def test_sdk_create(mock_execute_request, anthropic_sdk):
         pytest.param(
             lambda blocks: _SingleUse(iter(blocks)),
             marks=pytest.mark.skipif(
-                ANTHROPIC_VERSION >= (1, 0), reason="the anthropic SDK 1.0 JSON encoder rejects iterable wrappers"
+                ANTHROPIC_VERSION >= (1, 8), reason="the SDK itself rejects iterable wrappers, with or without ddtrace"
             ),
             id="wrapper",
         ),

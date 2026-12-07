@@ -1,5 +1,6 @@
 """Pytest fixtures and HTTP transport helpers for the AI Guard + Anthropic integration tests."""
 
+import importlib.util
 import json
 
 import anthropic
@@ -20,6 +21,11 @@ if parse_version(anthropic.__version__) >= (1, 0):
     import httpx2 as httpx
 else:
     import httpx
+
+
+# From anthropic 2.2 the tool runner sends each turn through a server-held message thread
+# (anthropic/lib/threads/_thread_state.py, create_arguments): a continued turn carries only the new messages.
+SDK_THREADS = importlib.util.find_spec("anthropic.lib.threads") is not None
 
 
 @pytest.fixture(scope="session", autouse=True)
