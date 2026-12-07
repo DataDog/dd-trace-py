@@ -1,4 +1,5 @@
-aiokafka==0.15.0
+aiokafka==0.14.0
+async-timeout==5.0.1
 attrs==26.1.0
 coverage[toml]==7.18.0
 hypothesis==6.45.0
@@ -13,3 +14,4 @@ pytest-cov==7.1.0
 pytest-mock==3.17.0
 pytest-randomly==5.1.0
 sortedcontainers==2.4.0
+typing-extensions==4.16.0
