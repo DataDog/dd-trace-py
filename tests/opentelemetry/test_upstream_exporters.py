@@ -53,6 +53,8 @@ def receiver(protocol, signal, retry, tls=None):
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        if tls is not None:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -119,8 +121,8 @@ def test_upstream_exporters_send_and_retry(monkeypatch, protocol, signal, retry)
 
     monkeypatch.setitem(__import__("sys").modules, "requests", None)
     monkeypatch.setitem(__import__("sys").modules, "grpc", None)
-    transport = "grpclib" if protocol == "grpc" else "http"
-    module = import_module(f"ddtrace.internal.opentelemetry.exporters.{transport}_{signal[:-1]}_exporter")
+    module_name = "metric_exporter" if signal == "metrics" else "_log_exporter"
+    module = import_module(f"ddtrace.vendor.otel_exporters.{protocol}.{module_name}")
     reader = InMemoryMetricReader()
     provider = MeterProvider(metric_readers=[reader])
     provider.get_meter("vendor-test").create_counter("requests").add(2, {"route": "/items"})
@@ -232,8 +234,7 @@ def test_exporters_work_inside_asyncio_loop(protocol):
     from opentelemetry.sdk._logs import ReadableLogRecord
     from opentelemetry.sdk.resources import Resource
 
-    transport = "grpclib" if protocol == "grpc" else protocol
-    module = import_module(f"ddtrace.internal.opentelemetry.exporters.{transport}_log_exporter")
+    module = import_module(f"ddtrace.vendor.otel_exporters.{protocol}._log_exporter")
     with receiver(protocol, "logs", False) as (endpoint, received):
 
         async def export():
@@ -291,56 +292,6 @@ def test_grpc_shutdown_respects_deadline():
         channel._close_transport()
 
 
-@pytest.mark.parametrize("mutual_tls", [False, True])
-def test_http_custom_trust_and_client_certificate(tmp_path, mutual_tls):
-    import ssl
-
-    import trustme
-
-    from ddtrace.internal.opentelemetry.exporters._adapters.http import Session
-
-    ca = trustme.CA()
-    server_cert = ca.issue_cert("localhost", "127.0.0.1")
-    client_cert = ca.issue_cert("client")
-    ca.cert_pem.write_to_path(tmp_path / "ca.pem")
-    client_cert.private_key_and_cert_chain_pem.write_to_path(tmp_path / "client.pem")
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    server_cert.configure_cert(context)
-    if mutual_tls:
-        ca.configure_trust(context)
-        context.verify_mode = ssl.CERT_REQUIRED
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", "0")))
-            self.send_response(200)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    session = Session()
-    try:
-        response = session.post(
-            f"https://localhost:{server.server_port}",
-            b"payload",
-            timeout=1,
-            verify=str(tmp_path / "ca.pem"),
-            cert=str(tmp_path / "client.pem") if mutual_tls else None,
-        )
-        assert response.status_code == 200
-    finally:
-        session.close()
-        server.shutdown()
-        thread.join(5)
-        server.server_close()
-
-
 def test_exporters_do_not_require_external_transports():
     from importlib.metadata import PackageNotFoundError
     from importlib.util import find_spec
@@ -359,48 +310,12 @@ def test_exporters_do_not_require_external_transports():
             assert find_spec(module) is None
 
 
-@pytest.mark.parametrize("mutual_tls", [False, True])
-def test_grpc_custom_trust_and_client_certificate(mutual_tls):
-    import ssl
-
-    from opentelemetry._logs import LogRecord
-    from opentelemetry.sdk._logs import ReadableLogRecord
-    from opentelemetry.sdk.resources import Resource
-    import trustme
-
-    from ddtrace.internal.opentelemetry.exporters._adapters.grpc import ssl_channel_credentials
-    from ddtrace.internal.opentelemetry.exporters.grpclib_log_exporter import OTLPLogExporter
-
-    ca = trustme.CA()
-    server_cert = ca.issue_cert("127.0.0.1")
-    client_cert = ca.issue_cert("client")
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.set_alpn_protocols(["h2"])
-    server_cert.configure_cert(context)
-    if mutual_tls:
-        ca.configure_trust(context)
-        context.verify_mode = ssl.CERT_REQUIRED
-    credentials = ssl_channel_credentials(
-        ca.cert_pem.bytes(),
-        client_cert.private_key_pem.bytes() if mutual_tls else None,
-        client_cert.cert_chain_pems[0].bytes() if mutual_tls else None,
-    )
-    with receiver("grpc", "logs", False, tls=context) as (endpoint, received):
-        exporter = OTLPLogExporter(endpoint=endpoint.replace("http:", "https:"), credentials=credentials, timeout=1)
-        try:
-            assert exporter.export([ReadableLogRecord(LogRecord(body="tls"), Resource.create({}))]).value == 0
-        finally:
-            exporter.shutdown()
-    assert len(received) == 1
-
-
 @pytest.mark.parametrize("protocol", ["http", "grpc"])
 def test_export_after_fork(protocol):
     import subprocess
     import sys
     import textwrap
 
-    transport = "grpclib" if protocol == "grpc" else protocol
     with receiver(protocol, "logs", False) as (endpoint, received):
         result = subprocess.run(
             [
@@ -411,7 +326,7 @@ def test_export_after_fork(protocol):
             from opentelemetry._logs import LogRecord
             from opentelemetry.sdk._logs import ReadableLogRecord
             from opentelemetry.sdk.resources import Resource
-            from ddtrace.internal.opentelemetry.exporters.{transport}_log_exporter import OTLPLogExporter
+            from ddtrace.vendor.otel_exporters.{protocol}._log_exporter import OTLPLogExporter
             exporter = OTLPLogExporter(endpoint={endpoint!r}, timeout=1)
             payload = [ReadableLogRecord(LogRecord(body="fork"), Resource.create({{}}))]
             assert exporter.export(payload).value == 0
@@ -431,3 +346,68 @@ def test_export_after_fork(protocol):
         )
     assert result.returncode == 0, result.stderr
     assert len(received) == 2
+
+
+@pytest.mark.parametrize("protocol", ["http", "grpc"])
+@pytest.mark.parametrize("mutual_tls", [False, True])
+def test_exporter_tls(tmp_path, protocol, mutual_tls):
+    import ssl
+
+    from opentelemetry._logs import LogRecord
+    from opentelemetry.sdk._logs import ReadableLogRecord
+    from opentelemetry.sdk.resources import Resource
+    import trustme
+
+    from ddtrace.internal.opentelemetry.exporters._adapters.grpc import ssl_channel_credentials
+
+    ca = trustme.CA()
+    server_cert = ca.issue_cert("127.0.0.1")
+    client_cert = ca.issue_cert("client")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_cert.configure_cert(context)
+    if protocol == "grpc":
+        context.set_alpn_protocols(["h2"])
+    if mutual_tls:
+        ca.configure_trust(context)
+        context.verify_mode = ssl.CERT_REQUIRED
+    if protocol == "http":
+        ca.cert_pem.write_to_path(tmp_path / "ca.pem")
+        client_cert.private_key_and_cert_chain_pem.write_to_path(tmp_path / "client.pem")
+        options = {"certificate_file": str(tmp_path / "ca.pem")}
+        if mutual_tls:
+            options["client_certificate_file"] = str(tmp_path / "client.pem")
+    else:
+        options = {
+            "credentials": ssl_channel_credentials(
+                ca.cert_pem.bytes(),
+                client_cert.private_key_pem.bytes() if mutual_tls else None,
+                client_cert.cert_chain_pems[0].bytes() if mutual_tls else None,
+            )
+        }
+    module = import_module(f"ddtrace.vendor.otel_exporters.{protocol}._log_exporter")
+    with receiver(protocol, "logs", False, tls=context) as (endpoint, received):
+        exporter = module.OTLPLogExporter(endpoint=endpoint.replace("http:", "https:"), timeout=1, **options)
+        try:
+            assert exporter.export([ReadableLogRecord(LogRecord(body="tls"), Resource.create({}))]).value == 0
+        finally:
+            exporter.shutdown()
+    assert len(received) == 1
+
+
+@pytest.mark.parametrize("signal", ["metric", "log"])
+def test_http_configuration_and_shutdown(monkeypatch, signal):
+    for name in os.environ:
+        if name.startswith("OTEL_EXPORTER_OTLP_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.example:4318/base/")
+    monkeypatch.setenv(f"OTEL_EXPORTER_OTLP_{signal.upper()}S_HEADERS", "api-key=test")
+    module_name = "metric_exporter" if signal == "metric" else "_log_exporter"
+    module = import_module(f"ddtrace.vendor.otel_exporters.http.{module_name}")
+    exporter = getattr(module, f"OTLP{signal.title()}Exporter")()
+    try:
+        assert exporter._endpoint == f"http://collector.example:4318/base/v1/{signal}s"
+        assert exporter._session.headers["api-key"] == "test"
+        assert exporter.force_flush() is True
+    finally:
+        exporter.shutdown()
+    assert exporter._session._closed

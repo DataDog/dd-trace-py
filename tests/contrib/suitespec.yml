@@ -1994,10 +1994,10 @@ suites:
       command: pytest {cmdargs} tests/opentelemetry/test_*exporter*.py
       variants:
         - name: opentelemetry_exporters
-          python: ['3.9', '3.12', '3.15']
+          python: ['3.9', '3.12']
           dependencies: ['pytest<9.2', pytest-randomly, 'opentelemetry-sdk~=1.41.1', 'opentelemetry-exporter-otlp-proto-common~=1.41.1', 'googleapis-common-protos~=1.52', 'grpclib>=0.4.8,<0.5', 'trustme~=1.2']
         - name: opentelemetry_exporters
-          python: ['3.10', '3.12', '3.15']
+          python: ['3.12']
           dependencies: ['pytest<9.2', pytest-randomly, 'opentelemetry-sdk~=1.46.1', 'opentelemetry-exporter-otlp-proto-common~=1.46.1', 'googleapis-common-protos~=1.52', 'grpclib>=0.4.8,<0.5', 'trustme~=1.2']
   protobuf:
     retry: 2

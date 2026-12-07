@@ -4,7 +4,6 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-import os
 from pathlib import Path
 import socket
 import ssl
@@ -114,7 +113,6 @@ class Channel:
         forksafe.register(self._reset)
 
     def _reset(self) -> None:
-        self._pid = os.getpid()
         self._lock = Lock()
         self._loop = asyncio.new_event_loop()
         self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
