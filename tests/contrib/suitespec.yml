@@ -2461,7 +2461,7 @@ suites:
         - name: snowflake
           dependencies: ['responses~=0.16.0', 'cryptography<39', pytest-randomly, snowflake-connector-python]
         - name: snowflake
-          python: ['3.11', '3.15']
+          python: ['3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: ['responses~=0.16.0', pytest-randomly, 'snowflake-connector-python>=5']
         - name: snowflake
           python: ['3.10']
