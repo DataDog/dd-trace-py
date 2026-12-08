@@ -19,6 +19,7 @@ from ddtrace.appsec._constants import WAF_DATA_NAMES
 from ddtrace.appsec._ddwaf import DDWaf
 from ddtrace.appsec._ddwaf import DDWafContext
 from ddtrace.appsec._metrics import log_waf_error
+from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._metrics import set_waf_init_metric
 from ddtrace.appsec._metrics import set_waf_updates_metric
 from ddtrace.appsec._trace_utils import _asm_manual_keep
@@ -305,6 +306,12 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             if not custom_data or not custom_data.get("PROCESSOR_SETTINGS", {}).get("extract-schema", False):
                 return None
 
+        rasp_budget = _asm_request_context.get_rasp_budget() if rule_type is not None else None
+        if rule_type is not None and rasp_budget is not None and custom_data and rasp_budget.exhausted:
+            # Skip address collection and serialization once the request's RASP budget is spent.
+            report_rasp_skipped(rule_type, reason="budget-exhausted")
+            return None
+
         # Single data object per eval (persistence is decided by the target). Persistent addresses
         # are tracked in data_already_sent so they are not re-sent on later calls in this request.
         data: dict[str, Any] = {}
@@ -349,14 +356,10 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                     # Request-related data -> main per-request context.
                     waf_results = self._ddwaf.run(ctx, data, timeout_ms=asm_config._waf_timeout)
                 else:
-                    # RASP data is non-persisting -> subcontext (per guarded operation; shared across
-                    # an SSRF request's req + res). If the subcontext can't be created, bypass the RASP
-                    # check rather than running the data on the main context (which would persist it).
-                    subctx = _asm_request_context.get_or_create_rasp_subcontext(self._ddwaf, ctx, rule_type)
-                    if subctx is None:
-                        log.debug("appsec::processor::waf::rasp_subcontext_unavailable")
+                    rasp_results = self._run_rasp(self._ddwaf, ctx, data, rule_type, rasp_budget)
+                    if rasp_results is None:
                         return None
-                    waf_results = self._ddwaf.run(subctx, data, timeout_ms=asm_config._waf_timeout)
+                    waf_results = rasp_results
             except Exception:
                 log.debug("appsec::processor::waf::run", exc_info=True)
                 waf_results = Binding_error
@@ -435,6 +438,36 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
             _asm_manual_keep(entry_span)
 
         return waf_results
+
+    @staticmethod
+    def _eval_rasp(
+        ddwaf: DDWaf, ctx: DDWafContext, data: dict[str, Any], rule_type: str, timeout_ms: float
+    ) -> Optional[DDWaf_result]:
+        # RASP data is non-persisting -> subcontext (per guarded operation; shared across
+        # an SSRF request's req + res). If the subcontext can't be created, bypass the RASP
+        # check rather than running the data on the main context (which would persist it).
+        subctx = _asm_request_context.get_or_create_rasp_subcontext(ddwaf, ctx, rule_type)
+        if subctx is None:
+            log.debug("appsec::processor::waf::rasp_subcontext_unavailable")
+            return None
+        return ddwaf.run(subctx, data, timeout_ms=timeout_ms)
+
+    def _run_rasp(
+        self,
+        ddwaf: DDWaf,
+        ctx: DDWafContext,
+        data: dict[str, Any],
+        rule_type: str,
+        budget: Optional[_asm_request_context._TimeBudget],
+    ) -> Optional[DDWaf_result]:
+        # Budget covers full RASP step (subcontext init + eval).
+        if budget is None:
+            return self._eval_rasp(ddwaf, ctx, data, rule_type, asm_config._waf_timeout)
+        with budget.acquire(asm_config._waf_timeout) as timeout_ms:
+            if timeout_ms is None:
+                report_rasp_skipped(rule_type, reason="budget-exhausted")
+                return None
+            return self._eval_rasp(ddwaf, ctx, data, rule_type, timeout_ms)
 
     def _is_needed(self, address: str) -> bool:
         return address in self._addresses_to_keep
