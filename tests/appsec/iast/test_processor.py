@@ -20,10 +20,12 @@ from ddtrace.constants import _SAMPLING_PRIORITY_KEY
 from ddtrace.constants import AUTO_KEEP
 from ddtrace.constants import USER_KEEP
 from ddtrace.ext import SpanTypes
+from ddtrace.internal import core
 from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.constants import TRACE_SOURCE_PROPAGATION_KEY
 from ddtrace.internal.constants import SamplingMechanism
 from ddtrace.internal.security._constants import STACK_TRACE
+from ddtrace.internal.security._context import _SECURITY_STACKS
 from ddtrace.propagation.http import HTTPPropagator
 from tests.appsec.iast.iast_utils import load_iast_report
 from tests.utils import override_env
@@ -259,5 +261,33 @@ def test_iast_reporting_failure_allows_retry(processor_iast_context, tracer, mon
             with tracer.trace("request", span_type=SpanTypes.WEB) as span:
                 hashlib.md5(b"value").hexdigest()
             assert (load_iast_report(span) is not None) is reported
+            assert (span._get_struct_tag(STACK_TRACE.TAG) is not None) is reported
+            assert core.root.get_item(_SECURITY_STACKS) is None
             assert _get_iast_env() is None
             assert debug_context_array_free_slots_number() == baseline
+
+
+def test_iast_on_span_discard_cleans_up_buffered_stacks(processor_iast_context, tracer):
+    tracer.configure(iast_enabled=True)
+    baseline = debug_context_array_free_slots_number()
+    span = tracer.trace("stale.request", span_type=SpanTypes.WEB)
+    child = tracer.trace("stale.child", span_type=SpanTypes.WEB)
+    try:
+        hashlib.md5(b"value").hexdigest()
+        root_stacks = core.root.get_item(_SECURITY_STACKS)
+        assert root_stacks is not None
+        assert STACK_TRACE.IAST in root_stacks[span.span_id]
+
+        # Discarding a non-owning child span must leave the owning span's buffered stacks intact.
+        core.dispatch("trace.span_discard", (child,))
+        assert _get_iast_env() is not None
+        assert STACK_TRACE.IAST in core.root.get_item(_SECURITY_STACKS)[span.span_id]
+
+        # Discarding the owning span tears down IAST and drops its buffered stacks without writing them.
+        core.dispatch("trace.span_discard", (span,))
+        assert _get_iast_env() is None
+        assert span._get_struct_tag(STACK_TRACE.TAG) is None
+        assert core.root.get_item(_SECURITY_STACKS) is None
+        assert debug_context_array_free_slots_number() == baseline
+    finally:
+        core.root.discard_local_item(_SECURITY_STACKS)
