@@ -19,6 +19,7 @@ from ddtrace.appsec._constants import WAF_DATA_NAMES
 from ddtrace.appsec._ddwaf import DDWaf
 from ddtrace.appsec._ddwaf import DDWafContext
 from ddtrace.appsec._metrics import log_waf_error
+from ddtrace.appsec._metrics import report_rasp_skipped
 from ddtrace.appsec._metrics import set_waf_init_metric
 from ddtrace.appsec._metrics import set_waf_updates_metric
 from ddtrace.appsec._trace_utils import _asm_manual_keep
@@ -306,15 +307,10 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                 return None
 
         rasp_budget = _asm_request_context.get_rasp_budget() if rule_type is not None else None
-        if rasp_budget is not None and custom_data and rasp_budget.exhausted:
-            # Skip address collection and serialization once the request's RASP budget is spent;
-            # still report a standard timeout result so existing rasp.timeout telemetry tracks it.
-            waf_results = self._rasp_timeout_result(self._ddwaf)
-            _asm_request_context.set_waf_info(lambda: self._ddwaf.info)  # type: ignore
-            _asm_request_context.set_waf_telemetry_results(
-                self._ddwaf.info.version, False, waf_results, rule_type, False
-            )
-            return waf_results
+        if rule_type is not None and rasp_budget is not None and custom_data and rasp_budget.exhausted:
+            # Skip address collection and serialization once the request's RASP budget is spent.
+            report_rasp_skipped(rule_type, reason="budget-exhausted")
+            return None
 
         # Single data object per eval (persistence is decided by the target). Persistent addresses
         # are tracked in data_already_sent so they are not re-sent on later calls in this request.
@@ -444,10 +440,6 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         return waf_results
 
     @staticmethod
-    def _rasp_timeout_result(ddwaf: DDWaf) -> DDWaf_result:
-        return DDWaf_result(0, [], {}, 0.0, 0.0, True, ddwaf.empty_observator, {})
-
-    @staticmethod
     def _eval_rasp(
         ddwaf: DDWaf, ctx: DDWafContext, data: dict[str, Any], rule_type: str, timeout_ms: float
     ) -> Optional[DDWaf_result]:
@@ -468,12 +460,13 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         rule_type: str,
         budget: Optional[_asm_request_context._TimeBudget],
     ) -> Optional[DDWaf_result]:
-        # Budget covers full RASP step (subcontext init + eval); exhaustion reports a standard timeout.
+        # Budget covers full RASP step (subcontext init + eval).
         if budget is None:
             return self._eval_rasp(ddwaf, ctx, data, rule_type, asm_config._waf_timeout)
         with budget.acquire(asm_config._waf_timeout) as timeout_ms:
             if timeout_ms is None:
-                return self._rasp_timeout_result(ddwaf)
+                report_rasp_skipped(rule_type, reason="budget-exhausted")
+                return None
             return self._eval_rasp(ddwaf, ctx, data, rule_type, timeout_ms)
 
     def _is_needed(self, address: str) -> bool:
