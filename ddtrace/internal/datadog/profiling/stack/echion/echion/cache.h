@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include <cassert>
+#include <algorithm>
 #include <functional>
 #include <list>
 #include <memory>
@@ -12,6 +12,8 @@
 
 #include <echion/errors.h>
 
+// Least recently used cache owning its values. A reference returned by lookup() or get_or_insert() stays valid
+// until a later get_or_insert() evicts the entry. A capacity of 0 is treated as 1.
 template<typename K, typename V>
 class LRUCache
 {
@@ -19,36 +21,16 @@ class LRUCache
     LRUCache(size_t capacity)
       : capacity(std::max<size_t>(capacity, 1))
     {
-        assert(capacity > 0);
     }
 
-    // Returns the cached value for k, marking it most recently used. On a miss, calls make() and caches the
-    // std::unique_ptr<V> it returns, evicting the least recently used entry if the cache is full; if make()
-    // returns nullptr, nothing is cached and nullptr is returned. The returned pointer stays valid until a
-    // later get_or_create() evicts it. A capacity of 0 (rejected by the assert in debug builds) behaves like 1.
-    template<typename Make>
-    V* get_or_create(const K& k, Make&& make)
-    {
-        if (auto it = index.find(k); it != index.end()) {
-            items.splice(items.begin(), items, it->second);
-            return items.front().second.get();
-        }
+    Result<std::reference_wrapper<V>> lookup(const K& k);
 
-        // Look up, create, then insert: no iterator is held across make(), so it may use the cache for other keys.
-        std::unique_ptr<V> v = make();
-        if (!v) {
-            return nullptr;
-        }
-
-        if (!items.empty() && items.size() >= capacity) {
-            index.erase(items.back().first);
-            items.pop_back();
-        }
-
-        items.emplace_front(k, std::move(v));
-        index[k] = items.begin();
-        return items.front().second.get();
-    }
+    // Returns the cached entry for k and marks it most recently used. Inserts v only if k is missing, evicting the
+    // least recently used entry if the cache is full; otherwise v is discarded. Callers must use the returned
+    // reference, since v may have been discarded. The reference stays valid until a later get_or_insert() evicts
+    // the entry. v must not be built using this cache: inserting it may evict entries whose references callers
+    // still hold.
+    V& get_or_insert(const K& k, std::unique_ptr<V> v);
 
     void clear()
     {
@@ -59,7 +41,7 @@ class LRUCache
     void postfork_child()
     {
         // At fork, the sampling thread may have been modifying the list
-        // mid-operation (e.g., splice or emplace in get_or_create). Traversing
+        // mid-operation (e.g., splice in lookup, emplace in get_or_insert). Traversing
         // the list to free nodes (as std::list::clear does) can crash on corrupted
         // pointers. Use placement new to construct fresh empty containers,
         // abandoning the old data (intentional one-time leak).
@@ -72,3 +54,41 @@ class LRUCache
     std::list<std::pair<K, std::unique_ptr<V>>> items;
     std::unordered_map<K, typename std::list<std::pair<K, std::unique_ptr<V>>>::iterator> index;
 };
+
+template<typename K, typename V>
+V&
+LRUCache<K, V>::get_or_insert(const K& k, std::unique_ptr<V> v)
+{
+    if (auto itr = index.find(k); itr != index.end()) {
+        items.splice(items.begin(), items, itr->second);
+        return *itr->second->second;
+    }
+
+    // Check if cache is full
+    if (items.size() >= capacity) {
+        index.erase(items.back().first);
+        items.pop_back();
+    }
+
+    // Insert the new item at front of the list
+    items.emplace_front(k, std::move(v));
+
+    // Insert in the map
+    index[k] = items.begin();
+
+    return *items.front().second;
+}
+
+template<typename K, typename V>
+Result<std::reference_wrapper<V>>
+LRUCache<K, V>::lookup(const K& k)
+{
+    auto itr = index.find(k);
+    if (itr == index.end())
+        return ErrorKind::LookupError;
+
+    // Move to the front of the list
+    items.splice(items.begin(), items, itr->second);
+
+    return std::reference_wrapper<V>(*(itr->second->second.get()));
+}
