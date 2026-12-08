@@ -187,15 +187,90 @@ def _read_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[bytes]]:
     return kind, pre_size, size_known, raw_bytes
 
 
-def _parse_raw_event_json_and_topic(raw_bytes: Optional[bytes]) -> tuple[Optional[dict[str, Any]], str]:
+_JSON_DECODER = json.JSONDecoder()
+_JSON_WHITESPACE = " \t\r\n"
+
+
+def _splice_datadog_into_json_object(raw_json: str, parsed_obj: dict[str, Any], carrier_json: str) -> Optional[str]:
+    """Insert or overwrite top-level "datadog" in a validated JSON object without reserializing customer values."""
+    encoded_carrier = json.dumps(carrier_json)
+    stripped = raw_json.rstrip(_JSON_WHITESPACE)
+    if not stripped.endswith("}"):
+        return None
+
+    if "datadog" not in parsed_obj:
+        if not parsed_obj:
+            return '{"datadog":' + encoded_carrier + "}"
+        return stripped[:-1] + ',"datadog":' + encoded_carrier + "}"
+
+    # Overwrite existing top-level string "datadog" value(s) in-place using raw_decode
+    # so nested "datadog" keys and all customer numeric literals stay byte-for-byte intact.
+    idx = 0
+    length = len(stripped)
+    while idx < length and stripped[idx] in _JSON_WHITESPACE:
+        idx += 1
+    if idx >= length or stripped[idx] != "{":
+        return None
+    idx += 1
+
+    replacements: list[tuple[int, int]] = []
+    while idx < length:
+        while idx < length and stripped[idx] in _JSON_WHITESPACE:
+            idx += 1
+        if idx < length and stripped[idx] == "}":
+            break
+        key, idx = _JSON_DECODER.raw_decode(stripped, idx)
+        while idx < length and stripped[idx] in _JSON_WHITESPACE:
+            idx += 1
+        if idx >= length or stripped[idx] != ":":
+            return None
+        idx += 1
+        while idx < length and stripped[idx] in _JSON_WHITESPACE:
+            idx += 1
+        val_start = idx
+        val, idx = _JSON_DECODER.raw_decode(stripped, idx)
+        val_end = idx
+        if key == "datadog":
+            if not isinstance(val, str):
+                return None
+            replacements.append((val_start, val_end))
+        while idx < length and stripped[idx] in _JSON_WHITESPACE:
+            idx += 1
+        if idx < length and stripped[idx] == ",":
+            idx += 1
+        elif idx < length and stripped[idx] == "}":
+            break
+        else:
+            return None
+
+    if not replacements:
+        return None
+
+    parts: list[str] = []
+    cursor = 0
+    for start, end in replacements:
+        parts.append(stripped[cursor:start])
+        parts.append(encoded_carrier)
+        cursor = end
+    parts.append(stripped[cursor:])
+    return "".join(parts)
+
+
+def _parse_raw_event_json_and_topic(
+    raw_bytes: Optional[bytes],
+) -> tuple[Optional[str], Optional[dict[str, Any]], str]:
     """Best-effort UTF-8 JSON object and CloudEvent type extraction from raw bytes."""
+    raw_text: Optional[str] = None
     parsed_obj: Optional[dict[str, Any]] = None
     if raw_bytes is not None:
         try:
-            loaded = json.loads(raw_bytes.decode("utf-8"))
+            decoded = raw_bytes.decode("utf-8")
+            loaded = json.loads(decoded)
             if isinstance(loaded, dict):
+                raw_text = decoded
                 parsed_obj = loaded
         except Exception:
+            raw_text = None
             parsed_obj = None
 
     raw_topic = "unknown"
@@ -204,23 +279,23 @@ def _parse_raw_event_json_and_topic(raw_bytes: Optional[bytes]) -> tuple[Optiona
         if isinstance(ce_type, str) and ce_type:
             raw_topic = ce_type
 
-    return parsed_obj, raw_topic
+    return raw_text, parsed_obj, raw_topic
 
 
 def _inspect_raw_event_data(
     data: Any, *, parse_json: bool = True
-) -> tuple[str, int, bool, Optional[dict[str, Any]], str]:
+) -> tuple[str, int, bool, Optional[str], Optional[dict[str, Any]], str]:
     """Inspect a PutRawEvents Data value without consuming streams.
 
     Byte measurement runs independently of JSON/topic parsing so parser failures
     (such as RecursionError on deeply nested payloads) preserve the exact byte count.
-    Returns (kind, pre_injection_size, size_known, parsed_json_obj, raw_topic).
+    Returns (kind, pre_injection_size, size_known, raw_text, parsed_json_obj, raw_topic).
     """
     kind, pre_size, size_known, raw_bytes = _read_raw_event_data(data)
     if not parse_json:
-        return kind, pre_size, size_known, None, "unknown"
-    parsed_obj, raw_topic = _parse_raw_event_json_and_topic(raw_bytes)
-    return kind, pre_size, size_known, parsed_obj, raw_topic
+        return kind, pre_size, size_known, None, None, "unknown"
+    raw_text, parsed_obj, raw_topic = _parse_raw_event_json_and_topic(raw_bytes)
+    return kind, pre_size, size_known, raw_text, parsed_obj, raw_topic
 
 
 def _build_eventbridge_carrier(
@@ -332,18 +407,26 @@ def _update_eventbridgev2_put_events(ctx: ExecutionContext, params: dict[str, An
 
         candidate_detail: Any = raw_detail
         try:
+            raw_detail_json: Optional[str] = None
             detail: Optional[dict[str, Any]] = None
             if "Detail" not in entry or raw_detail == "":
+                raw_detail_json = "{}"
                 detail = {}
             elif isinstance(raw_detail, str):
                 loaded = json.loads(raw_detail)
                 if isinstance(loaded, dict):
+                    raw_detail_json = raw_detail
                     detail = loaded
 
-            if detail is not None and ("datadog" not in detail or isinstance(detail["datadog"], str)):
-                detail["datadog"] = carrier_json
-                candidate_detail = json.dumps(detail)
-                candidate_mutations.append((entry, candidate_detail))
+            if (
+                raw_detail_json is not None
+                and detail is not None
+                and ("datadog" not in detail or isinstance(detail["datadog"], str))
+            ):
+                spliced_detail = _splice_datadog_into_json_object(raw_detail_json, detail, carrier_json)
+                if spliced_detail is not None:
+                    candidate_detail = spliced_detail
+                    candidate_mutations.append((entry, candidate_detail))
         except Exception:
             log.debug("Unable to inject EventBridgeV2 PutEvents trace context into entry", exc_info=True)
 
@@ -384,12 +467,19 @@ def _update_eventbridgev2_put_raw_events(ctx: ExecutionContext, params: dict[str
         need_json = content_type == "application/json" or config._data_streams_enabled
 
         try:
-            kind, pre_size, data_size_known, parsed_obj, raw_topic = _inspect_raw_event_data(
+            kind, pre_size, data_size_known, raw_text, parsed_obj, raw_topic = _inspect_raw_event_data(
                 entry.get("Data"), parse_json=need_json
             )
         except Exception:
             log.debug("Unable to inspect EventBridgeV2 PutRawEvents Data", exc_info=True)
-            kind, pre_size, data_size_known, parsed_obj, raw_topic = "unknown", 0, False, None, "unknown"
+            kind, pre_size, data_size_known, raw_text, parsed_obj, raw_topic = (
+                "unknown",
+                0,
+                False,
+                None,
+                None,
+                "unknown",
+            )
 
         carrier_json = _build_eventbridge_carrier(ctx, params, entry, "PutRawEvents", pre_size, raw_topic)
 
@@ -398,16 +488,21 @@ def _update_eventbridgev2_put_raw_events(ctx: ExecutionContext, params: dict[str
 
         try:
             if content_type == "application/json":
-                if parsed_obj is not None and ("datadog" not in parsed_obj or isinstance(parsed_obj["datadog"], str)):
-                    updated_obj = dict(parsed_obj)
-                    updated_obj["datadog"] = carrier_json
-                    serialized_str = json.dumps(updated_obj)
-                    serialized_bytes = serialized_str.encode("utf-8")
-                    encoded_data = _encode_raw_event_data(kind, serialized_str, serialized_bytes)
-                    if encoded_data is not None:
-                        candidate_data_size = len(serialized_bytes)
-                        candidate_mutations.append((entry, "Data", encoded_data))
-                else:
+                injected_into_data = False
+                if (
+                    raw_text is not None
+                    and parsed_obj is not None
+                    and ("datadog" not in parsed_obj or isinstance(parsed_obj["datadog"], str))
+                ):
+                    serialized_str = _splice_datadog_into_json_object(raw_text, parsed_obj, carrier_json)
+                    if serialized_str is not None:
+                        serialized_bytes = serialized_str.encode("utf-8")
+                        encoded_data = _encode_raw_event_data(kind, serialized_str, serialized_bytes)
+                        if encoded_data is not None:
+                            candidate_data_size = len(serialized_bytes)
+                            candidate_mutations.append((entry, "Data", encoded_data))
+                            injected_into_data = True
+                if not injected_into_data:
                     updated_metadata = _prepare_eventbridgev2_metadata_with_datadog(entry, carrier_json)
                     if updated_metadata is not None:
                         candidate_metadata = updated_metadata
@@ -479,7 +574,7 @@ def record_eventbridgev2_dsm_checkpoints(ctx: ExecutionContext) -> None:
                     detail_type = entry.get("DetailType")
                     topic = detail_type if isinstance(detail_type, str) else ""
                 elif operation == "PutRawEvents":
-                    _, pre_size, _, _, topic = _inspect_raw_event_data(entry.get("Data"))
+                    _, pre_size, _, _, _, topic = _inspect_raw_event_data(entry.get("Data"))
                 else:
                     continue
                 core.dispatch(

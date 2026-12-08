@@ -838,6 +838,72 @@ class EventBridgeV2InjectionTest(_EventBridgeV2TestBase):
         assert sibling_obj["ok"] is True
         assert "datadog" in sibling_obj
 
+    def test_put_events_preserves_high_precision_json_numbers(self):
+        client = self._client()
+        exact_decimal = "0.12345678901234567890123456789"
+        detail_without_dd = f'{{"amount": {exact_decimal}}}'
+        detail_with_dd = (
+            f'{{"nested": {{"datadog": "keep-inner", "n": {exact_decimal}}}, '
+            f'"amount": {exact_decimal}, "datadog": "old-carrier"}}'
+        )
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {"Source": "app.billing", "DetailType": "charge.created", "Detail": detail_without_dd},
+                {"Source": "app.billing", "DetailType": "charge.updated", "Detail": detail_with_dd},
+            ],
+        }
+        client._make_api_call("PutEvents", params)
+
+        _, sent_params = self.captured_calls[-1]
+        sent_0 = sent_params["Entries"][0]["Detail"]
+        sent_1 = sent_params["Entries"][1]["Detail"]
+
+        assert f'"amount": {exact_decimal}' in sent_0
+        parsed_0 = json.loads(sent_0)
+        assert "x-datadog-eventbus-arn" in json.loads(parsed_0["datadog"])
+
+        assert f'"amount": {exact_decimal}' in sent_1
+        assert f'"n": {exact_decimal}' in sent_1
+        parsed_1 = json.loads(sent_1)
+        assert parsed_1["nested"]["datadog"] == "keep-inner"
+        assert parsed_1["datadog"] != "old-carrier"
+        assert "x-datadog-eventbus-arn" in json.loads(parsed_1["datadog"])
+
+    def test_put_raw_events_json_preserves_high_precision_json_numbers(self):
+        client = self._client()
+        exact_decimal = "0.12345678901234567890123456789"
+        raw_without_dd = f'{{"amount": {exact_decimal}}}'.encode()
+        raw_with_dd = (
+            f'{{"nested": {{"datadog": "keep-inner", "n": {exact_decimal}}}, '
+            f'"amount": {exact_decimal}, "datadog": "old-carrier"}}'
+        ).encode()
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {"Data": raw_without_dd, "SystemMetadata": {"ContentType": "application/json"}},
+                {"Data": raw_with_dd, "SystemMetadata": {"ContentType": "application/json"}},
+            ],
+        }
+        client._make_api_call("PutRawEvents", params)
+
+        _, sent_params = self.captured_calls[-1]
+        sent_0 = sent_params["Entries"][0]["Data"].decode("utf-8")
+        sent_1 = sent_params["Entries"][1]["Data"].decode("utf-8")
+
+        assert f'"amount": {exact_decimal}' in sent_0
+        assert "Metadata" not in sent_params["Entries"][0]
+        parsed_0 = json.loads(sent_0)
+        assert "x-datadog-eventbus-arn" in json.loads(parsed_0["datadog"])
+
+        assert f'"amount": {exact_decimal}' in sent_1
+        assert f'"n": {exact_decimal}' in sent_1
+        assert "Metadata" not in sent_params["Entries"][1]
+        parsed_1 = json.loads(sent_1)
+        assert parsed_1["nested"]["datadog"] == "keep-inner"
+        assert parsed_1["datadog"] != "old-carrier"
+        assert "x-datadog-eventbus-arn" in json.loads(parsed_1["datadog"])
+
     def test_config_flags_disable_injection(self):
         client = self._client()
         with mock.patch.dict(config.botocore, {"eventbridgev2_inject_datadog_attribute_enabled": False}):
