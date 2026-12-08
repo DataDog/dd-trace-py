@@ -29,7 +29,7 @@ from tests.datastreams.utils import pathway_stats_merged
 from tests.utils import TracerTestCase
 
 
-_BUS_ARN = "arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus/abc123"
+_BUS_ARN = "arn:aws:events:us-east-1:123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy"
 _OK_RESPONSE = {
     "FailedEntryCount": 0,
     "Entries": [{"EventId": "evt-1"}],
@@ -117,16 +117,27 @@ class _EventBridgeV2TestBase(TracerTestCase):
     "arn,expected",
     [
         (_BUS_ARN, "my-bus"),
-        ("arn:aws-us-gov:eventsv2:us-gov-west-1:123456789012:event-busv2/gov-bus/id-99", "gov-bus"),
-        ("arn:aws-cn:eventsv2:cn-north-1:123456789012:event-busv2/cn.bus_1/xyz", "cn.bus_1"),
+        (
+            "arn:aws-us-gov:events:us-gov-west-1:123456789012:event-busv2/gov-bus/abcdefghijklmnopqrstuvwxy",
+            "gov-bus",
+        ),
+        (
+            "arn:aws-cn:events:cn-north-1:123456789012:event-busv2/cn.bus_1/abcdefghijklmnopqrstuvwxy",
+            "cn.bus_1",
+        ),
         (None, None),
         ("", None),
         ("not-an-arn", None),
-        ("arn:aws:eventsv2:us-east-1:123456789012:event-bus/my-bus/abc123", None),
-        ("arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus", None),
-        ("arn:aws:eventsv2:us-east-1:123456789012:event-busv2//abc123", None),
-        ("arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus/", None),
-        ("arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus/abc123/extra", None),
+        ("arn:::::event-busv2/my-bus/id", None),
+        ("arn::events:us-east-1:123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy", None),
+        ("arn:aws::us-east-1:123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy", None),
+        ("arn:aws:events::123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy", None),
+        ("arn:aws:events:us-east-1::event-busv2/my-bus/abcdefghijklmnopqrstuvwxy", None),
+        ("arn:aws:events:us-east-1:123456789012:event-bus/my-bus/abcdefghijklmnopqrstuvwxy", None),
+        ("arn:aws:events:us-east-1:123456789012:event-busv2/my-bus", None),
+        ("arn:aws:events:us-east-1:123456789012:event-busv2//abcdefghijklmnopqrstuvwxy", None),
+        ("arn:aws:events:us-east-1:123456789012:event-busv2/my-bus/", None),
+        ("arn:aws:events:us-east-1:123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy/extra", None),
         (12345, None),
     ],
 )
@@ -210,12 +221,12 @@ class EventBridgeV2ClientSpanTest(_EventBridgeV2TestBase):
 
     def test_malformed_and_missing_event_bus_arn(self):
         client = self._client()
-        client._make_api_call("DescribeEventBus", {"EventBusArn": "arn:aws:eventsv2:us-east-1:123:bad-resource"})
+        client._make_api_call("DescribeEventBus", {"EventBusArn": "arn:aws:events:us-east-1:123456789012:bad-resource"})
         client._make_api_call("ListEventBuses", {})
 
         spans = self.get_spans()
         assert len(spans) == 2
-        assert spans[0].get_tag(aws.EVENT_BUS_ARN) == "arn:aws:eventsv2:us-east-1:123:bad-resource"
+        assert spans[0].get_tag(aws.EVENT_BUS_ARN) == "arn:aws:events:us-east-1:123456789012:bad-resource"
         assert spans[0].get_tag(aws.EVENT_BUS_NAME) is None
 
         assert spans[1].get_tag(aws.EVENT_BUS_ARN) is None
@@ -608,6 +619,184 @@ class EventBridgeV2InjectionTest(_EventBridgeV2TestBase):
 
         assert params == original
 
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_PROPAGATION_STYLE_INJECT="tracecontext"))
+    def test_put_events_exact_1mib_boundary_multibyte_utf8(self):
+        with mock.patch("time.time", return_value=1700000000):
+            client = self._client()
+            # Measure deterministic carrier size under fixed tracecontext + timestamp + bus ARN.
+            probe_params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Source": "s", "DetailType": "t", "Detail": json.dumps({"pad": ""})}],
+            }
+            client._make_api_call("PutEvents", probe_params)
+            probe_detail = probe_params["Entries"][0]["Detail"]
+            injected_base_detail_size = len(probe_detail.encode("utf-8"))
+
+            def _make_batch(pad_len: int) -> dict:
+                return {
+                    "EventBusArn": _BUS_ARN,
+                    "Entries": [
+                        {
+                            "Source": "src-é",
+                            "DetailType": "evt-🔥",
+                            "Detail": json.dumps({"pad": "a" * pad_len}),
+                            "Resources": ["arn:aws:s3:::bucket-é"],
+                        },
+                        {
+                            # Skipped entry (invalid JSON) with multibyte UTF-8 still counts toward total.
+                            "Source": "skip-é",
+                            "DetailType": "skip-🔥",
+                            "Detail": "not-json-🔥é",
+                            "Resources": ["arn:aws:s3:::res-🔥"],
+                        },
+                    ],
+                }
+
+            def _batch_utf8_size(entries: list[dict]) -> int:
+                total = 0
+                for entry in entries:
+                    total += len(entry["Source"].encode("utf-8"))
+                    total += len(entry["DetailType"].encode("utf-8"))
+                    total += len(entry["Detail"].encode("utf-8"))
+                    for res in entry.get("Resources", []):
+                        total += len(res.encode("utf-8"))
+                return total
+
+            sample = _make_batch(0)
+            fixed_overhead = (
+                len(sample["Entries"][0]["Source"].encode("utf-8"))
+                + len(sample["Entries"][0]["DetailType"].encode("utf-8"))
+                + sum(len(r.encode("utf-8")) for r in sample["Entries"][0]["Resources"])
+                + _batch_utf8_size([sample["Entries"][1]])
+            )
+            pad_for_max_minus_1 = (MAX_EVENTBRIDGEV2_REQUEST_SIZE - 1) - (fixed_overhead + injected_base_detail_size)
+
+            # Exactly 1,048,575 bytes -> injects into Entry 0, leaves skipped Entry 1 intact.
+            at_limit_minus_1 = _make_batch(pad_for_max_minus_1)
+            client._make_api_call("PutEvents", at_limit_minus_1)
+            sent_op, sent_params = self.captured_calls[-1]
+            assert sent_op == "PutEvents"
+            assert _batch_utf8_size(sent_params["Entries"]) == MAX_EVENTBRIDGEV2_REQUEST_SIZE - 1
+            assert "datadog" in json.loads(sent_params["Entries"][0]["Detail"])
+            assert sent_params["Entries"][1]["Detail"] == "not-json-🔥é"
+
+            # Exactly 1,048,576 bytes -> skips injection atomically for the entire batch.
+            at_limit = _make_batch(pad_for_max_minus_1 + 1)
+            original_at_limit = copy.deepcopy(at_limit)
+            client._make_api_call("PutEvents", at_limit)
+            sent_op_over, sent_params_over = self.captured_calls[-1]
+            assert sent_op_over == "PutEvents"
+            assert sent_params_over == original_at_limit
+            assert "datadog" not in json.loads(sent_params_over["Entries"][0]["Detail"])
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_PROPAGATION_STYLE_INJECT="tracecontext"))
+    def test_put_raw_events_exact_1mib_boundary_multibyte_utf8(self):
+        with mock.patch("time.time", return_value=1700000000):
+            client = self._client()
+            # Probe deterministic JSON Data size and Metadata["datadog"] size.
+            probe_json = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [
+                    {
+                        "Data": json.dumps({"pad": ""}).encode("utf-8"),
+                        "SystemMetadata": {"ContentType": "application/json"},
+                    },
+                    {
+                        "Data": b"x",
+                        "SystemMetadata": {"ContentType": "application/octet-stream"},
+                    },
+                ],
+            }
+            client._make_api_call("PutRawEvents", probe_json)
+            injected_base_data_size = len(probe_json["Entries"][0]["Data"])
+            carrier_size = len(probe_json["Entries"][1]["Metadata"]["datadog"].encode("utf-8"))
+
+            def _make_batch(pad_len: int) -> dict:
+                return {
+                    "EventBusArn": _BUS_ARN,
+                    "Entries": [
+                        {
+                            "Data": json.dumps({"pad": "a" * pad_len}).encode("utf-8"),
+                            "SystemMetadata": {"ContentType": "application/json"},
+                            "Metadata": {"meta-é": "val-🔥"},
+                        },
+                        {
+                            "Data": b"\x01\x02\x03",
+                            "SystemMetadata": {"ContentType": "application/octet-stream"},
+                            "Metadata": {"clé-é": "bin-🔥"},
+                        },
+                        {
+                            # Skipped entry (unrecognized ContentType) still counts toward total.
+                            "Data": "raw-🔥é".encode(),
+                            "SystemMetadata": {"ContentType": "text/plain"},
+                            "Metadata": {"skip-é": "v-🔥"},
+                        },
+                    ],
+                }
+
+            def _raw_batch_utf8_size(entries: list[dict]) -> int:
+                total = 0
+                for entry in entries:
+                    total += len(entry["Data"])
+                    for k, v in entry.get("Metadata", {}).items():
+                        total += len(k.encode("utf-8")) + len(v.encode("utf-8"))
+                return total
+
+            sample = _make_batch(0)
+            entry0_meta_size = sum(
+                len(k.encode("utf-8")) + len(v.encode("utf-8")) for k, v in sample["Entries"][0]["Metadata"].items()
+            )
+            entry1_injected_size = _raw_batch_utf8_size([sample["Entries"][1]]) + len(b"datadog") + carrier_size
+            entry2_size = _raw_batch_utf8_size([sample["Entries"][2]])
+            pad_for_max_minus_1 = (MAX_EVENTBRIDGEV2_REQUEST_SIZE - 1) - (
+                injected_base_data_size + entry0_meta_size + entry1_injected_size + entry2_size
+            )
+
+            # Exactly 1,048,575 bytes -> Entry 0 gets Data.datadog, Entry 1 gets Metadata.datadog, Entry 2 untouched.
+            at_limit_minus_1 = _make_batch(pad_for_max_minus_1)
+            client._make_api_call("PutRawEvents", at_limit_minus_1)
+            sent_op, sent_params = self.captured_calls[-1]
+            assert sent_op == "PutRawEvents"
+            assert _raw_batch_utf8_size(sent_params["Entries"]) == MAX_EVENTBRIDGEV2_REQUEST_SIZE - 1
+            assert "datadog" in json.loads(sent_params["Entries"][0]["Data"].decode("utf-8"))
+            assert "datadog" not in sent_params["Entries"][0]["Metadata"]
+            assert "datadog" in sent_params["Entries"][1]["Metadata"]
+            assert sent_params["Entries"][1]["Metadata"]["clé-é"] == "bin-🔥"
+            assert sent_params["Entries"][2]["Data"] == "raw-🔥é".encode()
+            assert "datadog" not in sent_params["Entries"][2]["Metadata"]
+
+            # Exactly 1,048,576 bytes -> skips injection atomically for the entire batch.
+            at_limit = _make_batch(pad_for_max_minus_1 + 1)
+            original_at_limit = copy.deepcopy(at_limit)
+            client._make_api_call("PutRawEvents", at_limit)
+            sent_op_over, sent_params_over = self.captured_calls[-1]
+            assert sent_op_over == "PutRawEvents"
+            assert sent_params_over == original_at_limit
+            assert "datadog" not in json.loads(sent_params_over["Entries"][0]["Data"].decode("utf-8"))
+            assert "datadog" not in sent_params_over["Entries"][1]["Metadata"]
+
+    def test_put_raw_events_deeply_nested_payload_preserves_size_and_sibling_injection(self):
+        client = self._client()
+        deep_payload = b"[" * 2000 + b"0" + b"]" * 2000
+        sibling_payload = json.dumps({"ok": True}).encode("utf-8")
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {"Data": deep_payload, "SystemMetadata": {"ContentType": "application/json"}},
+                {"Data": sibling_payload, "SystemMetadata": {"ContentType": "application/json"}},
+            ],
+        }
+        client._make_api_call("PutRawEvents", params)
+
+        _, sent_params = self.captured_calls[-1]
+        # Deeply nested entry cannot be JSON-parsed (RecursionError) -> Data untouched, falls back to Metadata,
+        # without marking batch size as unknown so normal sibling still gets Data.datadog injected.
+        assert sent_params["Entries"][0]["Data"] == deep_payload
+        assert "datadog" in sent_params["Entries"][0]["Metadata"]
+        sibling_obj = json.loads(sent_params["Entries"][1]["Data"].decode("utf-8"))
+        assert sibling_obj["ok"] is True
+        assert "datadog" in sibling_obj
+
     def test_config_flags_disable_injection(self):
         client = self._client()
         with mock.patch.dict(config.botocore, {"eventbridgev2_inject_datadog_attribute_enabled": False}):
@@ -936,6 +1125,90 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
                     (
                         ["direction:out", "exchange:my-bus", "topic:direct.ce", "type:eventbridge"],
                         len(b'{"type": "direct.ce"}'),
+                    ),
+                ],
+            )
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_DATA_STREAMS_ENABLED="True"))
+    def test_dsm_deeply_nested_put_raw_events_with_injection_enabled(self):
+        processor = data_streams_processor()
+        assert processor is not None
+        with (
+            mock.patch("time.time", return_value=1700000000),
+            mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy,
+        ):
+            client = self._client()
+            deep_payload = b"[" * 2000 + b"0" + b"]" * 2000
+            sibling_payload = json.dumps({"type": "sibling.event", "id": "1"}).encode("utf-8")
+            params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [
+                    {"Data": deep_payload, "SystemMetadata": {"ContentType": "application/json"}},
+                    {"Data": sibling_payload, "SystemMetadata": {"ContentType": "application/json"}},
+                ],
+            }
+            client._make_api_call("PutRawEvents", params)
+
+            _, sent_params = self.captured_calls[-1]
+            assert sent_params["Entries"][0]["Data"] == deep_payload
+            assert PROPAGATION_KEY_BASE_64 in json.loads(sent_params["Entries"][0]["Metadata"]["datadog"])
+            sibling_obj = json.loads(sent_params["Entries"][1]["Data"].decode("utf-8"))
+            assert PROPAGATION_KEY_BASE_64 in json.loads(sibling_obj["datadog"])
+
+            self._assert_checkpoint_calls(
+                spy,
+                [
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(deep_payload),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:sibling.event", "type:eventbridge"],
+                        len(sibling_payload),
+                    ),
+                ],
+            )
+
+    @TracerTestCase.run_in_subprocess(
+        env_overrides=dict(
+            DD_DATA_STREAMS_ENABLED="True",
+            DD_TRACE_EVENTBRIDGEV2_INJECT_DATADOG_ATTRIBUTE_ENABLED="false",
+        )
+    )
+    def test_dsm_deeply_nested_put_raw_events_with_injection_disabled(self):
+        processor = data_streams_processor()
+        assert processor is not None
+        with (
+            mock.patch("time.time", return_value=1700000000),
+            mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy,
+        ):
+            client = self._client()
+            deep_payload = b"[" * 2000 + b"0" + b"]" * 2000
+            sibling_payload = json.dumps({"type": "sibling.disabled", "id": "2"}).encode("utf-8")
+            params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [
+                    {"Data": deep_payload, "SystemMetadata": {"ContentType": "application/json"}},
+                    {"Data": sibling_payload, "SystemMetadata": {"ContentType": "application/json"}},
+                ],
+            }
+            client._make_api_call("PutRawEvents", params)
+
+            _, sent_params = self.captured_calls[-1]
+            assert sent_params["Entries"][0]["Data"] == deep_payload
+            assert "Metadata" not in sent_params["Entries"][0]
+            assert sent_params["Entries"][1]["Data"] == sibling_payload
+
+            self._assert_checkpoint_calls(
+                spy,
+                [
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(deep_payload),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:sibling.disabled", "type:eventbridge"],
+                        len(sibling_payload),
                     ),
                 ],
             )

@@ -205,8 +205,8 @@ def _eventbridgev2_fallback_payload_size_and_topic(operation: str, event_entry: 
                 ce_type = loaded.get("type")
                 if isinstance(ce_type, str) and ce_type:
                     topic = ce_type
-        except (UnicodeDecodeError, ValueError, TypeError):
-            pass
+        except Exception:
+            topic = "unknown"
     return payload_size, topic
 
 

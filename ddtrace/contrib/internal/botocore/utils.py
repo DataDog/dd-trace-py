@@ -112,10 +112,10 @@ def _utf8_str_size(value: Any) -> Optional[int]:
     return None
 
 
-def _inspect_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[dict[str, Any]], str]:
-    """Inspect a PutRawEvents Data value without consuming streams.
+def _read_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[bytes]]:
+    """Read a PutRawEvents Data value and measure its raw byte length without consuming streams.
 
-    Returns (kind, pre_injection_size, size_known, parsed_json_obj, raw_topic).
+    Returns (kind, pre_injection_size, size_known, raw_bytes).
     """
     raw_bytes: Optional[bytes] = None
     kind = "unknown"
@@ -184,13 +184,18 @@ def _inspect_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[dict[st
             pre_size = 0
             size_known = False
 
+    return kind, pre_size, size_known, raw_bytes
+
+
+def _parse_raw_event_json_and_topic(raw_bytes: Optional[bytes]) -> tuple[Optional[dict[str, Any]], str]:
+    """Best-effort UTF-8 JSON object and CloudEvent type extraction from raw bytes."""
     parsed_obj: Optional[dict[str, Any]] = None
     if raw_bytes is not None:
         try:
             loaded = json.loads(raw_bytes.decode("utf-8"))
             if isinstance(loaded, dict):
                 parsed_obj = loaded
-        except (UnicodeDecodeError, ValueError, TypeError):
+        except Exception:
             parsed_obj = None
 
     raw_topic = "unknown"
@@ -199,6 +204,22 @@ def _inspect_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[dict[st
         if isinstance(ce_type, str) and ce_type:
             raw_topic = ce_type
 
+    return parsed_obj, raw_topic
+
+
+def _inspect_raw_event_data(
+    data: Any, *, parse_json: bool = True
+) -> tuple[str, int, bool, Optional[dict[str, Any]], str]:
+    """Inspect a PutRawEvents Data value without consuming streams.
+
+    Byte measurement runs independently of JSON/topic parsing so parser failures
+    (such as RecursionError on deeply nested payloads) preserve the exact byte count.
+    Returns (kind, pre_injection_size, size_known, parsed_json_obj, raw_topic).
+    """
+    kind, pre_size, size_known, raw_bytes = _read_raw_event_data(data)
+    if not parse_json:
+        return kind, pre_size, size_known, None, "unknown"
+    parsed_obj, raw_topic = _parse_raw_event_json_and_topic(raw_bytes)
     return kind, pre_size, size_known, parsed_obj, raw_topic
 
 
@@ -358,8 +379,14 @@ def _update_eventbridgev2_put_raw_events(ctx: ExecutionContext, params: dict[str
             size_unknown = True
             continue
 
+        system_metadata = entry.get("SystemMetadata")
+        content_type = system_metadata.get("ContentType") if isinstance(system_metadata, dict) else None
+        need_json = content_type == "application/json" or config._data_streams_enabled
+
         try:
-            kind, pre_size, data_size_known, parsed_obj, raw_topic = _inspect_raw_event_data(entry.get("Data"))
+            kind, pre_size, data_size_known, parsed_obj, raw_topic = _inspect_raw_event_data(
+                entry.get("Data"), parse_json=need_json
+            )
         except Exception:
             log.debug("Unable to inspect EventBridgeV2 PutRawEvents Data", exc_info=True)
             kind, pre_size, data_size_known, parsed_obj, raw_topic = "unknown", 0, False, None, "unknown"
@@ -370,9 +397,6 @@ def _update_eventbridgev2_put_raw_events(ctx: ExecutionContext, params: dict[str
         candidate_metadata: Any = entry.get("Metadata")
 
         try:
-            system_metadata = entry.get("SystemMetadata")
-            content_type = system_metadata.get("ContentType") if isinstance(system_metadata, dict) else None
-
             if content_type == "application/json":
                 if parsed_obj is not None and ("datadog" not in parsed_obj or isinstance(parsed_obj["datadog"], str)):
                     updated_obj = dict(parsed_obj)
