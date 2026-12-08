@@ -9,16 +9,23 @@ from threading import Event
 from threading import Thread
 
 
+# The Linux ephemeral port range starts here; every base port used by the tests is below it.
+EPHEMERAL_PORT_START = 32768
+
+
 def worker_port(base):
     """
     Return ``base`` shifted by the pytest-xdist worker number, so that concurrent workers never bind the same port.
 
-    The offset is 0 without xdist, and a base of 0 (any free port) is left alone. It reads the environment, which
-    subprocess tests inherit, so a test and the subprocess it spawns agree on the port. Tests pass the base port to
-    the capture helpers below, which shift it.
+    The offset is 0 without xdist. A base of 0 (any free port) and ports from the ephemeral range, such as the one a
+    server bound to port 0 reports, are left alone, so a port read back from a server can be passed in again. It reads
+    the environment, which subprocess tests inherit, so a test and the subprocess it spawns agree on the port. Tests
+    pass the base port to the capture helpers below, which shift it.
     """
     digits = "".join(c for c in os.environ.get("PYTEST_XDIST_WORKER", "") if c.isdigit())
-    return base + 100 * int(digits) if base and digits else base
+    if not base or base >= EPHEMERAL_PORT_START or not digits:
+        return base
+    return base + 100 * int(digits)
 
 
 def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port=4317):
