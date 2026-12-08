@@ -192,12 +192,13 @@ StackRenderer::render_frame(Frame& frame)
             return;
         }
         name_id = *maybe_interned_name_id;
-        string_id_cache.insert({ frame.name, name_id });
+        string_id_cache.insert({ frame.name, CachedString{ name_id, LeafFrameCategory::Unclassified } });
     } else {
-        name_id = maybe_name_id->second;
+        name_id = maybe_name_id->second.id;
     }
 
     string_id filename_id;
+    LeafFrameCategory filename_category = LeafFrameCategory::Unclassified;
     auto maybe_filename_id = string_id_cache.find(frame.filename);
     if (maybe_filename_id == string_id_cache.end()) {
         std::string_view filename_str;
@@ -214,9 +215,21 @@ StackRenderer::render_frame(Frame& frame)
             return;
         }
         filename_id = *maybe_interned_filename_id;
-        string_id_cache.insert({ frame.filename, filename_id });
+        filename_category = classify_leaf_filename(filename_str);
+        string_id_cache.insert({ frame.filename, CachedString{ filename_id, filename_category } });
     } else {
-        filename_id = maybe_filename_id->second;
+        filename_id = maybe_filename_id->second.id;
+        filename_category = maybe_filename_id->second.category;
+        // Edge case: if this StringTable::Key was previously inserted as a function name
+        // before being seen as a filename, classify it lazily once.
+        if (filename_category == LeafFrameCategory::Unclassified && sample->needs_leaf_classification()) {
+            std::string_view filename_str = missing_filename;
+            if (auto maybe_filename_str = string_table.lookup(frame.filename)) {
+                filename_str = maybe_filename_str->get();
+            }
+            filename_category = classify_leaf_filename(filename_str);
+            maybe_filename_id->second.category = filename_category;
+        }
     }
 
     function_id function_id;
@@ -233,7 +246,7 @@ StackRenderer::render_frame(Frame& frame)
         function_id = maybe_function_id->second;
     }
 
-    sample->push_frame(function_id, 0, line);
+    sample->push_frame(function_id, 0, line, filename_category);
 }
 
 void
@@ -302,7 +315,7 @@ StackRenderer::render_native_frame(const std::string& name, const std::string& m
         fid = cached->second;
     }
 
-    sample->push_frame(fid, 1, 0);
+    sample->push_frame(fid, 1, 0, LeafFrameCategory::NonSdk);
 }
 
 void
@@ -371,7 +384,7 @@ Datadog::StackRenderer::postfork_child()
     // have been mid-rehash on either cache when fork was called.
     // Traversing the buckets to free nodes would crash if they were left
     // in an inconsistent state.
-    new (&string_id_cache) std::unordered_map<StringTable::Key, string_id>();
+    new (&string_id_cache) std::unordered_map<StringTable::Key, CachedString>();
     new (&function_id_cache)
       std::unordered_map<internal::PtrPair, function_id, internal::PtrPairHash, internal::PtrPairEq>();
 

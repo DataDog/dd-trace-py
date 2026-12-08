@@ -82,11 +82,19 @@ class StackRenderer
     SampleHandle sample;
     ThreadState thread_state = {};
 
+    struct CachedString
+    {
+        string_id id;
+        LeafFrameCategory category;
+    };
+
     // Caches for interned strings and function IDs. These are used to avoid
     // re-interning the same strings and function IDs multiple times (even though libdatadog
     // deduplicates entries, keeping track of which items have been interned is faster than
     // trying to re-intern them).
-    std::unordered_map<StringTable::Key, string_id> string_id_cache;
+    // For filename keys, CachedString::category caches the leaf-frame classification result
+    // so hot-path rendering avoids re-scanning filenames on cache hit.
+    std::unordered_map<StringTable::Key, CachedString> string_id_cache;
     std::unordered_map<internal::PtrPair, function_id, internal::PtrPairHash, internal::PtrPairEq> function_id_cache;
 
     void push_thread_context();

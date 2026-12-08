@@ -185,7 +185,10 @@ Datadog::Profile::val()
 }
 
 bool
-Datadog::Profile::collect(const ddog_prof_Sample2& sample, int64_t endtime_ns)
+Datadog::Profile::collect(const ddog_prof_Sample2& sample,
+                          int64_t endtime_ns,
+                          LeafFrameCategory leaf_category,
+                          size_t cpu_time_ns)
 {
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     const std::lock_guard<std::mutex> lock(profile_mtx);
@@ -196,6 +199,9 @@ Datadog::Profile::collect(const ddog_prof_Sample2& sample, int64_t endtime_ns)
             std::cerr << res.err << std::endl;
         }
         return false;
+    }
+    if (leaf_category != LeafFrameCategory::Unclassified) {
+        cur_profiler_stats.record_leaf_sample(leaf_category, cpu_time_ns);
     }
     return true;
 }

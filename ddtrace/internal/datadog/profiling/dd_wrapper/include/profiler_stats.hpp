@@ -1,5 +1,7 @@
 #pragma once
 
+#include "leaf_frame_classifier.hpp"
+
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -84,6 +86,23 @@ class ProfilerStats
     // Total CPU time (in microseconds) spent by the sampler thread capturing samples
     size_t sample_capture_cpu_time_us = 0;
 
+    // Leaf-frame self-time SDK attribution counters for CPU/wall samples.
+    // Only the innermost (leaf, index 0) frame filename is classified so wrapper
+    // frames higher in the call stack never inflate SDK attribution.
+    size_t sdk_profiling_samples = 0;
+    size_t sdk_tracing_samples = 0;
+    size_t sdk_appsec_samples = 0;
+    size_t sdk_other_samples = 0;
+    size_t total_classified_samples = 0;
+
+    // CPU-time weighted leaf-frame attribution sums (in nanoseconds), accumulated
+    // from each classified sample's CPU time value when present.
+    size_t sdk_profiling_cpu_time_ns = 0;
+    size_t sdk_tracing_cpu_time_ns = 0;
+    size_t sdk_appsec_cpu_time_ns = 0;
+    size_t sdk_other_cpu_time_ns = 0;
+    size_t total_classified_cpu_time_ns = 0;
+
   public:
     ProfilerStats() = default;
     ~ProfilerStats() = default;
@@ -160,6 +179,20 @@ class ProfilerStats
 
     void add_sample_capture_cpu_time_us(size_t cpu_time_us);
     size_t get_sample_capture_cpu_time_us() const;
+
+    void record_leaf_sample(LeafFrameCategory category, size_t cpu_time_ns = 0);
+
+    size_t get_sdk_profiling_samples() const;
+    size_t get_sdk_tracing_samples() const;
+    size_t get_sdk_appsec_samples() const;
+    size_t get_sdk_other_samples() const;
+    size_t get_total_classified_samples() const;
+
+    size_t get_sdk_profiling_cpu_time_ns() const;
+    size_t get_sdk_tracing_cpu_time_ns() const;
+    size_t get_sdk_appsec_cpu_time_ns() const;
+    size_t get_sdk_other_cpu_time_ns() const;
+    size_t get_total_classified_cpu_time_ns() const;
 
     // Returns a JSON string containing relevant Profiler Stats to be included
     // in the libdatadog payload.
