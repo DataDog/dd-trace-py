@@ -225,6 +225,9 @@ Datadog::UploaderBuilder::build()
         // Try to encode the Profile (which will also reset it)
         encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);
         if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
+            // The profile is dropped. Count it, with the earlier failures that the swapped-out stats
+            // were holding, in the stats of the next profile so that its upload reports them.
+            borrowed.stats().add_serialize_failed_count(stats.get_serialize_failed_count() + 1);
             auto err = encoded.err;
             std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
             ddog_Error_drop(&err);

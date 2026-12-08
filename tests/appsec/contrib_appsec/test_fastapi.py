@@ -146,6 +146,52 @@ class Test_FastAPI(_Test_FastAPI_Base, utils.Contrib_TestClass_For_Threats):
         path = re.sub(r"\{[a-z_]+:str\}", "abczx", path)
         return path
 
+    @pytest.mark.parametrize("use_gzip", [False, True], ids=["identity", "gzip"])
+    @pytest.mark.parametrize("path", ["/asm/?priority=keep", "/stream_json/?priority=keep"], ids=["json", "stream"])
+    def test_api_security_response_body_multipart(self, interface, request, get_entry_span_tag, path, use_gzip):
+        """The response body schema is collected from bodies sent in several ASGI messages."""
+        import base64
+        import gzip
+        import json
+
+        from fastapi.responses import StreamingResponse
+        from fastapi.testclient import TestClient
+        from starlette.middleware.gzip import GZipMiddleware
+
+        from ddtrace.appsec._api_security.api_manager import APIManager
+        import ddtrace.constants
+        from tests.utils import override_global_config
+
+        with override_global_config(
+            dict(_asm_enabled=True, _api_security_enabled=True, _api_security_sample_delay=0.0)
+        ):
+            assert APIManager._instance, "APIManager instance should be initialized"
+            APIManager._instance._hashtable.clear()
+            self.update_tracer(interface)
+            application = request.node.callspec.params["interface"]()
+
+            @application.get("/stream_json/")
+            async def stream_json():
+                interface.tracer.current_span().set_tag(ddtrace.constants.MANUAL_KEEP_KEY)
+
+                async def chunks():
+                    yield b'{"method": "GET", '
+                    yield b'"email": "john@example.com"}'
+
+                return StreamingResponse(chunks(), media_type="application/json")
+
+            if use_gzip:
+                application.add_middleware(GZipMiddleware, minimum_size=1)
+            response = TestClient(application, base_url="http://localhost:%d" % self.SERVER_PORT).get(
+                path, headers={"Accept-Encoding": "gzip" if use_gzip else "identity"}
+            )
+            assert response.status_code == 200
+            assert response.headers.get("content-encoding") == ("gzip" if use_gzip else None)
+            value = get_entry_span_tag("_dd.appsec.s.res.body")
+            assert value, "response body schema missing"
+            schema = json.loads(gzip.decompress(base64.b64decode(value)).decode())
+            assert "method" in schema[0], f"unexpected response body schema {schema}"
+
 
 class Test_FastAPI_RC(_Test_FastAPI_Base, utils.Contrib_TestClass_For_Threats_RC):
     pass
