@@ -76,6 +76,7 @@ Datadog::ProfilerStats::reset_state()
     (void)take_pending_intern_failed_count();
     heap_tracker_size = std::nullopt;
     heap_tracker_cap_drops = std::nullopt;
+    heap_tracker_failed_drops = std::nullopt;
     asyncio_initialized = std::nullopt;
     asyncio_loop_tracked = std::nullopt;
     asyncio_runtime_offsets_discovered = std::nullopt;
@@ -86,6 +87,7 @@ Datadog::ProfilerStats::reset_state()
     greenlet_count = std::nullopt;
     sample_capture_cpu_time_us = 0;
     // fast_copy_memory_* static fields are intentionally not reset (see setters).
+    // serialize_failed_count is not reset either: it counts earlier profiles, not this one.
 }
 
 void
@@ -199,6 +201,24 @@ Datadog::ProfilerStats::add_pending_intern_failed_count()
 }
 
 void
+Datadog::ProfilerStats::add_serialize_failed_count(size_t count)
+{
+    serialize_failed_count += count;
+}
+
+size_t
+Datadog::ProfilerStats::get_serialize_failed_count() const
+{
+    return serialize_failed_count;
+}
+
+void
+Datadog::ProfilerStats::clear_serialize_failed_count()
+{
+    serialize_failed_count = 0;
+}
+
+void
 Datadog::ProfilerStats::set_sampling_interval_us(size_t interval_us)
 {
     sampling_interval_us = interval_us;
@@ -244,6 +264,18 @@ std::optional<size_t>
 Datadog::ProfilerStats::get_heap_tracker_cap_drops() const
 {
     return heap_tracker_cap_drops;
+}
+
+void
+Datadog::ProfilerStats::set_heap_tracker_failed_drops(size_t count)
+{
+    heap_tracker_failed_drops = count;
+}
+
+std::optional<size_t>
+Datadog::ProfilerStats::get_heap_tracker_failed_drops() const
+{
+    return heap_tracker_failed_drops;
 }
 
 void
@@ -400,6 +432,13 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
         internal_metadata_json += ",";
     }
 
+    auto maybe_heap_failed_drops = get_heap_tracker_failed_drops();
+    if (maybe_heap_failed_drops) {
+        internal_metadata_json += R"("heap_tracker_failed_drops": )";
+        append_to_string(internal_metadata_json, *maybe_heap_failed_drops);
+        internal_metadata_json += ",";
+    }
+
     append_optional_bool(internal_metadata_json, "asyncio_initialized", asyncio_initialized);
     append_optional_bool(internal_metadata_json, "asyncio_loop_tracked", asyncio_loop_tracked);
     append_optional_bool(
@@ -446,6 +485,10 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
 
     internal_metadata_json += R"("intern_failed_count": )";
     append_to_string(internal_metadata_json, intern_failed_count);
+    internal_metadata_json += ",";
+
+    internal_metadata_json += R"("serialize_failed_count": )";
+    append_to_string(internal_metadata_json, serialize_failed_count);
     internal_metadata_json += ",";
 
     internal_metadata_json += R"("sample_capture_cpu_time_us": )";
