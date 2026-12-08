@@ -181,6 +181,86 @@ def test_only_confirmed_unsupported_info_is_throttled(status, expected_probes):
     assert request_info.call_count == expected_probes
 
 
+class _Cancelled(BaseException):
+    """Stands in for gevent.Timeout or KeyboardInterrupt interrupting the probe."""
+
+
+def test_cancelled_probe_does_not_stick_discovery():
+    with (
+        patch(
+            "ddtrace.internal.agent.info", side_effect=[_Cancelled(), {"endpoints": [AI_GUARD.AGENT_PROXY_ENDPOINT]}]
+        ) as mock_info,
+        patch.object(agent_config, "trace_agent_url", "http://agent:8126"),
+    ):
+        with pytest.raises(_Cancelled):
+            _agent_route.resolve()
+        assert _agent_route._pending is None
+        assert _agent_route.resolve() == ("http://agent:8126", "")
+
+    assert mock_info.call_count == 2
+
+
+@pytest.mark.subprocess()
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork")
+def test_fork_during_a_probe_starts_the_child_over():
+    import os
+    import signal
+    import threading
+    import time
+    from unittest.mock import patch
+    import warnings
+
+    from ddtrace.aiguard._api_client import _agent_route
+    from ddtrace.aiguard._constants import AI_GUARD
+    from ddtrace.internal.settings._agent import config as agent_config
+    from ddtrace.internal.threads import original_Event
+
+    entered = original_Event()
+    release = original_Event()
+
+    def blocked_info(*, raise_on_404):
+        entered.set()
+        assert release.wait(5), "probe was not released"
+        return {"endpoints": []}
+
+    with patch("ddtrace.internal.agent.info", side_effect=blocked_info):
+        # An application thread, as in production: ddtrace joins its own threads before forking.
+        prober = threading.Thread(target=_agent_route.resolve, name="test.aiguard.prober")
+        prober.start()
+        assert entered.wait(5), "discovery did not start"
+        pending = _agent_route._pending
+        assert pending is not None
+
+        # Fork while the pending Event's internal lock is held, as when another thread is inside
+        # set() or wait(): signaling that inherited Event in the child would never return.
+        pending._cond.acquire()
+        try:
+            # Python 3.12+ warns about forking while threads are running.
+            with warnings.catch_warnings(record=True):
+                pid = os.fork()
+            if pid == 0:
+                with (
+                    patch("ddtrace.internal.agent.info", return_value={"endpoints": [AI_GUARD.AGENT_PROXY_ENDPOINT]}),
+                    patch.object(agent_config, "trace_agent_url", "http://agent:8126"),
+                ):
+                    ok = _agent_route._pending is None and _agent_route.resolve()[0] == "http://agent:8126"
+                os._exit(0 if ok else 1)
+        finally:
+            pending._cond.release()
+
+        release.set()
+        prober.join(5)
+
+    deadline = time.monotonic() + 10
+    while (waited := os.waitpid(pid, os.WNOHANG))[0] == 0 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if waited[0] == 0:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        raise AssertionError("the forked child hung in the after-fork hook")
+    assert os.waitstatus_to_exitcode(waited[1]) == 0
+
+
 @pytest.mark.subprocess()
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="requires os.fork")
 def test_child_rechecks_route_instead_of_inheriting_absence():
