@@ -109,17 +109,17 @@ include:
   # Flask RealWorld macrobenchmarks on Speedlab (manual trial; runs next to the
   # existing benchmark jobs). `ref` and `speedlab_ref` must name the same Speedlab ref.
   - project: 'DataDog/apm-reliability/speedlab'
-    ref: 'fayssal/sdk-ci-dd-trace-py'
+    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
     file: '.gitlab/ci-sdk-python-flask-realworld.yml'
     inputs:
       stage: benchmarks
-      speedlab_ref: 'fayssal/sdk-ci-dd-trace-py'
+      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
   - project: 'DataDog/apm-reliability/speedlab'
-    ref: 'fayssal/sdk-ci-dd-trace-py'
+    ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
     file: '.gitlab/ci-sdk-python-flask-realworld-matrix.yml'
     inputs:
       stage: benchmarks
-      speedlab_ref: 'fayssal/sdk-ci-dd-trace-py'
+      speedlab_ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
 
 "pipeline variables":
   stage: .pre
