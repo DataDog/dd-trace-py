@@ -1,3 +1,5 @@
+import os
+import time as _time
 from time import monotonic
 import typing
 
@@ -5,6 +7,138 @@ from ddtrace.internal import forksafe
 from ddtrace.internal import service
 from ddtrace.internal.native._threads import PERIODIC_STOP
 from ddtrace.internal.threads import PeriodicThread
+
+
+_HAS_THREAD_TIME_NS = hasattr(_time, "thread_time_ns")
+
+
+def _get_thread_time_ns() -> int:
+    if _HAS_THREAD_TIME_NS:
+        return _time.thread_time_ns()
+    return _time.monotonic_ns()
+
+
+# Bounded, low-cardinality component tags for PeriodicService self-accounting.
+# Unrecognized subclasses always map to "other" so metric cardinality stays bounded.
+KNOWN_COMPONENTS: frozenset[str] = frozenset(
+    {
+        "trace_writer",
+        "telemetry_writer",
+        "stats_writer",
+        "runtime_metrics",
+        "remote_config",
+        "profiler_scheduler",
+        "datastreams",
+        "llmobs_writer",
+        "debugger_uploader",
+        "feature_flags",
+        "other",
+    }
+)
+
+_MODULE_PREFIX_COMPONENTS: tuple[tuple[str, str], ...] = (
+    ("ddtrace.internal.writer", "trace_writer"),
+    ("ddtrace.internal.telemetry", "telemetry_writer"),
+    ("ddtrace.internal.stats", "stats_writer"),
+    ("ddtrace.internal.runtime", "runtime_metrics"),
+    ("ddtrace.internal.remoteconfig", "remote_config"),
+    ("ddtrace.profiling", "profiler_scheduler"),
+    ("ddtrace.internal.datastreams", "datastreams"),
+    ("ddtrace.llmobs", "llmobs_writer"),
+    ("ddtrace.debugging", "debugger_uploader"),
+    ("ddtrace.internal.openfeature", "feature_flags"),
+)
+
+
+def resolve_component_tag(service_cls: type) -> str:
+    """Map a PeriodicService subclass to a bounded, low-cardinality component tag."""
+    explicit = getattr(service_cls, "_telemetry_component", None)
+    if isinstance(explicit, str) and explicit in KNOWN_COMPONENTS:
+        return explicit
+
+    module = getattr(service_cls, "__module__", "") or ""
+    for prefix, component in _MODULE_PREFIX_COMPONENTS:
+        if module == prefix or module.startswith(prefix + "."):
+            return component
+
+    return "other"
+
+
+# Per-component accumulated accounting: component -> [cpu_time_ns, wall_time_ns, tick_count].
+_bg_accounting_lock = forksafe.Lock()
+_bg_counters: dict[str, list[int]] = {}
+_last_process_time_ns: int = _time.process_time_ns()
+_accounting_pid: int = os.getpid()
+
+
+@forksafe.register
+def _reset_after_fork() -> None:
+    """Clear inherited parent background counters and reset process CPU baseline in child."""
+    global _last_process_time_ns, _accounting_pid
+    with _bg_accounting_lock:
+        _bg_counters.clear()
+        _last_process_time_ns = _time.process_time_ns()
+        _accounting_pid = os.getpid()
+
+
+def _record_background_tick(component: str, cpu_ns: int, wall_ns: int) -> None:
+    global _last_process_time_ns, _accounting_pid
+    if cpu_ns < 0:
+        cpu_ns = 0
+    if wall_ns < 0:
+        wall_ns = 0
+    pid = os.getpid()
+    with _bg_accounting_lock:
+        if pid != _accounting_pid:
+            _bg_counters.clear()
+            _last_process_time_ns = _time.process_time_ns()
+            _accounting_pid = pid
+        entry = _bg_counters.get(component)
+        if entry is None:
+            _bg_counters[component] = [cpu_ns, wall_ns, 1]
+        else:
+            entry[0] += cpu_ns
+            entry[1] += wall_ns
+            entry[2] += 1
+
+
+def drain_background_accounting() -> tuple[dict[str, tuple[int, int, int]], typing.Optional[float]]:
+    """Drain and reset accumulated per-component background counters.
+
+    Returns (counters, cpu_pct) where counters maps component tag to
+    (cpu_time_ns, wall_time_ns, tick_count), and cpu_pct is
+    total_bg_cpu_ns / delta_process_cpu_ns * 100.0 clamped to [0.0, 100.0],
+    or None if no ticks occurred, delta_process_cpu_ns <= 0, or a fork occurred.
+    """
+    global _last_process_time_ns, _accounting_pid
+    pid = os.getpid()
+    with _bg_accounting_lock:
+        now_process_ns = _time.process_time_ns()
+        if pid != _accounting_pid:
+            _bg_counters.clear()
+            _last_process_time_ns = now_process_ns
+            _accounting_pid = pid
+            return {}, None
+
+        delta_process_ns = now_process_ns - _last_process_time_ns
+        _last_process_time_ns = now_process_ns
+
+        if not _bg_counters:
+            return {}, None
+
+        snapshot = {comp: (vals[0], vals[1], vals[2]) for comp, vals in _bg_counters.items()}
+        _bg_counters.clear()
+
+    if delta_process_ns <= 0:
+        return snapshot, None
+
+    total_bg_cpu_ns = sum(vals[0] for vals in snapshot.values())
+    cpu_pct = (total_bg_cpu_ns / delta_process_ns) * 100.0
+    if cpu_pct < 0.0:
+        cpu_pct = 0.0
+    elif cpu_pct > 100.0:
+        cpu_pct = 100.0
+    return snapshot, cpu_pct
 
 
 class PeriodicService(service.Service):
@@ -19,6 +153,7 @@ class PeriodicService(service.Service):
         self._worker: typing.Optional[PeriodicThread] = None
         self._no_wait_at_start = no_wait_at_start
         self._autorestart = autorestart
+        self._component_tag: str = resolve_component_tag(type(self))
 
     @property
     def interval(self) -> float:
@@ -31,11 +166,24 @@ class PeriodicService(service.Service):
         if self._worker:
             self._worker.interval = value
 
+    def _run_periodic(self) -> typing.Any:
+        t0_cpu = _get_thread_time_ns()
+        t0_wall = _time.monotonic_ns()
+        try:
+            return self.periodic()
+        finally:
+            _record_background_tick(
+                self._component_tag,
+                _get_thread_time_ns() - t0_cpu,
+                _time.monotonic_ns() - t0_wall,
+            )
+
     def _start_service(self, *args: typing.Any, **kwargs: typing.Any) -> None:
         """Start the periodic service."""
+        self._component_tag = resolve_component_tag(type(self))
         self._worker = PeriodicThread(
             self.interval,
-            target=self.periodic,
+            target=self._run_periodic,
             name="%s:%s" % (self.__class__.__module__, self.__class__.__name__),
             on_shutdown=self.on_shutdown,
             no_wait_at_start=self._no_wait_at_start,
