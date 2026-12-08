@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where removing remote trace sampling rules logs
+    ``Failed to apply all sampling rules`` when no local sampling rules are configured.
