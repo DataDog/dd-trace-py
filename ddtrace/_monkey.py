@@ -1,6 +1,7 @@
 from collections.abc import Callable
 import importlib
 from pathlib import Path
+from time import perf_counter_ns
 from types import ModuleType
 from typing import Any
 from typing import Union
@@ -359,6 +360,7 @@ def patch_all(**patch_modules: bool) -> None:
 
 
 def _patch_all(**patch_modules: bool) -> None:
+    start_ns = perf_counter_ns()
     modules = PATCH_MODULES.copy()
 
     # The enabled setting can be overridden by environment variables
@@ -376,6 +378,12 @@ def _patch_all(**patch_modules: bool) -> None:
     modules.update(patch_modules)
 
     patch(raise_errors=False, **modules)
+    telemetry.telemetry_writer.add_distribution_metric(
+        TELEMETRY_NAMESPACE.GENERAL,
+        "init_time",
+        (perf_counter_ns() - start_ns) / 1_000_000,
+        (("component", "patch_all"),),
+    )
 
 
 def patch(raise_errors: bool = True, **patch_modules: Union[list[str], bool]) -> None:

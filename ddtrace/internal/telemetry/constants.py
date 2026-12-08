@@ -12,6 +12,7 @@ class TELEMETRY_NAMESPACE(Enum):
     # hashing super fast.
     __hash__ = object.__hash__
 
+    GENERAL = "general"
     TRACERS = "tracers"
     APPSEC = "appsec"
     IAST = "iast"

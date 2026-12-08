@@ -1,5 +1,8 @@
 import sys
+from time import perf_counter_ns
 
+
+_import_start_ns = perf_counter_ns()
 
 LOADED_MODULES = frozenset(sys.modules.keys())
 
@@ -64,3 +67,11 @@ def check_supported_python_version():
 
 
 check_supported_python_version()
+
+ddtrace.internal.telemetry.telemetry_writer.add_distribution_metric(
+    ddtrace.internal.telemetry.TELEMETRY_NAMESPACE.GENERAL,
+    "init_time",
+    (perf_counter_ns() - _import_start_ns) / 1_000_000,
+    (("component", "import"),),
+)
+del _import_start_ns
