@@ -4402,7 +4402,7 @@
       {
         "implementation": "A",
         "type": "boolean",
-        "default": "true"
+        "default": "True"
       }
     ],
     "DD_TRACE_EXPERIMENTAL_FEATURES_ENABLED": [
