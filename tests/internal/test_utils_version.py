@@ -2,8 +2,10 @@ import re
 
 import pytest
 
+from ddtrace.internal.utils.semver import pep440_to_semver
 from ddtrace.internal.utils.version import _pep440_to_semver
 from ddtrace.internal.utils.version import parse_version
+from ddtrace.version import __version__
 
 
 def _assert_and_get_version_agent_format(version_agent_format):
@@ -56,7 +58,26 @@ def test_default_version_agent_format():
         ("2.0.0.dev", "2.0.0-dev"),
     ],
 )
-def test_version_agent_format(version_str: str, expected: tuple[int, int, int]) -> None:
+def test_version_agent_format(version_str: str, expected: str) -> None:
     version_agent_format = _pep440_to_semver(version_str)
     assert version_agent_format == expected
     _assert_and_get_version_agent_format(version_agent_format)
+
+
+@pytest.mark.parametrize(
+    "version_str, expected",
+    [
+        ("1.7.1", "1.7.1"),
+        ("1.7.1rc2", "1.7.1-rc2"),
+        ("1.7.1rc2.dev3", "1.7.1-rc2.dev3"),
+        ("1.7.1.dev3+gf258c7d9", "1.7.1-dev3+gf258c7d9"),
+    ],
+)
+def test_pep440_to_semver(version_str: str, expected: str) -> None:
+    """The rc/dev pre-release formatting the telemetry inputs used to duplicate, local versions included."""
+    assert pep440_to_semver(version_str) == expected
+
+
+def test_pep440_to_semver_formats_the_shipped_version() -> None:
+    """The shipped version formats as valid SemVer, like every version the Agent is sent."""
+    _assert_and_get_version_agent_format(pep440_to_semver(__version__))
