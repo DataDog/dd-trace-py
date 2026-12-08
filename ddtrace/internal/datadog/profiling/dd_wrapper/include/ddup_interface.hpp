@@ -15,6 +15,28 @@ enum class UploadResult : std::uint8_t
     ExportRejected,  // the endpoint answered with a non-2xx HTTP status
 };
 
+// The telemetry `reason` tag for a dropped profile, or nullptr if the upload did not fail.
+// The tag values are a fixed small set, deliberately not the enum names. There is no default,
+// so that -Wswitch flags a new enumerator that has not been mapped.
+constexpr const char*
+upload_failure_reason(UploadResult result)
+{
+    switch (result) {
+        case UploadResult::Ok:
+        case UploadResult::NotStarted:
+            return nullptr;
+        case UploadResult::BuildFailed:
+            return "build";
+        case UploadResult::SerializeFailed:
+            return "serialize";
+        case UploadResult::ExportFailed:
+            return "export";
+        case UploadResult::ExportRejected:
+            return "rejected";
+    }
+    return nullptr;
+}
+
 #ifdef __cplusplus
 extern "C"
 {

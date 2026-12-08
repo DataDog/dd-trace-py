@@ -3,15 +3,22 @@
 #include "constants.hpp"
 #include "uploader.hpp"
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <variant>
 
 namespace Datadog {
 
-// Returned by UploaderBuilder::build when the profile could not be serialized, and so was dropped.
-struct SerializeError
+// Returned by UploaderBuilder::build when no upload can be made.
+struct UploaderBuildError
 {
+    enum class Kind : std::uint8_t
+    {
+        Config,    // the exporter couldn't be created (bad tag, Exporter_new error, ...)
+        Serialize, // the profile couldn't be serialized and was dropped
+    };
+    Kind kind;
     std::string message;
 };
 
@@ -37,7 +44,7 @@ class UploaderBuilder
     static void set_output_filename(std::string_view _output_filename);
     static void set_max_timeout_ms(uint64_t _max_timeout_ms);
 
-    static std::variant<Uploader, std::string, SerializeError> build();
+    static std::variant<Uploader, UploaderBuildError> build();
 };
 
 } // namespace Datadog

@@ -72,16 +72,13 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // be modified. It gets cleared and released as soon as serialization is complete (or has failed).
     auto uploader_or_err = Datadog::UploaderBuilder::build();
 
-    if (!std::holds_alternative<Datadog::Uploader>(uploader_or_err)) {
-        const auto* serialize_error = std::get_if<Datadog::SerializeError>(&uploader_or_err);
+    if (const auto* build_error = std::get_if<Datadog::UploaderBuildError>(&uploader_or_err)) {
         if (!already_warned) {
             already_warned = true;
-            std::cerr << "Failed to create uploader: "
-                      << (serialize_error != nullptr ? serialize_error->message
-                                                     : std::get<std::string>(uploader_or_err))
-                      << std::endl;
+            std::cerr << "Failed to create uploader: " << build_error->message << std::endl;
         }
-        return serialize_error != nullptr ? UploadResult::SerializeFailed : UploadResult::BuildFailed;
+        return build_error->kind == Datadog::UploaderBuildError::Kind::Serialize ? UploadResult::SerializeFailed
+                                                                                 : UploadResult::BuildFailed;
     }
 
     // Get the reference to the uploader

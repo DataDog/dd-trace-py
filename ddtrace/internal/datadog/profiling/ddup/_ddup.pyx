@@ -145,6 +145,7 @@ cdef extern from "ddup_interface.hpp":
     void ddup_profile_set_endpoints(unordered_map[int64_t, string_view] span_ids_to_endpoints)
     void ddup_profile_add_endpoint_counts(unordered_map[string_view, int64_t] trace_endpoints_to_counts)
     UploadResult ddup_upload() nogil
+    const char* upload_failure_reason(UploadResult result)
     bint ddup_reset() nogil
 
 
@@ -466,19 +467,6 @@ def _get_endpoint(tracer: Tracer) -> str:
     return endpoint
 
 
-cdef object _upload_failure_reason(UploadResult result):
-    # Keep the set of reasons small and fixed: it is the value of a telemetry metric tag.
-    if result == UploadResult_BuildFailed:
-        return "build"
-    if result == UploadResult_SerializeFailed:
-        return "serialize"
-    if result == UploadResult_ExportFailed:
-        return "export"
-    if result == UploadResult_ExportRejected:
-        return "rejected"
-    return None
-
-
 def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None) -> None:
     global _code_provenance_set
 
@@ -507,9 +495,11 @@ def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Op
     cdef UploadResult result
     with nogil:
         result = ddup_upload()
-    reason = _upload_failure_reason(result)
-    if reason is not None:
-        telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.PROFILER, "upload_failed", 1, (("reason", reason),))
+    cdef const char* reason = upload_failure_reason(result)
+    if reason != NULL:
+        telemetry_writer.add_count_metric(
+            TELEMETRY_NAMESPACE.PROFILER, "upload_failed", 1, (("reason", reason.decode()),)
+        )
 
 
 def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:
