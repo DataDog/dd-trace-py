@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -1356,24 +1355,55 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
         _memalloc.stop()
 
 
-@pytest.mark.subprocess(err=None)
-def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
+@pytest.mark.subprocess(err=None, timeout=30)
+def test_memalloc_survives_tracemalloc_reinstalling_stopped_hooks() -> None:
     import os
+    import resource
+    import tracemalloc
+
+    from ddtrace.profiling.collector import _memalloc
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the child crashes
+    _memalloc.start(32, 512, True)
+    tracemalloc.start()
+    _memalloc.stop()
+    tracemalloc.stop()  # reinstalls the memalloc hooks it saved
+    try:
+        bytes(1000)
+        bytearray(1000)  # MEM domain on 3.13 and 3.14
+        [None] * 1000  # MEM domain on 3.12 and 3.15+
+    except MemoryError:
+        # If nothing can allocate, write a constant and fail without running more Python.
+        os.write(1, b"allocating after tracemalloc.stop() raised MemoryError\n")
+        os._exit(1)
+
+    # Restarting must not save the reinstalled hooks as the allocator to forward to.
+    _memalloc.start(32, 512, True)
+    objects = [bytes(100) for _ in range(1000)]
+    del objects
+    _memalloc.stop()
+
+
+@pytest.mark.skipif(not PY_312_OR_ABOVE, reason="the MEM domain hooks require Python 3.12+")
+def test_obj_only_stop_keeps_third_party_mem_allocator() -> None:
     import tracemalloc
 
     from ddtrace.profiling.collector import _memalloc
 
     _memalloc.start(32, 512, True)
-    tracemalloc.start()
     _memalloc.stop()
-    tracemalloc.stop()
+    tracemalloc.start()
     try:
-        bytes(1000)
-        bytearray(1000)
-    except MemoryError:
-        # If nothing can allocate, write a constant and fail without running more Python.
-        os.write(1, b"allocating after tracemalloc.stop() raised MemoryError\n")
-        os._exit(1)
+        # This cycle does not install the MEM hooks, so its stop() must not restore MEM over tracemalloc's hook.
+        _memalloc.start(32, 512, False)
+        _memalloc.stop()
+        before = tracemalloc.get_traced_memory()[0]
+        obj = _make_mem_domain_object(1 << 20)
+        traced = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+    del obj
+    assert traced >= 1 << 20, f"tracemalloc traced only {traced} bytes for a 1 MiB MEM-domain allocation"
 
 
 @pytest.mark.xfail(
@@ -1397,36 +1427,6 @@ def test_stop_keeps_tracemalloc_tracing() -> None:
     traced = tracemalloc.get_traced_memory()[0] - before
     print(f"tracemalloc traced {traced} bytes for {len(objects)} new bytes(200) objects", flush=True)
     os._exit(0 if traced >= 200 * len(objects) else 78)  # skip finalization, which would reinstall memalloc's hooks
-
-
-@pytest.mark.parametrize("mem_domain_enabled", (False, True), ids=("obj-only", "obj-and-mem"))
-def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(
-    python_process: PythonProcess, mem_domain_enabled: bool
-) -> None:
-    code = (
-        "import resource\n"
-        "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the child crashes\n"
-        "import tracemalloc\n"
-        "from ddtrace.profiling.collector import _memalloc\n"
-        f"_memalloc.start(32, 512, {mem_domain_enabled})\n"
-        "tracemalloc.start()\n"
-        "_memalloc.stop()\n"
-        "tracemalloc.stop()\n"
-        f"_memalloc.start(32, 512, {mem_domain_enabled})\n"
-        "objects = [bytes(100) for _ in range(1000)]\n"
-        "buffers = [bytearray(100) for _ in range(1000)]\n"
-        "del objects, buffers\n"
-        "_memalloc.stop()\n"
-    )
-    try:
-        # A healthy child exits in well under a second.
-        result = python_process(code, timeout=5)
-    except subprocess.TimeoutExpired:
-        pytest.fail("the process hung for 5 s after memalloc restarted, and was killed")
-    assert result.returncode != -signal.SIGSEGV, "the process crashed with SIGSEGV after memalloc restarted"
-    assert result.returncode == 0, (
-        f"the process exited with {result.returncode} after memalloc restarted: {result.stderr[-2000:]!r}"
-    )
 
 
 def test_heap_stress() -> None:
