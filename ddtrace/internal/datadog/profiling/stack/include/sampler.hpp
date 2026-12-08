@@ -231,6 +231,6 @@ class Sampler
 };
 
 void
-seed_fast_copy_profiler_stats();
+update_fast_copy_process_flags();
 
 } // namespace Datadog

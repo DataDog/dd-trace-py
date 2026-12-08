@@ -5,13 +5,17 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using Counter = Datadog::ProfilerStats::Counter;
 using Flag = Datadog::ProfilerStats::Flag;
 using Gauge = Datadog::ProfilerStats::Gauge;
+using ProcessFlag = Datadog::ProcessFlags::Flag;
 
 namespace {
+
+const Datadog::ProcessFlags no_process_flags{};
 
 std::string
 intern_failed_field(size_t count)
@@ -58,12 +62,6 @@ keys_in_order(const std::string& json)
     return keys;
 }
 
-bool
-survives_reset(Flag flag)
-{
-    return Datadog::ProfilerStats::flag_info[static_cast<size_t>(flag)].survives_reset;
-}
-
 void
 set_every_stat(Datadog::ProfilerStats& stats)
 {
@@ -89,7 +87,7 @@ set_every_stat(Datadog::ProfilerStats& stats)
 TEST(ProfilerStatsTest, DefaultJsonHasEveryCounterAndNoUnsetValue)
 {
     Datadog::ProfilerStats stats;
-    const auto fields = parse_fields(stats.get_internal_metadata_json());
+    const auto fields = parse_fields(stats.get_internal_metadata_json(no_process_flags));
 
     for (const auto& info : Datadog::ProfilerStats::counter_info) {
         const std::string name(info.name);
@@ -105,6 +103,10 @@ TEST(ProfilerStatsTest, DefaultJsonHasEveryCounterAndNoUnsetValue)
         const std::string name(info.name);
         EXPECT_EQ(fields.count(name), 0u) << name;
     }
+    for (const auto& info : Datadog::ProcessFlags::flag_info) {
+        const std::string name(info.name);
+        EXPECT_EQ(fields.count(name), 0u) << name;
+    }
     EXPECT_EQ(fields.size(), Datadog::ProfilerStats::counter_info.size() + 1);
 }
 
@@ -112,7 +114,7 @@ TEST(ProfilerStatsTest, AddAndSetShowInJson)
 {
     Datadog::ProfilerStats stats;
     set_every_stat(stats);
-    const auto fields = parse_fields(stats.get_internal_metadata_json());
+    const auto fields = parse_fields(stats.get_internal_metadata_json(no_process_flags));
 
     for (size_t i = 0; i < Datadog::ProfilerStats::counter_info.size(); ++i) {
         const std::string name(Datadog::ProfilerStats::counter_info[i].name);
@@ -136,7 +138,7 @@ TEST(ProfilerStatsTest, ResetStateZeroesCountersAndUnsetsProfileValues)
     Datadog::ProfilerStats stats;
     set_every_stat(stats);
     stats.reset_state();
-    const auto fields = parse_fields(stats.get_internal_metadata_json());
+    const auto fields = parse_fields(stats.get_internal_metadata_json(no_process_flags));
 
     for (size_t i = 0; i < Datadog::ProfilerStats::counter_info.size(); ++i) {
         const std::string name(Datadog::ProfilerStats::counter_info[i].name);
@@ -149,15 +151,9 @@ TEST(ProfilerStatsTest, ResetStateZeroesCountersAndUnsetsProfileValues)
         EXPECT_EQ(fields.count(name), 0u) << name;
     }
     for (size_t i = 0; i < Datadog::ProfilerStats::flag_info.size(); ++i) {
-        const auto flag = static_cast<Flag>(i);
         const std::string name(Datadog::ProfilerStats::flag_info[i].name);
-        if (Datadog::ProfilerStats::flag_info[i].survives_reset) {
-            EXPECT_EQ(stats.get(flag), i % 2 == 0) << name;
-            EXPECT_EQ(fields.count(name), 1u) << name;
-        } else {
-            EXPECT_FALSE(stats.get(flag).has_value()) << name;
-            EXPECT_EQ(fields.count(name), 0u) << name;
-        }
+        EXPECT_FALSE(stats.get(static_cast<Flag>(i)).has_value()) << name;
+        EXPECT_EQ(fields.count(name), 0u) << name;
     }
     EXPECT_FALSE(stats.get_asyncio_task_count().has_value());
     EXPECT_EQ(fields.count("asyncio_task_count"), 0u);
@@ -165,38 +161,30 @@ TEST(ProfilerStatsTest, ResetStateZeroesCountersAndUnsetsProfileValues)
     EXPECT_EQ(stats.get_serialize_failed_count(), 7u);
 }
 
-TEST(ProfilerStatsTest, ResetStateKeepsOnlyFastCopyFlags)
+// The process-wide flags are not part of a profile: swapping out the ProfilerStats (UploaderBuilder::build)
+// or resetting them (ddup_reset, the child after a fork) leaves them reported.
+TEST(ProfilerStatsTest, ProcessFlagsSurviveStatsSwapAndReset)
 {
-    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_enabled));
-    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_user_disabled));
-    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_capable));
-    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_syscall_fallback));
-    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_desired));
-    EXPECT_FALSE(survives_reset(Flag::asyncio_initialized));
-    EXPECT_FALSE(survives_reset(Flag::asyncio_runtime_offsets_discovered));
-}
+    Datadog::ProcessFlags process_flags;
+    for (size_t i = 0; i < Datadog::ProcessFlags::flag_info.size(); ++i) {
+        EXPECT_FALSE(process_flags.get(static_cast<ProcessFlag>(i)).has_value());
+        process_flags.set(static_cast<ProcessFlag>(i), i % 2 == 1);
+        process_flags.set(static_cast<ProcessFlag>(i), i % 2 == 0);
+    }
 
-// UploaderBuilder::build hands the fresh stats object the process-wide flags of the one it swapped out.
-TEST(ProfilerStatsTest, CopyFastCopyMetadataCarriesOnlyFastCopyFlags)
-{
-    Datadog::ProfilerStats previous;
-    set_every_stat(previous);
-    Datadog::ProfilerStats next;
-    next.copy_fast_copy_metadata_from(previous);
+    Datadog::ProfilerStats stats;
+    set_every_stat(stats);
+    Datadog::ProfilerStats snapshot;
+    std::swap(snapshot, stats);
+    stats.reset_state();
 
-    for (size_t i = 0; i < Datadog::ProfilerStats::flag_info.size(); ++i) {
-        const auto flag = static_cast<Flag>(i);
-        if (Datadog::ProfilerStats::flag_info[i].survives_reset) {
-            EXPECT_EQ(next.get(flag), previous.get(flag)) << Datadog::ProfilerStats::flag_info[i].name;
-        } else {
-            EXPECT_FALSE(next.get(flag).has_value()) << Datadog::ProfilerStats::flag_info[i].name;
+    for (const Datadog::ProfilerStats* reported : { &snapshot, &stats }) {
+        const auto fields = parse_fields(reported->get_internal_metadata_json(process_flags));
+        for (size_t i = 0; i < Datadog::ProcessFlags::flag_info.size(); ++i) {
+            const std::string name(Datadog::ProcessFlags::flag_info[i].name);
+            EXPECT_EQ(process_flags.get(static_cast<ProcessFlag>(i)), i % 2 == 0) << name;
+            EXPECT_EQ(fields.at(name), i % 2 == 0 ? "true" : "false") << name;
         }
-    }
-    for (size_t i = 0; i < Datadog::ProfilerStats::counter_info.size(); ++i) {
-        EXPECT_EQ(next.get(static_cast<Counter>(i)), 0u) << Datadog::ProfilerStats::counter_info[i].name;
-    }
-    for (size_t i = 0; i < Datadog::ProfilerStats::gauge_info.size(); ++i) {
-        EXPECT_FALSE(next.get(static_cast<Gauge>(i)).has_value()) << Datadog::ProfilerStats::gauge_info[i].name;
     }
 }
 
@@ -207,11 +195,11 @@ TEST(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
     stats.set_asyncio_task_count(3);
     EXPECT_EQ(stats.get_asyncio_task_count(), 5u);
     stats.set_asyncio_loop_tracked(false);
-    EXPECT_EQ(parse_fields(stats.get_internal_metadata_json()).at("asyncio_loop_tracked"), "false");
+    EXPECT_EQ(parse_fields(stats.get_internal_metadata_json(no_process_flags)).at("asyncio_loop_tracked"), "false");
     stats.set_asyncio_loop_tracked(true);
     stats.set_asyncio_loop_tracked(false);
 
-    const auto fields = parse_fields(stats.get_internal_metadata_json());
+    const auto fields = parse_fields(stats.get_internal_metadata_json(no_process_flags));
     EXPECT_EQ(fields.at("asyncio_task_count"), "5");
     EXPECT_EQ(fields.at("asyncio_loop_tracked"), "true");
 }
@@ -221,6 +209,7 @@ TEST(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
 TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
 {
     Datadog::ProfilerStats stats;
+    Datadog::ProcessFlags process_flags;
     stats.add(Counter::copy_memory_error_count, 13);
     stats.add(Counter::intern_failed_count, 17);
     stats.add(Counter::interpreter_walk_cycle_count, 14);
@@ -241,11 +230,11 @@ TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
     stats.set_asyncio_task_count(8);
     stats.set(Flag::asyncio_initialized, false);
     stats.set(Flag::asyncio_runtime_offsets_discovered, true);
-    stats.set(Flag::fast_copy_memory_capable, true);
-    stats.set(Flag::fast_copy_memory_desired, true);
-    stats.set(Flag::fast_copy_memory_enabled, true);
-    stats.set(Flag::fast_copy_memory_syscall_fallback, false);
-    stats.set(Flag::fast_copy_memory_user_disabled, false);
+    process_flags.set(ProcessFlag::fast_copy_memory_capable, true);
+    process_flags.set(ProcessFlag::fast_copy_memory_desired, true);
+    process_flags.set(ProcessFlag::fast_copy_memory_enabled, true);
+    process_flags.set(ProcessFlag::fast_copy_memory_syscall_fallback, false);
+    process_flags.set(ProcessFlag::fast_copy_memory_user_disabled, false);
     stats.set_asyncio_loop_tracked(true);
 
     const std::map<std::string, std::string> expected = {
@@ -276,10 +265,11 @@ TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
         { "fast_copy_memory_user_disabled", "false" },
         { "asyncio_loop_tracked", "true" },
     };
-    const std::string json = stats.get_internal_metadata_json();
+    const std::string json = stats.get_internal_metadata_json(process_flags);
     EXPECT_EQ(parse_fields(json), expected);
 
-    // Each group is written in table order, which is alphabetical, followed by its named fields.
+    // Each group is written in table order, which is alphabetical, followed by its named fields. The
+    // ProcessFlags follow the ProfilerStats flags.
     const std::vector<std::string> expected_key_order = {
         "copy_memory_error_count",
         "intern_failed_count",
@@ -329,21 +319,21 @@ TEST(ProfilerStatsTest, SnapshotKeepsCollectedInternFailedCount)
     Datadog::ProfilerStats::record<Counter::intern_failed_count>();
     Datadog::ProfilerStats::record<Counter::intern_failed_count>();
 
-    const std::string metadata = snapshot.get_internal_metadata_json();
+    const std::string metadata = snapshot.get_internal_metadata_json(no_process_flags);
     EXPECT_NE(metadata.find(intern_failed_field(3)), std::string::npos) << metadata;
     EXPECT_EQ(snapshot.get(Counter::intern_failed_count), 3u);
 
-    const std::string rendered_again = snapshot.get_internal_metadata_json();
+    const std::string rendered_again = snapshot.get_internal_metadata_json(no_process_flags);
     EXPECT_NE(rendered_again.find(intern_failed_field(3)), std::string::npos) << rendered_again;
     EXPECT_EQ(snapshot.get(Counter::intern_failed_count), 3u);
 
     Datadog::ProfilerStats next_profile;
-    const std::string next_before_snapshot = next_profile.get_internal_metadata_json();
+    const std::string next_before_snapshot = next_profile.get_internal_metadata_json(no_process_flags);
     EXPECT_NE(next_before_snapshot.find(intern_failed_field(0)), std::string::npos) << next_before_snapshot;
     EXPECT_EQ(next_profile.get(Counter::intern_failed_count), 0u);
 
     next_profile.collect_pending();
-    const std::string next_metadata = next_profile.get_internal_metadata_json();
+    const std::string next_metadata = next_profile.get_internal_metadata_json(no_process_flags);
     EXPECT_NE(next_metadata.find(intern_failed_field(2)), std::string::npos) << next_metadata;
     EXPECT_EQ(snapshot.get(Counter::intern_failed_count), 3u);
     EXPECT_EQ(next_profile.get(Counter::intern_failed_count), 2u);
@@ -380,12 +370,12 @@ TEST(ProfilerStatsTest, RecordFromAnotherThread)
 TEST(ProfilerStatsTest, SerializeFailedCountSurvivesResetUntilReported)
 {
     Datadog::ProfilerStats stats;
-    EXPECT_EQ(parse_fields(stats.get_internal_metadata_json()).at("serialize_failed_count"), "0");
+    EXPECT_EQ(parse_fields(stats.get_internal_metadata_json(no_process_flags)).at("serialize_failed_count"), "0");
 
     stats.add_serialize_failed_count(2);
     stats.reset_state();
     EXPECT_EQ(stats.get_serialize_failed_count(), 2u);
-    EXPECT_EQ(parse_fields(stats.get_internal_metadata_json()).at("serialize_failed_count"), "2");
+    EXPECT_EQ(parse_fields(stats.get_internal_metadata_json(no_process_flags)).at("serialize_failed_count"), "2");
 
     stats.clear_serialize_failed_count();
     EXPECT_EQ(stats.get_serialize_failed_count(), 0u);

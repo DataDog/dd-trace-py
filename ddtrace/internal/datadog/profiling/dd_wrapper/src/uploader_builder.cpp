@@ -205,7 +205,6 @@ Datadog::UploaderBuilder::build()
         // Swap the ProfilerStats (which replaces the one being written to with an empty state).
         // We do this first as we still want to reset ProfilerStats if the serialization fails.
         std::swap(stats, borrowed.stats());
-        borrowed.stats().copy_fast_copy_metadata_from(stats);
         // Lock-free counts since the last snapshot belong to this profile. If serialize fails,
         // this object is destroyed and the counts go with it.
         stats.collect_pending();

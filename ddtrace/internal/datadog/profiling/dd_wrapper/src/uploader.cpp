@@ -100,7 +100,8 @@ bool
 Datadog::Uploader::upload_unlocked()
 {
     if (!output_filename.empty()) {
-        return export_to_file(encoded_profile, profiler_stats.get_internal_metadata_json());
+        return export_to_file(encoded_profile,
+                              profiler_stats.get_internal_metadata_json(ProfilerState::get().process_flags));
     }
 
     std::vector<ddog_prof_Exporter_File> to_compress_files;
@@ -115,7 +116,7 @@ Datadog::Uploader::upload_unlocked()
         });
     }
 
-    auto internal_metadata_json = profiler_stats.get_internal_metadata_json();
+    auto internal_metadata_json = profiler_stats.get_internal_metadata_json(ProfilerState::get().process_flags);
     auto internal_metadata_json_slice = to_slice(internal_metadata_json);
 
     ddog_CharSlice process_tags_slice;

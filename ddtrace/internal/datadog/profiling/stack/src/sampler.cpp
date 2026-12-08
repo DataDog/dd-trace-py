@@ -45,20 +45,15 @@ lost_ownership_clause(const char* verb, const std::string& foreign_signals) noex
     }
 }
 
-static void
-update_fast_copy_stats(ProfilerStats& stats)
-{
-    stats.set(ProfilerStats::Flag::fast_copy_memory_user_disabled, fast_copy_user_disabled);
-    stats.set(ProfilerStats::Flag::fast_copy_memory_capable, safe_memcpy_initialized);
-    stats.set(ProfilerStats::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
-    stats.set(ProfilerStats::Flag::fast_copy_memory_enabled, fast_copy_active);
-    stats.set(ProfilerStats::Flag::fast_copy_memory_desired, fast_copy_desired);
-}
-
 void
-Datadog::seed_fast_copy_profiler_stats()
+Datadog::update_fast_copy_process_flags()
 {
-    update_fast_copy_stats(Sample::profile_borrow().stats());
+    auto& flags = ProfilerState::get().process_flags;
+    flags.set(ProcessFlags::Flag::fast_copy_memory_user_disabled, fast_copy_user_disabled);
+    flags.set(ProcessFlags::Flag::fast_copy_memory_capable, safe_memcpy_initialized);
+    flags.set(ProcessFlags::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
+    flags.set(ProcessFlags::Flag::fast_copy_memory_enabled, fast_copy_active);
+    flags.set(ProcessFlags::Flag::fast_copy_memory_desired, fast_copy_desired);
 }
 
 // Helper class for spawning a std::thread with control over its default stack size
@@ -412,7 +407,7 @@ Sampler::take_sampling_thread_error()
 void
 Sampler::sampling_thread(const uint64_t seq_num)
 {
-    seed_fast_copy_profiler_stats();
+    update_fast_copy_process_flags();
 
     // (Re)install once only if we still own both handlers. Coordinated chains
     // (faulthandler/crashtracker) are fine; foreign owners (abseil/vLLM, PyTorch/CUDA)
@@ -500,7 +495,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
                               << "Handler owners: " << ownership.owners << std::endl;
                     // mark_fast_copy_syscall_fallback() snapshotted enabled while still
                     // active; we break before the end-of-cycle update, so reseed here.
-                    seed_fast_copy_profiler_stats();
+                    update_fast_copy_process_flags();
                     sampler_active_.store(false);
                     break;
                 }
@@ -549,7 +544,6 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 borrow.stats().add(ProfilerStats::Counter::sample_count, sampled_thread_count);
                 borrow.stats().add(ProfilerStats::Counter::sampling_event_count);
                 borrow.stats().set(ProfilerStats::Gauge::string_table_count, echion->string_table().size());
-                update_fast_copy_stats(borrow.stats());
                 borrow.stats().set(ProfilerStats::Flag::asyncio_initialized, echion->asyncio_initialized());
                 borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
                 borrow.stats().set_asyncio_task_count(echion->asyncio_task_count());
@@ -581,6 +575,8 @@ Sampler::sampling_thread(const uint64_t seq_num)
                     borrow.stats().add(ProfilerStats::Counter::sample_capture_cpu_time_us, cpu_diff);
                 }
             }
+
+            update_fast_copy_process_flags();
         } catch (const std::exception& e) {
             // We cannot touch Python from this thread, so stash the error for the Python
             // side to pick up (see StackCollector.snapshot) and report to telemetry.

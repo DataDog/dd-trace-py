@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -38,12 +39,65 @@ names_sorted(const Table& table)
 }
 
 /*
+ProcessFlags holds flags that describe the process rather than the current profile, reported with
+every profile. ProfilerState owns the process's instance, so resetting or swapping out the
+ProfilerStats of a profile leaves them as they are, and a forked child keeps the parent's values.
+
+Lock-free: the stack sampler sets them from its thread and from Python calls, and the uploader reads
+them without the profile lock. Each flag is read and written on its own.
+*/
+class ProcessFlags
+{
+  public:
+    // Latest values: set() overwrites and the JSON includes them only once set.
+    enum class Flag : std::uint8_t
+    {
+        // Whether safe_memcpy initialized at startup; static per process
+        fast_copy_memory_capable,
+        // Desired: reclaim intent surviving warmup (active is cleared)
+        fast_copy_memory_desired,
+        // Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts
+        fast_copy_memory_enabled,
+        // Sticky: fell back to syscall copy (init failure, foreign handler, etc.)
+        fast_copy_memory_syscall_fallback,
+        // User opted out of fast copy (env var or set_fast_copy(false)); static per process
+        fast_copy_memory_user_disabled,
+        Length_
+    };
+    struct FlagInfo
+    {
+        Flag id;
+        std::string_view name;
+    };
+    static constexpr std::array<FlagInfo, static_cast<size_t>(Flag::Length_)> flag_info{ {
+      { Flag::fast_copy_memory_capable, "fast_copy_memory_capable" },
+      { Flag::fast_copy_memory_desired, "fast_copy_memory_desired" },
+      { Flag::fast_copy_memory_enabled, "fast_copy_memory_enabled" },
+      { Flag::fast_copy_memory_syscall_fallback, "fast_copy_memory_syscall_fallback" },
+      { Flag::fast_copy_memory_user_disabled, "fast_copy_memory_user_disabled" },
+    } };
+    static_assert(covers_every_value_in_order(flag_info), "flag_info must list every Flag once, in enum order");
+    static_assert(names_sorted(flag_info), "flag_info names must be in alphabetical order");
+
+    void set(Flag flag, bool value);
+    std::optional<bool> get(Flag flag) const;
+
+  private:
+    // Each holds unset, false_value or true_value.
+    static constexpr std::uint8_t unset = 0;
+    static constexpr std::uint8_t false_value = 1;
+    static constexpr std::uint8_t true_value = 2;
+    std::array<std::atomic<std::uint8_t>, flag_info.size()> flags{};
+};
+
+/*
 ProfilerStats holds statistics around Profiling to be sent along
 with the actual Profiles.
 
 Most statistics belong to one of three groups, each indexed by an enum with a matching metadata
-table (JSON key, and for flags the reset rule). Each enum and its table are in alphabetical order
-of JSON key. Statistics whose update or reset rule differs from their group's stay named fields.
+table (JSON key, and for counters whether they are counted lock-free). Each enum and its table are
+in alphabetical order of JSON key. Statistics whose update or reset rule differs from their group's
+stay named fields.
 
 Apart from the static record(), none of its methods are thread-safe and it should typically used
 with a mutex to protect access to the data.
@@ -139,44 +193,29 @@ class ProfilerStats
     static_assert(covers_every_value_in_order(gauge_info), "gauge_info must list every Gauge once, in enum order");
     static_assert(names_sorted(gauge_info), "gauge_info names must be in alphabetical order");
 
-    // Latest values: set() overwrites and the JSON includes them only once set. reset_state() unsets
-    // them, except the fast_copy_memory_* flags (see FlagInfo::survives_reset).
+    // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
+    // Flags that describe the process rather than the profile are in ProcessFlags.
     enum class Flag : std::uint8_t
     {
         // Asyncio diagnostics used to distinguish hook, offset discovery, and task traversal failures
         asyncio_initialized,
         asyncio_runtime_offsets_discovered,
-        // Whether safe_memcpy initialized at startup; static per process
-        fast_copy_memory_capable,
-        // Desired: reclaim intent surviving warmup (active is cleared)
-        fast_copy_memory_desired,
-        // Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts
-        fast_copy_memory_enabled,
-        // Sticky: fell back to syscall copy (init failure, foreign handler, etc.)
-        fast_copy_memory_syscall_fallback,
-        // User opted out of fast copy (env var or set_fast_copy(false)); static per process
-        fast_copy_memory_user_disabled,
         Length_
     };
     struct FlagInfo
     {
         Flag id;
         std::string_view name;
-        // The fast_copy_memory_* flags describe process-wide state rather than the current profile, so
-        // reset_state() keeps them and copy_fast_copy_metadata_from() carries them across swaps.
-        bool survives_reset;
     };
     static constexpr std::array<FlagInfo, static_cast<size_t>(Flag::Length_)> flag_info{ {
-      { Flag::asyncio_initialized, "asyncio_initialized", false },
-      { Flag::asyncio_runtime_offsets_discovered, "asyncio_runtime_offsets_discovered", false },
-      { Flag::fast_copy_memory_capable, "fast_copy_memory_capable", true },
-      { Flag::fast_copy_memory_desired, "fast_copy_memory_desired", true },
-      { Flag::fast_copy_memory_enabled, "fast_copy_memory_enabled", true },
-      { Flag::fast_copy_memory_syscall_fallback, "fast_copy_memory_syscall_fallback", true },
-      { Flag::fast_copy_memory_user_disabled, "fast_copy_memory_user_disabled", true },
+      { Flag::asyncio_initialized, "asyncio_initialized" },
+      { Flag::asyncio_runtime_offsets_discovered, "asyncio_runtime_offsets_discovered" },
     } };
     static_assert(covers_every_value_in_order(flag_info), "flag_info must list every Flag once, in enum order");
     static_assert(names_sorted(flag_info), "flag_info names must be in alphabetical order");
+    // The JSON writes the ProcessFlags right after these, so together they stay in alphabetical order.
+    static_assert(flag_info.back().name < ProcessFlags::flag_info.front().name,
+                  "ProcessFlags names must sort after ProfilerStats flag names");
 
   private:
     static void record_pending(Counter counter, size_t count);
@@ -211,9 +250,6 @@ class ProfilerStats
     void set(Flag flag, bool value);
     std::optional<bool> get(Flag flag) const;
 
-    // fast_copy_memory_* are process-static; carry them across ProfilerStats swaps.
-    void copy_fast_copy_metadata_from(const ProfilerStats& other);
-
     // Adds to the pending count of a lock-free counter (see CounterInfo::lock_free). Safe to call
     // from any thread.
     template<Counter counter>
@@ -237,9 +273,9 @@ class ProfilerStats
     void set_asyncio_task_count(size_t count);
     std::optional<size_t> get_asyncio_task_count() const;
 
-    // Returns a JSON string containing relevant Profiler Stats to be included
+    // Returns a JSON string containing relevant Profiler Stats, and the process_flags, to be included
     // in the libdatadog payload.
-    std::string get_internal_metadata_json() const;
+    std::string get_internal_metadata_json(const ProcessFlags& process_flags) const;
 
     void reset_state();
 };

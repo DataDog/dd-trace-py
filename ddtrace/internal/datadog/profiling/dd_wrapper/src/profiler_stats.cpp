@@ -56,6 +56,22 @@ take_pending(size_t index)
 } // namespace
 
 void
+Datadog::ProcessFlags::set(Flag flag, bool value)
+{
+    flags[static_cast<size_t>(flag)].store(value ? true_value : false_value, std::memory_order_relaxed);
+}
+
+std::optional<bool>
+Datadog::ProcessFlags::get(Flag flag) const
+{
+    const std::uint8_t value = flags[static_cast<size_t>(flag)].load(std::memory_order_relaxed);
+    if (value == unset) {
+        return std::nullopt;
+    }
+    return value == true_value;
+}
+
+void
 Datadog::ProfilerStats::add(Counter counter, size_t count)
 {
     counters[static_cast<size_t>(counter)] += count;
@@ -102,24 +118,10 @@ Datadog::ProfilerStats::reset_state()
         }
     }
     gauges.fill(std::nullopt);
-    for (size_t i = 0; i < flags.size(); ++i) {
-        if (!flag_info[i].survives_reset) {
-            flags[i] = std::nullopt;
-        }
-    }
+    flags.fill(std::nullopt);
     asyncio_loop_tracked = std::nullopt;
     asyncio_task_count = std::nullopt;
     // serialize_failed_count is not reset: it counts earlier profiles, not this one.
-}
-
-void
-Datadog::ProfilerStats::copy_fast_copy_metadata_from(const ProfilerStats& other)
-{
-    for (size_t i = 0; i < flags.size(); ++i) {
-        if (flag_info[i].survives_reset && other.flags[i].has_value()) {
-            flags[i] = other.flags[i];
-        }
-    }
 }
 
 void
@@ -182,7 +184,7 @@ Datadog::ProfilerStats::get_asyncio_task_count() const
 }
 
 std::string
-Datadog::ProfilerStats::get_internal_metadata_json() const
+Datadog::ProfilerStats::get_internal_metadata_json(const ProcessFlags& process_flags) const
 {
     std::string internal_metadata_json;
     internal_metadata_json.reserve(128);
@@ -201,6 +203,11 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
 
     for (size_t i = 0; i < flags.size(); ++i) {
         append_field(internal_metadata_json, flag_info[i].name, flags[i]);
+    }
+    for (size_t i = 0; i < ProcessFlags::flag_info.size(); ++i) {
+        append_field(internal_metadata_json,
+                     ProcessFlags::flag_info[i].name,
+                     process_flags.get(static_cast<ProcessFlags::Flag>(i)));
     }
     append_field(internal_metadata_json, "asyncio_loop_tracked", asyncio_loop_tracked);
 

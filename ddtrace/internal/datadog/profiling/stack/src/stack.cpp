@@ -43,7 +43,7 @@ stack_start_impl(PyObject* self, PyObject* args, PyObject* kwargs)
 
     // Seed before start() launches the sampling thread. Seeding after return races
     // with that thread writing non-atomic fast_copy_* strategy flags.
-    seed_fast_copy_profiler_stats();
+    update_fast_copy_process_flags();
 
     if (Sampler::get().start()) {
         // Enable only after start() succeeds so one_time_setup() has completed
@@ -56,7 +56,7 @@ stack_start_impl(PyObject* self, PyObject* args, PyObject* kwargs)
 
     // start() may have latched failed_safe_copy / cleared active without launching;
     // reseed so uploads do not keep the pre-start snapshot.
-    seed_fast_copy_profiler_stats();
+    update_fast_copy_process_flags();
 
     if (Sampler::get().gc_enabled() && !GCFrameTracker::get().uninstall_current_interpreter()) {
         // Do not surface the error, start() should return False in this case.
@@ -1071,7 +1071,7 @@ stack_set_fast_copy(PyObject* Py_UNUSED(self), PyObject* args)
     fast_copy_user_disabled = !want;
     fast_copy_desired = want && safe_memcpy_initialized;
     set_fast_copy_enabled(want);
-    seed_fast_copy_profiler_stats();
+    update_fast_copy_process_flags();
 
     Py_RETURN_NONE;
 }

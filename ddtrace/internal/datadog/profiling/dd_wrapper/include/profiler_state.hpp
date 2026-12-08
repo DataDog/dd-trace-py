@@ -86,6 +86,9 @@ class ProfilerState
     // every upload in UploaderBuilder::build, which would drop the value.
     std::string profiler_settings_info_json;
 
+    // Flags that describe the process, reported with every profile (see ProcessFlags).
+    ProcessFlags process_flags{};
+
     // ========================================================================
     // Native call tracking state
     // ========================================================================
