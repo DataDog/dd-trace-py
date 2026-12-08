@@ -13,15 +13,11 @@ from ddtrace.internal.settings.integration import IntegrationConfig
 
 @dataclass
 class DatabaseOperationBaseEvent(Event):
-    """Database operation data shared by integrations, tracing, and other products.
+    """Database operation data shared by integrations and the products that consume them.
 
     Tracing extends it with span metadata as ddtrace._trace.events.DatabaseOperationEvent.
     """
 
-    # TracingEvent declares the same field; subclasses list this base first, so this declaration wins.
-    # Keep it a plain required field() like TracingEvent's: event_field() would make it keyword-only, and
-    # on Python 3.9 optional with a None default.
-    integration_config: IntegrationConfig = field()
     result: Optional["DatabaseResultEvent"] = event_field(default=None)
 
 
@@ -46,6 +42,7 @@ class DatabaseQueryPrepareEvent(Event):
     context: core.ExecutionContext[DatabaseOperationBaseEvent]
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
+    integration_config: IntegrationConfig
     supports_query_rewriting: bool = True
 
 

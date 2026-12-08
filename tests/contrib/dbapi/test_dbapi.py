@@ -17,7 +17,6 @@ from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.core.events import event_field
-from ddtrace.internal.core.events.database import DatabaseOperationBaseEvent
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.core.events.database import DbQueryEvent
@@ -793,15 +792,6 @@ def test_operation_event_constructor_matches_single_base_definition():
     assert [(p.name, p.kind, p.default) for p in inspect.signature(DatabaseOperationEvent).parameters.values()] == [
         (p.name, p.kind, p.default) for p in inspect.signature(SingleBaseDatabaseOperationEvent).parameters.values()
     ]
-    # The base declaration of integration_config only wins while it precedes TracingEvent in the MRO.
-    mro = DatabaseOperationEvent.__mro__
-    assert mro.index(DatabaseOperationBaseEvent) < mro.index(TracingEvent)
-
-
-def test_operation_event_requires_integration_config():
-    # Both DatabaseOperationBaseEvent and TracingEvent declare integration_config; it must stay required.
-    with pytest.raises(TypeError):
-        DatabaseOperationEvent(component="db-test", operation_name="sql.query")
 
 
 def test_missing_operation_span_does_not_borrow_parent(tracer, test_spans):
@@ -812,7 +802,7 @@ def test_missing_operation_span_does_not_borrow_parent(tracer, test_spans):
     with tracer.trace("parent") as parent:
         with core.context_with_data("unassociated", event=operation) as context:
             args = ("SELECT 1",)
-            prepare = DatabaseQueryPrepareEvent(context=context, args=args, kwargs={})
+            prepare = DatabaseQueryPrepareEvent(context=context, args=args, kwargs={}, integration_config=cfg)
             handle_query_prepare_event(prepare)
             operation.result = DatabaseResultEvent(context=context, row_count=99, tags={"wrong.target": "yes"})
             DatabaseTracingSubscriber.on_ended(context, (None, None, None))

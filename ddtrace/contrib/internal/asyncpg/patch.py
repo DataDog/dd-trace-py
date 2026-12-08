@@ -107,7 +107,11 @@ async def _traced_query(
     with core.context_with_event(event) as ctx:
         # bind_execute_many uses prepared statements which we want to avoid injection for.
         injection = DatabaseQueryPrepareEvent(
-            context=ctx, args=args, kwargs=kwargs, supports_query_rewriting=method.__name__ != "bind_execute_many"
+            context=ctx,
+            args=args,
+            kwargs=kwargs,
+            integration_config=config.asyncpg,
+            supports_query_rewriting=method.__name__ != "bind_execute_many",
         )
         core.dispatch_event(injection)
         args, kwargs = injection.args, injection.kwargs

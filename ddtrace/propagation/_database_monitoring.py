@@ -170,7 +170,7 @@ def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
     span = find_span_on_context(event.context)
     if span is None:
         return
-    _, args, kwargs = handle_dbm_injection(event.context.event.integration_config, span, event.args, event.kwargs)
+    _, args, kwargs = handle_dbm_injection(event.integration_config, span, event.args, event.kwargs)
     event.args, event.kwargs = args, kwargs
 
 

@@ -143,7 +143,9 @@ class TracedCursor(wrapt.ObjectProxy):
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
             if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
-                prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+                prepare = DatabaseQueryPrepareEvent(
+                    context=ctx, args=args, kwargs=kwargs, integration_config=self._self_config
+                )
                 core.dispatch_event(prepare)
                 args, kwargs = prepare.args, prepare.kwargs
 
