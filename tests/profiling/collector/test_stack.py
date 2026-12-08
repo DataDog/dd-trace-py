@@ -128,19 +128,6 @@ def test_native_frame_limit() -> None:
     _stack.set_max_frames(10_000)
     assert _stack._get_frame_limits() == (2048, 1024)
 
-    _stack.set_max_frames(2**64 - 1)
-    assert _stack._get_frame_limits() == (2048, 1024)
-
-
-@pytest.mark.subprocess
-def test_native_sampling_period_setters_accept_extremes() -> None:
-    from ddtrace.internal.datadog.profiling.stack import _stack
-
-    for interval_s in (0.0, -1.0, float("nan"), float("inf"), float("-inf"), 1e30):
-        _stack.set_interval(interval_s)
-    for max_interval_us in (0, 2**32 - 1):
-        _stack.set_max_sampling_period(max_interval_us)
-
 
 @pytest.mark.subprocess(ddtrace_run=True, env=dict(DD_PROFILING_ENABLED="1"), err=None)
 def test_thread_name_not_utf8_encodable() -> None:

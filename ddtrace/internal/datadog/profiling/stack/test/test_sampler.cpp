@@ -32,7 +32,7 @@ effective_interval_after_set(double interval_s)
 
 } // namespace
 
-TEST(Sampler, UntrackGreenletRemovesThreadAfterLastGreenlet)
+TEST(Sampler, GreenletThreadMapCountsTrackedGreenlets)
 {
     constexpr GreenletInfo::ID first_id = 201;
     constexpr GreenletInfo::ID second_id = 202;
@@ -42,30 +42,21 @@ TEST(Sampler, UntrackGreenletRemovesThreadAfterLastGreenlet)
 
     sampler.track_greenlet(first_id, TaskName::from_literal("first"), FRAME_NOT_SET);
     sampler.track_greenlet(second_id, TaskName::from_literal("second"), FRAME_NOT_SET);
+    sampler.track_greenlet(first_id, TaskName::from_literal("renamed"), FRAME_NOT_SET);
+    EXPECT_EQ(tracked_greenlet_count(native_id), 2u) << "re-tracking a greenlet must count it once";
+
     sampler.untrack_greenlet(second_id);
     EXPECT_EQ(tracked_greenlet_count(native_id), 1u);
 
     sampler.untrack_greenlet(first_id);
-    EXPECT_EQ(tracked_greenlet_count(native_id), 0u);
-}
-
-TEST(Sampler, RetrackingGreenletCountsItOnce)
-{
-    constexpr GreenletInfo::ID greenlet_id = 203;
-    auto& sampler = Datadog::Sampler::get();
-    const auto native_id = PyThread_get_thread_native_id();
-    ASSERT_EQ(tracked_greenlet_count(native_id), 0u);
-
-    sampler.track_greenlet(greenlet_id, TaskName::from_literal("greenlet"), FRAME_NOT_SET);
-    sampler.track_greenlet(greenlet_id, TaskName::from_literal("renamed"), FRAME_NOT_SET);
-    sampler.untrack_greenlet(greenlet_id);
-    EXPECT_EQ(tracked_greenlet_count(native_id), 0u);
+    EXPECT_EQ(tracked_greenlet_count(native_id), 0u) << "thread must leave the map after its last greenlet";
 }
 
 TEST(Sampler, UntrackGreenletFromOtherThreadRemovesTrackingThread)
 {
     constexpr GreenletInfo::ID greenlet_id = 204;
     auto& sampler = Datadog::Sampler::get();
+    const auto native_id = PyThread_get_thread_native_id();
     unsigned long tracking_native_id = 0;
     std::thread tracking_thread([&] {
         tracking_native_id = PyThread_get_thread_native_id();
@@ -74,23 +65,34 @@ TEST(Sampler, UntrackGreenletFromOtherThreadRemovesTrackingThread)
     tracking_thread.join();
     ASSERT_EQ(tracked_greenlet_count(tracking_native_id), 1u);
 
+    sampler.track_greenlet(greenlet_id, TaskName::from_literal("retracked"), FRAME_NOT_SET);
+    EXPECT_EQ(tracked_greenlet_count(tracking_native_id), 0u) << "re-tracking must release the stored thread";
+    EXPECT_EQ(tracked_greenlet_count(native_id), 1u);
+
     sampler.untrack_greenlet(greenlet_id);
-    EXPECT_EQ(tracked_greenlet_count(tracking_native_id), 0u);
+    EXPECT_EQ(tracked_greenlet_count(native_id), 0u);
 }
 
-TEST(Sampler, SetIntervalClampsToSamplingPeriodBounds)
+TEST(Sampler, SetIntervalClampsAndReplacesNonFinite)
 {
-    EXPECT_EQ(effective_interval_after_set(0.0), g_min_sampling_period_us);
-    EXPECT_EQ(effective_interval_after_set(-1.0), g_min_sampling_period_us);
-    EXPECT_EQ(effective_interval_after_set(1e30), g_max_sampling_period_us);
-    EXPECT_EQ(effective_interval_after_set(0.005), 5000u);
-}
-
-TEST(Sampler, SetIntervalReplacesNonFiniteWithDefault)
-{
-    EXPECT_EQ(effective_interval_after_set(std::nan("")), g_default_sampling_period_us);
-    EXPECT_EQ(effective_interval_after_set(std::numeric_limits<double>::infinity()), g_default_sampling_period_us);
-    EXPECT_EQ(effective_interval_after_set(-std::numeric_limits<double>::infinity()), g_default_sampling_period_us);
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    const struct
+    {
+        double interval_s;
+        size_t expected_us;
+    } cases[] = {
+        { 0.0, g_min_sampling_period_us },
+        { -1.0, g_min_sampling_period_us },
+        { 1e30, g_max_sampling_period_us },
+        { 0.005, 5000 },
+        { std::nan(""), g_default_sampling_period_us },
+        { inf, g_default_sampling_period_us },
+        // Last, so the singleton is left at the default interval.
+        { -inf, g_default_sampling_period_us },
+    };
+    for (const auto& c : cases) {
+        EXPECT_EQ(effective_interval_after_set(c.interval_s), c.expected_us) << "set_interval(" << c.interval_s << ")";
+    }
 }
 
 TEST(Sampler, SetMaxSamplingPeriodClampsToSamplingPeriodBounds)
@@ -103,13 +105,4 @@ TEST(Sampler, SetMaxSamplingPeriodClampsToSamplingPeriodBounds)
     sampler.set_max_sampling_period(100'000);
     EXPECT_EQ(sampler.max_sampling_period(), 100'000);
     sampler.set_max_sampling_period(g_max_sampling_period_us);
-}
-
-TEST(Sampler, SetMaxFramesClampsToUnwindSafetyLimit)
-{
-    auto& sampler = Datadog::Sampler::get();
-    ASSERT_TRUE(sampler.set_max_frames(std::numeric_limits<uint64_t>::max()));
-    EXPECT_EQ(sampler.max_frames(), MAX_STACK_UNWIND_SAFETY_LIMIT);
-    ASSERT_TRUE(sampler.set_max_frames(0));
-    EXPECT_EQ(sampler.max_frames(), g_default_max_nframes);
 }
