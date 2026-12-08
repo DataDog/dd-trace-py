@@ -10,7 +10,6 @@ and loggers of the application are left alone.
 """
 
 from _queue import Empty
-from _queue import SimpleQueue
 import logging
 import os
 import sys
@@ -53,7 +52,7 @@ class MainHubLogging:
         self._main_thread_ident = get_ident()
         # Reentrant, since a finalizer that logs can run while the lock is held, e.g. when allocating the queue entry.
         self._lock = RLock()
-        self._records: SimpleQueue[tuple[logging.Logger, logging.LogRecord]] = SimpleQueue()
+        self._records: threads.SimpleQueue[tuple[logging.Logger, logging.LogRecord]] = threads.SimpleQueue()
         self._draining = False
         self._hub: Any = None
         self._spawn_raw: Optional[Callable[..., Any]] = None
