@@ -289,12 +289,14 @@ def _on_inferred_proxy_start(ctx, span_kwargs, call_trace):
 
     event = getattr(ctx, "event", None)
 
-    # some integrations like Flask / WSGI store headers from environ in 'distributed_headers'
-    # and normalized headers in 'headers'
-    headers = ctx.get_item("headers", ctx.get_item("distributed_headers", None))
+    # Prefer normalized request headers (context, then event) over 'distributed_headers', which
+    # can be a raw WSGI environ. The chosen mapping becomes the context headers, and client IP
+    # resolution does not recognize environ keys such as HTTP_X_FORWARDED_FOR.
+    headers = ctx.get_item("headers")
     if headers is None and event is not None:
-        # Events-based web framework instrumentation stores request headers on the event.
         headers = getattr(event, "request_headers", None)
+    if headers is None:
+        headers = ctx.get_item("distributed_headers")
 
     integration_config = ctx.get_item("integration_config")
     if integration_config is None and event is not None:

@@ -1647,3 +1647,52 @@ def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, p
     assert responses[0].error == 1
     assert finished == ["response", "request"]
     assert all(span.finished for span in test_spans.pop())
+
+
+@pytest.mark.subprocess(
+    env={
+        "DD_APPSEC_ENABLED": "true",
+        "DD_TRACE_INFERRED_PROXY_SERVICES_ENABLED": "true",
+        "DD_TRACE_CLIENT_IP_ENABLED": "true",
+    },
+    err=None,
+)
+def test_inferred_proxy_keeps_forwarded_client_ip():
+    """Inferred proxy headers must not make AppSec read the raw environ as the request headers.
+
+    Client IP resolution does not recognize environ keys such as HTTP_X_FORWARDED_FOR, so
+    falling back to the environ would resolve REMOTE_ADDR instead of the forwarded client.
+    """
+    import time
+
+    from webtest import TestApp
+
+    from ddtrace.appsec import _asm_request_context
+    import ddtrace.auto  # noqa: F401  # starts AppSec
+    from ddtrace.contrib.internal.wsgi.wsgi import DDWSGIMiddleware
+    from ddtrace.trace import tracer
+    from tests.utils import DummyWriter
+
+    tracer._span_aggregator.writer = DummyWriter()
+    asm_ips = []
+
+    def application(environ, start_response):
+        asm_ips.append(_asm_request_context.get_ip())
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return [b"*"]
+
+    client = TestApp(DDWSGIMiddleware(application), extra_environ={"REMOTE_ADDR": "10.0.0.1"})
+    proxy_headers = {
+        "x-dd-proxy": "aws-apigateway",
+        "x-dd-proxy-request-time-ms": str(int(time.time() * 1000)),
+        "x-dd-proxy-path": "/",
+        "x-dd-proxy-httpmethod": "GET",
+        "x-dd-proxy-domain-name": "example.com",
+    }
+    for extra_headers in ({}, proxy_headers):
+        client.get("/", headers={"X-Forwarded-For": "203.0.113.50", **extra_headers})
+        spans = tracer._span_aggregator.writer.pop()
+        assert ("aws.apigateway" in [s.name for s in spans]) is bool(extra_headers)
+        request = next(s for s in spans if s.name == "wsgi.request")
+        assert request.get_tag("http.client_ip") == "203.0.113.50"
+    assert asm_ips == ["203.0.113.50", "203.0.113.50"]
