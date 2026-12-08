@@ -33,24 +33,24 @@ append_field(std::string& s, std::string_view key, bool value)
     s += value ? "true" : "false";
 }
 
+// An unset optional is left out of the JSON.
 template<typename T>
 void
-append_optional_field(std::string& s, std::string_view key, const std::optional<T>& value)
+append_field(std::string& s, std::string_view key, const std::optional<T>& value)
 {
     if (value.has_value()) {
         append_field(s, key, *value);
     }
 }
 
-// Skip sites run without the profile lock, so they cannot touch ProfilerStats
-// directly. The count stays here until the upload snapshot, or until a discarded
-// profile drops it.
-std::atomic<size_t> g_pending_intern_failed_count{ 0 };
+// Pending counts of the lock-free counters, indexed by Counter (see CounterInfo::lock_free). Only the
+// lock-free rows are used.
+std::array<std::atomic<size_t>, Datadog::ProfilerStats::counter_info.size()> g_pending_counts{};
 
 size_t
-take_pending_intern_failed_count()
+take_pending(size_t index)
 {
-    return g_pending_intern_failed_count.exchange(0, std::memory_order_relaxed);
+    return g_pending_counts[index].exchange(0, std::memory_order_relaxed);
 }
 
 } // namespace
@@ -95,8 +95,12 @@ void
 Datadog::ProfilerStats::reset_state()
 {
     counters.fill(0);
-    // This profile is being discarded, so pending skips go with it.
-    (void)take_pending_intern_failed_count();
+    // This profile is being discarded, so pending counts go with it.
+    for (size_t i = 0; i < counters.size(); ++i) {
+        if (counter_info[i].lock_free) {
+            (void)take_pending(i);
+        }
+    }
     gauges.fill(std::nullopt);
     for (size_t i = 0; i < flags.size(); ++i) {
         if (!flag_info[i].survives_reset) {
@@ -119,15 +123,19 @@ Datadog::ProfilerStats::copy_fast_copy_metadata_from(const ProfilerStats& other)
 }
 
 void
-Datadog::ProfilerStats::incr_intern_failed_count()
+Datadog::ProfilerStats::record_pending(Counter counter, size_t count)
 {
-    g_pending_intern_failed_count.fetch_add(1, std::memory_order_relaxed);
+    g_pending_counts[static_cast<size_t>(counter)].fetch_add(count, std::memory_order_relaxed);
 }
 
 void
-Datadog::ProfilerStats::add_pending_intern_failed_count()
+Datadog::ProfilerStats::collect_pending()
 {
-    add(Counter::intern_failed_count, take_pending_intern_failed_count());
+    for (size_t i = 0; i < counters.size(); ++i) {
+        if (counter_info[i].lock_free) {
+            counters[i] += take_pending(i);
+        }
+    }
 }
 
 void
@@ -187,14 +195,14 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
     append_field(internal_metadata_json, "serialize_failed_count", serialize_failed_count);
 
     for (size_t i = 0; i < gauges.size(); ++i) {
-        append_optional_field(internal_metadata_json, gauge_info[i].name, gauges[i]);
+        append_field(internal_metadata_json, gauge_info[i].name, gauges[i]);
     }
-    append_optional_field(internal_metadata_json, "asyncio_task_count", asyncio_task_count);
+    append_field(internal_metadata_json, "asyncio_task_count", asyncio_task_count);
 
     for (size_t i = 0; i < flags.size(); ++i) {
-        append_optional_field(internal_metadata_json, flag_info[i].name, flags[i]);
+        append_field(internal_metadata_json, flag_info[i].name, flags[i]);
     }
-    append_optional_field(internal_metadata_json, "asyncio_loop_tracked", asyncio_loop_tracked);
+    append_field(internal_metadata_json, "asyncio_loop_tracked", asyncio_loop_tracked);
 
     internal_metadata_json += "}";
 

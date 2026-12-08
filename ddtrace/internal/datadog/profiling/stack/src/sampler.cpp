@@ -522,6 +522,8 @@ Sampler::sampling_thread(const uint64_t seq_num)
             }
 
             // Drain copy_memory errors accumulated since the last sampling cycle.
+            // Same pattern as the lock-free ProfilerStats counters, kept separate because echion cannot
+            // depend on dd_wrapper.
             auto copy_errors = g_copy_memory_error_count.exchange(0, std::memory_order_relaxed);
 
             if (do_adaptive_sampling) {

@@ -4,6 +4,8 @@
 
 #include <map>
 #include <string>
+#include <thread>
+#include <vector>
 
 using Counter = Datadog::ProfilerStats::Counter;
 using Flag = Datadog::ProfilerStats::Flag;
@@ -39,6 +41,21 @@ parse_fields(const std::string& json)
         start = end + 1;
     }
     return fields;
+}
+
+// The keys of the flat JSON object written by get_internal_metadata_json, in the order written. Its
+// values are numbers and booleans, so every quoted string is a key.
+std::vector<std::string>
+keys_in_order(const std::string& json)
+{
+    std::vector<std::string> keys;
+    size_t start = json.find('"');
+    while (start != std::string::npos) {
+        const size_t end = json.find('"', start + 1);
+        keys.push_back(json.substr(start + 1, end - start - 1));
+        start = json.find('"', end + 1);
+    }
+    return keys;
 }
 
 bool
@@ -200,60 +217,117 @@ TEST(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
 }
 
 // Pins every key the backend receives, spelled out, so renaming an enum value or a metadata table entry
-// fails here.
+// fails here. Each stat is set by name so the expected values do not depend on enum order.
 TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
 {
     Datadog::ProfilerStats stats;
-    set_every_stat(stats);
+    stats.add(Counter::copy_memory_error_count, 13);
+    stats.add(Counter::intern_failed_count, 17);
+    stats.add(Counter::interpreter_walk_cycle_count, 14);
+    stats.add(Counter::interpreter_walk_limit_count, 16);
+    stats.add(Counter::interpreter_walk_uninitialised_count, 15);
+    stats.add(Counter::sample_capture_cpu_time_us, 18);
+    stats.add(Counter::sample_count, 11);
+    stats.add(Counter::sampling_event_count, 12);
+    stats.add_serialize_failed_count(7);
+    stats.set(Gauge::asyncio_interpreter_tasks_head_offset, 105);
+    stats.set(Gauge::asyncio_thread_tasks_head_offset, 106);
+    stats.set(Gauge::greenlet_count, 107);
+    stats.set(Gauge::heap_tracker_cap_drops, 103);
+    stats.set(Gauge::heap_tracker_size, 102);
+    stats.set(Gauge::heap_tracker_failed_drops, 104);
+    stats.set(Gauge::sampling_interval_us, 100);
+    stats.set(Gauge::string_table_count, 101);
+    stats.set_asyncio_task_count(8);
+    stats.set(Flag::asyncio_initialized, false);
+    stats.set(Flag::asyncio_runtime_offsets_discovered, true);
+    stats.set(Flag::fast_copy_memory_capable, true);
+    stats.set(Flag::fast_copy_memory_desired, true);
+    stats.set(Flag::fast_copy_memory_enabled, true);
+    stats.set(Flag::fast_copy_memory_syscall_fallback, false);
+    stats.set(Flag::fast_copy_memory_user_disabled, false);
+    stats.set_asyncio_loop_tracked(true);
 
     const std::map<std::string, std::string> expected = {
+        { "copy_memory_error_count", "13" },
+        { "intern_failed_count", "17" },
+        { "interpreter_walk_cycle_count", "14" },
+        { "interpreter_walk_limit_count", "16" },
+        { "interpreter_walk_uninitialised_count", "15" },
+        { "sample_capture_cpu_time_us", "18" },
         { "sample_count", "11" },
         { "sampling_event_count", "12" },
-        { "copy_memory_error_count", "13" },
-        { "interpreter_walk_cycle_count", "14" },
-        { "interpreter_walk_uninitialised_count", "15" },
-        { "interpreter_walk_limit_count", "16" },
-        { "intern_failed_count", "17" },
-        { "sample_capture_cpu_time_us", "18" },
         { "serialize_failed_count", "7" },
-        { "sampling_interval_us", "100" },
-        { "string_table_count", "101" },
-        { "heap_tracker_count", "102" },
-        { "heap_tracker_cap_drops", "103" },
-        { "heap_tracker_failed_drops", "104" },
         { "asyncio_interpreter_tasks_head_offset", "105" },
         { "asyncio_thread_tasks_head_offset", "106" },
         { "greenlet_count", "107" },
+        { "heap_tracker_cap_drops", "103" },
+        { "heap_tracker_count", "102" },
+        { "heap_tracker_failed_drops", "104" },
+        { "sampling_interval_us", "100" },
+        { "string_table_count", "101" },
         { "asyncio_task_count", "8" },
-        { "fast_copy_memory_enabled", "true" },
-        { "fast_copy_memory_user_disabled", "false" },
-        { "fast_copy_memory_capable", "true" },
-        { "fast_copy_memory_syscall_fallback", "false" },
-        { "fast_copy_memory_desired", "true" },
         { "asyncio_initialized", "false" },
         { "asyncio_runtime_offsets_discovered", "true" },
+        { "fast_copy_memory_capable", "true" },
+        { "fast_copy_memory_desired", "true" },
+        { "fast_copy_memory_enabled", "true" },
+        { "fast_copy_memory_syscall_fallback", "false" },
+        { "fast_copy_memory_user_disabled", "false" },
         { "asyncio_loop_tracked", "true" },
     };
-    EXPECT_EQ(parse_fields(stats.get_internal_metadata_json()), expected);
+    const std::string json = stats.get_internal_metadata_json();
+    EXPECT_EQ(parse_fields(json), expected);
+
+    // Each group is written in table order, which is alphabetical, followed by its named fields.
+    const std::vector<std::string> expected_key_order = {
+        "copy_memory_error_count",
+        "intern_failed_count",
+        "interpreter_walk_cycle_count",
+        "interpreter_walk_limit_count",
+        "interpreter_walk_uninitialised_count",
+        "sample_capture_cpu_time_us",
+        "sample_count",
+        "sampling_event_count",
+        "serialize_failed_count",
+        "asyncio_interpreter_tasks_head_offset",
+        "asyncio_thread_tasks_head_offset",
+        "greenlet_count",
+        "heap_tracker_cap_drops",
+        "heap_tracker_count",
+        "heap_tracker_failed_drops",
+        "sampling_interval_us",
+        "string_table_count",
+        "asyncio_task_count",
+        "asyncio_initialized",
+        "asyncio_runtime_offsets_discovered",
+        "fast_copy_memory_capable",
+        "fast_copy_memory_desired",
+        "fast_copy_memory_enabled",
+        "fast_copy_memory_syscall_fallback",
+        "fast_copy_memory_user_disabled",
+        "asyncio_loop_tracked",
+    };
+    EXPECT_EQ(keys_in_order(json), expected_key_order);
 }
 
-// UploaderBuilder::build swaps the stats, then adds the pending count onto the
+// UploaderBuilder::build swaps the stats, then collects the pending counts onto the
 // object it swapped out. Rendering metadata later must not move skips that
 // happened after that snapshot onto this profile, or onto the next one.
-TEST(ProfilerStatsTest, SnapshotKeepsInternFailedCount)
+TEST(ProfilerStatsTest, SnapshotKeepsCollectedInternFailedCount)
 {
     Datadog::ProfilerStats discard;
     discard.reset_state();
 
-    Datadog::ProfilerStats::incr_intern_failed_count();
-    Datadog::ProfilerStats::incr_intern_failed_count();
-    Datadog::ProfilerStats::incr_intern_failed_count();
+    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
+    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
+    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
 
     Datadog::ProfilerStats snapshot;
-    snapshot.add_pending_intern_failed_count();
+    snapshot.collect_pending();
 
-    Datadog::ProfilerStats::incr_intern_failed_count();
-    Datadog::ProfilerStats::incr_intern_failed_count();
+    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
+    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
 
     const std::string metadata = snapshot.get_internal_metadata_json();
     EXPECT_NE(metadata.find(intern_failed_field(3)), std::string::npos) << metadata;
@@ -268,7 +342,7 @@ TEST(ProfilerStatsTest, SnapshotKeepsInternFailedCount)
     EXPECT_NE(next_before_snapshot.find(intern_failed_field(0)), std::string::npos) << next_before_snapshot;
     EXPECT_EQ(next_profile.get(Counter::intern_failed_count), 0u);
 
-    next_profile.add_pending_intern_failed_count();
+    next_profile.collect_pending();
     const std::string next_metadata = next_profile.get_internal_metadata_json();
     EXPECT_NE(next_metadata.find(intern_failed_field(2)), std::string::npos) << next_metadata;
     EXPECT_EQ(snapshot.get(Counter::intern_failed_count), 3u);
@@ -279,9 +353,25 @@ TEST(ProfilerStatsTest, SnapshotKeepsInternFailedCount)
 TEST(ProfilerStatsTest, ResetStateDropsPendingInternFailedCount)
 {
     Datadog::ProfilerStats stats;
-    Datadog::ProfilerStats::incr_intern_failed_count();
+    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
     stats.reset_state();
-    stats.add_pending_intern_failed_count();
+    stats.collect_pending();
+    EXPECT_EQ(stats.get(Counter::intern_failed_count), 0u);
+}
+
+// record() runs on threads that do not hold the profile lock.
+TEST(ProfilerStatsTest, RecordFromAnotherThread)
+{
+    Datadog::ProfilerStats stats;
+    stats.reset_state();
+
+    std::thread([] { Datadog::ProfilerStats::record<Counter::intern_failed_count>(4); }).join();
+    stats.collect_pending();
+    EXPECT_EQ(stats.get(Counter::intern_failed_count), 4u);
+
+    std::thread([] { Datadog::ProfilerStats::record<Counter::intern_failed_count>(); }).join();
+    stats.reset_state();
+    stats.collect_pending();
     EXPECT_EQ(stats.get(Counter::intern_failed_count), 0u);
 }
 

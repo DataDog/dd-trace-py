@@ -23,16 +23,30 @@ covers_every_value_in_order(const Table& table)
     return true;
 }
 
+// True when the name of every row sorts strictly after the name of the row before, so the rows are in
+// alphabetical order of JSON key and no key appears twice.
+template<typename Table>
+constexpr bool
+names_sorted(const Table& table)
+{
+    for (size_t i = 1; i < table.size(); ++i) {
+        if (!(table[i - 1].name < table[i].name)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /*
 ProfilerStats holds statistics around Profiling to be sent along
 with the actual Profiles.
 
 Most statistics belong to one of three groups, each indexed by an enum with a matching metadata
-table (JSON key, and for flags the reset rule). Statistics whose update or reset rule differs
-from their group's stay named fields.
+table (JSON key, and for flags the reset rule). Each enum and its table are in alphabetical order
+of JSON key. Statistics whose update or reset rule differs from their group's stay named fields.
 
-None of its methods are thread-safe and it should typically used with
-a mutex to protect access to the data.
+Apart from the static record(), none of its methods are thread-safe and it should typically used
+with a mutex to protect access to the data.
 */
 class ProfilerStats
 {
@@ -41,64 +55,70 @@ class ProfilerStats
     // always includes them.
     enum class Counter : std::uint8_t
     {
+        // copy_memory errors
+        copy_memory_error_count,
+        // Frames left out of a sample because interning the name or function failed. Lock-free: the
+        // skip can happen on a thread that does not hold the profile lock.
+        intern_failed_count,
+        // Interpreter list walks that stopped at an id not below the previous one (a cycle or
+        // corrupted list)
+        interpreter_walk_cycle_count,
+        // Interpreter list walks that stopped at the interpreter limit with interpreters left in the list
+        interpreter_walk_limit_count,
+        // Interpreters skipped because they were still being initialised
+        interpreter_walk_uninitialised_count,
+        // CPU time (in microseconds) spent by the sampler thread capturing samples
+        sample_capture_cpu_time_us,
         // Samples collected (one per thread)
         sample_count,
         // Sampling events (one per collection cycle)
         sampling_event_count,
-        // copy_memory errors
-        copy_memory_error_count,
-        // Interpreter list walks that stopped at an id not below the previous one (a cycle or
-        // corrupted list)
-        interpreter_walk_cycle_count,
-        // Interpreters skipped because they were still being initialised
-        interpreter_walk_uninitialised_count,
-        // Interpreter list walks that stopped at the interpreter limit with interpreters left in the list
-        interpreter_walk_limit_count,
-        // Frames left out of a sample because interning the name or function failed. The skip can
-        // happen on a thread that does not hold the profile lock, so skip sites call
-        // incr_intern_failed_count() and add_pending_intern_failed_count() moves the count here.
-        intern_failed_count,
-        // CPU time (in microseconds) spent by the sampler thread capturing samples
-        sample_capture_cpu_time_us,
         Length_
     };
     struct CounterInfo
     {
         Counter id;
         std::string_view name;
+        // Counted lock-free, then folded under the profile lock: code that does not hold the profile
+        // lock calls record<counter>() from any thread, which adds to a process-wide pending count.
+        // collect_pending(), called under the profile lock when the profile is snapshotted, moves the
+        // pending counts onto this object, and reset_state() drops them with the discarded profile.
+        bool lock_free;
     };
     static constexpr std::array<CounterInfo, static_cast<size_t>(Counter::Length_)> counter_info{ {
-      { Counter::sample_count, "sample_count" },
-      { Counter::sampling_event_count, "sampling_event_count" },
-      { Counter::copy_memory_error_count, "copy_memory_error_count" },
-      { Counter::interpreter_walk_cycle_count, "interpreter_walk_cycle_count" },
-      { Counter::interpreter_walk_uninitialised_count, "interpreter_walk_uninitialised_count" },
-      { Counter::interpreter_walk_limit_count, "interpreter_walk_limit_count" },
-      { Counter::intern_failed_count, "intern_failed_count" },
-      { Counter::sample_capture_cpu_time_us, "sample_capture_cpu_time_us" },
+      { Counter::copy_memory_error_count, "copy_memory_error_count", false },
+      { Counter::intern_failed_count, "intern_failed_count", true },
+      { Counter::interpreter_walk_cycle_count, "interpreter_walk_cycle_count", false },
+      { Counter::interpreter_walk_limit_count, "interpreter_walk_limit_count", false },
+      { Counter::interpreter_walk_uninitialised_count, "interpreter_walk_uninitialised_count", false },
+      { Counter::sample_capture_cpu_time_us, "sample_capture_cpu_time_us", false },
+      { Counter::sample_count, "sample_count", false },
+      { Counter::sampling_event_count, "sampling_event_count", false },
     } };
     static_assert(covers_every_value_in_order(counter_info),
                   "counter_info must list every Counter once, in enum order");
+    static_assert(names_sorted(counter_info), "counter_info names must be in alphabetical order");
 
     // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
     enum class Gauge : std::uint8_t
     {
-        // Latest sampling interval (in microseconds) as determined by adaptive sampling
-        sampling_interval_us,
-        // Entries in the echion StringTable
-        string_table_count,
-        // Allocations currently tracked by the heap tracker (JSON key "heap_tracker_count")
-        heap_tracker_size,
-        // Heap samples dropped because the cap was reached (cumulative over tracker lifetime)
-        heap_tracker_cap_drops,
-        // Heap samples dropped because building or exporting them threw, e.g. out of memory
-        // (cumulative over tracker lifetime)
-        heap_tracker_failed_drops,
         // Discovered asyncio runtime offsets
         asyncio_interpreter_tasks_head_offset,
         asyncio_thread_tasks_head_offset,
         // Greenlets currently tracked by the stack profiler
         greenlet_count,
+        // Heap samples dropped because the cap was reached (cumulative over tracker lifetime)
+        heap_tracker_cap_drops,
+        // Allocations currently tracked by the heap tracker (JSON key "heap_tracker_count", which it
+        // sorts by)
+        heap_tracker_size,
+        // Heap samples dropped because building or exporting them threw, e.g. out of memory
+        // (cumulative over tracker lifetime)
+        heap_tracker_failed_drops,
+        // Latest sampling interval (in microseconds) as determined by adaptive sampling
+        sampling_interval_us,
+        // Entries in the echion StringTable
+        string_table_count,
         Length_
     };
     struct GaugeInfo
@@ -107,34 +127,35 @@ class ProfilerStats
         std::string_view name;
     };
     static constexpr std::array<GaugeInfo, static_cast<size_t>(Gauge::Length_)> gauge_info{ {
-      { Gauge::sampling_interval_us, "sampling_interval_us" },
-      { Gauge::string_table_count, "string_table_count" },
-      { Gauge::heap_tracker_size, "heap_tracker_count" },
-      { Gauge::heap_tracker_cap_drops, "heap_tracker_cap_drops" },
-      { Gauge::heap_tracker_failed_drops, "heap_tracker_failed_drops" },
       { Gauge::asyncio_interpreter_tasks_head_offset, "asyncio_interpreter_tasks_head_offset" },
       { Gauge::asyncio_thread_tasks_head_offset, "asyncio_thread_tasks_head_offset" },
       { Gauge::greenlet_count, "greenlet_count" },
+      { Gauge::heap_tracker_cap_drops, "heap_tracker_cap_drops" },
+      { Gauge::heap_tracker_size, "heap_tracker_count" },
+      { Gauge::heap_tracker_failed_drops, "heap_tracker_failed_drops" },
+      { Gauge::sampling_interval_us, "sampling_interval_us" },
+      { Gauge::string_table_count, "string_table_count" },
     } };
     static_assert(covers_every_value_in_order(gauge_info), "gauge_info must list every Gauge once, in enum order");
+    static_assert(names_sorted(gauge_info), "gauge_info names must be in alphabetical order");
 
     // Latest values: set() overwrites and the JSON includes them only once set. reset_state() unsets
     // them, except the fast_copy_memory_* flags (see FlagInfo::survives_reset).
     enum class Flag : std::uint8_t
     {
-        // Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts
-        fast_copy_memory_enabled,
-        // User opted out of fast copy (env var or set_fast_copy(false)); static per process
-        fast_copy_memory_user_disabled,
-        // Whether safe_memcpy initialized at startup; static per process
-        fast_copy_memory_capable,
-        // Sticky: fell back to syscall copy (init failure, foreign handler, etc.)
-        fast_copy_memory_syscall_fallback,
-        // Desired: reclaim intent surviving warmup (active is cleared)
-        fast_copy_memory_desired,
         // Asyncio diagnostics used to distinguish hook, offset discovery, and task traversal failures
         asyncio_initialized,
         asyncio_runtime_offsets_discovered,
+        // Whether safe_memcpy initialized at startup; static per process
+        fast_copy_memory_capable,
+        // Desired: reclaim intent surviving warmup (active is cleared)
+        fast_copy_memory_desired,
+        // Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts
+        fast_copy_memory_enabled,
+        // Sticky: fell back to syscall copy (init failure, foreign handler, etc.)
+        fast_copy_memory_syscall_fallback,
+        // User opted out of fast copy (env var or set_fast_copy(false)); static per process
+        fast_copy_memory_user_disabled,
         Length_
     };
     struct FlagInfo
@@ -146,17 +167,20 @@ class ProfilerStats
         bool survives_reset;
     };
     static constexpr std::array<FlagInfo, static_cast<size_t>(Flag::Length_)> flag_info{ {
-      { Flag::fast_copy_memory_enabled, "fast_copy_memory_enabled", true },
-      { Flag::fast_copy_memory_user_disabled, "fast_copy_memory_user_disabled", true },
-      { Flag::fast_copy_memory_capable, "fast_copy_memory_capable", true },
-      { Flag::fast_copy_memory_syscall_fallback, "fast_copy_memory_syscall_fallback", true },
-      { Flag::fast_copy_memory_desired, "fast_copy_memory_desired", true },
       { Flag::asyncio_initialized, "asyncio_initialized", false },
       { Flag::asyncio_runtime_offsets_discovered, "asyncio_runtime_offsets_discovered", false },
+      { Flag::fast_copy_memory_capable, "fast_copy_memory_capable", true },
+      { Flag::fast_copy_memory_desired, "fast_copy_memory_desired", true },
+      { Flag::fast_copy_memory_enabled, "fast_copy_memory_enabled", true },
+      { Flag::fast_copy_memory_syscall_fallback, "fast_copy_memory_syscall_fallback", true },
+      { Flag::fast_copy_memory_user_disabled, "fast_copy_memory_user_disabled", true },
     } };
     static_assert(covers_every_value_in_order(flag_info), "flag_info must list every Flag once, in enum order");
+    static_assert(names_sorted(flag_info), "flag_info names must be in alphabetical order");
 
   private:
+    static void record_pending(Counter counter, size_t count);
+
     std::array<size_t, counter_info.size()> counters{};
     std::array<std::optional<size_t>, gauge_info.size()> gauges{};
     std::array<std::optional<bool>, flag_info.size()> flags{};
@@ -190,11 +214,18 @@ class ProfilerStats
     // fast_copy_memory_* are process-static; carry them across ProfilerStats swaps.
     void copy_fast_copy_metadata_from(const ProfilerStats& other);
 
-    // One skipped frame. Safe to call from any thread.
-    static void incr_intern_failed_count();
+    // Adds to the pending count of a lock-free counter (see CounterInfo::lock_free). Safe to call
+    // from any thread.
+    template<Counter counter>
+    static void record(size_t count = 1)
+    {
+        static_assert(counter_info[static_cast<size_t>(counter)].lock_free,
+                      "record() is for lock-free counters; use add() under the profile lock");
+        record_pending(counter, count);
+    }
 
-    // Move skips counted since the last snapshot onto Counter::intern_failed_count.
-    void add_pending_intern_failed_count();
+    // Moves the counts recorded since the last call onto the lock-free counters of this object.
+    void collect_pending();
 
     void add_serialize_failed_count(size_t count);
     size_t get_serialize_failed_count() const;

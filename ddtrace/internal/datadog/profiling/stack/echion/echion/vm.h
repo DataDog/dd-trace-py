@@ -160,6 +160,7 @@ read_own_memory(uintptr_t address, void* buffer, size_t size);
 inline pid_t pid = 0;
 
 // Number of copy_memory errors since last drain (thread-safe, incremented from the sampling thread)
+// Same pattern as the lock-free ProfilerStats counters, kept separate because echion cannot depend on dd_wrapper.
 inline std::atomic<size_t> g_copy_memory_error_count{ 0 };
 
 void
