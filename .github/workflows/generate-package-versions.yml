@@ -4,7 +4,7 @@ name: Update test locks
 #   1. Every night, lock all outdated packages (except those with their own open bump PR) into one batch PR,
 #      branch `upgrade-latest-all-versions`.
 #   2. GitLab CI runs on the batch PR and mirrors each job to a `dd-gitlab/*` commit status.
-#   3. Every hour, the workflow runs in "drop" mode. While a suite job is still running, it does nothing. When every
+#   3. Every 15 minutes, the workflow runs in "drop" mode. While a suite job is still running, it does nothing. When every
 #      suite job finished, it reverts the locks of packages whose suites failed, updates the batch PR, and dispatches
 #      update-package-version.yml for each of them, so every failing package gets its own PR. If nothing is left in
 #      the batch PR, it is closed.
@@ -20,7 +20,7 @@ on:
         default: false
   schedule:
     - cron: "0 0 * * *" # daily at midnight: lock
-    - cron: "30 * * * *" # hourly: drop failed packages
+    - cron: "*/15 * * * *" # every 15 minutes: drop failed packages
 
 concurrency:
   group: generate-package-versions
@@ -44,7 +44,7 @@ jobs:
     steps:
       - name: Decide mode
         id: mode
-        run: echo "mode=${{ (github.event.schedule == '30 * * * *' || inputs.drop_failed) && 'drop' || 'lock' }}" >> "$GITHUB_OUTPUT"
+        run: echo "mode=${{ (github.event.schedule == '*/15 * * * *' || inputs.drop_failed) && 'drop' || 'lock' }}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:

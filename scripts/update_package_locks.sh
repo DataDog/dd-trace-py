@@ -60,7 +60,7 @@ drop_failed_bumps() {
             fi
         done
 
-    # Exit status 75 means a suite job is still running: wait for the next hourly run.
+    # Exit status 75 means a suite job is still running: wait for the next scheduled run.
     local rc=0 dropped
     dropped=$(scripts/drop_failed_bumps.py --base HEAD <<<"$checks") || rc=$?
     [[ "$rc" -ne 75 ]] || return 0
