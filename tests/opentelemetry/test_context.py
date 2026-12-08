@@ -158,7 +158,7 @@ def test_sampling_decisions_across_processes():
         assert errors.empty(), errors.get()
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.snapshot(wait_for_num_traces=1)
 async def test_otel_trace_multiple_coroutines(oteltracer):
     async def coro(i):
@@ -177,7 +177,7 @@ async def test_otel_trace_multiple_coroutines(oteltracer):
     sys.platform != "linux" or sys.implementation.name != "cpython" or sys.version_info < (3, 14),
     reason="requires the CPython 3.14 context watcher on Linux",
 )
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 async def test_otel_thread_context_follows_async_context_switches(oteltracer, otel_thread_context):
     """The published thread context follows each OTel span as asyncio switches tasks."""
     from ddtrace.internal.native import _native
@@ -335,7 +335,7 @@ def test_providers_are_set():
     assert logger_provider.get_logger(__name__) is not None
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.snapshot(wait_for_num_traces=1)
 @pytest.mark.skipif(
     OTEL_VERSION < (1, 24),

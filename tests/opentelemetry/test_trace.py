@@ -1,3 +1,4 @@
+from importlib.util import find_spec
 from unittest import mock
 
 import opentelemetry
@@ -219,8 +220,8 @@ def otel_flask_app_env(flask_wsgi_application):
             "8011",
             ["opentelemetry-instrument", "flask", "run", "--without-threads", "-h", "0.0.0.0", "-p", "8011"],
             marks=pytest.mark.skipif(
-                OTEL_VERSION < (1, 16),
-                reason="otel flask instrumentation is in beta and is unstable with earlier versions of the api",
+                OTEL_VERSION < (1, 16) or find_spec("opentelemetry.instrumentation") is None,
+                reason="Requires installed OpenTelemetry Flask instrumentation and API >= 1.16",
             ),
         ),
     ],
