@@ -19,7 +19,7 @@ from os import environ
 from typing import Iterable, List, Tuple, Union
 from typing import Sequence as TypingSequence
 
-from ddtrace.internal.opentelemetry.exporters._adapters.grpc import ChannelCredentials, Compression
+from ddtrace.vendor.otel_exporters._adapters.grpc import ChannelCredentials, Compression
 from opentelemetry.exporter.otlp.proto.common._internal.metrics_encoder import (
     OTLPMetricExporterMixin,
 )
@@ -35,7 +35,7 @@ from ddtrace.vendor.otel_exporters.grpc.exporter import (  # noqa: F401
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
     ExportMetricsServiceRequest,
 )
-from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
+from ddtrace.vendor.otel_exporters._adapters.grpc import (
     MetricsServiceStub,
 )
 from opentelemetry.proto.common.v1.common_pb2 import (  # noqa: F401

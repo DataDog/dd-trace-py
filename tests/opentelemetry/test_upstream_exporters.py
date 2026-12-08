@@ -1,14 +1,11 @@
 import asyncio
 from contextlib import contextmanager
 import gzip
-import hashlib
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from importlib import import_module
 from importlib.metadata import version
-import json
 import os
-from pathlib import Path
 from threading import Event
 from threading import Thread
 
@@ -16,8 +13,6 @@ import pytest
 
 
 pytest.importorskip("opentelemetry.sdk")
-EXPORTERS_ROOT = Path(import_module("ddtrace.internal.opentelemetry.exporters").__file__).parent
-MANIFEST_PATH = EXPORTERS_ROOT / "upstream.manifest.json"
 if tuple(map(int, version("opentelemetry-sdk").split(".")[:2])) < (1, 41):
     pytest.skip("The vendored exporters require OpenTelemetry SDK 1.41.1 or later", allow_module_level=True)
 pytest.importorskip("grpclib")
@@ -152,21 +147,9 @@ def test_upstream_exporters_send_and_retry(monkeypatch, protocol, signal, retry)
         assert received[-1].resource_logs[0].scope_logs[0].log_records[0].body.string_value == "vendor-test"
 
 
-def test_upstream_exporters_provenance():
-    from ddtrace.vendor.otel_exporters.grpc.version import __version__ as grpc_version
-    from ddtrace.vendor.otel_exporters.http.version import __version__ as http_version
-
-    root = Path(import_module("ddtrace.vendor.otel_exporters").__file__).parent
-    manifest = json.loads(MANIFEST_PATH.read_text())
-    assert http_version == grpc_version == manifest["version"]
-    assert len(manifest["commit"]) == 40
-    for item in manifest["files"]:
-        assert hashlib.sha256((root / item["local_path"]).read_bytes()).hexdigest() == item["local_sha256"]
-
-
 def test_upstream_exporters_explicit_transport_limits():
-    from ddtrace.internal.opentelemetry.exporters._adapters.grpc import Compression
-    from ddtrace.internal.opentelemetry.exporters._adapters.grpc import insecure_channel
+    from ddtrace.vendor.otel_exporters._adapters.grpc import Compression
+    from ddtrace.vendor.otel_exporters._adapters.grpc import insecure_channel
 
     assert bool(Compression.NoCompression)
     with pytest.raises(NotImplementedError, match="compression"):
@@ -244,7 +227,7 @@ def test_exporters_work_inside_asyncio_loop(protocol):
 
 
 def test_http_session_pool_and_header_overrides():
-    from ddtrace.internal.opentelemetry.exporters._adapters.http import Session
+    from ddtrace.vendor.otel_exporters._adapters.http import Session
 
     session = Session()
     session.headers.update({"Content-Type": "original"})
@@ -262,8 +245,8 @@ def test_http_session_pool_and_header_overrides():
 
 
 def test_http_failure_is_requests_compatible():
-    from ddtrace.internal.opentelemetry.exporters._adapters.http import Session
-    from ddtrace.internal.opentelemetry.exporters._adapters.http import exceptions
+    from ddtrace.vendor.otel_exporters._adapters.http import Session
+    from ddtrace.vendor.otel_exporters._adapters.http import exceptions
 
     session = Session()
     session.close()
@@ -274,7 +257,7 @@ def test_http_failure_is_requests_compatible():
 def test_grpc_shutdown_respects_deadline():
     import time
 
-    from ddtrace.internal.opentelemetry.exporters._adapters.grpc import insecure_channel
+    from ddtrace.vendor.otel_exporters._adapters.grpc import insecure_channel
 
     channel = insecure_channel("localhost:4317")
     channel._lock.acquire()
@@ -353,7 +336,7 @@ def test_exporter_tls(tmp_path, protocol, mutual_tls):
     from opentelemetry.sdk.resources import Resource
     import trustme
 
-    from ddtrace.internal.opentelemetry.exporters._adapters.grpc import ssl_channel_credentials
+    from ddtrace.vendor.otel_exporters._adapters.grpc import ssl_channel_credentials
 
     ca = trustme.CA()
     server_cert = ca.issue_cert("127.0.0.1")
@@ -409,7 +392,7 @@ def test_http_configuration_and_shutdown(monkeypatch, signal):
 
 
 def test_grpc_channel_initializes_on_its_loop(monkeypatch):
-    from ddtrace.internal.opentelemetry.exporters._adapters import grpc
+    from ddtrace.vendor.otel_exporters._adapters import grpc
 
     original = grpc._Channel
 

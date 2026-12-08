@@ -15,7 +15,7 @@ from os import environ
 from typing import Dict, Literal, Optional, Sequence, Tuple, Union
 from typing import Sequence as TypingSequence
 
-from ddtrace.internal.opentelemetry.exporters._adapters.grpc import ChannelCredentials, Compression
+from ddtrace.vendor.otel_exporters._adapters.grpc import ChannelCredentials, Compression
 from opentelemetry.exporter.otlp.proto.common._log_encoder import encode_logs
 from ddtrace.vendor.otel_exporters.grpc.exporter import (
     OTLPExporterMixin,
@@ -25,7 +25,7 @@ from ddtrace.vendor.otel_exporters.grpc.exporter import (
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
 )
-from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
+from ddtrace.vendor.otel_exporters._adapters.grpc import (
     LogsServiceStub,
 )
 from opentelemetry.sdk._logs import ReadableLogRecord
