@@ -313,11 +313,22 @@ class LazyTaintList:
             other = other._obj
         return self._obj != other
 
+    def __radd__(self, other):
+        return LazyTaintList(
+            other + self._obj,
+            origins=self._origins,
+            override_pyobject_tainted=self._override_pyobject_tainted,
+            source_name=self._source_name,
+        )
+
     def __repr__(self):
         return repr(self._obj)
 
     def __reversed__(self):
         return (self[i] for i in reversed(range(len(self._obj))))
+
+    def __rmul__(self, other):
+        return self.__mul__(other)
 
     def __setitem__(self, key, value):
         self._obj[key] = value
@@ -485,6 +496,13 @@ class LazyTaintDict:
     def __reversed__(self):
         # keys() is a generator, which reversed() cannot consume.
         return reversed(list(self.keys()))
+
+    def __ror__(self, other):
+        return LazyTaintDict(
+            other | self._obj,
+            origins=self._origins,
+            override_pyobject_tainted=self._override_pyobject_tainted,
+        )
 
     def __setitem__(self, key, value):
         self._obj[key] = value

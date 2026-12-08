@@ -324,6 +324,7 @@ suites:
       - ddtrace/internal/*
       - .gitlab/retry-policies*.yml
       - scripts/check_no_new_aidev_anchors.py
+      - scripts/check_regex_linearity.py
       - scripts/ddtest_jobs.py
       - scripts/gen_gitlab_config.py
       - scripts/run-tests

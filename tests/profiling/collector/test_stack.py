@@ -504,6 +504,78 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
     )
 
 
+@pytest.mark.xfail(
+    sys.version_info < (3, 14),
+    strict=True,
+    raises=(),
+    reason="only the 3.14+ code object generation check calls invalidate_frame_identity_cache(), so before 3.14 the "
+    "echion StringTable keeps the name of every code object it has sampled",
+)
+@pytest.mark.subprocess(env=dict(_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="false"))
+def test_string_table_does_not_grow_with_short_lived_functions() -> None:
+    import json
+    import os
+    from pathlib import Path
+    import sys
+    import tempfile
+    import time
+    from types import FunctionType
+    from typing import Any
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import stack
+    from tests.profiling.collector import pprof_utils
+
+    test_name = "test_string_table_does_not_grow_with_short_lived_functions"
+    pprof_prefix = str(Path(tempfile.mkdtemp(prefix=test_name)) / test_name)
+    output_filename = pprof_prefix + "." + str(os.getpid())
+
+    assert ddup.is_available
+    ddup.config(env="test", service=test_name, version="my_version", output_filename=pprof_prefix)
+    ddup.start()
+
+    # 400 modules of 50 chained functions each: 20,000 distinct names. The leaf sleeps for about one sampling
+    # interval so that most chains are sampled. Unique first line numbers keep the frame cache from returning a
+    # freed function's frame for a new one at the same address.
+    depth = 50
+    names: list[object] = []
+    with stack.StackCollector():
+        for i in range(400):
+            source = "\n" * (i * 2 * depth) + "".join(
+                f"def f_{i}_{j}():\n    return f_{i}_{j + 1}()\n" for j in range(depth - 1)
+            )
+            source += f"def f_{i}_{depth - 1}():\n    time.sleep(0.01)\n"
+            namespace: dict[str, Any] = {"time": time}
+            exec(compile(source, f"<short-lived-{i}>", "exec"), namespace)
+            namespace[f"f_{i}_0"]()
+            # Names are immortal from 3.12. Keep them alive on older versions too, so that a new name does not reuse a
+            # freed one's address.
+            names.extend(
+                (function.__code__.co_name, getattr(function.__code__, "co_qualname", None))
+                for function in namespace.values()
+                if isinstance(function, FunctionType)
+            )
+            # Break the function <-> globals cycle so the code objects are freed right away.
+            namespace.clear()
+        ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(output_filename)
+    sampled_names = {profile.string_table[function.name] for function in profile.function}
+    sampled_count = sum(name.startswith("f_") for name in sampled_names)
+    assert sampled_count > 10_000, f"only {sampled_count} of the 20,000 functions were sampled"
+
+    files = pprof_utils.get_internal_metadata_files(output_filename)
+    assert files, f"No internal metadata files found at {output_filename}.*"
+    with open(files[-1]) as fp:
+        string_table_count = json.load(fp)["string_table_count"]
+
+    if sys.version_info < (3, 14) and string_table_count >= 5_000:
+        pytest.xfail(f"string_table_count is {string_table_count} after sampling 20,000 short-lived functions")
+    assert string_table_count < 5_000
+
+
 def test_push_span(tmp_path: Path, tracer: Tracer) -> None:
     test_name = "test_push_span"
     pprof_prefix = str(tmp_path / test_name)
