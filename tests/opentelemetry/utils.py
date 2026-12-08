@@ -17,15 +17,16 @@ def worker_port(base):
     """
     Return ``base`` shifted by the pytest-xdist worker number, so that concurrent workers never bind the same port.
 
-    The offset is 0 without xdist. A base of 0 (any free port) and ports from the ephemeral range, such as the one a
-    server bound to port 0 reports, are left alone, so a port read back from a server can be passed in again. It reads
-    the environment, which subprocess tests inherit, so a test and the subprocess it spawns agree on the port. Tests
-    pass the base port to the capture helpers below, which shift it.
+    The shift is 100 * (worker number + 1), so that even the first worker stays off the base ports, where the test
+    agent service listens for OTLP (4317 and 4318). There is no shift without xdist. A base of 0 (any free port) and
+    ports from the ephemeral range, such as the one a server bound to port 0 reports, are left alone, so a port read
+    back from a server can be passed in again. It reads the environment, which subprocess tests inherit, so a test and
+    the subprocess it spawns agree on the port. Tests pass the base port to the capture helpers below, which shift it.
     """
     digits = "".join(c for c in os.environ.get("PYTEST_XDIST_WORKER", "") if c.isdigit())
     if not base or base >= EPHEMERAL_PORT_START or not digits:
         return base
-    return base + 100 * int(digits)
+    return base + 100 * (int(digits) + 1)
 
 
 def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port=4317):
