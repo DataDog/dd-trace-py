@@ -10,12 +10,14 @@ import pytest
 
 from ddtrace import tracer
 from ddtrace.debugging import _sampling
+from ddtrace.debugging._budget import TotalBudget
 from ddtrace.debugging._config import di_config
 from ddtrace.debugging._exception.replay import SpanExceptionProbe
 from ddtrace.debugging._exception.replay import SpanExceptionSnapshot
 from ddtrace.debugging._origin.span import EntrySpanProbe
 from ddtrace.debugging._sampling import DebuggerSampler
 from ddtrace.debugging._sampling import Decision
+from ddtrace.debugging._sampling import TraceContext
 from ddtrace.debugging._signal.model import SignalState
 from ddtrace.debugging._signal.snapshot import Snapshot
 from ddtrace.internal.rate_limiter import BudgetRateLimiterWithJitter
@@ -77,11 +79,12 @@ def _limiter(allow):
 class _Probe:
     """Stands in for a probe: sampling only needs an ID and a rate limiter."""
 
-    def __init__(self, probe_id="probe", snapshot=True, allow=True, tags=None):
+    def __init__(self, probe_id="probe", snapshot=True, allow=True, tags=None, budget=None):
         self.probe_id = probe_id
         self.limiter = _limiter(allow)
         self.tags = tags or {}
         self._snapshot = snapshot
+        self.budget = budget
 
     def is_sampled(self):
         return self._snapshot
@@ -796,3 +799,93 @@ def test_out_of_scope_products_are_not_coordinated(make_snapshot, sampler):
         _capture(snapshot)
 
         assert snapshot.state is SignalState.DONE
+
+
+# ---------------------------------------------------------------------------
+# The probe event budget
+# ---------------------------------------------------------------------------
+
+
+def _spent_budget():
+    budget = TotalBudget(1)
+    assert budget.try_acquire()
+    assert not budget.try_acquire()
+    return budget
+
+
+@pytest.mark.parametrize("snapshot", [True, False])
+@pytest.mark.parametrize("traced", [True, False])
+def test_budget_is_charged_at_admission(roomy, snapshot, traced):
+    probe = _Probe(snapshot=snapshot, allow=float("inf"), budget=TotalBudget(2))
+
+    def fire():
+        if traced:
+            with tracer.trace("chain"):
+                return roomy.evaluate(probe), roomy.admit(probe)
+        return roomy.evaluate(probe), roomy.admit(probe)
+
+    assert fire() == (Decision.FIRE, Decision.FIRE)
+    assert fire() == (Decision.FIRE, Decision.FIRE)
+    # Once spent, the budget turns every firing away at the gate.
+    assert roomy.evaluate(probe) is Decision.DROP_BUDGET
+
+
+def test_spent_budget_is_turned_away_at_the_gate(roomy, in_session):
+    # Before the condition, even when a session debugs the trace.
+    for tags in ({}, {"session_id": "sid"}):
+        assert roomy.evaluate(_Probe(tags=tags, budget=_spent_budget())) is Decision.DROP_BUDGET
+
+
+def test_spent_budget_leaves_the_trace_undecided(roomy):
+    with tracer.trace("chain"):
+        # The budget ran out between the gate and admission.
+        budget = TotalBudget(1)
+        probe_a = _Probe("probe-a", budget=budget)
+        assert roomy.evaluate(probe_a) is Decision.FIRE
+        assert budget.try_acquire()
+        assert roomy.admit(probe_a) is Decision.DROP_BUDGET
+        assert not TraceContext(tracer.current_root_span()).decided
+
+        # The next probe decides the trace instead.
+        probe_b = _Probe("probe-b", budget=TotalBudget(1))
+        assert roomy.evaluate(probe_b) is Decision.FIRE
+        assert roomy.admit(probe_b) is Decision.FIRE
+
+
+def test_spent_budget_in_an_admitted_trace_is_not_charged_globally():
+    sampler = budget_of(2)
+    with tracer.trace("chain"):
+        assert sampler.admit(_Probe("probe-a")) is Decision.FIRE
+        tokens = sampler._limiter.budget
+
+        budget = TotalBudget(1)
+        assert budget.try_acquire()
+        assert sampler.admit(_Probe("probe-b", budget=budget)) is Decision.DROP_BUDGET
+
+        # The trace stays admitted, and the global limit was not charged.
+        assert sampler._limiter.budget == pytest.approx(tokens, abs=1e-3)
+        assert sampler.admit(_Probe("probe-c")) is Decision.FIRE
+
+
+def test_budget_is_not_charged_when_sampled_out(spent):
+    budget = TotalBudget(1)
+    probe = _Probe(budget=budget)
+    assert spent.admit(probe) is Decision.DROP_SAMPLED
+    # Not charged: its only event is still there.
+    assert budget.try_acquire()
+
+
+def test_budget_is_not_charged_over_rate(roomy):
+    budget = TotalBudget(1)
+    probe = _Probe(snapshot=False, allow=False, budget=budget)
+    assert roomy.admit(probe) is Decision.DROP_RATE
+    # Not charged: its only event is still there.
+    assert budget.try_acquire()
+
+
+def test_session_probes_are_not_charged_their_budget_at_admission(roomy, in_session):
+    # Their signal charges it, after their session budget.
+    budget = TotalBudget(1)
+    assert roomy.admit(_Probe(tags={"session_id": "sid"}, budget=budget)) is Decision.FIRE
+    # Not charged: its only event is still there.
+    assert budget.try_acquire()

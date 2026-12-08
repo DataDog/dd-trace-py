@@ -95,12 +95,17 @@ class SignalCollector:
                 "events.skipped",
                 tags={"reason": "traceNotSampled", "event_type": _event_type(signal)},
             )
-        elif signal.state is SignalState.SKIP_BUDGET or signal.state is SignalState.SKIP_CAPPED:
+        elif signal.state is SignalState.SKIP_SESSION_BUDGET or signal.state is SignalState.SKIP_CAPPED:
             # Both a session's per-probe budget and the coordinated sampling cap
             # of one snapshot per probe per trace are invocation budgets.
             guardrails_meter.increment(
                 "events.skipped",
                 tags={"reason": "budgetExceededInvocation", "event_type": _event_type(signal)},
+            )
+        elif signal.state is SignalState.SKIP_PROBE_BUDGET:
+            guardrails_meter.increment(
+                "events.skipped",
+                tags={"reason": "budgetExceeded", "event_type": _event_type(signal)},
             )
         elif signal.state is SignalState.DONE:
             meter.increment("signal", tags={"probe_id": signal.probe.probe_id})

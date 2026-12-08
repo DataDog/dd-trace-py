@@ -280,7 +280,7 @@ def test_push_skip_reports_unprefixed_metric_name():
     client.increment.assert_any_call("events.skipped", 1.0, {"reason": "rateLimitProbe", "event_type": "snapshot"})
 
 
-@pytest.mark.parametrize("state", [SignalState.SKIP_BUDGET, SignalState.SKIP_CAPPED])
+@pytest.mark.parametrize("state", [SignalState.SKIP_SESSION_BUDGET, SignalState.SKIP_CAPPED])
 def test_push_skip_budget_emits_budget_exceeded_invocation(state):
     collector, _ = _make_collector()
     signal = _snapshot(state=state)
@@ -291,6 +291,19 @@ def test_push_skip_budget_emits_budget_exceeded_invocation(state):
     m.increment.assert_any_call(
         "events.skipped",
         tags={"reason": "budgetExceededInvocation", "event_type": "snapshot"},
+    )
+
+
+def test_push_skip_probe_budget_emits_budget_exceeded():
+    collector, _ = _make_collector()
+    signal = _snapshot(state=SignalState.SKIP_PROBE_BUDGET)
+
+    with mock.patch("ddtrace.debugging._signal.collector.guardrails_meter") as m:
+        collector.push(signal)
+
+    m.increment.assert_any_call(
+        "events.skipped",
+        tags={"reason": "budgetExceeded", "event_type": "snapshot"},
     )
 
 

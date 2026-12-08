@@ -3,11 +3,14 @@ import threading
 from time import monotonic
 from unittest import mock
 
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._expressions import DDExpression
 from ddtrace.debugging._expressions import dd_compile
 from ddtrace.debugging._signal.model import Signal
 from ddtrace.debugging._signal.model import SignalState
 from tests.debugging.utils import create_log_function_probe
+from tests.debugging.utils import create_log_line_probe
 from tests.debugging.utils import create_snapshot_line_probe
 
 
@@ -186,3 +189,32 @@ def test_repeated_eval_errors_set_throttle():
     s2._eval_condition({})
     assert s2.state is SignalState.SKIP_COND_ERROR
     assert probe._error_throttled_until > monotonic()
+
+
+# ---------------------------------------------------------------------------
+# Probe event budget
+# ---------------------------------------------------------------------------
+
+
+def test_spent_budget_skips_the_condition():
+    probe = create_log_line_probe(
+        probe_id="test",
+        source_file="test.py",
+        line=1,
+        template="",
+        segments=[],
+        condition=DDExpression(dsl="True", callable=dd_compile(True)),
+        budget_spec=BudgetSpec(1, BudgetUnit.TOTAL),
+        rate=float("inf"),
+    )
+    assert probe.budget is not None
+
+    signal = _make_signal(probe)
+    signal.do_line()
+    assert signal.state is SignalState.DONE
+
+    # Once spent, the budget turns firings away before their condition.
+    signal = _make_signal(probe)
+    with mock.patch.object(probe.condition, "callable", side_effect=AssertionError("condition evaluated")):
+        signal.do_line()
+    assert signal.state is SignalState.SKIP_PROBE_BUDGET

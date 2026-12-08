@@ -1,3 +1,5 @@
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._probe.registry import ProbeRegistry
 from ddtrace.internal import runtime
 from tests.debugging.probe.test_status import DummyProbeStatusLogger
@@ -111,3 +113,120 @@ def test_registry_location_error():
             },
         }
     ]
+
+
+def _budget_probe(version=0):
+    return create_snapshot_line_probe(
+        probe_id="budget-probe",
+        version=version,
+        source_file=__file__,
+        line=1,
+        budget_spec=BudgetSpec(500, BudgetUnit.DAY),
+    )
+
+
+def _statuses(status_logger):
+    statuses = [e["debugger"]["diagnostics"]["status"] for e in status_logger.queue]
+    status_logger.clear()
+    return statuses
+
+
+def test_registry_budget_status():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = _budget_probe()
+
+    registry.register(probe)
+    registry.set_installed(probe)
+    registry.set_emitting(probe)
+    assert _statuses(status_logger) == ["RECEIVED", "INSTALLED", "EMITTING"]
+
+    # Reported once, not for every dropped event.
+    registry.set_budget_exceeded(probe)
+    registry.set_budget_exceeded(probe)
+    (entry,) = status_logger.queue
+    assert entry["message"] == "Probe budget-probe has exceeded its budget of 500 events (DAY)."
+    assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
+
+    # The periodic status reports the exhaustion.
+    registry.log_probes_status()
+    assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
+
+    # The next emission reports that the probe has capacity again.
+    registry.set_emitting(probe)
+    registry.set_emitting(probe)
+    assert _statuses(status_logger) == ["EMITTING"]
+
+    registry.log_probes_status()
+    assert _statuses(status_logger) == ["EMITTING"]
+
+
+def test_registry_budget_status_reset_on_update():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = _budget_probe()
+
+    registry.register(probe)
+    registry.set_installed(probe)
+    registry.set_emitting(probe)
+    registry.set_budget_exceeded(probe)
+    _statuses(status_logger)
+
+    registry.update(_budget_probe(version=1))
+
+    # The new version starts with a full budget.
+    assert _statuses(status_logger) == ["EMITTING"]
+    registry.set_budget_exceeded(probe)
+    assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
+
+
+def test_registry_budget_status_of_removed_probe():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = _budget_probe()
+
+    registry.register(probe)
+    registry.unregister(probe)
+    _statuses(status_logger)
+
+    registry.set_budget_exceeded(probe)
+    assert _statuses(status_logger) == []
+
+
+def test_registry_budget_status_of_probe_without_budget():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = create_snapshot_line_probe(probe_id="no-budget-probe", source_file=__file__, line=1, budget_spec=None)
+    assert probe.budget is None
+
+    registry.register(probe)
+    _statuses(status_logger)
+
+    registry.set_budget_exceeded(probe)
+    assert _statuses(status_logger) == []
+
+
+def test_registry_reset_after_fork():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = create_snapshot_line_probe(
+        probe_id="budget-probe",
+        source_file=__file__,
+        line=1,
+        budget_spec=BudgetSpec(1, BudgetUnit.TOTAL),
+    )
+
+    registry.register(probe)
+    registry.set_installed(probe)
+    registry.set_emitting(probe)
+    assert probe.budget.try_acquire()
+    assert not probe.budget.try_acquire()
+    registry.set_budget_exceeded(probe)
+    _statuses(status_logger)
+
+    registry.reset_after_fork()
+
+    # The child starts with a full budget, so its status is not exceeded.
+    assert probe.budget.try_acquire()
+    registry.log_probes_status()
+    assert _statuses(status_logger) == ["EMITTING"]

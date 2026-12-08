@@ -177,6 +177,8 @@ class DebuggerWrappingContext(WrappingContext):
             self._collector.push(signal)
             if signal.state is SignalState.DONE:
                 self._probe_registry.set_emitting(signal.probe)
+            elif signal.state is SignalState.SKIP_PROBE_BUDGET:
+                self._probe_registry.set_budget_exceeded(signal.probe)
 
     def __enter__(self) -> "DebuggerWrappingContext":
         super().__enter__()
@@ -247,6 +249,12 @@ class Debugger(Service):
         log.debug("%s enabled", cls.__name__)
 
         core.dispatch("dynamic-instrumentation.enabled")
+
+    @classmethod
+    def after_fork(cls) -> None:
+        """Reset the state that a forked child must not inherit, if enabled."""
+        if (debugger := cls._instance) is not None:
+            debugger._probe_registry.reset_after_fork()
 
     @classmethod
     def disable(cls, join: bool = True) -> None:
@@ -370,6 +378,8 @@ class Debugger(Service):
 
             if signal.state is SignalState.DONE:
                 self._probe_registry.set_emitting(probe)
+            elif signal.state is SignalState.SKIP_PROBE_BUDGET:
+                self._probe_registry.set_budget_exceeded(probe)
 
             log.debug("[%s][P: %s] Debugger. Report signal %s", os.getpid(), os.getppid(), signal)
             if (collector := self.__uploader__.get_collector()) is None:

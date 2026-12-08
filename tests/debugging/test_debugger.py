@@ -14,8 +14,11 @@ import pytest
 
 import ddtrace
 from ddtrace.constants import _ORIGIN_KEY
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._debugger import DebuggerWrappingContext
 from ddtrace.debugging._probe.model import DDExpression
+from ddtrace.debugging._probe.model import LiteralTemplateSegment
 from ddtrace.debugging._probe.model import MetricProbeKind
 from ddtrace.debugging._probe.model import ProbeEvalTiming
 from ddtrace.debugging._probe.model import SpanDecoration
@@ -1441,6 +1444,45 @@ def test_probe_status_logging(remote_config_worker, stuff):
 
         d.log_probe_status()
         logger.wait(lambda q: count_status(q) == {"INSTALLED": 1, "RECEIVED": 2, "ERROR": 3, "EMITTING": 3})
+
+
+@pytest.mark.parametrize(
+    "create_probe,location",
+    [
+        (create_log_line_probe, {"source_file": "tests/submod/stuff.py", "line": 36}),
+        (create_log_function_probe, {"module": "tests.submod.stuff", "func_qname": "Stuff.instancestuff"}),
+    ],
+)
+def test_probe_budget(remote_config_worker, stuff, create_probe, location):
+    assert remoteconfig_poller.status == ServiceStatus.STOPPED
+
+    with rcm_endpoint(), debugger(enabled=True) as d:
+        d.add_probes(
+            create_probe(
+                probe_id="probe-budget",
+                **location,
+                template="budget",
+                segments=[LiteralTemplateSegment("budget")],
+                rate=float("inf"),
+                budget_spec=BudgetSpec(3, BudgetUnit.TOTAL),
+            ),
+        )
+
+        for _ in range(10):
+            stuff.Stuff().instancestuff(42)
+
+        logger = d.probe_status_logger
+
+        def count_status(queue):
+            return Counter(_["debugger"]["diagnostics"]["status"] for _ in queue)
+
+        # The exhaustion is reported once, not for every dropped event.
+        logger.wait(lambda q: count_status(q) == {"RECEIVED": 1, "INSTALLED": 1, "EMITTING": 1, "BUDGET_EXCEEDED": 1})
+        assert [_.probe.probe_id for _ in d.snapshots] == ["probe-budget"] * 3
+
+        # The periodic status reports that the budget is exhausted.
+        d.log_probe_status()
+        logger.wait(lambda q: count_status(q) == {"RECEIVED": 1, "INSTALLED": 1, "EMITTING": 1, "BUDGET_EXCEEDED": 2})
 
 
 def test_probe_status_logging_reemit_on_modify(remote_config_worker):

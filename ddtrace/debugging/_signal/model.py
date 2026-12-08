@@ -18,6 +18,7 @@ from ddtrace.debugging._probe.model import Probe
 from ddtrace.debugging._probe.model import ProbeConditionMixin
 from ddtrace.debugging._probe.model import ProbeEvalTiming
 from ddtrace.debugging._probe.model import TimingMixin
+from ddtrace.debugging._probe.model import get_budget
 from ddtrace.debugging._safety import get_args
 from ddtrace.debugging._sampling import DebuggerSampler
 from ddtrace.debugging._sampling import Decision
@@ -57,7 +58,8 @@ class SignalState(str, Enum):
     SKIP_RATE_GLOBAL = "SKIP_RATE_GLOBAL"
     SKIP_RATE_PROBE = "SKIP_RATE_PROBE"
     SKIP_REJECTED = "SKIP_REJECTED"
-    SKIP_BUDGET = "SKIP_BUDGET"
+    SKIP_SESSION_BUDGET = "SKIP_SESSION_BUDGET"
+    SKIP_PROBE_BUDGET = "SKIP_PROBE_BUDGET"
     SKIP_CAPPED = "SKIP_CAPPED"
     COND_ERROR = "COND_ERROR"
     EVAL_ERROR = "EVAL_ERROR"
@@ -71,6 +73,7 @@ _SAMPLING_SKIP_STATES = {
     Decision.DROP_CAPPED: SignalState.SKIP_CAPPED,
     Decision.DROP_RATE: SignalState.SKIP_RATE_PROBE,
     Decision.DROP_REJECTED: SignalState.SKIP_REJECTED,
+    Decision.DROP_BUDGET: SignalState.SKIP_PROBE_BUDGET,
 }
 
 
@@ -199,14 +202,31 @@ class Signal(abc.ABC):
             return session is not None and session.level >= 1
         return True
 
-    def _budget_exceeded(self) -> bool:
+    def _over_budget(self) -> bool:
+        """Charge a firing in a debug session to its session budget, then to its probe's event budget.
+
+        Firings outside of a session were charged their event budget at
+        admission. A firing over its session budget is still counted in the
+        trace, but is not charged to the event budget. One that the event budget
+        turns away is not counted in the trace.
+        """
         session = self.session
-        if session is not None:
-            probe = self.probe
-            session.count_probe(probe.probe_id)
-            if session.get_probe_count(probe.probe_id) > getattr(probe, "__budget__", float("inf")):
-                self.state = SignalState.SKIP_BUDGET
-                return True
+        if session is None:
+            return False
+
+        probe = self.probe
+        probe_id = probe.probe_id
+        if session.get_probe_count(probe_id) >= getattr(probe, "__session_budget__", float("inf")):
+            session.count_probe(probe_id)
+            self.state = SignalState.SKIP_SESSION_BUDGET
+            return True
+
+        budget = get_budget(probe)
+        if budget is not None and not budget.try_acquire():
+            self.state = SignalState.SKIP_PROBE_BUDGET
+            return True
+
+        session.count_probe(probe_id)
         return False
 
     def _skipped_by(self, decision: Decision) -> bool:
@@ -262,7 +282,7 @@ class Signal(abc.ABC):
         if self._sampled_out():
             return
 
-        if self._budget_exceeded():
+        if self._over_budget():
             return
 
         self.enter(scope)
@@ -297,7 +317,7 @@ class Signal(abc.ABC):
             if self._sampled_out():
                 return
 
-            if self._budget_exceeded():
+            if self._over_budget():
                 return
 
         self.exit(retval, cast(ExcInfoType, exc_info), duration or 0, scope)
@@ -321,7 +341,7 @@ class Signal(abc.ABC):
         if self._sampled_out():
             return
 
-        if self._budget_exceeded():
+        if self._over_budget():
             return
 
         self.line(scope)

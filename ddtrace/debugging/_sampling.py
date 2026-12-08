@@ -17,6 +17,12 @@ it is repaid. A rejected context stays rejected.
 Outside of any context, firings are admitted individually and also held to the
 probe's own rate. Unsampled probes (no snapshot, exception replay, code origin)
 only honour their own rate, and active session probes their session budget.
+
+On top of sampling, a probe with an event budget is admitted only if its budget
+has room, which is the last check before capture. A probe whose budget is spent
+neither accepts nor rejects a context, so that it does not decide the sampling
+of the probes that fire after it. Session probes are charged their budget by
+their signal instead, after their session budget.
 """
 
 import abc
@@ -26,6 +32,7 @@ import typing as t
 import ddtrace
 from ddtrace.debugging._config import di_config
 from ddtrace.debugging._probe.model import Probe
+from ddtrace.debugging._probe.model import get_budget
 from ddtrace.debugging._session import Session
 from ddtrace.internal import forksafe
 from ddtrace.internal.logger import get_logger
@@ -50,6 +57,8 @@ class Decision(str, Enum):
     # any sampling context, or it was the first to capture in one after
     # spending its rate on others, and so the context is rejected.
     DROP_RATE = "DROP_RATE"
+    # The probe has spent its event budget.
+    DROP_BUDGET = "DROP_BUDGET"
 
 
 log = get_logger(__name__)
@@ -146,6 +155,18 @@ def _limiters(probe: Probe, limiter: RateLimiter) -> tuple[RateLimiter, ...]:
     """
     own = getattr(probe, "limiter", None)
     return (own, limiter) if own is not None else (limiter,)
+
+
+def _out_of_budget(probe: Probe) -> bool:
+    """Whether the probe has certainly spent its event budget, without charging it."""
+    budget = get_budget(probe)
+    return budget is not None and not budget.has_capacity()
+
+
+def _acquire_budget(probe: Probe) -> bool:
+    """Charge one event to the probe's event budget, if it has one, and tell whether it had room."""
+    budget = get_budget(probe)
+    return budget is None or budget.try_acquire()
 
 
 def _over_rate(probe: Probe, peek: bool) -> bool:
@@ -252,6 +273,11 @@ class DebuggerSampler:
         if limiter is None and sampled:
             return Decision.DROP_SAMPLED
 
+        # A probe whose budget is spent skips its condition and capture,
+        # whether or not a session is debugging its trace.
+        if _out_of_budget(probe):
+            return Decision.DROP_BUDGET
+
         if Session.is_active_for(probe):
             return Decision.FIRE
 
@@ -298,6 +324,10 @@ class DebuggerSampler:
         A probe that is not sampled is held to its own rate limit instead of the
         global one. One whose trace is being debugged is on the session's own
         accounting instead.
+
+        A firing that passes all of the above is then charged to the probe's
+        event budget, if it has one, and turned away if the budget is spent,
+        leaving an undecided context undecided.
         """
         limiter = cls._limiter
         sampled = probe.is_sampled()
@@ -308,13 +338,18 @@ class DebuggerSampler:
             return Decision.FIRE
 
         if not sampled:
-            return Decision.DROP_RATE if _over_rate(probe, peek=False) else Decision.FIRE
+            if _over_rate(probe, peek=False):
+                return Decision.DROP_RATE
+            return Decision.FIRE if _acquire_budget(probe) else Decision.DROP_BUDGET
 
         assert limiter is not None  # nosec: sampled probes were turned away above
 
         context = cls._context()
         if context is None:
-            return cls._reported(probe, cls._limit(probe, limiter, peek=False))
+            decision = cls._limit(probe, limiter, peek=False)
+            if decision is Decision.FIRE and not _acquire_budget(probe):
+                decision = Decision.DROP_BUDGET
+            return cls._reported(probe, decision)
 
         with _context_lock:
             if context.captured(probe):
@@ -324,12 +359,23 @@ class DebuggerSampler:
                 return Decision.DROP_REJECTED
 
             if context.accepted:
-                limiter.consume()
-                decision = Decision.FIRE
+                # The event budget is charged first, as the global rate limit
+                # cannot be given back.
+                if _acquire_budget(probe):
+                    limiter.consume()
+                    decision = Decision.FIRE
+                else:
+                    decision = Decision.DROP_BUDGET
             else:
                 decision = cls._limit(probe, limiter, peek=False)
                 if decision is Decision.FIRE:
-                    context.accept()
+                    if _acquire_budget(probe):
+                        context.accept()
+                    else:
+                        # The rate limits are spent, but only if the event
+                        # budget ran out since the gate checked it. The context
+                        # is left for another probe to decide.
+                        decision = Decision.DROP_BUDGET
                 else:
                     context.reject()
 
