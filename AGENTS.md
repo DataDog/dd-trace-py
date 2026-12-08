@@ -31,8 +31,10 @@ These hold for all new code. `docs/contributing-architecture.rst` has the full r
 
 Fork safety and background threads:
 
-- Register fork hooks with `ddtrace.internal.forksafe`, never `os.register_at_fork`. Hooks are
-  fast; after-in-child hooks recreate process-local state and never flush or do I/O.
+- Register fork hooks with `ddtrace.internal.forksafe`, never `os.register_at_fork`. Native
+  extensions may instead reset self-contained native state from a `pthread_atfork` handler;
+  see FS-1 in `docs/contributing-architecture.rst`. Hooks are fast; after-in-child hooks
+  recreate process-local state and never flush or do I/O.
 - Run background work on `periodic.PeriodicService`, `threads.Thread` or `periodic.Timer`,
   never on `threading.Thread`, `threading.Timer` or executors. Recreate locks in the child
   rather than releasing inherited ones. Locks taken from weakref/finalizer callbacks are
@@ -159,7 +161,8 @@ questions out of public text. Linking the PR's own Jira ticket is fine.
 
 Before mirroring a fork PR into credentialed CI, review its exact head SHA and be willing to merge
 it pending final checks. Follow **Merging Pull Requests from Forks** in `docs/contributing.rst`
-for the shadow PR, SHA verification, and cleanup. Never mirror partially reviewed code just to run CI.
+and use `scripts/mirror-fork-pr` to verify the SHA and open the replacement PR.
+Never mirror partially reviewed code just to run CI.
 
 ## CI scripts
 
