@@ -15,7 +15,7 @@
 from os import environ
 from typing import Literal, Optional
 
-from ddtrace.internal.opentelemetry.exporters._adapters import http as requests
+from ddtrace.vendor.otel_exporters._adapters import http as requests
 
 from opentelemetry.sdk.environment_variables import (
     _OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER,

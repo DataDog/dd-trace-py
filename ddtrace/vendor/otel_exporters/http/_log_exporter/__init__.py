@@ -22,8 +22,8 @@ from os import environ
 from time import time
 from typing import Dict, Optional, Sequence
 
-from ddtrace.internal.opentelemetry.exporters._adapters import http as requests
-from ddtrace.internal.opentelemetry.exporters._adapters.http import TransportError as ConnectionError
+from ddtrace.vendor.otel_exporters._adapters import http as requests
+from ddtrace.vendor.otel_exporters._adapters.http import TransportError as ConnectionError
 
 from opentelemetry.exporter.otlp.proto.common._log_encoder import encode_logs
 from ddtrace.vendor.otel_exporters.http import (

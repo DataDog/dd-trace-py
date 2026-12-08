@@ -30,7 +30,7 @@ def mock_otlp_http_request():
     mock_request = Mock(return_value=response)
     with (
         patch("requests.sessions.Session.request", new=mock_request),
-        patch("ddtrace.internal.opentelemetry.exporters._adapters.http.Session.post", new=mock_request),
+        patch("ddtrace.vendor.otel_exporters._adapters.http.Session.post", new=mock_request),
         patch("urllib3.poolmanager.PoolManager.request", new=mock_request),
     ):
         yield mock_request

@@ -29,8 +29,8 @@ from typing import (  # noqa: F401
     Optional,
 )
 
-from ddtrace.internal.opentelemetry.exporters._adapters import http as requests
-from ddtrace.internal.opentelemetry.exporters._adapters.http import TransportError as ConnectionError
+from ddtrace.vendor.otel_exporters._adapters import http as requests
+from ddtrace.vendor.otel_exporters._adapters.http import TransportError as ConnectionError
 from typing_extensions import deprecated
 
 from opentelemetry.exporter.otlp.proto.common._internal import (

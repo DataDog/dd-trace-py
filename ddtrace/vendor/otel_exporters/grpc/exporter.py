@@ -47,7 +47,7 @@ from urllib.parse import urlparse
 from google.rpc.error_details_pb2 import RetryInfo
 from typing_extensions import deprecated
 
-from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
+from ddtrace.vendor.otel_exporters._adapters.grpc import (
     ChannelCredentials,
     Compression,
     RpcError,
@@ -65,19 +65,19 @@ from ddtrace.vendor.otel_exporters.grpc import (
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
 )
-from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
+from ddtrace.vendor.otel_exporters._adapters.grpc import (
     LogsServiceStub,
 )
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
     ExportMetricsServiceRequest,
 )
-from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
+from ddtrace.vendor.otel_exporters._adapters.grpc import (
     MetricsServiceStub,
 )
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
 )
-from ddtrace.internal.opentelemetry.exporters._adapters.grpc import (
+from ddtrace.vendor.otel_exporters._adapters.grpc import (
     TraceServiceStub,
 )
 from opentelemetry.proto.common.v1.common_pb2 import (  # noqa: F401
