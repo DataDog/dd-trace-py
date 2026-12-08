@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    wsgi: Fixes an issue where file responses using a server's
+    ``wsgi.file_wrapper`` fail with an empty body on servers that call ``len()``
+    (such as Waitress), or lose ``file_wrapper`` detection and explicit file
+    closing on servers whose wrapper is not its own iterator (such as Gunicorn).

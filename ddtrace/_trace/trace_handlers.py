@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
+from collections.abc import Sized
 import functools
 import sys
 from types import TracebackType
@@ -8,6 +9,7 @@ from typing import Any
 from typing import Callable
 from typing import Optional
 from typing import Protocol
+from typing import cast
 from urllib import parse
 
 from ddtrace import config
@@ -110,8 +112,17 @@ class _TracedIterableSpan(Protocol):
     ) -> None: ...
 
 
+_TRACED_ITERABLE_SLOTS = (
+    "__wrapped__",
+    "_wrapped_iterator",
+    "_self_span",
+    "_self_parent_span",
+    "_self_span_finished",
+)
+
+
 class _TracedIterable:
-    __slots__ = ("__wrapped__", "_wrapped_iterator", "_self_span", "_self_parent_span", "_self_span_finished")
+    __slots__ = _TRACED_ITERABLE_SLOTS
 
     def __init__(
         self,
@@ -162,16 +173,34 @@ class _TracedIterable:
         return getattr(self.__wrapped__, name)
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if name in self.__slots__:
+        if name in _TRACED_ITERABLE_SLOTS:
             object.__setattr__(self, name, value)
         else:
             setattr(self.__wrapped__, name, value)
 
     def __delattr__(self, name: str) -> None:
-        if name in self.__slots__:
+        if name in _TRACED_ITERABLE_SLOTS:
             object.__delattr__(self, name)
         else:
             delattr(self.__wrapped__, name)
+
+
+class _TracedSizedIterable(_TracedIterable):
+    """_TracedIterable for a WSGI server's sized file_wrapper.
+
+    Servers such as waitress detect their file_wrapper via isinstance() (which
+    _TracedIterable keeps transparent) and then call len(), __len__(), and
+    bool() on the wrapped buffer. Forward those only for file wrappers so
+    ordinary WSGI iterables keep hiding __len__.
+    """
+
+    __slots__ = ()
+
+    def __len__(self) -> int:
+        return len(cast(Sized, self.__wrapped__))
+
+    def __bool__(self) -> bool:
+        return bool(self.__wrapped__)
 
 
 def _get_parameters_for_new_span_directly_from_context(ctx: core.ExecutionContext) -> dict[str, Any]:
@@ -525,7 +554,14 @@ def _on_request_complete(
     )
     modifier(resp_span, closing_iterable)
 
-    return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
+    environ = ctx.get_item("environ")
+    file_wrapper = environ.get("wsgi.file_wrapper") if isinstance(environ, Mapping) else None
+    is_file_wrapper = isinstance(file_wrapper, type) and isinstance(closing_iterable, file_wrapper)
+    if is_file_wrapper and callable(getattr(type(closing_iterable), "__len__", None)):
+        return _TracedSizedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=True)
+    return _TracedIterable(
+        closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator or is_file_wrapper
+    )
 
 
 def _on_response_prepared(resp_span, response):

@@ -1,5 +1,7 @@
 from collections.abc import Iterator
+import io
 import os
+from typing import Optional
 from unittest import mock
 
 import pytest
@@ -8,6 +10,7 @@ from webtest import TestApp
 
 from ddtrace import config
 from ddtrace._trace.trace_handlers import _TracedIterable
+from ddtrace._trace.trace_handlers import _TracedSizedIterable
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
@@ -593,6 +596,330 @@ def test_wsgi_traced_iterable_finishes_spans_on_error(mocker: MockerFixture) -> 
     assert span.finished
     assert parent_span.finished
     assert finish.call_args_list == [mocker.call(span), mocker.call(parent_span)]
+
+
+class _SizedFileWrapper:
+    """Minimal stand-in for waitress.buffers.ReadOnlyFileBasedBuffer."""
+
+    def __init__(self, filelike: io.BytesIO, block_size: int = 8192) -> None:
+        self.file = filelike
+        self.block_size = block_size
+        self.remain = 0
+        self.closed = False
+        self.custom_attribute = "forwarded"
+
+    def prepare(self, size: Optional[int] = None) -> int:
+        pos = self.file.tell()
+        self.file.seek(0, io.SEEK_END)
+        end = self.file.tell()
+        self.file.seek(pos)
+        fsize = end - pos
+        self.remain = fsize if size is None else min(fsize, size)
+        return self.remain
+
+    def __len__(self) -> int:
+        return self.remain
+
+    def __bool__(self) -> bool:
+        return True
+
+    def get(self, numbytes: int = -1) -> bytes:
+        pos = self.file.tell()
+        data = self.file.read(self.remain if numbytes < 0 else min(numbytes, self.remain))
+        self.file.seek(pos)
+        return data
+
+    def skip(self, numbytes: int) -> None:
+        self.file.seek(numbytes, io.SEEK_CUR)
+        self.remain -= numbytes
+
+    def __iter__(self) -> "_SizedFileWrapper":
+        return self
+
+    def __next__(self) -> bytes:
+        chunk = self.file.read(self.block_size)
+        if not chunk:
+            raise StopIteration
+        return chunk
+
+    def close(self) -> None:
+        self.file.close()
+        self.remain = 0
+        self.closed = True
+
+
+class _NonIteratorSizedFileWrapper:
+    """Sized wsgi.file_wrapper whose __iter__ returns a separate generator."""
+
+    def __init__(self, filelike: io.BytesIO, block_size: int = 4) -> None:
+        self.file = filelike
+        self.block_size = block_size
+        self.closed = False
+
+    def __len__(self) -> int:
+        return len(self.file.getvalue())
+
+    def __iter__(self) -> Iterator[bytes]:
+        while chunk := self.file.read(self.block_size):
+            yield chunk
+
+    def close(self) -> None:
+        self.file.close()
+        self.closed = True
+
+
+class _UnsizedFileWrapper:
+    def __init__(self, filelike: io.BytesIO, block_size: int = 8192) -> None:
+        self.file = filelike
+        self.block_size = block_size
+        self.closed = False
+
+    def __iter__(self) -> "_UnsizedFileWrapper":
+        return self
+
+    def __next__(self) -> bytes:
+        chunk = self.file.read(self.block_size)
+        if not chunk:
+            raise StopIteration
+        return chunk
+
+    def close(self) -> None:
+        self.file.close()
+        self.closed = True
+
+
+class _GetItemFileWrapper:
+    """Minimal stand-in for gunicorn.http.wsgi.FileWrapper.
+
+    Implements sequence-protocol __getitem__ (no __iter__) and binds close() on
+    the instance, so iter(wrapper) returns a separate seq_iterator without close.
+    """
+
+    def __init__(self, filelike: io.BytesIO, blksize: int = 4) -> None:
+        self.filelike = filelike
+        self.blksize = blksize
+        if hasattr(filelike, "close"):
+            self.close = filelike.close
+
+    def __getitem__(self, key: int) -> bytes:
+        data = self.filelike.read(self.blksize)
+        if data:
+            return data
+        raise IndexError
+
+
+class _DisabledLenFileWrapper(_SizedFileWrapper):
+    __len__ = None  # type: ignore[assignment]
+
+
+def _make_wsgi_environ(extra: Optional[dict] = None) -> dict:
+    environ = {
+        "REQUEST_METHOD": "GET",
+        "PATH_INFO": "/file",
+        "SERVER_NAME": "localhost",
+        "SERVER_PORT": "80",
+        "wsgi.url_scheme": "http",
+        "wsgi.input": io.BytesIO(),
+    }
+    if extra:
+        environ.update(extra)
+    return environ
+
+
+def test_wsgi_traced_sized_iterable_forwards_len_bool_and_finishes_spans(mocker: MockerFixture) -> None:
+    wrapped = _SizedFileWrapper(io.BytesIO(b"hello"))
+    parent_span = Span("wsgi.request")
+    span = Span("wsgi.response", trace_id=parent_span.trace_id, parent_id=parent_span.span_id)
+    finish = mocker.spy(Span, "finish")
+    iterable = _TracedSizedIterable(wrapped, span, parent_span, wrapped_is_iterator=True)
+
+    with pytest.raises(AttributeError):
+        object.__getattribute__(iterable, "__dict__")
+    assert iterable.__wrapped__ is wrapped
+    assert iterable.__class__ is _SizedFileWrapper
+    assert isinstance(iterable, _SizedFileWrapper)
+    # Waitress FileBasedBuffer.__bool__ is True even when len() == 0.
+    assert len(iterable) == 0
+    assert iterable.__len__() == 0
+    assert bool(iterable) is True
+
+    assert iterable.prepare(5) == 5
+    assert len(iterable) == 5
+    assert iterable.__len__() == 5
+    assert iterable.custom_attribute == "forwarded"
+    iterable.custom_attribute = "updated"
+    assert wrapped.custom_attribute == "updated"
+    del iterable.custom_attribute
+    assert not hasattr(wrapped, "custom_attribute")
+
+    assert list(iterable) == [b"hello"]
+    assert span.finished
+    assert parent_span.finished
+    assert finish.call_args_list == [mocker.call(span), mocker.call(parent_span)]
+
+    iterable.close()
+    assert wrapped.closed
+    assert finish.call_args_list == [mocker.call(span), mocker.call(parent_span)]
+
+
+def test_wsgi_middleware_preserves_sized_file_wrapper_len(test_spans) -> None:
+    payload = b"x" * 100
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Length", str(len(payload)))])
+        return environ["wsgi.file_wrapper"](io.BytesIO(payload))
+
+    environ = _make_wsgi_environ({"wsgi.file_wrapper": _SizedFileWrapper})
+    result = DDWSGIMiddleware(app)(environ, lambda status, headers, exc_info=None: None)
+    try:
+        assert type(result) is _TracedSizedIterable
+        assert isinstance(result, _SizedFileWrapper)
+        assert result.prepare(len(payload)) == len(payload)
+        assert bool(result) is True
+        assert len(result) == len(payload)
+        assert result.__len__() == len(payload)
+        assert result.get(len(payload)) == payload
+        result.skip(len(payload))
+        assert len(result) == 0
+    finally:
+        result.close()
+
+    span_names = {s.name for s in test_spans.get_spans()}
+    assert {"wsgi.request", "wsgi.application", "wsgi.response"}.issubset(span_names)
+
+    # Nested middleware preserves sized file_wrapper detection and len().
+    nested_environ = _make_wsgi_environ({"wsgi.file_wrapper": _SizedFileWrapper})
+    nested_result = DDWSGIMiddleware(DDWSGIMiddleware(app))(nested_environ, lambda status, headers, exc_info=None: None)
+    try:
+        assert type(nested_result) is _TracedSizedIterable
+        assert isinstance(nested_result, _SizedFileWrapper)
+        assert nested_result.prepare(len(payload)) == len(payload)
+        assert len(nested_result) == len(payload)
+        assert nested_result.__len__() == len(payload)
+    finally:
+        nested_result.close()
+
+
+def test_wsgi_middleware_preserves_non_iterator_file_wrapper(tracer) -> None:
+    payload = b"abcdefgh"
+    created: list[_NonIteratorSizedFileWrapper] = []
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Length", str(len(payload)))])
+        wrapper = environ["wsgi.file_wrapper"](io.BytesIO(payload))
+        created.append(wrapper)
+        return wrapper
+
+    environ = _make_wsgi_environ({"wsgi.file_wrapper": _NonIteratorSizedFileWrapper})
+    result = DDWSGIMiddleware(app)(environ, lambda status, headers, exc_info=None: None)
+    try:
+        assert type(result) is _TracedSizedIterable
+        assert isinstance(result, _NonIteratorSizedFileWrapper)
+        assert len(result) == len(payload)
+        assert b"".join(result) == payload
+    finally:
+        result.close()
+
+    assert created[0].closed
+
+
+def test_wsgi_middleware_preserves_getitem_file_wrapper(test_spans) -> None:
+    payload = b"abcdefgh"
+    opened_files: list[io.BytesIO] = []
+
+    def app(environ, start_response):
+        start_response("200 OK", [("Content-Length", str(len(payload)))])
+        buf = io.BytesIO(payload)
+        opened_files.append(buf)
+        return environ["wsgi.file_wrapper"](buf)
+
+    # Fast path (e.g. Gunicorn sendfile): isinstance() succeeds, filelike is forwarded, close() closes the file.
+    result = DDWSGIMiddleware(app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _GetItemFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert isinstance(result, _GetItemFileWrapper)
+        assert not hasattr(result, "__len__")
+        assert result.filelike is opened_files[0]
+        assert not opened_files[0].closed
+    finally:
+        result.close()
+
+    assert opened_files[0].closed
+    span_names = {s.name for s in test_spans.get_spans()}
+    assert {"wsgi.request", "wsgi.application", "wsgi.response"}.issubset(span_names)
+
+    # Fallback iteration path still streams all chunks and closes the underlying file.
+    iter_result = DDWSGIMiddleware(app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _GetItemFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert isinstance(iter_result, _GetItemFileWrapper)
+        assert b"".join(iter_result) == payload
+    finally:
+        iter_result.close()
+
+    assert opened_files[1].closed
+
+
+def test_wsgi_middleware_hides_len_for_non_file_wrapper_responses(tracer) -> None:
+    def list_app(environ, start_response):
+        start_response("200 OK", [])
+        return [b"hello"]
+
+    def unsized_app(environ, start_response):
+        start_response("200 OK", [])
+        return environ["wsgi.file_wrapper"](io.BytesIO(b"hello"))
+
+    # Ordinary list response must not expose __len__ even when a sized file_wrapper is configured.
+    result = DDWSGIMiddleware(list_app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _SizedFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert not hasattr(result, "__len__")
+        assert b"".join(result) == b"hello"
+    finally:
+        result.close()
+
+    # Unsized file_wrapper stays wrapped in _TracedIterable without __len__.
+    result = DDWSGIMiddleware(unsized_app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _UnsizedFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert isinstance(result, _UnsizedFileWrapper)
+        assert not hasattr(result, "__len__")
+        assert b"".join(result) == b"hello"
+    finally:
+        result.close()
+
+    # file_wrapper that explicitly disables __len__ stays without __len__.
+    result = DDWSGIMiddleware(unsized_app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": _DisabledLenFileWrapper}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert not hasattr(result, "__len__")
+    finally:
+        result.close()
+
+    # Non-type callable wsgi.file_wrapper (e.g. a factory function) must not raise TypeError.
+    result = DDWSGIMiddleware(unsized_app)(
+        _make_wsgi_environ({"wsgi.file_wrapper": lambda f, block_size=8192: _SizedFileWrapper(f, block_size)}),
+        lambda status, headers, exc_info=None: None,
+    )
+    try:
+        assert type(result) is _TracedIterable
+        assert not hasattr(result, "__len__")
+    finally:
+        result.close()
 
 
 @pytest.mark.parametrize(
