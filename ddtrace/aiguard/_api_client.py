@@ -1105,33 +1105,36 @@ class _AgentRouteDiscovery:
         self._reason = "the Agent has not been checked for the AI Guard proxy route yet"
 
     def _probe(self, generation: int, completed: "threading.Event") -> None:
-        """Check the Agent outside the lock; a stale generation discards the result."""
-        unsupported = False
-        base_url, reason = None, "the Agent /info endpoint could not be read"
+        """Check the Agent outside the lock; a stale generation discards the result.
+
+        The pending probe is cleared and its waiters woken even when the probe is cancelled
+        (gevent.Timeout, KeyboardInterrupt), so the next evaluation probes again.
+        """
+        # (unsupported, base_url, reason), replaced only by a complete answer.
+        outcome: tuple[bool, Optional[str], str] = (False, None, "the Agent /info endpoint could not be read")
         try:
             info = agent.info(raise_on_404=True)
             if info is not None:
                 endpoints = {endpoint.lstrip("/") for endpoint in (info.get("endpoints") or [])}
-                unsupported = AI_GUARD.AGENT_PROXY_ENDPOINT.lstrip("/") not in endpoints
-                reason = "the Agent does not advertise the AI Guard proxy route" if unsupported else ""
-                base_url = agent_config.trace_agent_url.rstrip("/") if not unsupported else None
+                if AI_GUARD.AGENT_PROXY_ENDPOINT.lstrip("/") in endpoints:
+                    outcome = (False, agent_config.trace_agent_url.rstrip("/"), "")
+                else:
+                    outcome = (True, None, "the Agent does not advertise the AI Guard proxy route")
         except agent.AgentInfoNotFoundError:
-            unsupported = True
-            reason = "the Agent does not expose the /info endpoint"
+            outcome = (True, None, "the Agent does not expose the /info endpoint")
         except Exception:
             logger.debug("Could not read the Agent /info endpoint", exc_info=True)
-            unsupported = False
-            base_url, reason = None, "the Agent /info endpoint could not be read"
-
-        with self._lock:
-            if generation == self._generation:
-                self._base_url = base_url
-                self._reason = reason
-                self._pending = None
-                if unsupported:
-                    self._throttle = HourGlass(duration=AGENT_CHECK_INTERVAL)
-                    self._throttle.turn()
-        completed.set()
+        finally:
+            unsupported, base_url, reason = outcome
+            with self._lock:
+                if generation == self._generation:
+                    self._base_url = base_url
+                    self._reason = reason
+                    self._pending = None
+                    if unsupported:
+                        self._throttle = HourGlass(duration=AGENT_CHECK_INTERVAL)
+                        self._throttle.turn()
+            completed.set()
 
     def resolve(self) -> tuple[Optional[str], str]:
         """Return the Agent connection base, or None and why there is none."""
@@ -1156,16 +1159,27 @@ class _AgentRouteDiscovery:
         with self._lock:
             return self._base_url, self._reason
 
+    def _forget(self) -> Optional["threading.Event"]:
+        """Forget everything discovered so far, including the throttle; return the pending probe."""
+        self._base_url = None
+        self._generation += 1
+        self._throttle = HourGlass(duration=AGENT_CHECK_INTERVAL)
+        completed, self._pending = self._pending, None
+        self._reason = "the Agent has not been checked for the AI Guard proxy route yet"
+        return completed
+
     def reset(self) -> None:
-        """Forget everything discovered so far, including the throttle. For tests."""
+        """Forget everything and wake callers waiting on a pending probe. For tests."""
         with self._lock:
-            self._base_url = None
-            self._generation += 1
-            self._throttle = HourGlass(duration=AGENT_CHECK_INTERVAL)
-            completed, self._pending = self._pending, None
-            self._reason = "the Agent has not been checked for the AI Guard proxy route yet"
+            completed = self._forget()
         if completed is not None:
             completed.set()
+
+    def _after_fork_in_child(self) -> None:
+        """Start the child over. It has no waiters, and an inherited Event must not be signaled:
+        its internal lock may have been held by a thread that does not exist in the child.
+        """
+        self._forget()
 
     def invalidate(self, reason: str) -> None:
         """Forget the route and go back to discovery, as after the Agent was replaced."""
@@ -1182,7 +1196,7 @@ class _AgentRouteDiscovery:
 
 
 _agent_route = _AgentRouteDiscovery()
-forksafe.register(_agent_route.reset)
+forksafe.register(_agent_route._after_fork_in_child)
 
 
 def new_ai_guard_client(
