@@ -19,6 +19,7 @@ from typing import NamedTuple
 from typing import Optional
 
 from ddtrace import config
+from ddtrace.internal import feature_flags
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings import openfeature as ffe_settings
 from ddtrace.llmobs._model_ab import subject
@@ -34,6 +35,7 @@ log = get_logger(__name__)
 _provider: Optional[Any] = None
 _openfeature_api: Optional[Any] = None
 _evaluation_context: Optional[Any] = None
+_remote_config_enabled = False
 
 
 FLAG_KEY_PREFIX = "__llmobs__.model."
@@ -209,21 +211,22 @@ def start() -> None:
     openfeature, which imports threading. Rebinds on every call, since shutting OpenFeature down
     unbinds the domain and the provider supports re-initialization.
     """
-    global _provider, _openfeature_api, _evaluation_context
+    global _provider, _openfeature_api, _evaluation_context, _remote_config_enabled
     if not can_start():
         return
     # Deliberately lazy: openfeature-sdk is optional, and importing it is not free at startup.
     from openfeature import api as openfeature_api
     from openfeature.evaluation_context import EvaluationContext
 
-    from ddtrace.internal.openfeature._provider import DataDogProvider
-    from ddtrace.internal.openfeature._remoteconfiguration import enable_featureflags_rc
-
-    if _provider is None:
-        if ffe_settings.resolve_configuration_source(ffe_settings.config) == ffe_settings.REMOTE_CONFIG:
-            enable_featureflags_rc()
-        _provider = DataDogProvider(initialization_timeout=0)
+    if not _remote_config_enabled and (
+        ffe_settings.resolve_configuration_source(ffe_settings.config) == ffe_settings.REMOTE_CONFIG
+    ):
+        feature_flags.enable_remote_config()
+        _remote_config_enabled = True
     _openfeature_api, _evaluation_context = openfeature_api, EvaluationContext
-    if openfeature_api.get_client(FFE_DOMAIN).provider is not _provider:
-        # Our own domain leaves the application's default provider alone.
-        openfeature_api.set_provider(_provider, FFE_DOMAIN)
+    client = openfeature_api.get_client(FFE_DOMAIN)
+    if _provider is None or client.provider is not _provider:
+        # Our own domain leaves the application's default provider alone. The registration builds a new
+        # provider, so it runs only when the domain is not bound to ours.
+        feature_flags.set_domain_provider(FFE_DOMAIN)
+        _provider = openfeature_api.get_client(FFE_DOMAIN).provider

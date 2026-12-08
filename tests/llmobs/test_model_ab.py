@@ -1183,11 +1183,11 @@ class TestSafety:
             override_global_config({"env": None, "_llmobs_agentless_enabled": False}),
             mock.patch.object(resolve_module, "_provider", None),
             mock.patch.object(resolve_module, "_flags_can_load", return_value=True),
-            mock.patch("ddtrace.internal.openfeature._provider.DataDogProvider") as provider_cls,
+            mock.patch("ddtrace.internal.feature_flags.set_domain_provider") as set_domain_provider,
         ):
             resolve_module.start()
 
-        provider_cls.assert_not_called()
+        set_domain_provider.assert_not_called()
 
     def test_remote_config_enabling_llmobs_later_starts_model_ab(self, model_ab_enabled):
         """LLMObs off at startup and enabled by Remote Config later must still run model A/B.
