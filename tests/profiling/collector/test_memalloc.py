@@ -5,14 +5,17 @@ import gc
 import inspect
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import threading
 from tracemalloc import Statistic
 from types import CodeType
+from types import FrameType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
+from typing import Optional
 from typing import Union
 from typing import cast
 
@@ -1364,6 +1367,59 @@ def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:
             f"Sample {sample_idx} has {omitted_frame_count} dropped frames indicators "
             f"(expected at most 1). Found: {omitted_frame_locations}"
         )
+
+
+def _allocate_at_depth(depth: int, held: list[bytearray]) -> int:
+    """Recurse `depth` times, allocate, and return how many Python frames were on the stack at the leaf."""
+    if depth > 0:
+        return _allocate_at_depth(depth - 1, held)
+    for _ in range(200):
+        held.append(bytearray(512))
+    frame_count: int = 0
+    frame: Optional[FrameType] = sys._getframe()
+    while frame is not None:
+        frame_count += 1
+        frame = frame.f_back
+    return frame_count
+
+
+def test_memory_collector_reports_true_omitted_frame_count(tmp_path: Path) -> None:
+    """Truncated memory samples report how many frames were cut, not just "1 frame omitted"."""
+    output_filename: str = _setup_profiling_prelude(tmp_path, "test_memory_collector_reports_true_omitted_frame_count")
+    max_frames: int = 64
+    depth: int = 100
+
+    held: list[bytearray] = []
+    with memalloc.MemoryCollector(max_nframe=max_frames, heap_sample_size=64) as mc:
+        stack_depth: int = _allocate_at_depth(depth, held)
+        profile: "pprof_pb2.Profile" = mc.snapshot_and_parse_pprof(output_filename)
+    expected_omitted: int = stack_depth - max_frames
+    assert expected_omitted > depth - max_frames
+
+    bytearray_line: int = _allocate_at_depth.__code__.co_firstlineno + 5
+    omitted_counts: set[int] = set()
+    for sample in profile.sample:
+        leaf_line: int = pprof_utils.get_location_with_id(profile, sample.location_id[0]).line[0].line
+        names: list[str] = [
+            profile.string_table[
+                pprof_utils.get_function_with_id(
+                    profile, pprof_utils.get_location_with_id(profile, location_id).line[0].function_id
+                ).name
+            ]
+            for location_id in sample.location_id
+        ]
+        # Only the bytearray allocation at the bottom of the recursion has the measured depth. Python
+        # 3.9/3.10 also allocate frame objects while recursing (shallower stacks), and a GC finalizer
+        # can run on top of the leaf (one frame deeper).
+        if names[0] != "_allocate_at_depth" or leaf_line != bytearray_line:
+            continue
+        match: Optional[re.Match[str]] = re.fullmatch(r"<(\d+) frames? omitted>", names[-1])
+        assert match is not None, f"Expected an omitted-frames marker at the root of {names}"
+        omitted_counts.add(int(match.group(1)))
+
+    assert omitted_counts == {expected_omitted}
+
+    del held
 
 
 def test_memory_collector_stack_order(tmp_path: Path) -> None:
