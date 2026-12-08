@@ -1,8 +1,12 @@
 import logging
 import os
+from pathlib import Path
 import signal
+import socketserver
 import subprocess
 import sys
+from threading import Event
+from threading import Thread
 import time
 from typing import Any
 from typing import Callable
@@ -31,6 +35,7 @@ from ddtrace.profiling.collector import stack
 from ddtrace.profiling.collector import threading
 from tests.profiling._profiler_helpers import TestProfiler
 from tests.profiling._profiler_helpers import install_recording_watchdog
+from tests.subprocesstest import ManagedProcess
 from tests.subprocesstest import PythonProcess
 
 
@@ -1610,6 +1615,139 @@ def test_profiler_singleton_after_fork() -> None:
         _, status = os.waitpid(pid, 0)
         assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"Child exited with status {status}"
         p.stop(flush=False)
+
+
+class _BlackHoleAgentHandler(socketserver.StreamRequestHandler):
+    def handle(self) -> None:
+        if b" /profiling/" in self.rfile.readline():
+            cast(_BlackHoleAgent, self.server).upload_started.set()
+        # Drain the request until the client goes away, and never reply.
+        while self.rfile.read1(65536):
+            pass
+
+
+class _BlackHoleAgent(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _BlackHoleAgentHandler)
+        self.upload_started = Event()
+
+
+@pytest.fixture
+def black_hole_agent() -> Generator[_BlackHoleAgent, None, None]:
+    agent = _BlackHoleAgent()
+    serve_thread = Thread(target=agent.serve_forever, daemon=True)
+    serve_thread.start()
+    try:
+        yield agent
+    finally:
+        agent.shutdown()
+        agent.server_close()
+        serve_thread.join(timeout=5)
+
+
+# Waits for stdin to close, which the test does once a profile upload is in flight, then exits or forks.
+_UPLOAD_IN_FLIGHT_APP = """
+import os
+import sys
+import time
+
+from ddtrace.profiling import Profiler
+
+Profiler().start()
+sys.stdin.read()
+if sys.argv[1] == "exit":
+    sys.exit(0)
+start = time.monotonic()
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+fork_seconds = time.monotonic() - start
+os.waitpid(pid, 0)
+with open(sys.argv[2] + ".tmp", "w") as f:
+    f.write(str(fork_seconds))
+os.replace(sys.argv[2] + ".tmp", sys.argv[2])
+os._exit(0)
+"""
+
+# Uploads take up to DD_PROFILING_API_TIMEOUT_MS (30 s here) against the black-hole agent.
+_UPLOAD_IN_FLIGHT_BUDGET_SECONDS = 5.0
+
+
+def _upload_in_flight_env(agent: _BlackHoleAgent) -> dict[str, str]:
+    return dict(
+        os.environ,
+        DD_TRACE_AGENT_URL="http://127.0.0.1:%d" % agent.server_address[1],
+        DD_PROFILING_UPLOAD_INTERVAL="1",
+        DD_PROFILING_API_TIMEOUT_MS="30000",
+        DD_INSTRUMENTATION_TELEMETRY_ENABLED="false",
+        DD_REMOTE_CONFIGURATION_ENABLED="false",
+        DD_CRASHTRACKING_ENABLED="false",
+    )
+
+
+def _close_stdin_once_upload_in_flight(app: ManagedProcess, agent: _BlackHoleAgent) -> None:
+    app.wait_until(agent.upload_started.is_set, timeout=30)
+    assert app.process.stdin is not None
+    app.process.stdin.close()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="fork test only on linux")
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="the before-fork hook in ddtrace.internal.threads joins the profile Scheduler with no timeout, "
+    "so os.fork() waits for the in-flight upload to time out",
+)
+def test_fork_does_not_wait_for_inflight_upload(
+    black_hole_agent: _BlackHoleAgent, python_process: PythonProcess, tmp_path: Path
+) -> None:
+    fork_seconds_path = tmp_path / "fork_seconds"
+    with python_process.start(
+        _UPLOAD_IN_FLIGHT_APP,
+        args=("fork", str(fork_seconds_path)),
+        env=_upload_in_flight_env(black_hole_agent),
+        stdin=subprocess.PIPE,
+    ) as app:
+        _close_stdin_once_upload_in_flight(app, black_hole_agent)
+        try:
+            result = app.wait(timeout=_UPLOAD_IN_FLIGHT_BUDGET_SECONDS)
+        except subprocess.TimeoutExpired:
+            app.process.kill()
+            pytest.xfail(
+                f"os.fork() had not returned {_UPLOAD_IN_FLIGHT_BUDGET_SECONDS} s after it was called during an upload"
+            )
+
+    result.check_returncode()
+    assert float(fork_seconds_path.read_text()) < _UPLOAD_IN_FLIGHT_BUDGET_SECONDS
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="Profiler._stop_service and the native _threads atexit hook join the profile Scheduler with no timeout, "
+    "and the final flush is synchronous, so exit waits for the in-flight and final uploads to time out",
+)
+def test_exit_does_not_wait_for_inflight_upload(
+    black_hole_agent: _BlackHoleAgent, python_process: PythonProcess
+) -> None:
+    with python_process.start(
+        _UPLOAD_IN_FLIGHT_APP,
+        args=("exit",),
+        env=_upload_in_flight_env(black_hole_agent),
+        stdin=subprocess.PIPE,
+    ) as app:
+        _close_stdin_once_upload_in_flight(app, black_hole_agent)
+        try:
+            result = app.wait(timeout=_UPLOAD_IN_FLIGHT_BUDGET_SECONDS)
+        except subprocess.TimeoutExpired:
+            app.process.kill()
+            pytest.xfail(
+                f"the process was still running {_UPLOAD_IN_FLIGHT_BUDGET_SECONDS} s after sys.exit(0) during an upload"
+            )
+
+    result.check_returncode()
 
 
 @pytest.mark.skipif(not TESTING_GEVENT, reason="gevent is not available")

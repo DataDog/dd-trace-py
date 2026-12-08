@@ -25,6 +25,7 @@ from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 
+from ..ext import db
 from ..ext import sql
 from .internal.trace_utils import _normalize_db_tags
 from .internal.trace_utils import ext_service
@@ -58,6 +59,7 @@ class TracedCursor(wrapt.ObjectProxy):
         pin: Optional[Any] = None,
         cfg: Optional[Mapping[str, str]] = None,
         db_tags: Optional[Mapping[str, str]] = None,
+        _db_system: Optional[str] = None,
     ):
         if pin is not None:
             deprecate(
@@ -81,12 +83,14 @@ class TracedCursor(wrapt.ObjectProxy):
             else f"{span_name_prefix}.query"
         )
         self._self_datadog_name = span_name
-        self._self_dbapi_span_name_prefix = span_name_prefix
         self._self_last_execute_operation = None
         self._self_config = cast(IntegrationConfig, cfg or config.dbapi2)
         # Retain the legacy cursor extension interface; propagation remains listener-owned.
         self._self_dbm_propagator = getattr(self._self_config, "_dbm_propagator", None)
         self._self_db_tags = _normalize_db_tags(db_tags)
+        self._self_db_system = sql._normalize_db_system(
+            _db_system if _db_system is not None else self._self_db_tags.get(db.SYSTEM)
+        )
 
     def __iter__(self):
         return self.__wrapped__.__iter__()
@@ -162,7 +166,7 @@ class TracedCursor(wrapt.ObjectProxy):
             core.dispatch_event(
                 DbQueryEvent(
                     query=query,
-                    span_name_prefix=self._self_dbapi_span_name_prefix,
+                    db_system=self._self_db_system,
                     get_encoding=self._dbapi_query_encoding,
                 )
             )
@@ -189,7 +193,7 @@ class TracedCursor(wrapt.ObjectProxy):
             core.dispatch_event(
                 DbQueryEvent(
                     query=query,
-                    span_name_prefix=self._self_dbapi_span_name_prefix,
+                    db_system=self._self_db_system,
                     get_encoding=self._dbapi_query_encoding,
                 )
             )
