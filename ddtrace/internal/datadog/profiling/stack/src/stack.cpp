@@ -698,7 +698,10 @@ record_greenlet_switch(PyObject* Py_UNUSED(m), PyObject* args)
 
 // ---- Native call monitoring (C callback for sys.monitoring CALL events) ----
 
-// Cached sys.monitoring.DISABLE sentinel and tool ID (looked up at runtime)
+// Cached sys.monitoring.DISABLE sentinel and tool ID (looked up at runtime).
+// The sentinel is never released: the CALL handler can still be running when
+// stop_native_monitoring() is called, because its attribute lookups may run Python code.
+// DISABLE is a static CPython object, so keeping the reference costs nothing.
 static constexpr const char* g_tool_name = "dd-profiling";
 static PyObject* g_disable_sentinel = nullptr;
 static int g_tool_id = -1;
@@ -1013,8 +1016,6 @@ stop_native_monitoring(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
     }
     Py_DECREF(result);
     g_tool_id = -1;
-
-    Py_CLEAR(g_disable_sentinel);
 
     Py_RETURN_NONE;
 }
