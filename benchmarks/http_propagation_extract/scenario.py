@@ -12,8 +12,9 @@ class HTTPPropagationExtract(bm.Scenario):
     extra_headers: int
     wsgi_style: bool
     styles: str
-    # "generic" (HTTPPropagator.extract), "environ" (WSGI environ extractor) or "lowercase" (lower-case dict extractor)
-    carrier: str = "generic"
+    # None (config does not set it) or "generic": HTTPPropagator.extract; "environ": WSGI environ extractor;
+    # "lowercase": extractor for mappings with lower case keys
+    carrier: str
 
     def generate_headers(self):
         headers = json.loads(self.headers)
@@ -36,12 +37,14 @@ class HTTPPropagationExtract(bm.Scenario):
 
         headers = self.generate_headers()
 
+        # DEV: configs that do not set a carrier reach us as None, or as the string "None" via the pyperf workers
+        carrier = "generic" if self.carrier in (None, "None", "") else self.carrier
         # DEV: older versions of ddtrace do not have the integration specific extractors
         extract = {
             "generic": http.HTTPPropagator.extract,
             "environ": getattr(http.HTTPPropagator, "_extract_environ", http.HTTPPropagator.extract),
             "lowercase": getattr(http.HTTPPropagator, "_extract_lowercase", http.HTTPPropagator.extract),
-        }[self.carrier]
+        }[carrier]
 
         def _(loops):
             for _ in range(loops):
