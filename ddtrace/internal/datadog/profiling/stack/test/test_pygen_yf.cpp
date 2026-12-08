@@ -69,9 +69,11 @@ static constexpr size_t kStackOff = kFrameOff + offsetof(_PyInterpreterFrame, lo
 static constexpr size_t kStackOff = round_up(kFrameOff + sizeof(PyFrameObject));
 #endif
 
+#if PY_VERSION_HEX < 0x030b0000
 // f_lasti value that puts the next opcode at byte 2 of co_code, on both 3.9 and 3.10.
 static constexpr int kLasti = 0;
 static constexpr size_t kNextOpcodeIdx = 2;
+#endif
 
 // 3.11+ detects a yield-from from the RESUME oparg instead of a YIELD_FROM opcode in co_code.
 #if PY_VERSION_HEX < 0x030b0000
