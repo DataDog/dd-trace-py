@@ -562,24 +562,22 @@ TEST(SamplingCycleState, GreenletLinksOnlyTrackedChildren)
 
     Datadog::Sampler& sampler = Datadog::Sampler::get();
     EchionSampler& echion = sampler.get_echion();
-    {
-        std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
-        echion.greenlet_info_map().emplace(
-          child_id, std::make_unique<GreenletInfo>(child_id, &child_frame, TaskName::from_literal("child")));
-    }
+    sampler.track_greenlet(child_id, TaskName::from_literal("child"), &child_frame);
 
     sampler.link_greenlets(parent_id, untracked_child_id);
     sampler.link_greenlets(parent_id, child_id);
     {
         std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
-        EXPECT_FALSE(echion.greenlet_parent_map().contains(untracked_child_id));
-        EXPECT_EQ(echion.greenlet_parent_map().at(child_id), parent_id);
+        auto& parent_map = echion.greenlet_parent_map();
+        EXPECT_FALSE(parent_map.contains(untracked_child_id));
+        auto link = parent_map.find(child_id);
+        EXPECT_EQ(link != parent_map.end() ? link->second : 0, parent_id);
     }
 
     sampler.unlink_greenlet(child_id);
     {
         std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
         EXPECT_FALSE(echion.greenlet_parent_map().contains(child_id));
-        echion.greenlet_info_map().erase(child_id);
     }
+    sampler.untrack_greenlet(child_id);
 }

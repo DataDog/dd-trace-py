@@ -21,7 +21,8 @@ def test_untrack_parent_before_child_no_keyerror() -> None:
 
     When _untrack_greenlet_by_id(parent) is called, _parent_greenlet_count[parent]
     is popped. If the child is later untracked and tries to decrement that entry,
-    a KeyError was raised. This test verifies the fix.
+    a KeyError was raised. This test verifies the fix, and that untracking the parent
+    also unlinks its children.
     """
     from unittest.mock import patch
 
@@ -32,17 +33,28 @@ def test_untrack_parent_before_child_no_keyerror() -> None:
     saved_map = dict(_gevent_module._greenlet_parent_map)
 
     try:
-        with patch.object(_gevent_module, "stack"):
-            parent_id, child_id = 100001, 100002
-            _gevent_module._tracked_greenlets.update({parent_id, child_id})
+        with patch.object(_gevent_module, "stack") as mock_stack:
+            parent_id, child_id, other_parent_id, untracked_id = 100001, 100002, 100003, 100004
+            _gevent_module._tracked_greenlets.update({parent_id, child_id, other_parent_id})
+            _gevent_module.link_greenlets(untracked_id, parent_id)
+
+            assert untracked_id not in _gevent_module._greenlet_parent_map, "untracked greenlet was linked"
+            mock_stack.link_greenlets.assert_not_called()
+
+            # Re-linking moves the child to its new parent and counts it once.
+            _gevent_module.link_greenlets(child_id, other_parent_id)
+            _gevent_module.link_greenlets(child_id, parent_id)
             _gevent_module.link_greenlets(child_id, parent_id)
 
-            assert _gevent_module._parent_greenlet_count.get(parent_id) == 1
+            assert _gevent_module._parent_greenlet_count.get(parent_id) == 1, "re-linked child counted twice"
+            assert other_parent_id not in _gevent_module._parent_greenlet_count, "old parent kept its count"
 
             _gevent_module._untrack_greenlet_by_id(parent_id)
 
             assert parent_id not in _gevent_module._tracked_greenlets
             assert parent_id not in _gevent_module._parent_greenlet_count
+            assert child_id not in _gevent_module._greenlet_parent_map, "untracked parent kept its child's link"
+            mock_stack.unlink_greenlet.assert_called_once_with(child_id)
 
             _gevent_module._untrack_greenlet_by_id(child_id)
 
@@ -442,47 +454,3 @@ def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
 
     # Each pair is (_greenlet_parent_map entries, sum of _parent_greenlet_count).
     assert after == before, f"parent links before joining: {before}, after: {after}"
-
-
-@pytest.mark.skipif(
-    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
-    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
-)
-@pytest.mark.subprocess(ddtrace_run=True, out=None, err=None)
-def test_joiner_finishing_first_leaves_no_parent_links() -> None:
-    import gevent.monkey
-
-    gevent.monkey.patch_all()
-
-    import gevent
-
-    from ddtrace.profiling import _gevent
-    from ddtrace.profiling import profiler
-
-    def links() -> tuple[int, int]:
-        return len(_gevent._greenlet_parent_map), sum(_gevent._parent_greenlet_count.values())
-
-    p = profiler.Profiler()
-    p.start()
-    try:
-        before = links()
-        slow = gevent.spawn(gevent.sleep, 0.5)
-        while_joining: list[tuple[int, int]] = []
-
-        def joiner() -> None:
-            for _ in range(3):
-                slow.join(timeout=0.01)
-            while_joining.append(links())
-
-        gevent.spawn(joiner).join()
-        after_joiner = links()
-        slow.join()
-        after_slow = links()
-    finally:
-        p.stop()
-
-    # Each pair is (_greenlet_parent_map entries, sum of _parent_greenlet_count). While joining, the joiner
-    # is linked to the main greenlet and the slow greenlet is linked once to the joiner.
-    assert while_joining == [(before[0] + 2, before[1] + 2)], f"before: {before}, while joining: {while_joining}"
-    assert after_joiner == before, f"before: {before}, after the joiner finished: {after_joiner}"
-    assert after_slow == before, f"before: {before}, after the joined greenlet finished: {after_slow}"
