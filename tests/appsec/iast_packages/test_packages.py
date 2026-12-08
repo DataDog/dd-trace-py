@@ -1,19 +1,14 @@
-from contextlib import ExitStack
-from contextlib import contextmanager
-import fcntl
+import importlib.metadata
 import json
 import os
 from pathlib import Path
-import shutil
+import re
 import subprocess
 import sys
 
 import pytest
 
 from ddtrace.appsec._iast._constants import IAST
-from tests.appsec.appsec_utils import flask_server
-from tests.appsec.iast_packages import clonevirtualenv
-from tests.utils import DDTRACE_PATH
 from tests.utils import override_env
 
 
@@ -30,100 +25,66 @@ else:
 
 FILE_PATH = Path(__file__).resolve().parent
 _INSIDE_ENV_RUNNER_PATH = os.path.join(FILE_PATH, "inside_env_runner.py")
-# Use this function if you want to test one or a filter number of package for debug proposes
-# SKIP_FUNCTION = lambda package: package.name == "pygments"  # noqa: E731
-SKIP_FUNCTION = lambda package: True  # noqa: E731
+_SUITESPEC_PATH = FILE_PATH.parent / "suitespec.yml"
 
-# Turn this to True to don't delete the virtualenvs after the tests so debugging can iterate faster.
-# Remember to set to False before pushing it!
-_DEBUG_MODE = False
+_TRACK = os.environ.get("IAST_PACKAGES_TRACK", "pinned")
+_GROUP = os.environ.get("IAST_PACKAGES_GROUP")
 
-IN_GITLAB = os.environ.get("GITLAB_CI", "false") in ("1", "true", "True")
-TEMPLATE_VENV_DIR = os.path.join(DDTRACE_PATH, "template_venv")
-CLONED_VENVS_DIR = os.path.join(DDTRACE_PATH, "cloned_venvs")
-PIP_EXECUTABLE = os.path.join(TEMPLATE_VENV_DIR, "bin", "pip")
-PIP_CACHE_SHARED_VENVS_DIR = os.path.join(DDTRACE_PATH, "pip_cache_shared_venvs")
-FLASK_SERVER_START_LOCK_PATH = os.path.join(CLONED_VENVS_DIR, "flask_server_start.lock")
-
-# Compute a per-worker port offset so parallel xdist workers don't collide on the flask server port.
-# PYTEST_XDIST_WORKER is e.g. "gw0", "gw1", ... — not set when running without xdist.
-_XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
-_XDIST_WORKER_NUM = int(_XDIST_WORKER[2:]) if _XDIST_WORKER.startswith("gw") else 0
-
-# pip installs into the cloned venvs reach the network, which fails intermittently in CI.
-_PIP_INSTALL_ATTEMPTS = 3
-
-
-@pytest.fixture(scope="session", autouse=True)
-def cleanup(request):
-    """Cleanup the venv and cloned venvs directories at the start and end of the test session"""
-    # In xdist mode each worker runs this fixture, but only the controller (no PYTEST_XDIST_WORKER)
-    # should touch the shared dirs — workers coordinate via file locks in create_venv/template_venv.
-    if not _XDIST_WORKER:
-        if os.path.exists(TEMPLATE_VENV_DIR):
-            shutil.rmtree(TEMPLATE_VENV_DIR)
-        if os.path.exists(CLONED_VENVS_DIR):
-            shutil.rmtree(CLONED_VENVS_DIR)
-
-        def remove_test_dir():
-            if _DEBUG_MODE:
-                return
-            if os.path.exists(TEMPLATE_VENV_DIR):
-                shutil.rmtree(TEMPLATE_VENV_DIR)
-            if os.path.exists(CLONED_VENVS_DIR):
-                shutil.rmtree(CLONED_VENVS_DIR)
-
-        # Register cleanup to run at the end
-        request.addfinalizer(remove_test_dir)
-
-
-def get_pip_cache_dir(python):
-    cache_dir = os.environ.get("PIP_CACHE_DIR")
-    if cache_dir:
-        return cache_dir
-
-    try:
-        output = subprocess.check_output([python, "-m", "pip", "cache", "dir"])
-        return output.decode().strip()
-    except Exception:
-        return None
+# Packages are partitioned into suitespec variants in tests/appsec/suitespec.yml so each variant
+# gets its own locked virtualenv via tests/requirements_locks/ without interdependency clashes.
+_PACKAGE_GROUPS = {
+    "aws_sync": ("boto3", "botocore", "s3transfer", "jmespath"),
+    "aws_async": ("s3fs", "fsspec"),
+    "google_core": ("google-auth", "google-api-core"),
+    "google_client": ("google-api-python-client",),
+    "pydantic": ("pydantic", "pydantic-core", "annotated-types"),
+    "cryptography": ("cryptography", "pynacl", "pyjwt", "asn1crypto", "pyasn1", "rsa"),
+    "pyopenssl": ("pyopenssl",),
+    "virtualenv": ("virtualenv",),
+    "flask": ("flask",),
+    "jinja": ("jinja2", "markupsafe"),
+    "http_core": ("requests", "urllib3", "idna"),
+    "http_clients": ("oauthlib", "requests-oauthlib", "requests-toolbelt", "azure-core"),
+    "aio_libs": ("yarl", "multidict", "frozenlist", "aiosignal"),
+    "html_xml": ("beautifulsoup4", "soupsieve", "lxml", "docutils", "openpyxl"),
+    "pandas": ("pandas",),
+    "scipy": ("scipy",),
+    "grpcio": ("grpcio",),
+    "typing_extensions": ("typing-extensions",),
+    "leaves_pure": (
+        "cachetools",
+        "decorator",
+        "distlib",
+        "filelock",
+        "importlib-resources",
+        "isodate",
+        "more-itertools",
+        "platformdirs",
+        "pyparsing",
+        "six",
+        "tomli",
+        "tomlkit",
+        "zipp",
+    ),
+    "leaves_tooling": ("iniconfig", "jsonschema", "psutil", "pygments", "setuptools"),
+    "data_formats": ("attrs", "PyYAML", "sqlalchemy", "babel"),
+}
 
 
-@contextmanager
-def set_pip_cache_dir():
-    """Set PIP_CACHE_DIR and restore its original state on exit."""
-    original_value = os.environ.get("PIP_CACHE_DIR")
-    os.makedirs(PIP_CACHE_SHARED_VENVS_DIR, exist_ok=True)  # Ensure cache dir exists
-    os.environ["PIP_CACHE_DIR"] = PIP_CACHE_SHARED_VENVS_DIR
-    try:
-        yield
-    finally:
-        if original_value is not None:
-            os.environ["PIP_CACHE_DIR"] = original_value
-        else:
-            del os.environ["PIP_CACHE_DIR"]
+def _flask_server(*args, **kwargs):
+    """Lazily import flask_server so latest (import-only) variants don't need flask/requests/psutil."""
+    from tests.appsec.appsec_utils import flask_server
 
-
-@contextmanager
-def synchronized_flask_server(*args, **kwargs):
-    """Start one package Flask subprocess at a time across xdist workers."""
-    with ExitStack() as stack:
-        with open(FLASK_SERVER_START_LOCK_PATH, "w") as _lock:
-            fcntl.flock(_lock, fcntl.LOCK_EX)
-            context = stack.enter_context(flask_server(*args, **kwargs))
-        yield context
+    return flask_server(*args, **kwargs)
 
 
 class PackageForTesting:
     name = ""
     import_name = ""
     package_version = ""
-    latest_version = ""
-    url_to_test = ""
     expected_param = "test1234"
     expected_result1 = ""
     expected_result2 = ""
-    extra_packages = []
     test_import = True
     test_import_python_versions_to_skip = []
     test_e2e = True
@@ -137,7 +98,6 @@ class PackageForTesting:
         expected_param,
         expected_result1,
         expected_result2,
-        extras=None,
         test_import=True,
         skip_python_version=None,
         test_e2e=True,
@@ -147,11 +107,9 @@ class PackageForTesting:
         test_propagation=False,
         fixme_propagation_fails=None,
         expect_no_change=False,
-        latest_version="",
     ):
         self.name = name
         self.package_version = version
-        self.latest_version = latest_version
         self.test_import = test_import
         self.test_import_python_versions_to_skip = skip_python_version if skip_python_version else []
         self.test_e2e = test_e2e
@@ -167,8 +125,6 @@ class PackageForTesting:
 
         if expected_result2:
             self.expected_result2 = expected_result2
-
-        self.extra_packages = extras if extras else []
 
         if import_name:
             self.import_name = import_name
@@ -189,10 +145,10 @@ class PackageForTesting:
         return f"/{self.name}_propagation?package_param={self.expected_param}"
 
     def __str__(self):
-        return f"{self.name}=={self.package_version}: {self.url_to_test}"
+        return f"{self.name}=={self.package_version}"
 
     def __repr__(self):
-        return f"{self.name}=={self.package_version}: {self.url_to_test}"
+        return f"{self.name}=={self.package_version}"
 
     @property
     def skip(self):
@@ -200,75 +156,6 @@ class PackageForTesting:
             if version == PYTHON_VERSION:
                 return True, f"{self.name} not yet compatible with Python {version}"
         return False, ""
-
-    @staticmethod
-    def _install(python_cmd, package_name, package_version=""):
-        if package_version:
-            package_fullversion = package_name + "==" + package_version
-        else:
-            package_fullversion = package_name
-
-        cmd = [python_cmd, "-m", "pip", "install", "-U", package_fullversion]
-        env = {}
-        env.update(os.environ)
-        # CAVEAT: we use subprocess instead of `pip.main(["install", package_fullversion])` due to pip package
-        # doesn't work correctly with riot environment and python packages path
-        for attempt in range(_PIP_INSTALL_ATTEMPTS):
-            proc = subprocess.Popen(cmd, stdout=sys.stdout, stderr=sys.stderr, close_fds=True, env=env)
-            returncode = proc.wait()
-            if returncode == 0:
-                return
-            print(
-                "pip install %s failed with code %s (attempt %s/%s)"
-                % (package_fullversion, returncode, attempt + 1, _PIP_INSTALL_ATTEMPTS)
-            )
-        raise RuntimeError("pip install %s failed after %s attempts" % (package_fullversion, _PIP_INSTALL_ATTEMPTS))
-
-    def install(self, python_cmd, install_extra=True):
-        self._install(python_cmd, self.name, self.package_version)
-        if install_extra:
-            for package_name, package_version in self.extra_packages:
-                self._install(python_cmd, package_name, package_version)
-
-    def install_latest(self, python_cmd, install_extra=True):
-        self._install(python_cmd, self.name, self.latest_version)
-        if install_extra:
-            for package_name, package_version in self.extra_packages:
-                self._install(python_cmd, package_name, package_version)
-
-    def create_venv(self):
-        """
-        Clone the main template configured venv to each test case runs the package in a clean isolated environment
-        """
-        cloned_venv_dir = os.path.join(CLONED_VENVS_DIR, self.name)
-        cloned_venv_dir_latest = cloned_venv_dir + "-latest"
-        python_executable = os.path.join(cloned_venv_dir, "bin", "python")
-        python_executable_latest = os.path.join(cloned_venv_dir_latest, "bin", "python")
-        # Written only once every install succeeded: the directory itself exists from the clone on,
-        # so keying reuse on it caches a venv whose package failed to install.
-        ready_marker = cloned_venv_dir + ".ready"
-
-        os.makedirs(CLONED_VENVS_DIR, exist_ok=True)
-        lock_path = cloned_venv_dir + ".lock"
-        with open(lock_path, "w") as _lock:
-            fcntl.flock(_lock, fcntl.LOCK_EX)
-            if not os.path.exists(ready_marker):
-                shutil.rmtree(cloned_venv_dir, ignore_errors=True)
-                shutil.rmtree(cloned_venv_dir_latest, ignore_errors=True)
-
-                base_venv = template_venv()
-
-                clonevirtualenv.clone_virtualenv(base_venv, cloned_venv_dir)
-                clonevirtualenv.clone_virtualenv(base_venv, cloned_venv_dir_latest)
-
-                with set_pip_cache_dir():
-                    self.install(python_executable)
-                    self.install_latest(python_executable_latest)
-
-                with open(ready_marker, "w"):
-                    pass
-
-        return python_executable, python_executable_latest
 
 
 # Top packages list imported from:
@@ -289,7 +176,6 @@ _PACKAGES = [
         "",
         import_module_to_validate="attr.validators",
         test_propagation=True,
-        skip_python_version=[(3, 14)],
     ),
     PackageForTesting(
         "azure-core",
@@ -318,7 +204,6 @@ _PACKAGES = [
         "",
         "",
         test_e2e=False,
-        extras=[("pyopenssl", "24.1.0")],
         import_module_to_validate="boto3.session",
     ),
     PackageForTesting("botocore", "1.34.110", "", "", "", test_e2e=False),
@@ -354,10 +239,6 @@ _PACKAGES = [
         import_module_to_validate="cryptography.fernet",
         test_propagation=True,
         fixme_propagation_fails=False,
-        # TODO: cryptography>=51.0.0 moved Fernet to Rust, leaving cryptography.fernet
-        # as a re-export stub with nothing for IAST AST patching to transform.
-        # Pin latest to 50.0.2 to unblock CI until import_module_to_validate is updated.
-        latest_version="50.0.2",
     ),
     PackageForTesting(
         "distlib", "0.3.8", "", "Name: example-package\nVersion: 0.1", "", import_module_to_validate="distlib.util"
@@ -402,7 +283,6 @@ _PACKAGES = [
         test_import=False,
         import_name="google",
         import_module_to_validate="google.auth.iam",
-        extras=[("google-cloud-storage", "2.18.2")],
         test_e2e=True,
     ),
     PackageForTesting(
@@ -411,7 +291,6 @@ _PACKAGES = [
         "",
         "",
         "",
-        extras=[("google-auth-oauthlib", "1.2.0"), ("google-auth-httplib2", "0.2.0"), ("cryptography", "42.0.7")],
         import_name="googleapiclient",
         import_module_to_validate="googleapiclient.discovery",
     ),
@@ -607,18 +486,19 @@ _PACKAGES = [
     #     import_name="dateutil",
     #     import_module_to_validate="dateutil.relativedelta",
     # ),
-    PackageForTesting(
-        "python-multipart",
-        "0.0.5",  # this version validates APPSEC-55240 issue, don't upgrade it
-        "multipart/form-data; boundary=d8b5635eb590e078a608e083351288a0",
-        "d8b5635eb590e078a608e083351288a0",
-        "",
-        import_module_to_validate="multipart.multipart",
-        # This test is failing in CI with the latest version
-        test_import=False,
-        test_e2e=False,
-        test_propagation=False,
-    ),
+    ## Disabled: import, E2E, and propagation checks are all disabled (0.0.5 validates APPSEC-55240)
+    # PackageForTesting(
+    #     "python-multipart",
+    #     "0.0.5",  # this version validates APPSEC-55240 issue, don't upgrade it
+    #     "multipart/form-data; boundary=d8b5635eb590e078a608e083351288a0",
+    #     "d8b5635eb590e078a608e083351288a0",
+    #     "",
+    #     import_module_to_validate="multipart.multipart",
+    #     # This test is failing in CI with the latest version
+    #     test_import=False,
+    #     test_e2e=False,
+    #     test_propagation=False,
+    # ),
     ## Skip due to pytz added to the denylist
     # PackageForTesting(
     #     "pytz",
@@ -637,7 +517,6 @@ _PACKAGES = [
         import_module_to_validate="yaml.resolver",
         test_propagation=True,
         fixme_propagation_fails=True,
-        skip_python_version=[(3, 14)],
     ),
     PackageForTesting(
         "requests",
@@ -664,18 +543,14 @@ _PACKAGES = [
         "",
         import_module_to_validate="sqlalchemy.orm.session",
         test_propagation=True,
-        skip_python_version=[(3, 14)],
     ),
-    PackageForTesting(
-        "s3fs", "2024.5.0", "", "", "", extras=[("pyopenssl", "24.1.0")], import_module_to_validate="s3fs.core"
-    ),
+    PackageForTesting("s3fs", "2024.5.0", "", "", "", import_module_to_validate="s3fs.core"),
     PackageForTesting(
         "s3transfer",
         "0.10.1",
         "",
         "",
         "",
-        extras=[("boto3", "1.34.110")],
     ),
     # # TODO: Test import fails with
     # #   AttributeError: partially initialized module 'setuptools' has no
@@ -735,7 +610,6 @@ _PACKAGES = [
         "Found 1 paragraph(s): Example paragraph",
         "",
         import_module_to_validate="soupsieve.css_match",
-        extras=[("beautifulsoup4", "4.12.3")],
         test_propagation=True,
         fixme_propagation_fails=True,
     ),
@@ -793,9 +667,10 @@ _PACKAGES = [
     #     "",
     #     import_name="PIL.Image",
     # ),
-    PackageForTesting(
-        "aiobotocore", "2.26.0", "", "", "", test_e2e=False, test_import=False, import_name="aiobotocore.session"
-    ),
+    ## Disabled: import, E2E, and propagation checks are all disabled
+    # PackageForTesting(
+    #     "aiobotocore", "2.26.0", "", "", "", test_e2e=False, test_import=False, import_name="aiobotocore.session"
+    # ),
     PackageForTesting(
         "pyjwt",
         "2.8.0",
@@ -966,78 +841,67 @@ _PACKAGES = [
         "",
         test_import=False,
         test_propagation=True,
-        skip_python_version=[(3, 14)],
     ),
 ]
 
-# Sort by name so it's easier to infer the progress of the tests
-PACKAGES = sorted(_PACKAGES, key=lambda x: x.name)
+
+def _selected_packages():
+    # Sort by name so it's easier to infer the progress of the tests
+    packages = sorted(_PACKAGES, key=lambda x: x.name)
+    if _GROUP:
+        if _GROUP not in _PACKAGE_GROUPS:
+            raise ValueError(f"Unknown IAST_PACKAGES_GROUP={_GROUP!r}; expected one of {sorted(_PACKAGE_GROUPS)}")
+        selected = set(_PACKAGE_GROUPS[_GROUP])
+        packages = [p for p in packages if p.name in selected]
+    if _TRACK == "latest":
+        packages = [p for p in packages if p.test_import]
+    return packages
 
 
-def _detect_virtualenv():
-    venv_path = os.environ.get("VIRTUAL_ENV")
-    if venv_path:
-        return True, venv_path
-
-    if sys.prefix != getattr(sys, "base_prefix", sys.prefix):
-        return True, sys.prefix
-
-    if hasattr(sys, "real_prefix"):
-        return True, sys.prefix
-
-    return False, None
+PACKAGES = _selected_packages()
 
 
-def template_venv():
-    """
-    Create and configure a virtualenv template to be used for cloning in each test case
-    """
-    global TEMPLATE_VENV_DIR
-    global PIP_CACHE_SHARED_VENVS_DIR
-
-    os.makedirs(CLONED_VENVS_DIR, exist_ok=True)
-    lock_path = os.path.join(DDTRACE_PATH, "template_venv.lock")
-    with open(lock_path, "w") as _lock:
-        fcntl.flock(_lock, fcntl.LOCK_EX)
-        return _template_venv_locked()
+def _suitespec_groups(suite_name):
+    content = _SUITESPEC_PATH.read_text()
+    pattern = re.compile(rf"^\s*-\s+name:\s+{re.escape(suite_name)}:([A-Za-z0-9_]+)\s*$", re.MULTILINE)
+    return set(pattern.findall(content))
 
 
-def _template_venv_locked():
-    global TEMPLATE_VENV_DIR
-    global PIP_CACHE_SHARED_VENVS_DIR
+def test_package_groups_cover_all_packages():
+    declared = {p.name for p in _PACKAGES}
+    grouped = [name for names in _PACKAGE_GROUPS.values() for name in names]
+    assert len(grouped) == len(set(grouped)), "Duplicate package found across _PACKAGE_GROUPS"
+    assert set(grouped) == declared, (
+        f"_PACKAGE_GROUPS mismatch: missing={sorted(declared - set(grouped))}, extra={sorted(set(grouped) - declared)}"
+    )
 
-    in_venv, venv_path = _detect_virtualenv()
+    pinned_suitespec = _suitespec_groups("appsec_iast_packages")
+    assert pinned_suitespec == set(_PACKAGE_GROUPS), (
+        f"suitespec appsec_iast_packages groups mismatch: "
+        f"missing={sorted(set(_PACKAGE_GROUPS) - pinned_suitespec)}, "
+        f"extra={sorted(pinned_suitespec - set(_PACKAGE_GROUPS))}"
+    )
 
-    pip_cache_dir = get_pip_cache_dir(os.path.join(TEMPLATE_VENV_DIR, "bin", "python"))
-    if pip_cache_dir:
-        PIP_CACHE_SHARED_VENVS_DIR = pip_cache_dir
-        print("Setting PIP_CACHE_DIR to %s" % PIP_CACHE_SHARED_VENVS_DIR)
-    else:
-        print("Could not detect PIP_CACHE_DIR, using default %s" % PIP_CACHE_SHARED_VENVS_DIR)
+    import_packages = {p.name for p in _PACKAGES if p.test_import}
+    expected_latest_groups = {group for group, names in _PACKAGE_GROUPS.items() if set(names) & import_packages}
+    latest_suitespec = _suitespec_groups("appsec_iast_packages_latest")
+    assert latest_suitespec == expected_latest_groups, (
+        f"suitespec appsec_iast_packages_latest groups mismatch: "
+        f"missing={sorted(expected_latest_groups - latest_suitespec)}, "
+        f"extra={sorted(latest_suitespec - expected_latest_groups)}"
+    )
 
-    if IN_GITLAB and in_venv:
-        print("Running under Gitlab and under virtual env, reusing virtual environment with root at %s" % venv_path)
-        TEMPLATE_VENV_DIR = venv_path
-    elif not os.path.exists(TEMPLATE_VENV_DIR):
-        print(
-            "Not running under Gitlab or not existing env, creating new virtual environment at %s" % TEMPLATE_VENV_DIR
-        )
-        if not _DEBUG_MODE:
-            subprocess.check_call([sys.executable, "-m", "venv", TEMPLATE_VENV_DIR])
-            this_dd_trace_py_path = os.path.join(os.path.dirname(__file__), "../../../")
-            deps_to_install = [
-                "flask",
-                "attrs",
-                "six",
-                "cattrs",
-                "pytest",
-                "charset_normalizer",
-                "urllib3",
-                this_dd_trace_py_path,
-            ]
-            subprocess.check_call([PIP_EXECUTABLE, "install", *deps_to_install])
 
-    return TEMPLATE_VENV_DIR
+def _assert_pinned_version(package):
+    if _TRACK != "pinned":
+        return
+    installed = importlib.metadata.version(package.name)
+    # Strip PEP 440 local version suffixes (e.g. +dd.repackaging.<id> from internal wheel mirrors).
+    installed_public = installed.split("+", 1)[0]
+    assert installed_public == package.package_version, (
+        f"Installed {package.name}=={installed} does not match _PACKAGES pin {package.package_version}; "
+        "keep tests/appsec/suitespec.yml and _PACKAGES in sync"
+    )
 
 
 def _assert_results(response, package):
@@ -1083,10 +947,8 @@ def _assert_propagation_results(response, package):
     assert result_ok
 
 
-# We need to set a different port for these tests so they can't conflict with other tests using the flask server
-# running in parallel (e.g. test_gunicorn_handlers.py). Each xdist worker gets its own port offset so parallel
-# workers don't collide either.
-_TEST_PORT = 8010 + _XDIST_WORKER_NUM
+# Use a dedicated port so these tests don't conflict with other tests using the flask server.
+_TEST_PORT = 8010
 
 NUM_TEST = 0
 
@@ -1094,7 +956,7 @@ NUM_TEST = 0
 @pytest.mark.parametrize(
     "package",
     [package for package in PACKAGES],
-    ids=lambda package: package.name,
+    ids=lambda package: f"{package.name}-{_TRACK}",
 )
 def test_packages_not_patched(package):
     global NUM_TEST
@@ -1105,25 +967,20 @@ def test_packages_not_patched(package):
         pytest.skip(reason)
         return
 
-    print(f"===============> Testing unpatched: {package.name}, test {NUM_TEST}/{len(PACKAGES) * 2}")
-    python_bin, python_bin_latest = package.create_venv()
+    _assert_pinned_version(package)
+    print(f"===============> Testing unpatched ({_TRACK}): {package.name}, test {NUM_TEST}/{len(PACKAGES) * 2}")
 
     if package.test_import:
-        # 1. Try with the specified version
-        cmdlist = [python_bin, _INSIDE_ENV_RUNNER_PATH, "unpatched", package.import_module_to_validate]
-        result = subprocess.run(cmdlist, capture_output=True, text=True)
-        assert result.returncode == 0, f"Test unpatched import failed for package {package.name}: {result.stdout}"
-
-        # 2. Try with the latest version
-        cmdlist[0] = python_bin_latest
+        cmdlist = [sys.executable, _INSIDE_ENV_RUNNER_PATH, "unpatched", package.import_module_to_validate]
         result = subprocess.run(cmdlist, capture_output=True, text=True)
         assert result.returncode == 0, (
-            f"Test unpatched import failed for latest version of package {package.name}: {result.stdout}"
+            f"Test unpatched import failed for package {package.name} ({_TRACK}):\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
 
-    if package.test_e2e:
-        with synchronized_flask_server(
-            python_cmd=python_bin,
+    if _TRACK != "latest" and package.test_e2e:
+        with _flask_server(
+            python_cmd=sys.executable,
             iast_enabled="false",
             tracer_enabled="true",
             remote_configuration_enabled="false",
@@ -1138,7 +995,7 @@ def test_packages_not_patched(package):
 @pytest.mark.parametrize(
     "package",
     [package for package in PACKAGES],
-    ids=lambda package: package.name,
+    ids=lambda package: f"{package.name}-{_TRACK}",
 )
 def test_packages_patched(package):
     global NUM_TEST
@@ -1149,39 +1006,29 @@ def test_packages_patched(package):
         pytest.skip(reason)
         return
 
-    print(f"===============> Testing unpatched: {package.name}, test {NUM_TEST}/{len(PACKAGES) * 2}")
-    python_bin, python_bin_latest = package.create_venv()
+    _assert_pinned_version(package)
+    print(f"===============> Testing patched ({_TRACK}): {package.name}, test {NUM_TEST}/{len(PACKAGES) * 2}")
 
     if package.test_import:
         # TODO: create fixtures with exported patched code and compare it with the generated in the test
         # (only for non-latest versions)
         with override_env({"DD_IAST_ENABLED": "true"}):
-            # 1. Try with the specified version
             cmdlist = [
-                python_bin,
+                sys.executable,
                 _INSIDE_ENV_RUNNER_PATH,
                 "patched",
                 package.import_module_to_validate,
                 "True" if package.expect_no_change else "False",
             ]
-
-            result = subprocess.run(
-                cmdlist,
-                capture_output=True,
-                text=True,
-            )
-            assert result.returncode == 0, f"Test patched import failed for package {package.name}: {result.stdout}"
-
-            # 2. Try with the latest version
-            cmdlist[0] = python_bin_latest
             result = subprocess.run(cmdlist, capture_output=True, text=True)
             assert result.returncode == 0, (
-                f"Test patched import failed for latest version of package {package.name}: {result.stdout}"
+                f"Test patched import failed for package {package.name} ({_TRACK}):\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
             )
 
-    if package.test_e2e or package.test_propagation:
-        with synchronized_flask_server(
-            python_cmd=python_bin,
+    if _TRACK != "latest" and (package.test_e2e or package.test_propagation):
+        with _flask_server(
+            python_cmd=sys.executable,
             iast_enabled="true",
             remote_configuration_enabled="false",
             token=None,
