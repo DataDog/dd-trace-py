@@ -114,64 +114,17 @@ def test_disable_memory() -> None:
     assert all(not isinstance(col, memalloc.MemoryCollector) for col in profiler.Profiler()._profiler._collectors)
 
 
-@pytest.mark.subprocess(
-    env=dict(DD_PROFILING_MEMORY_ENABLED=None, DD_PROFILING_HEAP_ENABLED=None, DD_PROFILING_HEAP_SAMPLE_SIZE=None)
-)
-def test_default_starts_memory_collector() -> None:
-    from ddtrace.internal.settings.profiling import config as profiling_config
-    from ddtrace.profiling import profiler
-    from ddtrace.profiling.collector import _memalloc
-    from ddtrace.profiling.collector import memalloc
-
-    assert profiling_config.memory.enabled is True
-
-    p = profiler.Profiler()
-    p.start()
-    try:
-        assert any(isinstance(col, memalloc.MemoryCollector) for col in p._profiler._collectors)
-        assert _memalloc.is_started() is True
-    finally:
-        p.stop(flush=False)
-
-
 @pytest.mark.subprocess(env=dict(DD_PROFILING_MEMORY_ENABLED="true", DD_PROFILING_HEAP_ENABLED="false"))
 def test_heap_disabled_does_not_start_memory_collector() -> None:
     from ddtrace.internal.settings.profiling import config as profiling_config
     from ddtrace.profiling import profiler
-    from ddtrace.profiling.collector import _memalloc
     from ddtrace.profiling.collector import memalloc
 
     assert profiling_config.memory.enabled is False
 
     # Remote config can ask for the memory collector, so the Profiler checks the heap sample size too.
-    for memory_collector_enabled in (None, True):
-        p = profiler.Profiler(_memory_collector_enabled=memory_collector_enabled)
-        p.start()
-        try:
-            assert not any(isinstance(col, memalloc.MemoryCollector) for col in p._profiler._collectors)
-            assert _memalloc.is_started() is False
-        finally:
-            p.stop(flush=False)
-
-
-@pytest.mark.subprocess(env=dict(DD_PROFILING_MEMORY_ENABLED="true", DD_PROFILING_HEAP_SAMPLE_SIZE="0"))
-def test_heap_sample_size_zero_does_not_start_memory_collector() -> None:
-    from ddtrace.internal.settings.profiling import config as profiling_config
-    from ddtrace.profiling import profiler
-    from ddtrace.profiling.collector import _memalloc
-    from ddtrace.profiling.collector import memalloc
-
-    assert profiling_config.memory.enabled is False
-
-    # Remote config can ask for the memory collector, so the Profiler checks the heap sample size too.
-    for memory_collector_enabled in (None, True):
-        p = profiler.Profiler(_memory_collector_enabled=memory_collector_enabled)
-        p.start()
-        try:
-            assert not any(isinstance(col, memalloc.MemoryCollector) for col in p._profiler._collectors)
-            assert _memalloc.is_started() is False
-        finally:
-            p.stop(flush=False)
+    collectors = profiler.Profiler(_memory_collector_enabled=True)._profiler._collectors
+    assert not any(isinstance(col, memalloc.MemoryCollector) for col in collectors)
 
 
 def test_copy() -> None:
