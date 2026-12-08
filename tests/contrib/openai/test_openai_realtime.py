@@ -138,6 +138,7 @@ def _session_created(input_mime="audio/pcm", output_mime="audio/pcm", transcript
 
 
 def _drive_turn(state, input_mime="audio/pcm", output_mime="audio/pcm"):
+    """Complete the tiny synthetic playback used by extraction tests."""
     state.on_server_event(_session_created(input_mime, output_mime))
     state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(b"\x01\x02")})
     state.on_client_event({"type": "input_audio_buffer.commit"})
@@ -166,6 +167,7 @@ def _drive_turn(state, input_mime="audio/pcm", output_mime="audio/pcm"):
             ),
         )
     )
+    state._flush_playing(force=True)
 
 
 def test_realtime_state_pcm_turn_wraps_audio_as_wav():
@@ -318,6 +320,7 @@ def test_realtime_state_pcm_audio_only_wraps_as_wav_without_transcript():
     state.on_server_event(_ns(type="response.output_audio.delta", response_id="r", delta=_b64(b"\x03")))
     state.on_server_event(_ns(type="response.done", response=_ns(id="r", status="completed")))
 
+    state.finish_session()
     resp = integration.responses[0]
     assert resp["input_messages"] == [
         {"role": "user", "content": "", "audio_parts": [{"mime_type": "audio/wav", "content": _wav_b64(b"\x01\x02")}]}
@@ -797,6 +800,7 @@ def _respond(state, mic, response_id, agent_audio_ms, playback_ms=None, transcri
     )
     state.on_server_event(_ns(type="response.done", response=_ns(id=response_id, status="completed")))
     mic.stream(agent_audio_ms if playback_ms is None else playback_ms)  # the agent's audio plays out
+    state.on_server_event(_ns(type="rate_limits.updated", rate_limits=[]))  # observation at the final playback boundary
 
 
 def _windows(integration):
@@ -926,9 +930,6 @@ def test_realtime_state_segment_keeps_the_format_its_audio_arrived_under(monkeyp
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
-    # A truncation for a turn we no longer hold marks the client as one that cuts playback short, so
-    # the next turn is held - which is what keeps it open across the format change below.
-    _truncate(state, "gone", audio_end_ms=0)
 
     mic.stream(200)
     mic.speech_started()
@@ -952,33 +953,137 @@ def test_realtime_state_segment_keeps_the_format_its_audio_arrived_under(monkeyp
     ]
 
 
-def test_realtime_state_truncation_caps_agent_speech_to_what_was_heard(monkeypatch):
-    """A barge-in truncation caps the agent segment - window and stored audio - at what was played.
+@pytest.mark.parametrize("generated_ms,played_ms,generation_ms", [(19650, 7700, 3500), (23400, 12000, 4000)])
+def test_realtime_first_interruption_after_generation_caps_stored_audio_and_phase(
+    monkeypatch, generated_ms, played_ms, generation_ms
+):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="first_input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="first")))
+    state.on_server_event(
+        _ns(
+            type="response.output_audio.delta",
+            response_id="first",
+            item_id="audio_first",
+            delta=_b64(_agent_pcm(generated_ms)),
+        )
+    )
+    started_ns = clock.now
+    clock.advance_ms(generation_ms)
+    state.on_server_event(_ns(type="response.done", response=_ns(id="first", status="completed")))
+    assert not integration.responses, "the first response must remain amendable during playback"
+    mic = _Mic(state, clock)
+    mic.stream(played_ms - generation_ms)
+    _truncate(state, "first", played_ms)
+    assert len(integration.responses) == 1
+    assert integration.responses[0]["output_messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(_agent_pcm(played_ms))}
+    ]
+    agent = next(w["span"] for w in integration.workflows if w["name"] == "agent speech")
+    assert agent.start_ns == started_ns
+    _assert_ns(agent.finish_ns, started_ns + played_ms * 1_000_000)
+    assert integration.responses[0]["span"].finish_ns == started_ns + generation_ms * 1_000_000
 
-    The truncation lands after `response.done` (the model streams faster than it plays), so it can
-    only apply to a turn we are still holding. Holding is enabled by having seen this client truncate
-    before, which is why the first interruption of a connection is still reported untruncated.
-    """
+
+@pytest.mark.parametrize("cut_ms", [0, 137])
+def test_realtime_first_truncation_rejects_late_generated_audio(monkeypatch, cut_ms):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="early")))
+    delta = _ns(
+        type="response.output_audio.delta", response_id="early", item_id="audio_early", delta=_b64(_agent_pcm(500))
+    )
+    state.on_server_event(delta)
+    _truncate(state, "early", cut_ms)
+    state.on_server_event(delta)  # already queued when the listener stopped playback
+    state.on_server_event(
+        _ns(type="response.output_audio_transcript.done", response_id="early", transcript="generated text")
+    )
+    clock.advance_ms(200)
+    state.on_server_event(_ns(type="response.done", response=_ns(id="early", status="completed")))
+    state.on_server_event(_ns(type="conversation.item.truncated", item_id="audio_early", audio_end_ms=cut_ms))
+    state.finish_session()
+    assert len(integration.responses) == 1
+    message = integration.responses[0]["output_messages"][0]
+    assert message["content"] == "generated text"
+    phases = [w["span"] for w in integration.workflows if w["name"] == "agent speech"]
+    if cut_ms:
+        assert message["audio_parts"] == [{"mime_type": "audio/wav", "content": _wav_b64(_agent_pcm(cut_ms))}]
+        _assert_ns(phases[0].finish_ns - phases[0].start_ns, cut_ms * 1_000_000)
+    else:
+        assert "audio_parts" not in message
+        assert not phases
+
+
+def test_realtime_playback_finalization_is_claimed_once_outside_lock(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created())
+    mic = _Mic(state, clock)
+    mic.stream(100)
+    mic.speech_started()
+    _respond(state, mic, "held", agent_audio_ms=1000, playback_ms=0)
+    held = state._playing[0]
+    entered, release, second_done = (original_Event() for _ in range(3))
+    original = integration._llmobs_set_tags_from_realtime_response
+    timed_out = []
+
+    def tag(*args, **kwargs):
+        entered.set()
+        if not release.wait(5):
+            timed_out.append(True)
+        return original(*args, **kwargs)
+
+    def finalize_again():
+        state._finalize_turn(held, force=True)
+        second_done.set()
+
+    monkeypatch.setattr(integration, "_llmobs_set_tags_from_realtime_response", tag)
+    first = Thread(target=lambda: state._flush_playing(force=True))
+    second = Thread(target=finalize_again)
+    first.start()
+    try:
+        assert entered.wait(5)
+        second.start()
+        assert second_done.wait(2), "export callbacks must not hold the state lock"
+    finally:
+        release.set()
+        first.join(5)
+        if entered.is_set():
+            second.join(5)
+    assert not timed_out
+    state.finish_session()
+    assert len(integration.responses) == 1
+
+
+def test_realtime_state_truncation_caps_agent_speech_to_what_was_heard(monkeypatch):
+    """The first and later interruptions cap both stored audio and the speech window."""
     clock = _Clock()
     monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
 
-    # Turn 1: the user cuts the agent off 200 ms into a 500 ms answer, and the client says so - but
-    # the turn was already submitted at response.done, so this one can't be capped.
+    # The first observed interruption is just as authoritative as later ones.
     mic.stream(200)
     mic.speech_started()
     mic.stream(300)
     _respond(state, mic, "r1", agent_audio_ms=500, playback_ms=200)
-    assert len(integration.responses) == 1, "an unheld turn is submitted at response.done"
+    assert not integration.responses, "first-turn audio stays amendable through playback"
     mic.speech_started()
     _truncate(state, "r1", audio_end_ms=200)
     agent1 = [w for w in _windows(integration) if w[0] == "agent speech"][0]
-    _assert_ns(agent1[2] - agent1[1], 500 * 1_000_000)  # too late to cap the first interruption
+    _assert_ns(agent1[2] - agent1[1], 200 * 1_000_000)
+    assert integration.responses[0]["output_messages"][0]["audio_parts"][0]["content"] == _wav_b64(_agent_pcm(200))
 
-    # Turn 2: now that the client is known to truncate, the finished turn is held while its audio
-    # plays, so the same interruption lands in time.
+    # Later responses preserve the same behavior.
     mic.stream(300)
     _respond(state, mic, "r2", agent_audio_ms=400, playback_ms=150)
     assert len(integration.responses) == 1, "turn 2 is held while its audio is still playing"
@@ -1005,9 +1110,6 @@ def test_realtime_state_held_turn_submitted_when_playback_ends(monkeypatch):
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
-    # A truncation for a turn we no longer hold - what the first barge-in of a connection looks like.
-    # It marks the client as one that cuts playback short.
-    _truncate(state, "gone", audio_end_ms=0)
 
     mic.stream(200)
     mic.speech_started()
@@ -1026,57 +1128,40 @@ def test_realtime_state_held_turn_submitted_when_playback_ends(monkeypatch):
     ]
 
 
-def test_realtime_state_no_hold_for_clients_that_never_truncate(monkeypatch):
-    """A client that never truncates hears every byte we captured, so its turns are submitted at
-    response.done as before - it pays none of the holding cost.
-    """
+def test_realtime_state_first_response_held_until_playback_ends(monkeypatch):
     clock = _Clock()
     monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
-
     mic.stream(200)
     mic.speech_started()
     mic.stream(300)
     _respond(state, mic, "r1", agent_audio_ms=500, playback_ms=0)
+    assert not integration.responses
+    assert len(state._playing) == 1
+    mic.stream(600)
+    assert len(integration.responses) == 1
+    assert not state._playing
 
-    assert len(integration.responses) == 1, "submitted at response.done, not held"
-    assert state._playing == []
 
-
-def test_realtime_state_park_deadline_is_capped(monkeypatch):
-    """Holding a turn is bounded by _PARK_MAX_NS rather than by the full playback length.
-
-    Flushing is event-driven, so a connection that goes idle right after a long response would leave
-    the held turn unsubmitted for as long as its audio would have played. A listener who interrupts
-    does it early, so capping the wait costs almost no real truncations.
-    """
+def test_realtime_state_long_response_outlives_the_old_short_deadline(monkeypatch):
     clock = _Clock()
     monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
-    monkeypatch.setattr(openai_realtime, "_PARK_MAX_NS", 2 * 1_000_000_000)  # 2 s, vs a 30 s response
     integration, state = _new_state()
     state.on_server_event(_session_created())
     mic = _Mic(state, clock)
-    state._client_truncates = True  # a barge-in was seen earlier on this connection
-
     mic.stream(100)
     mic.speech_started()
     mic.stream(200)
-    # 30 s of agent audio, but the clock only advances 100 ms of it, so playback is still "in flight".
-    _respond(state, mic, "r1", agent_audio_ms=30_000, playback_ms=100)
-
-    assert len(state._playing) == 1, "the turn should be held"
+    _respond(state, mic, "r1", agent_audio_ms=30000, playback_ms=100)
     held = state._playing[0]
-    parked_at = held.response_done_ns
-    assert held.playback_end_ns - parked_at <= 2 * 1_000_000_000, "the wait must be capped"
-    assert held.playback_end_ns < held.audio.start_ns + 30 * 1_000_000_000, "not the full playback"
-
-    # Once the capped deadline passes, the next event submits it - no 30 s wait.
-    clock.advance_ms(2_100)
-    mic.stream(10)
-    assert state._playing == []
+    assert held.playback_end_ns == held.audio.start_ns + 30000 * 1_000_000
+    mic.stream(6000)
+    assert not integration.responses
+    _truncate(state, "r1", 6100)
     assert len(integration.responses) == 1
+    assert integration.responses[0]["output_messages"][0]["audio_parts"][0]["content"] == _wav_b64(_agent_pcm(6100))
 
 
 def test_realtime_state_user_speech_falls_back_to_first_append_without_vad(monkeypatch):
@@ -1701,6 +1786,80 @@ def test_realtime_aligned_recording_preserves_trace_tree(openai, openai_llmobs, 
     assert root.start_ns == phases["createRealtimeUserSpeech"].start_ns
 
 
+@pytest.mark.skipif(RealtimeConnection is None, reason="openai realtime API not available")
+@pytest.mark.snapshot(ignores=["meta.llmobs_parent_id", "meta.llmobs_trace_id", "meta_struct"])
+def test_realtime_first_late_interruption_preserves_recording_and_phase(openai, openai_llmobs, test_spans, monkeypatch):
+    from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    messages = _server_messages()
+    # Use the ordinary session/input lifecycle, with audio generation ahead of playback.
+    messages.insert(
+        -1,
+        json.dumps(
+            {
+                "type": "response.output_audio.delta",
+                "event_id": "audio",
+                "response_id": "resp_1",
+                "item_id": "audio_first",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": _b64(_agent_pcm(19650)),
+            }
+        ),
+    )
+    socket = _FakeWebSocket(messages)
+    conn = RealtimeConnection(socket)
+    _realtime._attach_session(SimpleNamespace(_dd_client=openai.OpenAI(), _dd_model="gpt-realtime"), conn)
+    conn.input_audio_buffer.append(audio=_b64(_agent_pcm(100)))
+    for message in messages:
+        clock.advance_ms(1)
+        if json.loads(message)["type"] == "response.done":
+            clock.advance_ms(3500)
+        conn.recv()
+    state = conn._dd_realtime_state
+    held = state._playing[0]
+    audio_start = held.audio.start_ns
+    generation_end = held.response_done_ns
+    clock.advance_ms(4200)
+    conn.send(
+        {"type": "conversation.item.truncate", "item_id": "audio_first", "content_index": 0, "audio_end_ms": 7700}
+    )
+    conn.parse_event(
+        json.dumps(
+            {
+                "type": "conversation.item.truncated",
+                "event_id": "ack",
+                "item_id": "audio_first",
+                "content_index": 0,
+                "audio_end_ms": 7700,
+            }
+        )
+    )
+    conn.close()
+    spans = _by_operation([s for trace in test_spans.pop_traces() for s in trace])
+    root, llm, agent = (
+        spans[name] for name in ("createRealtimeTurn", "createRealtimeResponse", "createRealtimeAgentSpeech")
+    )
+    assert len(spans) == 4
+    root_data = _get_llmobs_data_metastruct(root)
+    llm_data = _get_llmobs_data_metastruct(llm)
+    assert llm_data["meta"]["output"]["messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(_agent_pcm(7700))}
+    ]
+    for child in (llm, agent, spans["createRealtimeUserSpeech"]):
+        data = _get_llmobs_data_metastruct(child)
+        assert child.parent_id == root.span_id
+        assert data["parent_id"] == str(root.span_id)
+        assert data["trace_id"] == root_data["trace_id"]
+        assert data["session_id"] == root_data["session_id"]
+    assert agent.start_ns == audio_start
+    _assert_ns(agent.duration_ns, 7700 * 1_000_000)
+    _assert_ns(llm.start_ns + llm.duration_ns, generation_end)
+    _assert_ns(root.start_ns + root.duration_ns, agent.start_ns + agent.duration_ns)
+
+
 class _FakeConnectionClosedOK(Exception):
     """Name contains 'ConnectionClosed' so the close-detection wrapper matches it."""
 
@@ -1767,9 +1926,6 @@ def test_realtime_dropped_connection_finalizes_held_turn(openai, openai_llmobs, 
     _realtime._attach_session(SimpleNamespace(_dd_client=client, _dd_model="gpt-realtime"), conn)
     state = conn._dd_realtime_state
     state.on_server_event(_session_created(transcription=False))
-    # A truncation for a turn we no longer hold marks this as a client that cuts playback short, so
-    # the next turn is held while its audio plays.
-    _truncate(state, "gone", audio_end_ms=0)
     state.on_server_event(_ns(type="response.created", response=_ns(id="r1")))
     state.on_server_event(
         _ns(type="response.output_audio.delta", response_id="r1", item_id="audio_r1", delta=_b64(_agent_pcm(5000)))

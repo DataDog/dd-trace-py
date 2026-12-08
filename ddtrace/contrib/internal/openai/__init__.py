@@ -72,6 +72,17 @@ phase, LLM Observability omits its audio attachment and records
 audio presence markers remain available.
 
 
+Realtime output playback
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Assistant audio recordings remain amendable through estimated playback from the first
+response. A reported playback truncation caps both the stored recording and its
+agent-speech window. Audio turns can therefore be submitted after generation completes;
+a new response or connection cleanup flushes remaining holds. Playback timing is an
+estimate based on received audio, rather than a hardware measurement. Transcripts
+remain the provider's generated text because word-level playback boundaries are unavailable.
+
+
 Configuration
 ~~~~~~~~~~~~~
 
