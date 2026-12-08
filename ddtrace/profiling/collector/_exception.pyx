@@ -1,3 +1,4 @@
+import _thread
 import logging
 import sysconfig as _sysconfig
 import sys
@@ -9,6 +10,7 @@ from ddtrace.internal import uwsgi as _uwsgi
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
 from ddtrace.profiling import collector
+from ddtrace.profiling._threading import get_thread_name
 from ddtrace.profiling.collector._fast_poisson import PoissonSampler
 
 
@@ -20,7 +22,6 @@ else:
     _monitoring = None
 
 _GIL_DISABLED = _sysconfig.get_config_var("Py_GIL_DISABLED")
-_current_thread = threading.current_thread
 
 MAX_EXCEPTION_MESSAGE_LEN = 128
 
@@ -70,6 +71,19 @@ cdef _SamplerState _state = None
 cdef bint _collecting = False
 
 
+cdef tuple _current_thread():
+    # Look the thread up rather than calling threading.current_thread(), which registers a
+    # _DummyThread for any thread it does not know. This callback can run while gevent is
+    # monkey-patching threading, and a _DummyThread registered for the main thread then
+    # breaks gevent's fork hooks (#22120).
+    thread_id = threading.get_ident()
+    thread = threading._active.get(thread_id)
+    if thread is not None:
+        return thread_id, getattr(thread, "native_id", 0) or 0, thread.name or str(thread_id)
+    # Only threads that threading does not know pay for the get_native_id() system call.
+    return thread_id, _thread.get_native_id(), get_thread_name(thread_id) or str(thread_id)
+
+
 cdef void _collect_exception(_SamplerState state, object exc_type, object exc_value, object frame, int count) except *:
     if not ddup.is_available:
         return
@@ -92,8 +106,8 @@ cdef void _collect_exception(_SamplerState state, object exc_type, object exc_va
 
         handle.push_exception_message(exception_message)
 
-    thread = _current_thread()
-    handle.push_threadinfo(thread.ident or 0, getattr(thread, "native_id", 0) or 0, thread.name)
+    thread_id, native_id, thread_name = _current_thread()
+    handle.push_threadinfo(thread_id, native_id, thread_name)
 
     handle.push_pyframes(frame)
     handle.push_monotonic_ns(time.monotonic_ns())
