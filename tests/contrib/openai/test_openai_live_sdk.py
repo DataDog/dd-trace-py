@@ -39,6 +39,7 @@ def events(rate=24000):
 
 
 def mock_sync_connect(monkeypatch, connect):
+    pytest.importorskip("websockets")
     # Newer SDKs use their own synchronous connector for redirect handling.
     monkeypatch.setattr("websockets.sync.client.connect", connect)
     monkeypatch.setattr("openai.lib._websocket._connect_sync", connect, raising=False)
@@ -142,6 +143,7 @@ def test_live_sdk_sync_auto_observes_queued_and_raw_events(
 
 @pytest.mark.asyncio
 async def test_live_sdk_async_auto_observes(openai, openai_llmobs, test_spans, sdk_live, monkeypatch):
+    pytest.importorskip("websockets")
     socket = AsyncSocket(events())
 
     async def connect(*args, **kwargs):
