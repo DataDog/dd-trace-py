@@ -148,8 +148,8 @@ def test_upstream_exporters_send_and_retry(monkeypatch, protocol, signal, retry)
 
 
 def test_upstream_exporters_explicit_transport_limits():
-    from ddtrace.vendor.otel_exporters._adapters.grpc import Compression
-    from ddtrace.vendor.otel_exporters._adapters.grpc import insecure_channel
+    from ddtrace.internal.opentelemetry.exporters.adapters.grpc import Compression
+    from ddtrace.internal.opentelemetry.exporters.adapters.grpc import insecure_channel
 
     assert bool(Compression.NoCompression)
     with pytest.raises(NotImplementedError, match="compression"):
@@ -227,7 +227,7 @@ def test_exporters_work_inside_asyncio_loop(protocol):
 
 
 def test_http_session_pool_and_header_overrides():
-    from ddtrace.vendor.otel_exporters._adapters.http import Session
+    from ddtrace.internal.opentelemetry.exporters.adapters.http import Session
 
     session = Session()
     session.headers.update({"Content-Type": "original"})
@@ -245,8 +245,8 @@ def test_http_session_pool_and_header_overrides():
 
 
 def test_http_failure_is_requests_compatible():
-    from ddtrace.vendor.otel_exporters._adapters.http import Session
-    from ddtrace.vendor.otel_exporters._adapters.http import exceptions
+    from ddtrace.internal.opentelemetry.exporters.adapters.http import Session
+    from ddtrace.internal.opentelemetry.exporters.adapters.http import exceptions
 
     session = Session()
     session.close()
@@ -257,7 +257,7 @@ def test_http_failure_is_requests_compatible():
 def test_grpc_shutdown_respects_deadline():
     import time
 
-    from ddtrace.vendor.otel_exporters._adapters.grpc import insecure_channel
+    from ddtrace.internal.opentelemetry.exporters.adapters.grpc import insecure_channel
 
     channel = insecure_channel("localhost:4317")
     channel._lock.acquire()
@@ -336,7 +336,7 @@ def test_exporter_tls(tmp_path, protocol, mutual_tls):
     from opentelemetry.sdk.resources import Resource
     import trustme
 
-    from ddtrace.vendor.otel_exporters._adapters.grpc import ssl_channel_credentials
+    from ddtrace.internal.opentelemetry.exporters.adapters.grpc import ssl_channel_credentials
 
     ca = trustme.CA()
     server_cert = ca.issue_cert("127.0.0.1")
@@ -392,7 +392,7 @@ def test_http_configuration_and_shutdown(monkeypatch, signal):
 
 
 def test_grpc_channel_initializes_on_its_loop(monkeypatch):
-    from ddtrace.vendor.otel_exporters._adapters import grpc
+    from ddtrace.internal.opentelemetry.exporters.adapters import grpc
 
     original = grpc._Channel
 
