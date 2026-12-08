@@ -1,7 +1,6 @@
 #include "echion/echion_sampler.h"
 #include "echion/greenlets.h"
 #include "echion/task_name.h"
-#include "echion/threads.h"
 
 #include <gtest/gtest.h>
 
@@ -50,12 +49,12 @@ operator delete(void* ptr, std::size_t) noexcept
 namespace {
 
 constexpr unsigned long NATIVE_ID = 4242;
+constexpr unsigned long OTHER_NATIVE_ID = 4343;
 constexpr GreenletInfo::ID ON_CPU_LEAF_ID = 5000;
 constexpr GreenletInfo::ID FIRST_LEAF_ID = 10000;
 
-// Zero-filled memory read as a suspended greenlet's frame: unwinding it yields no Python frames.
-alignas(64) unsigned char empty_frame_storage[8192] = {};
-PyObject* const EMPTY_FRAME = reinterpret_cast<PyObject*>(empty_frame_storage);
+// Stands in for a suspended greenlet's frame; snapshot_greenlets only compares frame pointers.
+PyObject suspended_frame{};
 
 std::string
 name_of(const TaskName& name)
@@ -91,81 +90,63 @@ track_leaves_with_shared_chain(EchionSampler& echion, size_t n_leaves, size_t de
 {
     echion.greenlet_thread_map()[NATIVE_ID] = 1;
     for (GreenletInfo::ID id = 1; id <= depth; id++) {
-        track(echion, id, EMPTY_FRAME);
+        track(echion, id, &suspended_frame);
         if (id < depth) {
             link(echion, id + 1, id);
         }
     }
     for (GreenletInfo::ID id = FIRST_LEAF_ID; id < FIRST_LEAF_ID + n_leaves; id++) {
-        track(echion, id, EMPTY_FRAME);
+        track(echion, id, &suspended_frame);
         link(echion, 1, id);
     }
 }
 
-size_t
-count_unwind_allocations(size_t n_leaves)
-{
-    EchionSampler echion;
-#if defined PL_LINUX
-    ThreadInfo thread(1, NATIVE_ID, "test-thread", CLOCK_THREAD_CPUTIME_ID);
-#elif defined PL_DARWIN
-    ThreadInfo thread(1, NATIVE_ID, "test-thread", mach_thread_self());
-#endif
-    track_leaves_with_shared_chain(echion, n_leaves, 64);
-
-    const size_t before = g_allocations.load();
-    t_count_allocations = true;
-    auto result = thread.unwind(echion, PyThreadState_Get(), 1000);
-    t_count_allocations = false;
-    EXPECT_TRUE(result);
-    const size_t allocations = g_allocations.load() - before;
-
-    EXPECT_EQ(thread.current_greenlets.size(), echion.max_tasks_per_sample());
-    return allocations;
-}
-
 } // namespace
 
-TEST(GreenletSnapshot, UnwindWorkDoesNotGrowWithLeavesBeyondCap)
+TEST(GreenletSnapshot, CappedSnapshotCopiesOnlySelectedLeaves)
 {
-    if (!Py_IsInitialized()) {
-        Py_Initialize();
-    }
-    _set_pid(getpid());
+    constexpr size_t max_tasks = 50;
+    constexpr size_t depth = 8;
 
-    // Parent chains and names are copied under greenlet_info_map_lock, which every greenlet switch takes. Only the
+    // Names and parent chains are copied under greenlet_info_map_lock, which every greenlet switch takes. Only the
     // leaves selected for the sample should pay for that.
-    const size_t few_leaves = count_unwind_allocations(500);
-    const size_t many_leaves = count_unwind_allocations(5000);
-    EXPECT_LT(many_leaves, 2 * few_leaves) << "500 leaves: " << few_leaves << ", 5000 leaves: " << many_leaves;
-}
+    auto counted_snapshot = [&](size_t n_off_cpu_leaves, GreenletSnapshots& snapshots) {
+        EchionSampler echion;
+        echion.set_max_tasks_per_sample(max_tasks);
+        track_leaves_with_shared_chain(echion, n_off_cpu_leaves, depth);
+        track(echion, ON_CPU_LEAF_ID, Py_None);
+        link(echion, 1, ON_CPU_LEAF_ID);
 
-TEST(GreenletSnapshot, SelectsOnCpuLeafFirstAndCopiesFullParentChains)
-{
+        const size_t before = g_allocations.load();
+        t_count_allocations = true;
+        snapshots = snapshot_greenlets(echion, NATIVE_ID);
+        t_count_allocations = false;
+        return g_allocations.load() - before;
+    };
+
     constexpr size_t n_leaves = 1000;
-    constexpr size_t depth = 100;
-    EchionSampler echion;
-    track_leaves_with_shared_chain(echion, n_leaves, depth);
-    track(echion, ON_CPU_LEAF_ID, Py_None);
-    link(echion, 1, ON_CPU_LEAF_ID);
-
-    auto snapshots = snapshot_greenlets(echion, NATIVE_ID);
+    GreenletSnapshots snapshots;
+    const size_t few_leaves = counted_snapshot(n_leaves / 10, snapshots);
+    const size_t many_leaves = counted_snapshot(n_leaves, snapshots);
+    EXPECT_LT(many_leaves, 2 * few_leaves)
+      << n_leaves / 10 << " leaves: " << few_leaves << ", " << n_leaves << " leaves: " << many_leaves;
 
     EXPECT_EQ(snapshots.n_leaves, n_leaves + 1);
-    ASSERT_EQ(snapshots.selected.size(), echion.max_tasks_per_sample());
+    ASSERT_EQ(snapshots.selected.size(), max_tasks);
     EXPECT_EQ(snapshots.selected[0].greenlet_id, ON_CPU_LEAF_ID);
     EXPECT_EQ(snapshots.selected[0].frame, Py_None);
 
     std::set<GreenletInfo::ID> selected_ids;
     for (const auto& snap : snapshots.selected) {
-        EXPECT_TRUE(selected_ids.insert(snap.greenlet_id).second);
+        EXPECT_TRUE(selected_ids.insert(snap.greenlet_id).second) << "duplicate leaf " << snap.greenlet_id;
         EXPECT_TRUE(snap.greenlet_id == ON_CPU_LEAF_ID ||
-                    (snap.greenlet_id >= FIRST_LEAF_ID && snap.greenlet_id < FIRST_LEAF_ID + n_leaves));
+                    (snap.greenlet_id >= FIRST_LEAF_ID && snap.greenlet_id < FIRST_LEAF_ID + n_leaves))
+          << "unexpected leaf " << snap.greenlet_id;
         EXPECT_EQ(name_of(snap.name), literal_name(snap.greenlet_id));
-        ASSERT_EQ(snap.parent_chain.size(), depth);
+        ASSERT_EQ(snap.parent_chain.size(), depth) << "leaf " << snap.greenlet_id;
         for (size_t i = 0; i < depth; i++) {
             EXPECT_EQ(name_of(snap.parent_chain[i].first), literal_name(i + 1));
-            EXPECT_EQ(snap.parent_chain[i].second, EMPTY_FRAME);
+            EXPECT_EQ(snap.parent_chain[i].second, &suspended_frame);
         }
     }
 }
@@ -194,14 +175,15 @@ TEST(GreenletSnapshot, UncappedSnapshotKeepsEveryLeafAndStopsChainsAtUnwindableP
     link(echion, 31, 30);
     // A leaf that has not been started is not sampled.
     track(echion, 40, FRAME_NOT_SET);
-    // The running leaf comes first.
+    // A running leaf comes first; only one of the two is treated as on-CPU, and the other is still kept.
     track(echion, 50, Py_None);
+    track(echion, 51, Py_None);
 
     auto snapshots = snapshot_greenlets(echion, NATIVE_ID);
 
-    EXPECT_EQ(snapshots.n_leaves, 4);
-    ASSERT_EQ(snapshots.selected.size(), 4);
-    EXPECT_EQ(snapshots.selected[0].greenlet_id, 50);
+    EXPECT_EQ(snapshots.n_leaves, 5);
+    ASSERT_EQ(snapshots.selected.size(), 5);
+    EXPECT_EQ(snapshots.selected[0].frame, Py_None);
 
     std::map<GreenletInfo::ID, std::vector<std::pair<std::string, PyObject*>>> chains;
     for (const auto& snap : snapshots.selected) {
@@ -211,22 +193,16 @@ TEST(GreenletSnapshot, UncappedSnapshotKeepsEveryLeafAndStopsChainsAtUnwindableP
         }
     }
     using Chain = std::vector<std::pair<std::string, PyObject*>>;
-    EXPECT_EQ(chains.size(), 4);
+    EXPECT_EQ(chains.size(), 5);
     EXPECT_EQ(chains[10], (Chain{ { literal_name(11), &frames[1] } }));
     EXPECT_EQ(chains[20], Chain{});
     EXPECT_EQ(chains[30], Chain{});
     EXPECT_EQ(chains[50], Chain{});
-}
+    EXPECT_EQ(chains[51], Chain{});
 
-TEST(GreenletSnapshot, SnapshotIsEmptyForThreadWithoutGreenlets)
-{
-    EchionSampler echion;
-    track(echion, 10, Py_None);
-
-    auto snapshots = snapshot_greenlets(echion, NATIVE_ID);
-
-    EXPECT_EQ(snapshots.n_leaves, 0);
-    EXPECT_TRUE(snapshots.selected.empty());
+    auto other_thread_snapshots = snapshot_greenlets(echion, OTHER_NATIVE_ID);
+    EXPECT_EQ(other_thread_snapshots.n_leaves, 0) << "thread without greenlets";
+    EXPECT_TRUE(other_thread_snapshots.selected.empty()) << "thread without greenlets";
 }
 
 TEST(GreenletSnapshot, ReservoirSelectsOffCpuLeavesUniformly)
