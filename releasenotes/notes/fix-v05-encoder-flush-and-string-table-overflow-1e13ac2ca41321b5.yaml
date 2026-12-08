@@ -1,6 +1,6 @@
 ---
 fixes:
   - |
-    tracing: Fixes an issue where flushing a nearly full v0.5 trace buffer can fail and
-    prevent subsequent traces from being sent, or raise an unhandled ``RuntimeError`` when
-    a trace exceeds the trace buffer string capacity.
+    tracing: Fixes a trace encoding issue where flushing a nearly full buffer could stop
+    subsequent traces from being sent, and ensures oversized traces are dropped cleanly
+    instead of raising an unhandled ``RuntimeError``.
