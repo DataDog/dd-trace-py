@@ -57,8 +57,10 @@ cdef class _SamplerState:
         self.sampling_interval = sampling_interval
         self.collect_message = collect_message
         self.counter = 0
-        self.next_sample = sampling_interval
         self.sampler = GeometricSampler()
+        # Draw the first gap like every later one so a fresh collector does not always skip its first
+        # sampling_interval - 1 exceptions.
+        self.next_sample = 1 if sampling_interval == 1 else max(self.sampler.sample(sampling_interval), 1)
 
 
 # Single module-level global: None when inactive, set by ExceptionCollector. This

@@ -398,7 +398,9 @@ def test_exception_sampler_setup_failure_does_not_claim_tool():
         second.stop()
 
 
-@pytest.mark.parametrize("mean", [5, 100, 1000])
+# 5 checks the gaps are discrete; 2**31 - 1 checks a large mean is not truncated (an INT_MAX clamp
+# would cut it by about a third).
+@pytest.mark.parametrize("mean", [5, 2**31 - 1])
 def test_geometric_sampling_distribution(mean: int) -> None:
     """Sampling gaps are geometric on {1, 2, ...} with the configured mean."""
     from ddtrace.profiling.collector._fast_sampling import GeometricSampler
@@ -422,46 +424,24 @@ def test_geometric_sampling_distribution(mean: int) -> None:
     )
 
 
-# NaN and +inf once hung the sampler; the timeout keeps a regression from hanging the suite.
-@pytest.mark.subprocess(timeout=30)
-def test_geometric_sampling_non_finite_mean_returns_zero() -> None:
+@pytest.mark.parametrize(
+    "mean, expected",
+    [
+        (float("nan"), 0),
+        (float("inf"), 0),
+        (float("-inf"), 0),
+        (0.0, 0),
+        (-1.0, 0),
+        (0.5, 1),
+        (1.0, 1),
+        # The draw overflows (except with probability 2**-53) and is clamped to UINT64_MAX / 2, not INT_MAX.
+        (sys.float_info.max, 2**63 - 1),
+    ],
+)
+def test_geometric_sampling_edge_means(mean: float, expected: int) -> None:
     from ddtrace.profiling.collector._fast_sampling import GeometricSampler
 
-    sampler = GeometricSampler()
-    assert sampler.sample(float("nan")) == 0
-    assert sampler.sample(float("inf")) == 0
-    assert sampler.sample(float("-inf")) == 0
-
-
-@pytest.mark.subprocess(timeout=30)
-def test_geometric_sampling_huge_mean_is_clamped_to_half_uint64_max() -> None:
-    import sys
-
-    from ddtrace.profiling.collector._fast_sampling import GeometricSampler
-
-    int_max = 2**31 - 1
-    sampler = GeometricSampler()
-
-    samples = [sampler.sample(sys.float_info.max) for _ in range(1000)]
-    assert all(0 < s <= 2**63 - 1 for s in samples), (min(samples), max(samples))
-
-    # Gaps are not clamped to INT_MAX: at mean INT_MAX each draw exceeds it with probability
-    # about 1 / e, so all 1000 draws staying below it has probability (1 - 1 / e) ** 1000.
-    samples = [sampler.sample(int_max) for _ in range(1000)]
-    assert all(s >= 1 for s in samples), min(samples)
-    assert any(s > int_max for s in samples), max(samples)
-
-
-@pytest.mark.parametrize("mean", [10**9, 2**31 - 1])
-def test_geometric_sampling_large_mean_is_unbiased(mean: int) -> None:
-    """Large sampling intervals keep the mean gap, so weighting each sample by the interval stays unbiased."""
-    from ddtrace.profiling.collector._fast_sampling import GeometricSampler
-
-    sampler = GeometricSampler()
-    n = 20_000
-    sample_mean = sum(sampler.sample(mean) for _ in range(n)) / n
-    # The gap's std is about mean, so the sample mean has std mean / sqrt(n); 10 std keeps flakes out.
-    assert abs(sample_mean - mean) <= 10 * mean / n**0.5, f"Expected mean ~{mean}, got {sample_mean}"
+    assert GeometricSampler().sample(mean) == expected
 
 
 @pytest.mark.parametrize("profiler_first", [False, True])
@@ -1281,6 +1261,36 @@ def test_sampled_exception_count_scales_to_real_volume(tmp_path: Path) -> None:
     assert 8_500 <= total_reported <= 11_500, (
         f"Expected scaled exception count ~{n_exceptions} with sampling_interval=10, got {total_reported}"
     )
+
+
+def test_first_sampling_gap_is_random(tmp_path: Path) -> None:
+    """The first gap is drawn like later ones, so a fresh collector can sample before the R-th exception.
+
+    Each of 80 fresh collectors with sampling_interval=2 raises one ValueError, which a random first gap
+    samples with probability 1/2: fewer than 10 sampled has probability about 1e-12. A fixed first gap of
+    2 samples it only when a stray internal exception (such as a logging cache miss) took the first slot,
+    which happens in at most a couple of collectors.
+    """
+    sampling_interval = 2
+    output_filename = _setup_profiler(tmp_path, "test_first_gap")
+
+    for _ in range(80):
+        with exception.ExceptionCollector(sampling_interval=sampling_interval):
+            _handle_value_error()
+
+    ddup.upload()
+
+    profile: pprof_pb2.Profile = pprof_utils.parse_newest_profile(output_filename)
+    samples: list[pprof_pb2.Sample] = pprof_utils.get_samples_with_value_type(profile, "exception-samples")
+    sample_type_idx = pprof_utils.get_sample_type_index(profile, "exception-samples")
+    weighted_count = 0
+    for s in samples:
+        label = pprof_utils.get_label_with_key(profile.string_table, s, "exception type")
+        if label is not None and "ValueError" in profile.string_table[label.str]:
+            weighted_count += s.value[sample_type_idx]
+    # Each sample is weighted by sampling_interval.
+    sampled_value_errors = weighted_count // sampling_interval
+    assert sampled_value_errors >= 10, f"Only {sampled_value_errors} of 80 collectors sampled their first exception"
 
 
 @pytest.mark.xfail(

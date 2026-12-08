@@ -1,7 +1,7 @@
 #ifndef DDTRACE_PROFILING_COLLECTOR_SAMPLING_GAP_H
 #define DDTRACE_PROFILING_COLLECTOR_SAMPLING_GAP_H
 
-/* Sampling-gap draw shared by the profiler collectors. Plain C so it can be included from
+/* Sampling-gap draw for the profiler collectors. Plain C so it can be included from
  * Cython-generated C and from C++. */
 
 #include <math.h>
