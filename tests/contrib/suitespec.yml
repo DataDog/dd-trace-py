@@ -499,6 +499,7 @@ suites:
       - '@bootstrap'
       - '@contrib'
       - '@pg'
+      - ddtrace/appsec/_contrib/dbapi/*
       - tests/contrib/asyncpg/*
       - tests/snapshots/tests.{suite}.*
       - tests/contrib/shared_tests_async.py

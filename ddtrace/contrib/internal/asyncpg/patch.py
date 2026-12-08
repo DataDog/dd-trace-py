@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from contextlib import nullcontext
+from contextvars import ContextVar
 from types import ModuleType
-from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
-from typing import Union
 
 import asyncpg
 
@@ -16,26 +16,23 @@ from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
-from ddtrace.contrib.internal.trace_utils_async import with_traced_module
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
-from ddtrace.internal.utils import get_argument_value
 from ddtrace.propagation._database_monitoring import _DBM_Propagator
-
-
-if TYPE_CHECKING:  # pragma: no cover
-    from asyncpg.prepared_stmt import PreparedStatement
 
 
 DBMS_NAME = "postgresql"
 
-_PROTOCOL_METHODS = ("execute", "bind_execute", "query", "bind_execute_many")
+_PROTOCOL_METHODS = ("execute", "bind_execute", "query", "bind_execute_many", "bind")
+
+_in_connection_reset: ContextVar[bool] = ContextVar("ddtrace_asyncpg_in_connection_reset", default=False)
 
 
 config._add(
@@ -117,17 +114,61 @@ async def _traced_query(
         return await method(*args, **kwargs)
 
 
-@with_traced_module
-async def _traced_protocol_execute(asyncpg, func, instance, args, kwargs):
-    state: Union[str, PreparedStatement] = get_argument_value(args, kwargs, 0, "state")
-    query = state if isinstance(state, str) or isinstance(state, bytes) else state.query
-    return await _traced_query(getattr(instance, "_datadog_db_tags", {}), func, query, args, kwargs)
+def _extract_query(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    state = args[0] if args else kwargs.get("state", kwargs.get("query"))
+    return getattr(state, "query", state)
+
+
+def _dispatch_query_event(args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+    if core.has_listeners(DbQueryEvent.event_name) and not _in_connection_reset.get():
+        query = _extract_query(args, kwargs)
+        if isinstance(query, str):
+            core.dispatch_event(DbQueryEvent(query=query, db_system=DBMS_NAME))
+
+
+def _call_protocol_method(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Awaitable[Any]:
+    if not is_tracing_enabled():
+        return func(*args, **kwargs)
+    return _traced_query(getattr(instance, "_datadog_db_tags", {}), func, _extract_query(args, kwargs), args, kwargs)
+
+
+async def _checked_protocol_query(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    _dispatch_query_event(args, kwargs)
+    return await _call_protocol_method(func, instance, args, kwargs)
+
+
+async def _checked_protocol_bind(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    _dispatch_query_event(args, kwargs)
+    return await func(*args, **kwargs)
+
+
+async def _connection_reset(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    # The pool runs asyncpg's own fixed reset query on release. It is not built from request input, and blocking it
+    # would skip the pool's release bookkeeping, so its queries are not dispatched.
+    token = _in_connection_reset.set(True)
+    try:
+        return await func(*args, **kwargs)
+    finally:
+        _in_connection_reset.reset(token)
+
+
+# Protocol.execute only continues a portal whose statement was already checked by bind or bind_execute.
+_PROTOCOL_WRAPPERS = {"execute": _call_protocol_method, "bind": _checked_protocol_bind}
 
 
 def _patch(asyncpg: ModuleType) -> None:
     wrap(asyncpg, "connect", _traced_connect)
+    wrap(asyncpg.connection, "Connection.reset", _connection_reset)
     for method in _PROTOCOL_METHODS:
-        wrap(asyncpg.protocol, "Protocol.%s" % method, _traced_protocol_execute(asyncpg))
+        wrap(asyncpg.protocol, "Protocol.%s" % method, _PROTOCOL_WRAPPERS.get(method, _checked_protocol_query))
 
 
 def patch() -> None:
@@ -144,6 +185,8 @@ def patch() -> None:
 def _unpatch(asyncpg: ModuleType) -> None:
     if iswrapped(asyncpg, "connect"):
         unwrap(asyncpg, "connect")
+    if iswrapped(asyncpg.connection.Connection, "reset"):
+        unwrap(asyncpg.connection.Connection, "reset")
     for method in _PROTOCOL_METHODS:
         # DEV: Use vars(cls) + delattr rather than iswrapped(cls.attr) + unwrap.
         # iswrapped/getattr access reads the descriptor; under wrapt 2.2.0,

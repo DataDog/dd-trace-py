@@ -778,8 +778,8 @@ def _field_spec(cls):
 
 
 def test_operation_event_constructor_matches_single_base_definition():
-    # DatabaseOperationEvent used to extend TracingEvent alone. Rebuild that definition and check that adding
-    # DatabaseOperationBaseEvent did not change any field's order, requiredness, keyword-only status, or default.
+    # Keep the constructor identical to the reference single-base definition: same field order, requiredness,
+    # keyword-only status, and defaults.
     @dataclasses.dataclass
     class SingleBaseDatabaseOperationEvent(TracingEvent):
         event_name = DatabaseOperationEvent.event_name
