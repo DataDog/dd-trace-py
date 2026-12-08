@@ -446,12 +446,12 @@ Sampler::sampling_thread(const uint64_t seq_num)
     while (seq_num == thread_seq_num.load()) {
         // Check if a pause has been requested (e.g., for signal handler swapping).
         // Block until resumed or the thread is asked to stop.
-        if (pause_requested_.load(std::memory_order_acquire)) {
+        if (pause_count_.load(std::memory_order_acquire) > 0) {
             std::unique_lock<std::mutex> lock(pause_mutex_);
             paused_.store(true, std::memory_order_release);
             pause_cv_.notify_all();
             pause_cv_.wait(lock, [&] {
-                return !pause_requested_.load(std::memory_order_acquire) || seq_num != thread_seq_num.load();
+                return pause_count_.load(std::memory_order_acquire) == 0 || seq_num != thread_seq_num.load();
             });
             paused_.store(false, std::memory_order_release);
             if (seq_num != thread_seq_num.load()) {
@@ -675,7 +675,7 @@ Sampler::postfork_child()
 
     // Reset pause state - the parent's sampling thread (and any in-progress
     // pause) doesn't exist in the child.
-    pause_requested_.store(false);
+    pause_count_.store(0);
     paused_.store(false);
     new (&pause_mutex_) std::mutex();
     new (&pause_cv_) std::condition_variable();
@@ -983,18 +983,19 @@ Sampler::pause()
         return PauseResult::NotRunning;
     }
 
-    pause_requested_.store(true, std::memory_order_release);
+    std::unique_lock<std::mutex> lock(pause_mutex_);
+    pause_count_.fetch_add(1, std::memory_order_release);
 
     // Wait for the sampling thread to reach the pause point (i.e., finish any
     // in-flight sample) so the caller can safely swap signal handlers.
-    std::unique_lock<std::mutex> lock(pause_mutex_);
     constexpr auto timeout = std::chrono::seconds(3);
     bool ok = pause_cv_.wait_for(
       lock, timeout, [this]() { return paused_.load(std::memory_order_acquire) || !thread_running.load(); });
 
     if (!ok) {
-        // Timed out -- clear the request so the sampling thread isn't stuck.
-        pause_requested_.store(false, std::memory_order_release);
+        // Timed out -- withdraw only this request; callers do not resume() after a timeout.
+        // The sampling thread is not waiting (paused_ is false), so there is nobody to notify.
+        pause_count_.fetch_sub(1, std::memory_order_release);
         return PauseResult::Timeout;
     }
     return PauseResult::Paused;
@@ -1005,7 +1006,15 @@ Sampler::resume()
 {
     {
         std::lock_guard<std::mutex> lock(pause_mutex_);
-        pause_requested_.store(false, std::memory_order_release);
+        // Ignore a resume() without a matching pause(), e.g. one issued in a forked child for a
+        // pause taken in the parent; the count must never wrap around.
+        if (pause_count_.load(std::memory_order_relaxed) == 0) {
+            return;
+        }
+        // Other callers still need the sampler paused until they resume too.
+        if (pause_count_.fetch_sub(1, std::memory_order_release) > 1) {
+            return;
+        }
     }
     pause_cv_.notify_all();
 }

@@ -81,6 +81,9 @@ def pause_sampling() -> bool | None:
     Returns None  if the sampler is running but timed out waiting for it to
                   reach a safe pause point; the caller must NOT swap signal
                   handlers in this case to avoid a race with safe_memcpy.
+
+    Pauses are counted: call resume_sampling() once for every True result. The
+    sampler stays paused until all of them have been resumed.
     """
     ...
 

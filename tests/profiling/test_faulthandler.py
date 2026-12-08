@@ -313,6 +313,53 @@ def test_pause_sampling_releases_gil_and_returns_when_sampler_stops() -> None:
 @pytest.mark.subprocess(
     env={"_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0", "_DD_PROFILING_STACK_FAST_COPY": "1"}, err=None
 )
+def test_pause_sampling_stays_paused_until_every_pause_is_resumed() -> None:
+    """With two outstanding pauses, a single resume_sampling must not unpause the sampler."""
+    import time
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.datadog.profiling import stack
+
+    assert stack.is_available
+    ddup.config(env="test", service="test", version="0.0.0")
+    ddup.start()
+
+    stack.set_adaptive_sampling(False)
+    # With a 1 s interval, a pause issued while the sampler runs waits for its next loop;
+    # a pause issued while it is still paused returns at once.
+    stack.start(min_interval=1.0)
+    try:
+        time.sleep(0.1)
+        assert stack.pause_sampling() is True
+        assert stack.pause_sampling() is True
+        stack.resume_sampling()
+        # Give a wrongly unpaused sampler time to wake up and go back to sleep.
+        time.sleep(0.2)
+
+        started = time.monotonic()
+        assert stack.pause_sampling() is True
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.5, f"sampler resumed while a pause was outstanding (pause took {elapsed:.2f}s)"
+
+        stack.resume_sampling()
+        stack.resume_sampling()
+        # An unmatched resume is ignored and must not leave the sampler paused.
+        stack.resume_sampling()
+        time.sleep(0.3)
+
+        started = time.monotonic()
+        assert stack.pause_sampling() is True
+        elapsed = time.monotonic() - started
+        assert elapsed > 0.2, f"sampler stayed paused after every pause was resumed (pause took {elapsed:.2f}s)"
+        stack.resume_sampling()
+    finally:
+        stack.stop()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Signal handling not supported on Windows")
+@pytest.mark.subprocess(
+    env={"_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0", "_DD_PROFILING_STACK_FAST_COPY": "1"}, err=None
+)
 def test_faulthandler_enable_during_sampling() -> None:
     """Calling faulthandler.enable while sampling is active must pause/swap/resume safely."""
     import faulthandler

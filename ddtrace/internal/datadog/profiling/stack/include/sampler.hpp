@@ -74,8 +74,10 @@ class Sampler
 
     // Pause synchronization — allows the faulthandler wrapper to temporarily
     // suspend sampling so signal handlers can be safely swapped without racing
-    // with in-flight safe_memcpy calls.
-    std::atomic<bool> pause_requested_{ false };
+    // with in-flight safe_memcpy calls. pause_count_ counts outstanding pause() requests so the
+    // sampler stays paused until every caller has resumed. It is only modified under pause_mutex_;
+    // the sampling thread reads it without the lock to skip the mutex when no pause is pending.
+    std::atomic<size_t> pause_count_{ 0 };
     std::atomic<bool> paused_{ false };
     std::mutex pause_mutex_;
     std::condition_variable pause_cv_;
