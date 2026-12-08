@@ -143,4 +143,15 @@ Configuration
 
     Default: ``True``
 
+
+.. py:data:: ddtrace.config.botocore['eventbridgev2_inject_datadog_attribute_enabled']
+
+    Whether to inject the ``datadog`` trace context attribute into AWS EventBridgeV2
+    ``PutEvents`` and ``PutRawEvents`` entries when ``distributed_tracing`` is enabled.
+
+    Can also be configured with the
+    ``DD_TRACE_EVENTBRIDGEV2_INJECT_DATADOG_ATTRIBUTE_ENABLED`` environment variable.
+
+    Default: ``True``
+
 """

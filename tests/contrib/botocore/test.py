@@ -3758,6 +3758,23 @@ _FUNCTION_ARN = "arn:aws:lambda:us-east-1:123456789012:function:my-function"
         ("lambda", {"FunctionName": "my-function"}, {"aws.function.arn": None, "functionname": "my-function"}),
         ("lambda", {"FunctionName": "my-function:prod"}, {"aws.function.arn": None}),
         ("lambda", {"FunctionName": "123456789012:function:my-function"}, {"aws.function.arn": None}),
+        (
+            "eventsv2",
+            {"EventBusArn": "arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus/abc123"},
+            {
+                "aws.event_bus.arn": "arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus/abc123",
+                "aws.event_bus.name": "my-bus",
+            },
+        ),
+        (
+            "eventsv2",
+            {"EventBusArn": "arn:aws:eventsv2:us-east-1:123456789012:event-bus/legacy"},
+            {
+                "aws.event_bus.arn": "arn:aws:eventsv2:us-east-1:123456789012:event-bus/legacy",
+                "aws.event_bus.name": None,
+            },
+        ),
+        ("eventsv2", {}, {"aws.event_bus.arn": None, "aws.event_bus.name": None}),
     ],
 )
 def test_add_api_param_span_tags_resource_identifiers(endpoint_name, params, expected):

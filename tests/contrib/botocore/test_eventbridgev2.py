@@ -1,0 +1,941 @@
+import copy
+import io
+import json
+from types import SimpleNamespace
+from unittest import mock
+
+import botocore.client
+import botocore.exceptions
+from botocore.hooks import HierarchicalEmitter
+import pytest
+
+from ddtrace import config
+from ddtrace._trace.utils_botocore.span_tags import _derive_peer_hostname
+from ddtrace.constants import SPAN_KIND
+from ddtrace.contrib.internal.botocore.patch import patch
+from ddtrace.contrib.internal.botocore.patch import patch_submodules
+from ddtrace.contrib.internal.botocore.patch import unpatch
+from ddtrace.contrib.internal.botocore.utils import MAX_EVENTBRIDGEV2_REQUEST_SIZE
+from ddtrace.ext import SpanKind
+from ddtrace.ext import SpanTypes
+from ddtrace.ext import aws
+from ddtrace.internal.datastreams import data_streams_processor
+from ddtrace.internal.datastreams.botocore import eventbridgev2_edge_tags
+from ddtrace.internal.datastreams.botocore import handle_eventbridgev2_produce
+from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
+from ddtrace.internal.peer_service.processor import PeerServiceProcessor
+from ddtrace.internal.settings.peer_service import PeerServiceConfig
+from tests.datastreams.utils import pathway_stats_merged
+from tests.utils import TracerTestCase
+
+
+_BUS_ARN = "arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus/abc123"
+_OK_RESPONSE = {
+    "FailedEntryCount": 0,
+    "Entries": [{"EventId": "evt-1"}],
+    "ResponseMetadata": {
+        "RequestId": "req-ebv2-123",
+        "HTTPStatusCode": 200,
+        "RetryAttempts": 0,
+    },
+}
+
+
+class _NonSeekableStream:
+    """File-like object that refuses seeking and records whether read() was called."""
+
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+        self.read_called = False
+
+    def seekable(self) -> bool:
+        return False
+
+    def read(self, size: int = -1) -> bytes:
+        self.read_called = True
+        return self._payload
+
+
+class _FakeBotocoreClient(botocore.client.BaseClient):
+    """Lightweight BaseClient stand-in for services absent from pinned botocore."""
+
+    def __init__(self, endpoint_prefix: str = "eventsv2", region_name: str = "us-east-1") -> None:
+        self._endpoint = SimpleNamespace(_endpoint_prefix=endpoint_prefix)
+        self.meta = SimpleNamespace(
+            region_name=region_name,
+            events=HierarchicalEmitter(),
+            service_model=SimpleNamespace(service_id=SimpleNamespace(hyphenize=lambda: endpoint_prefix)),
+        )
+
+
+class _EventBridgeV2TestBase(TracerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.captured_calls = []
+        self._next_response = _OK_RESPONSE
+        self._next_error = None
+
+        def _stub_make_api_call(client_self, operation_name, api_params):
+            self.captured_calls.append((operation_name, api_params))
+            if self._next_error is not None:
+                raise self._next_error
+            return self._next_response
+
+        unpatch()
+        self._make_api_call_patcher = mock.patch.object(
+            botocore.client.BaseClient, "_make_api_call", _stub_make_api_call
+        )
+        self._make_api_call_patcher.start()
+        patch()
+        patch_submodules(True)
+
+    def tearDown(self):
+        unpatch()
+        self._make_api_call_patcher.stop()
+        super().tearDown()
+
+    def _client(self, endpoint_prefix: str = "eventsv2", region_name: str = "us-east-1") -> _FakeBotocoreClient:
+        return _FakeBotocoreClient(endpoint_prefix=endpoint_prefix, region_name=region_name)
+
+    def _entry_for_tags(self, pathway_stats, expected_tags, expected_parent_hash=None):
+        matching = [
+            (hash_value, parent_hash, stats)
+            for (tags, hash_value, parent_hash), stats in pathway_stats.items()
+            if tags == expected_tags
+        ]
+        if expected_parent_hash is not None:
+            matching = [entry for entry in matching if entry[1] == expected_parent_hash]
+        assert len(matching) == 1, f"Expected 1 entry for {expected_tags!r}, got {list(pathway_stats.keys())}"
+        return matching[0]
+
+    def _assert_checkpoint_calls(self, spy, expected_calls):
+        recorded = [(call.args[0], call.kwargs["payload_size"]) for call in spy.call_args_list]
+        assert recorded == expected_calls
+
+
+@pytest.mark.parametrize(
+    "arn,expected",
+    [
+        (_BUS_ARN, "my-bus"),
+        ("arn:aws-us-gov:eventsv2:us-gov-west-1:123456789012:event-busv2/gov-bus/id-99", "gov-bus"),
+        ("arn:aws-cn:eventsv2:cn-north-1:123456789012:event-busv2/cn.bus_1/xyz", "cn.bus_1"),
+        (None, None),
+        ("", None),
+        ("not-an-arn", None),
+        ("arn:aws:eventsv2:us-east-1:123456789012:event-bus/my-bus/abc123", None),
+        ("arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus", None),
+        ("arn:aws:eventsv2:us-east-1:123456789012:event-busv2//abc123", None),
+        ("arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus/", None),
+        ("arn:aws:eventsv2:us-east-1:123456789012:event-busv2/my-bus/abc123/extra", None),
+        (12345, None),
+    ],
+)
+def test_parse_eventbridgev2_bus_name(arn, expected):
+    assert aws.parse_eventbridgev2_bus_name(arn) == expected
+
+
+def test_derive_peer_hostname_eventsv2():
+    assert _derive_peer_hostname("eventsv2", "us-east-1") == "eventsv2.us-east-1.amazonaws.com"
+    assert (
+        _derive_peer_hostname("eventsv2", "eu-west-1", {"EventBusArn": _BUS_ARN}) == "eventsv2.eu-west-1.amazonaws.com"
+    )
+    assert _derive_peer_hostname("eventsv2", "") is None
+
+
+def test_eventbridgev2_edge_tags():
+    assert eventbridgev2_edge_tags(_BUS_ARN, "order.created") == [
+        "direction:out",
+        "exchange:my-bus",
+        "topic:order.created",
+        "type:eventbridge",
+    ]
+    assert eventbridgev2_edge_tags("malformed-arn", "unknown") == [
+        "direction:out",
+        "topic:unknown",
+        "type:eventbridge",
+    ]
+
+
+class EventBridgeV2ClientSpanTest(_EventBridgeV2TestBase):
+    def test_v0_put_events_span(self):
+        client = self._client(region_name="us-east-1")
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Source": "app.orders", "DetailType": "order.created", "Detail": json.dumps({"id": 1})}],
+        }
+        client._make_api_call("PutEvents", params)
+
+        spans = self.get_spans()
+        assert len(spans) == 1
+        span = spans[0]
+        assert span.name == "eventsv2.command"
+        assert span.service == "aws.eventsv2"
+        assert span.resource == "eventsv2.putevents"
+        assert span.span_type == SpanTypes.HTTP
+        assert span.get_tag(SPAN_KIND) == SpanKind.CLIENT
+        assert span.get_tag("aws_service") == "eventsv2"
+        assert span.get_tag("aws.operation") == "PutEvents"
+        assert span.get_tag("aws.region") == "us-east-1"
+        assert span.get_tag("region") == "us-east-1"
+        assert span.get_tag("aws.partition") == "aws"
+        assert span.get_tag("aws.requestid") == "req-ebv2-123"
+        assert span.get_tag("http.status_code") == "200"
+        assert span.get_tag(aws.EVENT_BUS_ARN) == _BUS_ARN
+        assert span.get_tag(aws.EVENT_BUS_NAME) == "my-bus"
+
+    def test_v0_put_raw_events_and_non_publish_spans(self):
+        client = self._client(region_name="us-west-2")
+        client._make_api_call(
+            "PutRawEvents",
+            {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Data": b'{"ok":true}', "SystemMetadata": {"ContentType": "application/json"}}],
+            },
+        )
+        client._make_api_call("DescribeEventBus", {"EventBusArn": _BUS_ARN})
+
+        spans = self.get_spans()
+        assert len(spans) == 2
+        assert spans[0].name == "eventsv2.command"
+        assert spans[0].service == "aws.eventsv2"
+        assert spans[0].resource == "eventsv2.putrawevents"
+        assert spans[0].get_tag(aws.EVENT_BUS_ARN) == _BUS_ARN
+        assert spans[0].get_tag(aws.EVENT_BUS_NAME) == "my-bus"
+
+        assert spans[1].name == "eventsv2.command"
+        assert spans[1].service == "aws.eventsv2"
+        assert spans[1].resource == "eventsv2.describeeventbus"
+        assert spans[1].get_tag(aws.EVENT_BUS_ARN) == _BUS_ARN
+        assert spans[1].get_tag(aws.EVENT_BUS_NAME) == "my-bus"
+
+    def test_malformed_and_missing_event_bus_arn(self):
+        client = self._client()
+        client._make_api_call("DescribeEventBus", {"EventBusArn": "arn:aws:eventsv2:us-east-1:123:bad-resource"})
+        client._make_api_call("ListEventBuses", {})
+
+        spans = self.get_spans()
+        assert len(spans) == 2
+        assert spans[0].get_tag(aws.EVENT_BUS_ARN) == "arn:aws:eventsv2:us-east-1:123:bad-resource"
+        assert spans[0].get_tag(aws.EVENT_BUS_NAME) is None
+
+        assert spans[1].get_tag(aws.EVENT_BUS_ARN) is None
+        assert spans[1].get_tag(aws.EVENT_BUS_NAME) is None
+
+    def test_aws_partition_regions(self):
+        for region, expected_partition in [
+            ("us-east-1", "aws"),
+            ("cn-north-1", "aws-cn"),
+            ("us-gov-west-1", "aws-us-gov"),
+        ]:
+            client = self._client(region_name=region)
+            client._make_api_call("DescribeEventBus", {"EventBusArn": _BUS_ARN})
+            span = self.get_spans()[-1]
+            assert span.get_tag("aws.partition") == expected_partition
+
+    def test_client_error_recording(self):
+        self._next_error = botocore.exceptions.ClientError(
+            error_response={
+                "Error": {"Code": "InternalException", "Message": "Internal failure"},
+                "ResponseMetadata": {"HTTPStatusCode": 500, "RequestId": "req-err-1"},
+            },
+            operation_name="PutEvents",
+        )
+        client = self._client()
+        with pytest.raises(botocore.exceptions.ClientError):
+            client._make_api_call("PutEvents", {"EventBusArn": _BUS_ARN, "Entries": []})
+
+        spans = self.get_spans()
+        assert len(spans) == 1
+        span = spans[0]
+        assert span.error == 1
+        assert span.get_tag("http.status_code") == "500"
+        assert span.get_tag("aws.requestid") == "req-err-1"
+
+    def test_peer_service_outside_lambda_via_processor(self):
+        client = self._client()
+        client._make_api_call(
+            "PutEvents",
+            {"EventBusArn": _BUS_ARN, "Entries": [{"Source": "s", "DetailType": "t", "Detail": "{}"}]},
+        )
+        span = self.get_spans()[0]
+        assert span.get_tag("peer.service") is None
+
+        processor = PeerServiceProcessor(PeerServiceConfig(set_defaults_enabled=True))
+        processor.process_trace([span])
+        assert span.get_tag("peer.service") == "my-bus"
+        assert span.get_tag("_dd.peer.service.source") == "aws.event_bus.name"
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(AWS_LAMBDA_FUNCTION_NAME="my-lambda"))
+    def test_peer_service_in_lambda(self):
+        client = self._client(region_name="us-east-1")
+        client._make_api_call(
+            "PutEvents",
+            {"EventBusArn": _BUS_ARN, "Entries": [{"Source": "s", "DetailType": "t", "Detail": "{}"}]},
+        )
+        span = self.get_spans()[0]
+        assert span.get_tag("peer.service") == "eventsv2.us-east-1.amazonaws.com"
+
+        # Existing Lambda peer.service should not be overwritten by PeerServiceProcessor.
+        processor = PeerServiceProcessor(PeerServiceConfig(set_defaults_enabled=True))
+        processor.process_trace([span])
+        assert span.get_tag("peer.service") == "eventsv2.us-east-1.amazonaws.com"
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_SERVICE="ebv2-svc", DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
+    def test_v1_schema_spans_and_peer_service(self):
+        client = self._client()
+        client._make_api_call(
+            "PutEvents",
+            {"EventBusArn": _BUS_ARN, "Entries": [{"Source": "s", "DetailType": "t", "Detail": "{}"}]},
+        )
+        client._make_api_call(
+            "PutRawEvents",
+            {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Data": b"{}", "SystemMetadata": {"ContentType": "application/json"}}],
+            },
+        )
+        client._make_api_call("DescribeEventBus", {"EventBusArn": _BUS_ARN})
+
+        spans = self.get_spans()
+        assert len(spans) == 3
+        assert spans[0].name == "aws.eventsv2.send"
+        assert spans[0].service == "ebv2-svc"
+        assert spans[1].name == "aws.eventsv2.send"
+        assert spans[1].service == "ebv2-svc"
+        assert spans[2].name == "aws.eventsv2.request"
+        assert spans[2].service == "ebv2-svc"
+
+        # V1 enables PeerServiceConfig defaults automatically.
+        processor = PeerServiceProcessor(PeerServiceConfig())
+        processor.process_trace(spans)
+        for span in spans:
+            assert span.get_tag("peer.service") == "my-bus"
+
+    @TracerTestCase.run_in_subprocess(
+        env_overrides=dict(
+            DD_SERVICE="ebv2-svc",
+            DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1",
+            DD_TRACE_EVENTBRIDGEV2_INJECT_DATADOG_ATTRIBUTE_ENABLED="false",
+        )
+    )
+    def test_v1_schema_span_name_when_injection_disabled(self):
+        client = self._client()
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Source": "s", "DetailType": "t", "Detail": json.dumps({"a": 1})}],
+        }
+        client._make_api_call("PutEvents", params)
+
+        span = self.get_spans()[0]
+        assert span.name == "aws.eventsv2.request"
+        assert span.service == "ebv2-svc"
+        assert "datadog" not in json.loads(params["Entries"][0]["Detail"])
+
+
+class EventBridgeV2InjectionTest(_EventBridgeV2TestBase):
+    def test_put_events_single_and_multi_entry_injection(self):
+        client = self._client()
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {"Source": "app.a", "DetailType": "order.created", "Detail": json.dumps({"order_id": "1"})},
+                {"Source": "app.b", "DetailType": "order.updated", "Detail": ""},
+                {"Source": "app.c", "DetailType": "order.empty"},
+            ],
+        }
+        with mock.patch("ddtrace.contrib.internal.botocore.utils.time.time", return_value=1700000000.5):
+            client._make_api_call("PutEvents", params)
+
+        span = self.get_spans()[0]
+        for entry in params["Entries"]:
+            detail = json.loads(entry["Detail"])
+            assert isinstance(detail["datadog"], str)
+            carrier = json.loads(detail["datadog"])
+            assert carrier["x-datadog-trace-id"] == str(span.trace_id & ((1 << 64) - 1))
+            assert carrier["x-datadog-parent-id"] == str(span.span_id)
+            assert carrier["x-datadog-start-time"] == "1700000000500"
+            assert carrier["x-datadog-eventbus-arn"] == _BUS_ARN
+            assert "x-datadog-resource-name" not in carrier
+
+        assert json.loads(params["Entries"][0]["Detail"])["order_id"] == "1"
+
+    def test_put_events_skips_invalid_json_non_object_and_non_string_datadog(self):
+        client = self._client()
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {"Source": "s", "DetailType": "t", "Detail": "not-json"},
+                {"Source": "s", "DetailType": "t", "Detail": "[1, 2, 3]"},
+                {"Source": "s", "DetailType": "t", "Detail": '"just-a-string"'},
+                {"Source": "s", "DetailType": "t", "Detail": json.dumps({"datadog": {"customer": True}})},
+                {"Source": "s", "DetailType": "t", "Detail": json.dumps({"datadog": 42})},
+                {"Source": "s", "DetailType": "t", "Detail": json.dumps({"datadog": [1, 2]})},
+                {"Source": "s", "DetailType": "t", "Detail": json.dumps({"datadog": False})},
+                {"Source": "s", "DetailType": "t", "Detail": json.dumps({"datadog": None})},
+                {"Source": "s", "DetailType": "t", "Detail": json.dumps({"datadog": "old-carrier", "keep": 1})},
+            ],
+        }
+        originals = [entry["Detail"] for entry in params["Entries"][:8]]
+        client._make_api_call("PutEvents", params)
+
+        for idx, original in enumerate(originals):
+            assert params["Entries"][idx]["Detail"] == original
+
+        overwritten = json.loads(params["Entries"][8]["Detail"])
+        assert overwritten["keep"] == 1
+        assert overwritten["datadog"] != "old-carrier"
+        assert "x-datadog-eventbus-arn" in json.loads(overwritten["datadog"])
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_TRACE_PROPAGATION_STYLE_INJECT="tracecontext"))
+    def test_put_events_honors_propagation_style(self):
+        client = self._client()
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Source": "s", "DetailType": "t", "Detail": json.dumps({"k": "v"})}],
+        }
+        client._make_api_call("PutEvents", params)
+
+        carrier = json.loads(json.loads(params["Entries"][0]["Detail"])["datadog"])
+        assert "traceparent" in carrier
+        assert "x-datadog-trace-id" not in carrier
+        assert carrier["x-datadog-eventbus-arn"] == _BUS_ARN
+        assert "x-datadog-start-time" in carrier
+
+    def test_put_raw_events_json_preserves_caller_types(self):
+        client = self._client()
+        payload_dict = {"hello": "world", "datadog": "previous"}
+        payload_str = json.dumps(payload_dict)
+        payload_bytes = payload_str.encode("utf-8")
+
+        bytes_stream = io.BytesIO(payload_bytes)
+        str_stream = io.StringIO(payload_str)
+
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {"Data": payload_bytes, "SystemMetadata": {"ContentType": "application/json"}},
+                {"Data": bytearray(payload_bytes), "SystemMetadata": {"ContentType": "application/json"}},
+                {"Data": payload_str, "SystemMetadata": {"ContentType": "application/json"}},
+                {"Data": bytes_stream, "SystemMetadata": {"ContentType": "application/json"}},
+                {"Data": str_stream, "SystemMetadata": {"ContentType": "application/json"}},
+            ],
+        }
+        client._make_api_call("PutRawEvents", params)
+
+        entries = params["Entries"]
+        assert isinstance(entries[0]["Data"], bytes)
+        assert isinstance(entries[1]["Data"], bytearray)
+        assert isinstance(entries[2]["Data"], str)
+        assert isinstance(entries[3]["Data"], io.BytesIO)
+        assert isinstance(entries[4]["Data"], io.StringIO)
+
+        decoded_payloads = [
+            json.loads(entries[0]["Data"].decode("utf-8")),
+            json.loads(entries[1]["Data"].decode("utf-8")),
+            json.loads(entries[2]["Data"]),
+            json.loads(entries[3]["Data"].read().decode("utf-8")),
+            json.loads(entries[4]["Data"].read()),
+        ]
+        for entry, decoded in zip(entries, decoded_payloads):
+            assert decoded["hello"] == "world"
+            assert isinstance(decoded["datadog"], str)
+            assert decoded["datadog"] != "previous"
+            carrier = json.loads(decoded["datadog"])
+            assert carrier["x-datadog-eventbus-arn"] == _BUS_ARN
+            assert "x-datadog-resource-name" not in carrier
+            assert "Metadata" not in entry
+
+    def test_put_raw_events_json_fallbacks_to_metadata(self):
+        client = self._client()
+        # Seekable stream positioned mid-stream to verify rewind when Data is skipped.
+        prefixed_stream = io.BytesIO(b"PREFIXnot-valid-json")
+        prefixed_stream.seek(6)
+
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {
+                    "Data": b"\xff\xfe\x00",
+                    "SystemMetadata": {"ContentType": "application/json"},
+                    "Metadata": {"keep": "yes"},
+                },
+                {
+                    "Data": b"not json",
+                    "SystemMetadata": {"ContentType": "application/json"},
+                },
+                {
+                    "Data": b"[1, 2, 3]",
+                    "SystemMetadata": {"ContentType": "application/json"},
+                },
+                {
+                    "Data": json.dumps({"datadog": {"nested": True}}).encode("utf-8"),
+                    "SystemMetadata": {"ContentType": "application/json"},
+                },
+                {
+                    "Data": prefixed_stream,
+                    "SystemMetadata": {"ContentType": "application/json"},
+                },
+                {
+                    "SystemMetadata": {"ContentType": "application/json"},
+                },
+            ],
+        }
+        original_data = [entry.get("Data") for entry in params["Entries"]]
+        client._make_api_call("PutRawEvents", params)
+
+        for idx, entry in enumerate(params["Entries"]):
+            assert entry.get("Data") == original_data[idx]
+            assert "Metadata" in entry
+            carrier = json.loads(entry["Metadata"]["datadog"])
+            assert carrier["x-datadog-eventbus-arn"] == _BUS_ARN
+
+        assert params["Entries"][0]["Metadata"]["keep"] == "yes"
+        assert prefixed_stream.tell() == 6
+        assert prefixed_stream.read() == b"not-valid-json"
+
+    def test_put_raw_events_binary_content_types_write_metadata(self):
+        client = self._client()
+        raw_bytes = b"\x01\x02\x03\x04"
+        for content_type in ("application/avro", "application/protobuf", "application/octet-stream"):
+            params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [
+                    {
+                        "Data": raw_bytes,
+                        "SystemMetadata": {"ContentType": content_type},
+                        "Metadata": {"custom": "value", "datadog": "stale"},
+                    }
+                ],
+            }
+            client._make_api_call("PutRawEvents", params)
+
+            entry = params["Entries"][0]
+            assert entry["Data"] == raw_bytes
+            assert entry["Metadata"]["custom"] == "value"
+            assert entry["Metadata"]["datadog"] != "stale"
+            carrier = json.loads(entry["Metadata"]["datadog"])
+            assert carrier["x-datadog-eventbus-arn"] == _BUS_ARN
+
+    def test_put_raw_events_unrecognized_or_case_mismatched_content_type_untouched(self):
+        client = self._client()
+        for content_type in (None, "text/plain", "application/JSON", "application/json; charset=utf-8"):
+            entry = {"Data": b'{"k": 1}'}
+            if content_type is not None:
+                entry["SystemMetadata"] = {"ContentType": content_type}
+            original = copy.deepcopy(entry)
+            client._make_api_call("PutRawEvents", {"EventBusArn": _BUS_ARN, "Entries": [entry]})
+
+            assert entry == original
+
+    def test_put_events_1mib_guard_aborts_atomically(self):
+        client = self._client()
+        # Two entries whose combined size with Source/DetailType/Resources + injected Detail >= 1 MiB.
+        filler = "x" * (MAX_EVENTBRIDGEV2_REQUEST_SIZE - 150)
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {
+                    "Source": "com.example.source",
+                    "DetailType": "order.created",
+                    "Detail": json.dumps({"ok": True}),
+                    "Resources": ["arn:aws:s3:::bucket-1"],
+                },
+                {
+                    "Source": "s",
+                    "DetailType": "t",
+                    "Detail": json.dumps({"blob": filler}),
+                },
+            ],
+        }
+        original = copy.deepcopy(params)
+        client._make_api_call("PutEvents", params)
+
+        assert params == original
+
+    def test_put_events_just_under_1mib_injects_normally(self):
+        client = self._client()
+        # Leave comfortable headroom for carrier JSON (~300 bytes) while staying close to 1 MiB.
+        filler = "a" * (MAX_EVENTBRIDGEV2_REQUEST_SIZE - 2000)
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {"Source": "s", "DetailType": "t", "Detail": json.dumps({"blob": filler})},
+            ],
+        }
+        client._make_api_call("PutEvents", params)
+        detail = json.loads(params["Entries"][0]["Detail"])
+        assert "datadog" in detail
+
+    def test_put_raw_events_1mib_guard_aborts_atomically_and_rewinds_stream(self):
+        client = self._client()
+        stream = io.BytesIO(b'{"small": true}')
+        big_bytes = b"y" * (MAX_EVENTBRIDGEV2_REQUEST_SIZE - 50)
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {"Data": stream, "SystemMetadata": {"ContentType": "application/json"}},
+                {
+                    "Data": big_bytes,
+                    "SystemMetadata": {"ContentType": "application/octet-stream"},
+                    "Metadata": {"k": "v"},
+                },
+            ],
+        }
+        client._make_api_call("PutRawEvents", params)
+
+        assert params["Entries"][0]["Data"] is stream
+        assert stream.tell() == 0
+        assert stream.read() == b'{"small": true}'
+        assert "Metadata" not in params["Entries"][0]
+        assert params["Entries"][1]["Metadata"] == {"k": "v"}
+
+    def test_put_raw_events_1mib_guard_counts_metadata_keys_and_values(self):
+        client = self._client()
+        # Small Data, huge Metadata that pushes total >= 1 MiB once Metadata["datadog"] is added.
+        huge_meta_val = "m" * (MAX_EVENTBRIDGEV2_REQUEST_SIZE - 100)
+        params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [
+                {
+                    "Data": b"1234",
+                    "SystemMetadata": {"ContentType": "application/octet-stream"},
+                    "Metadata": {"big": huge_meta_val},
+                }
+            ],
+        }
+        original = copy.deepcopy(params)
+        client._make_api_call("PutRawEvents", params)
+
+        assert params == original
+
+    def test_config_flags_disable_injection(self):
+        client = self._client()
+        with mock.patch.dict(config.botocore, {"eventbridgev2_inject_datadog_attribute_enabled": False}):
+            params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Source": "s", "DetailType": "t", "Detail": json.dumps({"a": 1})}],
+            }
+            client._make_api_call("PutEvents", params)
+            assert "datadog" not in json.loads(params["Entries"][0]["Detail"])
+            assert len(self.get_spans()) == 1
+
+        with mock.patch.dict(config.botocore, {"distributed_tracing": False}):
+            params2 = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Data": b'{"a":1}', "SystemMetadata": {"ContentType": "application/json"}}],
+            }
+            client._make_api_call("PutRawEvents", params2)
+            assert "datadog" not in json.loads(params2["Entries"][0]["Data"].decode("utf-8"))
+            assert len(self.get_spans()) == 2
+
+    def test_never_raises_on_malformed_inputs_and_non_seekable_stream(self):
+        client = self._client()
+        non_seekable = _NonSeekableStream(b'{"a": 1}')
+
+        malformed_calls = [
+            ("PutEvents", {"EventBusArn": _BUS_ARN, "Entries": "not-a-list"}),
+            ("PutEvents", {"EventBusArn": _BUS_ARN, "Entries": [123, None, {"Detail": 99}]}),
+            (
+                "PutRawEvents",
+                {
+                    "EventBusArn": _BUS_ARN,
+                    "Entries": [
+                        {"Data": non_seekable, "SystemMetadata": {"ContentType": "application/json"}},
+                    ],
+                },
+            ),
+            (
+                "PutRawEvents",
+                {
+                    "EventBusArn": _BUS_ARN,
+                    "Entries": [
+                        {
+                            "Data": b"abc",
+                            "SystemMetadata": {"ContentType": "application/octet-stream"},
+                            "Metadata": "not-a-dict",
+                        },
+                        {
+                            "Data": b"abc",
+                            "SystemMetadata": "not-a-dict",
+                        },
+                    ],
+                },
+            ),
+        ]
+        for op, params in malformed_calls:
+            client._make_api_call(op, params)
+
+        assert non_seekable.read_called is False
+        assert len(self.get_spans()) == len(malformed_calls)
+
+    def test_eventbridge_v1_regression_unchanged(self):
+        client = self._client(endpoint_prefix="events", region_name="us-east-1")
+        params = {
+            "Entries": [
+                {
+                    "Source": "v1.source",
+                    "DetailType": "v1.detail",
+                    "Detail": json.dumps({"v": 1}),
+                    "EventBusName": "default",
+                }
+            ]
+        }
+        client._make_api_call("PutEvents", params)
+
+        detail = json.loads(params["Entries"][0]["Detail"])
+        assert isinstance(detail["_datadog"], dict)
+        assert "datadog" not in detail
+
+
+class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_DATA_STREAMS_ENABLED="True"))
+    def test_dsm_put_events_and_put_raw_events(self):
+        processor = data_streams_processor()
+        assert processor is not None
+        with (
+            mock.patch("time.time", return_value=1700000000),
+            mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy,
+        ):
+            client = self._client()
+            put_events_detail = json.dumps({"order": "123"})
+            put_events_params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [
+                    {"Source": "app", "DetailType": "order.created", "Detail": put_events_detail},
+                ],
+            }
+            client._make_api_call("PutEvents", put_events_params)
+
+            ce_bytes = json.dumps({"specversion": "1.0", "type": "com.example.order", "id": "1"}).encode("utf-8")
+            plain_json_bytes = json.dumps({"id": "2"}).encode("utf-8")
+            binary_bytes = b"\x00\x01\x02\x03\x04"
+            put_raw_params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [
+                    {"Data": ce_bytes, "SystemMetadata": {"ContentType": "application/json"}},
+                    {"Data": plain_json_bytes, "SystemMetadata": {"ContentType": "application/json"}},
+                    {"Data": binary_bytes, "SystemMetadata": {"ContentType": "application/octet-stream"}},
+                ],
+            }
+            client._make_api_call("PutRawEvents", put_raw_params)
+
+            # Verify dd-pathway-ctx-base64 encoded in all carriers.
+            pe_carrier = json.loads(json.loads(put_events_params["Entries"][0]["Detail"])["datadog"])
+            assert PROPAGATION_KEY_BASE_64 in pe_carrier
+
+            ce_carrier = json.loads(json.loads(put_raw_params["Entries"][0]["Data"].decode("utf-8"))["datadog"])
+            assert PROPAGATION_KEY_BASE_64 in ce_carrier
+
+            plain_carrier = json.loads(json.loads(put_raw_params["Entries"][1]["Data"].decode("utf-8"))["datadog"])
+            assert PROPAGATION_KEY_BASE_64 in plain_carrier
+
+            bin_carrier = json.loads(put_raw_params["Entries"][2]["Metadata"]["datadog"])
+            assert PROPAGATION_KEY_BASE_64 in bin_carrier
+
+            self._assert_checkpoint_calls(
+                spy,
+                [
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:order.created", "type:eventbridge"],
+                        len(put_events_detail.encode("utf-8")),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:com.example.order", "type:eventbridge"],
+                        len(ce_bytes),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(plain_json_bytes),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(binary_bytes),
+                    ),
+                ],
+            )
+
+            stats = pathway_stats_merged(processor)
+            for tags in stats:
+                assert "manual_checkpoint" not in tags[0]
+
+            _, _, pe_stats = self._entry_for_tags(
+                stats, "direction:out,exchange:my-bus,topic:order.created,type:eventbridge"
+            )
+            assert pe_stats.payload_size.count == 1
+
+            _, _, ce_stats = self._entry_for_tags(
+                stats, "direction:out,exchange:my-bus,topic:com.example.order,type:eventbridge"
+            )
+            assert ce_stats.payload_size.count == 1
+
+            _, _, unk_stats = self._entry_for_tags(
+                stats, "direction:out,exchange:my-bus,topic:unknown,type:eventbridge"
+            )
+            assert unk_stats.payload_size.count == 2
+
+    @TracerTestCase.run_in_subprocess(
+        env_overrides=dict(
+            DD_DATA_STREAMS_ENABLED="True",
+            DD_TRACE_EVENTBRIDGEV2_INJECT_DATADOG_ATTRIBUTE_ENABLED="false",
+        )
+    )
+    def test_dsm_fires_when_inject_flag_disabled(self):
+        processor = data_streams_processor()
+        assert processor is not None
+        with (
+            mock.patch("time.time", return_value=1700000000),
+            mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy,
+        ):
+            client = self._client()
+            detail = json.dumps({"k": "v"})
+            params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Source": "app", "DetailType": "flag.off", "Detail": detail}],
+            }
+            client._make_api_call("PutEvents", params)
+
+            ce_bytes = json.dumps({"type": "raw.flag.off"}).encode("utf-8")
+            raw_params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Data": ce_bytes, "SystemMetadata": {"ContentType": "application/json"}}],
+            }
+            client._make_api_call("PutRawEvents", raw_params)
+
+            assert params["Entries"][0]["Detail"] == detail
+            assert raw_params["Entries"][0]["Data"] == ce_bytes
+
+            self._assert_checkpoint_calls(
+                spy,
+                [
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:flag.off", "type:eventbridge"],
+                        len(detail.encode("utf-8")),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:raw.flag.off", "type:eventbridge"],
+                        len(ce_bytes),
+                    ),
+                ],
+            )
+            stats = pathway_stats_merged(processor)
+            _, _, pe_stats = self._entry_for_tags(
+                stats, "direction:out,exchange:my-bus,topic:flag.off,type:eventbridge"
+            )
+            assert pe_stats.payload_size.count == 1
+            _, _, raw_stats = self._entry_for_tags(
+                stats, "direction:out,exchange:my-bus,topic:raw.flag.off,type:eventbridge"
+            )
+            assert raw_stats.payload_size.count == 1
+
+    @TracerTestCase.run_in_subprocess(
+        env_overrides=dict(
+            DD_DATA_STREAMS_ENABLED="True",
+            DD_BOTOCORE_DISTRIBUTED_TRACING="false",
+        )
+    )
+    def test_dsm_fires_when_distributed_tracing_disabled(self):
+        processor = data_streams_processor()
+        assert processor is not None
+        with (
+            mock.patch("time.time", return_value=1700000000),
+            mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy,
+        ):
+            client = self._client()
+            detail = json.dumps({"k": "v"})
+            params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Source": "app", "DetailType": "dt.off", "Detail": detail}],
+            }
+            client._make_api_call("PutEvents", params)
+
+            assert params["Entries"][0]["Detail"] == detail
+
+            self._assert_checkpoint_calls(
+                spy,
+                [
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:dt.off", "type:eventbridge"],
+                        len(detail.encode("utf-8")),
+                    ),
+                ],
+            )
+            stats = pathway_stats_merged(processor)
+            _, _, pe_stats = self._entry_for_tags(stats, "direction:out,exchange:my-bus,topic:dt.off,type:eventbridge")
+            assert pe_stats.payload_size.count == 1
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_DATA_STREAMS_ENABLED="True"))
+    def test_dsm_fires_when_entry_skipped_or_over_1mib(self):
+        processor = data_streams_processor()
+        assert processor is not None
+        with (
+            mock.patch("time.time", return_value=1700000000),
+            mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy,
+        ):
+            client = self._client()
+            # 1. Invalid JSON and non-string datadog collision
+            bad_json = "not-json"
+            collision = json.dumps({"datadog": {"keep": True}})
+            client._make_api_call(
+                "PutEvents",
+                {
+                    "EventBusArn": _BUS_ARN,
+                    "Entries": [
+                        {"Source": "s", "DetailType": "bad.json", "Detail": bad_json},
+                        {"Source": "s", "DetailType": "dd.collision", "Detail": collision},
+                    ],
+                },
+            )
+
+            # 2. Over 1 MiB guard
+            big_detail = json.dumps({"blob": "z" * (MAX_EVENTBRIDGEV2_REQUEST_SIZE - 50)})
+            big_params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Source": "s", "DetailType": "over.limit", "Detail": big_detail}],
+            }
+            client._make_api_call("PutEvents", big_params)
+            assert big_params["Entries"][0]["Detail"] == big_detail
+
+            self._assert_checkpoint_calls(
+                spy,
+                [
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:bad.json", "type:eventbridge"],
+                        len(bad_json.encode("utf-8")),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:dd.collision", "type:eventbridge"],
+                        len(collision.encode("utf-8")),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:over.limit", "type:eventbridge"],
+                        len(big_detail.encode("utf-8")),
+                    ),
+                ],
+            )
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_DATA_STREAMS_ENABLED="True"))
+    def test_handle_eventbridgev2_produce_direct_fallback(self):
+        processor = data_streams_processor()
+        assert processor is not None
+        with (
+            mock.patch("time.time", return_value=1700000000),
+            mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy,
+        ):
+            carrier = {}
+            handle_eventbridgev2_produce(
+                None,
+                "PutRawEvents",
+                {"EventBusArn": _BUS_ARN},
+                {"Data": b'{"type": "direct.ce"}'},
+                carrier,
+            )
+            assert PROPAGATION_KEY_BASE_64 in carrier
+            self._assert_checkpoint_calls(
+                spy,
+                [
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:direct.ce", "type:eventbridge"],
+                        len(b'{"type": "direct.ce"}'),
+                    ),
+                ],
+            )

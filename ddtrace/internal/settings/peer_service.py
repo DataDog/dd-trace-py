@@ -15,7 +15,14 @@ class PeerServiceConfig:
     source_tag_name = "_dd.peer.service.source"
     tag_name = "peer.service"
     enabled_span_kinds = {SpanKind.CLIENT, SpanKind.PRODUCER}
-    prioritized_data_sources = ["messaging.kafka.bootstrap.servers", "db.name", "mongodb.db", "rpc.service", "out.host"]
+    prioritized_data_sources = [
+        "messaging.kafka.bootstrap.servers",
+        "db.name",
+        "mongodb.db",
+        "rpc.service",
+        "aws.event_bus.name",
+        "out.host",
+    ]
 
     def __init__(
         self, set_defaults_enabled: Optional[bool] = None, peer_service_mapping: Optional[dict[str, str]] = None

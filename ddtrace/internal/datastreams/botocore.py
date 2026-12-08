@@ -8,6 +8,7 @@ from typing import cast
 from urllib import parse
 
 from ddtrace import config
+from ddtrace.ext import aws
 from ddtrace.internal import core
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
@@ -168,6 +169,47 @@ def handle_kinesis_produce(
             inject_context(dd_ctx_json["_datadog"], "kinesis", stream, record)
 
 
+def eventbridgev2_edge_tags(event_bus_arn: Optional[str], topic: str) -> list[str]:
+    """Return the DSM edge tags for an EventBridgeV2 PutEvents or PutRawEvents entry."""
+    tags = ["direction:out"]
+    bus_name = aws.parse_eventbridgev2_bus_name(event_bus_arn)
+    if bus_name:
+        tags.append(f"exchange:{bus_name}")
+    tags.append(f"topic:{topic}")
+    tags.append("type:eventbridge")
+    return tags
+
+
+def _eventbridgev2_fallback_payload_size_and_topic(operation: str, event_entry: dict[str, Any]) -> tuple[int, str]:
+    if operation == "PutEvents":
+        detail = event_entry.get("Detail")
+        payload_size = _calculate_byte_size(detail) if isinstance(detail, str) else 0
+        detail_type = event_entry.get("DetailType")
+        topic = detail_type if isinstance(detail_type, str) else ""
+        return payload_size, topic
+
+    data = event_entry.get("Data")
+    raw_bytes: Optional[bytes] = None
+    if isinstance(data, bytes):
+        raw_bytes = data
+    elif isinstance(data, bytearray):
+        raw_bytes = bytes(data)
+    elif isinstance(data, str):
+        raw_bytes = data.encode("utf-8", errors="replace")
+    payload_size = len(raw_bytes) if raw_bytes is not None else 0
+    topic = "unknown"
+    if raw_bytes is not None:
+        try:
+            loaded = json.loads(raw_bytes.decode("utf-8"))
+            if isinstance(loaded, dict):
+                ce_type = loaded.get("type")
+                if isinstance(ce_type, str) and ce_type:
+                    topic = ce_type
+        except (UnicodeDecodeError, ValueError, TypeError):
+            pass
+    return payload_size, topic
+
+
 def handle_eventbridge_produce(
     ctx: Any,
     span: Any,
@@ -184,6 +226,29 @@ def handle_eventbridge_produce(
         event_entry = request_params
     payload_size = calculate_eventbridge_payload_size(event_entry, trace_data)
     set_produce_checkpoint(trace_data, eventbridge_edge_tags(event_entry), payload_size)
+
+
+def handle_eventbridgev2_produce(
+    ctx: Any,
+    operation: str,
+    request_params: dict[str, Any],
+    event_entry: dict[str, Any],
+    trace_data: dict[str, Any],
+    payload_size: Optional[int] = None,
+    topic: Optional[str] = None,
+) -> None:
+    if payload_size is None or topic is None:
+        fallback_size, fallback_topic = _eventbridgev2_fallback_payload_size_and_topic(operation, event_entry)
+        if payload_size is None:
+            payload_size = fallback_size
+        if topic is None:
+            topic = fallback_topic
+    event_bus_arn = request_params.get("EventBusArn") if isinstance(request_params, dict) else None
+    set_produce_checkpoint(
+        trace_data,
+        eventbridgev2_edge_tags(event_bus_arn, topic),
+        payload_size,
+    )
 
 
 def handle_sqs_sns_produce(
@@ -324,6 +389,7 @@ def handle_kinesis_receive(
 if config._data_streams_enabled:
     core.on("botocore.kinesis.update_record", handle_kinesis_produce)
     core.on("botocore.eventbridge.update_messages", handle_eventbridge_produce)
+    core.on("botocore.eventbridgev2.dsm_produce", handle_eventbridgev2_produce)
     core.on("botocore.sqs_sns.update_messages", handle_sqs_sns_produce)
     core.on("botocore.sqs.ReceiveMessage.pre", handle_sqs_prepare)
     core.on("botocore.sqs.ReceiveMessage.post", handle_sqs_receive)

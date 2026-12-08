@@ -1,6 +1,7 @@
 import re
 from typing import TYPE_CHECKING  # noqa:F401
 from typing import Any  # noqa:F401
+from typing import Optional
 
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -89,11 +90,39 @@ def _add_api_param_span_tags(span: "Span", endpoint_name: str, params: dict[str,
         rule_name = params.get("Name", "")
         span._set_attribute("rulename", rule_name)
 
+    elif endpoint_name == "eventsv2":
+        event_bus_arn = params.get("EventBusArn")
+        if isinstance(event_bus_arn, str) and event_bus_arn:
+            span._set_attribute(EVENT_BUS_ARN, event_bus_arn)
+            bus_name = parse_eventbridgev2_bus_name(event_bus_arn)
+            if bus_name:
+                span._set_attribute(EVENT_BUS_NAME, bus_name)
+
     elif endpoint_name == "states":
         state_machine_arn = params.get("stateMachineArn", "")
         span._set_attribute("statemachinearn", state_machine_arn)
         if state_machine_arn:
             span._set_attribute(STEP_FUNCTIONS_STATE_MACHINE_ARN, state_machine_arn)
+
+
+def parse_eventbridgev2_bus_name(event_bus_arn: Optional[str]) -> Optional[str]:
+    """Extract the bus name from an EventBridgeV2 event bus ARN.
+
+    Expected format: arn:<partition>:<service>:<region>:<account>:event-busv2/<bus-name>/<bus-id>.
+    Returns None if event_bus_arn is missing or malformed.
+    """
+    if not isinstance(event_bus_arn, str) or not event_bus_arn:
+        return None
+    parts = event_bus_arn.split(":")
+    if len(parts) != 6 or parts[0] != "arn":
+        return None
+    resource_parts = parts[5].split("/")
+    if len(resource_parts) != 3 or resource_parts[0] != "event-busv2":
+        return None
+    bus_name, bus_id = resource_parts[1], resource_parts[2]
+    if not bus_name or not bus_id:
+        return None
+    return bus_name
 
 
 def get_aws_partition(region_name: str) -> str:
@@ -116,3 +145,5 @@ STREAM_ARN = "aws.stream.arn"
 STEP_FUNCTIONS_STATE_MACHINE_ARN = "aws.step_functions.state_machine.arn"
 TABLE_ARN = "aws.table.arn"
 FUNCTION_ARN = "aws.function.arn"
+EVENT_BUS_ARN = "aws.event_bus.arn"
+EVENT_BUS_NAME = "aws.event_bus.name"

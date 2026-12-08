@@ -21,6 +21,7 @@ _PAYLOAD_TAGGER = AWSPayloadTagging()
 SERVICE_MAP = {
     "eventbridge": "events",
     "events": "events",
+    "eventsv2": "eventsv2",
     "sqs": "sqs",
     "sns": "sns",
     "kinesis": "kinesis",
@@ -35,6 +36,7 @@ def _derive_peer_hostname(service: str, region: str, params: Optional[dict[str, 
 
     Only returns hostnames for specific AWS services:
         - eventbridge/events -> events.<region>.amazonaws.com
+        - eventsv2          -> eventsv2.<region>.amazonaws.com
         - sqs               -> sqs.<region>.amazonaws.com
         - sns               -> sns.<region>.amazonaws.com
         - kinesis           -> kinesis.<region>.amazonaws.com
