@@ -167,14 +167,13 @@ def register_snapstart_restore_hook() -> bool:
     during the snapshotted initialization, so each must generate its own. Returns whether the hook
     was registered.
     """
-    # snapshot_restore_py is provided by the Lambda Python runtime (or installed by the function for
-    # container images) and does not exist anywhere else, so import it only when SnapStart is in use.
+    # snapshot_restore_py is provided by the Lambda managed Python runtimes, the only ones SnapStart
+    # supports, and does not exist anywhere else, so import it only when SnapStart is in use. It is
+    # missing only when a SnapStart environment is emulated, for example in tests.
     try:
         from snapshot_restore_py import register_after_restore
     except ImportError:
-        log.warning(
-            "snapshot_restore_py is not available, so the runtime ID will not be refreshed after a SnapStart restore"
-        )
+        log.debug("snapshot_restore_py is not available, so the runtime ID will not be refreshed after a restore")
         return False
     register_after_restore(_refresh_identity_after_restore)
     return True

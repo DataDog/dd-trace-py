@@ -3585,13 +3585,15 @@ def test_import_ddtrace_in_snapstart_refreshes_tracer_after_restore():
     assert not core.has_listeners(WebFrameworkEvents.WEB_REQUEST_STARTING.value)
     old_writer = tracer._span_aggregator.writer
     runtime_id = runtime.get_runtime_id()
+    # The test runner may already have propagated a parent runtime ID to this process.
+    parent_runtime_id = runtime.get_parent_runtime_id()
 
     hooks[0]()
 
     refreshed_runtime_id = runtime.get_runtime_id()
     assert refreshed_runtime_id != runtime_id
-    # A restore is not a fork, so no parent runtime is recorded.
-    assert runtime.get_parent_runtime_id() is None
+    # A restore is not a fork, so the snapshot's runtime ID is not recorded as a parent.
+    assert runtime.get_parent_runtime_id() == parent_runtime_id
     assert tracer._span_aggregator.writer is not old_writer
     with tracer.trace("handler") as span:
         assert span.get_tag("runtime-id") == refreshed_runtime_id
@@ -3619,7 +3621,7 @@ def test_import_ddtrace_outside_snapstart_does_not_register_restore_hook():
     env={"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start", "AWS_LAMBDA_MICROVM_IMAGE_ARN": None}, err=None
 )
 def test_snapstart_without_snapshot_restore_py_does_not_fail_import():
-    """Without the Lambda runtime's restore module, ddtrace still imports and reports that it can't refresh."""
+    """Without the Lambda runtime's restore module, ddtrace still imports and logs that it can't refresh."""
     import sys
     from unittest import mock
 
@@ -3629,9 +3631,9 @@ def test_snapstart_without_snapshot_restore_py_does_not_fail_import():
     from ddtrace import tracer  # noqa: F401
     import ddtrace.internal._runtime_id as runtime_impl
 
-    with mock.patch.object(runtime_impl.log, "warning") as warning:
+    with mock.patch.object(runtime_impl.log, "debug") as debug:
         assert runtime_impl.register_snapstart_restore_hook() is False
-    warning.assert_called_once()
+    debug.assert_called_once()
 
 
 @pytest.mark.subprocess(
