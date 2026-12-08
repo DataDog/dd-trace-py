@@ -321,7 +321,7 @@ heap_tracker_t::export_heap_no_cpython()
 
     auto borrow = Datadog::Sample::profile_borrow();
     auto& stats = borrow.stats();
-    stats.set(Datadog::ProfilerStats::Gauge::heap_tracker_size, allocs_m.size());
+    stats.set(Datadog::ProfilerStats::Gauge::heap_tracker_count, allocs_m.size());
     stats.set(Datadog::ProfilerStats::Gauge::heap_tracker_cap_drops, cap_drops);
     stats.set(Datadog::ProfilerStats::Gauge::heap_tracker_failed_drops, failed_drops);
 }
