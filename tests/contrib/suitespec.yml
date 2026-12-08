@@ -1950,41 +1950,41 @@ suites:
       command: pytest -o asyncio_default_fixture_loop_scope=function {cmdargs} tests/opentelemetry
       env:
         DD_TRACE_OTEL_ENABLED: 'true'
-      # Modern pytest-asyncio declares its pytest compatibility, including the Python 3.9 limit.
+      # pytest-asyncio >=1.3 supports pytest 9 on the tested Python 3.10+ versions.
       # API 1.46 removes the logging module ddtrace imports; the 1.15 exporter needs LogData removed in SDK 1.39.
       variants:
         # API 1.19 drops setuptools; Flask instrumentation needs API 1.28 to avoid pkg_resources.
         # setuptools >= 82 ensures the removed module cannot mask a dependency.
         - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio>=1.2', 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.19.0', 'setuptools>=82']
+          python: ['3.10', '3.11', '3.12', '3.13']
+          dependencies: [pytest-randomly, 'pytest-asyncio>=1.3', 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.19.0', 'setuptools>=82']
         - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio>=1.2', 'opentelemetry-instrumentation-flask>=0.49b0', 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.28.0', 'setuptools>=82']
+          python: ['3.10', '3.11', '3.12', '3.13']
+          dependencies: [pytest-randomly, 'pytest-asyncio>=1.3', 'opentelemetry-instrumentation-flask>=0.49b0', 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api~=1.28.0', 'setuptools>=82']
         - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio>=1.2', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api<1.46']
-        - name: opentelemetry
-          python: ['3.14', '3.15']
-          dependencies: [pytest-randomly, 'pytest-asyncio>=1.2', opentelemetry-instrumentation-flask, markupsafe, flask, gevent, 'requests==2.28.1', 'opentelemetry-api<1.46']
-        - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio>=1.2', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-exporter-otlp~=1.15.0', 'opentelemetry-sdk<1.39']
-          env:
-            SDK_EXPORTER_INSTALLED: '1'
-        - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio>=1.2', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-exporter-otlp~=1.34.0']
-          env:
-            SDK_EXPORTER_INSTALLED: '1'
-        - name: opentelemetry
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13']
-          dependencies: [pytest-randomly, 'pytest-asyncio>=1.2', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp, 'opentelemetry-api<1.46']
-          env:
-            SDK_EXPORTER_INSTALLED: '1'
+          python: ['3.10', '3.11', '3.12', '3.13']
+          dependencies: [pytest-randomly, 'pytest-asyncio>=1.3', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-api<1.46']
         - name: opentelemetry
           python: ['3.14', '3.15']
-          dependencies: [pytest-randomly, 'pytest-asyncio>=1.2', opentelemetry-instrumentation-flask, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp, 'opentelemetry-api<1.46']
+          dependencies: [pytest-randomly, 'pytest-asyncio>=1.3', opentelemetry-instrumentation-flask, markupsafe, flask, gevent, 'requests==2.28.1', 'opentelemetry-api<1.46']
+        - name: opentelemetry
+          python: ['3.10', '3.11', '3.12', '3.13']
+          dependencies: [pytest-randomly, 'pytest-asyncio>=1.3', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-exporter-otlp~=1.15.0', 'opentelemetry-sdk<1.39']
+          env:
+            SDK_EXPORTER_INSTALLED: '1'
+        - name: opentelemetry
+          python: ['3.10', '3.11', '3.12', '3.13']
+          dependencies: [pytest-randomly, 'pytest-asyncio>=1.3', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', 'opentelemetry-exporter-otlp~=1.34.0']
+          env:
+            SDK_EXPORTER_INSTALLED: '1'
+        - name: opentelemetry
+          python: ['3.10', '3.11', '3.12', '3.13']
+          dependencies: [pytest-randomly, 'pytest-asyncio>=1.3', opentelemetry-instrumentation-flask, 'markupsafe==2.0.1', flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp, 'opentelemetry-api<1.46']
+          env:
+            SDK_EXPORTER_INSTALLED: '1'
+        - name: opentelemetry
+          python: ['3.14', '3.15']
+          dependencies: [pytest-randomly, 'pytest-asyncio>=1.3', opentelemetry-instrumentation-flask, markupsafe, flask, gevent, 'requests==2.28.1', opentelemetry-exporter-otlp, 'opentelemetry-api<1.46']
           env:
             SDK_EXPORTER_INSTALLED: '1'
   protobuf:
