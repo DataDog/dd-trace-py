@@ -1,47 +1,89 @@
 #!/usr/bin/env bash
 set -e -o pipefail
 
-# If we have a tag (e.g. v2.21.1), then use the PyPI published wheel
-# Otherwise, try to download from S3 by commit SHA, or build the wheel from scratch.
+# Obtains the baseline wheel, in order of preference:
+#   1. PyPI, when the baseline is a tag (e.g. v2.21.1).
+#   2. The dd-trace-py-builds S3 bucket by commit SHA, waiting for the upload
+#      if the merge-base is fresh on main (up to BASELINE_S3_WAIT_MAX_SECONDS).
+#   3. A from-scratch build. Last resort: unstripped wheels with different
+#      flags bias short (<=100us) microbenchmarks by 5-9%.
+#
+# Writes the wheel provenance (pypi|s3|source) to wheel-source.txt.
+
+S3_BUCKET="dd-trace-py-builds"
+# The suffixed index is uploaded by the pipeline's own "build linux" jobs
+# within minutes of a main merge; index.html waits on GitHub Actions and lags behind.
+S3_INDEX_URLS=(
+  "https://${S3_BUCKET}.s3.amazonaws.com/${BASELINE_COMMIT_SHA}/index-manylinux2014_x86_64.html"
+  "https://${S3_BUCKET}.s3.amazonaws.com/${BASELINE_COMMIT_SHA}/index.html"
+)
+# Build + upload on main takes ~5 minutes, so cap the wait at 6.
+BASELINE_S3_WAIT_MAX_SECONDS="${BASELINE_S3_WAIT_MAX_SECONDS:-360}"
+BASELINE_S3_WAIT_INTERVAL_SECONDS="${BASELINE_S3_WAIT_INTERVAL_SECONDS:-60}"
+
+download_from_s3() {
+  local index_url err
+  for index_url in "${S3_INDEX_URLS[@]}"; do
+    if err=$(python3.12 -m pip download --no-index --no-deps --find-links "${index_url}" --pre ddtrace 2>&1 >/dev/null); then
+      echo "Successfully downloaded wheel from S3 (${index_url})"
+      return 0
+    fi
+    LAST_S3_ERROR="${err}"
+  done
+  return 1
+}
+
+build_from_source() {
+  echo "Building wheel from scratch for ${BASELINE_BRANCH}:${BASELINE_COMMIT_SHA}"
+  echo "WARNING: from-scratch baseline builds bias short microbenchmarks by 5-9%"
+  ulimit -c unlimited
+  # Skip rustup install if Rust is already available (e.g. when using the
+  # dd-trace-py build image as PACKAGE_IMAGE, which ships Rust pre-installed).
+  if ! command -v cargo &>/dev/null; then
+    for i in 1 2 3; do
+      curl -sSf --retry 5 --retry-delay 2 --retry-connrefused https://sh.rustup.rs -o /tmp/rustup-init.sh && sh /tmp/rustup-init.sh -y && break
+      echo "rustup install attempt $i failed, retrying..."
+      sleep 5
+      [ "$i" -eq 3 ] && { echo "Failed to install rustup after 3 attempts"; exit 1; }
+    done
+    export PATH="$HOME/.cargo/bin:$PATH"
+  else
+    echo "Rust toolchain already available, skipping rustup install"
+  fi
+  git checkout "${BASELINE_COMMIT_SHA}"
+  mkdir ./tmp
+  PYO3_PYTHON=python3.12 CIBW_BUILD=1 python3.12 -m pip wheel --no-deps -w ./tmp/ ./
+  for wheel in ./tmp/*.whl; do
+    auditwheel repair "$wheel" --plat "manylinux2014_x86_64" -w ./
+  done
+}
+
 # A tag can exist on GitHub before its wheels are on PyPI, so a failed PyPI
 # download also falls back to S3 / building from source.
-if [[ -n "${BASELINE_TAG}" ]] && python3.12 -m pip download --no-deps "ddtrace==${BASELINE_TAG:1}";
-then
+if [[ -n "${BASELINE_TAG}" ]] && python3.12 -m pip download --no-deps "ddtrace==${BASELINE_TAG:1}"; then
   echo "Successfully downloaded ${BASELINE_TAG} from PyPI"
+  echo "pypi" > wheel-source.txt
 else
   if [[ -n "${BASELINE_TAG}" ]]; then
-    echo "${BASELINE_TAG} is not available on PyPI, falling back to S3 / building from source"
+    echo "${BASELINE_TAG} is not available on PyPI, falling back to S3"
   fi
-  # Try to download the wheel from S3 using the baseline commit SHA
-  S3_BUCKET="dd-trace-py-builds"
-  S3_INDEX_URL="https://${S3_BUCKET}.s3.amazonaws.com/${BASELINE_COMMIT_SHA}/index.html"
 
-  echo "Attempting to download wheel from S3 index: ${S3_INDEX_URL}"
-  if python3.12 -m pip download --no-index --no-deps --find-links "${S3_INDEX_URL}" --pre ddtrace 2>/dev/null; then
-    echo "Successfully downloaded wheel from S3"
-  else
-    echo "Failed to download from S3, building wheel from scratch..."
-    ulimit -c unlimited
-    # Skip rustup install if Rust is already available (e.g. when using the
-    # dd-trace-py build image as PACKAGE_IMAGE, which ships Rust pre-installed).
-    if ! command -v cargo &>/dev/null; then
-      for i in 1 2 3; do
-        curl -sSf https://sh.rustup.rs | sh -s -- -y && break
-        echo "rustup install attempt $i failed, retrying..."
-        sleep 5
-        [ "$i" -eq 3 ] && { echo "Failed to install rustup after 3 attempts"; exit 1; }
-      done
-      export PATH="$HOME/.cargo/bin:$PATH"
+  downloaded=""
+  deadline=$(( $(date +%s) + BASELINE_S3_WAIT_MAX_SECONDS ))
+  until [[ -n "${downloaded}" ]]; do
+    if download_from_s3; then
+      downloaded=1
+      echo "s3" > wheel-source.txt
+    elif (( $(date +%s) >= deadline )); then
+      echo "No S3 wheel for ${BASELINE_COMMIT_SHA} after waiting ${BASELINE_S3_WAIT_MAX_SECONDS}s"
+      echo "Last pip download error:"
+      echo "${LAST_S3_ERROR:-<none recorded>}" | tail -n 5
+      build_from_source
+      echo "source" > wheel-source.txt
+      break
     else
-      echo "Rust toolchain already available, skipping rustup install"
+      echo "No S3 wheel for ${BASELINE_COMMIT_SHA} yet; retrying in ${BASELINE_S3_WAIT_INTERVAL_SECONDS}s..."
+      sleep "${BASELINE_S3_WAIT_INTERVAL_SECONDS}"
     fi
-    echo "Building wheel for ${BASELINE_BRANCH}:${BASELINE_COMMIT_SHA}"
-    git checkout "${BASELINE_COMMIT_SHA}"
-    mkdir ./tmp
-    PYO3_PYTHON=python3.12 CIBW_BUILD=1 python3.12 -m pip wheel --no-deps -w ./tmp/ ./
-    for wheel in ./tmp/*.whl;
-    do
-      auditwheel repair "$wheel" --plat "manylinux2014_x86_64" -w ./
-    done
-  fi
+  done
 fi
