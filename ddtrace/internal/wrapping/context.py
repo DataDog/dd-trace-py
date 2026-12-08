@@ -659,20 +659,24 @@ else:
 
                 def trampoline(_: t.Any, args: tuple[t.Any, ...], kwargs: dict[str, t.Any]) -> t.Any:
                     with tl:
-                        f = t.cast(WrappedFunction, self.__wrapped__)
-                        if is_wrapped_with(t.cast(FunctionType, self.__wrapped__), trampoline):
+                        target = t.cast(FunctionType, self.__wrapped__)
+                        f = t.cast(WrappedFunction, target)
+                        if is_wrapped_with(target, trampoline):
+                            # unwrap() returns the function to proceed with the call, which is
+                            # the inner copy of an outer layer if there is one. The registry is
+                            # keyed by the wrapped function itself.
                             f = t.cast(WrappedFunction, unwrap(f, trampoline))
 
                             self._trampoline = None
 
                             inconsistent: bool = False
                             with _registry_lock:
-                                record: t.Optional[_ContextRecord] = _registry.get(t.cast(FunctionType, f))
+                                record: t.Optional[_ContextRecord] = _registry.get(target)
                                 if record is not None:
                                     inconsistent = self not in record.lazy_contexts
                                     record.lazy_contexts.discard(self)
                                     if not record.lazy_contexts and record.uwc is None:
-                                        _registry.pop(t.cast(FunctionType, f), None)
+                                        _registry.pop(target, None)
                             if inconsistent:
                                 log.warning("Inconsistent lazy wrapping context state")
 
