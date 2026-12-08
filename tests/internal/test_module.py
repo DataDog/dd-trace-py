@@ -711,3 +711,45 @@ def test_universal_module_watchdog_teardown():
 
     assert _UniversalModuleWatchdog._instance is None
     assert not any(isinstance(m, _UniversalModuleWatchdog) for m in sys.meta_path)
+
+
+@pytest.mark.subprocess()
+def test_module_watchdog_not_installed_by_importing_ddtrace():
+    # Importing ddtrace must not install the module watchdog: it is a process-wide import
+    # hook that reshapes every import, and only the bootstrap (ddtrace-run) needs it, for
+    # module cloning. Processes that use ddtrace without the tracer, such as the extracted
+    # testing package, must not get their imports reshaped.
+    import ddtrace  # noqa:F401
+    from ddtrace.internal.module import ModuleWatchdog
+
+    assert not ModuleWatchdog.is_installed()
+
+
+@pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"})
+def test_module_watchdog_not_installed_when_global_tracer_init_is_disabled():
+    # Opting out of global tracer creation used to make ddtrace.__init__ register a
+    # module-watchdog hook to wire the OpenTelemetry thread context whenever ddtrace.trace
+    # was imported later, installing the watchdog in every such process. ddtrace.trace wires
+    # itself on import now, so neither import path may install the watchdog.
+    import sys
+
+    import ddtrace  # noqa:F401
+    from ddtrace.internal.module import ModuleWatchdog
+
+    assert "ddtrace.trace" not in sys.modules
+    assert not ModuleWatchdog.is_installed()
+
+    import ddtrace.trace  # noqa:F401
+
+    assert not ModuleWatchdog.is_installed()
+
+
+@pytest.mark.subprocess()
+def test_module_watchdog_installed_by_importing_ddtrace_auto():
+    # The bootstrap installs the module watchdog for module cloning. ``ddtrace.auto``
+    # runs the same bootstrap as ``ddtrace-run``, so importing it keeps the
+    # process-wide import hooks; only a plain ``import ddtrace`` goes without them.
+    import ddtrace.auto  # noqa:F401
+    from ddtrace.internal.module import ModuleWatchdog
+
+    assert ModuleWatchdog.is_installed()
