@@ -21,7 +21,7 @@ EXCEPTIONS = {
     "ddtrace/debugging/_probe/registry.py:142",
     "ddtrace/debugging/_probe/registry.py:151",
     # we added a constant check for the wrapping method of add_error_log
-    "ddtrace/appsec/_iast/_metrics.py:53",
+    "ddtrace/appsec/_iast/_metrics.py:73",
     # _report_converter_error wraps add_error_log; callers pass constant messages
     "ddtrace/aiguard/integrations/_anthropic.py:65",
     # we added a constant check for the wrapping method of iast_error

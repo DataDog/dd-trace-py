@@ -42,6 +42,7 @@ their own selection logic; inspect the diff afterward rather than assuming every
 | Profiling native coverage | `profiling-native-check` |
 | Environment-variable registry | `supported-config-check` |
 | Log messages | `error-log-check` |
+| Regexes in `ddtrace/` | `regex-linearity` |
 | Type annotations | `typing`, `type-comments-check` |
 | ast-grep rules | `sg`, `sg-test` |
 | Git hooks | `hook-tests` |
