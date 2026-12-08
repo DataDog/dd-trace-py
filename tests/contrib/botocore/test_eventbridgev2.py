@@ -68,6 +68,43 @@ class _FakeBotocoreClient(botocore.client.BaseClient):
         )
 
 
+def _snapshot_params(value):
+    """Snapshot api_params at the stub call boundary without consuming streams."""
+    if isinstance(value, dict):
+        return {k: _snapshot_params(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_snapshot_params(v) for v in value]
+    if isinstance(value, bytearray):
+        return bytearray(value)
+    if isinstance(value, io.BytesIO):
+        pos = value.tell()
+        snap = io.BytesIO(value.getvalue())
+        snap.seek(pos)
+        return snap
+    if isinstance(value, io.StringIO):
+        pos = value.tell()
+        snap = io.StringIO(value.getvalue())
+        snap.seek(pos)
+        return snap
+    return value
+
+
+def _patch_json_loads_recursion_error(target_str: str):
+    """Patch utils.json.loads to deterministically raise RecursionError for target_str."""
+    real_loads = json.loads
+    triggered = []
+
+    def _loads_with_recursion_error(s, *args, **kwargs):
+        if s == target_str:
+            triggered.append(True)
+            raise RecursionError("maximum recursion depth exceeded")
+        return real_loads(s, *args, **kwargs)
+
+    return mock.patch(
+        "ddtrace.contrib.internal.botocore.utils.json.loads", side_effect=_loads_with_recursion_error
+    ), triggered
+
+
 class _EventBridgeV2TestBase(TracerTestCase):
     def setUp(self):
         super().setUp()
@@ -76,7 +113,7 @@ class _EventBridgeV2TestBase(TracerTestCase):
         self._next_error = None
 
         def _stub_make_api_call(client_self, operation_name, api_params):
-            self.captured_calls.append((operation_name, api_params))
+            self.captured_calls.append((operation_name, _snapshot_params(api_params)))
             if self._next_error is not None:
                 raise self._next_error
             return self._next_response
@@ -133,6 +170,7 @@ class _EventBridgeV2TestBase(TracerTestCase):
         ("arn:aws::us-east-1:123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy", None),
         ("arn:aws:events::123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy", None),
         ("arn:aws:events:us-east-1::event-busv2/my-bus/abcdefghijklmnopqrstuvwxy", None),
+        ("arn:aws:s3:us-east-1:123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy", None),
         ("arn:aws:events:us-east-1:123456789012:event-bus/my-bus/abcdefghijklmnopqrstuvwxy", None),
         ("arn:aws:events:us-east-1:123456789012:event-busv2/my-bus", None),
         ("arn:aws:events:us-east-1:123456789012:event-busv2//abcdefghijklmnopqrstuvwxy", None),
@@ -786,10 +824,13 @@ class EventBridgeV2InjectionTest(_EventBridgeV2TestBase):
                 {"Data": sibling_payload, "SystemMetadata": {"ContentType": "application/json"}},
             ],
         }
-        client._make_api_call("PutRawEvents", params)
+        patcher, triggered = _patch_json_loads_recursion_error(deep_payload.decode("utf-8"))
+        with patcher:
+            client._make_api_call("PutRawEvents", params)
 
+        assert triggered == [True]
         _, sent_params = self.captured_calls[-1]
-        # Deeply nested entry cannot be JSON-parsed (RecursionError) -> Data untouched, falls back to Metadata,
+        # Deeply nested entry raises RecursionError during JSON parse -> Data untouched, falls back to Metadata,
         # without marking batch size as unknown so normal sibling still gets Data.datadog injected.
         assert sent_params["Entries"][0]["Data"] == deep_payload
         assert "datadog" in sent_params["Entries"][0]["Metadata"]
@@ -1147,8 +1188,11 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
                     {"Data": sibling_payload, "SystemMetadata": {"ContentType": "application/json"}},
                 ],
             }
-            client._make_api_call("PutRawEvents", params)
+            patcher, triggered = _patch_json_loads_recursion_error(deep_payload.decode("utf-8"))
+            with patcher:
+                client._make_api_call("PutRawEvents", params)
 
+            assert triggered == [True]
             _, sent_params = self.captured_calls[-1]
             assert sent_params["Entries"][0]["Data"] == deep_payload
             assert PROPAGATION_KEY_BASE_64 in json.loads(sent_params["Entries"][0]["Metadata"]["datadog"])
@@ -1192,8 +1236,11 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
                     {"Data": sibling_payload, "SystemMetadata": {"ContentType": "application/json"}},
                 ],
             }
-            client._make_api_call("PutRawEvents", params)
+            patcher, triggered = _patch_json_loads_recursion_error(deep_payload.decode("utf-8"))
+            with patcher:
+                client._make_api_call("PutRawEvents", params)
 
+            assert triggered == [True]
             _, sent_params = self.captured_calls[-1]
             assert sent_params["Entries"][0]["Data"] == deep_payload
             assert "Metadata" not in sent_params["Entries"][0]

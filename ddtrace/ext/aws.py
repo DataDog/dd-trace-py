@@ -114,7 +114,7 @@ def parse_eventbridgev2_bus_name(event_bus_arn: Optional[str]) -> Optional[str]:
     if not isinstance(event_bus_arn, str) or not event_bus_arn:
         return None
     parts = event_bus_arn.split(":")
-    if len(parts) != 6 or parts[0] != "arn" or not all(parts[1:5]):
+    if len(parts) != 6 or parts[0] != "arn" or not all(parts[1:5]) or parts[2] not in ("events", "eventsv2"):
         return None
     resource_parts = parts[5].split("/")
     if len(resource_parts) != 3 or resource_parts[0] != "event-busv2":

@@ -3776,6 +3776,14 @@ _FUNCTION_ARN = "arn:aws:lambda:us-east-1:123456789012:function:my-function"
                 "aws.event_bus.name": None,
             },
         ),
+        (
+            "eventsv2",
+            {"EventBusArn": "arn:aws:s3:us-east-1:123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy"},
+            {
+                "aws.event_bus.arn": "arn:aws:s3:us-east-1:123456789012:event-busv2/my-bus/abcdefghijklmnopqrstuvwxy",
+                "aws.event_bus.name": None,
+            },
+        ),
         ("eventsv2", {}, {"aws.event_bus.arn": None, "aws.event_bus.name": None}),
     ],
 )
