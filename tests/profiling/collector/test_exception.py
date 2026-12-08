@@ -434,16 +434,34 @@ def test_geometric_sampling_non_finite_mean_returns_zero() -> None:
 
 
 @pytest.mark.subprocess(timeout=30)
-def test_geometric_sampling_huge_mean_is_clamped_to_int_max() -> None:
+def test_geometric_sampling_huge_mean_is_clamped_to_half_uint64_max() -> None:
     import sys
 
     from ddtrace.profiling.collector._fast_sampling import GeometricSampler
 
     int_max = 2**31 - 1
     sampler = GeometricSampler()
-    for mean in (int_max, sys.float_info.max):
-        samples = [sampler.sample(mean) for _ in range(1000)]
-        assert all(0 < s <= int_max for s in samples), (mean, min(samples), max(samples))
+
+    samples = [sampler.sample(sys.float_info.max) for _ in range(1000)]
+    assert all(0 < s <= 2**63 - 1 for s in samples), (min(samples), max(samples))
+
+    # Gaps are not clamped to INT_MAX: at mean INT_MAX each draw exceeds it with probability
+    # about 1 / e, so all 1000 draws staying below it has probability (1 - 1 / e) ** 1000.
+    samples = [sampler.sample(int_max) for _ in range(1000)]
+    assert all(s >= 1 for s in samples), min(samples)
+    assert any(s > int_max for s in samples), max(samples)
+
+
+@pytest.mark.parametrize("mean", [10**9, 2**31 - 1])
+def test_geometric_sampling_large_mean_is_unbiased(mean: int) -> None:
+    """Large sampling intervals keep the mean gap, so weighting each sample by the interval stays unbiased."""
+    from ddtrace.profiling.collector._fast_sampling import GeometricSampler
+
+    sampler = GeometricSampler()
+    n = 20_000
+    sample_mean = sum(sampler.sample(mean) for _ in range(n)) / n
+    # The gap's std is about mean, so the sample mean has std mean / sqrt(n); 10 std keeps flakes out.
+    assert abs(sample_mean - mean) <= 10 * mean / n**0.5, f"Expected mean ~{mean}, got {sample_mean}"
 
 
 @pytest.mark.parametrize("profiler_first", [False, True])

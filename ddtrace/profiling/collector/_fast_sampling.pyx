@@ -1,4 +1,4 @@
-from libc.limits cimport INT_MAX
+from libc.stdint cimport UINT64_MAX
 from libc.stdint cimport uint64_t
 
 cdef extern from "_sampling_gap.h":
@@ -15,7 +15,7 @@ cdef class GeometricSampler:
 
     sample(mean) returns the number of events until the next sampled one when
     each event is sampled independently with probability 1 / mean, clamped to
-    INT_MAX. The draw itself lives in _sampling_gap.h, which other collectors
+    UINT64_MAX / 2. The draw itself lives in _sampling_gap.h, which other collectors
     use directly.
 
     Each instance owns its RNG state, seeded from os.urandom at construction, so
@@ -28,5 +28,5 @@ cdef class GeometricSampler:
     def __init__(self) -> None:
         dd_sampling_rng_seed(&self._rng, int.from_bytes(_os.urandom(8), "little"))
 
-    cpdef int sample(self, double mean):
-        return <int>dd_sampling_next_gap(&self._rng, mean, INT_MAX)
+    cpdef uint64_t sample(self, double mean):
+        return dd_sampling_next_gap(&self._rng, mean, UINT64_MAX // 2)
