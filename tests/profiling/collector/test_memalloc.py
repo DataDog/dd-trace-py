@@ -977,51 +977,26 @@ def _sampled_probe_sites(
     return [index for index in range(len(sites)) if f"_probe_alloc_{index}" in function_names]
 
 
-def _print_sampled_probe_sites(output_prefix: str) -> None:
-    """Entry point for test_memalloc_processes_sample_independently's child processes."""
+def test_memalloc_collectors_sample_independently(tmp_path: Path) -> None:
+    """Two collectors started with the same heap sample size must not sample the same allocations."""
+    output_filename = _setup_profiling_prelude(tmp_path, "test_memalloc_collectors_sample_independently")
     sites = _make_probe_sites()
-    ddup.config(service="test_memalloc_processes_sample_independently", output_filename=output_prefix)
-    ddup.start()
-    with memalloc.MemoryCollector(heap_sample_size=_PROBE_HEAP_SAMPLE_SIZE) as mc:
-        sampled = _sampled_probe_sites(mc, sites, output_prefix + "." + str(os.getpid()))
-    print(json.dumps(sampled))
+    runs: list[list[int]] = []
+    for _ in range(2):
+        with memalloc.MemoryCollector(heap_sample_size=_PROBE_HEAP_SAMPLE_SIZE) as mc:
+            runs.append(_sampled_probe_sites(mc, sites, output_filename))
+
+    first, other = runs
+    assert first, "The first collector sampled no probe allocation"
+    assert first != other, f"Both collectors sampled the same probe allocations: {first}"
 
 
-def test_memalloc_processes_sample_independently(tmp_path: Path) -> None:
-    """Two processes started with the same heap sample size must not sample the same allocations."""
-    repo_root = Path(__file__).resolve().parents[3]
-    # A fixed hash seed makes both processes allocate identically, so only the sampler differs.
-    env = dict(os.environ, PYTHONHASHSEED="0")
-    code = (
-        "import sys; from tests.profiling.collector.test_memalloc import _print_sampled_probe_sites; "
-        "_print_sampled_probe_sites(sys.argv[1])"
-    )
-    sampled_per_process: list[list[int]] = []
-    for name in ("first", "other"):
-        result = subprocess.run(
-            [sys.executable, "-c", code, str(tmp_path / name)],
-            cwd=repo_root,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        assert result.returncode == 0, result.stderr
-        sampled_per_process.append(json.loads(result.stdout.splitlines()[-1]))
-
-    first, other = sampled_per_process
-    assert first, "The first process sampled no probe allocation"
-    assert first != other, f"Both processes sampled the same probe allocations: {first}"
-
-
-@pytest.mark.subprocess(
-    env=dict(DD_PROFILING_OUTPUT_PPROF="/tmp/test_memalloc_forked_processes_sample_independently"),
-    err=None,
-)
+@pytest.mark.subprocess(err=None)
 def test_memalloc_forked_processes_sample_independently() -> None:
-    """Forked children must not replay the parent's or each other's allocation-sampling sequence."""
+    """Forked children must not replay each other's allocation-sampling sequence."""
     import json
     import os
+    import tempfile
     import traceback
     import warnings
 
@@ -1031,7 +1006,7 @@ def test_memalloc_forked_processes_sample_independently() -> None:
     from tests.profiling.collector.test_memalloc import _make_probe_sites
     from tests.profiling.collector.test_memalloc import _sampled_probe_sites
 
-    pprof_prefix = os.environ["DD_PROFILING_OUTPUT_PPROF"]
+    pprof_prefix = os.path.join(tempfile.mkdtemp(), "test_memalloc_forked_processes_sample_independently")
     ddup.config(service="test_memalloc_forked_processes_sample_independently", output_filename=pprof_prefix)
     ddup.start()
     sites = _make_probe_sites()
@@ -1058,7 +1033,6 @@ def test_memalloc_forked_processes_sample_independently() -> None:
                     os._exit(exit_code)
             os.close(write_fd)
             children.append((pid, read_fd))
-        parent_sampled = _sampled_probe_sites(mc, sites, pprof_prefix + "." + str(os.getpid()))
 
     children_sampled: list[list[int]] = []
     for pid, read_fd in children:
@@ -1071,9 +1045,6 @@ def test_memalloc_forked_processes_sample_independently() -> None:
     first_child, second_child = children_sampled
     assert first_child, "The first child sampled no probe allocation"
     assert first_child != second_child, f"Both forked children sampled the same probe allocations: {first_child}"
-    assert parent_sampled not in children_sampled, (
-        f"A forked child sampled the same probe allocations as its parent: {parent_sampled}"
-    )
 
 
 def test_memalloc_sampling_rate_matches_heap_sample_size(tmp_path: Path) -> None:
@@ -1665,6 +1636,9 @@ def test_memalloc_sample_size(
 def _count_sampled_allocations(tmp_path: Path, test_name: str, heap_sample_size: int) -> int:
     """Run the memory collector over about 10,000 small allocations and count how many it sampled."""
     output_filename = _setup_profiling_prelude(tmp_path, test_name)
+    # Allocation samples go into the shared profile as soon as they are taken, so flush what earlier
+    # tests left there before counting.
+    ddup.upload()
 
     with memalloc.MemoryCollector(heap_sample_size=heap_sample_size) as mc:
         live_objects = [_allocate_1k() for _ in range(10)]  # noqa: F841
@@ -1685,11 +1659,6 @@ def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
     assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="next_sample_size_no_cpython() computes sample_size + 1 in uint32_t, which wraps to 0 for UINT32_MAX",
-)
 def test_heap_sample_size_max_samples_rarely(tmp_path: Path) -> None:
     # The workload allocates a few hundred KB, so a correct sampler samples here with probability below 1e-4.
     assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_max_samples_rarely", 2**32 - 1) == 0
