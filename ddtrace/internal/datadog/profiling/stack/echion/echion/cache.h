@@ -30,7 +30,7 @@ class LRUCache
     // reference, since v may have been discarded. The reference stays valid until a later get_or_insert() evicts
     // the entry. v must not be built using this cache: inserting it may evict entries whose references callers
     // still hold.
-    V& get_or_insert(const K& k, std::unique_ptr<V> v);
+    [[nodiscard]] V& get_or_insert(const K& k, std::unique_ptr<V> v);
 
     void clear()
     {
