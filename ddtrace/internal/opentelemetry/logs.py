@@ -3,6 +3,7 @@ from typing import Any
 from typing import Optional
 
 import opentelemetry.version
+import wrapt
 
 from ddtrace import config
 from ddtrace.internal.logger import get_logger
@@ -62,6 +63,9 @@ def _should_configure_logs_exporter() -> bool:
             ".".join(str(x) for x in API_VERSION),
         )
         return False
+
+    if API_VERSION >= (1, 46, 0):
+        return True
 
     try:
         from opentelemetry._logs._internal import _LOGGER_PROVIDER as logger_provider
@@ -231,6 +235,9 @@ def _prepare_agentless_export(endpoint_env_var: str, headers_env_var: str, proto
 def _initialize_logging(exporter_class, protocol, resource):
     """Configures and sets up the OpenTelemetry Logs exporter."""
     try:
+        if API_VERSION >= (1, 46, 0):
+            return _initialize_logging_public(exporter_class, protocol, resource)
+
         from opentelemetry.sdk._configuration import _init_logging
 
         # Ensure logs exporter is configured to send payloads to a Datadog Agent.
@@ -248,7 +255,45 @@ def _initialize_logging(exporter_class, protocol, resource):
     except ImportError as e:
         log.warning(
             "The installed OpenTelemetry SDK is missing required components: %s. "
-            "Logging exporter not initialized. Please file an issue at github.com/Datadog/dd-trace-py.",
+            "Logging exporter not initialized. Install ddtrace[opentelemetry] to include logging instrumentation.",
             str(e),
         )
         return False
+
+
+def _initialize_logging_public(exporter_class, protocol, resource):
+    from opentelemetry.instrumentation.logging.handler import LoggingHandler
+    from opentelemetry.logs import get_logger_provider
+    from opentelemetry.logs import set_logger_provider
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
+
+    provider = LoggerProvider(resource=resource)
+    set_logger_provider(provider)
+    if get_logger_provider() is not provider:
+        provider.shutdown()
+        log.warning(
+            "OpenTelemetry Logs provider was configured before ddtrace instrumentation was applied, skipping setup."
+        )
+        return False
+
+    _prepare_agentless_export("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_HEADERS", protocol, "logs")
+    if "OTEL_EXPORTER_OTLP_ENDPOINT" not in env and "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" not in env:
+        env["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] = otel_config.exporter.LOGS_ENDPOINT
+    provider.add_log_record_processor(BatchLogRecordProcessor(exporter_class()))
+    handler = LoggingHandler(logger_provider=provider, log_code_attributes=True)
+    handler.addFilter(_SelfTelemetryLogFilter())
+    root = logging.getLogger()
+    root.addHandler(handler)
+
+    def basic_config(wrapped, instance, args, kwargs):
+        installed = handler in root.handlers
+        root.removeHandler(handler)
+        try:
+            return wrapped(*args, **kwargs)
+        finally:
+            if installed:
+                root.addHandler(handler)
+
+    wrapt.wrap_function_wrapper(logging, "basicConfig", basic_config)
+    return True
