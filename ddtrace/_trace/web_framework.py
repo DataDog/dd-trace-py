@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar
@@ -19,6 +20,7 @@ class WebFrameworkEvents(str, Enum):
     WEB_REQUEST_STARTING = WEB_REQUEST_STARTING_EVENT
     WSGI_REQUEST = "web.request.wsgi"
     WSGI_RESPONSE = "web.response.wsgi"
+    WEB_REQUEST_INSPECT = "web.request.inspect"
 
 
 @dataclass
@@ -62,6 +64,8 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
     # Whether completion replays request attributes and response headers. Integrations that
     # tag them as they happen disable it so later overrides and redactions are not replaced.
     tag_request_on_end: ClassVar[bool] = True
+    # Set by a web.request.inspect listener to replace callback execution with a status, headers, and byte body.
+    response_override: Optional[tuple[int, Mapping[str, str], bytes]] = event_field(default=None)
 
     def __post_init__(self) -> None:
         self.operation_name = schematize_url_operation(

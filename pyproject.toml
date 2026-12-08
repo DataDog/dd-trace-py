@@ -94,6 +94,11 @@ typesafe = "ddtrace.llmobs._contrib.typesafe"
 mlflow = "ddtrace.llmobs._contrib.mlflow"
 vertexai = "ddtrace.llmobs._contrib.vertexai"
 vllm = "ddtrace.llmobs._contrib.vllm"
+httplib = "ddtrace.internal.appsec.integration_hooks.httplib"
+requests = "ddtrace.internal.appsec.integration_hooks.requests"
+
+[project.entry-points.'ddtrace.feature_flag_providers']
+openfeature = "ddtrace.internal.openfeature._feature_flags"
 
 [project.entry-points.'ddtrace.products']
 "apm-tracing-rc" = "ddtrace.internal.remoteconfig.products.apm_tracing"
@@ -112,6 +117,10 @@ vllm = "ddtrace.llmobs._contrib.vllm"
 "iast" = "ddtrace.internal.iast.product"
 "sca" = "ddtrace.internal.sca.product"
 "tracer" = "ddtrace._trace.product"
+"otel-thread-context" = "ddtrace.internal.opentelemetry.thread_context_product"
+
+[project.entry-points.'ddtrace_internal.library']
+ddtrace = "ddtrace._error_attribution"
 
 [project.urls]
 "Bug Tracker" = "https://github.com/DataDog/dd-trace-py/issues"

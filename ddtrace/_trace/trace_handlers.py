@@ -574,7 +574,7 @@ def _on_request_span_modifier_post(ctx, flask_config, request, req_body):
 
 
 def _on_traced_get_response_pre(_, ctx: core.ExecutionContext, request, before_request_tags):
-    before_request_tags(ctx.get_item("pin"), span_from_context(ctx), request)
+    before_request_tags(span_from_context(ctx), request)
     span_from_context(ctx)._set_attribute(_SPAN_MEASURED_KEY, 1)
 
 
@@ -594,7 +594,7 @@ def _django_request_path_params(request):
 def _on_django_finalize_response_pre(ctx, after_request_tags, request, response):
     # DEV: Always set these tags, this is where `span.resource` is set
     span = span_from_context(ctx)
-    after_request_tags(ctx.get_item("pin"), span, request, response)
+    after_request_tags(span, request, response)
 
     # Forward request_path_params alongside route so AppSec normalized-route listeners can consult the matched
     # parameter map to resolve optional regex groups (RFC-1103 rule 6).
@@ -855,14 +855,13 @@ def _on_redis_command_post(ctx: core.ExecutionContext, rowcount):
 
 def _on_redis_execute_pipeline(ctx: core.ExecutionContext, config_integration, args, instance, query):
     span = span_from_context(ctx)
-    if args is not None:
-        # PERF: avoid extra overhead from checks in Span.set_metric
+    if isinstance(args, int):
+        # Pipeline path: args is the pre-computed command count
+        if args:
+            span._set_attribute(redisx.PIPELINE_LEN, args)
+    elif args is not None:
+        # Single-command path: args is the command args tuple
         span._set_attribute(redisx.ARGS_LEN, len(args))
-    else:
-        for attr in ("command_stack", "_command_stack"):
-            if hasattr(instance, attr):
-                # PERF: avoid extra overhead from checks in Span.set_metric
-                span._set_attribute(redisx.PIPELINE_LEN, len(getattr(instance, attr)))
 
 
 def _on_valkey_command_post(ctx: core.ExecutionContext, rowcount):

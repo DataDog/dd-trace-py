@@ -131,8 +131,16 @@ first. To refresh the snapshot from a reviewed upstream commit, run:
     $ scripts/run-tests --venv <environment-hash>
 
 ``SOURCE.md`` records the upstream commit. Do not edit the generated fixture files
-locally. Only ``ufc-config.json`` and ``evaluation-cases/*.json`` are copied;
-unexpected entries inside ``evaluation-cases/`` are rejected.
+locally. The updater copies ``ufc-config.json``, ``evaluation-cases/*.json``,
+``flag-selection/selection-vectors.json``, and the ``evaluation-suites/dependent-flags/``
+configuration and JSON cases. Unrelated suites, code, and documentation are excluded;
+symbolic links and unexpected case entries are rejected.
+
+The dependent suite runs through the public OpenFeature client with a fresh exposure
+cache per case. The runner honors Python platform controls and checks results,
+prerequisite/root evaluation records, and exposure eligibility against the shared
+expectations. Event expectations enforce counts and ``noUnmatchedEvents``. A case-count
+assertion prevents fixture changes from silently removing dependent-flag coverage.
 
 The ``Check FFE fixtures`` PR check fetches the exact commit recorded in
 ``SOURCE.md`` and compares the copied filenames and contents. It does not update
@@ -265,6 +273,15 @@ How do I add a new test suite?
 
 Add the suite and its dependency variants to the nearest ``suitespec.yml`` file, then regenerate the dependency
 locks. See ``tests/README.md`` for the schema and use ``scripts/run-tests`` for local validation.
+
+How does CI select the ``vLLM`` GPU suite?
+------------------------------------------
+
+Pull requests run the mocked tests and use the changed files to select the GPU
+suite. Merge queue runs use the diff between the target and the queued commit.
+The GPU suite also runs on ``main``, for releases and nightly builds, and when
+explicitly requested.
+If CI cannot determine the diff, it runs the GPU suite.
 
 How do I update a test environment to use the latest version of a package?
 ----------------------------------------------------------------------------
