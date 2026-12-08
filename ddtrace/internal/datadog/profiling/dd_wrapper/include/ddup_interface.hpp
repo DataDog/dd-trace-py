@@ -4,11 +4,15 @@
 #include <string_view>
 #include <unordered_map>
 
+// The failure values mean that the profile was dropped.
 enum class UploadResult : std::uint8_t
 {
     Ok,
-    Failed,
-    SerializeFailed, // the profile could not be serialized, and was dropped
+    NotStarted,      // ddup_start() was not called, so there is no profile
+    BuildFailed,     // the exporter could not be created, e.g. because of a bad tag
+    SerializeFailed, // the profile could not be serialized
+    ExportFailed,    // the profile could not be sent, e.g. on a connection error or timeout, or written to a file
+    ExportRejected,  // the endpoint answered with a non-2xx HTTP status
 };
 
 #ifdef __cplusplus

@@ -132,8 +132,11 @@ cdef extern from "ddup_interface.hpp":
     # This module is cythonized in C mode, which cannot declare the C++ enum class, so name its values.
     ctypedef enum UploadResult:
         UploadResult_Ok "UploadResult::Ok"
-        UploadResult_Failed "UploadResult::Failed"
+        UploadResult_NotStarted "UploadResult::NotStarted"
+        UploadResult_BuildFailed "UploadResult::BuildFailed"
         UploadResult_SerializeFailed "UploadResult::SerializeFailed"
+        UploadResult_ExportFailed "UploadResult::ExportFailed"
+        UploadResult_ExportRejected "UploadResult::ExportRejected"
 
     void ddup_set_profiler_settings_json(string_view settings_json)
 
@@ -463,6 +466,19 @@ def _get_endpoint(tracer: Tracer) -> str:
     return endpoint
 
 
+cdef object _upload_failure_reason(UploadResult result):
+    # Keep the set of reasons small and fixed: it is the value of a telemetry metric tag.
+    if result == UploadResult_BuildFailed:
+        return "build"
+    if result == UploadResult_SerializeFailed:
+        return "serialize"
+    if result == UploadResult_ExportFailed:
+        return "export"
+    if result == UploadResult_ExportRejected:
+        return "rejected"
+    return None
+
+
 def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None) -> None:
     global _code_provenance_set
 
@@ -491,8 +507,9 @@ def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Op
     cdef UploadResult result
     with nogil:
         result = ddup_upload()
-    if result == UploadResult_SerializeFailed:
-        telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.PROFILER, "serialize_failed", 1)
+    reason = _upload_failure_reason(result)
+    if reason is not None:
+        telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.PROFILER, "upload_failed", 1, (("reason", reason),))
 
 
 def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:

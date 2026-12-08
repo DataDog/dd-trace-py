@@ -54,7 +54,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
             already_warned = true;
             std::cerr << "ddup_upload() called before ddup_start()" << std::endl;
         }
-        return UploadResult::Failed;
+        return UploadResult::NotStarted;
     }
 
     // Acquire the upload lock before building the uploader.
@@ -81,7 +81,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
                                                      : std::get<std::string>(uploader_or_err))
                       << std::endl;
         }
-        return serialize_error != nullptr ? UploadResult::SerializeFailed : UploadResult::Failed;
+        return serialize_error != nullptr ? UploadResult::SerializeFailed : UploadResult::BuildFailed;
     }
 
     // Get the reference to the uploader
@@ -90,7 +90,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // Upload while holding the lock (encoding has already been done in UploaderBuilder::build)
     // This also cancels inflight uploads. There are better ways to do this, but this is what
     // we have for now.
-    return uploader.upload_unlocked() ? UploadResult::Ok : UploadResult::Failed;
+    return uploader.upload_unlocked();
 }
 
 bool

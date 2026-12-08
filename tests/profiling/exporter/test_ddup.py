@@ -283,11 +283,120 @@ def test_serialize_failure_is_reported_to_telemetry() -> None:
     with mock.patch.object(telemetry_writer, "add_count_metric") as add_count_metric:
         push_samples(20, 1024 * 1024)  # too large to serialize, see test_serialize_failures_are_counted_in_next_profile
         ddup.upload()
-        add_count_metric.assert_called_once_with(TELEMETRY_NAMESPACE.PROFILER, "serialize_failed", 1)
+        add_count_metric.assert_called_once_with(
+            TELEMETRY_NAMESPACE.PROFILER, "upload_failed", 1, (("reason", "serialize"),)
+        )
 
         push_samples(1, 16)
         ddup.upload()
         add_count_metric.assert_called_once()
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_build_failure_is_reported_to_telemetry() -> None:
+    import os
+    import tempfile
+    from unittest import mock
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.telemetry import telemetry_writer
+    from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+
+    prefix = os.path.join(tempfile.mkdtemp(), "profile")
+    ddup.config(service="test", tags={"key": "bad:"}, output_filename=prefix)  # libdatadog rejects a trailing ":"
+    ddup.start()
+    with mock.patch.object(telemetry_writer, "add_count_metric") as add_count_metric:
+        ddup.upload()
+        add_count_metric.assert_called_once_with(
+            TELEMETRY_NAMESPACE.PROFILER, "upload_failed", 1, (("reason", "build"),)
+        )
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_export_failure_is_reported_to_telemetry() -> None:
+    import socket
+    from typing import cast
+    from unittest import mock
+
+    from ddtrace._trace.tracer import Tracer as DDTracer
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.telemetry import telemetry_writer
+    from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+
+    class EndpointProcessor:
+        def reset(self) -> tuple[dict[str, int], dict[str, list[int]]]:
+            return {}, {}
+
+    class Tracer:
+        _endpoint_call_counter_span_processor: EndpointProcessor = EndpointProcessor()
+
+        def __init__(self, agent_trace_url: str) -> None:
+            self.agent_trace_url: str = agent_trace_url
+
+    # A port that was just released, so that connecting to it is refused.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+
+    ddup.config(service="test", timeout=2000)
+    ddup.start()
+    with mock.patch.object(telemetry_writer, "add_count_metric") as add_count_metric:
+        ddup.upload(tracer=cast(DDTracer, Tracer(f"http://127.0.0.1:{port}")))
+        add_count_metric.assert_called_once_with(
+            TELEMETRY_NAMESPACE.PROFILER, "upload_failed", 1, (("reason", "export"),)
+        )
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_rejected_upload_is_reported_to_telemetry() -> None:
+    from http.server import BaseHTTPRequestHandler
+    from http.server import HTTPServer
+    import threading
+    from typing import cast
+    from unittest import mock
+
+    from ddtrace._trace.tracer import Tracer as DDTracer
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.telemetry import telemetry_writer
+    from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(500)
+            self.end_headers()
+
+        def log_message(self, _format: str, *args: object) -> None:
+            pass
+
+    class EndpointProcessor:
+        def reset(self) -> tuple[dict[str, int], dict[str, list[int]]]:
+            return {}, {}
+
+    class Tracer:
+        _endpoint_call_counter_span_processor: EndpointProcessor = EndpointProcessor()
+
+        def __init__(self, agent_trace_url: str) -> None:
+            self.agent_trace_url: str = agent_trace_url
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+
+        ddup.config(service="test", timeout=2000)
+        ddup.start()
+        with mock.patch.object(telemetry_writer, "add_count_metric") as add_count_metric:
+            ddup.upload(tracer=cast(DDTracer, Tracer(url)))
+        server.shutdown()
+        server_thread.join()
+
+    add_count_metric.assert_called_once_with(
+        TELEMETRY_NAMESPACE.PROFILER, "upload_failed", 1, (("reason", "rejected"),)
+    )
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")

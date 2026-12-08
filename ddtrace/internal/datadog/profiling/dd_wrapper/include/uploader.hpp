@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ddup_interface.hpp"
 #include "profiler_stats.hpp"
 
 #include <string>
@@ -26,7 +27,7 @@ class Uploader
     bool export_to_file(ddog_prof_EncodedProfile& encoded, std::string_view internal_metadata_json);
 
   public:
-    bool upload_unlocked(); // Version that assumes lock is already held
+    UploadResult upload_unlocked(); // Version that assumes lock is already held
     static void cancel_inflight();
     static void lock();
     static void unlock();
