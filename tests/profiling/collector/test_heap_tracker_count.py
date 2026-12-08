@@ -46,6 +46,9 @@ def test_heap_tracker_count_present() -> None:
         assert isinstance(metadata["heap_tracker_cap_drops"], int), (
             f"heap_tracker_cap_drops must be an integer: {metadata}"
         )
+        assert isinstance(metadata.get("heap_tracker_failed_drops"), int), (
+            f"heap_tracker_failed_drops must be an integer: {metadata}"
+        )
 
     # The last file may be a partial flush, so check the penultimate one has tracked allocations
     if len(files) >= 2:
