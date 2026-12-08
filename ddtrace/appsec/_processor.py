@@ -99,12 +99,14 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         if cls._instance is None:
             instance = cls._instance = cls()
             instance.register()
+            core.on("trace.span_discard", instance.on_span_discard)
 
     @classmethod
     def disable(cls) -> None:
         """Disable the AppSec span processor."""
         if cls._instance is not None:
             cls._instance.unregister()
+            core.reset_listeners("trace.span_discard", cls._instance.on_span_discard)
             cls._instance = None
 
     @property
@@ -490,6 +492,11 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
 
         _asm_request_context.call_waf_callback_no_instrumentation()
         _asm_request_context.end_context(span)
+
+    def on_span_discard(self, span: SpanData) -> None:
+        if span.span_type not in asm_config._asm_processed_span_types:
+            return
+        _asm_request_context.discard_context(span)
 
     @classmethod
     def _reset(cls) -> None:
