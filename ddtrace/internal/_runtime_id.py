@@ -22,6 +22,7 @@ __all__ = [
     "get_runtime_propagation_envs",
     "maybe_refresh_identity",
     "refresh_identity",
+    "register_snapstart_restore_hook",
 ]
 
 
@@ -149,6 +150,34 @@ def maybe_refresh_identity(method: t.Optional[str], path: t.Optional[str]) -> No
         # each consumer compares its state with get_runtime_id() to rebuild itself.
         refresh_identity()
         _IDENTITY_REFRESH_HOOK_REFRESHED.set()
+
+
+def _refresh_identity_after_restore() -> None:
+    # An exception from an after-restore hook fails the restore, so never let one escape.
+    try:
+        refresh_identity()
+    except Exception:
+        log.warning("Failed to refresh the runtime identity after a SnapStart restore", exc_info=True)
+
+
+def register_snapstart_restore_hook() -> bool:
+    """Run refresh_identity() after each AWS Lambda SnapStart restore.
+
+    Every execution environment restored from one snapshot starts with the runtime ID generated
+    during the snapshotted initialization, so each must generate its own. Returns whether the hook
+    was registered.
+    """
+    # snapshot_restore_py is provided by the Lambda Python runtime (or installed by the function for
+    # container images) and does not exist anywhere else, so import it only when SnapStart is in use.
+    try:
+        from snapshot_restore_py import register_after_restore
+    except ImportError:
+        log.warning(
+            "snapshot_restore_py is not available, so the runtime ID will not be refreshed after a SnapStart restore"
+        )
+        return False
+    register_after_restore(_refresh_identity_after_restore)
+    return True
 
 
 def get_runtime_id() -> str:

@@ -29,7 +29,7 @@ from ddtrace.internal.native._threads import periodic_threads
 from ddtrace.internal.rate_limiter import RateLimiter
 from ddtrace.internal.sampling import SpanSamplingRule
 from ddtrace.internal.sampling import get_span_sampling_rules
-from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless import supports_runtime_identity_refresh
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.standalone import standalone_config
@@ -336,12 +336,14 @@ class SpanAggregator(SpanProcessor):
             agentless=_resolve_apm_trace_agentless(),
             resource_attributes=tracer_tags,
         )
-        # MicroVM only: (generation, runtime ID the writer was built for). A refresh publishes both as
+        # MicroVM and SnapStart only: (generation, runtime ID the writer was built for). A refresh publishes both as
         # one value, so span start and finish read them without taking a lock.
-        self._runtime_identity: Optional[tuple[int, str]] = (0, get_runtime_id()) if in_aws_lambda_microvm() else None
+        self._runtime_identity: Optional[tuple[int, str]] = (
+            (0, get_runtime_id()) if supports_runtime_identity_refresh() else None
+        )
         self._traces: defaultdict[int, _Trace] = defaultdict(lambda: _Trace())
-        # Only MicroVM identity refreshes need a lock that resets after fork; keep the plain lock elsewhere.
-        self._lock = forksafe.RLock() if in_aws_lambda_microvm() else RLock()
+        # Only identity refreshes need a lock that resets after fork; keep the plain lock elsewhere.
+        self._lock = forksafe.RLock() if supports_runtime_identity_refresh() else RLock()
         # A sync-mode writer whose send was deferred until the finishing thread releases its locks.
         self._pending_sync_flush = local()
         # Keep detached writers visible until their services have been stopped.
@@ -825,7 +827,7 @@ class SpanAggregator(SpanProcessor):
     ) -> Optional[_RetiredWriter]:
         # Only explicit MicroVM refreshes use discard-and-recreate semantics.
         if drop_buffered_traces and not flush_writer and self._identity_refresh_enabled:
-            # The MicroVM-only branch guarantees that the identity is initialized. The refresh callback
+            # The identity-refresh-only branch guarantees that the identity is initialized. The refresh callback
             # runs after the runtime ID rotated, so get_runtime_id() is the ID the new writer is built for.
             generation = cast(tuple[int, str], self._runtime_identity)[0] + 1
             self._runtime_identity = (generation, get_runtime_id())

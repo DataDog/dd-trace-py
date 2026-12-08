@@ -41,3 +41,17 @@ def in_azure_function() -> bool:
 def in_aws_lambda_microvm() -> bool:
     """Returns whether the environment is an AWS Lambda MicroVM."""
     return bool(env.get("AWS_LAMBDA_MICROVM_IMAGE_ARN", "").strip())
+
+
+def in_aws_lambda_snapstart() -> bool:
+    """Returns whether the environment is an AWS Lambda function initialized for SnapStart."""
+    return env.get("AWS_LAMBDA_INITIALIZATION_TYPE", "") == "snap-start"
+
+
+def supports_runtime_identity_refresh() -> bool:
+    """Returns whether this process may be resumed from a memory snapshot and refresh its runtime identity.
+
+    AWS Lambda MicroVMs and SnapStart functions both resume many execution environments from one
+    snapshot of an initialized process, so each must rotate its runtime ID and rebuild state tied to it.
+    """
+    return in_aws_lambda_microvm() or in_aws_lambda_snapstart()

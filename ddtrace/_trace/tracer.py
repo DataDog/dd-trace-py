@@ -58,7 +58,7 @@ from ddtrace.internal.native import store_metadata
 from ddtrace.internal.native_exceptions import is_panic_exception
 from ddtrace.internal.peer_service.processor import PeerServiceProcessor
 from ddtrace.internal.schema.processor import BaseServiceProcessor
-from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless import supports_runtime_identity_refresh
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.asm import config as asm_config
@@ -465,28 +465,29 @@ class Tracer:
         with self._post_fork_lock:
             if not self._post_fork_writer_pending:
                 return False
-            # In a MicroVM, shutdown(timeout) can stop waiting for this lock and finish while a retried refresh
-            # rebuild runs, so skip a rebuild nothing would stop, and stop one that shutdown missed.
-            microvm = in_aws_lambda_microvm()
-            if microvm and self._shutting_down:
+            # With identity refresh (MicroVM or SnapStart), shutdown(timeout) can stop waiting for this lock and
+            # finish while a retried refresh rebuild runs, so skip a rebuild nothing would stop, and stop one that
+            # shutdown missed.
+            refreshable = supports_runtime_identity_refresh()
+            if refreshable and self._shutting_down:
                 return False
             try:
                 self._recreate(reset_buffer=False, flush_writer=False)
             except BaseException as e:
-                # In a MicroVM this retries a failed refresh rebuild from the app's span start: keep it pending
+                # With identity refresh this retries a failed refresh rebuild from the app's span start: keep it pending
                 # instead of failing the span start.
-                if not microvm or not (isinstance(e, Exception) or is_panic_exception(e)):
+                if not refreshable or not (isinstance(e, Exception) or is_panic_exception(e)):
                     raise
                 log.warning("Failed to rebuild the trace writer, retrying on the next span start", exc_info=True)
                 return False
             self._post_fork_writer_pending = False
-            if microvm and self._shutting_down:
+            if refreshable and self._shutting_down:
                 self._stop_replacement_writer()
             return True
 
     def _refresh_runtime_identity(self, _runtime_id: str) -> None:
-        """Swap in a new trace writer and drop pre-refresh trace state after a MicroVM identity refresh, so
-        nothing from the snapshot reports under the new runtime ID.
+        """Swap in a new trace writer and drop pre-refresh trace state after a MicroVM or SnapStart identity refresh,
+        so nothing from the snapshot reports under the new runtime ID.
 
         A failed rebuild is retried on the next span start, and a replacement that races shutdown() is stopped.
         """
@@ -712,7 +713,7 @@ class Tracer:
         runtime_id = None
         identity = self._span_aggregator._runtime_identity
         if identity is not None:
-            # MicroVM only. A refresh publishes the generation and runtime ID together, so reading them
+            # MicroVM and SnapStart only. A refresh publishes the generation and runtime ID together, so reading them
             # once keeps a span's generation and runtime-id tag on the same writer without a lock.
             identity_generation, runtime_id = identity
             if parent is not None:
@@ -1160,12 +1161,12 @@ class Tracer:
             # Already shutting down from this or another thread — skip re-entrant call
             return
         try:
-            # In a MicroVM, bound the wait by timeout: a refresh on another thread can hold this lock while
-            # waiting for an aggregator or writer lock held by the thread an exit-signal handler interrupted
-            # to run this. A refresh still in flight after the wait stops the writer it installs once it sees
-            # the flag.
+            # With identity refresh (MicroVM or SnapStart), bound the wait by timeout: a refresh on another thread
+            # can hold this lock while waiting for an aggregator or writer lock held by the thread an exit-signal
+            # handler interrupted to run this. A refresh still in flight after the wait stops the writer it
+            # installs once it sees the flag.
             # Lock.acquire() rejects negative timeouts other than -1, which shutdown() used to accept.
-            wait = max(timeout, 0) if timeout is not None and in_aws_lambda_microvm() else -1
+            wait = max(timeout, 0) if timeout is not None and supports_runtime_identity_refresh() else -1
             locked = self._post_fork_lock.acquire(timeout=wait)
             try:
                 # Normally wait out an in-flight identity refresh (bounded in a MicroVM, see above) so the writer

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where AWS Lambda functions using SnapStart reported the same runtime ID from every
+    execution environment restored from one snapshot, so traces, telemetry and runtime metrics from separate
+    environments appeared to come from a single process.
