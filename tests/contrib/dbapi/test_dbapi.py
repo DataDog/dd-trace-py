@@ -1,7 +1,12 @@
+import dataclasses
+import inspect
+from typing import Optional
+
 import mock
 import pytest
 
 from ddtrace._trace.events import DatabaseOperationEvent
+from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.subscribers.database import DatabaseTracingSubscriber
 from ddtrace.contrib.dbapi import FetchTracedCursor
 from ddtrace.contrib.dbapi import TracedConnection
@@ -11,6 +16,8 @@ from ddtrace.ext import db
 from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events import event_field
+from ddtrace.internal.core.events.database import DatabaseOperationBaseEvent
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.core.events.database import DbQueryEvent
@@ -762,6 +769,33 @@ def test_query_preparation_is_product_neutral(tracer, test_spans, method_name, c
     assert len(test_spans.spans) == 1
     if method_name != "fetchone":
         assert test_spans.spans[0].resource == "SELECT 1"
+
+
+def _field_spec(cls):
+    return [
+        (f.name, f.init, getattr(f, "kw_only", False), f.default, f.default_factory) for f in dataclasses.fields(cls)
+    ]
+
+
+def test_operation_event_constructor_matches_single_base_definition():
+    # DatabaseOperationEvent used to extend TracingEvent alone. Rebuild that definition and check that adding
+    # DatabaseOperationBaseEvent did not change any field's order, requiredness, keyword-only status, or default.
+    @dataclasses.dataclass
+    class SingleBaseDatabaseOperationEvent(TracingEvent):
+        event_name = DatabaseOperationEvent.event_name
+        span_kind = DatabaseOperationEvent.span_kind
+        span_type = DatabaseOperationEvent.span_type
+
+        operation_name: str = event_field()
+        result: Optional[DatabaseResultEvent] = event_field(default=None)
+
+    assert _field_spec(DatabaseOperationEvent) == _field_spec(SingleBaseDatabaseOperationEvent)
+    assert [(p.name, p.kind, p.default) for p in inspect.signature(DatabaseOperationEvent).parameters.values()] == [
+        (p.name, p.kind, p.default) for p in inspect.signature(SingleBaseDatabaseOperationEvent).parameters.values()
+    ]
+    # The base declaration of integration_config only wins while it precedes TracingEvent in the MRO.
+    mro = DatabaseOperationEvent.__mro__
+    assert mro.index(DatabaseOperationBaseEvent) < mro.index(TracingEvent)
 
 
 def test_operation_event_requires_integration_config():
