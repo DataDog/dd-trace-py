@@ -39,13 +39,16 @@ ROUTED = "routed"
 # the fallback reads OpenAI's error responses.
 OPENAI_API_HOST = "api.openai.com"
 
+# Providers a call may come from; only these can be eligible.
+OPENAI = "openai"
+
 
 class Eligibility(NamedTuple):
     eligible: bool
     reason: Optional[str] = None
 
 
-def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Eligibility:
+def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any], provider: str) -> Eligibility:
     """Return whether this call may be overridden, and if not, which criterion rejected it.
 
     The provider is judged by the client's base URL, which the integration already recorded on the
@@ -58,10 +61,7 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Eligibility:
     extra_body = kwargs.get("extra_body")
     if isinstance(extra_body, Mapping) and "model" in extra_body:
         return Eligibility(False, MODEL_IN_EXTRA_BODY)
-    # The openai integration records the base URL of the requests it traces under its own key; spans
-    # LLMObs starts itself carry REQUEST_BASE_URL.
-    base_url = span._get_ctx_item(OPENAI_BASE_URL) or span._get_ctx_item(REQUEST_BASE_URL)
-    if not base_url or not _is_openai_host(urlparse(str(base_url)).hostname):
+    if not _is_eligible_provider(span, provider):
         return Eligibility(False, UNKNOWN_PROVIDER)
     if _in_offline_experiment(span):
         return Eligibility(False, OFFLINE_EXPERIMENT)
@@ -74,6 +74,15 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any]) -> Eligibility:
     if config._llmobs_agentless_enabled or not resolve.flags_available():
         return Eligibility(False, FLAGS_UNAVAILABLE)
     return Eligibility(True)
+
+
+def _is_eligible_provider(span: _LLMObsSpan, provider: str) -> bool:
+    if provider == OPENAI:
+        # The openai integration records the base URL of the requests it traces under its own key; spans
+        # LLMObs starts itself carry REQUEST_BASE_URL.
+        base_url = span._get_ctx_item(OPENAI_BASE_URL) or span._get_ctx_item(REQUEST_BASE_URL)
+        return bool(base_url) and _is_openai_host(urlparse(str(base_url)).hostname)
+    return False
 
 
 def _is_openai_host(host: Optional[str]) -> bool:

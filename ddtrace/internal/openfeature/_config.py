@@ -1,8 +1,6 @@
 """Atomic storage for the parsed FFE configuration and its consent value."""
 
-from types import MappingProxyType
 from typing import Any
-from typing import Mapping
 from typing import NamedTuple
 from typing import Optional
 from typing import TypedDict
@@ -21,14 +19,11 @@ class _ConfigurationIdentity(TypedDict):
 
 
 class _FfeSnapshot(NamedTuple):
-    """Native configuration, and the consent value and flag definitions from the same UFC."""
+    """Native configuration and the consent value from the same UFC."""
 
     config: ffe.Configuration
     observe_full_evaluation_data: bool
     identity: Optional[_ConfigurationIdentity] = None
-    # The UFC's "flags" as delivered, unvalidated, for callers that read a flag's variations before
-    # evaluating it (LLM Observability model A/B reads its subject type there).
-    raw_flags: Mapping[str, Any] = MappingProxyType({})
 
 
 # A single reference keeps configuration and consent consistent when Remote

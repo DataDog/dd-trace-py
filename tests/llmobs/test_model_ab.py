@@ -39,6 +39,7 @@ from tests.llmobs._model_ab_utils import ProviderError
 from tests.llmobs._model_ab_utils import assert_model_ab_tags
 from tests.llmobs._model_ab_utils import assert_wire_and_tags
 from tests.llmobs._model_ab_utils import create_model_ab_flag
+from tests.llmobs._model_ab_utils import create_subject_flag
 from tests.llmobs._model_ab_utils import openai_chat
 from tests.llmobs._model_ab_utils import openai_chat_async
 from tests.llmobs._model_ab_utils import openai_raw_response_stream
@@ -118,11 +119,16 @@ def captured():
     return CapturedRequests()
 
 
+def model_flag_targeting_keys(context_mock):
+    """Targeting keys the model flag was evaluated with; the subject flag is evaluated without one."""
+    return [c.kwargs["targeting_key"] for c in context_mock.call_args_list if "targeting_key" in c.kwargs]
+
+
 def deliver(flag):
     """Deliver a flag configuration through the real ingestion path."""
     from ddtrace.internal.openfeature._native import process_ffe_configuration
 
-    process_ffe_configuration(create_config(flag))
+    process_ffe_configuration(create_config(*flag))
 
 
 def swap_flag(original=ORIGINAL, replacement=REPLACEMENT, **kwargs):
@@ -398,36 +404,53 @@ class TestSubjectIdentity:
                 assert resolve_subject(span, "subject_identifier") is None
 
     @pytest.mark.parametrize(
-        "values,expected",
+        "subject_flag",
         [
-            ([{"subject": "@usr.id"}, {"model": REPLACEMENT, "subject": "@usr.id"}], "@usr.id"),
-            (
-                [{"subject": "subject_identifier"}, {"model": REPLACEMENT, "subject": "subject_identifier"}],
-                "subject_identifier",
-            ),
-            ([{}, {"model": REPLACEMENT, "subject": "@session_id"}], "@session_id"),
-            ([{"subject": "@usr.id"}, {"model": REPLACEMENT, "subject": "@session_id"}], None),
-            ([{}, {"model": REPLACEMENT}], None),
-            ([{"subject": "@session.id"}], None),
-            ([{"subject": ["@usr.id"]}], None),
-            (["not-a-dict"], None),
+            create_subject_flag(FLAG_KEY, ORIGINAL, "@usr.id", variation_type="JSON"),
+            create_subject_flag(FLAG_KEY, "gpt-4o", "@trace_id"),
+            create_subject_flag(FLAG_KEY, ORIGINAL, "@session.id"),
         ],
-        ids=[
-            "all_agree",
-            "subject_identifier",
-            "legacy_control",
-            "disagree",
-            "none_named",
-            "unknown",
-            "not_a_string",
-            "not_a_dict",
-        ],
+        ids=["not-a-string-flag", "another-model", "unknown-subject-type"],
     )
-    def test_the_flag_names_one_subject_type(self, values, expected):
-        from ddtrace.llmobs._model_ab.subject import subject_type
+    def test_an_unusable_subject_flag_means_no_evaluation(self, captured, model_ab_enabled, llmobs, subject_flag):
+        """The model flag is only evaluated once the subject flag names a known subject type for this model."""
+        from ddtrace.internal.openfeature._native import process_ffe_configuration
 
-        flag = {"variations": {str(i): {"key": str(i), "value": value} for i, value in enumerate(values)}}
-        assert subject_type(flag) == expected
+        (model_flag,) = swap_flag(subject_type=None)
+        process_ffe_configuration(create_config(model_flag, subject_flag))
+        with mock.patch.object(resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context) as ctx:
+            openai_chat(captured, model=ORIGINAL)
+
+        assert captured.models == [ORIGINAL]
+        assert model_flag_targeting_keys(ctx) == [], "the model flag was evaluated"
+
+    def test_two_experiments_in_one_ml_app_can_use_different_subject_types(self, model_ab_enabled, llmobs, tracer):
+        """The subject flag is targeted at the original model, like the experiment it belongs to."""
+        from ddtrace.contrib.internal.trace_utils_base import set_user
+        from ddtrace.internal.openfeature._native import process_ffe_configuration
+
+        model_flag, subject_flag = create_model_ab_flag(
+            FLAG_KEY, ORIGINAL, {VARIANT: REPLACEMENT}, subject_type="@usr.id"
+        )
+        other_model_flag, other_subject_flag = create_model_ab_flag(
+            FLAG_KEY, "gpt-4o", {"v-4o": "gpt-4.1"}, subject_type="@session_id", allocation_key="allocation-4o"
+        )
+        # One flag of each kind per ML app, with an allocation per experiment.
+        model_flag["variations"].update(other_model_flag["variations"])
+        model_flag["allocations"] += other_model_flag["allocations"]
+        other_subject_flag["allocations"][0]["key"] = "allocation-subject-4o"
+        other_subject_flag["variations"]["subject"]["key"] = "subject-4o"
+        other_subject_flag["allocations"][0]["splits"][0]["variationKey"] = "subject-4o"
+        subject_flag["variations"]["subject-4o"] = other_subject_flag["variations"].pop("subject")
+        subject_flag["allocations"] += other_subject_flag["allocations"]
+        process_ffe_configuration(create_config(model_flag, subject_flag))
+        with mock.patch.object(resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context) as ctx:
+            with llmobs.workflow("agent", session_id="session-1"):
+                set_user(tracer, "user-1")
+                openai_chat(CapturedRequests(), model=ORIGINAL)
+                openai_chat(CapturedRequests(), model="gpt-4o")
+
+        assert model_flag_targeting_keys(ctx) == ["user-1", "session-1"]
 
     @pytest.mark.parametrize("source", ["@usr.id", "@session_id", "@trace_id", "subject_identifier"])
     def test_the_flag_picks_the_targeting_key(self, captured, model_ab_enabled, llmobs, tracer, source):
@@ -449,7 +472,7 @@ class TestSubjectIdentity:
             "@trace_id": get_llmobs_trace_id(workflow),
             "subject_identifier": "subject-1",
         }
-        assert context.call_args.kwargs["targeting_key"] == expected[source]
+        assert model_flag_targeting_keys(context) == [expected[source]]
         assert captured.models == [REPLACEMENT]
 
     def test_one_user_gets_one_variant_across_two_sessions(self, captured, model_ab_enabled, llmobs, tracer):
@@ -482,7 +505,7 @@ class TestSubjectIdentity:
                 set_user(tracer, "user-1")
                 openai_chat(captured, model=ORIGINAL)
 
-        targeting_key = context.call_args.kwargs["targeting_key"]
+        (targeting_key,) = model_flag_targeting_keys(context)
         assert get_llmobs_tags(one_llm_span(test_spans))["subject_identifier"] == targeting_key == "user-1"
 
     @pytest.mark.parametrize("subject_type", ["@usr.id", "@session_id", "subject_identifier", None, "@session.id"])
@@ -491,11 +514,13 @@ class TestSubjectIdentity:
     ):
         """A flag keyed on a subject the call lacks, or naming none, must not evaluate: that logs an exposure."""
         deliver(swap_flag(subject_type=subject_type))
-        with mock.patch.object(resolve_module, "_evaluation_context") as context:
+        with mock.patch.object(
+            resolve_module, "_evaluation_context", wraps=resolve_module._evaluation_context
+        ) as context:
             openai_chat(captured, model=ORIGINAL)
 
         assert captured.models == [ORIGINAL]
-        context.assert_not_called()
+        assert model_flag_targeting_keys(context) == []
         assert_model_ab_tags(one_llm_span(test_spans), ELIGIBLE_TAGS)
 
 
@@ -570,7 +595,7 @@ class TestAssignmentStability:
                 openai_chat(captured, model=ORIGINAL)
 
         assert captured.models == [REPLACEMENT, ORIGINAL]
-        assert ctx.call_count == 1
+        assert len(model_flag_targeting_keys(ctx)) == 1
 
     def test_different_subjects_in_one_trace_are_evaluated_separately(self, captured, model_ab_enabled, llmobs):
         deliver(swap_flag(subject_type="subject_identifier"))
@@ -580,7 +605,7 @@ class TestAssignmentStability:
                     with llmobs.annotation_context(tags={"subject_identifier": subject_}):
                         openai_chat(captured, model=ORIGINAL)
 
-        assert [c.kwargs["targeting_key"] for c in ctx.call_args_list] == ["subject-1", "subject-2"]
+        assert model_flag_targeting_keys(ctx) == ["subject-1", "subject-2"]
 
     def test_a_subject_type_change_mid_trace_does_not_evaluate_new_subjects(self, captured, model_ab_enabled, llmobs):
         """A new subject under the old type must not be bucketed and exposed by a flag keyed on another type."""
@@ -594,7 +619,44 @@ class TestAssignmentStability:
                     openai_chat(captured, model=ORIGINAL)
 
         assert captured.models == [REPLACEMENT, ORIGINAL]
-        assert ctx.call_count == 1
+        assert len(model_flag_targeting_keys(ctx)) == 1
+
+    def test_sibling_threads_sharing_a_trace_get_one_assignment(self, model_ab_enabled, llmobs):
+        """A flag update between two threads' evaluations must not give one trace and subject two models."""
+        first_evaluated, second_started = threading.Event(), threading.Event()
+        real_resolve = resolve_module.resolve_assignment
+
+        def slow_first_resolve(*args, **kwargs):
+            result = real_resolve(*args, **kwargs)
+            if not first_evaluated.is_set():
+                first_evaluated.set()
+                second_started.wait(timeout=2)
+            return result
+
+        sent = {}
+
+        def call(name, workflow):
+            # A thread the application started with the live workflow as its parent, for APM and LLMObs.
+            llmobs._instance.tracer.context_provider.activate(workflow)
+            llmobs._instance._llmobs_context_provider.activate(workflow)
+            each = CapturedRequests()
+            openai_chat(each, model=ORIGINAL)
+            sent[name] = each.models
+
+        deliver(swap_flag(replacement=REPLACEMENT))
+        with mock.patch.object(resolve_module, "resolve_assignment", side_effect=slow_first_resolve):
+            with llmobs.workflow("agent") as workflow:
+                first = threading.Thread(target=call, args=("first", workflow))
+                first.start()
+                assert first_evaluated.wait(timeout=5)
+                deliver(swap_flag(replacement="gpt-4.1"))
+                second = threading.Thread(target=call, args=("second", workflow))
+                second.start()
+                second_started.set()
+                first.join(timeout=10)
+                second.join(timeout=10)
+
+        assert sent == {"first": [REPLACEMENT], "second": [REPLACEMENT]}
 
     def test_two_ml_apps_in_one_trace_consult_their_own_flags(self, captured, model_ab_enabled, llmobs):
         """Caching on the model alone would let one ML app inherit another's assignment.
@@ -606,8 +668,8 @@ class TestAssignmentStability:
 
         process_ffe_configuration(
             create_config(
-                swap_flag(),
-                create_model_ab_flag(OTHER_FLAG_KEY, ORIGINAL, {"v-other": "gpt-4.1"}),
+                *swap_flag(),
+                *create_model_ab_flag(OTHER_FLAG_KEY, ORIGINAL, {"v-other": "gpt-4.1"}),
             )
         )
         with llmobs.workflow("agent"):
@@ -641,7 +703,7 @@ class TestEligibility:
 
         if base_url is not None:
             span._set_ctx_item(REQUEST_BASE_URL, base_url)
-        return check_eligibility(span, kwargs)
+        return check_eligibility(span, kwargs, "openai")
 
     @pytest.mark.parametrize(
         "base_url,expected",
@@ -840,6 +902,24 @@ class TestRetry:
         assert captured.models == [REPLACEMENT, ORIGINAL]
         assert [body["tools"] for _, body in captured.requests] == [[tool], [tool]]
 
+    def test_the_fallback_resends_iterators_nested_in_messages(self, model_ab_enabled, llmobs):
+        """An assistant message's tool_calls may be a generator; the SDK consumes it building the first request."""
+        from tests.llmobs._model_ab_utils import _openai_client
+
+        tool_call = {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
+        messages = [
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "tool_calls": (c for c in [tool_call])},
+            {"role": "tool", "tool_call_id": "call-1", "content": "42"},
+        ]
+        captured = CapturedRequests(fail_models={REPLACEMENT: ProviderError.model_not_found(REPLACEMENT)})
+        deliver(swap_flag())
+
+        _openai_client(captured, max_retries=0).chat.completions.create(model=ORIGINAL, messages=messages)
+
+        assert captured.models == [REPLACEMENT, ORIGINAL]
+        assert [body["messages"][1]["tool_calls"] for _, body in captured.requests] == [[tool_call], [tool_call]]
+
     def test_the_retry_happens_at_most_once(self, model_ab_enabled, llmobs):
         """If the original fails too, the application sees that error - not a retry storm."""
         import openai
@@ -964,14 +1044,10 @@ class TestOverrideIdentity:
 
 
 def flag_with_variant_value(value):
-    """A targeting flag whose variant carries an arbitrary (possibly malformed) value.
-
-    An unallocated control variant names the subject type, so the malformed value is evaluated.
-    """
-    flag = swap_flag()
-    flag["variations"][VARIANT]["value"] = value
-    flag["variations"]["control"] = {"key": "control", "value": {"subject": "@trace_id"}}
-    return flag
+    """A targeting flag, with its subject flag, whose variant carries an arbitrary (possibly malformed) value."""
+    flags = swap_flag()
+    flags[0]["variations"][VARIANT]["value"] = value
+    return flags
 
 
 class TestSafety:
@@ -1079,7 +1155,7 @@ class TestSafety:
             from tests.llmobs._model_ab_utils import create_model_ab_flag
 
             flag = create_model_ab_flag("__llmobs__.model.ddtrace-run-app", "gpt-3.5-turbo", {"v": "gpt-4o-mini"})
-            process_ffe_configuration(create_config(flag))
+            process_ffe_configuration(create_config(*flag))
             with LLMObs.llm(model_name="gpt-3.5-turbo") as span:
                 span._set_ctx_item(REQUEST_BASE_URL, "https://api.openai.com/v1")
                 assignment = resolve.resolve_assignment(span, "gpt-3.5-turbo")
@@ -1101,6 +1177,55 @@ class TestSafety:
         assert status == 0, err.decode()
         assert out.decode().strip().splitlines()[-1] == "gpt-4o-mini", (out.decode(), err.decode())
 
+    def test_no_provider_starts_without_dd_env(self, model_ab_enabled):
+        """Without DD_ENV every call is ineligible, so a provider would poll configuration for nothing."""
+        with (
+            override_global_config({"env": None, "_llmobs_agentless_enabled": False}),
+            mock.patch.object(resolve_module, "_provider", None),
+            mock.patch.object(resolve_module, "_flags_can_load", return_value=True),
+            mock.patch("ddtrace.internal.openfeature._provider.DataDogProvider") as provider_cls,
+        ):
+            resolve_module.start()
+
+        provider_cls.assert_not_called()
+
+    def test_remote_config_enabling_llmobs_later_starts_model_ab(self, model_ab_enabled):
+        """LLMObs off at startup and enabled by Remote Config later must still run model A/B.
+
+        Product start() reconciles too, before module cloning, and must not start it then.
+        """
+        from ddtrace.llmobs import LLMObs
+        from ddtrace.llmobs import _llmobs as llmobs_module
+
+        LLMObs.disable()
+        with (
+            override_global_config(
+                {
+                    "_llmobs_enabled": False,
+                    "_llmobs_ml_app": "rc-app",
+                    "_remote_config_enabled": True,
+                    "env": "staging",
+                    "_llmobs_agentless_enabled": False,
+                }
+            ),
+            mock.patch.object(resolve_module, "_flags_can_load", return_value=True),
+            mock.patch.object(llmobs_module, "start_model_ab") as start,
+            mock.patch.object(LLMObs, "_model_ab_preloaded", False),
+        ):
+            from ddtrace import config as dd_config
+
+            dd_config._llmobs_enabled = True
+            LLMObs._reconcile_enabled()  # product start(), before post_preload
+            assert start.call_count == 0
+            LLMObs.disable()
+            dd_config._llmobs_enabled = False
+            LLMObs._start_model_ab()  # post_preload, with LLMObs off
+            dd_config._llmobs_enabled = True
+            LLMObs._reconcile_enabled()  # Remote Config enables LLMObs
+            LLMObs.disable()
+
+        start.assert_called_once()
+
     def test_a_forked_child_can_still_make_a_call(self):
         """Under a pre-fork server, a lock held across fork() leaves children stuck forever.
 
@@ -1115,24 +1240,28 @@ class TestSafety:
             """
             import os, sys
             from ddtrace.llmobs import LLMObs
+            from ddtrace.llmobs._model_ab import resolve
             from ddtrace.llmobs._model_ab import resolve_assignment
 
-            LLMObs.enable(ml_app="fork-test", agentless_enabled=True)
+            LLMObs.enable(ml_app="fork-test", agentless_enabled=False)
+            # Without a provider the child below has no lock to inherit, and the test proves nothing.
+            assert resolve._provider is not None, "model A/B provider did not start"
             pid = os.fork()
             if pid == 0:
-                # The child must not block in the registration path it inherited.
-                try:
-                    resolve_assignment(None, "gpt-3.5-turbo")
-                except NotImplementedError:
-                    pass
-                except Exception:
-                    pass
+                # The child must not block in the evaluation path it inherited.
+                with LLMObs.llm(model_name="gpt-3.5-turbo") as span:
+                    resolve_assignment(span, "gpt-3.5-turbo")
                 os._exit(0)
             _, status = os.waitpid(pid, 0)
             sys.exit(os.waitstatus_to_exitcode(status))
             """
         )
-        env = {**os.environ, "DD_LLMOBS_MODEL_AB_ENABLED": "true", "DD_ENV": "staging", "DD_API_KEY": "<not-a-key>"}
+        env = {
+            **os.environ,
+            "DD_LLMOBS_MODEL_AB_ENABLED": "true",
+            "DD_ENV": "staging",
+            "DD_FEATURE_FLAGS_CONFIGURATION_SOURCE": "remote_config",
+        }
         result = subprocess.run([sys.executable, "-c", program], timeout=60, capture_output=True, env=env)
 
         assert result.returncode == 0, result.stderr.decode()
@@ -1146,8 +1275,8 @@ class TestSafety:
 
         process_ffe_configuration(
             create_config(
-                create_model_ab_flag("__llmobs__.model.unused-app", ORIGINAL, {VARIANT: REPLACEMENT}),
-                flag_with_variant_value({"model": "   "}),
+                *create_model_ab_flag("__llmobs__.model.unused-app", ORIGINAL, {VARIANT: REPLACEMENT}),
+                *flag_with_variant_value({"model": "   "}),
             )
         )
         captured = CapturedRequests()

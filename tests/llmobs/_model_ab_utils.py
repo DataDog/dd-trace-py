@@ -424,11 +424,12 @@ def create_model_ab_flag(
         weights: optional ``{variation_key: percentage}`` summing to 100. Without it the first
             variant takes 100% of the allocation and assignment is deterministic.
         enabled: whether the flag itself is enabled.
-        subject_type: the Subject Type attribute every variation carries under ``"subject"``, which
-            picks the targeting key; ``None`` leaves it out.
+        subject_type: the Subject Type the companion subject flag names for this experiment, which
+            picks the targeting key; ``None`` delivers no subject flag.
 
     Returns:
-        A flag dict to pass to ``create_config``.
+        The model flag and, unless ``subject_type`` is None, its subject flag: pass them to
+        ``create_config(*flags)``.
     """
     if weights is not None:
         if set(weights) != set(variants):
@@ -436,10 +437,8 @@ def create_model_ab_flag(
         if sum(weights.values()) != 100:
             raise ValueError("weights must sum to 100")
 
-    subject = {} if subject_type is None else {"subject": subject_type}
     variations = {
-        key: {"key": key, "value": dict(subject) if model is None else {"model": model, **subject}}
-        for key, model in variants.items()
+        key: {"key": key, "value": {} if model is None else {"model": model}} for key, model in variants.items()
     }
 
     # ONE_OF is exact string equality, which is the semantic the feature needs: a pinned snapshot
@@ -458,7 +457,7 @@ def create_model_ab_flag(
             start = end
         splits.append({"variationKey": key, "shards": shards})
 
-    return {
+    model_flag = {
         "key": flag_key,
         "enabled": enabled,
         "variationType": "JSON",
@@ -469,6 +468,27 @@ def create_model_ab_flag(
                 "rules": [{"conditions": conditions}],
                 "splits": splits,
                 "doLog": True,
+            }
+        ],
+    }
+    if subject_type is None:
+        return [model_flag]
+    return [model_flag, create_subject_flag(flag_key, original_model, subject_type)]
+
+
+def create_subject_flag(model_flag_key, original_model, subject_type, variation_type="STRING"):
+    """The companion flag naming an experiment's subject type: unsharded, targeted at the same model, no exposure."""
+    return {
+        "key": model_flag_key.replace("__llmobs__.model.", "__llmobs__.subject.", 1),
+        "enabled": True,
+        "variationType": variation_type,
+        "variations": {"subject": {"key": "subject", "value": subject_type}},
+        "allocations": [
+            {
+                "key": "allocation-subject",
+                "rules": [{"conditions": [{"attribute": "model", "operator": "ONE_OF", "value": [original_model]}]}],
+                "splits": [{"variationKey": "subject", "shards": []}],
+                "doLog": False,
             }
         ],
     }

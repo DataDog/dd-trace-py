@@ -13,6 +13,7 @@ from ddtrace.llmobs._integrations.openai import OpenAIIntegration
 from ddtrace.llmobs._integrations.openai_realtime import _RealtimeState
 from ddtrace.llmobs._model_ab import acall_with_assignment
 from ddtrace.llmobs._model_ab import call_with_assignment
+from ddtrace.llmobs._model_ab.eligibility import OPENAI
 
 
 def _enabled_integration() -> Optional[OpenAIIntegration]:
@@ -41,7 +42,7 @@ def _on_request_send(event: LlmRequestSendEvent) -> None:
         # this way and trace the call themselves; a span of our own would record each call twice.
         return
     wrap = acall_with_assignment if event.is_async else call_with_assignment
-    event.invoke = functools.partial(wrap, event.span, event.request_kwargs)
+    event.invoke = functools.partial(wrap, event.span, event.request_kwargs, provider=OPENAI)
 
 
 def listen() -> None:

@@ -4,6 +4,10 @@ Each ML app has one JSON flag, ``__llmobs__.model.<ml_app>``. Every experiment o
 allocation targeted at one original model (the ``model`` evaluation attribute); its variants carry
 ``{"model": "<replacement>"}`` and the control variant carries ``{}``.
 
+A second STRING flag, ``__llmobs__.subject.<ml_app>``, names each experiment's subject type (e.g.
+``"@usr.id"``), targeted at the same original model. It is evaluated first, without a targeting key,
+because the subject is the targeting key the model flag is evaluated with.
+
 An assignment is identified by the pair (original_model, model): if the application changes the
 model in its own code, the override no longer matches and stops applying.
 """
@@ -33,6 +37,7 @@ _evaluation_context: Optional[Any] = None
 
 
 FLAG_KEY_PREFIX = "__llmobs__.model."
+SUBJECT_FLAG_KEY_PREFIX = "__llmobs__.subject."
 FFE_DOMAIN = "datadog-llmobs-models"
 
 
@@ -59,6 +64,13 @@ def flag_key_for_ml_app(ml_app: Optional[str]) -> Optional[str]:
     if not isinstance(ml_app, str) or not ml_app.strip():
         return None
     return FLAG_KEY_PREFIX + ml_app
+
+
+def subject_flag_key_for_ml_app(ml_app: Optional[str]) -> Optional[str]:
+    """Return the key of the flag naming the subject type, built like ``flag_key_for_ml_app``."""
+    if not isinstance(ml_app, str) or not ml_app.strip():
+        return None
+    return SUBJECT_FLAG_KEY_PREFIX + ml_app
 
 
 def flags_available() -> bool:
@@ -92,20 +104,32 @@ def _openfeature_installed() -> bool:
     return importlib.util.find_spec("openfeature") is not None
 
 
-def flag_subject_type(span: _LLMObsSpan) -> Optional[str]:
-    """The subject type the span's ML app flag names, or None if there is no usable flag. Never raises."""
+def _client() -> Optional[Any]:
+    """The OpenFeature client bound to our provider, or None. Never the application's default provider."""
+    openfeature_api = _openfeature_api
+    if openfeature_api is None or _evaluation_context is None or _provider is None:
+        return None
+    client = openfeature_api.get_client(FFE_DOMAIN)
+    # An unbound domain falls back to the application's default provider, which must never decide our model.
+    return client if client.provider is _provider else None
+
+
+def flag_subject_type(span: _LLMObsSpan, model: str) -> Optional[str]:
+    """The subject type the ML app's subject flag names for ``model``, or None if none is usable. Never raises."""
     try:
         if span is None or not flags_available():
             return None
-        flag_key = flag_key_for_ml_app(get_llmobs_ml_app(span))
-        from ddtrace.internal.openfeature._config import _get_ffe_snapshot
-
-        snapshot = _get_ffe_snapshot()
-        if flag_key is None or snapshot is None:
+        flag_key = subject_flag_key_for_ml_app(get_llmobs_ml_app(span))
+        client = _client()
+        if flag_key is None or client is None or _evaluation_context is None:
             return None
-        return subject.subject_type(snapshot.raw_flags.get(flag_key))
+        details = client.get_string_details(flag_key, "", _evaluation_context(attributes={"model": model}))
+        value = details.value
+        if details.error_code is not None or not isinstance(value, str) or value not in subject.SUBJECT_TYPES:
+            return None
+        return value
     except Exception:
-        log.debug("model A/B: could not read the flag's subject type", exc_info=True)
+        log.debug("model A/B: could not evaluate the subject flag", exc_info=True)
         return None
 
 
@@ -118,8 +142,8 @@ def resolve_assignment(
     flag is absent or disabled, the provider is not ready, the variant is malformed, or evaluation
     failed. Never raises.
 
-    ``subject_`` is the call's subject; without it, it is resolved from the flag. Evaluates on every
-    call; the caller (apply_assignment) caches the result per trace and subject.
+    ``subject_`` is the call's subject; without it, it is resolved from the subject flag. Evaluates on
+    every call; the caller (apply_assignment) caches the result per trace and subject.
     """
     try:
         if span is None or not flags_available():
@@ -128,20 +152,16 @@ def resolve_assignment(
         if flag_key is None:
             return None
         if subject_ is None:
-            # The flag names the subject type; a call without that subject gets no evaluation and no exposure.
-            subject_ = subject.resolve_subject(span, flag_subject_type(span))
+            # A call without the subject the experiment is keyed on gets no evaluation and no exposure.
+            subject_ = subject.resolve_subject(span, flag_subject_type(span, model))
         if subject_ is None:
             return None
-        openfeature_api, evaluation_context = _openfeature_api, _evaluation_context
-        if openfeature_api is None or evaluation_context is None:
+        client = _client()
+        if client is None or _evaluation_context is None:
             return None
-        client = openfeature_api.get_client(FFE_DOMAIN)
-        # An unbound domain falls back to the application's default provider, which must never decide
-        # our model. Evaluating through the client (not the provider) keeps exposures and eval metrics.
-        if _provider is None or client.provider is not _provider:
-            return None
+        # Evaluating through the client (not the provider) keeps exposures and eval metrics.
         details = client.get_object_details(
-            flag_key, {}, evaluation_context(targeting_key=subject_.value, attributes={"model": model})
+            flag_key, {}, _evaluation_context(targeting_key=subject_.value, attributes={"model": model})
         )
         if details.error_code is not None or not details.variant:
             return None
@@ -157,19 +177,27 @@ def resolve_assignment(
 
 
 def _replacement_model(value: Any, model: str) -> Optional[str]:
-    """The model a variant asks for: no "model" keeps the original (control), {"model": name} swaps it.
+    """The model a variant asks for: {} keeps the original (control), {"model": name} swaps it.
 
-    Besides "model", a variant may only carry the subject type; any other key makes it malformed.
+    Any other key makes the variant malformed.
     """
-    if not isinstance(value, dict):
+    if not isinstance(value, dict) or set(value) - {"model"}:
         return None
-    if not set(value) - {subject.SUBJECT_KEY}:
+    if not value:
         return model
     replacement = value.get("model")
     # A padded or blank name would be sent verbatim and rejected on every call in the arm.
     if isinstance(replacement, str) and replacement and replacement == replacement.strip():
         return replacement
     return None
+
+
+def can_start() -> bool:
+    """True when this process can run model A/B, so its provider is worth starting."""
+    # Without DD_ENV every call is ineligible, so a provider would poll configuration for nothing.
+    return bool(
+        config._llmobs_model_ab_enabled and not config._llmobs_agentless_enabled and config.env and _flags_can_load()
+    )
 
 
 def start() -> None:
@@ -182,7 +210,7 @@ def start() -> None:
     unbinds the domain and the provider supports re-initialization.
     """
     global _provider, _openfeature_api, _evaluation_context
-    if not config._llmobs_model_ab_enabled or config._llmobs_agentless_enabled or not _flags_can_load():
+    if not can_start():
         return
     # Deliberately lazy: openfeature-sdk is optional, and importing it is not free at startup.
     from openfeature import api as openfeature_api

@@ -676,6 +676,8 @@ def _normalize_llmobs_meta(
 class LLMObs(Service):
     _instance: "LLMObs"
     enabled = False
+    # Set by post_preload when Remote Config may enable LLMObs later; see _start_model_ab.
+    _model_ab_preloaded: bool = False
     _app_key: str = _env.get("DD_APP_KEY", "")
     _project_name: str = _env.get("DD_LLMOBS_PROJECT_NAME", DEFAULT_PROJECT_NAME)
     _git_repository_url: str = ""
@@ -2157,6 +2159,21 @@ class LLMObs(Service):
         """Start model A/B's Feature Flags provider if LLMObs is enabled. Called from the product's post_preload."""
         if cls.enabled:
             start_model_ab()
+        elif config._remote_config_enabled and model_ab_resolve.can_start():
+            # Remote Config may enable LLMObs later, on its own thread. Import openfeature now, on the main
+            # thread after module cloning, so that enabling then does not perform the first import itself.
+            import openfeature.api  # noqa: F401
+
+            cls._model_ab_preloaded = True
+
+    @classmethod
+    def _start_model_ab_after_activation(cls) -> None:
+        """Start model A/B once Remote Config enabled LLMObs, if post_preload prepared it on the main thread.
+
+        product start() reconciles too, before module cloning; nothing is preloaded then, so nothing starts.
+        """
+        if cls.enabled and cls._model_ab_preloaded:
+            start_model_ab()
 
     @classmethod
     @_serialized
@@ -2169,6 +2186,7 @@ class LLMObs(Service):
         if config._llmobs_enabled and not cls.enabled:
             log.debug("Enabling LLMObs to match configuration (ml_app=%r)", config._llmobs_ml_app)
             cls.enable(ml_app=config._llmobs_ml_app, _auto=True)
+            cls._start_model_ab_after_activation()
         elif not config._llmobs_enabled and cls.enabled:
             log.debug("Disabling LLMObs to match configuration")
             cls.disable(_auto=True)

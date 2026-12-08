@@ -52,6 +52,8 @@ def call_with_assignment(
     span: _LLMObsSpan,
     kwargs: dict[str, Any],
     invoke: Callable[[], Any],
+    *,
+    provider: str,
 ) -> Any:
     """Apply any assignment to ``kwargs``, then ``invoke()``.
 
@@ -60,7 +62,7 @@ def call_with_assignment(
     original model is restored, the span is tagged, and ``invoke()`` runs exactly once more; any other
     error, and any error from the retry itself, propagates to the caller unchanged.
     """
-    assignment = apply_assignment(span, kwargs)
+    assignment = apply_assignment(span, kwargs, provider)
     if assignment is None or assignment.is_control:
         return invoke()
     _make_replayable(kwargs)
@@ -77,6 +79,8 @@ async def acall_with_assignment(
     span: _LLMObsSpan,
     kwargs: dict[str, Any],
     invoke: Callable[[], Awaitable[Any]],
+    *,
+    provider: str,
 ) -> Any:
     """Async form of :func:`call_with_assignment`.
 
@@ -84,7 +88,7 @@ async def acall_with_assignment(
     a coroutine built from ``kwargs`` captures the model at construction time, so mutating the dict
     afterwards changes the span's tags while leaving the request on the wire untouched.
     """
-    assignment = apply_assignment(span, kwargs)
+    assignment = apply_assignment(span, kwargs, provider)
     if assignment is None or assignment.is_control:
         return await invoke()
     _make_replayable(kwargs)
@@ -98,10 +102,20 @@ async def acall_with_assignment(
 
 
 def _make_replayable(kwargs: dict[str, Any]) -> None:
-    """Turn one-shot iterators (e.g. a generator of tools or messages) into lists, so a fallback resends them."""
+    """Turn one-shot iterators into lists, so a fallback resends them.
+
+    Covers top-level arguments (e.g. a generator of tools) and the fields of messages or input items
+    (e.g. an assistant message's ``tool_calls``), which the SDK consumes while building the request.
+    """
     for key, value in kwargs.items():
         if isinstance(value, Iterator):
-            kwargs[key] = list(value)
+            kwargs[key] = value = list(value)
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict):
+                    for field, field_value in item.items():
+                        if isinstance(field_value, Iterator):
+                            item[field] = list(field_value)
 
 
 def _fall_back(span: _LLMObsSpan, kwargs: dict[str, Any], assignment: Assignment, exc: Exception) -> None:
