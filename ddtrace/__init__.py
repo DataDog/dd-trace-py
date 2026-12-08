@@ -1,6 +1,18 @@
 import sys
 
 
+def _planted_startup_cost():
+    # Planted regression for the profile-review skill eval: a one-time cost on
+    # the import path. Not for merge.
+    import time
+
+    start = time.perf_counter_ns()
+    while time.perf_counter_ns() - start < 200_000_000:
+        pass
+
+
+_planted_startup_cost()
+
 LOADED_MODULES = frozenset(sys.modules.keys())
 
 
