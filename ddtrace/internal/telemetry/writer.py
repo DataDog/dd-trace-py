@@ -2,6 +2,7 @@ from collections import deque
 import itertools
 import logging
 import os
+import sys
 import traceback
 from types import CodeType
 from types import FrameType
@@ -46,6 +47,8 @@ from .data import get_application
 from .data import get_host_info
 from .data import get_python_config_vars
 from .dependency_tracker import DependencyTracker
+from .hotpath import collect_gauge_providers
+from .hotpath import span_finish_timer
 from .logging import DDTelemetryErrorHandler
 from .metrics import _bind_metric_recorders
 from .metrics import _convert_metric_tags
@@ -1100,11 +1103,46 @@ class TelemetryWriter:
         if config.DEPENDENCY_COLLECTION:
             self._report_dependencies()
 
+        self._report_hotpath_and_footprint_metrics()
+
         if force_flush:
             try:
                 self._worker.flush()
             except Exception:
                 log.debug("Failed to flush the native telemetry worker", exc_info=True)
+
+    def _report_hotpath_and_footprint_metrics(self) -> None:
+        """Emit workload-driver footprint gauges and stride-sampled hot-path timing once per flush."""
+        # Zero-hot-path-cost footprint gauges
+        monkey_mod = sys.modules.get("ddtrace._monkey")
+        patched_count = len(monkey_mod._PATCHED_MODULES) if monkey_mod is not None else 0
+        self.add_gauge_metric(
+            TELEMETRY_NAMESPACE.TRACERS,
+            "tracer.integrations.patched_count",
+            float(patched_count),
+        )
+        self.add_gauge_metric(
+            TELEMETRY_NAMESPACE.TRACERS,
+            "telemetry.dependency_tracker.module_count",
+            float(self._dependency_tracker.module_count),
+        )
+        for namespace, name, value in collect_gauge_providers():
+            self.add_gauge_metric(namespace, name, value)
+
+        # Stride-sampled hot-path timing gauges
+        snapshot = span_finish_timer.drain()
+        if snapshot.mean_span_us is not None:
+            self.add_gauge_metric(
+                TELEMETRY_NAMESPACE.TRACERS,
+                "tracer.hotpath.span_finish_us",
+                snapshot.mean_span_us,
+            )
+        if snapshot.estimated_cpu_pct is not None:
+            self.add_gauge_metric(
+                TELEMETRY_NAMESPACE.TRACERS,
+                "tracer.hotpath.estimated_cpu_pct",
+                snapshot.estimated_cpu_pct,
+            )
 
     def app_shutdown(self) -> None:
         if self._worker is not None:
