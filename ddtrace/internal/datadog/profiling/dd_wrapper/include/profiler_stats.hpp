@@ -1,8 +1,11 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace Datadog {
 
@@ -10,142 +13,172 @@ namespace Datadog {
 ProfilerStats holds statistics around Profiling to be sent along
 with the actual Profiles.
 
+Most statistics belong to one of three groups, each indexed by an enum with a matching table of
+JSON keys. Statistics whose update or reset rule differs from their group's stay named fields.
+
 None of its methods are thread-safe and it should typically used with
 a mutex to protect access to the data.
 */
 class ProfilerStats
 {
+  public:
+    // Totals for the current profile: add() accumulates, reset_state() zeroes, and the JSON
+    // always includes them.
+    enum class Counter : std::uint8_t
+    {
+        // Samples collected (one per thread)
+        sample_count,
+        // Sampling events (one per collection cycle)
+        sampling_event_count,
+        // copy_memory errors
+        copy_memory_error_count,
+        // Interpreter list walks that stopped at an id not below the previous one (a cycle or
+        // corrupted list)
+        interpreter_walk_cycle_count,
+        // Interpreters skipped because they were still being initialised
+        interpreter_walk_uninitialised_count,
+        // Interpreter list walks that stopped at the interpreter limit with interpreters left in the list
+        interpreter_walk_limit_count,
+        // Frames left out of a sample because interning the name or function failed. The skip can
+        // happen on a thread that does not hold the profile lock, so skip sites call
+        // incr_intern_failed_count() and add_pending_intern_failed_count() moves the count here.
+        intern_failed_count,
+        // CPU time (in microseconds) spent by the sampler thread capturing samples
+        sample_capture_cpu_time_us,
+        Length_
+    };
+    static constexpr auto counter_names = std::to_array<std::string_view>({
+      "sample_count",
+      "sampling_event_count",
+      "copy_memory_error_count",
+      "interpreter_walk_cycle_count",
+      "interpreter_walk_uninitialised_count",
+      "interpreter_walk_limit_count",
+      "intern_failed_count",
+      "sample_capture_cpu_time_us",
+    });
+    static_assert(counter_names.size() == static_cast<size_t>(Counter::Length_));
+
+    // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
+    enum class Gauge : std::uint8_t
+    {
+        // Latest sampling interval (in microseconds) as determined by adaptive sampling
+        sampling_interval_us,
+        // Entries in the echion StringTable
+        string_table_count,
+        // Allocations currently tracked by the heap tracker (JSON key "heap_tracker_count")
+        heap_tracker_size,
+        // Heap samples dropped because the cap was reached (cumulative over tracker lifetime)
+        heap_tracker_cap_drops,
+        // Heap samples dropped because building or exporting them threw, e.g. out of memory
+        // (cumulative over tracker lifetime)
+        heap_tracker_failed_drops,
+        // Discovered asyncio runtime offsets
+        asyncio_interpreter_tasks_head_offset,
+        asyncio_thread_tasks_head_offset,
+        // Greenlets currently tracked by the stack profiler
+        greenlet_count,
+        Length_
+    };
+    static constexpr auto gauge_names = std::to_array<std::string_view>({
+      "sampling_interval_us",
+      "string_table_count",
+      "heap_tracker_count",
+      "heap_tracker_cap_drops",
+      "heap_tracker_failed_drops",
+      "asyncio_interpreter_tasks_head_offset",
+      "asyncio_thread_tasks_head_offset",
+      "greenlet_count",
+    });
+    static_assert(gauge_names.size() == static_cast<size_t>(Gauge::Length_));
+
+    // Latest values: set() overwrites and the JSON includes them only once set. reset_state() unsets
+    // them, except the fast_copy_memory_* flags (see flag_survives_reset).
+    enum class Flag : std::uint8_t
+    {
+        // Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts
+        fast_copy_memory_enabled,
+        // User opted out of fast copy (env var or set_fast_copy(false)); static per process
+        fast_copy_memory_user_disabled,
+        // Whether safe_memcpy initialized at startup; static per process
+        fast_copy_memory_capable,
+        // Sticky: fell back to syscall copy (init failure, foreign handler, etc.)
+        fast_copy_memory_syscall_fallback,
+        // Desired: reclaim intent surviving warmup (active is cleared)
+        fast_copy_memory_desired,
+        // Asyncio diagnostics used to distinguish hook, offset discovery, and task traversal failures
+        asyncio_initialized,
+        asyncio_runtime_offsets_discovered,
+        Length_
+    };
+    static constexpr auto flag_names = std::to_array<std::string_view>({
+      "fast_copy_memory_enabled",
+      "fast_copy_memory_user_disabled",
+      "fast_copy_memory_capable",
+      "fast_copy_memory_syscall_fallback",
+      "fast_copy_memory_desired",
+      "asyncio_initialized",
+      "asyncio_runtime_offsets_discovered",
+    });
+    static_assert(flag_names.size() == static_cast<size_t>(Flag::Length_));
+
+    // The fast_copy_memory_* flags describe process-wide state rather than the current profile, so
+    // reset_state() keeps them and copy_fast_copy_metadata_from() carries them across swaps.
+    static constexpr bool flag_survives_reset(Flag flag)
+    {
+        switch (flag) {
+            case Flag::fast_copy_memory_enabled:
+            case Flag::fast_copy_memory_user_disabled:
+            case Flag::fast_copy_memory_capable:
+            case Flag::fast_copy_memory_syscall_fallback:
+            case Flag::fast_copy_memory_desired:
+                return true;
+            case Flag::asyncio_initialized:
+            case Flag::asyncio_runtime_offsets_discovered:
+            case Flag::Length_:
+                return false;
+        }
+        return false;
+    }
+
   private:
-    // Number of samples collected (one per thread)
-    size_t sample_count = 0;
-
-    // Number of sampling events (one per collection cycle)
-    size_t sampling_event_count = 0;
-
-    // The latest sampling interval (in microseconds) as determined by adaptive sampling
-    std::optional<size_t> sampling_interval_us;
-
-    // Number of entries in the echion StringTable
-    std::optional<size_t> string_table_count;
-
-    // Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts
-    std::optional<bool> fast_copy_memory_enabled;
-
-    // User opted out of fast copy (env var or set_fast_copy(false)); static per process
-    std::optional<bool> fast_copy_memory_user_disabled;
-
-    // Whether safe_memcpy initialized at startup; static per process
-    std::optional<bool> fast_copy_memory_capable;
-
-    // Sticky: fell back to syscall copy (init failure, foreign handler, etc.)
-    std::optional<bool> fast_copy_memory_syscall_fallback;
-
-    // Desired: reclaim intent surviving warmup (active is cleared)
-    std::optional<bool> fast_copy_memory_desired;
-
-    // Number of copy_memory errors accumulated since the last profile reset (i.e. since the last upload)
-    size_t copy_memory_error_count = 0;
-
-    // Interpreter list walks since the last profile reset that stopped at an id not below the previous one
-    // (a cycle or corrupted list).
-    size_t interpreter_walk_cycle_count = 0;
-
-    // Interpreters skipped since the last profile reset because they were still being initialised.
-    size_t interpreter_walk_uninitialised_count = 0;
-
-    // Interpreter list walks since the last profile reset that stopped at the interpreter limit with
-    // interpreters left in the list.
-    size_t interpreter_walk_limit_count = 0;
-
-    // Frames left out of a sample because interning the name or function failed.
-    // Increments are counted off to the side until the upload snapshot, because
-    // the skip can happen on a thread that does not hold the profile lock.
-    size_t intern_failed_count = 0;
+    std::array<size_t, counter_names.size()> counters{};
+    std::array<std::optional<size_t>, gauge_names.size()> gauges{};
+    std::array<std::optional<bool>, flag_names.size()> flags{};
 
     // Earlier profiles that failed to serialize, and so were dropped, since the last profile that
     // serialized. Reported with the next profile that serializes. reset_state() keeps it, because the
     // failed attempts it counts are not part of the profile being discarded.
     size_t serialize_failed_count = 0;
 
-    // Number of currently tracked allocations in the heap tracker
-    std::optional<size_t> heap_tracker_size;
-
-    // Samples dropped because the cap was reached (cumulative over tracker lifetime)
-    std::optional<size_t> heap_tracker_cap_drops;
-
-    // Samples dropped because building or exporting them threw, e.g. out of memory
-    // (cumulative over tracker lifetime)
-    std::optional<size_t> heap_tracker_failed_drops;
-
-    // Asyncio diagnostics used to distinguish hook, loop tracking, offset discovery, and task traversal failures.
-    std::optional<bool> asyncio_initialized;
     // Whether any sampled thread had a tracked asyncio loop during the current profile period.
+    // Stays true once set (see set_asyncio_loop_tracked).
     std::optional<bool> asyncio_loop_tracked;
-    std::optional<bool> asyncio_runtime_offsets_discovered;
-    std::optional<size_t> asyncio_interpreter_tasks_head_offset;
-    std::optional<size_t> asyncio_thread_tasks_head_offset;
 
     // Peak number of asyncio tasks seen across sampled threads in any single sampling
     // cycle during the current profile period (see set_asyncio_task_count).
     std::optional<size_t> asyncio_task_count;
 
-    // Number of greenlets currently tracked by the stack profiler
-    std::optional<size_t> greenlet_count;
-
-    // Total CPU time (in microseconds) spent by the sampler thread capturing samples
-    size_t sample_capture_cpu_time_us = 0;
-
   public:
     ProfilerStats() = default;
     ~ProfilerStats() = default;
 
-    void increment_sample_count(size_t k_sample_count = 1);
-    size_t get_sample_count() const;
+    void add(Counter counter, size_t count = 1);
+    size_t get(Counter counter) const;
 
-    void increment_sampling_event_count(size_t k_sampling_event_count = 1);
-    size_t get_sampling_event_count() const;
+    void set(Gauge gauge, size_t value);
+    std::optional<size_t> get(Gauge gauge) const;
 
-    void set_sampling_interval_us(size_t interval_us);
-    std::optional<size_t> get_sampling_interval_us() const;
-
-    void set_string_table_count(size_t count);
-    std::optional<size_t> get_string_table_count() const;
-
-    void set_fast_copy_memory_enabled(bool enabled);
-    std::optional<bool> get_fast_copy_memory_enabled() const;
-
-    void set_fast_copy_memory_user_disabled(bool disabled);
-    std::optional<bool> get_fast_copy_memory_user_disabled() const;
-
-    void set_fast_copy_memory_capable(bool capable);
-    std::optional<bool> get_fast_copy_memory_capable() const;
-
-    void set_fast_copy_memory_syscall_fallback(bool fallback);
-    std::optional<bool> get_fast_copy_memory_syscall_fallback() const;
-
-    void set_fast_copy_memory_desired(bool desired);
-    std::optional<bool> get_fast_copy_memory_desired() const;
+    void set(Flag flag, bool value);
+    std::optional<bool> get(Flag flag) const;
 
     // fast_copy_memory_* are process-static; carry them across ProfilerStats swaps.
     void copy_fast_copy_metadata_from(const ProfilerStats& other);
 
-    void add_copy_memory_error_count(size_t count);
-    size_t get_copy_memory_error_count() const;
-
-    void add_interpreter_walk_cycle_count(size_t count);
-    size_t get_interpreter_walk_cycle_count() const;
-
-    void add_interpreter_walk_uninitialised_count(size_t count);
-    size_t get_interpreter_walk_uninitialised_count() const;
-
-    void add_interpreter_walk_limit_count(size_t count);
-    size_t get_interpreter_walk_limit_count() const;
-
     // One skipped frame. Safe to call from any thread.
     static void incr_intern_failed_count();
-    size_t get_intern_failed_count() const;
 
-    // Move skips counted since the last snapshot onto this object.
+    // Move skips counted since the last snapshot onto Counter::intern_failed_count.
     void add_pending_intern_failed_count();
 
     void add_serialize_failed_count(size_t count);
@@ -153,33 +186,10 @@ class ProfilerStats
     // For a process that must not report the failures of another one (the child after a fork).
     void clear_serialize_failed_count();
 
-    void set_heap_tracker_size(size_t count);
-    std::optional<size_t> get_heap_tracker_size() const;
-
-    void set_heap_tracker_cap_drops(size_t count);
-    std::optional<size_t> get_heap_tracker_cap_drops() const;
-
-    void set_heap_tracker_failed_drops(size_t count);
-    std::optional<size_t> get_heap_tracker_failed_drops() const;
-
-    void set_asyncio_initialized(bool initialized);
     void set_asyncio_loop_tracked(bool tracked);
-    void set_asyncio_runtime_offsets_discovered(bool discovered);
-
-    void set_asyncio_interpreter_tasks_head_offset(size_t offset);
-    std::optional<size_t> get_asyncio_interpreter_tasks_head_offset() const;
-
-    void set_asyncio_thread_tasks_head_offset(size_t offset);
-    std::optional<size_t> get_asyncio_thread_tasks_head_offset() const;
 
     void set_asyncio_task_count(size_t count);
     std::optional<size_t> get_asyncio_task_count() const;
-
-    void set_greenlet_count(size_t count);
-    std::optional<size_t> get_greenlet_count() const;
-
-    void add_sample_capture_cpu_time_us(size_t cpu_time_us);
-    size_t get_sample_capture_cpu_time_us() const;
 
     // Returns a JSON string containing relevant Profiler Stats to be included
     // in the libdatadog payload.
