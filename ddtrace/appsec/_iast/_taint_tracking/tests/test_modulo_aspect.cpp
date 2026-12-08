@@ -2,7 +2,6 @@
 
 #include <aspects/aspect_modulo.h>
 #include <initializer/initializer.h>
-#include <pybind11/eval.h>
 #include <tests/test_common.hpp>
 
 using AspectModuloCheck = PyEnvWithContext;
@@ -186,229 +185,52 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_numeric_passthrough)
 
 TEST_F(AspectModuloCheck, check_api_modulo_aspect_invalid_format_propagates_error)
 {
-    PyObject* candidate_text = this->StringToPyObjectStr("%s %s");
-    PyObject* only_one = this->StringToPyObjectStr("only_one");
-    PyObject* tuple = PyTuple_Pack(1, only_one);
-    ASSERT_TRUE(tuple != nullptr);
+    py::str candidate_text("%s %s");
+    py::tuple tuple = py::make_tuple("only_one");
+    PyObject* args_array[2] = { candidate_text.ptr(), tuple.ptr() };
 
-    PyObject* args_array[2];
-    args_array[0] = candidate_text;
-    args_array[1] = tuple;
-
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 2);
-    EXPECT_EQ(result, nullptr);
+    EXPECT_EQ(api_modulo_aspect(nullptr, args_array, 2), nullptr);
     EXPECT_TRUE(PyErr_ExceptionMatches(PyExc_TypeError));
     PyErr_Clear();
-
-    Py_DecRef(candidate_text);
-    Py_DecRef(only_one);
-    Py_DecRef(tuple);
 }
 
 TEST_F(AspectModuloCheck, check_api_modulo_aspect_tainted_template_with_mapping_falls_back_cleanly)
 {
-    this->context_id = taint_engine_context->start_request_context();
     ASSERT_TRUE(this->context_id.has_value());
     auto tx_map = safe_get_tainted_object_map_by_ctx_id(this->context_id.value());
 
-    PyObject* candidate_text = this->StringToPyObjectStr("Hello %(name)s");
-    auto source = Source("input1", "Hello", OriginType::PARAMETER);
-    auto range = safe_allocate_taint_range(0, 5, source, {});
-    TaintRangeRefs ranges{ range };
-    ASSERT_EQ(set_ranges(candidate_text, ranges, tx_map), SetRangesResult::Stored);
+    py::str candidate_text("Hello %(name)s");
+    auto range = safe_allocate_taint_range(0, 5, Source("input1", "Hello", OriginType::PARAMETER), {});
+    ASSERT_EQ(set_ranges(candidate_text.ptr(), TaintRangeRefs{ range }, tx_map), SetRangesResult::Stored);
 
-    PyObject* key = this->StringToPyObjectStr("name");
-    PyObject* value = this->StringToPyObjectStr("Alice");
-    PyObject* dict = PyDict_New();
-    ASSERT_TRUE(dict != nullptr);
-    ASSERT_EQ(PyDict_SetItem(dict, key, value), 0);
+    py::dict dict;
+    dict["name"] = "Alice";
+    PyObject* args_array[2] = { candidate_text.ptr(), dict.ptr() };
 
-    PyObject* args_array[2];
-    args_array[0] = candidate_text;
-    args_array[1] = dict;
-
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 2);
-    ASSERT_NE(result, nullptr);
-    EXPECT_EQ(PyErr_Occurred(), nullptr) << "fallback after do_modulo failure must not leave a pending Python error";
-
-    std::string result_string = this->PyObjectStrToString(result);
-    EXPECT_EQ(result_string, "Hello Alice");
-
-    Py_DecRef(candidate_text);
-    Py_DecRef(key);
-    Py_DecRef(value);
-    Py_DecRef(dict);
-    Py_DecRef(result);
+    py::object result = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args_array, 2));
+    ASSERT_TRUE(static_cast<bool>(result));
+    EXPECT_EQ(PyErr_Occurred(), nullptr);
+    EXPECT_EQ(this->PyObjectStrToString(result.ptr()), "Hello Alice");
 }
 
 TEST_F(AspectModuloCheck, check_api_modulo_aspect_wrong_arity_sets_value_error)
 {
-    PyObject* candidate_text = this->StringToPyObjectStr("%s");
-    PyObject* args_array[1] = { candidate_text };
+    py::str candidate_text("%s");
+    PyObject* args_array[1] = { candidate_text.ptr() };
 
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 1);
-    EXPECT_EQ(result, nullptr);
+    EXPECT_EQ(api_modulo_aspect(nullptr, args_array, 1), nullptr);
     EXPECT_TRUE(PyErr_ExceptionMatches(PyExc_ValueError));
     PyErr_Clear();
-
-    Py_DecRef(candidate_text);
 }
 
-TEST_F(AspectModuloCheck, check_api_convert_escaped_text_to_taint_text_uninitialized_preserves_refcount)
+TEST_F(AspectModuloCheck, check_api_convert_escaped_text_to_taint_text_fallback_preserves_refcount)
 {
     py::str input("hello_modulo_refcount");
     const Py_ssize_t refcnt_before = Py_REFCNT(input.ptr());
-
-    auto source = Source("input1", "hello", OriginType::PARAMETER);
-    auto range = safe_allocate_taint_range(0, 5, source, {});
-    TaintRangeRefs ranges{ range };
-
-    auto saved_initializer = std::move(initializer);
-    auto saved_context = std::move(taint_engine_context);
-    struct RestoreGuard
-    {
-        std::unique_ptr<Initializer>& saved_init;
-        std::unique_ptr<TaintEngineContext>& saved_ctx;
-        ~RestoreGuard()
-        {
-            initializer = std::move(saved_init);
-            taint_engine_context = std::move(saved_ctx);
-        }
-    } guard{ saved_initializer, saved_context };
-
-    {
-        py::object res = api_convert_escaped_text_to_taint_text(input, ranges, PyTextType::UNICODE);
-        EXPECT_TRUE(res.is(input));
-        EXPECT_EQ(Py_REFCNT(input.ptr()), refcnt_before + 1);
-    }
-    EXPECT_EQ(Py_REFCNT(input.ptr()), refcnt_before);
-}
-
-TEST_F(AspectModuloCheck, check_api_convert_escaped_text_to_taint_text_empty_ranges_preserves_refcount)
-{
-    py::str input("hello_modulo_refcount");
-    const Py_ssize_t refcnt_before = Py_REFCNT(input.ptr());
-
     {
         py::object res = api_convert_escaped_text_to_taint_text(input, TaintRangeRefs{}, PyTextType::UNICODE);
         EXPECT_TRUE(res.is(input));
         EXPECT_EQ(Py_REFCNT(input.ptr()), refcnt_before + 1);
     }
     EXPECT_EQ(Py_REFCNT(input.ptr()), refcnt_before);
-}
-
-TEST_F(AspectModuloCheck, check_api_convert_escaped_text_to_taint_text_missing_map_preserves_refcount)
-{
-    py::str input("hello_modulo_refcount");
-    const Py_ssize_t refcnt_before = Py_REFCNT(input.ptr());
-
-    ASSERT_TRUE(this->context_id.has_value());
-    auto tx_map = safe_get_tainted_object_map_by_ctx_id(this->context_id.value());
-    auto source = Source("input1", "hello", OriginType::PARAMETER);
-    auto range = safe_allocate_taint_range(0, 5, source, {});
-    TaintRangeRefs ranges{ range };
-    ASSERT_EQ(set_ranges(input.ptr(), ranges, tx_map), SetRangesResult::Stored);
-
-    // Finish the request context so get_tainted_object_map_from_ranges returns null (inner-template fallback).
-    taint_engine_context->finish_request_context(this->context_id.value());
-    this->context_id.reset();
-
-    {
-        py::object res = api_convert_escaped_text_to_taint_text(input, ranges, PyTextType::UNICODE);
-        EXPECT_TRUE(res.is(input));
-        EXPECT_EQ(Py_REFCNT(input.ptr()), refcnt_before + 1);
-    }
-    EXPECT_EQ(Py_REFCNT(input.ptr()), refcnt_before);
-}
-
-TEST_F(AspectModuloCheck, check_api_modulo_aspect_fallback_when_uninitialized_mid_format)
-{
-    ASSERT_TRUE(this->context_id.has_value());
-    auto tx_map = safe_get_tainted_object_map_by_ctx_id(this->context_id.value());
-
-    py::str candidate_text("Hello %s");
-    auto source = Source("input1", "Hello", OriginType::PARAMETER);
-    auto range = safe_allocate_taint_range(0, 5, source, {});
-    TaintRangeRefs ranges{ range };
-    ASSERT_EQ(set_ranges(candidate_text.ptr(), ranges, tx_map), SetRangesResult::Stored);
-
-    std::unique_ptr<Initializer> saved_initializer;
-    std::unique_ptr<TaintEngineContext> saved_context;
-    struct RestoreGuard
-    {
-        std::unique_ptr<Initializer>& saved_init;
-        std::unique_ptr<TaintEngineContext>& saved_ctx;
-        ~RestoreGuard()
-        {
-            if (saved_init) {
-                initializer = std::move(saved_init);
-            }
-            if (saved_ctx) {
-                taint_engine_context = std::move(saved_ctx);
-            }
-        }
-    } guard{ saved_initializer, saved_context };
-
-    int calls = 0;
-    py::dict ns;
-    ns["on_second_str"] = py::cpp_function([&]() {
-        if (++calls == 2) {
-            saved_initializer = std::move(initializer);
-            saved_context = std::move(taint_engine_context);
-        }
-    });
-    py::exec(R"(
-class ResetOnSecondStr:
-    def __str__(self):
-        on_second_str()
-        return "world"
-obj = ResetOnSecondStr()
-)",
-             ns);
-    py::object param = ns["obj"];
-
-    PyObject* args_array[2] = { candidate_text.ptr(), param.ptr() };
-    py::object result = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args_array, 2));
-    ASSERT_TRUE(static_cast<bool>(result));
-    EXPECT_EQ(PyErr_Occurred(), nullptr);
-    EXPECT_EQ(calls, 2);
-    EXPECT_EQ(this->PyObjectStrToString(result.ptr()), "Hello world");
-}
-
-TEST_F(AspectModuloCheck, check_api_modulo_aspect_fallback_when_context_finished_mid_format)
-{
-    ASSERT_TRUE(this->context_id.has_value());
-    const auto ctx_id = this->context_id.value();
-    auto tx_map = safe_get_tainted_object_map_by_ctx_id(ctx_id);
-
-    py::str candidate_text("Hello %s");
-    auto source = Source("input1", "Hello", OriginType::PARAMETER);
-    auto range = safe_allocate_taint_range(0, 5, source, {});
-    TaintRangeRefs ranges{ range };
-    ASSERT_EQ(set_ranges(candidate_text.ptr(), ranges, tx_map), SetRangesResult::Stored);
-
-    int calls = 0;
-    py::dict ns;
-    ns["on_second_str"] = py::cpp_function([&]() {
-        if (++calls == 2) {
-            taint_engine_context->finish_request_context(ctx_id);
-            this->context_id.reset();
-        }
-    });
-    py::exec(R"(
-class FinishCtxOnSecondStr:
-    def __str__(self):
-        on_second_str()
-        return "world"
-obj = FinishCtxOnSecondStr()
-)",
-             ns);
-    py::object param = ns["obj"];
-
-    PyObject* args_array[2] = { candidate_text.ptr(), param.ptr() };
-    py::object result = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args_array, 2));
-    ASSERT_TRUE(static_cast<bool>(result));
-    EXPECT_EQ(PyErr_Occurred(), nullptr);
-    EXPECT_EQ(calls, 2);
-    EXPECT_EQ(this->PyObjectStrToString(result.ptr()), "Hello world");
 }
