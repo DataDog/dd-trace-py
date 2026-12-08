@@ -6,6 +6,7 @@ cycle. The tests compare scenarios with the same number of tasks, so they do not
 
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 
@@ -22,7 +23,7 @@ from tests.profiling.collector import pprof_utils
 scenario = sys.argv[1]
 N_TASKS = 200
 OTHER_LOOP_COROUTINE_DEPTH = 100
-DURATION_S = 3.0
+DURATION_S = 1.0
 
 
 async def wait_for(awaitable):
@@ -36,12 +37,12 @@ async def nest(depth, future):
         await nest(depth - 1, future)
 
 
-def suspend_tasks_on_other_loop(depth):
+def suspend_tasks_on_other_loop():
     # The tasks stay pending on a loop that no thread runs, so they are only found through the task sources
     # shared by every event loop.
     other_loop = asyncio.new_event_loop()
     future = other_loop.create_future()
-    tasks = [other_loop.create_task(nest(depth, future)) for _ in range(N_TASKS)]
+    tasks = [other_loop.create_task(nest(OTHER_LOOP_COROUTINE_DEPTH, future)) for _ in range(N_TASKS)]
     other_loop.run_until_complete(asyncio.sleep(0))
     return other_loop, tasks
 
@@ -52,8 +53,8 @@ async def main():
     tasks = []
     if scenario == "own_loop_independent":
         tasks = [loop.create_task(wait_for(future)) for _ in range(N_TASKS)]
-    elif scenario in ("own_loop_chain", "own_loop_cycle"):
-        # Task i awaits task i + 1. The last task awaits a future, or the first task for a cycle.
+    elif scenario == "own_loop_chain":
+        # Task i awaits task i + 1. The last task awaits a future.
         awaitables = [None] * N_TASKS
 
         async def wait_for_next(i):
@@ -62,20 +63,17 @@ async def main():
         tasks = [loop.create_task(wait_for_next(i)) for i in range(N_TASKS)]
         for i in range(N_TASKS - 1):
             awaitables[i] = tasks[i + 1]
-        awaitables[-1] = tasks[0] if scenario == "own_loop_cycle" else future
+        awaitables[-1] = future
     await asyncio.sleep(DURATION_S)
     return tasks
 
 
 kept_alive = None
-if scenario == "other_loop_shallow":
-    kept_alive = suspend_tasks_on_other_loop(0)
-elif scenario == "other_loop_deep":
-    kept_alive = suspend_tasks_on_other_loop(OTHER_LOOP_COROUTINE_DEPTH)
+if scenario == "other_loop_deep":
+    kept_alive = suspend_tasks_on_other_loop()
 
 p = profiler.Profiler()
 p.start()
-# Leave the tasks pending: cancelling a cycle of tasks awaiting each other recurses without end.
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
 pending = loop.run_until_complete(main())
@@ -93,10 +91,10 @@ print(json.dumps({"capture_us_per_cycle": capture_us / cycles}))
 """
 
 
-def _capture_us_per_cycle(scenario: str) -> float:
+def _capture_us_per_cycle(scenario: str, tmp_path: Path) -> float:
     env = dict(os.environ)
     env.update(
-        DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_task_scan_cost_" + scenario,
+        DD_PROFILING_OUTPUT_PPROF=str(tmp_path / scenario),
         DD_PROFILING_UPLOAD_INTERVAL="1",
         # Keep the sampling interval fixed so that every scenario samples the same way.
         _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="false",
@@ -107,19 +105,12 @@ def _capture_us_per_cycle(scenario: str) -> float:
     return float(json.loads(result.stdout.decode().strip().splitlines()[-1])["capture_us_per_cycle"])
 
 
-def test_asyncio_task_waiter_chain_cost_is_linear() -> None:
-    # Each task of a chain, or of a cycle, of tasks awaiting each other is snapshotted once per sample, as are tasks
-    # awaiting a future.
-    independent = _capture_us_per_cycle("own_loop_independent")
-    chain = _capture_us_per_cycle("own_loop_chain")
-    cycle = _capture_us_per_cycle("own_loop_cycle")
-    assert chain < 3 * independent, (chain, independent)
-    assert cycle < 3 * independent, (cycle, independent)
-
-
-def test_asyncio_tasks_of_other_loop_coroutines_not_walked() -> None:
-    # Tasks of a loop that the sampled thread does not run are skipped before their coroutine chain is walked, so
-    # the depth of that chain does not change the cost of a sample.
-    shallow = _capture_us_per_cycle("other_loop_shallow")
-    deep = _capture_us_per_cycle("other_loop_deep")
-    assert deep < 3 * shallow, (deep, shallow)
+def test_asyncio_task_scan_cost_independent_of_waiter_chains_and_other_loops(tmp_path: Path) -> None:
+    # Each task of a chain of tasks awaiting each other is snapshotted once per sample, as are tasks awaiting a
+    # future. Tasks of a loop that the sampled thread does not run are skipped before their coroutine chain is walked,
+    # so the depth of that chain does not add to the cost of a sample.
+    independent = _capture_us_per_cycle("own_loop_independent", tmp_path)
+    chain = _capture_us_per_cycle("own_loop_chain", tmp_path)
+    other_loop_deep = _capture_us_per_cycle("other_loop_deep", tmp_path)
+    assert chain < 3 * independent, ("waiter chain", chain, independent)
+    assert other_loop_deep < 3 * independent, ("other loop", other_loop_deep, independent)

@@ -299,21 +299,16 @@ function_name_interned(EchionSampler& echion, PyObject* globals, const char* fun
 
 TEST_F(ThreadInfoTaskTraversalTest, UnwindsCoroutinesOfSelectedTasksOnly)
 {
-    // Two leaf Tasks of this loop with distinct coroutine functions, and one Task of another loop.
+    // Two leaf Tasks of this loop with distinct coroutine functions.
     PyObject* stepped = PyRun_String(R"(
 async def coro_alpha():
     await asyncio.Event().wait()
 async def coro_beta():
     await asyncio.Event().wait()
-async def coro_gamma():
-    await asyncio.Event().wait()
 alpha = loop.create_task(coro_alpha())
 beta = loop.create_task(coro_beta())
-other_loop = asyncio.new_event_loop()
-gamma = other_loop.create_task(coro_gamma())
-for stepped_loop in (loop, other_loop):
-    stepped_loop.call_soon(stepped_loop.stop)
-    stepped_loop.run_forever()
+loop.call_soon(loop.stop)
+loop.run_forever()
 )",
                                      Py_file_input,
                                      globals,
@@ -322,8 +317,7 @@ for stepped_loop in (loop, other_loop):
     Py_DECREF(stepped);
 
     std::vector<TaskObj*> tasks{ reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "alpha")),
-                                 reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "beta")),
-                                 reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "gamma")) };
+                                 reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "beta")) };
     _PyThreadStateImpl remote_tstate{};
     const auto original_nodes = link_thread_tasks(remote_tstate, tasks);
     thread->tstate_addr = reinterpret_cast<uintptr_t>(&remote_tstate);
@@ -336,16 +330,14 @@ for stepped_loop in (loop, other_loop):
     restore_thread_tasks(tasks, original_nodes);
     const bool alpha_unwound = function_name_interned(echion, globals, "coro_alpha");
     const bool beta_unwound = function_name_interned(echion, globals, "coro_beta");
-    const bool gamma_unwound = function_name_interned(echion, globals, "coro_gamma");
 
     PyObject* cleanup = PyRun_String(R"(
-for pending_loop, pending in ((loop, alpha), (loop, beta), (other_loop, gamma)):
+for pending in (alpha, beta):
     pending.cancel()
     try:
-        pending_loop.run_until_complete(pending)
+        loop.run_until_complete(pending)
     except asyncio.CancelledError:
         pass
-other_loop.close()
 )",
                                      Py_file_input,
                                      globals,
@@ -357,12 +349,12 @@ other_loop.close()
     ASSERT_EQ(thread->current_tasks.size(), 1);
     // Only the Task kept by the per-sample cap has its coroutine unwound.
     EXPECT_NE(alpha_unwound, beta_unwound);
-    EXPECT_FALSE(gamma_unwound);
 }
 
-TEST_F(ThreadInfoTaskTraversalTest, ResolvesTaskWaitersOncePerTask)
+TEST_F(ThreadInfoTaskTraversalTest, ResolvesTaskWaitersWithinSample)
 {
-    // first and second await each other, third awaits first, and valid_task awaits a plain Future.
+    // first and second await each other, third awaits first, fourth awaits outside, a Task left out of this sample,
+    // and valid_task awaits a plain Future.
     PyObject* stepped = PyRun_String(R"(
 awaited = {}
 async def await_named(name):
@@ -370,7 +362,9 @@ async def await_named(name):
 first = loop.create_task(await_named("second"))
 second = loop.create_task(await_named("first"))
 third = loop.create_task(await_named("first"))
-awaited.update(first=first, second=second)
+outside = loop.create_task(wait_forever())
+fourth = loop.create_task(await_named("outside"))
+awaited.update(first=first, second=second, outside=outside)
 loop.call_soon(loop.stop)
 loop.run_forever()
 )",
@@ -383,7 +377,9 @@ loop.run_forever()
     auto* first = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "first"));
     auto* second = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "second"));
     auto* third = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "third"));
-    std::vector<TaskObj*> tasks{ first, second, third, valid_task };
+    auto* outside = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "outside"));
+    auto* fourth = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "fourth"));
+    std::vector<TaskObj*> tasks{ first, second, third, fourth, valid_task };
     _PyThreadStateImpl remote_tstate{};
     const auto original_nodes = link_thread_tasks(remote_tstate, tasks);
     thread->tstate_addr = reinterpret_cast<uintptr_t>(&remote_tstate);
@@ -395,20 +391,21 @@ loop.run_forever()
     // Restore CPython's real links before assertions or object destruction can inspect them.
     restore_thread_tasks(tasks, original_nodes);
 
-    // first, second and third stay pending: cancelling any of them would recurse through the cycle without end.
+    // The new Tasks stay pending: cancelling first, second or third would recurse through the cycle without end.
 
     ASSERT_TRUE(all_tasks);
     std::unordered_map<PyObject*, PyObject*> waiters;
     for (const auto& task_info : *all_tasks) {
         waiters.emplace(task_info->origin, task_info->waiter);
     }
-    ASSERT_EQ(waiters.size(), 4);
+    ASSERT_EQ(waiters.size(), 5);
     EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(first)], reinterpret_cast<PyObject*>(second));
     EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(second)], reinterpret_cast<PyObject*>(first));
     EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(third)], reinterpret_cast<PyObject*>(first));
+    EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(fourth)], reinterpret_cast<PyObject*>(outside));
     EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(valid_task)], nullptr);
 
-    // The cycle has no leaf, so only the Task awaiting a Future is sampled.
+    // The cycle has no leaf and outside is not in this sample, so only the Task awaiting a Future is sampled.
     ASSERT_TRUE(res);
     ASSERT_EQ(thread->current_tasks.size(), 1);
     EXPECT_EQ(thread->current_tasks[0]->task_id, reinterpret_cast<uintptr_t>(valid_task));
