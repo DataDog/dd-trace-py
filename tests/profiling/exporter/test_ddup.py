@@ -179,6 +179,87 @@ def test_process_tags_propagated() -> None:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_serialize_failures_are_counted_in_next_profile() -> None:
+    import base64
+    import json
+    import os
+    import tempfile
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from tests.profiling.collector import pprof_utils
+
+    def push_samples(count: int, frame_name_bytes: int) -> None:
+        for _ in range(count):
+            handle = ddup.SampleHandle()
+            handle.push_walltime(1, 1)
+            handle.push_frame(base64.b64encode(os.urandom(frame_name_bytes)).decode(), "f.py", 0, 1)
+            handle.flush_sample()
+
+    prefix = os.path.join(tempfile.mkdtemp(), "profile")
+    ddup.config(service="test", output_filename=prefix)
+    ddup.start()
+    for _ in range(2):
+        # Random frame names do not compress: about 20 MiB of them exceeds libdatadog's 16 MiB limit on
+        # the encoded profile, so serializing fails.
+        push_samples(20, 1024 * 1024)
+        ddup.upload()
+    for _ in range(2):
+        push_samples(1, 16)
+        ddup.upload()
+
+    counts = []
+    for path in pprof_utils.get_internal_metadata_files(prefix + "." + str(os.getpid())):
+        with open(path) as f:
+            counts.append(json.load(f)["serialize_failed_count"])
+    assert counts == [2, 0]
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_serialize_failures_are_not_counted_in_forked_child() -> None:
+    import base64
+    import json
+    import os
+    import tempfile
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from tests.profiling.collector import pprof_utils
+
+    def push_samples(count: int, frame_name_bytes: int) -> None:
+        for _ in range(count):
+            handle = ddup.SampleHandle()
+            handle.push_walltime(1, 1)
+            handle.push_frame(base64.b64encode(os.urandom(frame_name_bytes)).decode(), "f.py", 0, 1)
+            handle.flush_sample()
+
+    def serialize_failed_counts(pid: int) -> list[int]:
+        counts = []
+        for path in pprof_utils.get_internal_metadata_files(prefix + "." + str(pid)):
+            with open(path) as f:
+                counts.append(json.load(f)["serialize_failed_count"])
+        return counts
+
+    prefix = os.path.join(tempfile.mkdtemp(), "profile")
+    ddup.config(service="test", output_filename=prefix)
+    ddup.start()
+    push_samples(20, 1024 * 1024)  # too large to serialize, see test_serialize_failures_are_counted_in_next_profile
+    ddup.upload()
+
+    pid = os.fork()
+    if pid == 0:
+        push_samples(1, 16)
+        ddup.upload()
+        os._exit(0 if serialize_failed_counts(os.getpid()) == [0] else 1)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, serialize_failed_counts(pid)
+
+    push_samples(1, 16)
+    ddup.upload()
+    assert serialize_failed_counts(os.getpid()) == [1]
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
 def test_push_span_without_span_id() -> None:
     """
     Test that push_span handles span objects without span_id attribute gracefully.
