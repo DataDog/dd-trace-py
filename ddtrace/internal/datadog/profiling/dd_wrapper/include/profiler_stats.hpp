@@ -123,7 +123,8 @@ class ProfilerStats
         interpreter_walk_uninitialised_count,
         // CPU time (in microseconds) spent by the sampler thread capturing samples
         sample_capture_cpu_time_us,
-        // Samples collected (one per thread)
+        // Threads sampled successfully, summed over sampling cycles. A thread counts once per cycle even
+        // when it pushes one sample per asyncio task or greenlet.
         sample_count,
         // Sampling events (one per collection cycle)
         sampling_event_count,
@@ -163,9 +164,8 @@ class ProfilerStats
         greenlet_count,
         // Heap samples dropped because the cap was reached (cumulative over tracker lifetime)
         heap_tracker_cap_drops,
-        // Allocations currently tracked by the heap tracker (JSON key "heap_tracker_count", which it
-        // sorts by)
-        heap_tracker_size,
+        // Allocations currently tracked by the heap tracker
+        heap_tracker_count,
         // Heap samples dropped because building or exporting them threw, e.g. out of memory
         // (cumulative over tracker lifetime)
         heap_tracker_failed_drops,
@@ -185,7 +185,7 @@ class ProfilerStats
       { Gauge::asyncio_thread_tasks_head_offset, "asyncio_thread_tasks_head_offset" },
       { Gauge::greenlet_count, "greenlet_count" },
       { Gauge::heap_tracker_cap_drops, "heap_tracker_cap_drops" },
-      { Gauge::heap_tracker_size, "heap_tracker_count" },
+      { Gauge::heap_tracker_count, "heap_tracker_count" },
       { Gauge::heap_tracker_failed_drops, "heap_tracker_failed_drops" },
       { Gauge::sampling_interval_us, "sampling_interval_us" },
       { Gauge::string_table_count, "string_table_count" },

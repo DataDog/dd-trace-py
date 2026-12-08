@@ -223,7 +223,7 @@ TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
     stats.set(Gauge::asyncio_thread_tasks_head_offset, 106);
     stats.set(Gauge::greenlet_count, 107);
     stats.set(Gauge::heap_tracker_cap_drops, 103);
-    stats.set(Gauge::heap_tracker_size, 102);
+    stats.set(Gauge::heap_tracker_count, 102);
     stats.set(Gauge::heap_tracker_failed_drops, 104);
     stats.set(Gauge::sampling_interval_us, 100);
     stats.set(Gauge::string_table_count, 101);
