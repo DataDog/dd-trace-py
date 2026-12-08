@@ -35,40 +35,38 @@ do_modulo(PyObject* text, PyObject* insert_tuple_or_obj)
 PyObject*
 api_modulo_aspect(PyObject* self, PyObject* const* args, const Py_ssize_t nargs)
 {
-    if (nargs != 3) {
+    if (nargs != 2) {
         py::set_error(PyExc_ValueError, MSG_ERROR_N_PARAMS);
         return nullptr;
     }
     PyObject* candidate_text = args[0];
     PyObject* candidate_tuple = args[1];
-    PyObject* candidate_result = args[2]; // borrowed from caller
 
-    // Helper: return the precomputed result safely (INCREF because it's a borrowed ref)
-    auto return_candidate_result = [&]() -> PyObject* {
-        if (candidate_result == nullptr) {
-            // propagate error if any
-            return nullptr;
+    PyObject* result_o = PyNumber_Remainder(candidate_text, candidate_tuple);
+    if (result_o == nullptr) {
+        return nullptr;
+    }
+
+    CHECK_IAST_INITIALIZED_OR_RETURN(result_o);
+
+    TRY_CATCH_ASPECT("modulo_aspect", return result_o, , {
+        if (result_o == Py_None) {
+            return result_o;
         }
-        Py_INCREF(candidate_result);
-        return candidate_result;
-    };
-
-    CHECK_IAST_INITIALIZED_OR_RETURN(return_candidate_result());
-
-    TRY_CATCH_ASPECT("modulo_aspect", return return_candidate_result(), , {
-        const auto tx_map = safe_get_tainted_object_map_from_list_of_pyobjects({ candidate_text, candidate_tuple });
-        if (!tx_map || tx_map->empty()) {
-            return return_candidate_result();
-        }
-
-        const auto py_candidate_text = py::reinterpret_borrow<py::object>(candidate_text);
-        auto py_candidate_tuple = py::reinterpret_borrow<py::object>(candidate_tuple);
 
         const auto py_str_type = get_pytext_type(candidate_text);
         if (py_str_type == PyTextType::OTHER) {
             // Not a text formatting case; use the already computed result
-            return return_candidate_result();
+            return result_o;
         }
+
+        const auto tx_map = safe_get_tainted_object_map_from_list_of_pyobjects({ candidate_text, candidate_tuple });
+        if (!tx_map || tx_map->empty()) {
+            return result_o;
+        }
+
+        const auto py_candidate_text = py::reinterpret_borrow<py::object>(candidate_text);
+        auto py_candidate_tuple = py::reinterpret_borrow<py::object>(candidate_tuple);
 
         const py::tuple parameters =
           py::isinstance<py::tuple>(py_candidate_tuple) ? py_candidate_tuple : py::make_tuple(py_candidate_tuple);
@@ -76,7 +74,7 @@ api_modulo_aspect(PyObject* self, PyObject* const* args, const Py_ssize_t nargs)
         auto [ranges_orig, candidate_text_ranges] = are_all_text_all_ranges(candidate_text, parameters, tx_map);
 
         if (ranges_orig.empty()) {
-            return return_candidate_result();
+            return result_o;
         }
 
         auto std_candidate_text = py_candidate_text.cast<string>();
@@ -95,16 +93,40 @@ api_modulo_aspect(PyObject* self, PyObject* const* args, const Py_ssize_t nargs)
         }
         py::tuple formatted_parameters(list_formatted_parameters);
 
-        py::object applied_params = py::reinterpret_steal<py::object>(
-          do_modulo(StringToPyObject(fmttext, py_str_type).ptr(), formatted_parameters.ptr()));
+        py::object formatted_text_obj = StringToPyObject(fmttext, py_str_type);
+        py::object applied_params =
+          py::reinterpret_steal<py::object>(do_modulo(formatted_text_obj.ptr(), formatted_parameters.ptr()));
         if (!applied_params) {
-            return return_candidate_result();
+            if (PyErr_Occurred()) {
+                iast_taint_log_error("modulo_aspect. " + take_pyerr_as_string());
+            }
+            return result_o;
+        }
+
+        if (!is_text(applied_params.ptr())) {
+            return result_o;
         }
 
         auto res_pyobject = api_convert_escaped_text_to_taint_text(applied_params.ptr(), ranges_orig, py_str_type);
         if (res_pyobject == nullptr) {
-            return return_candidate_result();
+            if (PyErr_Occurred()) {
+                iast_taint_log_error("modulo_aspect. " + take_pyerr_as_string());
+            }
+            return result_o;
         }
+        if (res_pyobject == applied_params.ptr()) {
+            if (PyErr_Occurred()) {
+                iast_taint_log_error("modulo_aspect. " + take_pyerr_as_string());
+            }
+            Py_DECREF(res_pyobject);
+            return result_o;
+        }
+        if (PyErr_Occurred()) {
+            iast_taint_log_error("modulo_aspect. " + take_pyerr_as_string());
+            Py_DECREF(res_pyobject);
+            return result_o;
+        }
+        Py_DECREF(result_o);
         return res_pyobject;
     });
 }
