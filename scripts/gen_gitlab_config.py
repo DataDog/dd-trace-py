@@ -710,6 +710,11 @@ def gen_pre_checks() -> None:
         paths={"ddtrace/*", "scripts/check_constant_log_message.py", "scripts/lint"},
     )
     check(
+        name="Check regex linearity",
+        command="scripts/lint regex-linearity",
+        paths={"ddtrace/*", "scripts/check_regex_linearity.py", "scripts/lint"},
+    )
+    check(
         name="Check profiling native coverage",
         command="scripts/lint profiling-native-check",
         paths={
