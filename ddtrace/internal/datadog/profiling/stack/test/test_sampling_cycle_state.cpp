@@ -14,9 +14,6 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#include <sys/mman.h>
-#include <unistd.h>
-
 namespace {
 
 constexpr char STACK_CAPTURE_CONTEXT[] = "StackCaptureContext";
@@ -135,21 +132,33 @@ TEST(SamplingCycleState, UnwindReplacesTaskAndGreenletStacksFromPriorCycle)
     EXPECT_TRUE(thread.current_greenlets.empty());
 }
 
-TEST(SamplingCycleState, WellFormedInterpreterListLeavesWalkStatsAtZero)
+TEST(SamplingCycleState, InterpreterLimitCountsOnlyWhenInterpretersRemain)
 {
     _set_pid(getpid());
     _PyRuntimeState runtime{};
-    PyInterpreterState newer{};
-    PyInterpreterState main_interpreter{};
-    newer.id = 1;
-    newer.next = &main_interpreter;
-    runtime.interpreters.head = &newer;
-
+    std::vector<PyInterpreterState> nodes(257);
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        // The head is the newest interpreter, so ids decrease along the list to the main interpreter's 0.
+        nodes[i].id = static_cast<int64_t>(nodes.size() - 1 - i);
+        nodes[i].next = i + 1 < nodes.size() ? &nodes[i + 1] : nullptr;
+    }
     std::vector<PyInterpreterState*> visited;
+    auto visit = [&](InterpreterInfo& info) { visited.push_back(info.interp); };
+
+    // Exactly as many interpreters as the limit: the walk reaches the end of the list.
+    runtime.interpreters.head = &nodes[1];
     InterpreterWalkStats stats;
-    EXPECT_TRUE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }, stats));
-    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &newer, &main_interpreter }));
+    EXPECT_TRUE(for_each_interp(&runtime, visit, stats));
+    EXPECT_EQ(visited.size(), 256u);
     EXPECT_EQ(walk_counts(stats), (WalkCounts{ 0, 0, 0 }));
+
+    // One interpreter more: the walk stops at the limit and counts it, but the captured interpreters stay valid.
+    visited.clear();
+    stats = {};
+    runtime.interpreters.head = &nodes[0];
+    EXPECT_TRUE(for_each_interp(&runtime, visit, stats));
+    EXPECT_EQ(visited.size(), 256u);
+    EXPECT_EQ(walk_counts(stats), (WalkCounts{ 0, 0, 1 }));
 }
 
 TEST(SamplingCycleState, InterpreterCycleStopsAtFirstRepeatedInterpreter)
@@ -334,10 +343,9 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
     EchionSampler echion(2);
     constexpr Frame::Key key = 42;
     std::vector<InterpreterInfo> captured;
-    InterpreterWalkStats walk_stats;
     auto capture = [&]() {
         captured.clear();
-        walk_stats = {};
+        InterpreterWalkStats walk_stats;
         bool success = for_each_interp(&runtime, [&](InterpreterInfo& info) { captured.push_back(info); }, walk_stats);
         EXPECT_TRUE(success);
         EXPECT_EQ(captured.size(), 256);
@@ -346,7 +354,6 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
 
     ASSERT_TRUE(capture());
     EXPECT_EQ(captured.back().interp, &nodes[255].interpreter);
-    EXPECT_EQ(walk_counts(walk_stats), (WalkCounts{ 0, 0, 1 }));
     (void)echion.frame_cache().get_or_insert(key, std::make_unique<Frame>(10));
     ASSERT_TRUE(capture());
     EXPECT_TRUE(echion.frame_cache().lookup(key));
@@ -365,8 +372,6 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
     runtime.interpreters.head = &nodes[1].interpreter;
     ASSERT_TRUE(capture());
     EXPECT_EQ(captured.back().interp, &nodes[256].interpreter);
-    // All 256 interpreters fit within the limit, so the walk reaches the end of the list.
-    EXPECT_EQ(walk_counts(walk_stats), (WalkCounts{ 0, 0, 0 }));
     EXPECT_FALSE(echion.frame_cache().lookup(key));
 }
 
