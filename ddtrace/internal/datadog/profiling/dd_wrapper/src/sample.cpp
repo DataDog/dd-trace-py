@@ -118,8 +118,9 @@ Datadog::Sample::Sample(SampleType _type_mask, unsigned int _max_nframes)
 
     // Initialize other state. Cap at DEFAULT_LOCATIONS_RESERVE so a higher frame
     // limit does not grow memory for shallow stacks; also do not overshoot
-    // max_nframes + 1 when the limit is below that default.
-    locations.reserve(std::min(DEFAULT_LOCATIONS_RESERVE, static_cast<size_t>(max_nframes) + 1));
+    // max_nframes when the limit is below that default. The omitted-frames
+    // indicator is not pre-reserved; export grows to max_nframes + 1 if needed.
+    locations.reserve(std::min(DEFAULT_LOCATIONS_RESERVE, static_cast<size_t>(max_nframes)));
 }
 
 void

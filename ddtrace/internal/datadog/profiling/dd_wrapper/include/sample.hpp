@@ -82,10 +82,11 @@ class Sample
     SampleType type_mask;
     std::string errmsg;
 
-    // Soft cap on the initial `locations` capacity. Raising max_nframes above
-    // this does not grow memory for shallow stacks; deeper stacks grow on
-    // demand. Limits below this reserve only max_nframes + 1.
-    static constexpr size_t DEFAULT_LOCATIONS_RESERVE = 65;
+    // Soft cap on the initial `locations` capacity (frames only; the omitted
+    // indicator is not pre-reserved). Raising max_nframes above this does not
+    // grow memory for shallow stacks; deeper stacks and truncated exports grow
+    // on demand up to max_nframes + 1. Limits below this reserve only max_nframes.
+    static constexpr size_t DEFAULT_LOCATIONS_RESERVE = 64;
 
     // Keeps temporary buffer of frames in the stack
     std::vector<ddog_prof_Location2> locations;
