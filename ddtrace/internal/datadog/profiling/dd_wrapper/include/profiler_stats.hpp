@@ -62,11 +62,20 @@ class ProfilerStats
     // the skip can happen on a thread that does not hold the profile lock.
     size_t intern_failed_count = 0;
 
+    // Earlier profiles that failed to serialize, and so were dropped, since the last profile that
+    // serialized. Reported with the next profile that serializes. reset_state() keeps it, because the
+    // failed attempts it counts are not part of the profile being discarded.
+    size_t serialize_failed_count = 0;
+
     // Number of currently tracked allocations in the heap tracker
     std::optional<size_t> heap_tracker_size;
 
     // Samples dropped because the cap was reached (cumulative over tracker lifetime)
     std::optional<size_t> heap_tracker_cap_drops;
+
+    // Samples dropped because building or exporting them threw, e.g. out of memory
+    // (cumulative over tracker lifetime)
+    std::optional<size_t> heap_tracker_failed_drops;
 
     // Asyncio diagnostics used to distinguish hook, loop tracking, offset discovery, and task traversal failures.
     std::optional<bool> asyncio_initialized;
@@ -139,11 +148,19 @@ class ProfilerStats
     // Move skips counted since the last snapshot onto this object.
     void add_pending_intern_failed_count();
 
+    void add_serialize_failed_count(size_t count);
+    size_t get_serialize_failed_count() const;
+    // For a process that must not report the failures of another one (the child after a fork).
+    void clear_serialize_failed_count();
+
     void set_heap_tracker_size(size_t count);
     std::optional<size_t> get_heap_tracker_size() const;
 
     void set_heap_tracker_cap_drops(size_t count);
     std::optional<size_t> get_heap_tracker_cap_drops() const;
+
+    void set_heap_tracker_failed_drops(size_t count);
+    std::optional<size_t> get_heap_tracker_failed_drops() const;
 
     void set_asyncio_initialized(bool initialized);
     void set_asyncio_loop_tracked(bool tracked);
