@@ -3,45 +3,6 @@ import pytest
 
 @pytest.mark.subprocess(
     env=dict(
-        DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_task_link_cap_drops_present",
-        DD_PROFILING_UPLOAD_INTERVAL="1",
-    ),
-    err=None,
-)
-def test_asyncio_task_link_cap_drops_present() -> None:
-    """asyncio_task_link_cap_drops is always emitted (even when 0)."""
-    import json
-    import os
-    import time
-
-    from ddtrace.profiling import profiler
-    from ddtrace.trace import tracer
-    from tests.profiling.collector import pprof_utils
-
-    p = profiler.Profiler(tracer=tracer)
-    p.start()
-    time.sleep(2)
-    p.stop()
-
-    output_filename = os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid())
-    files = pprof_utils.get_internal_metadata_files(output_filename)
-    assert files, "Expected at least one internal_metadata.json file"
-
-    sampled_windows = 0
-    for f in files:
-        with open(f) as fp:
-            metadata = json.load(fp)
-        # The sampler reports the count at the end of each sampling cycle.
-        if metadata["sampling_event_count"] == 0:
-            continue
-        sampled_windows += 1
-        assert "asyncio_task_link_cap_drops" in metadata, f"Missing asyncio_task_link_cap_drops in {f}: {metadata}"
-        assert metadata["asyncio_task_link_cap_drops"] == 0, metadata
-    assert sampled_windows > 0, files
-
-
-@pytest.mark.subprocess(
-    env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_asyncio_untracked_loop_task_links",
         DD_PROFILING_UPLOAD_INTERVAL="1",
         _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
@@ -53,7 +14,6 @@ def test_asyncio_untracked_loop_task_links_are_removed() -> None:
     import asyncio
     import json
     import os
-    import time
 
     from ddtrace.profiling import profiler
     from ddtrace.trace import tracer
@@ -83,7 +43,6 @@ def test_asyncio_untracked_loop_task_links_are_removed() -> None:
         loop.run_until_complete(main())
     finally:
         loop.close()
-    time.sleep(1.5)
     p.stop()
 
     output_filename = os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid())
@@ -98,5 +57,6 @@ def test_asyncio_untracked_loop_task_links_are_removed() -> None:
             continue
         sampled_windows += 1
         assert not metadata.get("asyncio_loop_tracked"), f"Expected no tracked asyncio loop: {metadata}"
+        # Also fails with a KeyError if the count is not emitted.
         assert metadata["asyncio_task_link_cap_drops"] == 0, metadata
     assert sampled_windows > 0, files

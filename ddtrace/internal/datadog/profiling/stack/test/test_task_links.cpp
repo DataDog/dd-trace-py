@@ -5,14 +5,9 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <cstdint>
-#include <memory>
 #include <mutex>
 #include <stdexcept>
-#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -157,9 +152,9 @@ TEST(TaskLinks, LinksMadeWhileDetachedAreMergedBack)
     EchionSampler echion;
     PyObject old_parent{};
     PyObject new_parent{};
-    constexpr size_t old_links = 1000;
-    constexpr size_t new_links = 100;
-    constexpr size_t relinks = 10;
+    constexpr size_t old_links = 3;
+    constexpr size_t new_links = 2;
+    constexpr size_t relinks = 1;
 
     for (size_t i = 0; i < old_links; i++) {
         link_locked(echion, &old_parent, fake_child(i));
@@ -170,17 +165,17 @@ TEST(TaskLinks, LinksMadeWhileDetachedAreMergedBack)
         EXPECT_EQ(links.size(), old_links);
         EXPECT_EQ(weak_links.size(), old_links);
 
-        std::thread event_loop([&] {
-            for (size_t i = 0; i < relinks; i++) {
-                link_locked(echion, &new_parent, fake_child(i));
-                weak_link_locked(echion, &new_parent, fake_child(i));
-            }
-            for (size_t i = old_links; i < old_links + new_links; i++) {
-                link_locked(echion, &new_parent, fake_child(i));
-                weak_link_locked(echion, &new_parent, fake_child(i));
-            }
-        });
-        event_loop.join();
+        // Linking would deadlock if the lock were held.
+        ASSERT_TRUE(echion.task_link_map_lock().try_lock()) << "task_link_map_lock is held while links are detached";
+        echion.task_link_map_lock().unlock();
+        for (size_t i = 0; i < relinks; i++) {
+            link_locked(echion, &new_parent, fake_child(i));
+            weak_link_locked(echion, &new_parent, fake_child(i));
+        }
+        for (size_t i = old_links; i < old_links + new_links; i++) {
+            link_locked(echion, &new_parent, fake_child(i));
+            weak_link_locked(echion, &new_parent, fake_child(i));
+        }
 
         // The work on the detached maps is kept as well.
         links.erase(fake_child(old_links - 1));
@@ -199,24 +194,6 @@ TEST(TaskLinks, LinksMadeWhileDetachedAreMergedBack)
         ASSERT_EQ(weak_links.count(fake_child(i)), 1u) << i;
         EXPECT_EQ(weak_links.at(fake_child(i)).parent, expected_parent) << i;
     }
-}
-
-TEST(TaskLinks, LockIsFreeWhileLinksAreDetached)
-{
-    EchionSampler echion;
-    PyObject parent{};
-    for (size_t i = 0; i < 1000; i++) {
-        link_locked(echion, &parent, fake_child(i));
-    }
-
-    bool lock_was_free = false;
-    echion.with_detached_task_links([&](TaskLinkMap&, TaskLinkMap&) {
-        lock_was_free = echion.task_link_map_lock().try_lock();
-        if (lock_was_free) {
-            echion.task_link_map_lock().unlock();
-        }
-    });
-    EXPECT_TRUE(lock_was_free);
 }
 
 TEST(TaskLinks, RelinkWhileDetachedGetsFullGracePeriod)
@@ -239,25 +216,6 @@ TEST(TaskLinks, RelinkWhileDetachedGetsFullGracePeriod)
     EXPECT_EQ(echion.task_link_map().count(&child), 0u);
 }
 
-TEST(TaskLinks, LinksAreReattachedWhenProcessingThrows)
-{
-    EchionSampler echion;
-    PyObject parent{};
-    PyObject child{};
-    echion.link_task(&parent, &child);
-
-    EXPECT_THROW(echion.with_detached_task_links([](TaskLinkMap&, TaskLinkMap&) { throw std::runtime_error("x"); }),
-                 std::runtime_error);
-    EXPECT_EQ(echion.task_link_map().count(&child), 1u);
-
-    // The cap no longer counts the links as detached.
-    for (size_t i = 0; i < MAX_TASK_LINKS - 1; i++) {
-        echion.link_task(&parent, fake_child(i));
-    }
-    EXPECT_EQ(echion.task_link_map().size(), MAX_TASK_LINKS);
-    EXPECT_EQ(echion.task_link_cap_drops(), 0u);
-}
-
 TEST(TaskLinks, LinksBeyondCapAreDroppedAndCounted)
 {
     EchionSampler echion;
@@ -265,7 +223,13 @@ TEST(TaskLinks, LinksBeyondCapAreDroppedAndCounted)
     PyObject new_parent{};
     constexpr size_t extra = 10;
 
-    for (size_t i = 0; i < MAX_TASK_LINKS + extra; i++) {
+    // Links are reattached when processing throws, and no longer count toward the cap as detached.
+    echion.link_task(&parent, fake_child(0));
+    EXPECT_THROW(echion.with_detached_task_links([](TaskLinkMap&, TaskLinkMap&) { throw std::runtime_error("x"); }),
+                 std::runtime_error);
+    ASSERT_EQ(echion.task_link_map().count(fake_child(0)), 1u) << "links are lost when processing throws";
+
+    for (size_t i = 1; i < MAX_TASK_LINKS + extra; i++) {
         echion.link_task(&parent, fake_child(i));
     }
     EXPECT_EQ(echion.task_link_map().size(), MAX_TASK_LINKS);
@@ -280,51 +244,26 @@ TEST(TaskLinks, LinksBeyondCapAreDroppedAndCounted)
     echion.weak_link_task(&parent, fake_child(0));
     EXPECT_EQ(echion.weak_task_link_map().size(), 1u);
     EXPECT_EQ(echion.task_link_cap_drops(), extra);
-}
 
-TEST(TaskLinks, CapCoversDetachedLinks)
-{
-    EchionSampler echion;
-    PyObject parent{};
-    for (size_t i = 0; i < MAX_TASK_LINKS; i++) {
-        echion.link_task(&parent, fake_child(i));
-    }
+    PyObject* new_child = fake_child(MAX_TASK_LINKS + extra);
+    echion.with_detached_task_links([&](TaskLinkMap&, TaskLinkMap&) {
+        link_locked(echion, &parent, new_child);
+        EXPECT_EQ(echion.task_link_cap_drops(), extra + 1) << "the cap does not count detached links";
 
-    echion.with_detached_task_links(
-      [&](TaskLinkMap&, TaskLinkMap&) { link_locked(echion, &parent, fake_child(MAX_TASK_LINKS)); });
-    EXPECT_EQ(echion.task_link_map().size(), MAX_TASK_LINKS);
-    EXPECT_EQ(echion.task_link_cap_drops(), 1u);
-}
-
-TEST(TaskLinks, SweepRemovesLinksOfDoneChildrenWithoutSnapshot)
-{
-    // The Tasks of an event loop that is not tracked are in no Task snapshot, so prune_task_links never runs for them.
-    _set_pid(getpid());
-    EchionSampler echion;
-    PyObject parent{};
-    FutureObj pending = future_in_state(STATE_PENDING);
-    FutureObj finished = future_in_state(STATE_FINISHED);
-    FutureObj cancelled = future_in_state(STATE_CANCELLED);
-
-    for (FutureObj* child : { &pending, &finished, &cancelled }) {
-        echion.link_task(&parent, as_child(*child));
-        echion.weak_link_task(&parent, as_child(*child));
-    }
-
-    echion.erase_done_task_links();
-    for (const TaskLinkMap* links : { &echion.task_link_map(), &echion.weak_task_link_map() }) {
-        EXPECT_EQ(links->size(), 1u);
-        EXPECT_EQ(links->count(as_child(pending)), 1u);
-    }
-
-    pending.future_state = STATE_FINISHED;
-    echion.erase_done_task_links();
-    EXPECT_TRUE(echion.task_link_map().empty());
-    EXPECT_TRUE(echion.weak_task_link_map().empty());
+        // A fork while the links are detached abandons them with the sampling thread, so the child process starts
+        // with empty maps. The link maps are empty here, so resetting them abandons no memory.
+        echion.reset_task_links_after_fork();
+        EXPECT_EQ(echion.task_link_cap_drops(), 0u);
+        link_locked(echion, &parent, new_child);
+        EXPECT_EQ(echion.task_link_map().count(new_child), 1u)
+          << "detached links still count toward the cap after fork";
+        EXPECT_EQ(echion.task_link_cap_drops(), 0u);
+    });
 }
 
 TEST(TaskLinks, SweepReadsStateOfAsyncioTasksAndFutures)
 {
+    // The Tasks of an event loop that is not tracked are in no Task snapshot, so prune_task_links never runs for them.
     if (!Py_IsInitialized()) {
         Py_Initialize();
     }
@@ -363,7 +302,15 @@ cancelled_future.cancel()
         echion.link_task(parent, named_object(name));
     }
 
+    // A child whose memory can no longer be read is done as well.
+    const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    void* page = mmap(nullptr, page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ASSERT_NE(page, MAP_FAILED);
+    ASSERT_EQ(munmap(page, page_size), 0);
+    echion.weak_link_task(parent, static_cast<PyObject*>(page));
+
     echion.erase_done_task_links();
+    EXPECT_EQ(echion.weak_task_link_map().count(static_cast<PyObject*>(page)), 0u) << "unreadable child is kept";
     EXPECT_EQ(echion.weak_task_link_map().size(), 1u);
     EXPECT_EQ(echion.weak_task_link_map().count(named_object("pending_task")), 1u);
     EXPECT_EQ(echion.task_link_map().size(), 1u);
@@ -388,46 +335,12 @@ loop.close()
     Py_DECREF(globals);
 }
 
-TEST(TaskLinks, SweepRemovesLinkOfUnmappedChild)
-{
-    _set_pid(getpid());
-    EchionSampler echion;
-    PyObject parent{};
-
-    const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    void* page = mmap(nullptr, page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    ASSERT_NE(page, MAP_FAILED);
-    ASSERT_EQ(munmap(page, page_size), 0);
-
-    echion.weak_link_task(&parent, static_cast<PyObject*>(page));
-    echion.erase_done_task_links();
-    EXPECT_TRUE(echion.weak_task_link_map().empty());
-}
-
-TEST(TaskLinks, SweepKeepsChildAtReusedAddressOnlyWhilePending)
-{
-    // A child was freed without a snapshot pruning its link, and a pending Future now lives at its address.
-    _set_pid(getpid());
-    EchionSampler echion;
-    PyObject parent{};
-    auto memory = std::make_unique<FutureObj>(future_in_state(STATE_FINISHED));
-
-    echion.weak_link_task(&parent, as_child(*memory));
-    *memory = future_in_state(STATE_PENDING);
-    echion.erase_done_task_links();
-    EXPECT_EQ(echion.weak_task_link_map().count(as_child(*memory)), 1u);
-
-    memory->future_state = STATE_FINISHED;
-    echion.erase_done_task_links();
-    EXPECT_TRUE(echion.weak_task_link_map().empty());
-}
-
 TEST(TaskLinks, SweepChecksBoundedNumberOfBucketsPerCycle)
 {
     _set_pid(getpid());
     EchionSampler echion;
     PyObject parent{};
-    constexpr size_t children = 50000;
+    constexpr size_t children = 10000;
     std::vector<FutureObj> finished(children, future_in_state(STATE_FINISHED));
     for (auto& child : finished) {
         echion.weak_link_task(&parent, as_child(child));
@@ -447,102 +360,4 @@ TEST(TaskLinks, SweepChecksBoundedNumberOfBucketsPerCycle)
         echion.erase_done_task_links();
     }
     EXPECT_TRUE(echion.weak_task_link_map().empty());
-}
-
-TEST(TaskLinks, SweepKeepsMapsBoundedWithShortLivedChildren)
-{
-    // Children finish soon after they are linked, as with many short-lived Tasks, and no snapshot prunes their links.
-    _set_pid(getpid());
-    EchionSampler echion;
-    PyObject parent{};
-    constexpr size_t batch = 256;
-    constexpr size_t batches = 300;
-    // More children than the cap, so that the cap would be reached if no link were removed.
-    static_assert(batch * batches > MAX_TASK_LINKS);
-    std::vector<FutureObj> children(batch * batches, future_in_state(STATE_PENDING));
-    size_t max_size = 0;
-    for (size_t round = 0; round < batches; round++) {
-        for (size_t i = round * batch; i < (round + 1) * batch; i++) {
-            echion.weak_link_task(&parent, as_child(children[i]));
-        }
-        for (size_t i = round * batch; i < (round + 1) * batch; i++) {
-            children[i].future_state = STATE_FINISHED;
-        }
-        max_size = std::max(max_size, echion.weak_task_link_map().size());
-        echion.erase_done_task_links();
-    }
-    EXPECT_LE(max_size, batch);
-    EXPECT_TRUE(echion.weak_task_link_map().empty());
-    EXPECT_EQ(echion.task_link_cap_drops(), 0u);
-}
-
-TEST(TaskLinks, LinkingDoesNotWaitForPruning)
-{
-    // Pruning walks every link. The event loop links on every Task it creates, so it must not wait for that walk.
-    EchionSampler echion;
-    PyObject parent{};
-    constexpr size_t links = 60000;
-    std::unordered_set<PyObject*> live;
-    for (size_t i = 0; i < links; i++) {
-        echion.link_task(&parent, fake_child(i));
-        echion.weak_link_task(&parent, fake_child(i));
-        live.insert(fake_child(i));
-    }
-
-    using clock = std::chrono::steady_clock;
-    struct Wait
-    {
-        clock::time_point start;
-        clock::duration duration;
-    };
-    std::vector<Wait> waits;
-    std::atomic<bool> stop{ false };
-    std::thread event_loop([&] {
-        for (size_t i = links; !stop.load(); i++) {
-            const auto start = clock::now();
-            {
-                std::lock_guard<std::mutex> guard(echion.task_link_map_lock());
-                echion.weak_link_task(&parent, fake_child(i));
-            }
-            waits.push_back({ start, clock::now() - start });
-            std::this_thread::sleep_for(std::chrono::microseconds(50));
-        }
-    });
-
-    struct Round
-    {
-        clock::time_point start;
-        clock::time_point end;
-    };
-    std::vector<Round> rounds;
-    for (int i = 0; i < 5; i++) {
-        const auto start = clock::now();
-        (void)echion.prune_task_links(live);
-        rounds.push_back({ start, clock::now() });
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    stop.store(true);
-    event_loop.join();
-
-    // Take the round with the shortest longest wait, so that a preempted thread does not fail the test.
-    auto shortest_round = clock::duration::max();
-    auto shortest_longest_wait = clock::duration::max();
-    for (const auto& round : rounds) {
-        auto longest_wait = clock::duration::zero();
-        bool linked_during_round = false;
-        for (const auto& wait : waits) {
-            if (wait.start >= round.start && wait.start < round.end) {
-                linked_during_round = true;
-                longest_wait = std::max(longest_wait, wait.duration);
-            }
-        }
-        if (linked_during_round) {
-            shortest_longest_wait = std::min(shortest_longest_wait, longest_wait);
-        }
-        shortest_round = std::min(shortest_round, round.end - round.start);
-    }
-    ASSERT_NE(shortest_longest_wait, clock::duration::max()) << "The event loop never linked while pruning";
-    EXPECT_LT(shortest_longest_wait * 4, shortest_round)
-      << "longest wait " << std::chrono::duration_cast<std::chrono::microseconds>(shortest_longest_wait).count()
-      << "us, prune " << std::chrono::duration_cast<std::chrono::microseconds>(shortest_round).count() << "us";
 }

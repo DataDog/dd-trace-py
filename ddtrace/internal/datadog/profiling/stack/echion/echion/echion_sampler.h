@@ -465,6 +465,19 @@ class EchionSampler
     }
 #endif
 
+    // The Task link part of postfork_child, which abandons the link maps like the other containers.
+    void reset_task_links_after_fork()
+    {
+        new (&task_link_map_) TaskLinkMap();
+        new (&weak_task_link_map_) TaskLinkMap();
+        // Maps detached by the sampling thread at fork are abandoned with it.
+        detached_task_link_count_ = 0;
+        detached_weak_task_link_count_ = 0;
+        task_link_cap_drops_.store(0, std::memory_order_relaxed);
+        task_link_sweep_bucket_ = 0;
+        weak_task_link_sweep_bucket_ = 0;
+    }
+
     void postfork_child()
     {
         // Re-init mutexes (placement new to avoid UB)
@@ -489,17 +502,10 @@ class EchionSampler
         // between asyncio Tasks).
         // However, this is the only way to safely continue working after fork.
         new (&thread_info_map_) std::unordered_map<uintptr_t, ThreadInfo::Ptr>();
-        new (&task_link_map_) TaskLinkMap();
-        new (&weak_task_link_map_) TaskLinkMap();
+        reset_task_links_after_fork();
         new (&greenlet_info_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>();
         new (&greenlet_parent_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>();
         new (&greenlet_thread_map_) std::unordered_map<uintptr_t, GreenletInfo::ID>();
-        // Maps detached by the sampling thread at fork are abandoned with it.
-        detached_task_link_count_ = 0;
-        detached_weak_task_link_count_ = 0;
-        task_link_cap_drops_.store(0, std::memory_order_relaxed);
-        task_link_sweep_bucket_ = 0;
-        weak_task_link_sweep_bucket_ = 0;
 
         asyncio_boundary_frame_.reset();
         uvloop_boundary_frame_.reset();
