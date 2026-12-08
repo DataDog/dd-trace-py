@@ -62,8 +62,8 @@ Missing breakdowns remain absent rather than being reported as zero. These metri
 allow the backend to apply separate text, audio, and cached-audio rates.
 
 
-GPT-Live conversations
-~~~~~~~~~~~~~~~~~~~~~~
+OpenAI Live conversations
+~~~~~~~~~~~~~~~~~~~~~~~~~
 
 With LLM Observability enabled, the OpenAI integration automatically observes
 synchronous and asynchronous primary WebSocket sessions opened with
