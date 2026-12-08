@@ -356,7 +356,7 @@ LA-9 Products use each other's public surface
 A product reaches another product only through that product's public package or the
 ``Protocol`` interface it registers in shared code, for example ``ddtrace.internal.feature_flags``
 for Feature Flags. It does not import the other product's underscore modules or read its private
-structs and attributes: the owning team changes them without notice. When the public surface lacks
+data structures and attributes: the owning team changes them without notice. When the public surface lacks
 something, the owning team adds it in its own code and reviews the change; a consumer does not
 widen the owner's internals for its own use, or add a ``layers.json`` exception to reach them.
 Tests may use another product's internals only to set up or reset its state, such as delivering a
