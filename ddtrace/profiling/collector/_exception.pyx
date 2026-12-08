@@ -60,7 +60,12 @@ cdef class _SamplerState:
         self.sampler = GeometricSampler()
         # Draw the first gap like every later one so a fresh collector does not always skip its first
         # sampling_interval - 1 exceptions.
-        self.next_sample = 1 if sampling_interval == 1 else max(self.sampler.sample(sampling_interval), 1)
+        self.next_sample = self.draw_gap()
+
+    cdef uint64_t draw_gap(self):
+        # At least 1: the collector never stops sampling. The shared draw returns 0 only for an invalid
+        # mean, which config validation rules out, and returns 1 when every exception is sampled.
+        return max(self.sampler.sample(self.sampling_interval), 1)
 
 
 # Single module-level global: None when inactive, set by ExceptionCollector. This
@@ -143,12 +148,7 @@ cpdef void _on_exception(object code, int instruction_offset, object exception):
         if state.counter < state.next_sample:
             return
 
-        # sampling_interval=1 means sample every exception, which is also what
-        # the geometric draw returns for it; skip the RNG call.
-        if state.sampling_interval == 1:
-            state.next_sample = 1
-        else:
-            state.next_sample = max(state.sampler.sample(state.sampling_interval), 1)
+        state.next_sample = state.draw_gap()
         state.counter = 0
 
         # Each sampled exception is weighted by sampling_interval (R) so the
