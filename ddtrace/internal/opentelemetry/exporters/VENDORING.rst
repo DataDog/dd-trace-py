@@ -7,9 +7,10 @@ The upstream package version modules and Apache-2.0 LICENSE are retained.
 
 `Upstream source <https://github.com/open-telemetry/opentelemetry-python/tree/760e0248edbd01ae817941c1dfa61c07241b0727/exporter>`_
 
-Keep the upstream exporter logic intact where possible. The local _adapters package
-replaces requests and grpcio with ddtrace's HTTP client and grpclib. Exporter selection,
-configuration, and Datadog telemetry belong outside the vendored package.
+Keep the upstream exporter logic intact where possible. The adapters in
+ddtrace/internal/opentelemetry/exporters/adapters replace requests and grpcio with
+ddtrace's HTTP client and grpclib. Keep exporter selection, configuration, and
+Datadog telemetry outside the vendored package.
 Installing ddtrace[opentelemetry] must not require requests, grpcio, or the upstream
 transport exporter packages.
 
@@ -19,7 +20,7 @@ Upgrading
 * Copy the HTTP and gRPC metrics/logs exporters from the same upstream release.
   Retain their license and version modules, and update the source version and commit
   above. Keep upstream formatting to make future comparisons straightforward.
-* Route transport imports through _adapters and keep other changes small. Adapt the
+* Route transport imports through adapters and keep other changes small. Adapt the
   transport boundary as upstream evolves instead of duplicating exporter behavior.
 * Check the supported Python versions and SDK/proto-common requirements together.
   Review transport capabilities and keep any optional upstream fallback in the
