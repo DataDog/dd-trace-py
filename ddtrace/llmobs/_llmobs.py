@@ -4,6 +4,7 @@ import contextvars
 import csv
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 import functools
 import inspect
 import math
@@ -203,6 +204,7 @@ from ddtrace.llmobs._utils import _get_parent_prompt
 from ddtrace.llmobs._utils import _normalize_wire_trace_id_to_hex
 from ddtrace.llmobs._utils import _resolve_parent_agent
 from ddtrace.llmobs._utils import _sanitize_span_event_data
+from ddtrace.llmobs._utils import _snapshot_span_data
 from ddtrace.llmobs._utils import _stamp_agent_attribution
 from ddtrace.llmobs._utils import _trace_id_to_wire
 from ddtrace.llmobs._utils import _validate_prompt
@@ -701,6 +703,8 @@ class _CollectedSpanData:
     export_mode: LLMObsExportMode
     write_io: bool
     processor_tags: Optional[dict[str, str]]
+    # The user span processor registered when the span finished, which is the one that processes it.
+    processor: Optional[Callable[[LLMObsSpan], Optional[LLMObsSpan]]]
 
 
 @dataclass
@@ -907,6 +911,25 @@ class LLMObs(Service):
         span._set_ctx_item(CACHED_LLMOBS_TRACE_ID_CTX_KEY, span_event.get("trace_id"))
         span._remove_struct_tag(LLMOBS_STRUCT.KEY)
         span.set_tag(LLMOBS_SUBMITTED_TAG_KEY, "1")
+        # The span's data still holds the caller's own values (metadata, message fields), which the
+        # inline path copies now (`_sanitize_span_event_data`); copy them now too, so the processor and
+        # the event see them as they were when the span finished.
+        data, meta, llmobs_input, llmobs_output, processor_tags, span_event = _snapshot_span_data(
+            collected.llmobs_data,
+            collected.llmobs_meta,
+            collected.llmobs_input,
+            collected.llmobs_output,
+            collected.processor_tags,
+            span_event,
+        )
+        collected = replace(
+            collected,
+            llmobs_data=data,
+            llmobs_meta=meta,
+            llmobs_input=llmobs_input,
+            llmobs_output=llmobs_output,
+            processor_tags=processor_tags,
+        )
         self._deferred_span_runner.enqueue(
             _DeferredSpan(collected, span_event, span, targets, contextvars.copy_context())
         )
@@ -942,24 +965,26 @@ class LLMObs(Service):
             ip_tags[net.CLIENT_IP] = network_client_ip
         _annotate_llmobs_span_data(span, tags=ip_tags)
 
-    def _apply_user_span_processor(self, llmobs_span: LLMObsSpan) -> Optional[LLMObsSpan]:
-        """Run the user span processor.
+    def _apply_user_span_processor(
+        self, llmobs_span: LLMObsSpan, processor: Optional[Callable[[LLMObsSpan], Optional[LLMObsSpan]]]
+    ) -> Optional[LLMObsSpan]:
+        """Run the user span processor registered when the span finished.
 
         Returns the possibly mutated span, or None if the span should be dropped.
         On error, logs and returns the original span unchanged.
         """
-        if self._user_span_processor is None:
+        if processor is None:
             return llmobs_span
         error = False
         try:
-            result = self._user_span_processor(llmobs_span)
+            result = processor(llmobs_span)
             if result is None:
                 return None
             if not isinstance(result, LLMObsSpan):
                 raise TypeError("User span processor must return an LLMObsSpan or None, got %r" % type(result))
             return result
         except Exception as e:
-            log.error("Error in LLMObs span processor (%r): %r", self._user_span_processor, e)
+            log.error("Error in LLMObs span processor (%r): %r", processor, e)
             error = True
             return llmobs_span
         finally:
@@ -1064,8 +1089,9 @@ class LLMObs(Service):
             log.debug("Error setting gen_ai APM tags for span %s", span, exc_info=True)
         llmobs_input = llmobs_meta.get(LLMOBS_STRUCT.INPUT) or _MetaIO()
         llmobs_output = llmobs_meta.get(LLMOBS_STRUCT.OUTPUT) or _MetaIO()
+        processor = self._user_span_processor
         processor_tags = None
-        if self._user_span_processor is not None:
+        if processor is not None:
             processor_tags = get_llmobs_tags(span) or {}
             processor_tags["span.kind"] = get_llmobs_span_kind(span) or ""
 
@@ -1076,7 +1102,15 @@ class LLMObs(Service):
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
         return _CollectedSpanData(
-            llmobs_data, llmobs_meta, llmobs_input, llmobs_output, span_kind, export_mode, write_io, processor_tags
+            llmobs_data,
+            llmobs_meta,
+            llmobs_input,
+            llmobs_output,
+            span_kind,
+            export_mode,
+            write_io,
+            processor_tags,
+            processor,
         )
 
     def _process_llmobs_span_data(self, collected: _CollectedSpanData) -> bool:
@@ -1092,7 +1126,7 @@ class LLMObs(Service):
         llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
         if collected.processor_tags is not None:
             llmobs_span._tags = collected.processor_tags
-        user_processed_span = self._apply_user_span_processor(llmobs_span)
+        user_processed_span = self._apply_user_span_processor(llmobs_span, collected.processor)
         if user_processed_span is None:
             log.debug("LLMObs span dropped by user processor")
             return False

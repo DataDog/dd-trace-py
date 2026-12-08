@@ -1,5 +1,7 @@
+from collections import OrderedDict
 from dataclasses import dataclass
 import json
+import threading
 
 from pydantic import BaseModel
 import pytest
@@ -11,6 +13,7 @@ from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import _normalize_wire_trace_id_to_hex
 from ddtrace.llmobs._utils import _sanitize_metric_key
 from ddtrace.llmobs._utils import _sanitize_span_event_data
+from ddtrace.llmobs._utils import _snapshot_span_data
 from ddtrace.llmobs._utils import _trace_id_to_wire
 from ddtrace.llmobs._utils import load_data_value
 from ddtrace.llmobs._utils import safe_json
@@ -750,6 +753,68 @@ class TestSanitizeSpanEventData:
         sanitized = _sanitize_span_event_data({"metadata": {"cfg": Hostile()}})
         json.dumps(sanitized)
         assert sanitized == {"metadata": {"cfg": "[Unserializable object of type Hostile]"}}
+
+
+class TestSnapshotSpanData:
+    """``_snapshot_span_data``: span data as it was when the span finished, for deferred processing."""
+
+    def test_what_the_caller_changes_afterwards_does_not_reach_the_copy(self):
+        state = {"step": "at finish", "items": [{"n": 1}]}
+        (snapshot,) = _snapshot_span_data({"metadata": {"state": state}})
+        state["step"] = "changed"
+        state["items"][0]["n"] = 2
+        state["items"].append({"n": 3})
+        assert snapshot == {"metadata": {"state": {"step": "at finish", "items": [{"n": 1}]}}}
+
+    def test_what_the_objects_share_stays_shared_between_the_copies(self):
+        meta = {"metadata": {"k": "v"}}
+        data = {"meta": meta}
+        loop: list = []
+        loop.append(loop)
+        data_copy, meta_copy, loop_copy = _snapshot_span_data(data, meta, loop)
+        assert data_copy["meta"] is meta_copy
+        assert meta_copy is not meta
+        assert loop_copy[0] is loop_copy
+
+    def test_nesting_of_any_depth_is_copied(self):
+        deep = inner = []
+        for _ in range(10_000):
+            inner.append([])
+            inner = inner[0]
+        inner.append("at finish")
+        (snapshot,) = _snapshot_span_data(deep)
+        inner[0] = "changed"
+        for _ in range(10_000):
+            snapshot = snapshot[0]
+        assert snapshot == ["at finish"]
+
+    def test_types_are_kept_and_other_values_are_deep_copies(self):
+        @dataclass
+        class Config:
+            temperature: float
+
+        config = Config(0.1)
+        pair = ({"k": "v"},)
+        (snapshot,) = _snapshot_span_data({"ordered": OrderedDict(a=1), "config": config, "pair": pair})
+        config.temperature = 0.9
+        pair[0]["k"] = "changed"
+        assert type(snapshot["ordered"]) is OrderedDict
+        assert snapshot["config"] == Config(0.1)
+        assert snapshot["pair"] == ({"k": "v"},)
+
+    def test_a_value_that_cannot_be_copied_stays_the_same_object(self):
+        """And a failed copy leaves nothing half built behind for the next reference to the value."""
+
+        class Client:
+            def __init__(self):
+                self.settings = {"region": "eu"}
+                self.lock = threading.Lock()
+
+        client = Client()
+        (snapshot,) = _snapshot_span_data({"first": client, "second": client, "lock": client.lock})
+        assert snapshot["first"] is client
+        assert snapshot["second"] is client
+        assert snapshot["lock"] is client.lock
 
 
 class TestSanitizeMetricKey:

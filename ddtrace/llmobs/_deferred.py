@@ -18,16 +18,21 @@ class DeferredSpanRunner(PeriodicService):
     work here (the user span processor, writing its result into the event, enqueueing the event to
     the writer). Each ``periodic`` call finishes what is buffered, one item at a time in the order
     the spans finished, and never two calls at once: a span processor may rely on seeing a trace's
-    spans in that order.
+    spans in that order. A call made from inside a run on the same thread (a span processor that
+    calls ``LLMObs.flush()``) returns at once, and what was enqueued meanwhile waits for the next run,
+    after what this one still holds.
     """
 
     BUFFER_LIMIT = 1000
 
     def __init__(self, interval: float, finish: Callable[[Any], None]) -> None:
-        super().__init__(interval=interval)
+        # LLMObs gives a forked child a new runner (``_child_after_fork``): restarting this one there as
+        # well would finish the spans the parent was holding a second time.
+        super().__init__(interval=interval, autorestart=False)
         self._finish = finish
         self._lock = RLock()
         self._run_lock = RLock()
+        self._running = False
         self._buffer: list[Any] = []
 
     def enqueue(self, item: Any) -> None:
@@ -44,13 +49,19 @@ class DeferredSpanRunner(PeriodicService):
 
     def periodic(self) -> None:
         with self._run_lock:
-            with self._lock:
-                items, self._buffer = self._buffer, []
-            for item in items:
-                try:
-                    self._finish(item)
-                except Exception:
-                    logger.error("failed to finish a deferred LLMObs span event", exc_info=True)
+            if self._running:  # only this thread can be inside the run lock: a call from inside a run
+                return
+            self._running = True
+            try:
+                with self._lock:
+                    items, self._buffer = self._buffer, []
+                for item in items:
+                    try:
+                        self._finish(item)
+                    except Exception:
+                        logger.error("failed to finish a deferred LLMObs span event", exc_info=True)
+            finally:
+                self._running = False
 
     def _stop_service(self, *args: Any, **kwargs: Any) -> None:
         super()._stop_service(*args, **kwargs)
