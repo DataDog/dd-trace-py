@@ -50,6 +50,8 @@ class EchionSampler
 
     // Greenlet maps
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr> greenlet_info_map_;
+    // Parent greenlet ID -> number of greenlets linked to it in greenlet_parent_map_
+    std::unordered_map<GreenletInfo::ID, size_t> greenlet_parent_child_count_;
     std::unordered_map<GreenletInfo::ID, GreenletInfo::ID> greenlet_parent_map_;
     std::unordered_map<uintptr_t, GreenletInfo::ID> greenlet_thread_map_;
     std::mutex greenlet_info_map_lock_;
@@ -205,6 +207,7 @@ class EchionSampler
     }
 
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>& greenlet_info_map() { return greenlet_info_map_; }
+    std::unordered_map<GreenletInfo::ID, size_t>& greenlet_parent_child_count() { return greenlet_parent_child_count_; }
     std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>& greenlet_parent_map() { return greenlet_parent_map_; }
     std::unordered_map<uintptr_t, GreenletInfo::ID>& greenlet_thread_map() { return greenlet_thread_map_; }
     std::mutex& greenlet_info_map_lock() { return greenlet_info_map_lock_; }
@@ -362,6 +365,7 @@ class EchionSampler
         new (&task_link_map_) std::unordered_map<PyObject*, PyObject*>();
         new (&weak_task_link_map_) std::unordered_map<PyObject*, PyObject*>();
         new (&greenlet_info_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>();
+        new (&greenlet_parent_child_count_) std::unordered_map<GreenletInfo::ID, size_t>();
         new (&greenlet_parent_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>();
         new (&greenlet_thread_map_) std::unordered_map<uintptr_t, GreenletInfo::ID>();
         new (&missing_link_children_) std::unordered_set<PyObject*>();

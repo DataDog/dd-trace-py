@@ -910,19 +910,14 @@ def test_install_enabled_fork_resets_gevent_tracking_state() -> None:
 
     # The native greenlet state is cleared in the child, so these entries would be stale there.
     stale_greenlet_id = 0x123
-    stale_parent_id = 0x456
     stale_thread_ident = 0x789
     _gevent._tracked_greenlets.add(stale_greenlet_id)
-    _gevent._greenlet_parent_map[stale_greenlet_id] = stale_parent_id
-    _gevent._parent_greenlet_count[stale_parent_id] = 1
     _gevent._original_greenlet_tracers[stale_thread_ident] = None
 
     pid = os.fork()
     if pid == 0:
         ok = (
             stale_greenlet_id not in _gevent._tracked_greenlets
-            and stale_greenlet_id not in _gevent._greenlet_parent_map
-            and stale_parent_id not in _gevent._parent_greenlet_count
             and stale_thread_ident not in _gevent._original_greenlet_tracers
             and current_thread_ident in _gevent._original_greenlet_tracers
         )

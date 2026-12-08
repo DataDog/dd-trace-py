@@ -23,6 +23,7 @@
 #include <pthread.h>
 #include <thread>
 #include <typeinfo>
+#include <unordered_map>
 #include <utility>
 
 using namespace Datadog;
@@ -1063,6 +1064,17 @@ Sampler::track_greenlet(uintptr_t greenlet_id, TaskName name, PyObject* frame)
     echion->greenlet_thread_map()[native_id] = greenlet_id;
 }
 
+// Drops one linked child from the count of parent, so that parent stops being treated as a parent once it has none.
+static void
+release_greenlet_parent(std::unordered_map<GreenletInfo::ID, size_t>& greenlet_parent_child_count,
+                        GreenletInfo::ID parent)
+{
+    auto it = greenlet_parent_child_count.find(parent);
+    if (it != greenlet_parent_child_count.end() && --it->second == 0) {
+        greenlet_parent_child_count.erase(it);
+    }
+}
+
 void
 Sampler::untrack_greenlet(uintptr_t greenlet_id)
 {
@@ -1072,6 +1084,17 @@ Sampler::untrack_greenlet(uintptr_t greenlet_id)
     auto entry = greenlet_info_map.find(greenlet_id);
     if (entry != greenlet_info_map.end()) {
         greenlet_info_map.erase(entry);
+    }
+
+    auto& greenlet_parent_map = echion->greenlet_parent_map();
+    auto& greenlet_parent_child_count = echion->greenlet_parent_child_count();
+    if (auto link = greenlet_parent_map.find(greenlet_id); link != greenlet_parent_map.end()) {
+        release_greenlet_parent(greenlet_parent_child_count, link->second);
+    }
+    // The greenlet can finish while greenlets that it joined still run (e.g. the join timed out).
+    if (greenlet_parent_child_count.erase(greenlet_id) > 0) {
+        std::erase_if(greenlet_parent_map,
+                      [greenlet_id](const auto& child_link) { return child_link.second == greenlet_id; });
     }
 
     echion->greenlet_parent_map().erase(greenlet_id);
@@ -1088,23 +1111,24 @@ Sampler::link_greenlets(uintptr_t parent, uintptr_t child)
         return;
     }
 
-    echion->greenlet_parent_map()[child] = parent;
-}
-
-void
-Sampler::unlink_greenlet(uintptr_t child)
-{
-    std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
-
-    echion->greenlet_parent_map().erase(child);
+    auto& greenlet_parent_child_count = echion->greenlet_parent_child_count();
+    auto [link, inserted] = echion->greenlet_parent_map().try_emplace(child, parent);
+    if (!inserted) {
+        if (link->second == parent) {
+            return;
+        }
+        // A greenlet joined again (e.g. after a join timed out) moves to its new parent.
+        release_greenlet_parent(greenlet_parent_child_count, link->second);
+        link->second = parent;
+    }
+    greenlet_parent_child_count[parent]++;
 }
 
 void
 Sampler::record_greenlet_switch(uintptr_t origin_id,
                                 PyObject* origin_frame,
                                 uintptr_t target_id,
-                                PyObject* target_frame,
-                                bool update_target_frame)
+                                PyObject* target_frame)
 {
     std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
     auto& greenlet_info_map = echion->greenlet_info_map();
@@ -1112,10 +1136,13 @@ Sampler::record_greenlet_switch(uintptr_t origin_id,
     if (auto origin = greenlet_info_map.find(origin_id); origin != greenlet_info_map.end()) {
         origin->second->frame = origin_frame;
     }
-    if (update_target_frame) {
-        if (auto target = greenlet_info_map.find(target_id); target != greenlet_info_map.end()) {
-            target->second->frame = target_frame;
-        }
+    // The target frame is None, as the target is running. A parent greenlet keeps its last frame instead, which the
+    // sampler unwinds under the stacks of the greenlets linked to it.
+    if (echion->greenlet_parent_child_count().contains(target_id)) {
+        return;
+    }
+    if (auto target = greenlet_info_map.find(target_id); target != greenlet_info_map.end()) {
+        target->second->frame = target_frame;
     }
 }
 

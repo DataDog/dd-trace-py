@@ -18,6 +18,7 @@
 #include "echion/vm.h"
 
 #include <cmath>
+#include <mutex>
 #include <string_view>
 #include <utility>
 
@@ -674,37 +675,40 @@ link_greenlets(PyObject* Py_UNUSED(m), PyObject* args)
 }
 
 static PyObject*
-unlink_greenlet(PyObject* Py_UNUSED(m), PyObject* args)
-{
-    uintptr_t greenlet_id;
-    if (!PyArg_ParseTuple(args, "l", &greenlet_id))
-        return nullptr;
-
-    Py_BEGIN_ALLOW_THREADS;
-    Sampler::get().unlink_greenlet(greenlet_id);
-    Py_END_ALLOW_THREADS;
-
-    Py_RETURN_NONE;
-}
-
-static PyObject*
 record_greenlet_switch(PyObject* Py_UNUSED(m), PyObject* args)
 {
     uintptr_t origin_id;
     PyObject* origin_frame;
     uintptr_t target_id;
     PyObject* target_frame;
-    int update_target_frame;
 
-    if (!PyArg_ParseTuple(args, "lOlOp", &origin_id, &origin_frame, &target_id, &target_frame, &update_target_frame))
+    if (!PyArg_ParseTuple(args, "lOlO", &origin_id, &origin_frame, &target_id, &target_frame))
         return nullptr;
 
     Py_BEGIN_ALLOW_THREADS;
-    Sampler::get().record_greenlet_switch(
-      origin_id, origin_frame, target_id, target_frame, static_cast<bool>(update_target_frame));
+    Sampler::get().record_greenlet_switch(origin_id, origin_frame, target_id, target_frame);
     Py_END_ALLOW_THREADS;
 
     Py_RETURN_NONE;
+}
+
+// Test hook: (number of greenlets linked to a parent, number of parent greenlets).
+static PyObject*
+greenlet_links(PyObject* Py_UNUSED(m), PyObject* Py_UNUSED(args))
+{
+    size_t n_links = 0;
+    size_t n_parents = 0;
+
+    Py_BEGIN_ALLOW_THREADS;
+    {
+        auto& echion = Sampler::get().get_echion();
+        const std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
+        n_links = echion.greenlet_parent_map().size();
+        n_parents = echion.greenlet_parent_child_count().size();
+    }
+    Py_END_ALLOW_THREADS;
+
+    return Py_BuildValue("(nn)", static_cast<Py_ssize_t>(n_links), static_cast<Py_ssize_t>(n_parents));
 }
 
 // ---- Native call monitoring (C callback for sys.monitoring CALL events) ----
@@ -1228,8 +1232,11 @@ static PyMethodDef stack_methods[] = {
     { "track_greenlet", track_greenlet, METH_VARARGS, "Map a greenlet with its identifier" },
     { "untrack_greenlet", untrack_greenlet, METH_VARARGS, "Untrack a terminated greenlet" },
     { "link_greenlets", link_greenlets, METH_VARARGS, "Link two greenlets" },
-    { "unlink_greenlet", unlink_greenlet, METH_VARARGS, "Remove the link from a greenlet to its parent" },
     { "record_greenlet_switch", record_greenlet_switch, METH_VARARGS, "Record a greenlet context switch" },
+    { "_greenlet_links",
+      greenlet_links,
+      METH_NOARGS,
+      "Return the number of greenlets linked to a parent and the number of parent greenlets (test hook)" },
 
     { "set_adaptive_sampling", stack_set_adaptive_sampling, METH_VARARGS, "Set adaptive sampling" },
     { "set_target_overhead",

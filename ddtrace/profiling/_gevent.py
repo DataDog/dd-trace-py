@@ -25,13 +25,13 @@ _get_native_thread_ident: t.Callable[[], int] = get_original("_thread", "get_ide
 TraceCallback = t.Callable[[str, t.Any], object]
 
 # Global package state
+# Greenlets that are tracked, or that the tracer has seen. The native module keeps the links between greenlets,
+# but the tracer checks this set on every switch, which is cheaper than asking the native module.
 _tracked_greenlets: set[int] = set()
 _original_greenlet_tracers: dict[int, t.Optional[TraceCallback]] = {}
 # When another tracer is installed on top of ours, unpatch cannot remove ours from
 # the chain, so the tracer only forwards events while this is False.
 _greenlet_tracer_enabled: bool = False
-_greenlet_parent_map: dict[int, int] = {}
-_parent_greenlet_count: dict[int, int] = {}
 
 FRAME_NOT_SET: bool = False  # Sentinel for when the frame is not set
 
@@ -40,8 +40,6 @@ FRAME_NOT_SET: bool = False  # Sentinel for when the frame is not set
 def _reset_after_fork() -> None:
     # Native greenlet state is cleared in the child, so greenlets must be tracked and linked again.
     _tracked_greenlets.clear()
-    _greenlet_parent_map.clear()
-    _parent_greenlet_count.clear()
 
     # A new thread could reuse the id of a thread that is gone.
     current_thread_ident: int = _get_native_thread_ident()
@@ -93,12 +91,10 @@ def record_greenlet_switch(
     origin_frame: t.Union[FrameType, bool, None],
     target_id: int,
     target_frame: t.Union[FrameType, bool, None],
-    update_target_frame: bool,
 ) -> None:
     _tracked_greenlets.add(origin_id)
-    if update_target_frame:
-        _tracked_greenlets.add(target_id)
-    stack.record_greenlet_switch(origin_id, origin_frame, target_id, target_frame, update_target_frame)
+    _tracked_greenlets.add(target_id)
+    stack.record_greenlet_switch(origin_id, origin_frame, target_id, target_frame)
 
 
 def greenlet_tracer(event: str, args: t.Any) -> None:
@@ -128,16 +124,12 @@ def greenlet_tracer(event: str, args: t.Any) -> None:
             # If this is being set to None, it means the greenlet is likely
             # finished. We use the sentinel again to signal this.
             origin_frame = t.cast(t.Optional[FrameType], origin.gr_frame) or FRAME_NOT_SET
-            # We don't want to wipe the frame of a parent greenlet because
-            # we need to unwind it. We definitely know it is still running
-            # so if we allow the tracer to set its tracked frame to None,
-            # we won't be able to unwind the full stack.
+            # The native module keeps the frame of a parent greenlet, so that it can still be unwound.
             record_greenlet_switch(
                 origin_id,
                 origin_frame,
                 target_id,
                 target.gr_frame,  # This is None for the running target.
-                target_id not in _parent_greenlet_count,
             )
         except KeyError:
             # TODO: Log missing greenlet
@@ -183,25 +175,9 @@ def _untrack_greenlet_by_id(greenlet_id: int) -> None:
     """Untrack a greenlet by its ID. Idempotent."""
     if greenlet_id not in _tracked_greenlets:
         return
-    # The native untrack also removes the native link to the parent.
+    # The native untrack also removes the links from the greenlet to its parent and from its children to it.
     stack.untrack_greenlet(greenlet_id)
     _tracked_greenlets.discard(greenlet_id)
-    _forget_parent_link(greenlet_id)
-    if _parent_greenlet_count.pop(greenlet_id, None):
-        # The greenlet finished while greenlets that it joined still run (e.g. the join timed out).
-        for child_id in [c for c, p in _greenlet_parent_map.items() if p == greenlet_id]:
-            del _greenlet_parent_map[child_id]
-            stack.unlink_greenlet(child_id)
-
-
-def _forget_parent_link(greenlet_id: int) -> None:
-    """Remove the Python-side link from a greenlet to its parent, if any."""
-    if (parent_id := _greenlet_parent_map.pop(greenlet_id, None)) is not None:
-        remaining = _parent_greenlet_count.get(parent_id, 0) - 1
-        if remaining <= 0:
-            _parent_greenlet_count.pop(parent_id, None)
-        else:
-            _parent_greenlet_count[parent_id] = remaining
 
 
 def untrack_greenlet(gl: _Greenlet) -> None:
@@ -209,16 +185,8 @@ def untrack_greenlet(gl: _Greenlet) -> None:
 
 
 def link_greenlets(greenlet_id: int, parent_id: int) -> None:
-    # Links are only removed when the greenlet is untracked, so an untracked greenlet (one that has
-    # finished, or that never switched since profiling started) would keep its link forever.
-    # A greenlet that has finished but is still tracked is untracked, and unlinked, shortly after.
-    if greenlet_id not in _tracked_greenlets:
-        return
+    # The native module ignores greenlets that it does not track (e.g. finished ones).
     stack.link_greenlets(greenlet_id, parent_id)
-    # A greenlet joined again (e.g. after a join timed out) moves to its new parent.
-    _forget_parent_link(greenlet_id)
-    _parent_greenlet_count[parent_id] = _parent_greenlet_count.get(parent_id, 0) + 1
-    _greenlet_parent_map[greenlet_id] = parent_id
 
 
 class Greenlet(_Greenlet):
