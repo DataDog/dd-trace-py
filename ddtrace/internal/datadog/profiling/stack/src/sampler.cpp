@@ -275,14 +275,16 @@ Sampler::adapt_sampling_interval()
 }
 
 size_t
-Sampler::capture_samples(const microsecond_t wall_time_us, InterpreterWalkStats& interpreter_walk_stats)
+Sampler::capture_samples(const microsecond_t wall_time_us)
 {
     auto* const runtime = &_PyRuntime;
     size_t sampled_thread_count = 0;
 
     interpreter_candidates.clear();
     const bool all_interpreter_data_captured = for_each_interp(
-      runtime, [&](InterpreterInfo& interp) { interpreter_candidates.push_back(interp); }, interpreter_walk_stats);
+      runtime,
+      [&](InterpreterInfo& interp) { interpreter_candidates.push_back(interp); },
+      echion->interpreter_walk_stats());
 #if PY_VERSION_HEX >= 0x030e0000
     // This lock-free snapshot can race with code destruction during the sampling cycle. In that case, the current
     // cycle may use stale frame metadata; the next cycle observes the generation change and clears the cache.
@@ -505,12 +507,11 @@ Sampler::sampling_thread(const uint64_t seq_num)
             }
         }
 
-        // Reset per-cycle asyncio accumulators before iterating sampled threads.
-        echion->reset_asyncio_counts();
+        // Reset per-cycle asyncio and interpreter walk accumulators before iterating sampled threads.
+        echion->reset_cycle_counts();
 
         try {
-            InterpreterWalkStats interpreter_walk_stats;
-            const size_t sampled_thread_count = capture_samples(wall_time_us, interpreter_walk_stats);
+            const size_t sampled_thread_count = capture_samples(wall_time_us);
 
             // Collect greenlet count before acquiring the profile lock to avoid
             // holding two locks simultaneously (greenlet lock then profile lock).
@@ -564,6 +565,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
                     borrow.stats().add_copy_memory_error_count(copy_errors);
                 }
 
+                const InterpreterWalkStats& interpreter_walk_stats = echion->interpreter_walk_stats();
                 borrow.stats().add_interpreter_walk_cycle_count(interpreter_walk_stats.cycle_count);
                 borrow.stats().add_interpreter_walk_uninitialised_count(interpreter_walk_stats.uninitialised_count);
                 borrow.stats().add_interpreter_walk_limit_count(interpreter_walk_stats.limit_count);
