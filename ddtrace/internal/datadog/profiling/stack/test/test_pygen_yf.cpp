@@ -42,6 +42,11 @@ using FakeFrame = PyFrameObject;
 static constexpr size_t kLargestStructRead =
   std::max({ sizeof(FakeFrame), sizeof(PyCodeObject), sizeof(PyBytesObject) });
 
+// Copying a stack this deep in one read would exceed kLargestStructRead.
+static constexpr ssize_t kDeepStack = 1024;
+static_assert(kDeepStack * sizeof(PyObject*) > kLargestStructRead,
+              "kDeepStack too shallow to detect a whole-stack copy");
+
 // The awaited object is never dereferenced, so it can sit outside the image.
 static constexpr uintptr_t kAwaitedAddr = kRemoteBase + 0x40000000ULL;
 
@@ -85,16 +90,17 @@ poke(std::vector<uint8_t>& image, size_t off, T value)
 
 // Builds a fake process image holding a frame suspended in a yield-from, with depth values on its
 // stack (kAwaitedAddr on top) and, on 3.9 and 3.10, a code object whose co_code claims code_size
-// bytes. Only the first kCodeBytesInImage bytes of co_code and min(depth, MAX_STACK_SIZE) stack
-// slots are backed by the image.
+// bytes. The image backs only the first kCodeBytesInImage bytes of co_code, and depth stack slots
+// (a single slot when depth is outside [1, MAX_STACK_SIZE]).
 static std::vector<uint8_t>
 make_yield_from_image(ssize_t depth, Py_ssize_t code_size = kCodeBytesInImage, int next_opcode = kYieldFromOpcode)
 {
-    const size_t backed_depth = static_cast<size_t>(std::clamp<ssize_t>(depth, 1, MAX_STACK_SIZE));
+    const bool depth_in_range = depth >= 1 && depth <= MAX_STACK_SIZE;
+    const size_t backed_depth = depth_in_range ? static_cast<size_t>(depth) : 1;
     std::vector<uint8_t> image(std::max(kStackOff + backed_depth * sizeof(PyObject*), kFrameOff + sizeof(FakeFrame)),
                                0);
 
-    if (depth >= 1 && depth <= MAX_STACK_SIZE) {
+    if (depth_in_range) {
         poke(image, kStackOff + static_cast<size_t>(depth - 1) * sizeof(PyObject*), kAwaitedAddr);
     }
 
@@ -159,61 +165,40 @@ call_pygen_yf()
     return PyGen_yf(&gen, reinterpret_cast<PyObject*>(kRemoteBase + kFrameOff));
 }
 
-TEST(PyGenYf, ReturnsTopOfShallowStack)
+TEST(PyGenYf, ReadsOnlyAwaitedSlotAndNextOpcode)
 {
-    AttachedImage image(make_yield_from_image(3));
-    EXPECT_EQ(reinterpret_cast<uintptr_t>(call_pygen_yf()), kAwaitedAddr);
-}
-
-TEST(PyGenYf, ReadsOnlyTopSlotOfDeepStack)
-{
-    AttachedImage image(make_yield_from_image(MAX_STACK_SIZE));
+    // The stack depth applies on 3.10+, the co_code size on 3.9 and 3.10.
+    AttachedImage image(make_yield_from_image(kDeepStack, MAX_STRING_SIZE));
     EXPECT_EQ(reinterpret_cast<uintptr_t>(call_pygen_yf()), kAwaitedAddr);
     EXPECT_LE(static_cast<size_t>(g_largest_read), kLargestStructRead)
-      << "PyGen_yf must copy only the top stack slot, not the whole stack";
+      << "PyGen_yf must copy only the top stack slot and the next opcode byte, not the whole stack or co_code";
 }
 
+TEST(PyGenYf, RejectsInvalidFrame)
+{
+    struct Case
+    {
+        const char* name;
+        ssize_t depth;
+        Py_ssize_t code_size;
+        int next_opcode;
+    };
+    const Case cases[] = {
 #if PY_VERSION_HEX >= 0x030a0000
-TEST(PyGenYf, RejectsEmptyStack)
-{
-    AttachedImage image(make_yield_from_image(0));
-    EXPECT_EQ(call_pygen_yf(), nullptr);
-}
-
-TEST(PyGenYf, RejectsStackDeeperThanLimit)
-{
-    AttachedImage image(make_yield_from_image(MAX_STACK_SIZE + 1));
-    EXPECT_EQ(call_pygen_yf(), nullptr);
-    EXPECT_LE(static_cast<size_t>(g_largest_read), kLargestStructRead);
-}
+        { "empty stack", 0, kCodeBytesInImage, kYieldFromOpcode },
+        { "stack deeper than limit", MAX_STACK_SIZE + 1, kCodeBytesInImage, kYieldFromOpcode },
 #endif
-
 #if PY_VERSION_HEX < 0x030b0000
-TEST(PyGenYf, ReadsOnlyNextOpcodeOfLargeCode)
-{
-    AttachedImage image(make_yield_from_image(1, MAX_STRING_SIZE));
-    EXPECT_EQ(reinterpret_cast<uintptr_t>(call_pygen_yf()), kAwaitedAddr);
-    EXPECT_LE(static_cast<size_t>(g_largest_read), kLargestStructRead)
-      << "PyGen_yf must copy only the next opcode byte, not the whole co_code";
-}
-
-TEST(PyGenYf, RejectsOtherNextOpcode)
-{
-    AttachedImage image(make_yield_from_image(1, kCodeBytesInImage, YIELD_VALUE));
-    EXPECT_EQ(call_pygen_yf(), nullptr);
-}
-
-TEST(PyGenYf, RejectsNextOpcodePastCodeEnd)
-{
-    AttachedImage image(make_yield_from_image(1, kNextOpcodeIdx));
-    EXPECT_EQ(call_pygen_yf(), nullptr);
-}
-
-TEST(PyGenYf, RejectsCodeLargerThanLimit)
-{
-    AttachedImage image(make_yield_from_image(1, MAX_STRING_SIZE + 1));
-    EXPECT_EQ(call_pygen_yf(), nullptr);
-}
+        { "other next opcode", 1, kCodeBytesInImage, YIELD_VALUE },
+        { "next opcode past code end", 1, kNextOpcodeIdx, kYieldFromOpcode },
+        { "code larger than limit", 1, MAX_STRING_SIZE + 1, kYieldFromOpcode },
 #endif
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        AttachedImage image(make_yield_from_image(c.depth, c.code_size, c.next_opcode));
+        EXPECT_EQ(call_pygen_yf(), nullptr);
+    }
+}
 
 #endif // PY_VERSION_HEX < 0x030e0000
