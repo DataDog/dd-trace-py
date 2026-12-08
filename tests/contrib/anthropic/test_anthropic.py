@@ -147,7 +147,8 @@ def test_anthropic_llm_sync_multiple_prompts_with_chat_history(anthropic, reques
 
 
 @pytest.mark.snapshot(
-    ignores=["meta.error.stack", "resource"], token="tests.contrib.anthropic.test_anthropic.test_anthropic_llm_error"
+    ignores=["meta.error.stack", "meta.error.message", "resource"],
+    token="tests.contrib.anthropic.test_anthropic.test_anthropic_llm_error",
 )
 def test_anthropic_llm_error(anthropic, request_vcr):
     llm = anthropic.Anthropic()
@@ -390,7 +391,8 @@ async def test_anthropic_llm_async_multiple_prompts_with_chat_history(anthropic,
 @pytest.mark.asyncio
 async def test_anthropic_llm_error_async(anthropic, request_vcr, snapshot_context):
     with snapshot_context(
-        ignores=["meta.error.stack", "resource"],
+        # The BadRequestError message format differs across anthropic versions.
+        ignores=["meta.error.stack", "meta.error.message", "resource"],
         token="tests.contrib.anthropic.test_anthropic.test_anthropic_llm_error",
     ):
         llm = anthropic.AsyncAnthropic()

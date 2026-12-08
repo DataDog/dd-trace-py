@@ -68,7 +68,7 @@ class TestVerticaPatching(TracerTestCase):
                 with pytest.raises(BlockingException):
                     _dispatch_query_event(method, args, {})
 
-            dispatch_event.assert_called_once_with(DbQueryEvent(query=args[0], span_name_prefix="vertica"))
+            dispatch_event.assert_called_once_with(DbQueryEvent(query=args[0], db_system="vertica"))
 
     def test_non_string_query_does_not_dispatch_event(self):
         with mock.patch.object(core, "dispatch_event") as dispatch_event:
