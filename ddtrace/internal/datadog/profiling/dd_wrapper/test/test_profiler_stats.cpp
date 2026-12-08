@@ -41,18 +41,24 @@ parse_fields(const std::string& json)
     return fields;
 }
 
+bool
+survives_reset(Flag flag)
+{
+    return Datadog::ProfilerStats::flag_info[static_cast<size_t>(flag)].survives_reset;
+}
+
 void
 set_every_stat(Datadog::ProfilerStats& stats)
 {
-    for (size_t i = 0; i < Datadog::ProfilerStats::counter_names.size(); ++i) {
+    for (size_t i = 0; i < Datadog::ProfilerStats::counter_info.size(); ++i) {
         stats.add(static_cast<Counter>(i));
         stats.add(static_cast<Counter>(i), 10 + i);
     }
-    for (size_t i = 0; i < Datadog::ProfilerStats::gauge_names.size(); ++i) {
+    for (size_t i = 0; i < Datadog::ProfilerStats::gauge_info.size(); ++i) {
         stats.set(static_cast<Gauge>(i), 1);
         stats.set(static_cast<Gauge>(i), 100 + i);
     }
-    for (size_t i = 0; i < Datadog::ProfilerStats::flag_names.size(); ++i) {
+    for (size_t i = 0; i < Datadog::ProfilerStats::flag_info.size(); ++i) {
         stats.set(static_cast<Flag>(i), i % 2 == 1);
         stats.set(static_cast<Flag>(i), i % 2 == 0);
     }
@@ -68,18 +74,21 @@ TEST(ProfilerStatsTest, DefaultJsonHasEveryCounterAndNoUnsetValue)
     Datadog::ProfilerStats stats;
     const auto fields = parse_fields(stats.get_internal_metadata_json());
 
-    for (const auto name : Datadog::ProfilerStats::counter_names) {
-        ASSERT_EQ(fields.count(std::string(name)), 1u) << name;
-        EXPECT_EQ(fields.at(std::string(name)), "0") << name;
+    for (const auto& info : Datadog::ProfilerStats::counter_info) {
+        const std::string name(info.name);
+        ASSERT_EQ(fields.count(name), 1u) << name;
+        EXPECT_EQ(fields.at(name), "0") << name;
     }
     EXPECT_EQ(fields.at("serialize_failed_count"), "0");
-    for (const auto name : Datadog::ProfilerStats::gauge_names) {
-        EXPECT_EQ(fields.count(std::string(name)), 0u) << name;
+    for (const auto& info : Datadog::ProfilerStats::gauge_info) {
+        const std::string name(info.name);
+        EXPECT_EQ(fields.count(name), 0u) << name;
     }
-    for (const auto name : Datadog::ProfilerStats::flag_names) {
-        EXPECT_EQ(fields.count(std::string(name)), 0u) << name;
+    for (const auto& info : Datadog::ProfilerStats::flag_info) {
+        const std::string name(info.name);
+        EXPECT_EQ(fields.count(name), 0u) << name;
     }
-    EXPECT_EQ(fields.size(), Datadog::ProfilerStats::counter_names.size() + 1);
+    EXPECT_EQ(fields.size(), Datadog::ProfilerStats::counter_info.size() + 1);
 }
 
 TEST(ProfilerStatsTest, AddAndSetShowInJson)
@@ -88,18 +97,18 @@ TEST(ProfilerStatsTest, AddAndSetShowInJson)
     set_every_stat(stats);
     const auto fields = parse_fields(stats.get_internal_metadata_json());
 
-    for (size_t i = 0; i < Datadog::ProfilerStats::counter_names.size(); ++i) {
-        const std::string name(Datadog::ProfilerStats::counter_names[i]);
+    for (size_t i = 0; i < Datadog::ProfilerStats::counter_info.size(); ++i) {
+        const std::string name(Datadog::ProfilerStats::counter_info[i].name);
         EXPECT_EQ(stats.get(static_cast<Counter>(i)), 11 + i) << name;
         EXPECT_EQ(fields.at(name), std::to_string(11 + i)) << name;
     }
-    for (size_t i = 0; i < Datadog::ProfilerStats::gauge_names.size(); ++i) {
-        const std::string name(Datadog::ProfilerStats::gauge_names[i]);
+    for (size_t i = 0; i < Datadog::ProfilerStats::gauge_info.size(); ++i) {
+        const std::string name(Datadog::ProfilerStats::gauge_info[i].name);
         EXPECT_EQ(stats.get(static_cast<Gauge>(i)), 100 + i) << name;
         EXPECT_EQ(fields.at(name), std::to_string(100 + i)) << name;
     }
-    for (size_t i = 0; i < Datadog::ProfilerStats::flag_names.size(); ++i) {
-        const std::string name(Datadog::ProfilerStats::flag_names[i]);
+    for (size_t i = 0; i < Datadog::ProfilerStats::flag_info.size(); ++i) {
+        const std::string name(Datadog::ProfilerStats::flag_info[i].name);
         EXPECT_EQ(stats.get(static_cast<Flag>(i)), i % 2 == 0) << name;
         EXPECT_EQ(fields.at(name), i % 2 == 0 ? "true" : "false") << name;
     }
@@ -112,20 +121,20 @@ TEST(ProfilerStatsTest, ResetStateZeroesCountersAndUnsetsProfileValues)
     stats.reset_state();
     const auto fields = parse_fields(stats.get_internal_metadata_json());
 
-    for (size_t i = 0; i < Datadog::ProfilerStats::counter_names.size(); ++i) {
-        const std::string name(Datadog::ProfilerStats::counter_names[i]);
+    for (size_t i = 0; i < Datadog::ProfilerStats::counter_info.size(); ++i) {
+        const std::string name(Datadog::ProfilerStats::counter_info[i].name);
         EXPECT_EQ(stats.get(static_cast<Counter>(i)), 0u) << name;
         EXPECT_EQ(fields.at(name), "0") << name;
     }
-    for (size_t i = 0; i < Datadog::ProfilerStats::gauge_names.size(); ++i) {
-        const std::string name(Datadog::ProfilerStats::gauge_names[i]);
+    for (size_t i = 0; i < Datadog::ProfilerStats::gauge_info.size(); ++i) {
+        const std::string name(Datadog::ProfilerStats::gauge_info[i].name);
         EXPECT_FALSE(stats.get(static_cast<Gauge>(i)).has_value()) << name;
         EXPECT_EQ(fields.count(name), 0u) << name;
     }
-    for (size_t i = 0; i < Datadog::ProfilerStats::flag_names.size(); ++i) {
+    for (size_t i = 0; i < Datadog::ProfilerStats::flag_info.size(); ++i) {
         const auto flag = static_cast<Flag>(i);
-        const std::string name(Datadog::ProfilerStats::flag_names[i]);
-        if (Datadog::ProfilerStats::flag_survives_reset(flag)) {
+        const std::string name(Datadog::ProfilerStats::flag_info[i].name);
+        if (Datadog::ProfilerStats::flag_info[i].survives_reset) {
             EXPECT_EQ(stats.get(flag), i % 2 == 0) << name;
             EXPECT_EQ(fields.count(name), 1u) << name;
         } else {
@@ -141,13 +150,13 @@ TEST(ProfilerStatsTest, ResetStateZeroesCountersAndUnsetsProfileValues)
 
 TEST(ProfilerStatsTest, ResetStateKeepsOnlyFastCopyFlags)
 {
-    EXPECT_TRUE(Datadog::ProfilerStats::flag_survives_reset(Flag::fast_copy_memory_enabled));
-    EXPECT_TRUE(Datadog::ProfilerStats::flag_survives_reset(Flag::fast_copy_memory_user_disabled));
-    EXPECT_TRUE(Datadog::ProfilerStats::flag_survives_reset(Flag::fast_copy_memory_capable));
-    EXPECT_TRUE(Datadog::ProfilerStats::flag_survives_reset(Flag::fast_copy_memory_syscall_fallback));
-    EXPECT_TRUE(Datadog::ProfilerStats::flag_survives_reset(Flag::fast_copy_memory_desired));
-    EXPECT_FALSE(Datadog::ProfilerStats::flag_survives_reset(Flag::asyncio_initialized));
-    EXPECT_FALSE(Datadog::ProfilerStats::flag_survives_reset(Flag::asyncio_runtime_offsets_discovered));
+    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_enabled));
+    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_user_disabled));
+    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_capable));
+    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_syscall_fallback));
+    EXPECT_TRUE(survives_reset(Flag::fast_copy_memory_desired));
+    EXPECT_FALSE(survives_reset(Flag::asyncio_initialized));
+    EXPECT_FALSE(survives_reset(Flag::asyncio_runtime_offsets_discovered));
 }
 
 // UploaderBuilder::build hands the fresh stats object the process-wide flags of the one it swapped out.
@@ -158,19 +167,19 @@ TEST(ProfilerStatsTest, CopyFastCopyMetadataCarriesOnlyFastCopyFlags)
     Datadog::ProfilerStats next;
     next.copy_fast_copy_metadata_from(previous);
 
-    for (size_t i = 0; i < Datadog::ProfilerStats::flag_names.size(); ++i) {
+    for (size_t i = 0; i < Datadog::ProfilerStats::flag_info.size(); ++i) {
         const auto flag = static_cast<Flag>(i);
-        if (Datadog::ProfilerStats::flag_survives_reset(flag)) {
-            EXPECT_EQ(next.get(flag), previous.get(flag)) << Datadog::ProfilerStats::flag_names[i];
+        if (Datadog::ProfilerStats::flag_info[i].survives_reset) {
+            EXPECT_EQ(next.get(flag), previous.get(flag)) << Datadog::ProfilerStats::flag_info[i].name;
         } else {
-            EXPECT_FALSE(next.get(flag).has_value()) << Datadog::ProfilerStats::flag_names[i];
+            EXPECT_FALSE(next.get(flag).has_value()) << Datadog::ProfilerStats::flag_info[i].name;
         }
     }
-    for (size_t i = 0; i < Datadog::ProfilerStats::counter_names.size(); ++i) {
-        EXPECT_EQ(next.get(static_cast<Counter>(i)), 0u) << Datadog::ProfilerStats::counter_names[i];
+    for (size_t i = 0; i < Datadog::ProfilerStats::counter_info.size(); ++i) {
+        EXPECT_EQ(next.get(static_cast<Counter>(i)), 0u) << Datadog::ProfilerStats::counter_info[i].name;
     }
-    for (size_t i = 0; i < Datadog::ProfilerStats::gauge_names.size(); ++i) {
-        EXPECT_FALSE(next.get(static_cast<Gauge>(i)).has_value()) << Datadog::ProfilerStats::gauge_names[i];
+    for (size_t i = 0; i < Datadog::ProfilerStats::gauge_info.size(); ++i) {
+        EXPECT_FALSE(next.get(static_cast<Gauge>(i)).has_value()) << Datadog::ProfilerStats::gauge_info[i].name;
     }
 }
 
@@ -190,7 +199,7 @@ TEST(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
     EXPECT_EQ(fields.at("asyncio_loop_tracked"), "true");
 }
 
-// Pins every key the backend receives, spelled out, so renaming an enum value or a names table entry
+// Pins every key the backend receives, spelled out, so renaming an enum value or a metadata table entry
 // fails here.
 TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
 {
