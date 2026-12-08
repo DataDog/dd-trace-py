@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import socket
 import time
 
@@ -29,13 +30,30 @@ def multiply(x, y):
 amqp_celery_app = Celery(
     "add_celery",
     broker=AMQP_BROKER_URL,
-    backend="rpc://",
+    backend=BACKEND_URL,
 )
 
 
 @amqp_celery_app.task
 def add(x, y):
     return x + y
+
+
+@contextmanager
+def _worker(app, **kwargs):
+    error = None
+    try:
+        with start_worker(app, **kwargs):
+            try:
+                yield
+            except Exception as e:
+                error = e
+    except Exception as shutdown_error:
+        if error is None:
+            raise
+        raise error from shutdown_error
+    if error is not None:
+        raise error
 
 
 @pytest.fixture(autouse=False)
@@ -63,7 +81,7 @@ def traced_amqp_celery_app(instrument_celery, tracer):
 
 
 def test_redis_task(traced_redis_celery_app, tracer):
-    with start_worker(
+    with _worker(
         traced_redis_celery_app,
         pool="solo",
         loglevel="info",
@@ -76,15 +94,15 @@ def test_redis_task(traced_redis_celery_app, tracer):
 
 
 def test_amqp_task(instrument_celery, traced_amqp_celery_app, tracer):
-    with start_worker(
+    with _worker(
         traced_amqp_celery_app,
         pool="solo",
         loglevel="info",
         perform_ping_check=False,
-        shutdown_timeout=30,
+        shutdown_timeout=15,
     ):
         t = add.delay(4, 4)
-        assert t.get(timeout=30) == 8
+        assert t.get(timeout=10) == 8
         assert_traces(tracer, "add", t, 5672)
 
 
@@ -156,7 +174,7 @@ def test_list_broker_urls(list_broker_celery_app, tracer):
     the instrumentation correctly parses the first URL in the list.
     """
 
-    with start_worker(
+    with _worker(
         list_broker_celery_app,
         pool="solo",
         loglevel="info",

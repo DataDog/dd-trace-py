@@ -40,7 +40,7 @@ dependencies = [
     "bytecode>=0.15.1,<1; python_version~='3.12.0'",
     "bytecode>=0.14.0,<1; python_version~='3.11.0'",
     "bytecode>=0.13.0,<1; python_version<'3.11'",
-    "ddtrace-internal==0.2.0",
+    "ddtrace-internal==0.3.0",
     "envier~=0.6.1",
     "opentelemetry-api>=1,<2",
     # TODO: lift the `!=2.2.0` exclusion once wrapt ships a release that
@@ -94,6 +94,11 @@ typesafe = "ddtrace.llmobs._contrib.typesafe"
 mlflow = "ddtrace.llmobs._contrib.mlflow"
 vertexai = "ddtrace.llmobs._contrib.vertexai"
 vllm = "ddtrace.llmobs._contrib.vllm"
+httplib = "ddtrace.internal.appsec.integration_hooks.httplib"
+requests = "ddtrace.internal.appsec.integration_hooks.requests"
+
+[project.entry-points.'ddtrace.feature_flag_providers']
+openfeature = "ddtrace.internal.openfeature._feature_flags"
 
 [project.entry-points.'ddtrace.products']
 "apm-tracing-rc" = "ddtrace.internal.remoteconfig.products.apm_tracing"
@@ -112,6 +117,10 @@ vllm = "ddtrace.llmobs._contrib.vllm"
 "iast" = "ddtrace.internal.iast.product"
 "sca" = "ddtrace.internal.sca.product"
 "tracer" = "ddtrace._trace.product"
+"otel-thread-context" = "ddtrace.internal.opentelemetry.thread_context_product"
+
+[project.entry-points.'ddtrace_internal.library']
+ddtrace = "ddtrace._error_attribution"
 
 [project.urls]
 "Bug Tracker" = "https://github.com/DataDog/dd-trace-py/issues"
@@ -129,6 +138,7 @@ lint = [
     "mypy==1.15.0",
     "coverage==7.3.0",
     "envier==0.6.1",
+    "ddtrace-internal==0.3.0",
     "openfeature-sdk~=0.8.0",
     "types-docutils==0.19.1.1",
     "types-protobuf==3.20.4.5",

@@ -10,6 +10,9 @@
 #include <optional>
 #include <string_view>
 
+#include <sys/mman.h>
+#include <unistd.h>
+
 namespace {
 
 constexpr char STACK_CAPTURE_CONTEXT[] = "StackCaptureContext";
@@ -119,6 +122,143 @@ TEST(SamplingCycleState, UnwindReplacesTaskAndGreenletStacksFromPriorCycle)
     EXPECT_TRUE(thread.current_greenlets.empty());
 }
 
+TEST(SamplingCycleState, InterpreterCycleStopsAtFirstRepeatedInterpreter)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState first{};
+    PyInterpreterState second{};
+    first.id = 2;
+    second.id = 1;
+    first.next = &second;
+    second.next = &first;
+    runtime.interpreters.head = &first;
+
+    std::vector<PyInterpreterState*> visited;
+    EXPECT_FALSE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &second }));
+}
+
+TEST(SamplingCycleState, InterpreterIdNotBelowPreviousStopsWalk)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState first{};
+    PyInterpreterState second{};
+    PyInterpreterState third{};
+    first.next = &second;
+    second.next = &third;
+    runtime.interpreters.head = &first;
+
+    std::vector<PyInterpreterState*> visited;
+    auto visit = [&](InterpreterInfo& info) { visited.push_back(info.interp); };
+
+    // Distinct interpreters sharing an id.
+    first.id = 2;
+    second.id = 2;
+    third.id = 1;
+    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first }));
+
+    // An id that increases along the list.
+    visited.clear();
+    first.id = 2;
+    second.id = 1;
+    third.id = 3;
+    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &second }));
+}
+
+TEST(SamplingCycleState, InterpreterWithZeroIdAndNextIsSkipped)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState initialising{};
+    PyInterpreterState older{};
+    PyInterpreterState main_interpreter{};
+    // A new head whose next store is visible before its id store: id still 0, next already set.
+    initialising.next = &older;
+    older.id = 1;
+    older.next = &main_interpreter;
+    runtime.interpreters.head = &initialising;
+
+    std::vector<PyInterpreterState*> visited;
+    EXPECT_FALSE(for_each_interp(&runtime, [&](InterpreterInfo& info) { visited.push_back(info.interp); }));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &older, &main_interpreter }));
+}
+
+namespace {
+// An interpreter whose next pointer is readable but whose id lies on an inaccessible page.
+class InterpreterWithUnreadableId
+{
+  public:
+    explicit InterpreterWithUnreadableId(PyInterpreterState* next)
+    {
+        static_assert(offsetof(PyInterpreterState, next) + sizeof(PyInterpreterState*) <=
+                      offsetof(PyInterpreterState, id));
+        const size_t page = static_cast<size_t>(getpagesize());
+        const size_t id_offset = offsetof(PyInterpreterState, id);
+        readable_size_ = (id_offset + page - 1) / page * page;
+        size_ = readable_size_ + (sizeof(PyInterpreterState) - id_offset + page - 1) / page * page;
+        pages_ = static_cast<char*>(mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        if (pages_ == MAP_FAILED) {
+            pages_ = nullptr;
+            return;
+        }
+        address_ = pages_ + readable_size_ - id_offset;
+        std::memcpy(address_ + offsetof(PyInterpreterState, next), &next, sizeof(next));
+        if (mprotect(pages_ + readable_size_, size_ - readable_size_, PROT_NONE) != 0) {
+            address_ = nullptr;
+        }
+    }
+
+    ~InterpreterWithUnreadableId()
+    {
+        if (pages_ != nullptr) {
+            munmap(pages_, size_);
+        }
+    }
+
+    InterpreterWithUnreadableId(const InterpreterWithUnreadableId&) = delete;
+    InterpreterWithUnreadableId& operator=(const InterpreterWithUnreadableId&) = delete;
+
+    PyInterpreterState* get() const { return reinterpret_cast<PyInterpreterState*>(address_); }
+
+  private:
+    char* pages_ = nullptr;
+    char* address_ = nullptr;
+    size_t readable_size_ = 0;
+    size_t size_ = 0;
+};
+} // namespace
+
+TEST(SamplingCycleState, UnreadableInterpreterIdKeepsPreviousBound)
+{
+    _set_pid(getpid());
+    _PyRuntimeState runtime{};
+    PyInterpreterState first{};
+    PyInterpreterState last{};
+    InterpreterWithUnreadableId unreadable(&last);
+    ASSERT_NE(unreadable.get(), nullptr);
+    first.id = 2;
+    first.next = unreadable.get();
+    runtime.interpreters.head = &first;
+
+    std::vector<PyInterpreterState*> visited;
+    auto visit = [&](InterpreterInfo& info) { visited.push_back(info.interp); };
+
+    // The walk continues past the unreadable id.
+    last.id = 1;
+    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first, &last }));
+
+    // The interpreter after it is still checked against the last id that was read.
+    visited.clear();
+    last.id = 2;
+    EXPECT_FALSE(for_each_interp(&runtime, visit));
+    EXPECT_EQ(visited, (std::vector<PyInterpreterState*>{ &first }));
+}
+
 #if PY_VERSION_HEX >= 0x030e0000
 TEST(SamplingCycleState, ReadsCodeObjectGenerationFromRuntimeOffset)
 {
@@ -141,7 +281,8 @@ TEST(SamplingCycleState, InterpreterLimitPreservesSamplingAndCacheInvalidation)
     _PyRuntimeState runtime{};
     std::vector<InterpreterWithAlternateGeneration> nodes(257);
     for (size_t i = 0; i < nodes.size(); ++i) {
-        nodes[i].interpreter.id = static_cast<int64_t>(i);
+        // The head is the newest interpreter, so ids decrease along the list.
+        nodes[i].interpreter.id = static_cast<int64_t>(nodes.size() - 1 - i);
         nodes[i].interpreter.next = i + 1 < nodes.size() ? &nodes[i + 1].interpreter : nullptr;
         nodes[i].generation = 1;
     }
