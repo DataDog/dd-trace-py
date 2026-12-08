@@ -37,10 +37,12 @@ from ddtrace.internal.core.events import Event
 from ddtrace.internal.inferred_spans import is_inferred_span
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.native._native import SpanData
+from ddtrace.internal.security._constants import STACK_TRACE
 from ddtrace.internal.security._context import _ASM_CONTEXT
 from ddtrace.internal.security._context import get_entry_span as get_entry_span
 from ddtrace.internal.security._taint_sources import iast_suppress_context
 from ddtrace.internal.security.stack_traces import StackBuffer
+from ddtrace.internal.security.stack_traces import discard_stack_traces
 from ddtrace.internal.security.stack_traces import flush_stack_traces
 from ddtrace.internal.security.stack_traces import init_stack_traces
 from ddtrace.internal.settings.asm import config as asm_config
@@ -780,6 +782,21 @@ def end_context(span: SpanData) -> None:
     env = _get_asm_context()
     if env is not None and env.span is span:
         finalize_asm_env(env)
+
+
+def discard_context(span: SpanData) -> None:
+    """Tear down an ASM context for a discarded span without running reporting finalizers."""
+    env = _get_asm_context()
+    if env is None or env.span is not span or env.finalized:
+        return
+    env.finalized = True
+    if env.response_body_chunks is not None:
+        env.waf_addresses.pop(SPAN_DATA_NAMES.RESPONSE_BODY, None)
+        env.response_body_chunks = None
+    discard_stack_traces(env.entry_span, env.stacks, namespace=STACK_TRACE.RASP)
+    env.block_callable = None
+    env.waf_callable = None
+    core.discard_item(_ASM_CONTEXT)
 
 
 def _on_context_ended(
