@@ -1,4 +1,5 @@
 fixes:
   - |
     openai: Fixes Realtime assistant recordings and speech-phase timing retaining
-    unheard audio after the first interruption or during long responses.
+    unheard audio after the first interruption or during long responses. This applies
+    to all supported OpenAI SDK versions exposing the Realtime API.
