@@ -59,6 +59,21 @@ def create_mock_grpc_server():
 
     mock_service = MockLogsService()
     server = create_grpc_server(mock_service, add_LogsServiceServicer_to_server)
+
+    # The exporter retries against a closed port when the mock is stopped before the logger provider, which
+    # delays the process exit by tens of seconds. The mock used to share its port with the test agent, which
+    # absorbed whatever was left to export. Shut the provider down first, while the mock still listens.
+    stop_server = server.stop
+
+    def stop(grace=None):
+        from opentelemetry._logs import get_logger_provider
+
+        shutdown = getattr(get_logger_provider(), "shutdown", None)
+        if shutdown is not None:
+            shutdown()
+        return stop_server(grace)
+
+    server.stop = stop
     return mock_service, server
 
 
