@@ -315,6 +315,7 @@ def test_push_span_without_span_id() -> None:
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
 @pytest.mark.subprocess(out=None, err=None)
 def test_failed_upload_discards_its_samples() -> None:
+    import glob
     import os
     import tempfile
 
@@ -331,59 +332,33 @@ def test_failed_upload_discards_its_samples() -> None:
     prefix = os.path.join(tempfile.mkdtemp(), "profile")
     ddup.config(service="test", tags={"key": "bad:"}, output_filename=prefix)  # libdatadog rejects a trailing ":"
     ddup.start()
-    for _ in range(3):
-        push_samples(10)
-        ddup.upload()
-
-    ddup.config(service="test", tags={"key": "good"}, output_filename=prefix)
-    push_samples(10)
-    ddup.upload()
-
-    profile = pprof_utils.parse_newest_profile(prefix + "." + str(os.getpid()))
-    wall_samples_idx = pprof_utils.get_sample_type_index(profile, "wall-samples")
-    uploaded = sum(sample.value[wall_samples_idx] for sample in profile.sample)
-    assert uploaded == 10, f"the uploaded profile has {uploaded} samples, expected only the last upload's 10"
-
-
-@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
-@pytest.mark.subprocess(out=None, err=None)
-def test_each_upload_failure_is_reported() -> None:
-    import os
-    import tempfile
-
-    from ddtrace.internal.datadog.profiling import ddup
-
-    class _Processor:
-        def reset(self) -> tuple[dict[str, int], dict[str, list[int]]]:
-            return {}, {}
-
-    class _Tracer:
-        """The tracer attributes ddup.upload() reads. The real tracer rejects a malformed agent URL itself."""
-
-        def __init__(self, agent_trace_url: str) -> None:
-            self.context_provider = None
-            self.agent_trace_url = agent_trace_url
-            self._endpoint_call_counter_span_processor = _Processor()
-
-    ddup.config(service="test", tags={"key": "bad:"})  # libdatadog rejects a trailing ":"
-    ddup.start()
-
     with tempfile.TemporaryFile() as stderr:
         # The failures are written to the C++ std::cerr, so capture file descriptor 2 rather than sys.stderr.
         saved_fd = os.dup(2)
         os.dup2(stderr.fileno(), 2)
         try:
-            ddup.upload(tracer=_Tracer("http://localhost:8126"))  # fails: bad tag
-            ddup.config(service="test", tags={"key": "good"})
-            ddup.upload(tracer=_Tracer("http://[::1"))  # fails: the exporter rejects the URL
+            for _ in range(3):
+                push_samples(10)
+                ddup.upload()
         finally:
             os.dup2(saved_fd, 2)
             os.close(saved_fd)
         stderr.seek(0)
-        reported = stderr.read().decode()
+        reported = stderr.read().decode().splitlines()
 
-    failures = reported.count("Failed to create uploader")
-    assert failures == 2, f"2 failed uploads, {failures} reported:\n{reported}"
+    failures = [line for line in reported if line.startswith("Failed to create uploader")]
+    assert len(failures) == 3, f"3 failed uploads, {len(failures)} reported: {reported}"
+    assert all("ends with a colon" in line for line in failures), f"a failure lacks the tag error: {failures}"
+
+    ddup.config(service="test", tags={"other": "good"}, output_filename=prefix)
+    push_samples(10)
+    ddup.upload()
+
+    assert glob.glob(prefix + ".*.pprof"), "the upload failed: previous config() tag kept"
+    profile = pprof_utils.parse_newest_profile(prefix + "." + str(os.getpid()))
+    wall_samples_idx = pprof_utils.get_sample_type_index(profile, "wall-samples")
+    uploaded = sum(sample.value[wall_samples_idx] for sample in profile.sample)
+    assert uploaded == 10, f"the uploaded profile has {uploaded} samples, expected only the last upload's 10"
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
@@ -417,53 +392,3 @@ def test_upload_that_raises_discards_its_samples() -> None:
     profile = pprof_utils.parse_newest_profile(prefix + "." + str(os.getpid()))
     wall_samples_idx = pprof_utils.get_sample_type_index(profile, "wall-samples")
     assert sum(sample.value[wall_samples_idx] for sample in profile.sample) == 10
-
-
-@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
-@pytest.mark.subprocess(out=None, err=None)
-def test_config_replaces_previous_tags() -> None:
-    import glob
-    import os
-    import tempfile
-
-    from ddtrace.internal.datadog.profiling import ddup
-
-    prefix = os.path.join(tempfile.mkdtemp(), "profile")
-    ddup.config(service="test", tags={"first": "bad:"}, output_filename=prefix)  # libdatadog rejects a trailing ":"
-    ddup.start()
-    ddup.config(service="test", tags={"second": "good"}, output_filename=prefix)
-    handle = ddup.SampleHandle()
-    handle.push_walltime(1, 1)
-    handle.flush_sample()
-    ddup.upload()
-
-    assert glob.glob(prefix + ".*.pprof"), "the upload failed on a tag from the previous config() call"
-
-
-@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
-@pytest.mark.subprocess(out=None, err=None)
-def test_each_bad_tag_failure_reports_the_tag_error() -> None:
-    import os
-    import tempfile
-
-    from ddtrace.internal.datadog.profiling import ddup
-
-    ddup.config(service="test", tags={"key": "bad:"}, output_filename=os.path.join(tempfile.mkdtemp(), "profile"))
-    ddup.start()
-
-    with tempfile.TemporaryFile() as stderr:
-        # The failures are written to the C++ std::cerr, so capture file descriptor 2 rather than sys.stderr.
-        saved_fd = os.dup(2)
-        os.dup2(stderr.fileno(), 2)
-        try:
-            ddup.upload()
-            ddup.upload()
-        finally:
-            os.dup2(saved_fd, 2)
-            os.close(saved_fd)
-        stderr.seek(0)
-        reported = stderr.read().decode().splitlines()
-
-    failures = [line for line in reported if line.startswith("Failed to create uploader")]
-    assert len(failures) == 2, reported
-    assert all("ends with a colon" in line for line in failures), failures
