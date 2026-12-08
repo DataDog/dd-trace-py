@@ -42,27 +42,33 @@ api_modulo_aspect(PyObject* self, PyObject* const* args, const Py_ssize_t nargs)
     PyObject* candidate_text = args[0];
     PyObject* candidate_tuple = args[1];
 
-    PyObject* result_o = PyNumber_Remainder(candidate_text, candidate_tuple);
-    if (result_o == nullptr) {
+    py::object result_o = py::reinterpret_steal<py::object>(PyNumber_Remainder(candidate_text, candidate_tuple));
+    if (!result_o) {
         return nullptr;
     }
 
-    CHECK_IAST_INITIALIZED_OR_RETURN(result_o);
+    CHECK_IAST_INITIALIZED_OR_RETURN(result_o.release().ptr());
 
-    TRY_CATCH_ASPECT("modulo_aspect", return result_o, , {
-        if (result_o == Py_None) {
-            return result_o;
+    auto log_and_clear_pyerr = []() {
+        if (PyErr_Occurred()) {
+            iast_taint_log_error("modulo_aspect. " + take_pyerr_as_string());
+        }
+    };
+
+    TRY_CATCH_ASPECT("modulo_aspect", return result_o.release().ptr(), , {
+        if (result_o.is_none()) {
+            return result_o.release().ptr();
         }
 
         const auto py_str_type = get_pytext_type(candidate_text);
         if (py_str_type == PyTextType::OTHER) {
             // Not a text formatting case; use the already computed result
-            return result_o;
+            return result_o.release().ptr();
         }
 
         const auto tx_map = safe_get_tainted_object_map_from_list_of_pyobjects({ candidate_text, candidate_tuple });
         if (!tx_map || tx_map->empty()) {
-            return result_o;
+            return result_o.release().ptr();
         }
 
         const auto py_candidate_text = py::reinterpret_borrow<py::object>(candidate_text);
@@ -74,7 +80,7 @@ api_modulo_aspect(PyObject* self, PyObject* const* args, const Py_ssize_t nargs)
         auto [ranges_orig, candidate_text_ranges] = are_all_text_all_ranges(candidate_text, parameters, tx_map);
 
         if (ranges_orig.empty()) {
-            return result_o;
+            return result_o.release().ptr();
         }
 
         auto std_candidate_text = py_candidate_text.cast<string>();
@@ -97,36 +103,18 @@ api_modulo_aspect(PyObject* self, PyObject* const* args, const Py_ssize_t nargs)
         py::object applied_params =
           py::reinterpret_steal<py::object>(do_modulo(formatted_text_obj.ptr(), formatted_parameters.ptr()));
         if (!applied_params) {
-            if (PyErr_Occurred()) {
-                iast_taint_log_error("modulo_aspect. " + take_pyerr_as_string());
-            }
-            return result_o;
+            log_and_clear_pyerr();
+            return result_o.release().ptr();
         }
 
-        if (!is_text(applied_params.ptr())) {
-            return result_o;
+        py::object res_pyobject = api_convert_escaped_text_to_taint_text(applied_params, ranges_orig, py_str_type);
+        // Fall back to result_o if conversion returned applied_params unchanged (for example,
+        // if the request context was cleared or IAST was reset while formatting ran) so raw
+        // escape markers are never returned to the caller.
+        if (!res_pyobject || res_pyobject.is(applied_params) || PyErr_Occurred()) {
+            log_and_clear_pyerr();
+            return result_o.release().ptr();
         }
-
-        auto res_pyobject = api_convert_escaped_text_to_taint_text(applied_params.ptr(), ranges_orig, py_str_type);
-        if (res_pyobject == nullptr) {
-            if (PyErr_Occurred()) {
-                iast_taint_log_error("modulo_aspect. " + take_pyerr_as_string());
-            }
-            return result_o;
-        }
-        if (res_pyobject == applied_params.ptr()) {
-            if (PyErr_Occurred()) {
-                iast_taint_log_error("modulo_aspect. " + take_pyerr_as_string());
-            }
-            Py_DECREF(res_pyobject);
-            return result_o;
-        }
-        if (PyErr_Occurred()) {
-            iast_taint_log_error("modulo_aspect. " + take_pyerr_as_string());
-            Py_DECREF(res_pyobject);
-            return result_o;
-        }
-        Py_DECREF(result_o);
-        return res_pyobject;
+        return res_pyobject.release().ptr();
     });
 }
