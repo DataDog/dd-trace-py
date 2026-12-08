@@ -7,16 +7,21 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import shutil
+import signal
 import struct
 import subprocess
 import sys
 import threading
 from tracemalloc import Statistic
 from types import CodeType
+from types import FrameType
 from types import FunctionType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
+from typing import Optional
 from typing import Union
 from typing import cast
 
@@ -27,6 +32,7 @@ from ddtrace.internal.settings.profiling import ProfilingConfig
 from ddtrace.internal.settings.profiling import _derive_default_heap_sample_size  # type: ignore[attr-defined]
 from ddtrace.profiling.collector import memalloc
 from tests.profiling.collector import pprof_utils
+from tests.subprocesstest import PythonProcess
 
 
 if TYPE_CHECKING:
@@ -1130,6 +1136,126 @@ def test_memalloc_ignores_internal_utf8_conversion_errors() -> None:
         _memalloc.stop()
 
 
+_OPERATOR_NEW_FAILURE_SHIM_SOURCE = """
+#include <cstdlib>
+#include <new>
+
+// Only fail allocations of at least this size: they cover the traceback and sample buffers, but not
+// a heap-tracker map node, so the uncaught map insert is never the one that fails.
+static const std::size_t min_failing_size = 64;
+static bool operator_new_fails = false;
+static int operator_new_failures = 0;
+
+extern "C" void set_operator_new_fails(int fails) { operator_new_fails = fails != 0; }
+extern "C" int get_operator_new_failures() { return operator_new_failures; }
+
+void* operator new(std::size_t size)
+{
+    if (operator_new_fails && size >= min_failing_size) {
+        ++operator_new_failures;
+        throw std::bad_alloc();
+    }
+    if (void* ptr = std::malloc(size == 0 ? 1 : size)) {
+        return ptr;
+    }
+    throw std::bad_alloc();
+}
+"""
+
+
+def _compile_operator_new_failure_shim(tmp_path: Path) -> Path:
+    source = tmp_path / "operator_new_shim.cpp"
+    shim = tmp_path / "operator_new_shim.so"
+    source.write_text(_OPERATOR_NEW_FAILURE_SHIM_SOURCE)
+    compiled = subprocess.run(
+        ["g++", "-shared", "-fPIC", "-O1", "-o", str(shim), str(source)], capture_output=True, text=True, timeout=120
+    )
+    if compiled.returncode != 0:
+        pytest.fail(f"Could not compile the operator new shim: {compiled.stderr}")
+    return shim
+
+
+def _heap_tracker_failed_drops(pprof_prefix: str, pid: int) -> int:
+    """Read heap_tracker_failed_drops from the newest internal metadata a child process uploaded."""
+    files = pprof_utils.get_internal_metadata_files(f"{pprof_prefix}.{pid}")
+    if not files:
+        pytest.fail(f"No internal metadata was uploaded under {pprof_prefix}")
+    with open(files[-1]) as fp:
+        return int(json.load(fp)["heap_tracker_failed_drops"])
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="LD_PRELOAD operator new shim is Linux only")
+@pytest.mark.skipif(not shutil.which("g++"), reason="g++ required to compile the operator new shim")
+def test_memalloc_survives_bad_alloc_in_allocator_hook(tmp_path: Path, python_process: PythonProcess) -> None:
+    shim = _compile_operator_new_failure_shim(tmp_path)
+
+    pprof_prefix = str(tmp_path / "profile")
+    code = """
+import ctypes
+import os
+
+from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.profiling.collector import _memalloc
+
+ddup.config(service="test", output_filename=os.environ["PPROF_PREFIX"])
+ddup.start()
+shim = ctypes.CDLL(os.environ["LD_PRELOAD"])
+_memalloc.start(64, 1, False)
+shim.set_operator_new_fails(1)
+objects = [object() for _ in range(100)]
+shim.set_operator_new_fails(0)
+_memalloc.heap()  # export the heap tracker's stats
+_memalloc.stop()
+ddup.upload()
+print(shim.get_operator_new_failures(), len(objects))
+"""
+    result = python_process(code, env={**os.environ, "LD_PRELOAD": str(shim), "PPROF_PREFIX": pprof_prefix})
+
+    result.check_returncode()
+    failures, allocated = map(int, result.stdout.split())
+    assert failures > 0, "The heap tracker never called operator new while it was failing"
+    assert allocated == 100
+    # Each failed sample attempt is abandoned and counted once.
+    assert _heap_tracker_failed_drops(pprof_prefix, result.pid) == failures
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="LD_PRELOAD operator new shim is Linux only")
+@pytest.mark.skipif(not shutil.which("g++"), reason="g++ required to compile the operator new shim")
+def test_memalloc_resets_sampling_after_bad_alloc(tmp_path: Path, python_process: PythonProcess) -> None:
+    shim = _compile_operator_new_failure_shim(tmp_path)
+
+    # Each 1 MiB allocation crosses the 256 KiB sampling threshold, and building its sample fails.
+    # The small objects that follow add up to far less than the threshold, so they are only sampled
+    # if a failed sample leaves the sampler armed.
+    pprof_prefix = str(tmp_path / "profile")
+    code = """
+import ctypes
+import os
+
+from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.profiling.collector import _memalloc
+
+ddup.config(service="test", output_filename=os.environ["PPROF_PREFIX"])
+ddup.start()
+shim = ctypes.CDLL(os.environ["LD_PRELOAD"])
+_memalloc.start(64, 256 * 1024, False)
+shim.set_operator_new_fails(1)
+large = [bytes(1 << 20) for _ in range(8)]
+small = [object() for _ in range(2000)]
+shim.set_operator_new_fails(0)
+_memalloc.heap()  # export the heap tracker's stats
+_memalloc.stop()
+ddup.upload()
+print(shim.get_operator_new_failures())
+"""
+    result = python_process(code, env={**os.environ, "LD_PRELOAD": str(shim), "PPROF_PREFIX": pprof_prefix})
+
+    result.check_returncode()
+    failures = int(result.stdout)
+    assert 0 < failures < 200, f"{failures} sample attempts failed for 8 large and 2000 small allocations"
+    assert _heap_tracker_failed_drops(pprof_prefix, result.pid) == failures
+
+
 def test_memory_collector_allocation_during_shutdown() -> None:
     """Test that verifies that when _memalloc.stop() is called while allocations are still
     happening in another thread, the shutdown process completes without deadlocks or crashes.
@@ -1400,6 +1526,81 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
         _memalloc.stop()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="memalloc_stop() nulls g_saved_alloc_pub, so the hooks tracemalloc.stop() reinstalls fail every allocation",
+)
+@pytest.mark.subprocess(err=None)
+def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
+    import os
+    import tracemalloc
+
+    from ddtrace.profiling.collector import _memalloc
+
+    _memalloc.start(32, 512, False)
+    tracemalloc.start()
+    _memalloc.stop()
+    tracemalloc.stop()
+    try:
+        bytes(1000)
+    except MemoryError:
+        # Nothing can allocate now, so write a constant and exit 78, which the subprocess marker reports as xfail.
+        os.write(1, b"bytes(1000) raised MemoryError\n")
+        os._exit(78)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="_memalloc.stop() restores its saved allocator over tracemalloc's hook, so tracemalloc stops tracing",
+)
+@pytest.mark.subprocess(out=None, err=None)
+def test_stop_keeps_tracemalloc_tracing() -> None:
+    import os
+    import tracemalloc
+
+    from ddtrace.profiling.collector import _memalloc
+
+    _memalloc.start(32, 512, False)
+    tracemalloc.start()
+    _memalloc.stop()
+
+    before = tracemalloc.get_traced_memory()[0]
+    objects = [bytes(200) for _ in range(100_000)]
+    traced = tracemalloc.get_traced_memory()[0] - before
+    print(f"tracemalloc traced {traced} bytes for {len(objects)} new bytes(200) objects", flush=True)
+    os._exit(0 if traced >= 200 * len(objects) else 78)  # skip finalization, which would reinstall memalloc's hooks
+
+
+@pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.start() saves its own hooks and recurses")
+def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(python_process: PythonProcess) -> None:
+    code = (
+        "import resource\n"
+        "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # crashing on purpose, no core dump\n"
+        "import tracemalloc\n"
+        "from ddtrace.profiling.collector import _memalloc\n"
+        "_memalloc.start(32, 512, False)\n"
+        "tracemalloc.start()\n"
+        "_memalloc.stop()\n"
+        "tracemalloc.stop()\n"
+        "_memalloc.start(32, 512, False)\n"
+        "objects = [bytes(100) for _ in range(1000)]\n"
+        "del objects\n"
+        "_memalloc.stop()\n"
+    )
+    try:
+        # A healthy child exits in well under a second.
+        result = python_process(code, timeout=5)
+    except subprocess.TimeoutExpired:
+        pytest.xfail("the process hung for 5 s after memalloc restarted, and was killed")
+    if result.returncode == -signal.SIGSEGV:
+        pytest.xfail("the process crashed with SIGSEGV after memalloc restarted")
+    assert result.returncode == 0, (
+        f"the process exited with {result.returncode} after memalloc restarted: {result.stderr[-2000:]!r}"
+    )
+
+
 def test_heap_stress() -> None:
     from ddtrace.profiling.collector import _memalloc
 
@@ -1459,6 +1660,39 @@ def test_memalloc_sample_size(
 
     for predicate, default in zip(predicates, (1024 * 1024, 1, 512, 512 * 1024 * 1024)):
         assert predicate(_derive_default_heap_sample_size(config.heap, default))
+
+
+def _count_sampled_allocations(tmp_path: Path, test_name: str, heap_sample_size: int) -> int:
+    """Run the memory collector over about 10,000 small allocations and count how many it sampled."""
+    output_filename = _setup_profiling_prelude(tmp_path, test_name)
+
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size) as mc:
+        live_objects = [_allocate_1k() for _ in range(10)]  # noqa: F841
+        mc.snapshot()
+    ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(output_filename, assert_samples=False)
+    alloc_samples_idx = pprof_utils.get_sample_type_index(profile, "alloc-samples")
+    return sum(sample.value[alloc_samples_idx] for sample in profile.sample)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="next_sample_size_no_cpython() samples heap_sample_size=0 (disabled) with a 1-byte mean",
+)
+def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
+    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="next_sample_size_no_cpython() computes sample_size + 1 in uint32_t, which wraps to 0 for UINT32_MAX",
+)
+def test_heap_sample_size_max_samples_rarely(tmp_path: Path) -> None:
+    # The workload allocates a few hundred KB, so a correct sampler samples here with probability below 1e-4.
+    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_max_samples_rarely", 2**32 - 1) == 0
 
 
 def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:
@@ -1536,6 +1770,83 @@ def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:
             f"Sample {sample_idx} has {omitted_frame_count} dropped frames indicators "
             f"(expected at most 1). Found: {omitted_frame_locations}"
         )
+
+
+def test_max_nframe_above_backend_limit_keeps_locations_within_limit(tmp_path: Path) -> None:
+    output_filename = _setup_profiling_prelude(
+        tmp_path, "test_max_nframe_above_backend_limit_keeps_locations_within_limit"
+    )
+
+    def make_deep_stack(depth: int) -> list[object]:
+        if depth == 0:
+            return [object() for _ in range(100)]
+        return make_deep_stack(depth - 1)
+
+    # The backend accepts at most 600 locations per sample. 600 is also the largest
+    # max_nframe _memalloc.start accepts, which leaves no room for the omitted-frames location.
+    backend_max_locations = 600
+    mc = memalloc.MemoryCollector(max_nframe=backend_max_locations, heap_sample_size=64)
+
+    junk = []
+    with mc:
+        for _ in range(10):
+            junk.append(make_deep_stack(backend_max_locations + 100))
+        profile = mc.snapshot_and_parse_pprof(output_filename)
+
+    assert max(len(sample.location_id) for sample in profile.sample) == backend_max_locations
+
+
+def _allocate_at_depth(depth: int, held: list[bytearray]) -> int:
+    """Recurse `depth` times, allocate, and return how many Python frames were on the stack at the leaf."""
+    if depth > 0:
+        return _allocate_at_depth(depth - 1, held)
+    for _ in range(200):
+        held.append(bytearray(512))
+    frame_count: int = 0
+    frame: Optional[FrameType] = sys._getframe()
+    while frame is not None:
+        frame_count += 1
+        frame = frame.f_back
+    return frame_count
+
+
+def test_memory_collector_reports_true_omitted_frame_count(tmp_path: Path) -> None:
+    """Truncated memory samples report how many frames were cut, not just "1 frame omitted"."""
+    output_filename: str = _setup_profiling_prelude(tmp_path, "test_memory_collector_reports_true_omitted_frame_count")
+    max_frames: int = 64
+    depth: int = 100
+
+    held: list[bytearray] = []
+    with memalloc.MemoryCollector(max_nframe=max_frames, heap_sample_size=64) as mc:
+        stack_depth: int = _allocate_at_depth(depth, held)
+        profile: "pprof_pb2.Profile" = mc.snapshot_and_parse_pprof(output_filename)
+    expected_omitted: int = stack_depth - max_frames
+    assert expected_omitted > depth - max_frames
+
+    bytearray_line: int = _allocate_at_depth.__code__.co_firstlineno + 5
+    omitted_counts: set[int] = set()
+    for sample in profile.sample:
+        leaf_line: int = pprof_utils.get_location_with_id(profile, sample.location_id[0]).line[0].line
+        names: list[str] = [
+            profile.string_table[
+                pprof_utils.get_function_with_id(
+                    profile, pprof_utils.get_location_with_id(profile, location_id).line[0].function_id
+                ).name
+            ]
+            for location_id in sample.location_id
+        ]
+        # Only the bytearray allocation at the bottom of the recursion has the measured depth. Python
+        # 3.9/3.10 also allocate frame objects while recursing (shallower stacks), and a GC finalizer
+        # can run on top of the leaf (one frame deeper).
+        if names[0] != "_allocate_at_depth" or leaf_line != bytearray_line:
+            continue
+        match: Optional[re.Match[str]] = re.fullmatch(r"<(\d+) frames? omitted>", names[-1])
+        assert match is not None, f"Expected an omitted-frames marker at the root of {names}"
+        omitted_counts.add(int(match.group(1)))
+
+    assert omitted_counts == {expected_omitted}
+
+    del held
 
 
 def test_memory_collector_stack_order(tmp_path: Path) -> None:

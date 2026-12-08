@@ -15,7 +15,10 @@ integrating with::
 
 Integrations must avoid changing the contract between the application and the integrated library. That is, they
 should be completely invisible to the application code. This means integration code should, for example,
-re-raise exceptions after catching them.
+re-raise exceptions after catching them. A wrapper that ends its context itself (``dispatch_end_event=False``,
+for example around a stream) should catch ``BaseException``: a product can stop the call with a
+``DDBlockException`` and an ``asyncio`` task can be canceled, both ``BaseException`` subclasses, and the
+context must still end.
 
 Integrations shouldn't include any code that references concepts that are specific to Datadog Products. Examples
 include Tracing Spans and the AppSec WAF.
@@ -380,3 +383,28 @@ The following is the check list for ensuring you have all of the components to h
 - Your integration added to ``PATCH_MODULES`` in ``ddtrace/_monkey.py`` to enable auto instrumentation for it.
 - The relevant file paths for your integration added to a suitespec file (see ``tests/README.md`` for details).
 - A release note for your addition generated with ``uvx --from 'reno==4.1.0' reno new YOUR_TITLE_SLUG``, which will add ``releasenotes/notes/YOUR_TITLE_SLUG.yml``.
+
+
+Demonstrating synchronous request inspection
+--------------------------------------------
+
+Bottle dispatches its existing ``WebFrameworkRequestEvent`` a second time, under
+``WebFrameworkEvents.WEB_REQUEST_INSPECT`` (``web.request.inspect``), before the
+matched callback and inside its existing request context. A subscriber reads
+request metadata from the event and leaves ``response_override`` unset to run the
+callback, or supplies a tuple of status code, header mapping, and byte body.
+Bottle converts the tuple to an ``HTTPResponse`` and skips the callback; the
+shared ``WebFrameworkRequestSubscriber`` still owns propagation, spans, HTTP
+tags, and completion.
+
+``ExampleRequestBlockingSubscriber`` in
+``tests/contrib/bottle/test_request_hooks.py`` supplies a test-only blocking
+policy. Products own subscriber registration and cleanup. Subscribers should
+finish evaluation before assigning a response: a later listener exception does
+not clear it.
+
+This demonstration does not enable production AppSec support. Tracing-disabled
+requests bypass inspection. Bodies, unmatched routes, later Bottle hooks,
+response inspection, SDK blocking, and streaming remain outside its scope.
+Production support needs product activation, policy evaluation, protection when
+tracing is disabled, and end-to-end validation.

@@ -5,9 +5,13 @@ from ddtrace._trace.subscribers.database import DatabaseTracingSubscriber
 from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
 from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
 from ddtrace.contrib._events.dbapi import DatabaseResultEvent
+from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.dbapi import FetchTracedCursor
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
+from ddtrace.ext import SpanTypes
+from ddtrace.ext import db
+from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.settings._config import Config
@@ -43,6 +47,31 @@ class TestTracedCursor(TracerTestCase):
                     getattr(TracedCursor(self.cursor, cfg={}), method)("SELECT 1")
 
             getattr(self.cursor, method).assert_not_called()
+
+    def test_query_event_normalizes_db_system(self):
+        cases = [
+            ({"_dbapi_span_name_prefix": "pyodbc"}, {db.SYSTEM: "PostgreSQL"}, None, "postgresql"),
+            ({"_dbapi_span_name_prefix": "pyodbc"}, {db.SYSTEM: "SQLite3"}, None, "sqlite"),
+            ({"_dbapi_span_name_prefix": "mariadb"}, {db.SYSTEM: "MariaDB"}, None, "mariadb"),
+            ({"_dbapi_span_name_prefix": "postgres"}, {}, "postgresql", "postgresql"),
+            ({"_dbapi_span_name_prefix": "db"}, {}, "db", _DEFAULT_DB_SYSTEM),
+            ({"_dbapi_span_name_prefix": "pyodbc"}, {db.SYSTEM: ""}, None, _DEFAULT_DB_SYSTEM),
+            ({"_dbapi_span_name_prefix": "postgres"}, None, None, _DEFAULT_DB_SYSTEM),
+        ]
+        for cfg, db_tags, db_system, expected_db_system in cases:
+            for method in ("execute", "executemany"):
+                cursor = TracedCursor(self.cursor, cfg=cfg, db_tags=db_tags, _db_system=db_system)
+                with mock.patch.object(core, "dispatch_event", side_effect=BlockingException) as dispatch_event:
+                    with pytest.raises(BlockingException):
+                        getattr(cursor, method)("SELECT 1")
+
+                dispatch_event.assert_called_once_with(
+                    DbQueryEvent(
+                        query="SELECT 1",
+                        db_system=expected_db_system,
+                        get_encoding=cursor._dbapi_query_encoding,
+                    )
+                )
 
     @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_DBM_PROPAGATION_MODE="full"))
     def test_dbm_propagation_not_supported(self):
@@ -684,7 +713,7 @@ def test_transaction_failure_restores_parent(tracer, test_spans, method_name):
     assert span.parent_id == parent.span_id
     assert span.finished
     assert span.error == 1
-    assert span.span_type is None
+    assert span.span_type == SpanTypes.SQL
     assert_is_not_measured(span)
 
 
