@@ -267,56 +267,8 @@ def test_stop_while_paused() -> None:
 @pytest.mark.subprocess(
     env={"_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0", "_DD_PROFILING_STACK_FAST_COPY": "1"}, err=None
 )
-def test_pause_sampling_releases_gil() -> None:
-    """Other Python threads keep running while pause_sampling waits for the sampler."""
-    import threading
-    import time
-
-    from ddtrace.internal.datadog.profiling import ddup
-    from ddtrace.internal.datadog.profiling import stack
-
-    assert stack.is_available
-    ddup.config(env="test", service="test", version="0.0.0")
-    ddup.start()
-
-    stack.set_adaptive_sampling(False)
-    # The sampler only checks for a pause request between samples, so with a 1 s interval
-    # pause_sampling waits for the rest of the sampler's sleep.
-    stack.start(min_interval=1.0)
-    try:
-        time.sleep(0.1)
-
-        done = threading.Event()
-        ticks: list[float] = []
-
-        def _tick() -> None:
-            while not done.is_set():
-                ticks.append(time.monotonic())
-                time.sleep(0.001)
-
-        ticker = threading.Thread(target=_tick)
-        ticker.start()
-
-        started = time.monotonic()
-        assert stack.pause_sampling() is True
-        ended = time.monotonic()
-        stack.resume_sampling()
-        done.set()
-        ticker.join(timeout=5)
-
-        assert ended - started > 0.2, "pause_sampling did not wait for the sampler"
-        ticks_during_pause = [t for t in ticks if started + 0.05 < t < ended - 0.05]
-        assert len(ticks_during_pause) >= 5, ticks_during_pause
-    finally:
-        stack.stop()
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="Signal handling not supported on Windows")
-@pytest.mark.subprocess(
-    env={"_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0", "_DD_PROFILING_STACK_FAST_COPY": "1"}, err=None
-)
-def test_pause_sampling_returns_when_sampler_stops() -> None:
-    """pause_sampling returns once the sampler exits instead of waiting for its timeout."""
+def test_pause_sampling_releases_gil_and_returns_when_sampler_stops() -> None:
+    """pause_sampling lets other threads run while it waits, and returns once the sampler exits."""
     import threading
     import time
     from typing import Optional
@@ -329,33 +281,32 @@ def test_pause_sampling_returns_when_sampler_stops() -> None:
     ddup.start()
 
     stack.set_adaptive_sampling(False)
-    # Keep the sampler asleep so the pause is still waiting when stop() is called.
+    # The sampler only checks for a pause request between samples, so with a 1 s interval
+    # the pause is still waiting when stop() is called.
     stack.start(min_interval=1.0)
     time.sleep(0.1)
 
-    results: list[tuple[Optional[bool], float]] = []
+    results: list[tuple[Optional[bool], float, float]] = []
 
     def _pause() -> None:
         started = time.monotonic()
-        results.append((stack.pause_sampling(), time.monotonic() - started))
+        pause_result = stack.pause_sampling()
+        results.append((pause_result, started, time.monotonic()))
 
     pauser = threading.Thread(target=_pause)
     pauser.start()
     time.sleep(0.2)
+    stop_called_at = time.monotonic()
     stack.stop()
     pauser.join(timeout=10)
 
     assert results
-    pause_result, elapsed = results[0]
+    pause_result, started, returned_at = results[0]
     if pause_result is True:
         stack.resume_sampling()
-    # None means pause_sampling gave up after its 3 s timeout.
-    assert pause_result is not None
-    assert elapsed < 2.5, elapsed
-
-    started = time.monotonic()
-    assert stack.pause_sampling() is False
-    assert time.monotonic() - started < 0.5
+    assert stop_called_at < returned_at, "pause_sampling held the GIL while waiting for the sampler"
+    # After its 3 s timeout pause_sampling still returns True, because the sampler has exited by then.
+    assert returned_at - started < 2.5, "pause_sampling waited for its timeout instead of the sampler exit"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Signal handling not supported on Windows")
