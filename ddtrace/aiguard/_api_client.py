@@ -642,7 +642,6 @@ class AIGuardClient:
                     # Resolves the mcp.server_id of the tool calls in messages to the server it names.
                     if mcp_servers:
                         meta_struct["mcp_servers"] = deepcopy(mcp_servers)
-                    span._set_struct_tag(AI_GUARD.STRUCT, meta_struct)
 
                     if attack_categories:
                         meta_struct.update({"attack_categories": attack_categories})
@@ -653,6 +652,8 @@ class AIGuardClient:
                     if tag_probs is not None:
                         meta_struct.update({"tag_probs": tag_probs})
                     self._apply_extra_tags(span, meta_struct, extra_tags, extra_metastruct)
+                    # Set last: the span stores an encoded copy, so later edits to the dict are lost.
+                    span._set_struct_tag(AI_GUARD.STRUCT, meta_struct)
                 else:
                     error_type = AI_GUARD.ERROR_BAD_STATUS
                     error_status = response.status

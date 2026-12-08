@@ -14,6 +14,7 @@ from ddtrace.constants import USER_REJECT
 from ddtrace.ext import SpanTypes
 from ddtrace.llmobs import LLMObs as llmobs_service
 from ddtrace.llmobs._constants import CACHED_LLMOBS_EVENT_CTX_KEY
+from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._constants import LLMOBS_SUBMITTED_TAG_KEY
 from ddtrace.llmobs._constants import LLMObsExportMode
 from ddtrace.llmobs._processor import LLMObsProcessor
@@ -131,6 +132,10 @@ class TestExportModeKeepsMetaStruct:
             dd = _get_llmobs_data_metastruct(span)["_dd"]
             assert dd["sampling_decision"] == "0"
             assert dd["sample_rate"] == "0"
+            # meta_struct holds the copy committed at finish, so the decision must be committed again.
+            shipped_dd = span._get_struct_tag(LLMOBS_STRUCT.KEY)["_dd"]
+            assert shipped_dd["sampling_decision"] == "0"
+            assert shipped_dd["sample_rate"] == "0"
             llmobs_service.disable()
 
     def test_apm_agentless_matches_a_dotted_tag_rule(self, tracer):

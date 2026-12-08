@@ -34,6 +34,8 @@ from ddtrace.internal.constants import MAX_UINT_64BITS as _MAX_UINT_64BITS
 from ddtrace.internal.constants import MIN_INT_64BITS as _MIN_INT_64BITS
 from ddtrace.internal.constants import SPAN_API_DATADOG
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._msgpack import packb
+from ddtrace.internal.native._msgpack import unpackb
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.utils.time import Time
@@ -41,11 +43,25 @@ from ddtrace.internal.utils.time import Time
 
 log = get_logger(__name__)
 _RUNTIME_IDENTITY_GENERATION_KEY = "_ddtrace_runtime_identity_generation"
+_struct_tag_drop_logged = False
 
 
 _SPECIAL_TAG_KEYS = frozenset(
     (net.TARGET_PORT, MANUAL_KEEP_KEY, MANUAL_DROP_KEY, SERVICE_KEY, SERVICE_VERSION_KEY, _SPAN_MEASURED_KEY)
 )
+
+
+def _log_dropped_struct_tag(key: str, exc: Exception) -> None:
+    """Log the first dropped struct tag of the process.
+
+    The packer fails on the shape of a value, not on one instance of it, so the same drop repeats for
+    every span that AppSec, IAST or LLMObs tags. One line per span would flood the log, so later
+    drops stay silent.
+    """
+    global _struct_tag_drop_logged
+    if not _struct_tag_drop_logged:
+        _struct_tag_drop_logged = True
+        log.warning("dropped the meta_struct entry %r and will not log further drops: %r", key, exc)
 
 
 def _get_64_lowest_order_bits_as_int(large_int: int) -> int:
@@ -141,6 +157,36 @@ class Span(SpanData):
         if not self._store:
             return None
         return self._store.get(key)
+
+    # meta_struct values are encoded when they are set and decoded when they are read: the native
+    # span stores only their msgpack bytes, which is what the writers ship. A value read back is a
+    # copy, so a caller that edits it must set it again.
+    def _set_struct_tag(self, key: str, value: dict[str, Any]) -> None:
+        try:
+            encoded = packb(value)
+        except Exception as e:
+            # Never raise into the product that set it; the span keeps its previous value, if any.
+            _log_dropped_struct_tag(key, e)
+            return
+        self._set_encoded_struct_tag(key, encoded)
+
+    def _get_struct_tag(self, key: str) -> Optional[dict[str, Any]]:
+        encoded = self._get_encoded_struct_tag(key)
+        if encoded is None:
+            return None
+        return cast(dict[str, Any], unpackb(encoded))
+
+    def _remove_struct_tag(self, key: str) -> Optional[dict[str, Any]]:
+        encoded = self._remove_encoded_struct_tag(key)
+        if encoded is None:
+            return None
+        return cast(dict[str, Any], unpackb(encoded))
+
+    def _has_meta_structs(self) -> bool:
+        return self._has_encoded_struct_tags()
+
+    def _get_meta_structs(self) -> dict[str, dict[str, Any]]:
+        return {k: unpackb(v) for k, v in self._get_encoded_struct_tags().items()}
 
     def finish(self, finish_time: Optional[float] = None) -> None:
         """Mark the end time of the span and submit it to the tracer.

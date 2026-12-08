@@ -1,9 +1,12 @@
 from dataclasses import dataclass
+import enum
 import json
 
 from pydantic import BaseModel
 import pytest
 
+from ddtrace.internal.native._msgpack import packb
+from ddtrace.internal.native._msgpack import unpackb
 from ddtrace.internal.utils.formats import format_trace_id
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._utils import _MAX_NESTED_META_DEPTH
@@ -612,10 +615,54 @@ class TestAnnotateLLMObsSpanData:
             assert metadata == {"_dd": {"cost_tags": ["team"], "gateway": "litellm"}}
 
 
+class _StrEnum(str, enum.Enum):
+    A = "a"
+
+
+class _IntEnum(enum.IntEnum):
+    ONE = 1
+
+
+class _LoudStr(str):
+    def __str__(self):
+        return "LOUD"
+
+
+class _Float(float):
+    pass
+
+
 class TestSanitizeSpanEventData:
     """Non-string mapping keys are stringified so the msgpack meta_struct intake path
     does not drop the span (MLOB-7618).
     """
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [
+            pytest.param(_StrEnum.A, "a", id="str-enum"),
+            pytest.param(_IntEnum.ONE, 1, id="int-enum"),
+            pytest.param(_LoudStr("v"), "v", id="str-subclass-overriding-str"),
+            pytest.param(_Float(1.5), 1.5, id="float-subclass"),
+            pytest.param(True, True, id="bool"),
+            pytest.param(2**70, str(2**70), id="int-beyond-64-bits"),
+            pytest.param(-(2**63), -(2**63), id="int64-min"),
+            pytest.param("\ud83d!", "\\ud83d!", id="lone-surrogate"),
+            pytest.param("é", "é", id="non-ascii"),
+        ],
+    )
+    def test_leaves_end_in_a_type_the_packer_encodes(self, value, expected):
+        """meta_struct's packer only encodes exact base types within its ranges."""
+        [sanitized] = _sanitize_span_event_data([value])
+        assert sanitized == expected
+        assert type(sanitized) is type(expected)
+        assert unpackb(packb(sanitized)) == expected
+
+    def test_annotated_values_survive_the_meta_struct_round_trip(self, llmobs):
+        with llmobs.task(name="test_span") as span:
+            _annotate_llmobs_span_data(span, metadata={"role": _StrEnum.A, "big": 2**70, "s": "\ud83d"})
+            metadata = span._get_struct_tag(LLMOBS_STRUCT.KEY)[LLMOBS_STRUCT.META][LLMOBS_STRUCT.METADATA]
+        assert metadata == {"role": "a", "big": str(2**70), "s": "\\ud83d"}
 
     def test_stringifies_top_level_non_string_keys(self):
         assert _sanitize_span_event_data({"metadata": {5: "a", 2.5: "b", None: "c"}}) == {
@@ -637,6 +684,18 @@ class TestSanitizeSpanEventData:
         original = {"metadata": {1: "a"}}
         _sanitize_span_event_data(original)
         assert original == {"metadata": {1: "a"}}  # original keys untouched
+
+    def test_a_mock_leaf_is_stringified_without_following_model_dump(self):
+        """A mock answers model_dump with another mock. Following that chain never ends and
+        records every call on each ancestor, which exhausted the memory of the litellm tests.
+        """
+        from unittest.mock import MagicMock
+
+        leaf = MagicMock()
+        sanitized = _sanitize_span_event_data({"metadata": {"response": leaf}})
+        assert isinstance(sanitized["metadata"]["response"], str)
+        # model_dump once, then the str() fallback; no chain of nested calls.
+        assert len(leaf.mock_calls) <= 2
 
     def test_sanitizes_unserializable_leaves(self):
         """Raw objects stored by integrations are made JSON-safe at every nesting level. Left raw,

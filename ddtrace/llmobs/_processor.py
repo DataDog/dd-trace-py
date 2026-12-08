@@ -16,6 +16,7 @@ from ddtrace.llmobs._constants import LLMObsExportMode
 from ddtrace.llmobs._sampler import LLMObsSamplingResolver
 from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from ddtrace.llmobs._utils import _set_llmobs_data
 from ddtrace.llmobs._utils import get_llmobs_trace_id
 from ddtrace.llmobs._writer import LLMObsSpanWriter
 
@@ -115,18 +116,20 @@ class LLMObsProcessor(TraceProcessor):
         two are independent dicts by now and ``_route_span`` sends one or the other depending on
         export mode. Writing only one silently loses the decision on the other path.
         """
-        for dd in (
-            _get_llmobs_data_metastruct(span).get(LLMOBS_STRUCT.DD),
-            (span._get_ctx_item(CACHED_LLMOBS_EVENT_CTX_KEY) or {}).get(LLMOBS_STRUCT.DD),
-        ):
+        data = _get_llmobs_data_metastruct(span)
+        span_dd = data.get(LLMOBS_STRUCT.DD)
+        for dd in (span_dd, (span._get_ctx_item(CACHED_LLMOBS_EVENT_CTX_KEY) or {}).get(LLMOBS_STRUCT.DD)):
             if dd is None:
                 continue
             dd[LLMOBS_STRUCT.SAMPLE_RATE] = sample_rate
             dd[LLMOBS_STRUCT.SAMPLING_DECISION] = sampling_decision
+        if span_dd is not None:
+            _set_llmobs_data(span, data)
 
     def _scrub(self, span: _LLMObsSpan) -> None:
-        if not self._keep_meta_struct and span._get_struct_tag(LLMOBS_STRUCT.KEY) is not None:
-            span._remove_struct_tag(LLMOBS_STRUCT.KEY)
+        if not self._keep_meta_struct:
+            # The encoded form, so the removed copy is not decoded only to be thrown away.
+            span._remove_encoded_struct_tag(LLMOBS_STRUCT.KEY)
 
     def _predicted_drop(self, span: _LLMObsSpan) -> bool:
         # APM_AGENT only: the local agent drops traces whose root priority <= 0.

@@ -33,8 +33,11 @@ Keep concrete `Span` imports out of `ddtrace/llmobs/_integrations/` to avoid a
   The runtime `Span` satisfies this structural protocol. Extend the shared protocol when another
   member is needed; do not create per-module copies or bypass it with `cast(Any, span)`.
 - Use `SpanData` from `ddtrace.internal.native._native` only for operations its interface supports,
-  such as `_set_attribute`, `_get_struct_tag`, and `_set_struct_tag`. A bare `SpanData` lacks
-  `_set_ctx_item` and does not satisfy `_LLMObsSpan`.
+  such as `_set_attribute`. A bare `SpanData` lacks `_set_ctx_item` and does not satisfy
+  `_LLMObsSpan`.
+- Write LLMObs span data through `_annotate_llmobs_span_data()`. meta_struct stores it encoded, so
+  `_get_llmobs_data_metastruct()` and the `get_llmobs_*` helpers return decoded copies: editing one
+  changes nothing until it is stored again.
 
 Read the current method signatures in `BaseLLMIntegration` and the closest integration.
 Implement only the extraction helpers needed by the provider. Register exported classes in

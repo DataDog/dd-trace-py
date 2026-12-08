@@ -296,7 +296,8 @@ def _sanitize_span_event_data(obj: Any) -> Any:
     mutated. A debug log is emitted for each stringified over-depth field, including its dotted path.
 
     This is the last line of defense before the agentless APM exporter, which drops the whole trace
-    payload on a single unserializable object. It runs after the user span processor for that reason.
+    payload on a single unserializable object. It runs after the user span processor for that reason,
+    and also before every store into meta_struct (see _set_llmobs_data).
     """
 
     def _walk(node: Any, depth: int, path: str) -> Any:
@@ -311,12 +312,22 @@ def _sanitize_span_event_data(obj: Any) -> Any:
             )
             return safe_json(node)
         if isinstance(node, dict):
-            return {str(k): _walk(v, depth + 1, f"{path}.{k}" if path else str(k)) for k, v in node.items()}
+            return {_utf8_str(str(k)): _walk(v, depth + 1, f"{path}.{k}" if path else str(k)) for k, v in node.items()}
         return [_walk(v, depth + 1, f"{path}[{i}]" if path else str(i)) for i, v in enumerate(node)]
 
     def _sanitize_leaf(node: Any, depth: int, path: str) -> Any:
-        if node is None or isinstance(node, (str, int, float, bool)):
+        if node is None or type(node) in (float, bool):
             return node
+        # Scalars end in the base type and range the meta_struct packer encodes: it would replace a
+        # str enum, an int beyond 64 bits or a lone surrogate with a placeholder string. The base
+        # methods skip any overridden __str__ or __int__.
+        if isinstance(node, str):
+            return _utf8_str(node)
+        if isinstance(node, int):
+            value = int.__int__(node)
+            return value if _MIN_PACKABLE_INT <= value <= _MAX_PACKABLE_INT else str(value)
+        if isinstance(node, float):
+            return float.__float__(node)
         # load_data_value keeps structure where it can (models become dicts) instead of flattening
         # to a string, so nested objects stay queryable. Re-walk it to apply the depth limit.
         try:
@@ -327,9 +338,25 @@ def _sanitize_span_event_data(obj: Any) -> Any:
                 return str(node)
             except Exception:
                 return f"[Unserializable object of type {type(node).__name__}]"
-        return _walk(loaded, depth, path) if isinstance(loaded, (dict, list)) else loaded
+        return _walk(loaded, depth, path) if isinstance(loaded, (dict, list)) else _sanitize_leaf(loaded, depth, path)
 
     return _walk(obj, 0, "")
+
+
+_MIN_PACKABLE_INT = -(2**63)
+_MAX_PACKABLE_INT = 2**64 - 1
+
+
+def _utf8_str(value: str) -> str:
+    """Return value as a plain str that encodes to UTF-8, escaping lone surrogates."""
+    value = str.__str__(value)
+    if value.isascii():
+        return value
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+    return value
 
 
 def load_data_value(value: Any) -> Any:
@@ -341,7 +368,10 @@ def load_data_value(value: Any) -> Any:
         return value.__name__
     elif hasattr(value, "model_dump"):
         # model_dump() can leave non-primitive field values (datetime, Enum, ...) unconverted.
-        return load_data_value(value.model_dump(exclude_none=True))
+        dumped = value.model_dump(exclude_none=True)
+        # Anything that answers every attribute, like a mock, returns another such object here:
+        # following it never ends and keeps allocating, so it is stringified instead.
+        return load_data_value(dumped) if isinstance(dumped, dict) else str(value)
     elif is_dataclass(value) and not isinstance(value, type):
         # Dataclass types were already handled above; the isinstance check only narrows for asdict().
         # asdict() deep-copies non-dataclass field types as-is, leaving them unconverted.
@@ -396,8 +426,20 @@ def _get_parent_prompt(span: _LLMObsSpan) -> Optional[Prompt]:
 
 
 def _get_llmobs_data_metastruct(span: _LLMObsSpan) -> LLMObsSpanData:
-    """Get the llmobs data from span._meta_struct or return empty dict."""
+    """Get the llmobs data from span._meta_struct or return empty dict.
+
+    Edits to the returned dict are stored with _set_llmobs_data or _annotate_llmobs_span_data.
+    """
     return cast("LLMObsSpanData", span._get_struct_tag(LLMOBS_STRUCT.KEY) or {})
+
+
+def _set_llmobs_data(span: _LLMObsSpan, data: LLMObsSpanData) -> None:
+    """Store the span's LLMObs data in its meta_struct.
+
+    Each field is sanitized first, so the packer never meets a value it cannot encode, such as a
+    pydantic model, and what is read back matches what the span event will contain.
+    """
+    span._set_struct_tag(LLMOBS_STRUCT.KEY, {k: _sanitize_span_event_data(v) for k, v in data.items()})
 
 
 class _TrackedPromptStr(str):
@@ -795,6 +837,7 @@ def _annotate_llmobs_span_data(
     dd_scope: Optional[str] = None,
     dd_sample_rate: Optional[str] = None,
     dd_sampling_decision: Optional[str] = None,
+    _into: Optional[LLMObsSpanData] = None,
 ) -> None:
     """Annotate llmobs data on span meta_struct field.
 
@@ -803,8 +846,9 @@ def _annotate_llmobs_span_data(
     cost_tags must be pre-validated by the caller before being passed here.
     ml_app, session_id, and input_prompt involve being propagated to children spans
     so are additionally stored on span._store to ensure they are available at span finish time.
+    _into applies the annotations to that dict instead, and leaves storing it to the caller.
     """
-    llmobs_span_data = _get_llmobs_data_metastruct(span)
+    llmobs_span_data = _get_llmobs_data_metastruct(span) if _into is None else _into
     try:
         # Initialize nested dict structure upfront
         meta = llmobs_span_data.setdefault(LLMOBS_STRUCT.META, _Meta())
@@ -839,7 +883,7 @@ def _annotate_llmobs_span_data(
             meta[LLMOBS_STRUCT.MODEL_PROVIDER] = model_provider
         if metadata is not None:
             # Metadata keys are serialized as strings, so coerce non-string keys here. Values are
-            # left as-is for in-process consumers; _sanitize_span_event_data handles them at finish.
+            # sanitized when the span data is stored, see _set_llmobs_data.
             meta[LLMOBS_STRUCT.METADATA].update({str(k): v for k, v in metadata.items()})
         if agent_manifest is not None or cost_tags is not None or gateway is not None:
             # Initialize metadata_dd here to avoid unnecessary empty dict allocations in the top-level metadata dict.
@@ -917,7 +961,8 @@ def _annotate_llmobs_span_data(
     except Exception as e:
         log.warning("Error auto-annotating llmobs data: %s", e)
     finally:
-        span._set_struct_tag(LLMOBS_STRUCT.KEY, cast(dict[str, Any], llmobs_span_data))
+        if _into is None:
+            _set_llmobs_data(span, llmobs_span_data)
 
 
 def enforce_message_role(messages: list[Message]) -> list[Message]:

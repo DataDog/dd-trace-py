@@ -3,6 +3,7 @@ import sys
 import time
 import traceback
 from unittest import mock
+import weakref
 
 import pytest
 
@@ -14,6 +15,7 @@ from ddtrace.constants import ERROR_TYPE
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal.compat import PYTHON_VERSION_INFO
+from ddtrace.internal.native._msgpack import packb
 from ddtrace.trace import Context
 from ddtrace.trace import Span
 from tests.subprocesstest import run_in_subprocess
@@ -923,3 +925,154 @@ def test_child_context_id_capture_is_lazy_root_is_eager():
     r.span_id = 555
     assert r.context.span_id == orig
     assert r.context.span_id != 555
+
+
+def test_meta_struct_initially_empty():
+    """A new span has no meta_struct entries."""
+    span = Span("test")
+    assert not span._has_meta_structs()
+    assert span._get_meta_structs() == {}
+
+
+def test_set_and_get_struct_tag():
+    """_set_struct_tag stores a value retrievable by _get_struct_tag."""
+    span = Span("test")
+    value = {"a": 1, "b": "hello"}
+    span._set_struct_tag("mykey", value)
+    assert span._get_struct_tag("mykey") == value
+
+
+def test_get_struct_tag_missing_key_returns_none():
+    """_get_struct_tag returns None for a key that was never set."""
+    span = Span("test")
+    assert span._get_struct_tag("nosuchkey") is None
+
+
+def test_has_meta_structs_true_after_set():
+    """_has_meta_structs returns True once a value is set."""
+    span = Span("test")
+    assert not span._has_meta_structs()
+    span._set_struct_tag("k", {"x": 1})
+    assert span._has_meta_structs()
+
+
+def test_get_meta_structs_returns_all_entries():
+    """_get_meta_structs returns a dict of all set entries."""
+    span = Span("test")
+    span._set_struct_tag("k1", {"a": 1})
+    span._set_struct_tag("k2", {"b": 2})
+    result = span._get_meta_structs()
+    assert result == {"k1": {"a": 1}, "k2": {"b": 2}}
+
+
+def test_set_struct_tag_overwrites_existing_key():
+    """Setting a key twice keeps the latest value."""
+    span = Span("test")
+    span._set_struct_tag("k", {"v": 1})
+    span._set_struct_tag("k", {"v": 2})
+    assert span._get_struct_tag("k") == {"v": 2}
+    assert len(span._get_meta_structs()) == 1
+
+
+def test_remove_struct_tag_returns_value_and_deletes():
+    """_remove_struct_tag returns the stored value and removes the key."""
+    span = Span("test")
+    span._set_struct_tag("k", {"data": 42})
+    removed = span._remove_struct_tag("k")
+    assert removed == {"data": 42}
+    assert span._get_struct_tag("k") is None
+    assert not span._has_meta_structs()
+
+
+def test_remove_struct_tag_missing_key_returns_none():
+    """_remove_struct_tag returns None when the key does not exist."""
+    span = Span("test")
+    assert span._remove_struct_tag("nosuchkey") is None
+
+
+def test_struct_tag_reads_on_an_empty_span():
+    """Reads and removals on a span with no struct tags return nothing and do not raise."""
+    span = Span("test")
+    assert span._get_struct_tag("k") is None
+    assert not span._has_meta_structs()
+    assert span._get_meta_structs() == {}
+    assert span._remove_struct_tag("k") is None
+
+
+def test_set_struct_tag_stores_the_encoding():
+    """The native span stores the msgpack encoding of the value, made when it is set."""
+    span = Span("test")
+    value = {"v": 1, "nested": {"l": [1, "a", None, True, 1.5, b"raw"]}}
+    span._set_struct_tag("k", value)
+    assert span._get_encoded_struct_tag("k") == packb(value)
+    assert span._has_encoded_struct_tags()
+
+
+def test_get_struct_tag_returns_a_copy():
+    """A value read back is a decoded copy, so edits to it or to the original need another set."""
+    span = Span("test")
+    value = {"v": 1}
+    span._set_struct_tag("k", value)
+    value["v"] = 2
+    span._get_struct_tag("k")["v"] = 3
+    span._get_meta_structs()["k"]["w"] = 4
+    assert span._get_struct_tag("k") == {"v": 1}
+    assert span._get_struct_tag("k") is not span._get_struct_tag("k")
+
+    edited = span._get_struct_tag("k")
+    edited["v"] = 5
+    span._set_struct_tag("k", edited)
+    assert span._get_struct_tag("k") == {"v": 5}
+
+
+def test_set_struct_tag_that_fails_to_encode_keeps_the_previous_value(monkeypatch):
+    """An encoding failure never reaches the caller, keeps what was stored, and logs once."""
+    from ddtrace._trace import span as span_module
+
+    real_packb = span_module.packb
+
+    def failing_packb(value):
+        if value.get("poison"):
+            raise ValueError("cannot encode")
+        return real_packb(value)
+
+    monkeypatch.setattr(span_module, "packb", failing_packb)
+    monkeypatch.setattr(span_module, "_struct_tag_drop_logged", False)
+    span = Span("test")
+    span._set_struct_tag("k", {"v": 1})
+    with mock.patch.object(span_module.log, "warning") as warning:
+        span._set_struct_tag("k", {"poison": True})
+        span._set_struct_tag("other", {"poison": True})
+    assert span._get_meta_structs() == {"k": {"v": 1}}
+    # One warning for the process, not one per call.
+    assert warning.call_count == 1
+
+
+def test_span_repr_metastruct():
+    """Span __repr__ includes meta_struct key names."""
+    span = Span("span_test")
+    assert "metastruct={}" in repr(span)
+    span._set_struct_tag("key1", {"a": 1, "b": 2})
+    assert "metastruct={'key1': dict_keys(['a', 'b'])}" in repr(span)
+
+
+def test_struct_tags_hold_no_references():
+    """The native span stores only bytes, so a value that refers back to the span forms no cycle.
+
+    The packer stringifies the span instead of keeping it.
+    """
+    import gc
+
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        span = Span("cycle.via.meta_struct")
+        span._set_struct_tag("self_ref", {"holder": [span]})
+        ref = weakref.ref(span)
+        assert span._get_struct_tag("self_ref") == {"holder": ["Can not serialize [Span] object"]}
+        del span
+        # Freed by reference counting alone, without a collection.
+        assert ref() is None
+    finally:
+        if gc_was_enabled:
+            gc.enable()
