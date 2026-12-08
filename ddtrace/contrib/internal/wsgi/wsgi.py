@@ -108,8 +108,13 @@ class _WSGIResponseIterable:
         except StopIteration:
             self._complete()
             raise
-        except BaseException:
+        except Exception:
             self._complete(sys.exc_info())
+            raise
+        except BaseException:
+            # Shutdown signals such as GreenletExit, SystemExit and KeyboardInterrupt
+            # end the response without marking it as an error.
+            self._complete()
             raise
 
     def close(self) -> None:
@@ -124,7 +129,8 @@ class _WSGIResponseIterable:
             finally:
                 if self._close is not None:
                     self._close()
-        except BaseException:
+        except Exception:
+            # As in __next__, only exceptions mark the response as an error.
             exc_info = sys.exc_info()
             raise
         finally:

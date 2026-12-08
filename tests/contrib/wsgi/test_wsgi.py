@@ -1649,6 +1649,64 @@ def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, p
     assert all(span.finished for span in test_spans.pop())
 
 
+class _GreenletExit(BaseException):
+    """Stands in for gevent's GreenletExit, which derives from BaseException."""
+
+
+@pytest.mark.parametrize("phase", ["iteration", "close"])
+@pytest.mark.parametrize(
+    "failure,is_error",
+    [
+        (_GreenletExit(), False),
+        (SystemExit(0), False),
+        (KeyboardInterrupt(), False),
+        (RuntimeError("stream failed"), True),
+    ],
+)
+def test_wsgi_streaming_shutdown_signals_are_not_errors(
+    tracer: Any, test_spans: Any, phase: str, failure: BaseException, is_error: bool
+) -> None:
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            yield b"one"
+            if phase == "iteration":
+                raise failure
+            yield b"two"
+
+        def close(self) -> None:
+            if phase == "close":
+                raise failure
+
+    def app(environ: dict[str, Any], start_response: Any) -> Response:
+        start_response("200 OK", [])
+        return Response()
+
+    response = DDWSGIMiddleware(app)(
+        {
+            "REQUEST_METHOD": "GET",
+            "PATH_INFO": "/",
+            "SERVER_NAME": "localhost",
+            "SERVER_PORT": "80",
+            "wsgi.url_scheme": "http",
+        },
+        lambda *args: None,
+    )
+    assert next(response) == b"one"
+    # Close before exhaustion so a close() failure is the response's terminal event.
+    with pytest.raises(type(failure)):
+        if phase == "iteration":
+            next(response)
+        else:
+            response.close()
+    response.close()
+
+    spans = {span.name: span for span in test_spans.pop()}
+    assert all(span.finished for span in spans.values())
+    assert spans["wsgi.response"].error == int(is_error)
+    # Streaming failures belong to the response span only.
+    assert spans["wsgi.request"].error == 0
+
+
 @pytest.mark.subprocess(
     env={
         "DD_APPSEC_ENABLED": "true",
