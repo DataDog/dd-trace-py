@@ -9,6 +9,7 @@ from ddtrace import config
 from ddtrace.contrib.internal._sdk_streams import OPENAI_STREAM_CREATED
 from ddtrace.contrib.internal._sdk_streams import traced_stream_events
 from ddtrace.contrib.internal.openai import _endpoint_hooks
+from ddtrace.contrib.internal.openai import _live
 from ddtrace.contrib.internal.openai import _realtime
 from ddtrace.contrib.internal.openai._constants import COMPONENT
 from ddtrace.contrib.internal.openai.utils import set_default_client
@@ -153,6 +154,7 @@ def patch():
                 wrap(openai, async_method, _patched_endpoint_async(endpoint_hook))
 
     _realtime.patch_realtime()
+    _live.patch_live()
 
     openai.__datadog_patch = True
 
@@ -208,6 +210,7 @@ def unpatch():
                 unwrap(async_resource, method_name)
 
     _realtime.unpatch_realtime()
+    _live.unpatch_live()
 
 
 def traced_client_init(func, instance, args, kwargs):

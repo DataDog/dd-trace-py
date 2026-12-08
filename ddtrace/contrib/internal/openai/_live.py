@@ -1,0 +1,177 @@
+"""Observe primary Live SDK transports without owning their reads, queues, or retries.
+
+Wrapping the socket returned by a connection manager observes successful sends
+even when the SDK flushes pre-open or reconnect queues before returning control.
+Raw receive observation also covers typed iteration without double parsing.
+"""
+
+import sys
+from types import ModuleType
+from typing import Any
+from typing import Callable
+import weakref
+
+from ddtrace.contrib._events.openai_live import LiveSessionObserver
+from ddtrace.contrib._events.openai_live import OpenAILiveSessionEvent
+from ddtrace.contrib.trace_utils import unwrap
+from ddtrace.contrib.trace_utils import wrap
+from ddtrace.internal import core
+from ddtrace.internal.logger import get_logger
+from ddtrace.internal.module import ModuleWatchdog
+
+
+log = get_logger(__name__)
+_MODULES = ("openai.resources.live.live", "openai.resources.live.forks")
+_registered = False
+
+
+def _observe(observer: LiveSessionObserver, method: str, event: Any = None) -> None:
+    try:
+        if method == "finish_session":
+            observer.finish_session()
+        else:
+            getattr(observer, method)(event)
+    except Exception:
+        log.debug("Error observing OpenAI Live transport", exc_info=True)
+
+
+class _LiveTransport:
+    def __init__(self, transport: Any, observer: LiveSessionObserver) -> None:
+        self._transport = transport
+        self._observer = observer
+        # The observer must not retain the socket or its proxy.
+        weakref.finalize(self, _observe, observer, "finish_session")
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._transport, name)
+
+    def send(self, data: Any, *args: Any, **kwargs: Any) -> Any:
+        result = self._transport.send(data, *args, **kwargs)
+        _observe(self._observer, "on_client_event", data)
+        return result
+
+    def recv(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            data = self._transport.recv(*args, **kwargs)
+        except BaseException as error:
+            if "ConnectionClosed" in type(error).__name__:
+                _observe(self._observer, "finish_session")
+            raise
+        _observe(self._observer, "on_server_event", data)
+        return data
+
+    def close(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return self._transport.close(*args, **kwargs)
+        finally:
+            _observe(self._observer, "finish_session")
+
+
+class _AsyncLiveTransport(_LiveTransport):
+    async def send(self, data: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await self._transport.send(data, *args, **kwargs)
+        _observe(self._observer, "on_client_event", data)
+        return result
+
+    async def recv(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            data = await self._transport.recv(*args, **kwargs)
+        except BaseException as error:
+            if "ConnectionClosed" in type(error).__name__:
+                _observe(self._observer, "finish_session")
+            raise
+        _observe(self._observer, "on_server_event", data)
+        return data
+
+    async def close(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await self._transport.close(*args, **kwargs)
+        finally:
+            _observe(self._observer, "finish_session")
+
+
+def patched_manager_init(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    result = func(*args, **kwargs)
+    try:
+        instance._dd_live_client = kwargs.get("client")
+    except Exception:
+        log.debug("Error recording Live connection client", exc_info=True)
+    return result
+
+
+def _attach(transport: Any, instance: Any, is_async: bool) -> Any:
+    if not core.has_listeners(OpenAILiveSessionEvent.event_name):
+        return transport
+    try:
+        event = OpenAILiveSessionEvent(client=getattr(instance, "_dd_live_client", None))
+        core.dispatch_event(event)
+        if event.observer is not None:
+            proxy = _AsyncLiveTransport if is_async else _LiveTransport
+            return proxy(transport, event.observer)
+    except Exception:
+        log.debug("Error attaching Live session observer", exc_info=True)
+    return transport
+
+
+def patched_connect_ws(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    return _attach(func(*args, **kwargs), instance, False)
+
+
+async def patched_async_connect_ws(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    return _attach(await func(*args, **kwargs), instance, True)
+
+
+def _patch_module(module: ModuleType) -> None:
+    if getattr(module, "_dd_live_patched", False):
+        return
+    for name in (
+        "LiveConnectionManager",
+        "AsyncLiveConnectionManager",
+        "ForksConnectionManager",
+        "AsyncForksConnectionManager",
+    ):
+        cls = getattr(module, name, None)
+        if cls is None or not hasattr(cls, "_connect_ws"):
+            continue
+        try:
+            wrap(module, name + ".__init__", patched_manager_init)
+            wrapper = patched_async_connect_ws if name.startswith("Async") else patched_connect_ws
+            wrap(module, name + "._connect_ws", wrapper)
+        except Exception:
+            log.debug("Error wrapping Live connection manager", exc_info=True)
+    setattr(module, "_dd_live_patched", True)
+
+
+def patch_live() -> None:
+    global _registered
+    if _registered:
+        return
+    _registered = True
+    # Older SDKs have no Live API. Do not import its large optional schema on startup.
+    for module in _MODULES:
+        ModuleWatchdog.register_module_hook(module, _patch_module)
+
+
+def unpatch_live() -> None:
+    global _registered
+    if not _registered:
+        return
+    _registered = False
+    for path in _MODULES:
+        ModuleWatchdog.unregister_module_hook(path, _patch_module)
+        module = sys.modules.get(path)
+        if module is None or not getattr(module, "_dd_live_patched", False):
+            continue
+        for name in (
+            "LiveConnectionManager",
+            "AsyncLiveConnectionManager",
+            "ForksConnectionManager",
+            "AsyncForksConnectionManager",
+        ):
+            cls = getattr(module, name, None)
+            if cls is not None:
+                unwrap(cls, "__init__")
+                unwrap(cls, "_connect_ws")
+        delattr(module, "_dd_live_patched")

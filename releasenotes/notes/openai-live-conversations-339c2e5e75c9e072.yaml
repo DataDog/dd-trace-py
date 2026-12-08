@@ -1,0 +1,5 @@
+features:
+  - |
+    openai: Adds automatic LLM Observability tracing for primary GPT-Live WebSocket
+    conversations, including transcripts, playable audio, and estimated speech markers.
+    Live sessions are captured when LLM Observability and the OpenAI integration are enabled.

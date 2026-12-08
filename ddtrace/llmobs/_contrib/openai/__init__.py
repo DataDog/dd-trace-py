@@ -1,5 +1,6 @@
 from typing import Optional
 
+from ddtrace.contrib._events.openai_live import OpenAILiveSessionEvent
 from ddtrace.contrib._events.openai_realtime import OpenAIRealtimeSessionEvent
 from ddtrace.contrib.internal.openai._constants import COMPONENT
 from ddtrace.internal import core
@@ -7,6 +8,7 @@ from ddtrace.llmobs._contrib._subscribers import get_integration
 from ddtrace.llmobs._contrib._subscribers import register
 from ddtrace.llmobs._contrib._subscribers import unregister
 from ddtrace.llmobs._integrations.openai import OpenAIIntegration
+from ddtrace.llmobs._integrations.openai_live import OpenAILiveObserver
 from ddtrace.llmobs._integrations.openai_realtime import _RealtimeState
 
 
@@ -27,8 +29,16 @@ def _on_realtime_session(event: OpenAIRealtimeSessionEvent) -> None:
 def listen() -> None:
     register(COMPONENT, OpenAIIntegration)
     core.on(OpenAIRealtimeSessionEvent.event_name, _on_realtime_session)
+    core.on(OpenAILiveSessionEvent.event_name, _on_live_session)
 
 
 def unlisten() -> None:
     unregister(COMPONENT)
     core.reset_listeners(OpenAIRealtimeSessionEvent.event_name, _on_realtime_session)
+    core.reset_listeners(OpenAILiveSessionEvent.event_name, _on_live_session)
+
+
+def _on_live_session(event: OpenAILiveSessionEvent) -> None:
+    integration = _enabled_integration()
+    if integration is not None:
+        event.observer = OpenAILiveObserver(integration, client=event.client)

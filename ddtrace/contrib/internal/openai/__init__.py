@@ -62,6 +62,37 @@ Missing breakdowns remain absent rather than being reported as zero. These metri
 allow the backend to apply separate text, audio, and cached-audio rates.
 
 
+GPT-Live conversations
+~~~~~~~~~~~~~~~~~~~~~~
+
+With LLM Observability enabled, the OpenAI integration automatically observes
+synchronous and asynchronous primary WebSocket sessions opened with
+``client.live.connect()`` or ``client.live.forks.connect()``. No application-owned
+spans or audio callbacks are required. Configure and consume the Live session
+normally; instrumentation does not configure the model, delegation, or tools.
+
+Each bounded observation window emits a ``gpt live audio turn`` workflow with
+``user speech``, ``OpenAI.createLiveResponse``, and ``agent speech`` children when
+the corresponding audio is present. Turns share the provider's session ID.
+The LLM span carries transcripts and playable WAV attachments. PCM16 mono at
+16 kHz and 24 kHz, and G.711 mu-law/A-law at 8 kHz, are supported. Queued startup
+sends and raw receive paths are observed at the underlying SDK transport.
+
+Speech boundaries and projected playback are estimates. Live spans always set
+``ttfa_eligible: false`` so the backend and player do not derive a time-to-first-audio
+metric from them. Long or large windows become partial continuations; transcripts
+and audio capture are bounded. Quiet windows flush on subsequent SDK traffic or
+connection close. Closing, transport EOF, and garbage collection finalize pending
+capture without consuming additional events.
+
+Sideband attachments and browser WebRTC/SIP media are not instrumented. Hosted
+Responses delegations are not emitted as separate backend spans by this observer;
+voice usage remains cumulative seconds rather than being converted into tokens.
+Reconnects start a new socket observation and do not imply that a provider session
+was restored. Older SDKs without the Live connection managers remain supported
+for their existing OpenAI operations.
+
+
 Configuration
 ~~~~~~~~~~~~~
 
