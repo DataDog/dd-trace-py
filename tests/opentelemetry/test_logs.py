@@ -11,8 +11,9 @@ from ddtrace.internal.opentelemetry.logs import MINIMUM_SUPPORTED_VERSION
 from tests.opentelemetry.utils import worker_port
 
 
-# The mock gRPC server binds a per-xdist-worker port, so the exporter is pointed at it explicitly.
-GRPC_LOGS_ENDPOINT = f"http://127.0.0.1:{worker_port(4317)}"
+# The mock gRPC server binds a per-xdist-worker port, so the exporter is pointed at it explicitly. The global
+# endpoint is used because older gRPC log exporters (1.15) do not read OTEL_EXPORTER_OTLP_LOGS_ENDPOINT.
+GRPC_ENDPOINT = f"http://127.0.0.1:{worker_port(4317)}"
 
 
 try:
@@ -361,7 +362,7 @@ def test_otel_logs_exporter_otlp_protocol_unsupported():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
-        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": GRPC_LOGS_ENDPOINT,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
     },
     err=None,
 )
@@ -408,7 +409,7 @@ def test_otel_logs_exporter_auto_configured_grpc():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
-        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": GRPC_LOGS_ENDPOINT,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
         "DD_ENV": "test_env",
@@ -469,7 +470,7 @@ def test_ddtrace_log_injection_otlp_enabled():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
-        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": GRPC_LOGS_ENDPOINT,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_TRACE_OTEL_ENABLED": None,
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
@@ -541,7 +542,7 @@ def test_ddtrace_log_correlation():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
-        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": GRPC_LOGS_ENDPOINT,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_TRACE_OTEL_ENABLED": "true",
         "OTEL_RESOURCE_ATTRIBUTES": "service.name=test_service,service.version=1.0,"
         "deployment.environment=test_env,host.name=test_host",
@@ -612,7 +613,7 @@ def test_otel_trace_log_correlation():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
-        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": GRPC_LOGS_ENDPOINT,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
     },
     err=None,
 )
@@ -673,7 +674,7 @@ def test_otel_logs_exporter_excludes_self_telemetry():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
-        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": GRPC_LOGS_ENDPOINT,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
     },
 )
 def test_otel_logs_does_not_generate_client_grpc_spans():
