@@ -99,7 +99,7 @@ Datadog::ProfilerStats::reset_state()
     (void)take_pending_intern_failed_count();
     gauges.fill(std::nullopt);
     for (size_t i = 0; i < flags.size(); ++i) {
-        if (!flag_survives_reset(static_cast<Flag>(i))) {
+        if (!flag_info[i].survives_reset) {
             flags[i] = std::nullopt;
         }
     }
@@ -112,7 +112,7 @@ void
 Datadog::ProfilerStats::copy_fast_copy_metadata_from(const ProfilerStats& other)
 {
     for (size_t i = 0; i < flags.size(); ++i) {
-        if (flag_survives_reset(static_cast<Flag>(i)) && other.flags[i].has_value()) {
+        if (flag_info[i].survives_reset && other.flags[i].has_value()) {
             flags[i] = other.flags[i];
         }
     }
@@ -182,17 +182,17 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
     internal_metadata_json += "{";
 
     for (size_t i = 0; i < counters.size(); ++i) {
-        append_field(internal_metadata_json, counter_names[i], counters[i]);
+        append_field(internal_metadata_json, counter_info[i].name, counters[i]);
     }
     append_field(internal_metadata_json, "serialize_failed_count", serialize_failed_count);
 
     for (size_t i = 0; i < gauges.size(); ++i) {
-        append_optional_field(internal_metadata_json, gauge_names[i], gauges[i]);
+        append_optional_field(internal_metadata_json, gauge_info[i].name, gauges[i]);
     }
     append_optional_field(internal_metadata_json, "asyncio_task_count", asyncio_task_count);
 
     for (size_t i = 0; i < flags.size(); ++i) {
-        append_optional_field(internal_metadata_json, flag_names[i], flags[i]);
+        append_optional_field(internal_metadata_json, flag_info[i].name, flags[i]);
     }
     append_optional_field(internal_metadata_json, "asyncio_loop_tracked", asyncio_loop_tracked);
 

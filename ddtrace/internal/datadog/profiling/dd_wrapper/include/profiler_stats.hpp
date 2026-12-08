@@ -9,12 +9,27 @@
 
 namespace Datadog {
 
+// True when table[i].id is the enum value i for every row, so each row describes the value its
+// position stands for. A row left out at the end is value-initialized to id 0 and fails this too.
+template<typename Table>
+constexpr bool
+covers_every_value_in_order(const Table& table)
+{
+    for (size_t i = 0; i < table.size(); ++i) {
+        if (static_cast<size_t>(table[i].id) != i) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /*
 ProfilerStats holds statistics around Profiling to be sent along
 with the actual Profiles.
 
-Most statistics belong to one of three groups, each indexed by an enum with a matching table of
-JSON keys. Statistics whose update or reset rule differs from their group's stay named fields.
+Most statistics belong to one of three groups, each indexed by an enum with a matching metadata
+table (JSON key, and for flags the reset rule). Statistics whose update or reset rule differs
+from their group's stay named fields.
 
 None of its methods are thread-safe and it should typically used with
 a mutex to protect access to the data.
@@ -47,17 +62,23 @@ class ProfilerStats
         sample_capture_cpu_time_us,
         Length_
     };
-    static constexpr auto counter_names = std::to_array<std::string_view>({
-      "sample_count",
-      "sampling_event_count",
-      "copy_memory_error_count",
-      "interpreter_walk_cycle_count",
-      "interpreter_walk_uninitialised_count",
-      "interpreter_walk_limit_count",
-      "intern_failed_count",
-      "sample_capture_cpu_time_us",
-    });
-    static_assert(counter_names.size() == static_cast<size_t>(Counter::Length_));
+    struct CounterInfo
+    {
+        Counter id;
+        std::string_view name;
+    };
+    static constexpr std::array<CounterInfo, static_cast<size_t>(Counter::Length_)> counter_info{ {
+      { Counter::sample_count, "sample_count" },
+      { Counter::sampling_event_count, "sampling_event_count" },
+      { Counter::copy_memory_error_count, "copy_memory_error_count" },
+      { Counter::interpreter_walk_cycle_count, "interpreter_walk_cycle_count" },
+      { Counter::interpreter_walk_uninitialised_count, "interpreter_walk_uninitialised_count" },
+      { Counter::interpreter_walk_limit_count, "interpreter_walk_limit_count" },
+      { Counter::intern_failed_count, "intern_failed_count" },
+      { Counter::sample_capture_cpu_time_us, "sample_capture_cpu_time_us" },
+    } };
+    static_assert(covers_every_value_in_order(counter_info),
+                  "counter_info must list every Counter once, in enum order");
 
     // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
     enum class Gauge : std::uint8_t
@@ -80,20 +101,25 @@ class ProfilerStats
         greenlet_count,
         Length_
     };
-    static constexpr auto gauge_names = std::to_array<std::string_view>({
-      "sampling_interval_us",
-      "string_table_count",
-      "heap_tracker_count",
-      "heap_tracker_cap_drops",
-      "heap_tracker_failed_drops",
-      "asyncio_interpreter_tasks_head_offset",
-      "asyncio_thread_tasks_head_offset",
-      "greenlet_count",
-    });
-    static_assert(gauge_names.size() == static_cast<size_t>(Gauge::Length_));
+    struct GaugeInfo
+    {
+        Gauge id;
+        std::string_view name;
+    };
+    static constexpr std::array<GaugeInfo, static_cast<size_t>(Gauge::Length_)> gauge_info{ {
+      { Gauge::sampling_interval_us, "sampling_interval_us" },
+      { Gauge::string_table_count, "string_table_count" },
+      { Gauge::heap_tracker_size, "heap_tracker_count" },
+      { Gauge::heap_tracker_cap_drops, "heap_tracker_cap_drops" },
+      { Gauge::heap_tracker_failed_drops, "heap_tracker_failed_drops" },
+      { Gauge::asyncio_interpreter_tasks_head_offset, "asyncio_interpreter_tasks_head_offset" },
+      { Gauge::asyncio_thread_tasks_head_offset, "asyncio_thread_tasks_head_offset" },
+      { Gauge::greenlet_count, "greenlet_count" },
+    } };
+    static_assert(covers_every_value_in_order(gauge_info), "gauge_info must list every Gauge once, in enum order");
 
     // Latest values: set() overwrites and the JSON includes them only once set. reset_state() unsets
-    // them, except the fast_copy_memory_* flags (see flag_survives_reset).
+    // them, except the fast_copy_memory_* flags (see FlagInfo::survives_reset).
     enum class Flag : std::uint8_t
     {
         // Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts
@@ -111,40 +137,29 @@ class ProfilerStats
         asyncio_runtime_offsets_discovered,
         Length_
     };
-    static constexpr auto flag_names = std::to_array<std::string_view>({
-      "fast_copy_memory_enabled",
-      "fast_copy_memory_user_disabled",
-      "fast_copy_memory_capable",
-      "fast_copy_memory_syscall_fallback",
-      "fast_copy_memory_desired",
-      "asyncio_initialized",
-      "asyncio_runtime_offsets_discovered",
-    });
-    static_assert(flag_names.size() == static_cast<size_t>(Flag::Length_));
-
-    // The fast_copy_memory_* flags describe process-wide state rather than the current profile, so
-    // reset_state() keeps them and copy_fast_copy_metadata_from() carries them across swaps.
-    static constexpr bool flag_survives_reset(Flag flag)
+    struct FlagInfo
     {
-        switch (flag) {
-            case Flag::fast_copy_memory_enabled:
-            case Flag::fast_copy_memory_user_disabled:
-            case Flag::fast_copy_memory_capable:
-            case Flag::fast_copy_memory_syscall_fallback:
-            case Flag::fast_copy_memory_desired:
-                return true;
-            case Flag::asyncio_initialized:
-            case Flag::asyncio_runtime_offsets_discovered:
-            case Flag::Length_:
-                return false;
-        }
-        return false;
-    }
+        Flag id;
+        std::string_view name;
+        // The fast_copy_memory_* flags describe process-wide state rather than the current profile, so
+        // reset_state() keeps them and copy_fast_copy_metadata_from() carries them across swaps.
+        bool survives_reset;
+    };
+    static constexpr std::array<FlagInfo, static_cast<size_t>(Flag::Length_)> flag_info{ {
+      { Flag::fast_copy_memory_enabled, "fast_copy_memory_enabled", true },
+      { Flag::fast_copy_memory_user_disabled, "fast_copy_memory_user_disabled", true },
+      { Flag::fast_copy_memory_capable, "fast_copy_memory_capable", true },
+      { Flag::fast_copy_memory_syscall_fallback, "fast_copy_memory_syscall_fallback", true },
+      { Flag::fast_copy_memory_desired, "fast_copy_memory_desired", true },
+      { Flag::asyncio_initialized, "asyncio_initialized", false },
+      { Flag::asyncio_runtime_offsets_discovered, "asyncio_runtime_offsets_discovered", false },
+    } };
+    static_assert(covers_every_value_in_order(flag_info), "flag_info must list every Flag once, in enum order");
 
   private:
-    std::array<size_t, counter_names.size()> counters{};
-    std::array<std::optional<size_t>, gauge_names.size()> gauges{};
-    std::array<std::optional<bool>, flag_names.size()> flags{};
+    std::array<size_t, counter_info.size()> counters{};
+    std::array<std::optional<size_t>, gauge_info.size()> gauges{};
+    std::array<std::optional<bool>, flag_info.size()> flags{};
 
     // Earlier profiles that failed to serialize, and so were dropped, since the last profile that
     // serialized. Reported with the next profile that serializes. reset_state() keeps it, because the
