@@ -51,6 +51,11 @@ class ProfilerStats
     // the skip can happen on a thread that does not hold the profile lock.
     size_t intern_failed_count = 0;
 
+    // Earlier profiles that failed to serialize, and so were dropped, since the last profile that
+    // serialized. Reported with the next profile that serializes. reset_state() keeps it, because the
+    // failed attempts it counts are not part of the profile being discarded.
+    size_t serialize_failed_count = 0;
+
     // Number of currently tracked allocations in the heap tracker
     std::optional<size_t> heap_tracker_size;
 
@@ -122,6 +127,11 @@ class ProfilerStats
 
     // Move skips counted since the last snapshot onto this object.
     void add_pending_intern_failed_count();
+
+    void add_serialize_failed_count(size_t count);
+    size_t get_serialize_failed_count() const;
+    // For a process that must not report the failures of another one (the child after a fork).
+    void clear_serialize_failed_count();
 
     void set_heap_tracker_size(size_t count);
     std::optional<size_t> get_heap_tracker_size() const;
