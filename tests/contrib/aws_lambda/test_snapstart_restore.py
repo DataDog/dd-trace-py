@@ -1,8 +1,8 @@
 """Behavior of ddtrace in processes restored from one AWS Lambda SnapStart snapshot.
 
-Each test initializes ddtrace as a SnapStart function would before its snapshot, then restores
-several copies of the process with tests.snapstart.restore_copies() and compares what the copies
-observe. See that module for how the copies differ from real restores.
+Each test starts ddtrace with ddtrace.auto, as a SnapStart function would before its snapshot,
+then restores several copies of the process with tests.snapstart.restore_copies() and compares
+what the copies observe. See that module for how the copies differ from real restores.
 """
 
 import pytest
@@ -36,9 +36,13 @@ def test_snapstart_restores_do_not_share_trace_or_span_ids():
     from tests.snapstart import install_snapshot_restore_py
     from tests.snapstart import restore_copies
 
-    # Before importing ddtrace, so ddtrace can register its after-restore hooks.
+    # The Lambda runtime provides snapshot_restore_py before application code runs, so the
+    # stand-in goes in before ddtrace starts and can register its after-restore hooks.
     install_snapshot_restore_py()
 
+    import ddtrace.auto  # noqa: F401
+
+    # isort: split
     from ddtrace import tracer
 
     # Draw IDs before the snapshot, so the RNG state the copies inherit is initialized.
@@ -71,9 +75,13 @@ def test_snapstart_restores_get_their_own_runtime_id():
     from tests.snapstart import install_snapshot_restore_py
     from tests.snapstart import restore_copies
 
-    # Before importing ddtrace, so ddtrace can register its after-restore hooks.
+    # The Lambda runtime provides snapshot_restore_py before application code runs, so the
+    # stand-in goes in before ddtrace starts and can register its after-restore hooks.
     install_snapshot_restore_py()
 
+    import ddtrace.auto  # noqa: F401
+
+    # isort: split
     from ddtrace import tracer
     import ddtrace.internal.runtime as runtime
 
