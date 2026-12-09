@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -exo pipefail
 
-ARTIFACTS_DIR="${1}"
+# Callers pass the directory with a trailing slash; strip it so the glob
+# below does not end up as //results.*.json.
+ARTIFACTS_DIR="${1%/}"
 
 # Combine all the individual results into a single results file.
 # We need:
