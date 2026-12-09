@@ -194,11 +194,8 @@ class Sampler
     void set_target_overhead(double value) { target_overhead = value; }
     void set_max_sampling_period(microsecond_t max_interval_us)
     {
-        max_sampling_period_us = std::clamp(max_interval_us,
-                                            static_cast<microsecond_t>(g_min_sampling_period_us),
-                                            static_cast<microsecond_t>(g_max_sampling_period_us));
+        max_sampling_period_us = std::max(max_interval_us, static_cast<microsecond_t>(g_min_sampling_period_us));
     }
-    [[nodiscard]] microsecond_t max_sampling_period() const { return max_sampling_period_us; }
     void set_max_threads_per_sample(unsigned int value) { max_threads_per_sample = value; }
     void set_max_tasks_per_sample(unsigned int value);
     void set_gc_enabled(bool value) { gc_tracking_enabled_ = value; }

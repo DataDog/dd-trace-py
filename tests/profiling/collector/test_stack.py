@@ -122,11 +122,8 @@ def test_native_frame_limit() -> None:
     _stack.set_max_frames(65)
     assert _stack._get_frame_limits() == (65, 1024)
 
-    _stack.set_max_frames(2048)
-    assert _stack._get_frame_limits() == (2048, 1024)
-
     _stack.set_max_frames(10_000)
-    assert _stack._get_frame_limits() == (2048, 1024)
+    assert _stack._get_frame_limits() == (10_000, 1024)
 
 
 @pytest.mark.subprocess(ddtrace_run=True, env=dict(DD_PROFILING_ENABLED="1"), err=None)
