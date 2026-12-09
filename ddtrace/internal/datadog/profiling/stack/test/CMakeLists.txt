@@ -115,6 +115,9 @@ configure_stack_internal_test(test_sampling_cycle_state)
 
 dd_wrapper_add_test(test_greenlet_snapshot test_greenlet_snapshot.cpp)
 configure_stack_internal_test(test_greenlet_snapshot)
+if(DO_VALGRIND)
+    target_compile_definitions(test_greenlet_snapshot PRIVATE DD_VALGRIND)
+endif()
 
 dd_wrapper_add_test(test_asyncio_debug test_asyncio_debug.cpp)
 configure_stack_internal_test(test_asyncio_debug)

@@ -22,16 +22,52 @@ std::atomic<size_t> g_allocations{ 0 };
 thread_local bool t_count_allocations = false;
 } // namespace
 
+// Every non-aligned form is replaced so that the sanitizer runtimes never see a block allocated by their operator new
+// being released by this file's operator delete (or the reverse). Valgrind intercepts these operators even when the
+// executable defines them, so nothing is replaced and no allocations are counted there.
+#if !defined(DD_VALGRIND)
+namespace {
 void*
-operator new(std::size_t size)
+counted_malloc(std::size_t size) noexcept
 {
     if (t_count_allocations) {
         g_allocations.fetch_add(1, std::memory_order_relaxed);
     }
-    if (void* ptr = std::malloc(size == 0 ? 1 : size)) {
+    return std::malloc(size == 0 ? 1 : size);
+}
+
+void*
+counted_malloc_or_throw(std::size_t size)
+{
+    if (void* ptr = counted_malloc(size)) {
         return ptr;
     }
     throw std::bad_alloc();
+}
+} // namespace
+
+void*
+operator new(std::size_t size)
+{
+    return counted_malloc_or_throw(size);
+}
+
+void*
+operator new[](std::size_t size)
+{
+    return counted_malloc_or_throw(size);
+}
+
+void*
+operator new(std::size_t size, const std::nothrow_t&) noexcept
+{
+    return counted_malloc(size);
+}
+
+void*
+operator new[](std::size_t size, const std::nothrow_t&) noexcept
+{
+    return counted_malloc(size);
 }
 
 void
@@ -41,10 +77,35 @@ operator delete(void* ptr) noexcept
 }
 
 void
+operator delete[](void* ptr) noexcept
+{
+    std::free(ptr);
+}
+
+void
 operator delete(void* ptr, std::size_t) noexcept
 {
     std::free(ptr);
 }
+
+void
+operator delete[](void* ptr, std::size_t) noexcept
+{
+    std::free(ptr);
+}
+
+void
+operator delete(void* ptr, const std::nothrow_t&) noexcept
+{
+    std::free(ptr);
+}
+
+void
+operator delete[](void* ptr, const std::nothrow_t&) noexcept
+{
+    std::free(ptr);
+}
+#endif
 
 namespace {
 
@@ -126,10 +187,14 @@ TEST(GreenletSnapshot, CappedSnapshotCopiesOnlySelectedLeaves)
 
     constexpr size_t n_leaves = 1000;
     GreenletSnapshots snapshots;
+#if !defined(DD_VALGRIND)
     const size_t few_leaves = counted_snapshot(n_leaves / 10, snapshots);
     const size_t many_leaves = counted_snapshot(n_leaves, snapshots);
     EXPECT_LT(many_leaves, 2 * few_leaves)
       << n_leaves / 10 << " leaves: " << few_leaves << ", " << n_leaves << " leaves: " << many_leaves;
+#else
+    counted_snapshot(n_leaves, snapshots);
+#endif
 
     EXPECT_EQ(snapshots.n_leaves, n_leaves + 1);
     ASSERT_EQ(snapshots.selected.size(), max_tasks);
