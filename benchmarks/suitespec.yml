@@ -387,6 +387,13 @@ suites:
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
+  gc_pause_callback:
+    paths:
+      - ddtrace/internal/datadog/profiling/gc_pause/*
+      - benchmarks/gc_pause_callback/*
+      - benchmarks/suitespec.yml
+    cpus_per_run: 1
+    type: 'microbenchmark'
   errortracking_django_simple:
     paths:
       - '@bootstrap'

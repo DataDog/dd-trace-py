@@ -21,10 +21,36 @@ namespace gc_pause = Datadog::gc_pause;
 // One per process, never destroyed: a collection during exit can still run the callback.
 constinit gc_pause::Tracker pause_tracker;
 
+// start() and stop() share this so two threads never append or remove the callback at once.
+// On free-threaded 3.13, append_once()'s list critical section is not enough by itself.
+gc_pause::TryLock install_lock;
+
 // Built once in the main interpreter and never freed, so that the callback keeps one
 // identity in gc.callbacks however often this module is imported.
 PyObject* generation_key = nullptr;
 PyObject* gc_callback = nullptr;
+
+struct HoldingInstallLock
+{
+    gc_pause::TryLock& lock;
+    bool held;
+
+    explicit HoldingInstallLock(gc_pause::TryLock& lock_) noexcept
+      : lock(lock_)
+      , held(lock_.lock_with_spin())
+    {
+    }
+
+    ~HoldingInstallLock()
+    {
+        if (held) {
+            lock.unlock();
+        }
+    }
+
+    HoldingInstallLock(const HoldingInstallLock&) = delete;
+    HoldingInstallLock& operator=(const HoldingInstallLock&) = delete;
+};
 
 struct Decref
 {
@@ -305,6 +331,12 @@ gc_pause_start(PyObject* /* module */, PyObject* threshold) noexcept
         return nullptr;
     }
 
+    HoldingInstallLock guard(install_lock);
+    if (!guard.held) {
+        PyErr_SetString(PyExc_RuntimeError, "the GC pause tracker stayed busy");
+        return nullptr;
+    }
+
     pause_tracker.end();
     PyObject* callbacks = gc_callbacks::get_list();
     if (callbacks == nullptr) {
@@ -330,6 +362,12 @@ PyObject*
 gc_pause_stop(PyObject* /* module */, PyObject* /* unused */) noexcept
 {
     if (!require_main_interpreter("stop")) {
+        return nullptr;
+    }
+
+    HoldingInstallLock guard(install_lock);
+    if (!guard.held) {
+        PyErr_SetString(PyExc_RuntimeError, "the GC pause tracker stayed busy");
         return nullptr;
     }
     if (!pause_tracker.installed()) {
@@ -370,6 +408,8 @@ gc_pause_drain(PyObject* module, PyObject* /* unused */) noexcept
 PyObject*
 gc_pause_reset_after_fork(PyObject* /* module */, PyObject* /* unused */) noexcept
 {
+    // Plain store: the forking thread is the only one in the child, so no holder survives.
+    install_lock.reset();
     pause_tracker.reset_after_fork();
     Py_RETURN_NONE;
 }
