@@ -47,10 +47,6 @@ else
   echo "Baseline wheel not found: $BASELINE_WHL"
 fi
 
-# Wait for each run and report which one failed. Waiting on the pid list
-# (`wait $pids`) only returns the last pid's status, so a candidate failure
-# is silently swallowed when the baseline succeeds and the job later dies
-# with an unrelated jq error on the missing results files.
 status=0
 wait "$candidate_pid" || { echo "Candidate benchmark run failed"; status=1; }
 if [ -n "${baseline_pid:-}" ]; then

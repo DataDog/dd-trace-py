@@ -9,8 +9,6 @@ export PIP_CACHE_DIR="${PIP_CACHE_DIR:-.cache/pip}/baseline"
 
 python3 -m venv .venv_baseline
 source .venv_baseline/bin/activate
-# Retry the install: transient index errors (e.g. "Connection broken:
-# InvalidChunkLength" from the depot) otherwise kill the run.
 for attempt in 1 2 3; do
   if pip install "${BASELINE_WHL}" -r requirements.txt; then
     break
