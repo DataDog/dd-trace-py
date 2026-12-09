@@ -10,9 +10,6 @@ from ddtrace.internal.native._native import SpanData
 # request without importing _asm_request_context.
 _ASM_CONTEXT: Literal["_asm_env"] = "_asm_env"
 
-# Core context key holding buffered stack traces (span_id -> traces) for _dd.stack until the span finishes.
-_SECURITY_STACKS: Literal["_security_stacks"] = "_security_stacks"
-
 
 def get_entry_span() -> Optional[SpanData]:
     env = core.find_item(_ASM_CONTEXT)

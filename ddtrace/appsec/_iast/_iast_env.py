@@ -6,8 +6,6 @@ from ddtrace.appsec._iast._constants import IAST
 from ddtrace.internal import core
 from ddtrace.internal import span_bus
 from ddtrace.internal.native._native import SpanData
-from ddtrace.internal.security.stack_traces import StackBuffer
-from ddtrace.internal.security.stack_traces import init_stack_traces
 
 
 if TYPE_CHECKING:  # pragma: no cover - type checking only
@@ -27,7 +25,6 @@ class IASTEnvironment:
     def __init__(self, span: Optional[SpanData] = None, context_id: Optional[int] = None) -> None:
         self.span = span or span_bus.get_span()
         self.context_id = context_id
-        self.stacks: StackBuffer = init_stack_traces()
 
         self.iast_reporter: Optional[IastSpanReporter] = None
         self.iast_span_metrics: dict[str, int] = {}
