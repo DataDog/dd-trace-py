@@ -146,6 +146,14 @@ Never clone speculative or partially reviewed code merely to obtain CI results.
 On the replacement PR, comment ``/code blockers`` to identify remaining blockers, and
 ``/mergegate trigger`` to refresh MergeGate without updating the branch.
 
+Automated dependency lock updates
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For generated ``upgrade-latest-*`` pull requests, the Dependency lock tests check waits
+for the GitLab suites that use updated test lockfiles. It reads the check results on the
+pull request head. If affected jobs pass after a GitLab retry, rerun Dependency lock tests
+to pick up the new results.
+
 Backporting
 -----------
 

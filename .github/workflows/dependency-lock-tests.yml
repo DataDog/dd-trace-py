@@ -1,0 +1,43 @@
+name: Dependency lock tests
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  merge_group:
+  push:
+    branches: [mq-working-branch-*]
+
+concurrency:
+  group: dependency-lock-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: read
+
+jobs:
+  validate:
+    name: Dependency lock tests
+    # Generated lock updates run GitLab CI in this repository. For other PRs,
+    # including merge-group checks, GitHub records the job as skipped.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'upgrade-latest-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 92
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Require passing GitLab suite checks on the PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: scripts/check_dependency_lock_ci.py "$PR_NUMBER" "$PR_HEAD_SHA"
