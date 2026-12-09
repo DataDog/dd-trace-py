@@ -329,3 +329,52 @@ def test_live_duration_continuations_preserve_samples_and_transcript_once():
     assert previous_end == 45000
     assert actual == expected
     assert "".join(texts) == "A continuous answer"
+
+
+def test_live_size_continuation_text_uses_its_roles_audio():
+    state = LiveSegmenter()
+    for start in range(0, 15500, 100):
+        state.audio("user", audio(), start)
+        state.audio("assistant", audio(), start)
+    state.audio("assistant", audio(), 15500)
+    state.audio("assistant", audio(), 15600)
+    state.audio("user", audio(), 15500)
+    state.transcript("user", "New question", 15500, 15600)
+
+    first, second = state.advance(20000, close=True)
+    assert first.audio["user"].speech_end_ms == 15500
+    assert first.text["user"] == []
+    assert second.audio["user"].speech_start_ms == 15500
+    assert second.text["user"] == ["New question"]
+    assert wav_bytes(second.fixture("s", 0)["spans"][1]["input_messages"][0]) == base64.b64decode(audio())
+
+
+def test_live_retained_role_text_survives_another_roles_emitted_watermark():
+    state = LiveSegmenter()
+    for start in range(0, 22000, 100):
+        state.audio("assistant", audio(), start)
+    assert state.advance(20000) == []
+    for start in range(20000, 25400, 100):
+        state.audio("user", audio(), start)
+    state.transcript("user", "Early", 20000, 21500)
+    first = state.advance(25200)
+    assert len(first) == 1
+    assert first[0].end_ms == 22000
+    assert first[0].text["user"] == []
+
+    state.transcript("user", " fragment", 21000, 21500)
+    second = state.advance(26000, close=True)
+    assert len(second) == 1
+    assert second[0].text["user"] == ["Early", " fragment"]
+    assert state.late_transcripts == 0
+
+
+def test_live_straddling_transcript_prefers_largest_role_overlap_then_latest_turn():
+    state = LiveSegmenter(max_turn_ms=100)
+    state.audio("user", audio(), 0)
+    assert state.advance(100) == []
+    state.audio("user", audio(), 100)
+    state.transcript("user", "Boundary", 50, 150)
+    first, second = state.advance(300, close=True)
+    assert first.text["user"] == []
+    assert second.text["user"] == ["Boundary"]

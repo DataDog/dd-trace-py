@@ -11,16 +11,17 @@ from dataclasses import dataclass
 from dataclasses import field
 import json
 import math
+from os import getpid
 import struct
 import time
 from types import SimpleNamespace
 from typing import Any
 from typing import Optional
 
+from ddtrace.internal.forksafe import RLock
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.native._native import Context
-from ddtrace.internal.threads import RLock
 from ddtrace.llmobs._context import _DD_LLMOBS_CONTEXTVAR
 from ddtrace.llmobs._integration_api import get_llmobs_service
 from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
@@ -29,6 +30,7 @@ from ddtrace.llmobs._integrations.audio_utils import g711_to_pcm16
 from ddtrace.llmobs._integrations.audio_utils import g711_variant
 from ddtrace.llmobs._integrations.audio_utils import pcm16_to_wav
 from ddtrace.llmobs._routing import _ROUTING_CONTEXTVAR
+from ddtrace.llmobs._routing import RoutingContextType
 from ddtrace.llmobs._routing import get_routing_context
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import get_llmobs_trace_id
@@ -285,6 +287,10 @@ class LiveSegmenter:
             raise ValueError("Audio frames must contain whole milliseconds of mono PCM16")
         samples = struct.unpack("<%dh" % (len(pcm) // 2), pcm)
         active = math.sqrt(sum(sample * sample for sample in samples) / len(samples)) >= self.rms_threshold
+        if self.current is not None and start_ms >= self.current.end_ms + self.quiet_ms:
+            self.pending.append(self.current)
+            self.current = None
+            self._continuation_of = None
         if self.current is None and not active:
             return
         if self.current is None:
@@ -318,7 +324,15 @@ class LiveSegmenter:
     def transcript(self, role: str, text: str, start_ms: int, end_ms: int) -> None:
         if self.closed or role not in ("user", "assistant") or end_ms < start_ms:
             return
-        if end_ms <= self._emitted_end_ms or len(self._unassigned) >= 128:
+        candidates = self.pending + ([self.current] if self.current else [])
+        # A duplex window can end after newer audio for the other role. A retained
+        # owner takes precedence over the global watermark of previously emitted windows.
+        late = (
+            end_ms <= self._emitted_end_ms
+            and self._text_owner(candidates, role, start_ms, end_ms) is None
+            and self._text_owner(candidates, None, start_ms, end_ms) is None
+        )
+        if late or len(self._unassigned) >= 128:
             self.late_transcripts += 1
             return
         if sum(len(part[1]) for part in self._unassigned) + len(text) > 32000:
@@ -327,13 +341,35 @@ class LiveSegmenter:
         self._unassigned.append((role, text, start_ms, end_ms))
         self._assign_text()
 
+    @staticmethod
+    def _text_owner(candidates: list[LiveTurn], role: Optional[str], start_ms: int, end_ms: int) -> Optional[LiveTurn]:
+        owner = None
+        score: Optional[tuple[int, int, int]] = None
+        for turn in candidates:
+            begin: Optional[int]
+            if role is None:
+                begin, end = turn.start_ms, turn.end_ms
+            else:
+                audio = turn.audio[role]
+                begin, end = audio.speech_start_ms, audio.speech_end_ms
+            if begin is None or start_ms >= end or end_ms <= begin:
+                continue
+            overlap = min(end_ms, end) - max(start_ms, begin)
+            candidate_score = (overlap, turn.start_ms, turn.index)
+            if score is None or candidate_score > score:
+                owner, score = turn, candidate_score
+        return owner
+
     def _assign_text(self) -> None:
         candidates = self.pending + ([self.current] if self.current else [])
         # Timestamp ownership lets late fragments amend retained windows without attaching
         # an old utterance to the newest response. No text-delivery timeout defines silence.
         remaining = []
         for role, text, start_ms, end_ms in self._unassigned:
-            turn = next((item for item in candidates if start_ms < item.end_ms and end_ms > item.start_ms), None)
+            turn = self._text_owner(candidates, role, start_ms, end_ms)
+            if turn is None:
+                # Text without retained speech still belongs in the bounded observation.
+                turn = self._text_owner(candidates, None, start_ms, end_ms)
             if turn is None:
                 remaining.append((role, text, start_ms, end_ms))
             elif sum(len(part) for part in turn.text[role]) + len(text) <= 32000:
@@ -381,6 +417,13 @@ def _copy_context(context: Optional[Context]) -> Optional[Context]:
     )
 
 
+@dataclass(frozen=True)
+class LiveCaptureContext:
+    parent: Optional[Context]
+    apm_parent: Optional[Context]
+    routing: Optional[RoutingContextType]
+
+
 class OpenAILiveObserver:
     """Own one primary socket's capture; never retains or consumes its SDK connection.
 
@@ -389,16 +432,24 @@ class OpenAILiveObserver:
     acknowledgement, so every phase explicitly opts out of TTFA.
     """
 
-    def __init__(self, integration: Any, client: Any = None) -> None:
+    def __init__(
+        self, integration: Any, client: Any = None, capture_context: Optional[LiveCaptureContext] = None
+    ) -> None:
         self._integration = integration
         self._client = client
         service = getattr(get_llmobs_service(), "_instance", None)
-        parent = service._current_trace_context() if service is not None else None
-        self._parent = _copy_context(parent)
         self._tracer = getattr(service, "tracer", None)
-        context = self._tracer.current_trace_context() if self._tracer is not None else None
-        self._apm_parent = _copy_context(context)
-        self._routing = deepcopy(get_routing_context())
+        if capture_context is None:
+            parent = service._current_trace_context() if service is not None else None
+            context = self._tracer.current_trace_context() if self._tracer is not None else None
+            capture_context = LiveCaptureContext(
+                _copy_context(parent), _copy_context(context), deepcopy(get_routing_context())
+            )
+        self.capture_context = capture_context
+        self._parent = _copy_context(capture_context.parent)
+        self._apm_parent = _copy_context(capture_context.apm_parent)
+        self._routing = deepcopy(capture_context.routing)
+        self._pid = getpid()
         self._lock = RLock()
         self._state = LiveSegmenter()
         self._epoch_ns = time.time_ns()
@@ -461,7 +512,13 @@ class OpenAILiveObserver:
         offset = self._next_ms[role]
         if offset is None:
             offset = max(0, now_ms - len(pcm) // width) if role == "user" else now_ms
-        elif role == "assistant" and not self._remainder[role]:
+        elif role == "user":
+            position = max(0, now_ms - len(pcm) // width)
+            # Preserve sample continuity through jitter and queued sends, but not a real pause.
+            if position - offset >= self._state.quiet_ms:
+                offset = position
+        else:
+            # Fractional samples do not change the receive-based playback clock.
             offset = max(offset, now_ms)
         pcm = self._remainder[role] + pcm
         complete = len(pcm) // width * width
@@ -483,9 +540,12 @@ class OpenAILiveObserver:
                 self._remainder[role] = b""
 
     def _observe(self, raw: Any, outgoing: bool) -> None:
+        # Finalizers also run in forked children, which must not flush parent-owned capture.
+        if getpid() != self._pid:
+            return
         ready: list[tuple[LiveTurn, dict[str, Any]]] = []
         with self._lock:
-            if self._closed:
+            if getpid() != self._pid or self._closed:
                 return
             now_ms = max(0, int((time.monotonic() - self._started_mono) * 1000))
             try:
@@ -566,6 +626,8 @@ class OpenAILiveObserver:
                 log.debug("Error emitting Live audio turn", exc_info=True)
 
     def _emit(self, turn: LiveTurn, observation: dict[str, Any]) -> None:
+        if getpid() != self._pid:
+            return
         session_id = observation.pop("session_id")
         model = observation.pop("model")
         trace = turn.fixture(session_id, observation.pop("epoch_ns"))

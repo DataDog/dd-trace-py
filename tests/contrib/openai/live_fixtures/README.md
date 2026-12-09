@@ -14,7 +14,7 @@ observation windows, not provider-defined turns. Forced continuations carry
 `continuation_of_turn`. All Live windows opt out of TTFA with
 `ttfa_eligible: false`, including complete windows with non-overlapping speech.
 Speech spans remain available for playback placement; their boundaries are
-estimates and do not establish a reliable latency measurement. The audio lab
+estimates and do not establish a reliable latency measurement. The observer
 copies this metadata onto both speech spans for reducer and frontend suppression.
 
 Each turn produces the Realtime shape:
@@ -57,8 +57,10 @@ timing unavailable and playback estimated. This prototype does not implement
 sideband attachment/replay, backend delegation spans, or device playback
 acknowledgements. The contrib adapter observes successful wire sends, including
 startup and reconnect queue flushes, and raw receives for the normal SDK path.
-The observer snapshots parent and routing contexts at socket creation and emits
-outside its session lock. No background observer thread is started.
+The observer snapshots parent and routing contexts for each manager entry and
+retains that ownership across reconnects. Forked processes do not export inherited
+capture. Emission happens outside the session lock; no background observer thread
+is started.
 
 Contract tests run through `scripts/run-tests`; discover the current environment
 with `scripts/run-tests --list tests/contrib/openai/test_openai_live.py`.

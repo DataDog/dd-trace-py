@@ -19,3 +19,4 @@ class OpenAILiveSessionEvent(Event):
     event_name = "openai.live.session"
     client: Any
     observer: Optional[LiveSessionObserver] = None
+    capture_context: Optional[object] = None

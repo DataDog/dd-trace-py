@@ -77,6 +77,8 @@ the corresponding audio is present. Turns share the provider's session ID.
 The LLM span carries transcripts and playable WAV attachments. PCM16 mono at
 16 kHz and 24 kHz, and G.711 mu-law/A-law at 8 kHz, are supported. Queued startup
 sends and raw receive paths are observed at the underlying SDK transport.
+Reconnects keep the routing and parent context from the current manager entry.
+Capture inherited through ``os.fork()`` is not exported from the child process.
 
 Speech boundaries and projected playback are estimates. Live spans always set
 ``ttfa_eligible: false`` so the backend and player do not derive a time-to-first-audio

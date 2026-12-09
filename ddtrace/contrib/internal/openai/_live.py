@@ -96,16 +96,42 @@ def patched_manager_init(func: Callable[..., Any], instance: Any, args: tuple[An
         instance._dd_live_client = kwargs.get("client")
     except Exception:
         log.debug("Error recording Live connection client", exc_info=True)
+    _reset_capture_context(instance)
     return result
+
+
+def _reset_capture_context(instance: Any) -> None:
+    try:
+        instance._dd_live_capture_context = None
+    except Exception:
+        log.debug("Error resetting Live capture context", exc_info=True)
+
+
+def patched_manager_enter(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    _reset_capture_context(instance)
+    return func(*args, **kwargs)
+
+
+async def patched_async_manager_enter(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    _reset_capture_context(instance)
+    return await func(*args, **kwargs)
 
 
 def _attach(transport: Any, instance: Any, is_async: bool) -> Any:
     if not core.has_listeners(OpenAILiveSessionEvent.event_name):
         return transport
     try:
-        event = OpenAILiveSessionEvent(client=getattr(instance, "_dd_live_client", None))
+        event = OpenAILiveSessionEvent(
+            client=getattr(instance, "_dd_live_client", None),
+            capture_context=getattr(instance, "_dd_live_capture_context", None),
+        )
         core.dispatch_event(event)
         if event.observer is not None:
+            instance._dd_live_capture_context = event.capture_context
             proxy = _AsyncLiveTransport if is_async else _LiveTransport
             return proxy(transport, event.observer)
     except Exception:
@@ -137,7 +163,13 @@ def _patch_module(module: ModuleType) -> None:
             continue
         try:
             wrap(module, name + ".__init__", patched_manager_init)
-            wrapper = patched_async_connect_ws if name.startswith("Async") else patched_connect_ws
+            is_async = name.startswith("Async")
+            # enter is a separate class-level alias in the SDK, not a call through the dunder.
+            entry_wrapper = patched_async_manager_enter if is_async else patched_manager_enter
+            for entry in ("__aenter__" if is_async else "__enter__", "enter"):
+                if hasattr(cls, entry):
+                    wrap(module, name + "." + entry, entry_wrapper)
+            wrapper = patched_async_connect_ws if is_async else patched_connect_ws
             wrap(module, name + "._connect_ws", wrapper)
         except Exception:
             log.debug("Error wrapping Live connection manager", exc_info=True)
@@ -172,6 +204,8 @@ def unpatch_live() -> None:
         ):
             cls = getattr(module, name, None)
             if cls is not None:
-                unwrap(cls, "__init__")
-                unwrap(cls, "_connect_ws")
+                entry = "__aenter__" if name.startswith("Async") else "__enter__"
+                for method in ("__init__", "_connect_ws", entry, "enter"):
+                    if hasattr(cls, method):
+                        unwrap(cls, method)
         delattr(module, "_dd_live_patched")

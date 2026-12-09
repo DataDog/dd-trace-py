@@ -8,6 +8,7 @@ from ddtrace.llmobs._contrib._subscribers import get_integration
 from ddtrace.llmobs._contrib._subscribers import register
 from ddtrace.llmobs._contrib._subscribers import unregister
 from ddtrace.llmobs._integrations.openai import OpenAIIntegration
+from ddtrace.llmobs._integrations.openai_live import LiveCaptureContext
 from ddtrace.llmobs._integrations.openai_live import OpenAILiveObserver
 from ddtrace.llmobs._integrations.openai_realtime import _RealtimeState
 
@@ -41,4 +42,9 @@ def unlisten() -> None:
 def _on_live_session(event: OpenAILiveSessionEvent) -> None:
     integration = _enabled_integration()
     if integration is not None:
-        event.observer = OpenAILiveObserver(integration, client=event.client)
+        capture_context = event.capture_context
+        if not isinstance(capture_context, LiveCaptureContext):
+            capture_context = None
+        observer = OpenAILiveObserver(integration, client=event.client, capture_context=capture_context)
+        event.observer = observer
+        event.capture_context = observer.capture_context
