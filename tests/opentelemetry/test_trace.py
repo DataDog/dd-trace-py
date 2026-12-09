@@ -266,9 +266,9 @@ def test_otel_start_as_current_span_decorator(oteltracer):
     def tracer_wrap_with_operation_name():
         pass
 
-    @oteltracer.start_as_current_span("with-service-name")
+    @oteltracer.start_as_current_span("with-service-name", attributes={"service.name": "my-service"})
     def tracer_wrap_with_service():
-        opentelemetry.trace.get_current_span().set_attribute("service.name", "my-service")
+        pass
 
     @oteltracer.start_as_current_span("with-manual-keep", attributes={"manual.keep": None})
     def tracer_wrap_dd_keep_sampling():
