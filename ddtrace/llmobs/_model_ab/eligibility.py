@@ -57,6 +57,12 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any], provider: str) 
     model = kwargs.get("model")
     if not isinstance(model, str) or not model.strip():
         return Eligibility(False, NO_MODEL)
+    # Process-wide and cheap, and what rejects most calls, so checked before the per-call work below.
+    if not config.env:
+        return Eligibility(False, NO_ENV)
+    # Agentless LLMObs never resolves managed flags (prompts skips them too), so no override can apply.
+    if config._llmobs_agentless_enabled or not resolve.flags_available():
+        return Eligibility(False, FLAGS_UNAVAILABLE)
     # The SDK merges extra_body over the request, so a model there is the one sent, whatever we swap.
     extra_body = kwargs.get("extra_body")
     if isinstance(extra_body, Mapping) and "model" in extra_body:
@@ -68,11 +74,6 @@ def check_eligibility(span: _LLMObsSpan, kwargs: dict[str, Any], provider: str) 
     # Flags and exposures are the default organization's; a call routed to another one must not use them.
     if span._get_ctx_item(CACHED_LLMOBS_ROUTING_CTX_KEY) is not None or get_routing_context() is not None:
         return Eligibility(False, ROUTED)
-    if not config.env:
-        return Eligibility(False, NO_ENV)
-    # Agentless LLMObs never resolves managed flags (prompts skips them too), so no override can apply.
-    if config._llmobs_agentless_enabled or not resolve.flags_available():
-        return Eligibility(False, FLAGS_UNAVAILABLE)
     return Eligibility(True)
 
 
