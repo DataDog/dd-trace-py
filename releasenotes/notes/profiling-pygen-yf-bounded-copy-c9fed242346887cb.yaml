@@ -1,6 +1,4 @@
 ---
-fixes:
+other:
   - |
-    profiling: On Python 3.9 to 3.13, the stack profiler now reads only the awaited object of a suspended
-    coroutine or generator, instead of copying its whole frame stack (up to 8 MiB when the frame changed
-    while being read) or its whole bytecode.
+    profiling: Reduces stack profiler CPU usage for asyncio applications on Python 3.9 and 3.10.
