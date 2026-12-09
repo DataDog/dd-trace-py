@@ -1,5 +1,6 @@
 #pragma once
 
+#include "leaf_frame_classifier.hpp"
 #include "libdatadog_helpers.hpp"
 #include "profile.hpp"
 #include "profile_borrow.hpp"
@@ -97,6 +98,14 @@ class Sample
     // Additional metadata
     int64_t endtime_ns = 0; // end of the event
 
+    // Self-time leaf-frame attribution state (reset on clear()).
+    // Frames are pushed in leaf-to-root order, so only index 0 sets leaf_category.
+    LeafFrameCategory leaf_category = LeafFrameCategory::Unclassified;
+    int64_t sample_cpu_time_ns = 0;
+    int64_t sample_cpu_count = 0;
+    int64_t sample_wall_time_ns = 0;
+    int64_t sample_wall_count = 0;
+
     // Backing memory for string copies
     internal::StringArena string_storage{};
 
@@ -145,10 +154,16 @@ class Sample
 
     // Assumes frames are pushed in leaf-order
     void push_frame(std::string_view name, std::string_view filename, uint64_t address, int64_t line);
-    void push_frame(function_id function_id, // for ddog_prof_Location
+    void push_frame(function_id func_id,     // for ddog_prof_Location
                     uint64_t address,        // for ddog_prof_Location
-                    int64_t line             // for ddog_prof_Location
-    );
+                    int64_t line,            // for ddog_prof_Location
+                    LeafFrameCategory category = LeafFrameCategory::Unclassified);
+
+    // True until the innermost (leaf, index 0) frame has been classified.
+    [[nodiscard]] bool needs_leaf_classification() const noexcept
+    {
+        return leaf_category == LeafFrameCategory::Unclassified && locations.empty();
+    }
 
     // Explicitly mark that one or more frames were dropped without attempting to push them.
     // This is useful for callers that perform their own frame-limit checks and want to

@@ -70,6 +70,9 @@ class Profile
     const ValueIndex& val();
 
     // collect
-    bool collect(const ddog_prof_Sample2& sample, int64_t endtime_ns);
+    bool collect(const ddog_prof_Sample2& sample,
+                 int64_t endtime_ns,
+                 LeafFrameCategory leaf_category = LeafFrameCategory::Unclassified,
+                 size_t cpu_time_ns = 0);
 };
 } // namespace Datadog

@@ -156,6 +156,9 @@ Datadog::Sample::push_frame_impl(function_id func_id, uint64_t address, int64_t 
 void
 Datadog::Sample::push_frame(std::string_view name, std::string_view filename, uint64_t address, int64_t line)
 {
+    if (needs_leaf_classification()) {
+        leaf_category = classify_leaf_filename(filename);
+    }
 
     if (locations.size() < max_nframes) {
         push_frame_impl(name, filename, address, line);
@@ -276,10 +279,14 @@ Datadog::Sample::incr_dropped_frames(size_t count)
 }
 
 void
-Datadog::Sample::push_frame(function_id function_id, uint64_t address, int64_t line)
+Datadog::Sample::push_frame(function_id func_id, uint64_t address, int64_t line, LeafFrameCategory category)
 {
+    if (needs_leaf_classification() && category != LeafFrameCategory::Unclassified) {
+        leaf_category = category;
+    }
+
     if (locations.size() < max_nframes) {
-        push_frame_impl(function_id, address, line);
+        push_frame_impl(func_id, address, line);
     } else {
         incr_dropped_frames();
     }
@@ -348,6 +355,11 @@ Datadog::Sample::clear()
     dropped_frames = 0;
     has_dropped_frames_indicator = false;
     endtime_ns = 0;
+    leaf_category = LeafFrameCategory::Unclassified;
+    sample_cpu_time_ns = 0;
+    sample_cpu_count = 0;
+    sample_wall_time_ns = 0;
+    sample_wall_count = 0;
     string_storage.reset();
 }
 
@@ -379,8 +391,13 @@ Datadog::Sample::export_sample()
         .labels = { labels.data(), labels.size() },
     };
 
+    // Only attribute CPU/wall samples (not allocation, lock, exception, or GPU samples).
+    const bool is_cpu_or_wall = (sample_cpu_count > 0 || sample_wall_count > 0);
+    const LeafFrameCategory attribution_category = is_cpu_or_wall ? leaf_category : LeafFrameCategory::Unclassified;
+    const size_t attribution_cpu_ns = sample_cpu_time_ns > 0 ? static_cast<size_t>(sample_cpu_time_ns) : 0;
+
     // Export to profile without clearing buffers
-    return ProfilerState::get().profile_state.collect(sample, endtime_ns);
+    return ProfilerState::get().profile_state.collect(sample, endtime_ns, attribution_category, attribution_cpu_ns);
 }
 
 bool
@@ -390,8 +407,11 @@ Datadog::Sample::push_cputime(int64_t cputime, int64_t count)
     // NB all push-type operations return bool for semantic uniformity,
     // even if they can't error.  This should promote generic code.
     if (0U != (type_mask & SampleType::CPU)) {
-        values[ProfilerState::get().profile_state.val().cpu_time] += cputime * count;
+        const int64_t total_cpu = cputime * count;
+        values[ProfilerState::get().profile_state.val().cpu_time] += total_cpu;
         values[ProfilerState::get().profile_state.val().cpu_count] += count;
+        sample_cpu_time_ns += total_cpu;
+        sample_cpu_count += count;
         return true;
     }
     if (!already_warned) {
@@ -406,8 +426,11 @@ Datadog::Sample::push_walltime(int64_t walltime, int64_t count)
 {
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
     if (0U != (type_mask & SampleType::Wall)) {
-        values[ProfilerState::get().profile_state.val().wall_time] += walltime * count;
+        const int64_t total_wall = walltime * count;
+        values[ProfilerState::get().profile_state.val().wall_time] += total_wall;
         values[ProfilerState::get().profile_state.val().wall_count] += count;
+        sample_wall_time_ns += total_wall;
+        sample_wall_count += count;
         return true;
     }
     if (!already_warned) {
