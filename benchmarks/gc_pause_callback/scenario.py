@@ -3,9 +3,9 @@
 The extension is inert until a caller starts it. These modes establish the per-collection
 overhead of the callback path before the profiler collector arms it.
 
-The scenario source ships with the candidate. Baseline wheels that predate the ``gc_pause``
-package still run the same timed ``gc.collect`` loop with the tracker absent (same measured
-work as mode ``off``), so the job produces baseline artifacts instead of ImportError.
+The scenario source ships with the candidate. Baseline wheels that predate the gc_pause
+package still run the same timed gc.collect loop with the tracker absent (same measured
+work as mode off), so the job produces baseline artifacts instead of ImportError.
 """
 
 from collections.abc import Callable
@@ -46,7 +46,7 @@ def _require_extension() -> ModuleType:
 
 
 def _time_collect_batches(loops: int, generation: int, after_batch: Optional[Callable[[], None]]) -> float:
-    """Time ``loops`` collections in batches; optionally drain between batches outside the timer."""
+    """Time loops collections in batches; optionally drain between batches outside the timer."""
     elapsed: float = 0.0
     for offset in range(0, loops, _EVENTS_BATCH):
         batch: int = min(_EVENTS_BATCH, loops - offset)
