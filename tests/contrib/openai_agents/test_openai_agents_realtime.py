@@ -2195,3 +2195,45 @@ async def test_realtime_shared_playback_window_tolerates_bounded_timestamp_jitte
         for s in models
     ]
     assert sorted(captured) == sorted(expected.values())
+
+
+@pytest.mark.skipif(not hasattr(sdk, "OpenAIRealtimeSIPModel"), reason="SDK predates call attachment")
+@pytest.mark.parametrize("sideband", [False, True])
+@pytest.mark.parametrize(
+    "event_type,transcript",
+    [
+        ("completed", "ready"),
+        ("completed", ""),
+        ("failed", None),
+    ],
+)
+@pytest.mark.asyncio
+async def test_realtime_late_transcription_releases_without_timeout(
+    agents, openai_agents_llmobs, test_spans, socket, monkeypatch, sideband, event_type, transcript
+):
+    monkeypatch.setattr(_realtime, "_TRANSCRIPT_WAIT", 60)
+    monkeypatch.setenv("DD_OPENAI_REALTIME_SIDEBAND_AUDIO_RETRIEVAL_ENABLED", "false")
+    model = await connect(socket, {"call_id": "late-transcript"} if sideband else None)
+    state = model._dd_realtime_state
+    state._input_transcription_enabled = True
+    try:
+        await socket.feed({"type": "input_audio_buffer.committed", "item_id": "u1", "previous_item_id": ""})
+        await socket.feed(created())
+        await socket.feed(done())
+        assert state._awaiting and "r1" in state.entries
+        event = {
+            "type": "conversation.item.input_audio_transcription." + event_type,
+            "item_id": "u1",
+            "content_index": 0,
+        }
+        if transcript is not None:
+            event.update(transcript=transcript, usage={"type": "duration", "seconds": 0.1})
+        else:
+            event["error"] = {"type": "transcription_error", "code": "failed", "message": "failed", "param": None}
+        await socket.feed(event)
+        assert not state._awaiting
+        assert not state.entries
+        assert not state.transcript_timers
+        llm_span(test_spans)
+    finally:
+        await model.close()

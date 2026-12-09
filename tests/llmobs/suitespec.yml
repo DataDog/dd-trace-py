@@ -411,6 +411,10 @@ suites:
         - name: openai
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai<2.0.0', pillow, 'pytest<9.2']
+        # Exercise iterator ownership on a legacy SDK with its optional transport installed.
+        - name: openai
+          python: ['3.12']
+          dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai<2.0.0', pillow, 'pytest<9.2', websockets]
         - name: openai
           python: ['3.9', '3.10', '3.11', '3.12', '3.13']
           dependencies: [vcrpy, 'urllib3~=1.26', 'pytest-asyncio==0.21.1', pytest-randomly, 'openai~=1.76.2', pillow, 'pytest<9.2']

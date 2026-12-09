@@ -23,17 +23,15 @@ turn roots naturally nest under it.)
 
 Barge-in cuts the agent off mid-sentence, and over a WebSocket the client owns playback, so audio we
 already received may never be heard. When the client reports how far it got
-(conversation.item.truncate), the agent segment is capped there so both the stored audio and the
-window derived from it cover what was heard. That report arrives after response.done, so on
-connections whose client has been seen to truncate, a finished turn is held while its audio is still
-playing rather than submitted immediately (see _park_for_playback); clients that never truncate are
-unaffected.
+(conversation.item.truncate), the agent segment and its speech window are capped at that prefix.
+Every finished audio turn stays amendable through estimated playback, including the first response.
+The agent-speech phase starts at first audio receipt, not at a measured speaker onset. Client
+buffering and device latency can place actual playback later; that variable offset remains unknown.
 
-A turn span is finalized on response.done - except that the user's input transcription
-(conversation.item.input_audio_transcription.completed) is asynchronous and frequently arrives after
-response.done, so when the transcript isn't ready yet we hold the span open and finalize it once the
-transcription lands (matched by input item_id), with fallbacks on the next response.created or on
-close so a span can never leak.
+The llm span still ends at response.done, when generation completes. Submission can wait for
+playback or asynchronous input transcription; a new response and connection cleanup flush any
+remaining hold. Stored transcripts remain the provider's generated text, since no word-level
+playback boundaries are available.
 
 Realtime audio is raw PCM16 (24kHz mono) by default, which the UI can't render directly, so we wrap
 it in a WAV container (lossless, just a header) and emit a playable audio/wav audio_part alongside
@@ -101,11 +99,6 @@ def _normalize_response_event_type(event_type: str) -> str:
 # (it exceeds the per-span-event budget once encoded), so we stop storing to avoid holding megabytes
 # of audio in memory only to discard it at finalize.
 _AUDIO_ACCUM_MAX_BYTES = LLMOBS_AUDIO_INLINE_MAX_BYTES
-
-# Longest we will hold a finished turn waiting for its audio to finish playing, so a late barge-in
-# truncation can still cap it (see `_park_for_playback`). Flushing is event-driven, so this bounds
-# both the submission delay and the window in which a connection going idle leaves a turn unflushed.
-_PARK_MAX_NS = 5 * 1_000_000_000
 
 
 class _AudioAccumulator:
@@ -279,6 +272,16 @@ class _InputTurn:
         self.audio_alignment_unavailable = False
 
 
+class _ReconnectOrigin:
+    def __init__(self, lost_ns: int, pending: _InputTurn) -> None:
+        self.lost_ns = lost_ns
+        self.pending = pending
+        self.text_chars = len(pending.text)
+        self.transcript_chars = len(pending.transcript)
+        self.tool_results = len(pending.tool_results)
+        self.audio_ns: Optional[int] = None
+
+
 class _ResponseTurn:
     """Accumulated assistant output for a single `response.*` lifecycle."""
 
@@ -289,6 +292,7 @@ class _ResponseTurn:
         self.text: str = ""
         self.usage: Any = None
         self.model: Optional[str] = None
+        self.session_metadata: Optional[dict[str, Any]] = None
         self.status: Optional[str] = None
         # `root_span` is the turn's workflow root (parents the user-speech, llm, and agent-speech
         # spans); `span` is the llm (generation) span, kept as the tool-span parent.
@@ -303,6 +307,8 @@ class _ResponseTurn:
         # Wall-clock (unix ns) the agent's audio would finish playing; set while the turn is held open
         # waiting for playback to end (see `_park_for_playback`).
         self.playback_end_ns: Optional[int] = None
+        self.output_truncated = False
+        self.finalized = False
         # Function/MCP calls the model made this turn (+ inline MCP results).
         self.tool_calls: list[ToolCall] = []
         self.tool_results: list[ToolResult] = []
@@ -336,9 +342,9 @@ class _RealtimeState:
         # arrives to convert them (see `_advance_input_buffer_clock`).
         self._pending_input_bytes: int = 0
         self._pending_input_bytes_at_ns: Optional[int] = None
-        # Microphone sends and server parsing can run on different application threads.
-        # Protect input transactions, then detach before calling tracing or export code.
-        self._input_lock = forksafe.RLock()
+        # Microphone sends and server parsing share bookkeeping. Claim or detach work under
+        # this lock, then release it before tracing or export callbacks.
+        self._state_lock = forksafe.RLock()
         self._pending_input = _InputTurn()
         self._responses: dict[str, Any] = {}
         self._input_transcripts: dict[str, str] = {}
@@ -346,18 +352,99 @@ class _RealtimeState:
         self._tool_call_names: dict[str, str] = {}
         # Turns whose response is done but whose input transcription hasn't arrived yet.
         self._awaiting: list[Any] = []
-        # Finished turns held open while their audio is still playing, so a barge-in truncation can
-        # still cap them (see `_park_for_playback`), and whether this connection's client has ever
-        # truncated - which is what makes holding worth its cost.
+        # Finished turns remain amendable until estimated playback ends, including the first
+        # response. The next response or connection cleanup flushes any remaining hold.
         self._playing: list[Any] = []
-        self._client_truncates = False
         self._closed = False
+        self._transport_generation = 0
+        self._transport_lost_ns: Optional[int] = None
+        self._reconnect_origin: Optional[_ReconnectOrigin] = None
+
+    def _reset_transport_locked(self, lost_ns: int) -> list[Any]:
+        """Detach a replaced session while holding the state lock; callers finalize outside it."""
+        self._transport_generation += 1
+        self._transport_lost_ns = lost_ns
+        ready = self._open_turns()
+        for turn in ready:
+            # Freeze a format confirmed after the segment began before resetting the transport.
+            for segment, mime, rate in (
+                (turn.input.audio, self._input_audio_mime, self._input_audio_rate),
+                (turn.audio, self._output_audio_mime, self._output_audio_rate),
+            ):
+                segment.mime, segment.rate = _segment_format(segment, mime, rate)
+            if turn.response_done_ns is None:
+                turn.response_done_ns = lost_ns
+            if not turn.input.transcript and turn.input.item_id is not None:
+                turn.input.transcript = self._input_transcripts.get(turn.input.item_id, "")
+        self._responses.clear()
+        self._awaiting = []
+        self._playing = []
+        self._input_transcripts.clear()
+        self._tool_call_names.clear()
+        self._pending_input = _InputTurn()
+        self._input_buffer_ms = 0.0
+        self._input_buffer_ms_at_ns = None
+        self._pending_input_bytes = 0
+        self._pending_input_bytes_at_ns = None
+        # Recovery can queue microphone bytes before the new session confirms its format.
+        self._input_audio_mime = self._output_audio_mime = ""
+        self._input_audio_rate = self._output_audio_rate = 24000
+        self._input_transcription_enabled = False
+        self._reconnect_origin = None
+        return ready
+
+    def on_transport_lost(self, *, session_persists: bool = False) -> None:
+        """Record the disconnect before recovery callbacks can queue new input."""
+        with self._state_lock:
+            if self._closed:
+                return
+            lost_ns = time.time_ns()
+            if session_persists:
+                if self._reconnect_origin is None:
+                    self._reconnect_origin = _ReconnectOrigin(lost_ns, self._pending_input)
+                return
+            ready = self._reset_transport_locked(lost_ns)
+        for turn in ready:
+            self._finalize_turn(turn, force=True)
+
+    def on_reconnect_target(self, *, session_persists: bool, session_is_call: bool) -> None:
+        """Resolve the actual target after the SDK applies reconnect overrides."""
+        with self._state_lock:
+            if self._closed:
+                return
+            origin = self._reconnect_origin
+            if origin is None:
+                if session_is_call and not session_persists and self._pending_input.audio.present:
+                    self._pending_input.audio_alignment_unavailable = True
+                return
+            self._reconnect_origin = None
+            if session_persists:
+                return
+            queued = self._pending_input
+            same_input = queued is origin.pending
+            text = queued.text[origin.text_chars :] if same_input else queued.text
+            transcript = queued.transcript[origin.transcript_chars :] if same_input else queued.transcript
+            results = queued.tool_results[origin.tool_results :] if same_input else queued.tool_results
+            audio_ns = origin.audio_ns if queued.audio.present else None
+            ready = self._reset_transport_locked(origin.lost_ns)
+            self._pending_input.text = text
+            self._pending_input.transcript = transcript
+            self._pending_input.tool_results = list(results)
+            if audio_ns is not None:
+                # The new call's media origin is unknown: keep presence, not a misleading recording.
+                self._pending_input.audio.present = True
+                self._pending_input.audio.start_ns = audio_ns
+                self._pending_input.audio_alignment_unavailable = True
+        for turn in ready:
+            self._finalize_turn(turn, force=True)
 
     # -- event entry points -------------------------------------------------
 
     def on_client_event(self, event: Any) -> None:
         try:
-            self._flush_playing()
+            with self._state_lock:
+                if self._closed:
+                    return
             event_type = _event_type(event)
             if event_type == "conversation.item.truncate":
                 # Client -> server: "the listener only got this far into that item."
@@ -370,16 +457,21 @@ class _RealtimeState:
                     self._append_input_audio(audio)
             elif event_type == "input_audio_buffer.clear":
                 # Discarded input audio must not be attributed to the next response.
-                with self._input_lock:
+                with self._state_lock:
                     self._pending_input.discard_audio()
+                    if self._reconnect_origin is not None:
+                        self._reconnect_origin.audio_ns = None
             elif event_type == "conversation.item.create":
                 self._absorb_input_item(_get_attr(event, "item", None))
+            self._flush_playing()
         except Exception:
             log.debug("error handling realtime client event", exc_info=True)
 
     def on_server_event(self, event: Any) -> None:
         try:
-            self._flush_playing()
+            with self._state_lock:
+                if self._closed:
+                    return
             event_type = _event_type(event)
             if event_type in ("session.created", "session.updated"):
                 self._update_session_config(_get_attr(event, "session", None))
@@ -396,39 +488,40 @@ class _RealtimeState:
                 # The commit that follows is the authoritative end of user speech (and overwrites
                 # this); recording it here only covers a session that never commits, so the window
                 # still gets an end.
-                with self._input_lock:
+                with self._state_lock:
                     if self._pending_input.speech_end_ns is None:
                         self._pending_input.speech_end_ns = time.time_ns()
                 return
             if event_type == "input_audio_buffer.committed":
-                with self._input_lock:
+                with self._state_lock:
                     self._pending_input.item_id = _get_attr(event, "item_id", None)
                     self._pending_input.speech_end_ns = time.time_ns()
                 return
             if event_type == "input_audio_buffer.cleared":
-                with self._input_lock:
+                with self._state_lock:
                     self._pending_input.discard_audio()
                 return
             if event_type == "conversation.item.input_audio_transcription.completed":
                 item_id = _get_attr(event, "item_id", None)
                 transcript = str(_get_attr(event, "transcript", "") or "")
-                if item_id is not None:
-                    self._input_transcripts[item_id] = transcript
-                with self._input_lock:
+                with self._state_lock:
+                    if item_id is not None:
+                        self._input_transcripts[item_id] = transcript
                     if self._pending_input.item_id == item_id and not self._pending_input.transcript:
                         self._pending_input.transcript = transcript
-                # A finished turn may have been waiting on exactly this transcript — finalize it now.
-                for turn in [t for t in self._awaiting if t.input.item_id == item_id]:
-                    turn.input.transcript = turn.input.transcript or transcript
-                    self._awaiting.remove(turn)
+                    ready = [t for t in self._awaiting if t.input.item_id == item_id and not t.finalized]
+                    for turn in ready:
+                        turn.input.transcript = turn.input.transcript or transcript
+                for turn in ready:
                     self._finalize_turn(turn)
                 return
             if event_type == "conversation.item.input_audio_transcription.failed":
                 # Transcription won't arrive for this item; finalize any turn waiting on it so its
                 # span doesn't hang (would otherwise wait until the next turn or close).
                 item_id = _get_attr(event, "item_id", None)
-                for turn in [t for t in self._awaiting if t.input.item_id == item_id]:
-                    self._awaiting.remove(turn)
+                with self._state_lock:
+                    ready = [t for t in self._awaiting if t.input.item_id == item_id and not t.finalized]
+                for turn in ready:
                     self._finalize_turn(turn)
                 return
             if event_type == "response.created":
@@ -444,35 +537,45 @@ class _RealtimeState:
             self._handle_response_delta(event, event_type)
         except Exception:
             log.debug("error handling realtime server event", exc_info=True)
+        finally:
+            try:
+                self._flush_playing()
+            except Exception:
+                log.debug("error flushing realtime playback", exc_info=True)
 
     def _handle_response_delta(self, event: Any, event_type: str) -> None:
-        normalized = _normalize_response_event_type(event_type)
-        turn = self._responses.get(_get_attr(event, "response_id", None))
-        if turn is None:
-            return
-        if normalized == "response.audio.delta":
-            delta = _get_attr(event, "delta", None)
-            if delta:
-                item_id = _get_attr(event, "item_id", None)
-                if item_id is not None:
-                    # Remember where this item's audio starts in the turn's segment, before appending.
-                    turn.audio_item_starts.setdefault(str(item_id), turn.audio.total_decoded_bytes)
-                turn.audio.append(delta, self._output_audio_mime, self._output_audio_rate)
-        elif normalized == "response.audio_transcript.delta":
-            turn.transcript += str(_get_attr(event, "delta", "") or "")
-        elif normalized == "response.audio_transcript.done":
-            turn.transcript = str(_get_attr(event, "transcript", turn.transcript) or "")
-        elif normalized == "response.text.delta":
-            turn.text += str(_get_attr(event, "delta", "") or "")
-        elif normalized == "response.text.done":
-            turn.text = str(_get_attr(event, "text", turn.text) or "")
+        with self._state_lock:
+            normalized = _normalize_response_event_type(event_type)
+            turn = self._responses.get(_get_attr(event, "response_id", None))
+            if turn is None or turn.finalized or self._closed:
+                return
+            if normalized == "response.audio.delta":
+                if turn.output_truncated:
+                    return
+                delta = _get_attr(event, "delta", None)
+                if delta:
+                    item_id = _get_attr(event, "item_id", None)
+                    if item_id is not None:
+                        # Remember where this item's audio starts in the turn's segment, before appending.
+                        turn.audio_item_starts.setdefault(str(item_id), turn.audio.total_decoded_bytes)
+                    turn.audio.append(delta, self._output_audio_mime, self._output_audio_rate)
+            elif normalized == "response.audio_transcript.delta":
+                turn.transcript += str(_get_attr(event, "delta", "") or "")
+            elif normalized == "response.audio_transcript.done":
+                turn.transcript = str(_get_attr(event, "transcript", turn.transcript) or "")
+            elif normalized == "response.text.delta":
+                turn.text += str(_get_attr(event, "delta", "") or "")
+            elif normalized == "response.text.done":
+                turn.text = str(_get_attr(event, "text", turn.text) or "")
 
     # -- input audio + speech window ----------------------------------------
 
     def _append_input_audio(self, b64: str) -> None:
         """Buffer a client audio append for the pending turn and advance the input-buffer clock."""
-        with self._input_lock:
+        with self._state_lock:
             pending = self._pending_input
+            if self._reconnect_origin is not None and self._reconnect_origin.audio_ns is None:
+                self._reconnect_origin.audio_ns = time.time_ns()
             # Fold in anything buffered before the format was known first, so the base offset captured
             # below sits on the same timeline the VAD offsets are later projected against.
             self._advance_input_buffer_clock(0)
@@ -532,7 +635,7 @@ class _RealtimeState:
         Only the first onset of a turn counts: a turn that VAD splits into several speech runs before
         a single commit is still one committed item, which began at the first run.
         """
-        with self._input_lock:
+        with self._state_lock:
             pending = self._pending_input
             if pending.speech_start_ns is not None:
                 return
@@ -596,95 +699,74 @@ class _RealtimeState:
 
     def _open_turns(self) -> list[Any]:
         """Every turn we could still amend: in flight, awaiting a transcript, or awaiting playback."""
-        return list(self._responses.values()) + self._awaiting + self._playing
+        with self._state_lock:
+            return list(self._responses.values()) + self._awaiting + self._playing
 
     def _on_truncate(self, item_id: Any, audio_end_ms: Any) -> None:
-        """Cap an assistant audio segment at what the listener actually heard.
-
-        Over a WebSocket the client owns playback, and the model streams audio faster than it plays,
-        so on a barge-in the client stops its speaker and reports how far it got
-        (`conversation.item.truncate`'s `audio_end_ms`). Audio delivered past that point was never
-        heard. Without this the stored agent audio - and the agent-speech window derived from it -
-        covers the whole generated response and runs past the interruption into the next user turn.
-
-        Seeing a truncation also marks this connection's client as one that cuts playback short, which
-        is what makes holding its turns open worthwhile (see `_park_for_playback`).
-        """
-        self._client_truncates = True
+        """Cap stored output and its speech window at the reported played prefix."""
         item = str(item_id) if item_id is not None else None
         end_ms = _as_float(audio_end_ms)
-        if item is None or end_ms is None:
+        if item is None or end_ms is None or not 0 <= end_ms < float("inf"):
             return
-        for turn in self._open_turns():
-            item_start = turn.audio_item_starts.get(item)
-            if item_start is None:
-                continue
-            # Per turn: an older held turn's audio may have arrived under a format the session has
-            # since changed, and the cut point is a byte offset into that turn's own bytes.
-            mime, rate = _segment_format(turn.audio, self._output_audio_mime, self._output_audio_rate)
-            bytes_per_second = _bytes_per_second(mime, rate)
-            if not bytes_per_second:
-                return
-            cap = item_start + int(end_ms / 1000 * bytes_per_second)
-            turn.audio.cap_to(cap - cap % 2)  # keep PCM16 samples whole; a byte is nothing for G.711
-            if turn in self._playing:
-                # Playback ended when the listener cut it off, so stop waiting on it.
-                self._playing.remove(turn)
-                self._finalize_turn(turn, force=True)
-            return
+        ready = None
+        with self._state_lock:
+            for turn in self._open_turns():
+                item_start = turn.audio_item_starts.get(item)
+                if item_start is None or turn.finalized:
+                    continue
+                mime, rate = _segment_format(turn.audio, self._output_audio_mime, self._output_audio_rate)
+                bytes_per_second = _bytes_per_second(mime, rate)
+                if not bytes_per_second:
+                    return
+                cap = item_start + int(end_ms / 1000 * bytes_per_second)
+                if cap > turn.audio.total_decoded_bytes:
+                    return
+                frame_bytes = 2 if is_pcm16_audio_mime(mime) else 1
+                turn.audio.cap_to(cap - cap % frame_bytes)
+                # Queued deltas can arrive after cancellation; the client no longer plays them.
+                turn.output_truncated = True
+                if turn in self._playing:
+                    self._playing.remove(turn)
+                    ready = turn
+                break
+        if ready is not None:
+            self._finalize_turn(ready, force=True)
 
     def _park_for_playback(self, turn: _ResponseTurn) -> bool:
-        """Hold a finished turn while its audio is still playing, so a late truncation can still cap
-        it. Returns whether the turn was parked.
+        """Retain every audio response through its estimated playback window.
 
-        `response.done` normally lands mid-playback (generation outruns playback), and a barge-in
-        truncation arrives after that - too late for a turn we already submitted, and the audio bytes
-        ride on the llm span. Holding costs submission latency and a wider window to lose the turn if
-        the process dies, so we only hold on connections whose client has actually truncated before: a
-        client either implements barge-in or it doesn't, so one observed truncation predicts the rest.
-        Clients that never truncate hear every byte we captured and finalize at `response.done`
-        exactly as before, paying nothing. The cost of that trade is that the first interruption on a
-        connection is still reported untruncated.
+        Generation can finish long before the listener interrupts. No earlier truncation or
+        fixed short deadline can establish that the first or a long response was heard in full.
+        Audio remains subject to its byte cap; a new response and connection cleanup also flush
+        the hold. Idle connections finish it on their next observation or close.
         """
-        if not self._client_truncates or turn.audio.start_ns is None:
-            return False
-        playback_ns = _segment_duration_ns(
-            turn.audio.total_decoded_bytes,
-            *_segment_format(turn.audio, self._output_audio_mime, self._output_audio_rate),
-        )
-        if playback_ns is None:
-            return False
-        now = time.time_ns()
-        end_ns = turn.audio.start_ns + playback_ns
-        if end_ns <= now:
-            return False
-        # Wait for playback to end, but never longer than `_PARK_MAX_NS`. A listener who interrupts
-        # does it early - that is what interrupting is - so the cap costs almost no real truncations,
-        # while holding a turn for the full playback of a long answer would delay submission by that
-        # whole time and widen the window where an idle connection leaves the turn unflushed (nothing
-        # is timed; see `_flush_playing`).
-        turn.playback_end_ns = min(end_ns, now + _PARK_MAX_NS)
-        self._playing.append(turn)
-        return True
+        with self._state_lock:
+            if turn.finalized or turn.output_truncated or turn.audio.start_ns is None:
+                return False
+            if turn in self._playing:
+                return True
+            playback_ns = _segment_duration_ns(
+                turn.audio.total_decoded_bytes,
+                *_segment_format(turn.audio, self._output_audio_mime, self._output_audio_rate),
+            )
+            if playback_ns is None:
+                return False
+            end_ns = turn.audio.start_ns + playback_ns
+            if end_ns <= time.time_ns():
+                return False
+            turn.playback_end_ns = end_ns
+            self._playing.append(turn)
+            return True
 
     def _flush_playing(self, force: bool = False) -> None:
-        """Finalize held turns whose audio has finished playing (or all of them, when forced).
-
-        Event-driven rather than timed: a realtime connection is chatty - a streaming client appends
-        microphone audio continuously - so this runs often enough to submit a turn shortly after its
-        playback ends, and the next turn and connection close both force it.
-
-        A connection that goes idle immediately after a response is the gap: nothing fires, so the
-        held turn waits for the next event, for close, or for the connection to be dropped
-        (`_finish_session_on_gc`). `_PARK_MAX_NS` bounds how long that can be, and a timed flush is
-        deliberately avoided - it would finalize turns off-thread, and this state machine is only
-        safe because every path runs on the caller's own thread.
-        """
-        if not self._playing:
-            return
-        now = time.time_ns()
-        for turn in [t for t in self._playing if force or t.playback_end_ns is None or t.playback_end_ns <= now]:
-            self._playing.remove(turn)
+        """Detach completed playback holds atomically and finalize outside the state lock."""
+        with self._state_lock:
+            if self._closed and not force:
+                return
+            now = time.time_ns()
+            ready = [t for t in self._playing if force or t.playback_end_ns is None or t.playback_end_ns <= now]
+            self._playing = [t for t in self._playing if t not in ready]
+        for turn in ready:
             self._finalize_turn(turn, force=True)
 
     # -- span lifecycle -----------------------------------------------------
@@ -695,13 +777,19 @@ class _RealtimeState:
         # A new turn starting means a prior turn's input transcription is almost certainly not coming
         # anymore, and that any held playback is over (or was cut off without a truncation reaching
         # us), so flush both rather than let a span hang.
-        self._flush_awaiting()
-        self._flush_playing(force=True)
-        with self._input_lock:
+        with self._state_lock:
             input_turn = self._pending_input
             self._pending_input = _InputTurn()
+            transport_generation = self._transport_generation
+            response_start_ns = time.time_ns()
+            session_metadata = dict(self._session_config)
+            model = self._model
+            ready = list(self._awaiting) + list(self._playing)
+        for previous in ready:
+            self._finalize_turn(previous, force=True)
         turn = _ResponseTurn(input_turn)
-        turn.model = self._model
+        turn.model = model
+        turn.session_metadata = session_metadata
         # Turn root (workflow): the whole perceived turn and the root of this turn's trace, grouped by
         # session_id (or nested under the caller's own LLMObs context if there is one). Back-dated to
         # when the user started speaking (or spoke-end) when known.
@@ -712,9 +800,10 @@ class _RealtimeState:
                 instance=SimpleNamespace(_client=self._client),
                 activate=False,
             )
-            turn_start = turn.input.speech_start_ns or turn.input.audio.start_ns or turn.input.speech_end_ns
-            if turn_start is not None:
-                turn.root_span.start_ns = int(turn_start)
+            turn_start = (
+                turn.input.speech_start_ns or turn.input.audio.start_ns or turn.input.speech_end_ns or response_start_ns
+            )
+            turn.root_span.start_ns = int(turn_start)
         except Exception:
             log.debug("error starting realtime turn span", exc_info=True)
             turn.root_span = None
@@ -729,76 +818,93 @@ class _RealtimeState:
                 activate=False,
                 parent_context=turn.root_span,
             )
-            llm_start = turn.input.speech_end_ns or turn.input.audio.start_ns
-            if llm_start is not None:
-                turn.span.start_ns = int(llm_start)
+            llm_start = turn.input.speech_end_ns or turn.input.audio.start_ns or response_start_ns
+            turn.span.start_ns = int(llm_start)
         except Exception:
             log.debug("error starting realtime response span", exc_info=True)
-        self._responses[response_id] = turn
+        with self._state_lock:
+            superseded = transport_generation != self._transport_generation
+            closed = self._closed or superseded
+            if not closed:
+                self._responses[response_id] = turn
+            elif superseded:
+                turn.response_done_ns = self._transport_lost_ns
+        if closed:
+            self._finalize_turn(turn, force=True)
 
     def _finish_response(self, response_id: Optional[str], response: Any) -> None:
         if response_id is None:
             return
-        turn = self._responses.pop(response_id, None)
-        if turn is None:
-            return
-        turn.response_done_ns = time.time_ns()
-        turn.usage = _get_attr(response, "usage", None)
-        turn.model = _get_attr(response, "model", None) or turn.model or self._model
-        turn.status = _get_attr(response, "status", None)
-        turn.tool_calls, turn.tool_results = _extract_response_tools(response)
-        # Remember each function call's name so the function_call_output the app returns later can be
-        # labeled with it (the output event itself only carries the call_id).
-        for tool_call in turn.tool_calls:
-            call_id = tool_call.get("tool_id")
-            if call_id and tool_call.get("type") == "function":
-                self._tool_call_names[call_id] = tool_call.get("name", "")
-        if not turn.input.transcript and turn.input.item_id is not None:
-            turn.input.transcript = self._input_transcripts.get(turn.input.item_id, "")
-        # Hold the span open for a late input transcription ONLY when transcription is actually
-        # enabled — otherwise no transcript is ever coming and waiting would needlessly delay the
-        # span (every turn until the next one, and the last turn until close).
-        if not turn.input.transcript and turn.input.item_id is not None and self._input_transcription_enabled:
-            self._awaiting.append(turn)
-            return
-        self._finalize_turn(turn)
+        with self._state_lock:
+            turn = self._responses.get(response_id)
+            if turn is None or turn.finalized or self._closed:
+                return
+            turn.response_done_ns = time.time_ns()
+            turn.usage = _get_attr(response, "usage", None)
+            turn.model = _get_attr(response, "model", None) or turn.model or self._model
+            turn.status = _get_attr(response, "status", None)
+            turn.tool_calls, turn.tool_results = _extract_response_tools(response)
+            # Remember names for function results the application returns in a later input.
+            for tool_call in turn.tool_calls:
+                call_id = tool_call.get("tool_id")
+                if call_id and tool_call.get("type") == "function":
+                    self._tool_call_names[call_id] = tool_call.get("name", "")
+            if not turn.input.transcript and turn.input.item_id is not None:
+                turn.input.transcript = self._input_transcripts.get(turn.input.item_id, "")
+            if not turn.input.transcript and turn.input.item_id is not None and self._input_transcription_enabled:
+                self._awaiting.append(turn)
+                self._responses.pop(response_id, None)
+                return
+        # Keep the turn discoverable until finalization either parks or claims it. A client
+        # truncation can arrive while generation completion is being processed.
+        try:
+            self._finalize_turn(turn)
+        finally:
+            with self._state_lock:
+                if self._responses.get(response_id) is turn:
+                    self._responses.pop(response_id, None)
 
     def _flush_awaiting(self) -> None:
-        for turn in self._awaiting:
+        with self._state_lock:
+            ready = list(self._awaiting)
+        for turn in ready:
             self._finalize_turn(turn, force=True)
-        self._awaiting = []
 
     def finish_session(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        # Finalize anything still open: turns awaiting a transcription or playback, plus in-flight
-        # turns that never saw `response.done` (closed mid-turn). Whatever partial data we have is
-        # submitted.
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            pending = list(self._responses.values())
         self._flush_awaiting()
         self._flush_playing(force=True)
-        for turn in list(self._responses.values()):
+        for turn in pending:
             if not turn.input.transcript and turn.input.item_id is not None:
                 turn.input.transcript = self._input_transcripts.get(turn.input.item_id, "")
             self._finalize_turn(turn, force=True)
-        self._responses.clear()
-        self._input_transcripts.clear()
-        self._tool_call_names.clear()
+        with self._state_lock:
+            self._responses.clear()
+            self._input_transcripts.clear()
+            self._tool_call_names.clear()
+            self._reconnect_origin = None
 
     # -- tagging helpers ----------------------------------------------------
 
     def _finalize_turn(self, turn: _ResponseTurn, force: bool = False) -> None:
-        if turn.span is None and turn.root_span is None:
-            return
-        # The turn's data is complete, but on a barge-in-capable client the agent's audio may still be
-        # playing and a truncation may yet cut it short - hold the turn rather than submit audio the
-        # listener might never hear. `force` is for the paths that must not wait (close, next turn).
-        if not force and self._park_for_playback(turn):
-            return
-        # Drop the cached transcript for this turn's input item so the map can't grow across a long
-        # session (every finalize path goes through here).
-        if turn.input.item_id is not None:
-            self._input_transcripts.pop(turn.input.item_id, None)
+        with self._state_lock:
+            if turn.finalized or (turn.span is None and turn.root_span is None):
+                return
+            if not force and self._park_for_playback(turn):
+                if turn in self._awaiting:
+                    self._awaiting.remove(turn)
+                return
+            turn.finalized = True
+            if turn in self._awaiting:
+                self._awaiting.remove(turn)
+            if turn in self._playing:
+                self._playing.remove(turn)
+            if turn.input.item_id is not None:
+                self._input_transcripts.pop(turn.input.item_id, None)
         if turn.status == "failed":
             # Flag the whole turn, not just the generation: the root is the trace root, so leaving it
             # clean surfaces a successful turn containing a failed llm span, and error filters and
@@ -965,7 +1071,7 @@ class _RealtimeState:
         if turn.span is None:
             return
         input_audio = turn.input.audio
-        metadata = self._session_metadata()
+        metadata = self._session_metadata(turn)
         if turn.input.audio_alignment_unavailable:
             input_audio = _AudioAccumulator()
             input_audio.present = turn.input.audio.present
@@ -1039,14 +1145,16 @@ class _RealtimeState:
             message["audio_parts"] = [audio_part]
         return message
 
-    def _session_metadata(self) -> dict[str, Any]:
-        with self._input_lock:
+    def _session_metadata(self, turn: Optional[_ResponseTurn] = None) -> dict[str, Any]:
+        with self._state_lock:
+            if turn is not None and turn.session_metadata is not None:
+                return dict(turn.session_metadata)
             return dict(self._session_config)
 
     # -- config extraction --------------------------------------------------
 
     def _update_session_config(self, session: Any) -> None:
-        with self._input_lock:
+        with self._state_lock:
             if session is None:
                 return
             model = _get_attr(session, "model", None)
@@ -1094,7 +1202,7 @@ class _RealtimeState:
                 self._session_config["voice"] = str(voice)
 
     def _absorb_input_item(self, item: Any) -> None:
-        with self._input_lock:
+        with self._state_lock:
             if item is None:
                 return
             # A tool result the app feeds back becomes a tool_result on the next turn's input.
@@ -1124,6 +1232,8 @@ class _RealtimeState:
                 elif part_type in ("input_audio", "audio"):
                     audio = _get_attr(part, "audio", None)
                     if audio:
+                        if self._reconnect_origin is not None and self._reconnect_origin.audio_ns is None:
+                            self._reconnect_origin.audio_ns = time.time_ns()
                         self._pending_input.audio.append(audio, self._input_audio_mime, self._input_audio_rate)
                     transcript = _get_attr(part, "transcript", None)
                     if transcript:

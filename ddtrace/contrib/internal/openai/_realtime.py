@@ -7,10 +7,15 @@ each observed event to the session observer that a product (LLM Observability) a
 connection opens. Nothing is observed when no product attaches one.
 """
 
+from collections.abc import Mapping
+from contextvars import ContextVar
 import importlib
 from types import ModuleType
 from typing import Any
+from typing import AsyncIterator
 from typing import Callable
+from typing import Iterator
+from typing import Optional
 import weakref
 
 from ddtrace.contrib._events.openai_realtime import OpenAIRealtimeSessionEvent
@@ -44,6 +49,12 @@ def patched_connect(func: Callable[..., Any], instance: Any, args: tuple[Any, ..
         manager._dd_client = getattr(instance, "_client", None)
         model = kwargs.get("model")
         manager._dd_model = model if isinstance(model, str) else None
+        call_id = kwargs.get("call_id")
+        manager._dd_realtime_explicit_call_id = call_id if isinstance(call_id, str) else None
+        query = kwargs.get("extra_query")
+        if not isinstance(call_id, str) and isinstance(query, Mapping):
+            call_id = query.get("call_id")
+        manager._dd_realtime_call_id = call_id if isinstance(call_id, str) else None
     except Exception:
         log.debug("error annotating realtime connection manager", exc_info=True)
     return manager
@@ -73,6 +84,9 @@ def _attach_session(instance: Any, connection: Any) -> None:
         if state is None:
             return
         connection._dd_realtime_state = state
+        connection._dd_realtime_call_id = getattr(instance, "_dd_realtime_call_id", None)
+        connection._dd_realtime_explicit_call_id = getattr(instance, "_dd_realtime_explicit_call_id", None)
+        connection._dd_realtime_persistent_session = bool(connection._dd_realtime_call_id)
         # An observer may hold events until a later one, or until `finish_session`, so a caller that
         # drops the connection without `close()` - and without `recv()` raising ConnectionClosed - would
         # lose them entirely. `with` blocks are already covered (the SDK's `__exit__` closes), so this
@@ -154,17 +168,182 @@ def _is_connection_closed(exc: BaseException) -> bool:
     return "ConnectionClosed" in type(exc).__name__
 
 
+class _Iteration:
+    def __init__(self, connection: Any) -> None:
+        self.connection = connection
+
+
+# Expire the shared marker before resetting the context variable: a task created by an SDK
+# callback inherits its context, but must not retain iteration ownership after that advance ends.
+_iteration: ContextVar[Optional[_Iteration]] = ContextVar("openai_realtime_iteration", default=None)
+
+
+def _finish_connection(instance: Any) -> None:
+    state = getattr(instance, "_dd_realtime_state", None)
+    if state is not None:
+        state.finish_session()
+
+
+def patched_iter(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Iterator[Any]:
+    iterator = func(*args, **kwargs)
+    if getattr(instance, "_dd_realtime_state", None) is None:
+        yield from iterator
+        return
+    while True:
+        try:
+            scope = _Iteration(instance)
+            token = _iteration.set(scope)
+            try:
+                event = next(iterator)
+            finally:
+                scope.connection = None
+                _iteration.reset(token)
+        except StopIteration:
+            _finish_connection(instance)
+            return
+        except BaseException as exc:
+            if _is_connection_closed(exc):
+                _finish_connection(instance)
+            raise
+        yield event
+
+
+async def patched_async_iter(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> AsyncIterator[Any]:
+    iterator = func(*args, **kwargs)
+    if getattr(instance, "_dd_realtime_state", None) is None:
+        async for event in iterator:
+            yield event
+        return
+    while True:
+        try:
+            scope = _Iteration(instance)
+            token = _iteration.set(scope)
+            try:
+                event = await iterator.__anext__()
+            finally:
+                scope.connection = None
+                _iteration.reset(token)
+        except StopAsyncIteration:
+            _finish_connection(instance)
+            return
+        except BaseException as exc:
+            if _is_connection_closed(exc):
+                _finish_connection(instance)
+            raise
+        yield event
+
+
+def _receive_failed(instance: Any) -> None:
+    state = getattr(instance, "_dd_realtime_state", None)
+    if state is None:
+        return
+    scope = _iteration.get()
+    if scope is None or scope.connection is not instance:
+        state.finish_session()
+        return
+    # A model reconnect creates a new server session, while a call attachment keeps its session.
+    # Older observers need not implement this optional lifecycle notification.
+    on_transport_lost = getattr(state, "on_transport_lost", None)
+    if callable(on_transport_lost):
+        try:
+            on_transport_lost(session_persists=getattr(instance, "_dd_realtime_persistent_session", False))
+        except Exception:
+            log.debug("error resetting realtime observer after transport loss", exc_info=True)
+
+
+def _reconnect_target(instance: Any, query: Any) -> None:
+    state = getattr(instance, "_dd_realtime_state", None)
+    previous = getattr(instance, "_dd_realtime_call_id", None)
+    explicit = getattr(instance, "_dd_realtime_explicit_call_id", None)
+    call_id = explicit if isinstance(explicit, str) else query.get("call_id") if isinstance(query, Mapping) else None
+    call_id = call_id if isinstance(call_id, str) and call_id else None
+    on_target = getattr(state, "on_reconnect_target", None)
+    if callable(on_target):
+        try:
+            on_target(
+                session_persists=previous is not None and previous == call_id, session_is_call=call_id is not None
+            )
+        except Exception:
+            log.debug("error updating realtime reconnect target", exc_info=True)
+    instance._dd_realtime_call_id = call_id
+    instance._dd_realtime_persistent_session = call_id is not None
+
+
+def _reconnect_attempt(instance: Any) -> None:
+    if not getattr(instance, "_dd_realtime_call_id", None):
+        return
+    on_lost = getattr(getattr(instance, "_dd_realtime_state", None), "on_transport_lost", None)
+    if callable(on_lost):
+        try:
+            on_lost(session_persists=True)
+        except Exception:
+            log.debug("error observing realtime reconnect attempt", exc_info=True)
+
+
+def patched_reconnect(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    make_ws = getattr(instance, "_make_ws", None)
+    callback = getattr(instance, "_on_reconnecting", None)
+    if getattr(instance, "_dd_realtime_state", None) is None or not callable(make_ws) or not callable(callback):
+        return func(*args, **kwargs)
+
+    def connect(query: Any, headers: Any) -> Any:
+        connection = make_ws(query, headers)
+        _reconnect_target(instance, query)
+        return connection
+
+    def reconnecting(event: Any) -> Any:
+        _reconnect_attempt(instance)
+        return callback(event)
+
+    instance._make_ws = connect
+    instance._on_reconnecting = reconnecting
+    try:
+        return func(*args, **kwargs)
+    finally:
+        instance._make_ws = make_ws
+        instance._on_reconnecting = callback
+
+
+async def patched_async_reconnect(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    make_ws = getattr(instance, "_make_ws", None)
+    callback = getattr(instance, "_on_reconnecting", None)
+    if getattr(instance, "_dd_realtime_state", None) is None or not callable(make_ws) or not callable(callback):
+        return await func(*args, **kwargs)
+
+    async def connect(query: Any, headers: Any) -> Any:
+        connection = await make_ws(query, headers)
+        _reconnect_target(instance, query)
+        return connection
+
+    def reconnecting(event: Any) -> Any:
+        _reconnect_attempt(instance)
+        return callback(event)
+
+    instance._make_ws = connect
+    instance._on_reconnecting = reconnecting
+    try:
+        return await func(*args, **kwargs)
+    finally:
+        instance._make_ws = make_ws
+        instance._on_reconnecting = callback
+
+
 def patched_recv(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     # Server events are observed via parse_event; here we only need to catch the connection closing
     # (which raises out of recv) so the session is finalized even when the caller iterates/recvs
-    # without using `with`/`close()`. finish_session is idempotent, so this is safe alongside close.
+    # without using `with`/`close()`. During SDK iteration, a receive error can trigger a
+    # reconnect; that iterator owns the terminal decision instead. Explicit close still wins.
     try:
         return func(*args, **kwargs)
     except BaseException as exc:
         if _is_connection_closed(exc):
-            state = getattr(instance, "_dd_realtime_state", None)
-            if state is not None:
-                state.finish_session()
+            _receive_failed(instance)
         raise
 
 
@@ -175,9 +354,7 @@ async def patched_async_recv(
         return await func(*args, **kwargs)
     except BaseException as exc:
         if _is_connection_closed(exc):
-            state = getattr(instance, "_dd_realtime_state", None)
-            if state is not None:
-                state.finish_session()
+            _receive_failed(instance)
         raise
 
 
@@ -189,13 +366,17 @@ _REALTIME_WRAPS = (
     ("RealtimeConnectionManager", "enter", patched_enter),
     ("AsyncRealtimeConnectionManager", "__aenter__", patched_async_enter),
     ("AsyncRealtimeConnectionManager", "enter", patched_async_enter),
+    ("RealtimeConnection", "__iter__", patched_iter),
     ("RealtimeConnection", "parse_event", patched_parse_event),
     ("RealtimeConnection", "send", patched_send),
     ("RealtimeConnection", "recv", patched_recv),
+    ("RealtimeConnection", "_reconnect", patched_reconnect),
     ("RealtimeConnection", "close", patched_close),
+    ("AsyncRealtimeConnection", "__aiter__", patched_async_iter),
     ("AsyncRealtimeConnection", "parse_event", patched_parse_event),
     ("AsyncRealtimeConnection", "send", patched_async_send),
     ("AsyncRealtimeConnection", "recv", patched_async_recv),
+    ("AsyncRealtimeConnection", "_reconnect", patched_async_reconnect),
     ("AsyncRealtimeConnection", "close", patched_async_close),
 )
 

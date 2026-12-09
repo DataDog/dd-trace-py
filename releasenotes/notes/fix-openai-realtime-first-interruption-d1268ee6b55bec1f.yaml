@@ -1,0 +1,3 @@
+fixes:
+  - |
+    openai: Fixes Realtime assistant audio recordings continuing past an interruption.
