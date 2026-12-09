@@ -15,7 +15,10 @@ integrating with::
 
 Integrations must avoid changing the contract between the application and the integrated library. That is, they
 should be completely invisible to the application code. This means integration code should, for example,
-re-raise exceptions after catching them.
+re-raise exceptions after catching them. A wrapper that ends its context itself (``dispatch_end_event=False``,
+for example around a stream) should catch ``BaseException``: a product can stop the call with a
+``DDBlockException`` and an ``asyncio`` task can be canceled, both ``BaseException`` subclasses, and the
+context must still end.
 
 Integrations shouldn't include any code that references concepts that are specific to Datadog Products. Examples
 include Tracing Spans and the AppSec WAF.
@@ -30,17 +33,17 @@ and it's supported configurations. This module should be referenced in the ``doc
 What tools does an integration rely on?
 ---------------------------------------
 
-Integrations rely primarily on Wrapt, the Pin API, and the Core API.
+Integrations rely primarily on Wrapt, integration configuration, and the Core API.
 
 The `Wrapt <https://pypi.org/project/wrapt/>`_ library is the main piece of code that ``ddtrace`` uses to hook
 into the runtime execution of third-party libraries. The essential task of writing an integration is determining
 the functions in the third-party library that would serve as useful entrypoints and wrapping them with ``wrap_function_wrapper``.
 There are exceptions, but this is generally a useful starting point.
 
-The Pin API in ``ddtrace._trace.pin.Pin`` is used to configure the instrumentation at runtime. It provides a ``Pin`` class
-that can store configuration data in memory in a manner that is accessible from within functions wrapped by Wrapt.
-``Pin`` objects are most often used for storing configuration data scoped to a given integration, such as
-enable/disable flags and service name overrides.
+Integration configuration is registered with ``config._add()`` and read from ``config.<integration>``.
+Store connection-specific metadata directly on the connection or its tracing wrapper. Existing integrations
+that manage spans directly use ``is_tracing_enabled()`` from ``ddtrace.contrib.internal.trace_utils``
+to honor the global tracing setting and standalone security mode.
 
 The Core API in ``ddtrace.internal.core`` is the abstraction layer between the integration code and code for
 Products. The integration builds and maintains a tree of ``ExecutionContext`` objects representing the state
@@ -380,3 +383,28 @@ The following is the check list for ensuring you have all of the components to h
 - Your integration added to ``PATCH_MODULES`` in ``ddtrace/_monkey.py`` to enable auto instrumentation for it.
 - The relevant file paths for your integration added to a suitespec file (see ``tests/README.md`` for details).
 - A release note for your addition generated with ``uvx --from 'reno==4.1.0' reno new YOUR_TITLE_SLUG``, which will add ``releasenotes/notes/YOUR_TITLE_SLUG.yml``.
+
+
+Demonstrating synchronous request inspection
+--------------------------------------------
+
+Bottle dispatches its existing ``WebFrameworkRequestEvent`` a second time, under
+``WebFrameworkEvents.WEB_REQUEST_INSPECT`` (``web.request.inspect``), before the
+matched callback and inside its existing request context. A subscriber reads
+request metadata from the event and leaves ``response_override`` unset to run the
+callback, or supplies a tuple of status code, header mapping, and byte body.
+Bottle converts the tuple to an ``HTTPResponse`` and skips the callback; the
+shared ``WebFrameworkRequestSubscriber`` still owns propagation, spans, HTTP
+tags, and completion.
+
+``ExampleRequestBlockingSubscriber`` in
+``tests/contrib/bottle/test_request_hooks.py`` supplies a test-only blocking
+policy. Products own subscriber registration and cleanup. Subscribers should
+finish evaluation before assigning a response: a later listener exception does
+not clear it.
+
+This demonstration does not enable production AppSec support. Tracing-disabled
+requests bypass inspection. Bodies, unmatched routes, later Bottle hooks,
+response inspection, SDK blocking, and streaming remain outside its scope.
+Production support needs product activation, policy evaluation, protection when
+tracing is disabled, and end-to-end validation.
