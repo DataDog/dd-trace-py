@@ -173,7 +173,7 @@ A thread-local guard skips nested calls, and on Python 3.10 and 3.11 the GC is d
 **Allocator hooks are installed once and never uninstalled.**
 PEP 445 hooks form a chain in which each wrapper forwards to the allocator it saved, so restoring an allocator out of order drops the wrappers installed after it, such as tracemalloc.
 `_memalloc.stop()` only disables tracking, and the hooks keep forwarding to the allocator saved by the first `start()`.
-A later `start()` probes the current allocator and installs the hooks again only if a third party removed them from the chain.
+A later `start()` allocates one byte, checks with a per-domain call counter whether the allocation went through the hooks, and installs them again only if a third party removed them from the chain.
 
 ## CPython internals
 

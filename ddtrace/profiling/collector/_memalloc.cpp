@@ -57,14 +57,21 @@ static PyInterpreterState* g_owning_interp = nullptr;
  *
  * Only the OBJ and MEM domains are hooked, and CPython calls their allocators
  * with the GIL held, as it does start() and stop().  The GIL therefore orders
- * the writes to saved before any hook reads it, and no atomics are needed; the
- * heap tracker relies on the GIL in the same way. */
+ * the writes to saved before any hook reads it and serializes the updates of
+ * calls, so no atomics are needed; the heap tracker relies on the GIL in the
+ * same way. */
 typedef struct
 {
     /* The allocator the hooks forward to. */
     PyMemAllocatorEx saved;
     /* Whether the hooks were ever installed, so saved is set. */
     bool installed;
+    /* Calls of the malloc, calloc and realloc hooks, counted whether tracking
+     * is enabled or not, so memalloc_hooks_reachable() can tell whether an
+     * allocation went through them.
+     * TODO: report the call counts in internal metadata so that a hook a third
+     * party bypasses is visible. */
+    uint64_t calls;
 } memalloc_domain_hooks_t;
 
 static memalloc_domain_hooks_t g_obj_hooks;
@@ -77,79 +84,37 @@ static memalloc_domain_hooks_t g_mem_hooks;
 static bool g_mem_tracking = false;
 #endif // PY312_AND_LATER
 
-/* The allocator our hooks forward to while memalloc_hooks_reachable() probes
- * the chain, and whether the probe went through them. */
-static PyMemAllocatorEx g_probe_forward;
-static bool g_probe_entered = false;
-
-static void*
-memalloc_probe_malloc(void* Py_UNUSED(ctx), size_t size)
-{
-    /* Entering twice means the chain loops through our hooks: fail the
-     * allocation instead of recursing forever. */
-    if (g_probe_entered)
-        return nullptr;
-    g_probe_entered = true;
-    return g_probe_forward.malloc(g_probe_forward.ctx, size);
-}
-
-static void*
-memalloc_probe_calloc(void* Py_UNUSED(ctx), size_t nelem, size_t elsize)
-{
-    if (g_probe_entered)
-        return nullptr;
-    g_probe_entered = true;
-    return g_probe_forward.calloc(g_probe_forward.ctx, nelem, elsize);
-}
-
-static void*
-memalloc_probe_realloc(void* Py_UNUSED(ctx), void* ptr, size_t new_size)
-{
-    if (g_probe_entered)
-        return nullptr;
-    g_probe_entered = true;
-    return g_probe_forward.realloc(g_probe_forward.ctx, ptr, new_size);
-}
-
-static void
-memalloc_probe_free(void* Py_UNUSED(ctx), void* ptr)
-{
-    g_probe_forward.free(g_probe_forward.ctx, ptr);
-}
-
-/* Return whether current reaches our installed hooks through the wrappers
- * installed on top of them.  Allocates and frees one byte through current
- * while our hooks forward to the probe allocator, which records that it was
- * entered and passes the call on to the saved allocator.
+/* Return whether the current allocator of domain reaches our installed hooks
+ * through the wrappers installed on top of them: allocates and frees one byte
+ * through domain and checks whether the hooks counted the call.
  *
- * Must run while tracking is disabled, so the hooks record nothing.  Calling
- * current fails no worse than the next allocation would, for example on a
- * stale hook a third party left installed. */
+ * Must run while tracking is disabled, so the hooks record nothing.  The
+ * allocation fails no worse than the next one would, for example on a stale
+ * hook a third party left installed.  It can't recurse: memalloc_install_hooks()
+ * never saves an allocator that reaches the hooks. */
 static bool
-memalloc_hooks_reachable(memalloc_domain_hooks_t& hooks, const PyMemAllocatorEx& current)
+memalloc_hooks_reachable(PyMemAllocatorDomain domain, const memalloc_domain_hooks_t& hooks)
 {
-    g_probe_forward = hooks.saved;
-    g_probe_entered = false;
-    hooks.saved = {
-        nullptr, memalloc_probe_malloc, memalloc_probe_calloc, memalloc_probe_realloc, memalloc_probe_free
-    };
-    void* ptr = current.malloc(current.ctx, 1);
-    if (ptr)
-        current.free(current.ctx, ptr);
-    hooks.saved = g_probe_forward;
-    return g_probe_entered;
+    const uint64_t calls_before = hooks.calls;
+    if (domain == PYMEM_DOMAIN_OBJ) {
+        PyObject_Free(PyObject_Malloc(1));
+    } else {
+        PyMem_Free(PyMem_Malloc(1));
+    }
+    return hooks.calls != calls_before;
 }
 
 /* Make the allocator of domain go through alloc, our hooks.  The first call
  * saves the current allocator and installs the hooks.  Later calls install
- * them again only if the current allocator no longer reaches them, which is
- * also what makes saving it safe: it can't forward back into our hooks. */
+ * them again only if an allocation through domain no longer reaches them,
+ * which is also what makes saving the current allocator safe: it can't forward
+ * back into our hooks. */
 static void
 memalloc_install_hooks(PyMemAllocatorDomain domain, memalloc_domain_hooks_t& hooks, PyMemAllocatorEx& alloc)
 {
     PyMemAllocatorEx current;
     PyMem_GetAllocator(domain, &current);
-    if (hooks.installed && (current.malloc == alloc.malloc || memalloc_hooks_reachable(hooks, current)))
+    if (hooks.installed && (current.malloc == alloc.malloc || memalloc_hooks_reachable(domain, hooks)))
         return;
     hooks.saved = current;
     hooks.installed = true;
@@ -181,6 +146,7 @@ memalloc_free(void* Py_UNUSED(ctx), void* ptr)
 static void*
 memalloc_alloc(int use_calloc, void* ctx, size_t nelem, size_t elsize)
 {
+    g_obj_hooks.calls++;
     void* ptr;
     memalloc_context_t* memalloc_ctx = (memalloc_context_t*)ctx;
 
@@ -213,6 +179,7 @@ memalloc_calloc(void* ctx, size_t nelem, size_t elsize)
 static void*
 memalloc_realloc(void* ctx, void* ptr, size_t new_size)
 {
+    g_obj_hooks.calls++;
     memalloc_context_t* memalloc_ctx = (memalloc_context_t*)ctx;
     const PyMemAllocatorEx& alloc = g_obj_hooks.saved;
     void* ptr2 = alloc.realloc(alloc.ctx, ptr, new_size);
@@ -268,6 +235,7 @@ memalloc_free_mem(void* Py_UNUSED(ctx), void* ptr)
 static void*
 memalloc_alloc_mem(int use_calloc, void* ctx, size_t nelem, size_t elsize)
 {
+    g_mem_hooks.calls++;
     void* ptr;
     memalloc_context_t* memalloc_ctx = (memalloc_context_t*)ctx;
 
@@ -300,6 +268,7 @@ memalloc_calloc_mem(void* ctx, size_t nelem, size_t elsize)
 static void*
 memalloc_realloc_mem(void* ctx, void* ptr, size_t new_size)
 {
+    g_mem_hooks.calls++;
     memalloc_context_t* memalloc_ctx = (memalloc_context_t*)ctx;
     const PyMemAllocatorEx& alloc = g_mem_hooks.saved;
     void* ptr2 = alloc.realloc(alloc.ctx, ptr, new_size);
@@ -402,7 +371,7 @@ memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
     global_memalloc_ctx.domain = PYMEM_DOMAIN_OBJ;
 
     /* memalloc_enabled and g_mem_tracking are still false, so the hooks don't
-     * track the allocation memalloc_install_hooks() probes the chain with. */
+     * track the allocation memalloc_install_hooks() checks the chain with. */
     memalloc_install_hooks(PYMEM_DOMAIN_OBJ, g_obj_hooks, alloc);
 
 #ifdef PY312_AND_LATER
