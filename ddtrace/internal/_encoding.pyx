@@ -1,5 +1,8 @@
 from cpython cimport *
+from cpython.bytearray cimport PyByteArray_AS_STRING
+from cpython.bytearray cimport PyByteArray_Check
 from cpython.bytearray cimport PyByteArray_CheckExact
+from cpython.bytearray cimport PyByteArray_GET_SIZE
 from libc cimport stdint
 from libc.string cimport strlen
 
@@ -35,6 +38,7 @@ cdef object log = get_logger(__name__)
 
 cdef extern from "Python.h":
     const char* PyUnicode_AsUTF8(object o)
+    const char* PyUnicode_AsUTF8AndSize(object o, Py_ssize_t *size) except NULL
 
 cdef extern from "pack.h":
     struct msgpack_packer:
@@ -51,7 +55,7 @@ cdef extern from "pack.h":
     int msgpack_pack_map(msgpack_packer* pk, size_t l)
     int msgpack_pack_raw(msgpack_packer* pk, size_t l)
     int msgpack_pack_bin(msgpack_packer* pk, size_t l)
-    int msgpack_pack_raw_body(msgpack_packer* pk, char* body, size_t l)
+    int msgpack_pack_raw_body(msgpack_packer* pk, const void* body, size_t l)
     int msgpack_pack_unicode(msgpack_packer* pk, object o, long long limit)
     int msgpack_pack_uint8(msgpack_packer* pk, stdint.uint8_t d)
     int msgpack_pack_uint32(msgpack_packer* pk, stdint.uint32_t d)
@@ -92,12 +96,22 @@ cdef const char * _ORIGIN_KEY = string_to_buff(ORIGIN_KEY)
 cdef size_t _ORIGIN_KEY_LEN = <size_t> len(ORIGIN_KEY)
 
 
-cdef inline int array_prefix_size(stdint.uint32_t l):
+cdef inline int array_prefix_size(stdint.uint32_t l) noexcept:
     if l < 16:
         return 1
     elif l < (1<<16):
         return 3
     return MSGPACK_ARRAY_LENGTH_PREFIX_SIZE
+
+
+cdef inline int raw_prefix_size(Py_ssize_t l) noexcept:
+    if l < 32:
+        return 1
+    elif l < 256:
+        return 2
+    elif l < 65536:
+        return 3
+    return 5
 
 cdef inline object truncate_string(object string):
     if string and len(string) > MAX_SPAN_META_VALUE_LEN:
@@ -203,10 +217,10 @@ cdef class StringTable(object):
             return PyLong_AsLong(<object>PyDict_GetItem(self._table, string))
 
         _id = self._next_id
+        self.insert(string)
         ret = PyDict_SetItem(self._table, string, PyLong_FromLong(_id))
         if ret == -1:
             return ret
-        self.insert(string)
         self._next_id += 1
         return _id
 
@@ -242,14 +256,14 @@ cdef class ListStringTable(StringTable):
 
 cdef class MsgpackStringTable(StringTable):
     cdef msgpack_packer pk
-    cdef int max_size
-    cdef int _sp_len
+    cdef size_t max_size
+    cdef size_t _sp_len
     cdef stdint.uint32_t _sp_id
     cdef object _lock
     cdef size_t _reset_size
 
     def __init__(self, max_size):
-        self.pk.buf_size = min(max_size, 1 << 20)
+        self.pk.buf_size = min(max_size + MSGPACK_STRING_TABLE_LENGTH_PREFIX_SIZE, 1 << 20)
         self.pk.buf = <char*> PyMem_Malloc(self.pk.buf_size)
         if self.pk.buf == NULL:
             raise MemoryError("Unable to allocate internal buffer.")
@@ -268,18 +282,42 @@ cdef class MsgpackStringTable(StringTable):
 
     cdef insert(self, object string):
         cdef int ret
+        cdef const char *buf
+        cdef Py_ssize_t byte_len
+        cdef size_t encoded_len
+        cdef size_t current_size
+        cdef size_t new_size
 
         # Before inserting, truncate the string if it is greater than MAX_SPAN_META_VALUE_LEN
         string = truncate_string(string)
 
-        if self.pk.length + len(string) > self.max_size:
-            raise ValueError(
-                "Cannot insert '%s': string table is full (current size: %d, size after insert: %d, max size: %d)." % (
-                    string, self.pk.length, (self.pk.length + len(string)), self.max_size
-                )
-            )
+        if PyUnicode_Check(string):
+            buf = PyUnicode_AsUTF8AndSize(string, &byte_len)
+            if byte_len > ITEM_LIMIT:
+                raise ValueError("unicode string is too large")
+        elif PyBytes_Check(string):
+            buf = PyBytes_AS_STRING(string)
+            byte_len = PyBytes_GET_SIZE(string)
+        elif PyByteArray_Check(string):
+            buf = PyByteArray_AS_STRING(string)
+            byte_len = PyByteArray_GET_SIZE(string)
+        else:
+            raise TypeError("Unhandled text type: %r" % type(string))
 
-        ret = pack_text(&self.pk, string)
+        encoded_len = raw_prefix_size(byte_len) + <size_t> byte_len
+        current_size = self.pk.length - MSGPACK_ARRAY_LENGTH_PREFIX_SIZE + array_prefix_size(self._next_id)
+        new_size = (
+            self.pk.length
+            + encoded_len
+            - MSGPACK_ARRAY_LENGTH_PREFIX_SIZE
+            + array_prefix_size(self._next_id + 1)
+        )
+        if new_size > self.max_size:
+            raise BufferFull(new_size - current_size)
+
+        ret = msgpack_pack_raw(&self.pk, byte_len)
+        if ret == 0:
+            ret = msgpack_pack_raw_body(&self.pk, buf, byte_len)
         if ret != 0:
             raise RuntimeError("Failed to add string to msgpack string table")
 
@@ -306,7 +344,7 @@ cdef class MsgpackStringTable(StringTable):
         cdef int ret
         cdef stdint.uint32_t table_size
         cdef int offset
-        cdef int old_pos
+        cdef size_t old_pos
         with self._lock:
             table_size = self._next_id
             offset = MSGPACK_STRING_TABLE_LENGTH_PREFIX_SIZE - array_prefix_size(table_size)
@@ -345,13 +383,14 @@ cdef class MsgpackStringTable(StringTable):
                 raise RuntimeError("Failed to append raw bytes to msgpack string table")
 
     cdef reset(self):
-        StringTable.reset(self)
-        assert self._next_id == 1
-
-        PyDict_SetItem(self._table, ORIGIN_KEY, 1)
-        self._next_id = 2
-        self.pk.length = self._reset_size
-        self._sp_len = 0
+        with self._lock:
+            PyDict_Clear(self._table)
+            PyDict_SetItem(self._table, "", 0)
+            PyDict_SetItem(self._table, ORIGIN_KEY, 1)
+            self._next_id = 2
+            self.pk.length = self._reset_size
+            self._sp_len = 0
+            self._sp_id = 0
 
     cpdef flush(self):
         with self._lock:
@@ -491,7 +530,7 @@ cdef class MsgpackEncoderBase(BufferedEncoder):
         """Return internal buffer."""
         return self.pk.buf + self._update_array_len()
 
-    cdef void * get_dd_origin_ref(self, str dd_origin):
+    cdef void * get_dd_origin_ref(self, str dd_origin) except? NULL:
         raise NotImplementedError()
 
     cdef inline int _pack_trace(self, list trace) except? -1:
@@ -528,6 +567,8 @@ cdef class MsgpackEncoderBase(BufferedEncoder):
         for span in trace:
             try:
                 ret = self.pack_span(span, trace_id_64bits, dd_origin)
+            except (BufferFull, BufferItemTooLarge):
+                raise
             except Exception as e:
                 raise RuntimeError("failed to pack span: {!r}. Exception: {}".format(span, e))
 
@@ -545,12 +586,22 @@ cdef class MsgpackEncoderBase(BufferedEncoder):
         cdef int ret
         cdef Py_ssize_t size_after
         cdef Py_ssize_t size_before
+        cdef Py_ssize_t item_size
+        cdef size_t len_before
+        cdef stdint.uint32_t count_before
 
         with self._lock:
             len_before = self.pk.length
             size_before = self._current_size()
+            count_before = self._count
             try:
-                ret = self._pack_trace(trace)
+                try:
+                    ret = self._pack_trace(trace)
+                except BufferFull as e:
+                    item_size = (self._current_size() - size_before) + e.args[0]
+                    if item_size > self.max_item_size or count_before == 0:
+                        raise BufferItemTooLarge(item_size) from None
+                    raise BufferFull(item_size) from None
                 if ret:  # should not happen.
                     raise RuntimeError("internal error")
 
@@ -559,17 +610,20 @@ cdef class MsgpackEncoderBase(BufferedEncoder):
                 # TODO: We should probably ensure that the buffer size doesn't
                 # grow arbitrarily because of the PyMem_Realloc and if it does then
                 # free and reallocate with the appropriate size.
+                self._count += 1
                 size_after = self._current_size()
-                if size_after - size_before > self.max_item_size:
-                    raise BufferItemTooLarge(size_after - size_before)
+                item_size = size_after - size_before
+                if item_size > self.max_item_size:
+                    raise BufferItemTooLarge(item_size)
 
                 if size_after > self.max_size:
-                    raise BufferFull(size_after - size_before)
-
-                self._count += 1
+                    if count_before == 0:
+                        raise BufferItemTooLarge(item_size)
+                    raise BufferFull(item_size)
             except Exception:
                 # rollback
                 self.pk.length = len_before
+                self._count = count_before
                 raise
 
     @property
@@ -600,7 +654,7 @@ cdef class MsgpackEncoderV04(MsgpackEncoderBase):
             finally:
                 self._reset_buffer()
 
-    cdef void * get_dd_origin_ref(self, str dd_origin):
+    cdef void * get_dd_origin_ref(self, str dd_origin) except? NULL:
         return string_to_buff(dd_origin)
 
     cdef inline int _pack_links(self, list span_links):
@@ -1051,6 +1105,9 @@ cdef class MsgpackEncoderV05(MsgpackEncoderBase):
                     MsgpackEncoderBase._current_size(self),
                 )
                 return [(self._st.flush(), len(self))]
+            except Exception:
+                self._st.reset()
+                raise
             finally:
                 self._reset_buffer()
 
@@ -1081,8 +1138,8 @@ cdef class MsgpackEncoderV05(MsgpackEncoderBase):
         string = truncate_string(string)
         return msgpack_pack_uint32(&self.pk, self._st._index(string))
 
-    cdef void * get_dd_origin_ref(self, str dd_origin):
-        return <void *> PyLong_AsLong(self._st._index(dd_origin))
+    cdef void * get_dd_origin_ref(self, str dd_origin) except? NULL:
+        return <void *> <size_t> self._st._index(dd_origin)
 
     cdef int pack_span(self, object span, unsigned long long trace_id_64bits, void *dd_origin) except? -1:
         cdef int ret
