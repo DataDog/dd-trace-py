@@ -135,14 +135,28 @@ def _set_attribute(parent: Any, attribute: str, value: Any) -> None:
         patch_builtins(parent, attribute, value)
 
 
+def _is_same_wrapper(candidate: object, current: object) -> bool:
+    """Compare wrapt callbacks by identity, unwrapping observer adapters via _dd_wrapped_hook."""
+    if candidate is None:
+        return False
+    if candidate is current:
+        return True
+    if type(candidate) is type(current):
+        target = getattr(candidate, "_dd_wrapped_hook", None)
+        if target is not None and target is getattr(current, "_dd_wrapped_hook", None):
+            return True
+    return False
+
+
 def apply_patch(parent: Any, attribute: str, replacement: Any) -> None:
     try:
         _, _, current_attribute = resolve_path(parent, attribute)
     except (TypeError, AttributeError):
         patch_builtins(parent, attribute, replacement)
         return
-    if isinstance(replacement, FunctionWrapper) and (
-        getattr(replacement, "_self_wrapper", None) is getattr(current_attribute, "_self_wrapper", None)
+    if isinstance(replacement, FunctionWrapper) and _is_same_wrapper(
+        getattr(replacement, "_self_wrapper", None),
+        getattr(current_attribute, "_self_wrapper", None),
     ):
         # Avoid double patching
         return

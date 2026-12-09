@@ -20,13 +20,9 @@ from ddtrace.internal.settings.asm import config as asm_config
 
 
 if TYPE_CHECKING:
-    from typing import Callable
     from typing import Optional
-    from typing import TypeVar
 
     from ddtrace.appsec._iast.taint_sinks._base import TEXT_TYPES
-
-    _ReturnT = TypeVar("_ReturnT")
 
 
 class InsecureCookie(VulnerabilityBase):
@@ -126,10 +122,10 @@ def patch() -> None:
 
     iast_funcs = WrapFunctonsForIAST()
 
-    iast_funcs.wrap_function("django.http.response", "HttpResponseBase.set_cookie", _iast_response_cookies)
-    iast_funcs.wrap_function("flask", "Response.set_cookie", _iast_response_cookies)
-    iast_funcs.wrap_function("starlette.responses", "Response.set_cookie", _iast_response_cookies)
-    iast_funcs.wrap_function("aiohttp.web_response", "StreamResponse.set_cookie", _iast_response_cookies)
+    iast_funcs.wrap_before("django.http.response", "HttpResponseBase.set_cookie", _iast_response_cookies)
+    iast_funcs.wrap_before("flask", "Response.set_cookie", _iast_response_cookies)
+    iast_funcs.wrap_before("starlette.responses", "Response.set_cookie", _iast_response_cookies)
+    iast_funcs.wrap_before("aiohttp.web_response", "StreamResponse.set_cookie", _iast_response_cookies)
 
     iast_funcs.patch()
 
@@ -139,11 +135,10 @@ def patch() -> None:
 
 
 def _iast_response_cookies(
-    wrapped: Callable[..., _ReturnT],
     instance: object,
     args: tuple[object, ...],
     kwargs: dict[str, object],
-) -> _ReturnT:
+) -> None:
     try:
         cookie_key = args[0] if args else kwargs.get("key", kwargs.get("name"))
         cookie_value = args[1] if len(args) > 1 else kwargs.get("value")
@@ -161,4 +156,3 @@ def _iast_response_cookies(
                 )
     except Exception as e:
         iast_error("propagation::sink_point::Error in _iast_response_cookies", exc=e)
-    return wrapped(*args, **kwargs)

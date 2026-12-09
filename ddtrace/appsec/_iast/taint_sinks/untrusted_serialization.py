@@ -1,6 +1,4 @@
-from collections.abc import Callable
 from types import ModuleType
-from typing import TypeVar
 
 from ddtrace.appsec._iast._constants import IAST
 from ddtrace.appsec._iast._constants import IAST_SPAN_TAGS
@@ -19,8 +17,6 @@ from ddtrace.internal.settings.asm import config as asm_config
 
 
 log = get_logger(__name__)
-
-_Result = TypeVar("_Result")
 
 
 class UntrustedSerialization(VulnerabilityBase):
@@ -73,10 +69,10 @@ def patch() -> None:
 
     iast_funcs = WrapFunctonsForIAST()
     for module, function in _MODULES:
-        iast_funcs.wrap_function(
+        iast_funcs.wrap_before(
             module,
             function,
-            _wrap_serializers,
+            _before_serializers,
         )
 
     iast_funcs.patch()
@@ -91,9 +87,7 @@ def patch() -> None:
         _yaml_safe_loader = getattr(module, "SafeLoader", _UNSET)
 
 
-def _wrap_serializers(
-    wrapped: Callable[..., _Result], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
-) -> _Result:
+def _before_serializers(instance: object, args: tuple[object, ...], kwargs: dict[str, object]) -> None:
     # YAML safe loader handling. If caller uses yaml.load with SafeLoader
     # (either as second positional arg or via Loader kwarg), do not report.
     if not _is_yaml_safe_load(args, kwargs):
@@ -104,7 +98,6 @@ def _wrap_serializers(
         else:
             data = args[0] if args else None
         _iast_report_untrusted_serializastion(data)
-    return wrapped(*args, **kwargs)
 
 
 def _is_yaml_safe_load(args: tuple[object, ...], kwargs: dict[str, object]) -> bool:

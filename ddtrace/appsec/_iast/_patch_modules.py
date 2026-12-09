@@ -10,17 +10,19 @@ The module uses wrapt's function wrapping capabilities to intercept calls to sec
 functions and enable taint tracking and vulnerability detection.
 """
 
+from collections.abc import Awaitable
 import functools
-from typing import Any
 from typing import Callable
 from typing import Optional
 from typing import Protocol
+from typing import TypeVar
+from typing import Union
 
 from ddtrace.appsec._iast.secure_marks import SecurityControl
 from ddtrace.appsec._iast.secure_marks import get_security_controls_from_env
 from ddtrace.appsec._iast.secure_marks.configuration import SC_SANITIZER
 from ddtrace.appsec._iast.secure_marks.configuration import SC_VALIDATOR
-from ddtrace.appsec._iast.secure_marks.sanitizers import create_sanitizer
+from ddtrace.appsec._iast.secure_marks.sanitizers import mark_sanitizer_result
 from ddtrace.appsec._iast.secure_marks.validators import create_validator
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.security._patch_utils import try_unwrap
@@ -32,21 +34,105 @@ log = get_logger(__name__)
 
 MODULES_TO_UNPATCH: set["IASTFunction"] = set()
 
+_Result = TypeVar("_Result")
+
 
 class WraptHook(Protocol):
-    """Callback for a target resolved by module and attribute name.
-
-    The target signature, return type, and receiver type depend on the object wrapt resolves at runtime.
-    """
+    """Around-hook for a synchronous target resolved by module and attribute name."""
 
     def __call__(
         self,
-        wrapped: Callable[..., Any],
-        instance: Any,
+        wrapped: Callable[..., object],
+        instance: object,
         args: tuple[object, ...],
         kwargs: dict[str, object],
         /,
     ) -> object: ...
+
+
+class AsyncWraptHook(Protocol):
+    """Around-hook for an asynchronous target resolved by module and attribute name."""
+
+    def __call__(
+        self,
+        wrapped: Callable[..., Awaitable[object]],
+        instance: object,
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+        /,
+    ) -> Awaitable[object]: ...
+
+
+class BeforeHook(Protocol):
+    """Observer invoked before a wrapped target runs."""
+
+    def __call__(
+        self,
+        instance: object,
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+        /,
+    ) -> None: ...
+
+
+class AfterHook(Protocol):
+    """Observer invoked with the target's return value after it runs."""
+
+    def __call__(
+        self,
+        instance: object,
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+        result: object,
+        /,
+    ) -> None: ...
+
+
+class _BeforeWrapper:
+    """Adapter that runs a BeforeHook and forwards to the wrapped target."""
+
+    # Attribute name is matched by _patch_utils._is_same_wrapper to avoid double patching.
+    __slots__ = ("_dd_wrapped_hook",)
+
+    def __init__(self, hook: BeforeHook) -> None:
+        self._dd_wrapped_hook = hook
+
+    def __call__(
+        self,
+        wrapped: Callable[..., _Result],
+        instance: object,
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+    ) -> _Result:
+        self._dd_wrapped_hook(instance, args, kwargs)
+        return wrapped(*args, **kwargs)
+
+    def __repr__(self) -> str:
+        return f"_BeforeWrapper({self._dd_wrapped_hook!r})"
+
+
+class _AfterWrapper:
+    """Adapter that forwards to the wrapped target and runs an AfterHook."""
+
+    # Attribute name is matched by _patch_utils._is_same_wrapper to avoid double patching.
+    __slots__ = ("_dd_wrapped_hook",)
+
+    def __init__(self, hook: AfterHook) -> None:
+        self._dd_wrapped_hook = hook
+
+    def __call__(
+        self,
+        wrapped: Callable[..., _Result],
+        instance: object,
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+    ) -> _Result:
+        result = wrapped(*args, **kwargs)
+        self._dd_wrapped_hook(instance, args, kwargs, result)
+        return result
+
+    def __repr__(self) -> str:
+        return f"_AfterWrapper({self._dd_wrapped_hook!r})"
 
 
 class IASTFunction:
@@ -58,16 +144,16 @@ class IASTFunction:
     Attributes:
         name (str): The name of the module to patch
         function (str): The name of the function to wrap
-        hook (WraptHook): The wrapper function to apply
+        hook (Union[WraptHook, AsyncWraptHook]): The wrapper function to apply
     """
 
-    def __init__(self, name: str, function: str, hook: WraptHook) -> None:
+    def __init__(self, name: str, function: str, hook: Union[WraptHook, AsyncWraptHook]) -> None:
         """Initialize an IASTFunction instance.
 
         Args:
             name (str): The name of the module to patch
             function (str): The name of the function to wrap
-            hook (WraptHook): The wrapper function to apply
+            hook (Union[WraptHook, AsyncWraptHook]): The wrapper function to apply
         """
         self.name = name
         self.function = function
@@ -113,14 +199,20 @@ class WrapFunctonsForIAST:
         self.testing: bool = asm_config._iast_is_testing
 
     def wrap_function(self, name: str, function: str, hook: WraptHook) -> None:
-        """Add a function for lazy patching.
-
-        Args:
-            name (str): The module name
-            function (str): The function name to wrap
-            hook (WraptHook): The wrapper function to apply
-        """
+        """Add a synchronous target for lazy patching with an around-hook."""
         self.functions.add(IASTFunction(name, function, hook))
+
+    def wrap_async_function(self, name: str, function: str, hook: AsyncWraptHook) -> None:
+        """Add an asynchronous target for lazy patching with an async around-hook."""
+        self.functions.add(IASTFunction(name, function, hook))
+
+    def wrap_before(self, name: str, function: str, hook: BeforeHook) -> None:
+        """Add a target for lazy patching with an observer invoked before the call."""
+        self.functions.add(IASTFunction(name, function, _BeforeWrapper(hook)))
+
+    def wrap_after(self, name: str, function: str, hook: AfterHook) -> None:
+        """Add a target for lazy patching with an observer invoked after the call."""
+        self.functions.add(IASTFunction(name, function, _AfterWrapper(hook)))
 
     def patch(self) -> None:
         """Apply patches to all registered functions.
@@ -188,21 +280,22 @@ def _apply_security_control(iast_funcs: WrapFunctonsForIAST, control: SecurityCo
     Args:
         control: SecurityControl object containing the configuration
     """
-    # Create the appropriate wrapper function
-    wrapper_func: WraptHook
     if control.control_type == SC_SANITIZER:
-        wrapper_func = functools.partial(create_sanitizer, control.vulnerability_types)
+        iast_funcs.wrap_after(
+            control.module_path,
+            control.method_name,
+            functools.partial(mark_sanitizer_result, control.vulnerability_types),
+        )
     elif control.control_type == SC_VALIDATOR:
-        wrapper_func = functools.partial(create_validator, control.vulnerability_types, control.parameters)
+        iast_funcs.wrap_function(
+            control.module_path,
+            control.method_name,
+            functools.partial(create_validator, control.vulnerability_types, control.parameters),
+        )
     else:
         log.warning("Unknown control type: %s", control.control_type)
         return
 
-    iast_funcs.wrap_function(
-        control.module_path,
-        control.method_name,
-        wrapper_func,
-    )
     log.debug(
         "Configured %s for %s.%s (vulnerabilities: %s)",
         control.control_type,

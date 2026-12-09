@@ -13,7 +13,6 @@ def test_insecure_cookie_deduplication(iast_context_deduplication_enabled):
         _start_iast_context_and_oce()
         for _ in range(0, 5):
             _iast_response_cookies(
-                lambda *args, **kwargs: None,
                 None,
                 ("insecure", "cookie"),
                 dict(secure=False, httponly=True, samesite="Strict"),
@@ -39,7 +38,6 @@ def test_no_httponly_cookie_deduplication(iast_context_deduplication_enabled):
         _start_iast_context_and_oce()
         for _ in range(0, 5):
             _iast_response_cookies(
-                lambda *args, **kwargs: None,
                 None,
                 ("insecure", "cookie"),
                 dict(secure=True, httponly=False, samesite="Strict"),
@@ -65,7 +63,6 @@ def test_no_samesite_cookie_deduplication(iast_context_deduplication_enabled):
         _start_iast_context_and_oce()
         for _ in range(0, 5):
             _iast_response_cookies(
-                lambda *args, **kwargs: None,
                 None,
                 ("insecure", "cookie"),
                 dict(secure=True, httponly=True, samesite="None"),
@@ -91,7 +88,6 @@ def test_all_cookies_deduplication(iast_context_deduplication_enabled):
         _start_iast_context_and_oce()
         for _ in range(0, 5):
             _iast_response_cookies(
-                lambda *args, **kwargs: None,
                 None,
                 ("insecure",),
                 dict(value="cookie", secure=False, httponly=False, samesite="None"),
@@ -119,13 +115,11 @@ def test_all_cookies_two_different_sinks_deduplication(iast_context_deduplicatio
         _start_iast_context_and_oce()
         for _ in range(0, 5):
             _iast_response_cookies(
-                lambda *args, **kwargs: None,
                 None,
                 ("insecure", "cookie"),
                 dict(secure=False, httponly=False, samesite="None"),
             )
             _iast_response_cookies(
-                lambda *args, **kwargs: None,
                 None,
                 ("insecure", "cookie"),
                 dict(secure=False, httponly=False, samesite="None"),
@@ -153,19 +147,16 @@ def test_all_cookies_three_different_sinks_deduplication(iast_context_deduplicat
         _start_iast_context_and_oce()
         for _ in range(0, 5):
             _iast_response_cookies(
-                lambda *args, **kwargs: None,
                 None,
                 ("insecure", "cookie"),
                 dict(secure=False, httponly=False, samesite="None"),
             )
             _iast_response_cookies(
-                lambda *args, **kwargs: None,
                 None,
                 ("insecure", "cookie"),
                 dict(secure=False, httponly=False, samesite="None"),
             )
             _iast_response_cookies(
-                lambda *args, **kwargs: None,
                 None,
                 ("insecure", "cookie"),
                 dict(secure=False, httponly=False, samesite="None"),

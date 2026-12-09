@@ -15,6 +15,17 @@ from ddtrace.appsec._iast.secure_marks.base import add_secure_mark
 _T = TypeVar("_T")
 
 
+def mark_sanitizer_result(
+    vulnerability_types: list[VulnerabilityType],
+    instance: object,
+    args: Sequence[object],
+    kwargs: dict[str, object],
+    result: object,
+) -> None:
+    """Mark a sanitizer's return value as secure for specific vulnerability types."""
+    add_secure_mark(result, vulnerability_types)
+
+
 def create_sanitizer(
     vulnerability_types: list[VulnerabilityType],
     wrapped: Callable[..., _T],

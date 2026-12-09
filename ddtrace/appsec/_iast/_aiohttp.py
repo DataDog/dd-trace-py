@@ -586,10 +586,10 @@ def patch_aiohttp_sources() -> None:
     if _sources_patched:
         return
     iast_funcs = WrapFunctonsForIAST()
-    iast_funcs.wrap_function("aiohttp.web_request", "BaseRequest.read", _taint_body)
-    iast_funcs.wrap_function("aiohttp.web_request", "BaseRequest.text", _taint_body)
-    iast_funcs.wrap_function("aiohttp.web_request", "BaseRequest.json", _taint_json_body)
-    iast_funcs.wrap_function("aiohttp.web_request", "BaseRequest.post", _taint_form_body)
+    iast_funcs.wrap_async_function("aiohttp.web_request", "BaseRequest.read", _taint_body)
+    iast_funcs.wrap_async_function("aiohttp.web_request", "BaseRequest.text", _taint_body)
+    iast_funcs.wrap_async_function("aiohttp.web_request", "BaseRequest.json", _taint_json_body)
+    iast_funcs.wrap_async_function("aiohttp.web_request", "BaseRequest.post", _taint_form_body)
     # Request.clone sets the path parameters after BaseRequest.clone returns, so the finished clone is wrapped here.
     iast_funcs.wrap_function("aiohttp.web_request", "Request.clone", _wrap_cloned_request)
     iast_funcs.patch()
