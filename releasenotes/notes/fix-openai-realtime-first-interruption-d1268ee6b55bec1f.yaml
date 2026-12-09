@@ -6,3 +6,8 @@ fixes:
     Audio-turn submission may wait until estimated playback ends and another event
     arrives, or until the next response or connection cleanup; timeline placement
     remains estimated from audio receipt.
+  - |
+    openai: Fixes Realtime responses reporting settings from a later session update.
+  - |
+    openai: Fixes unfinished Realtime generations extending across a reconnect to a
+    different call.

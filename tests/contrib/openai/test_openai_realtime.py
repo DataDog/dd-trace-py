@@ -2877,3 +2877,27 @@ async def test_realtime_reconnect_uses_effective_call_identity(
             await conn.close()
         else:
             conn.close()
+
+
+@pytest.mark.parametrize("call", [False, True])
+def test_realtime_model_recovery_checks_replacement_call_audio_alignment(monkeypatch, call):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_transport_lost()
+    audio = _agent_pcm(20)
+    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(audio)})
+    state.on_reconnect_target(session_persists=False, session_is_call=call)
+    state.on_server_event(_session_created(transcription=False))
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="recovered-input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="recovered")))
+    state.on_server_event(_ns(type="response.output_text.done", response_id="recovered", text="reply"))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="recovered", status="completed")))
+    response = integration.responses[0]
+    if call:
+        assert response["input_messages"] == [{"role": "user", "content": "[audio]"}]
+        assert response["metadata"]["input_audio_alignment"] == "unavailable"
+    else:
+        assert response["input_messages"][0]["audio_parts"] == [{"mime_type": "audio/wav", "content": _wav_b64(audio)}]
+        assert "input_audio_alignment" not in response["metadata"]
