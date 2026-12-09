@@ -461,6 +461,72 @@ def test_ddtrace_log_injection_otlp_enabled():
 )
 @pytest.mark.subprocess(
     ddtrace_run=True,
+    env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc", "DD_LOGS_INJECTION": "false"},
+)
+def test_ddtrace_log_injection_disabled_otlp_enabled():
+    """Test that DD_LOGS_INJECTION=false is still honored when OpenTelemetry logs are enabled."""
+    import logging
+
+    from opentelemetry._logs import get_logger_provider
+
+    from ddtrace import config
+    from ddtrace import tracer
+    from ddtrace.internal.opentelemetry.logs import LOG_CORRELATION_ATTRIBUTES
+    from tests.opentelemetry.test_logs import create_mock_grpc_server
+
+    records = []
+
+    class CapturingHandler(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    logging.getLogger().addHandler(CapturingHandler())
+    mock_service, server = create_mock_grpc_server()
+    try:
+        server.start()
+        with tracer.trace("test_trace"):
+            logging.getLogger().error("test_ddtrace_log_injection_disabled")
+        get_logger_provider().force_flush()
+    finally:
+        server.stop(2)
+
+    assert config._logs_injection is False
+    (record,) = [r for r in records if r.getMessage() == "test_ddtrace_log_injection_disabled"]
+    injected = [key for key in LOG_CORRELATION_ATTRIBUTES if hasattr(record, key)]
+    assert injected == [], f"Log injection fields should not be added when DD_LOGS_INJECTION=false: {injected}"
+
+
+def test_exclude_log_correlation_attributes():
+    """The OTLP handler's attributes lose the log injection fields; a handler without the SDK hook is left as is."""
+    import logging
+
+    from ddtrace.internal.opentelemetry.logs import _exclude_log_correlation_attributes
+
+    class Handler(logging.Handler):
+        @staticmethod
+        def _get_attributes(record):
+            return dict(vars(record))
+
+    handler = Handler()
+    _exclude_log_correlation_attributes(handler)
+    record = logging.LogRecord("test", logging.INFO, __file__, 1, "message", None, None)
+    record.__dict__.update({"dd.trace_id": "1", "dd.span_id": "2", "dd.service": "s", "dd.env": "e", "dd.version": "v"})
+    attributes = handler._get_attributes(record)
+    assert not [key for key in attributes if key.startswith("dd.")], attributes
+    assert attributes["msg"] == "message"
+    assert getattr(record, "dd.trace_id") == "1", "The shared LogRecord must keep the injected fields"
+
+    plain_handler = logging.Handler()
+    _exclude_log_correlation_attributes(plain_handler)
+    assert not hasattr(plain_handler, "_get_attributes")
+
+
+@pytest.mark.skipif(
+    EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION,
+    reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
+)
+@pytest.mark.subprocess(
+    ddtrace_run=True,
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",

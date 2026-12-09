@@ -1,7 +1,7 @@
 ---
 fixes:
   - |
-    tracing: Fixes an issue where enabling OpenTelemetry logs with ``DD_LOGS_OTEL_ENABLED=true`` turned off
+    opentelemetry: Fixes an issue where enabling OpenTelemetry logs with ``DD_LOGS_OTEL_ENABLED=true`` turned off
     ``DD_LOGS_INJECTION``, so logs written by other handlers, such as stdout, lost their trace and span IDs.
     Log injection now stays on, and the injected ``dd.*`` fields are not repeated in the exported OTLP log record,
     which already carries the trace context.
