@@ -185,7 +185,7 @@ variables:
 
 # Intel macOS runners are scarce: on PRs and merge queues these builds started 20-40 minutes
 # late and set the pipeline end. arm64 macOS builds catch the same build regressions on PRs,
-# so the Intel wheels are built only on nightly, main, release branches and tags.
+# so Intel wheels are built only on nightly, main, release branch and tag pipelines.
 .macos_amd64_rules:
   rules:
     - if: $NIGHTLY_BUILD == "true"
