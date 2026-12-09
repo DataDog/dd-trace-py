@@ -684,3 +684,20 @@ def test_product_start_applies_rule_update_delivered_on_rc_registration():
     _, removals, updates = update_rules.call_args.args
     assert removals == []
     assert [(product, path) for product, path, _ in updates] == [("ASM_DD", "Datadog/1/ASM_DD/rules")]
+
+
+def test_product_start_enables_rc_when_load_appsec_raises():
+    """ASM_FEATURES settings, such as the login tracking mode, still apply when loading raises."""
+    with (
+        mock.patch.object(asm_config, "_asm_enabled", True),
+        mock.patch.object(asm_config, "_asm_can_be_enabled", False),
+        mock.patch.object(asm_config, "_asm_rc_enabled", True),
+        mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+        mock.patch("ddtrace.appsec._listeners.load_appsec", side_effect=OSError("unreadable rules file")),
+        mock.patch("ddtrace.appsec._remoteconfiguration.enable_appsec_rc") as enable_rc,
+    ):
+        calls = _start_appsec_product()
+
+    enable_rc.assert_called_once()
+    assert isinstance(enable_rc.call_args.args[0], AppSecCallback)
+    assert calls == []

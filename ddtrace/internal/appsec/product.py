@@ -32,8 +32,17 @@ def start() -> None:
     if config._asm_enabled:
         from ddtrace.appsec._listeners import load_appsec
 
-        load_appsec(reconfigure_tracer=False)
+        try:
+            load_appsec(reconfigure_tracer=False)
+        finally:
+            # Remote config still applies ASM_FEATURES settings, such as the login
+            # tracking mode, when loading raises after installing the listeners.
+            _enable_appsec_rc()
+    else:
+        _enable_appsec_rc()
 
+
+def _enable_appsec_rc() -> None:
     # A libddwaf load failure in load_appsec() clears _asm_rc_enabled, which keeps remote
     # config off in that case.
     if config._asm_rc_enabled:
