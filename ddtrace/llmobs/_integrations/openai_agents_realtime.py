@@ -314,6 +314,11 @@ class _AgentsRealtimeState(_RealtimeState):
         if entry is None or self._preparing_response is entry:
             return
         if not force and self.sideband:
+            # The shared finalizer can retain this turn while a transcript resolves.
+            # Entries still own sideband playback/retrieval after the transcript wait ends.
+            with self._state_lock:
+                if turn in self._awaiting:
+                    self._awaiting.remove(turn)
             self._check(entry)
             return
         if not force and self._park_for_playback(turn):

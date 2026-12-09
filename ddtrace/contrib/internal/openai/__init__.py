@@ -78,8 +78,13 @@ Realtime output playback
 Assistant audio recordings remain amendable through estimated playback from the first
 response. A reported playback truncation caps both the stored recording and its
 agent-speech window. Audio turns can therefore be submitted after generation completes;
-a new response or connection cleanup flushes remaining holds. Playback timing is an
-estimate based on received audio, rather than a hardware measurement. Transcripts
+a new response or connection cleanup flushes remaining holds.
+
+Playback timing remains estimated. The agent-speech phase starts when the first
+output audio chunk is received and ends after the estimated played duration.
+Client buffering and device latency can shift actual playback later; this variable
+offset is not measured or corrected. A reported truncation caps the recording and
+phase duration, but does not establish the device's playback start time. Transcripts
 remain the provider's generated text because word-level playback boundaries are unavailable.
 
 

@@ -5,6 +5,7 @@ we drive the `_RealtimeState` machine directly with scripted events (unit tests)
 patched `RealtimeConnection` backed by a fake websocket (integration test).
 """
 
+import asyncio
 import base64
 from contextlib import nullcontext
 import gc
@@ -1541,6 +1542,8 @@ class _FakeWebSocket:
     def recv(self, decode=False):
         # The real SDK calls recv(decode=False) and (in openai>=1.66) asserts it returns bytes.
         msg = self._messages.pop(0)
+        if isinstance(msg, BaseException):
+            raise msg
         return msg.encode("utf-8") if isinstance(msg, str) else msg
 
     def send(self, data):
@@ -1956,6 +1959,8 @@ class _FakeAsyncWebSocket:
 
     async def recv(self, decode=False):
         msg = self._messages.pop(0)
+        if isinstance(msg, BaseException):
+            raise msg
         return msg.encode("utf-8") if isinstance(msg, str) else msg
 
     async def send(self, data):
@@ -2174,3 +2179,218 @@ def test_realtime_patch_and_unpatch(openai):
 
     patch()  # restore for the fixture's teardown
     assert hasattr(RealtimeConnection.parse_event, "__wrapped__")
+
+
+@pytest.mark.skipif(RealtimeConnection is None, reason="openai realtime API not available")
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("outcome", ["recover", "abort", "exhaust", "callback_error", "close"])
+@pytest.mark.asyncio
+async def test_realtime_iterator_owns_reconnection_lifetime(openai, openai_llmobs, test_spans, asynchronous, outcome):
+    pytest.importorskip("websockets")
+
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.exceptions import ConnectionClosedOK
+    from websockets.frames import Close
+
+    from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+
+    cls = AsyncRealtimeConnection if asynchronous else RealtimeConnection
+    if "on_reconnecting" not in inspect.signature(cls).parameters:
+        pytest.skip("SDK predates automatic Realtime reconnection")
+    socket_cls = _FakeAsyncWebSocket if asynchronous else _FakeWebSocket
+    terminal = ConnectionClosedOK(Close(1000, "done"), Close(1000, "done"), True)
+    initial = [_server_messages()[0]] + _turn_messages("before", "u1", _b64(_agent_pcm(1000)), "before")
+    first = socket_cls(initial + [ConnectionClosedError(None, None)])
+    recovered = socket_cls(_turn_messages("after", "u2", _b64(_agent_pcm(1000)), "after") + [terminal])
+    pending_tasks = []
+    seen_closed = []
+    recovery_pcm = b"\x03\x04" * 240
+
+    def make_ws(*args):
+        if outcome == "exhaust":
+            raise ConnectionRefusedError("offline retry failed")
+        return recovered
+
+    async def async_make_ws(*args):
+        return make_ws(*args)
+
+    def send_input():
+        conn.send({"type": "input_audio_buffer.append", "audio": _b64(recovery_pcm)})
+        conn.send(
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "queued input"}],
+                },
+            }
+        )
+
+    async def async_send_input():
+        await conn.send({"type": "input_audio_buffer.append", "audio": _b64(recovery_pcm)})
+        await conn.send(
+            {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "queued input"}],
+                },
+            }
+        )
+
+    def on_reconnecting(event):
+        seen_closed.append(state._closed)
+        if outcome == "recover":
+            if asynchronous:
+                pending_tasks.append(asyncio.create_task(async_send_input()))
+            else:
+                send_input()
+        elif outcome == "abort":
+            return {"abort": True}
+        elif outcome == "callback_error":
+            raise RuntimeError("retry callback failed")
+        elif outcome == "close":
+            if asynchronous:
+                pending_tasks.append(asyncio.create_task(conn.close()))
+            else:
+                conn.close()
+        return None
+
+    conn = cls(
+        first,
+        make_ws=async_make_ws if asynchronous else make_ws,
+        on_reconnecting=on_reconnecting,
+        initial_delay=0,
+        max_delay=0,
+        max_retries=1,
+    )
+    client = openai.AsyncOpenAI() if asynchronous else openai.OpenAI()
+    _realtime._attach_session(SimpleNamespace(_dd_client=client, _dd_model="gpt-realtime"), conn)
+    state = conn._dd_realtime_state
+
+    async def collect():
+        if asynchronous:
+            return [event async for event in conn]
+        return list(conn)
+
+    try:
+        if outcome == "recover":
+            events = await collect()
+            assert len(events) == len(initial) + 6
+        else:
+            with pytest.raises(ConnectionClosedError):
+                await collect()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks)
+        assert seen_closed == [False], "only the SDK iterator knows whether the disconnect is terminal"
+        assert conn._dd_realtime_state is state
+        assert state._closed
+        spans = [span for trace in test_spans.pop_traces() for span in trace]
+        llms = [s for s in spans if s.resource == "createRealtimeResponse"]
+        assert len(llms) == (2 if outcome == "recover" else 1)
+        data = [_get_llmobs_data_metastruct(s) for s in llms]
+        assert len({d["session_id"] for d in data}) == 1
+        if outcome == "recover":
+            after = next(d for d in data if d["meta"]["output"]["messages"][0]["content"] == "after")
+            assert after["meta"]["input"]["messages"][0]["audio_parts"] == [
+                {"mime_type": "audio/wav", "content": _wav_b64(recovery_pcm)}
+            ]
+            assert len(recovered.sent) == 2
+        state.on_server_event({"type": "response.created", "response": {"id": "late"}})
+        assert not state._responses
+    finally:
+        if asynchronous:
+            await conn.close()
+        else:
+            conn.close()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks)
+
+
+@pytest.mark.skipif(RealtimeConnection is None, reason="openai realtime API not available")
+def test_realtime_abandoned_iterator_keeps_direct_receive_cleanup(openai, openai_llmobs, test_spans):
+    pytest.importorskip("websockets")
+
+    from websockets.exceptions import ConnectionClosedOK
+    from websockets.frames import Close
+
+    terminal = ConnectionClosedOK(Close(1000, "done"), Close(1000, "done"), True)
+    message = json.dumps({"type": "response.created", "event_id": "r", "response": {"id": "r1"}})
+    conn = RealtimeConnection(_FakeWebSocket([message, terminal]))
+    _realtime._attach_session(SimpleNamespace(_dd_client=openai.OpenAI(), _dd_model="gpt-realtime"), conn)
+    iterator = iter(conn)
+    assert next(iterator).type == "response.created"
+    iterator.close()
+    assert not conn._dd_realtime_state._closed
+    with pytest.raises(ConnectionClosedOK):
+        conn.recv()
+    assert conn._dd_realtime_state._closed
+    conn.close()
+    spans = [span for trace in test_spans.pop_traces() for span in trace]
+    assert len([s for s in spans if s.resource == "createRealtimeResponse"]) == 1
+
+
+@pytest.mark.skipif(AsyncRealtimeConnection is None, reason="openai realtime API not available")
+@pytest.mark.asyncio
+async def test_realtime_cancelled_iterator_keeps_observer_open(openai, openai_llmobs):
+    pytest.importorskip("websockets")
+    entered = asyncio.Event()
+
+    class WaitingSocket(_FakeAsyncWebSocket):
+        async def recv(self, decode=False):
+            entered.set()
+            await asyncio.Future()
+
+    conn = AsyncRealtimeConnection(WaitingSocket([]))
+    _realtime._attach_session(SimpleNamespace(_dd_client=openai.AsyncOpenAI(), _dd_model="gpt-realtime"), conn)
+    iterator = conn.__aiter__()
+    receiving = asyncio.create_task(iterator.__anext__())
+    await asyncio.wait_for(entered.wait(), 2)
+    receiving.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await receiving
+    assert not conn._dd_realtime_state._closed
+    await conn.close()
+    assert conn._dd_realtime_state._closed
+
+
+@pytest.mark.skipif(AsyncRealtimeConnection is None, reason="openai realtime API not available")
+@pytest.mark.asyncio
+async def test_realtime_child_task_does_not_inherit_expired_iteration(openai, openai_llmobs, test_spans):
+    pytest.importorskip("websockets")
+
+    from websockets.exceptions import ConnectionClosedOK
+    from websockets.frames import Close
+
+    release = asyncio.Event()
+    children = []
+
+    async def receive_after_yield():
+        await release.wait()
+        with pytest.raises(ConnectionClosedOK):
+            await conn.recv()
+
+    class ChildSocket(_FakeAsyncWebSocket):
+        async def recv(self, decode=False):
+            if not children:
+                children.append(asyncio.create_task(receive_after_yield()))
+            return await super().recv(decode=decode)
+
+    terminal = ConnectionClosedOK(Close(1000, "done"), Close(1000, "done"), True)
+    message = json.dumps({"type": "response.created", "event_id": "r", "response": {"id": "r1"}})
+    conn = AsyncRealtimeConnection(ChildSocket([message, terminal]))
+    _realtime._attach_session(SimpleNamespace(_dd_client=openai.AsyncOpenAI(), _dd_model="gpt-realtime"), conn)
+    iterator = conn.__aiter__()
+    try:
+        assert (await iterator.__anext__()).type == "response.created"
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*children), 2)
+        assert conn._dd_realtime_state._closed
+        spans = [span for trace in test_spans.pop_traces() for span in trace]
+        assert len([s for s in spans if s.resource == "createRealtimeResponse"]) == 1
+    finally:
+        release.set()
+        await iterator.aclose()
+        await conn.close()

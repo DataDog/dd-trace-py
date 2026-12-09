@@ -25,6 +25,8 @@ Barge-in cuts the agent off mid-sentence, and over a WebSocket the client owns p
 already received may never be heard. When the client reports how far it got
 (conversation.item.truncate), the agent segment and its speech window are capped at that prefix.
 Every finished audio turn stays amendable through estimated playback, including the first response.
+The agent-speech phase starts at first audio receipt, not at a measured speaker onset. Client
+buffering and device latency can place actual playback later; that variable offset remains unknown.
 
 The llm span still ends at response.done, when generation completes. Submission can wait for
 playback or asynchronous input transcription; a new response and connection cleanup flush any

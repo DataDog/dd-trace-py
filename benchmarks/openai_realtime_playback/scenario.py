@@ -1,4 +1,7 @@
-"""Measure response observation, microphone traffic, playback retention and cutoff cleanup."""
+"""Manual benchmark for response observation, microphone traffic and playback cleanup.
+
+Run with scripts/run-benchmarks --scenario openai_realtime_playback.
+"""
 
 import base64
 from collections.abc import Callable

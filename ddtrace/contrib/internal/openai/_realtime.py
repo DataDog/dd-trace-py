@@ -7,10 +7,14 @@ each observed event to the session observer that a product (LLM Observability) a
 connection opens. Nothing is observed when no product attaches one.
 """
 
+from contextvars import ContextVar
 import importlib
 from types import ModuleType
 from typing import Any
+from typing import AsyncIterator
 from typing import Callable
+from typing import Iterator
+from typing import Optional
 import weakref
 
 from ddtrace.contrib._events.openai_realtime import OpenAIRealtimeSessionEvent
@@ -154,14 +158,85 @@ def _is_connection_closed(exc: BaseException) -> bool:
     return "ConnectionClosed" in type(exc).__name__
 
 
+class _Iteration:
+    def __init__(self, connection: Any) -> None:
+        self.connection = connection
+
+
+# Expire the shared marker before resetting the context variable: a task created by an SDK
+# callback inherits its context, but must not retain iteration ownership after that advance ends.
+_iteration: ContextVar[Optional[_Iteration]] = ContextVar("openai_realtime_iteration", default=None)
+
+
+def _finish_connection(instance: Any) -> None:
+    state = getattr(instance, "_dd_realtime_state", None)
+    if state is not None:
+        state.finish_session()
+
+
+def patched_iter(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Iterator[Any]:
+    iterator = func(*args, **kwargs)
+    if getattr(instance, "_dd_realtime_state", None) is None:
+        yield from iterator
+        return
+    while True:
+        try:
+            scope = _Iteration(instance)
+            token = _iteration.set(scope)
+            try:
+                event = next(iterator)
+            finally:
+                scope.connection = None
+                _iteration.reset(token)
+        except StopIteration:
+            _finish_connection(instance)
+            return
+        except BaseException as exc:
+            if _is_connection_closed(exc):
+                _finish_connection(instance)
+            raise
+        yield event
+
+
+async def patched_async_iter(
+    func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> AsyncIterator[Any]:
+    iterator = func(*args, **kwargs)
+    if getattr(instance, "_dd_realtime_state", None) is None:
+        async for event in iterator:
+            yield event
+        return
+    while True:
+        try:
+            scope = _Iteration(instance)
+            token = _iteration.set(scope)
+            try:
+                event = await iterator.__anext__()
+            finally:
+                scope.connection = None
+                _iteration.reset(token)
+        except StopAsyncIteration:
+            _finish_connection(instance)
+            return
+        except BaseException as exc:
+            if _is_connection_closed(exc):
+                _finish_connection(instance)
+            raise
+        yield event
+
+
 def patched_recv(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     # Server events are observed via parse_event; here we only need to catch the connection closing
     # (which raises out of recv) so the session is finalized even when the caller iterates/recvs
-    # without using `with`/`close()`. finish_session is idempotent, so this is safe alongside close.
+    # without using `with`/`close()`. During SDK iteration, a receive error can trigger a
+    # reconnect; that iterator owns the terminal decision instead. Explicit close still wins.
     try:
         return func(*args, **kwargs)
     except BaseException as exc:
-        if _is_connection_closed(exc):
+        scope = _iteration.get()
+        if _is_connection_closed(exc) and (scope is None or scope.connection is not instance):
             state = getattr(instance, "_dd_realtime_state", None)
             if state is not None:
                 state.finish_session()
@@ -174,7 +249,8 @@ async def patched_async_recv(
     try:
         return await func(*args, **kwargs)
     except BaseException as exc:
-        if _is_connection_closed(exc):
+        scope = _iteration.get()
+        if _is_connection_closed(exc) and (scope is None or scope.connection is not instance):
             state = getattr(instance, "_dd_realtime_state", None)
             if state is not None:
                 state.finish_session()
@@ -189,10 +265,12 @@ _REALTIME_WRAPS = (
     ("RealtimeConnectionManager", "enter", patched_enter),
     ("AsyncRealtimeConnectionManager", "__aenter__", patched_async_enter),
     ("AsyncRealtimeConnectionManager", "enter", patched_async_enter),
+    ("RealtimeConnection", "__iter__", patched_iter),
     ("RealtimeConnection", "parse_event", patched_parse_event),
     ("RealtimeConnection", "send", patched_send),
     ("RealtimeConnection", "recv", patched_recv),
     ("RealtimeConnection", "close", patched_close),
+    ("AsyncRealtimeConnection", "__aiter__", patched_async_iter),
     ("AsyncRealtimeConnection", "parse_event", patched_parse_event),
     ("AsyncRealtimeConnection", "send", patched_async_send),
     ("AsyncRealtimeConnection", "recv", patched_async_recv),
