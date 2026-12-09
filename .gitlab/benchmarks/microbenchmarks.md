@@ -191,9 +191,6 @@ change to `benchmarks/Dockerfile`, run that branch's manual `build-ci-images` jo
 The step scripts in `steps/` are not part of the image — the jobs run them from the checkout —
 so changing one needs no rebuild.
 
-The macrobenchmark image (`dd-trace-py-macrobenchmarks`) is still built from the
-`python/macrobenchmarks` branch of `benchmarking-platform`; see `macrobenchmarks.yml`.
-
 ## Testing the CI Docker image locally
 
 Pulling `MICROBENCHMARKS_CI_IMAGE` requires credentials for the `registry.ddbuild.io` registry, so
