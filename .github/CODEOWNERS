@@ -402,6 +402,7 @@ tests/tracer/test_ci_utils.py                      @DataDog/ci-app-libraries
 ddtrace/contrib/internal/aws_lambda                       @DataDog/apm-serverless @DataDog/serverless-aws
 tests/contrib/aws_lambda                                  @DataDog/apm-serverless @DataDog/serverless-aws
 tests/snapshots/tests.contrib.aws_lambda.*                @DataDog/apm-serverless @DataDog/serverless-aws
+tests/snapstart.py                                        @DataDog/apm-serverless @DataDog/serverless-aws
 
 # AWS SDK
 ddtrace/ext/aws.py                                        @DataDog/apm-serverless @DataDog/serverless-aws @DataDog/apm-idm-python
