@@ -20,6 +20,8 @@ logic to handle transient collector outages.
 
 """
 
+from __future__ import annotations
+
 import random
 from ddtrace.internal._unpatched import _threading as threading
 from abc import ABC, abstractmethod
@@ -47,15 +49,27 @@ from urllib.parse import urlparse
 from google.rpc.error_details_pb2 import RetryInfo
 from typing_extensions import deprecated
 
-from ddtrace.internal.opentelemetry.exporters.adapters.grpc import (
-    ChannelCredentials,
-    Compression,
-    RpcError,
-    StatusCode,
-    insecure_channel,
-    secure_channel,
-    ssl_channel_credentials,
-)
+import asyncio
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+import socket
+import ssl
+from tempfile import TemporaryDirectory
+from typing import cast
+from urllib.request import getproxies
+from urllib.request import proxy_bypass
+
+from grpclib.client import Channel as _Channel
+from grpclib.client import UnaryUnaryMethod
+from grpclib.const import Status as StatusCode  # noqa: F401
+from grpclib.exceptions import GRPCError
+from grpclib.exceptions import StreamTerminatedError
+
+from ddtrace.internal import forksafe
+from ddtrace.internal.threads import Lock
+from ddtrace.internal.threads import Thread
+
 from opentelemetry.exporter.otlp.proto.common._internal import (
     _get_resource_data,
 )
@@ -65,20 +79,11 @@ from ddtrace.vendor.otel_exporters.grpc import (
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
 )
-from ddtrace.internal.opentelemetry.exporters.adapters.grpc import (
-    LogsServiceStub,
-)
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
     ExportMetricsServiceRequest,
 )
-from ddtrace.internal.opentelemetry.exporters.adapters.grpc import (
-    MetricsServiceStub,
-)
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
-)
-from ddtrace.internal.opentelemetry.exporters.adapters.grpc import (
-    TraceServiceStub,
 )
 from opentelemetry.proto.common.v1.common_pb2 import (  # noqa: F401
     AnyValue,
@@ -106,6 +111,183 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExportResult
 from opentelemetry.util._importlib_metadata import entry_points
 from opentelemetry.util.re import parse_env_headers
+
+class Compression(Enum):
+    NoCompression = 0
+    Deflate = 1
+    Gzip = 2
+
+
+@dataclass
+class ChannelCredentials:
+    root_certificates: bytes | None = None
+    private_key: bytes | None = None
+    certificate_chain: bytes | None = None
+
+
+def ssl_channel_credentials(
+    root_certificates: bytes | None = None,
+    private_key: bytes | None = None,
+    certificate_chain: bytes | None = None,
+) -> ChannelCredentials:
+    return ChannelCredentials(root_certificates, private_key, certificate_chain)
+
+
+def _ssl_context(credentials: ChannelCredentials) -> ssl.SSLContext:
+    certificate: bytes | str | None = credentials.root_certificates
+    if certificate and isinstance(certificate, bytes) and certificate.startswith(b"-----BEGIN"):
+        certificate = certificate.decode("ascii")
+    context = ssl.create_default_context(cadata=certificate)
+    context.set_alpn_protocols(["h2"])
+    if credentials.private_key or credentials.certificate_chain:
+        if not credentials.private_key or not credentials.certificate_chain:
+            raise ValueError("A client certificate and private key must be supplied together")
+        with TemporaryDirectory(prefix="ddtrace-otlp-tls-") as directory:
+            certificate_path = Path(directory) / "certificate.pem"
+            key_path = Path(directory) / "key.pem"
+            certificate_path.write_bytes(credentials.certificate_chain)
+            key_path.touch(mode=0o600)
+            key_path.write_bytes(credentials.private_key)
+            context.load_cert_chain(certificate_path, key_path)
+    return context
+
+
+class _GRPCClient:
+    """Synchronous grpclib client shared by the vendored exporters."""
+
+    def __init__(
+        self,
+        target: str,
+        response_type: type[Any],
+        credentials: ChannelCredentials | None = None,
+        compression: Compression | None = Compression.NoCompression,
+        options: Any = None,
+    ) -> None:
+        if compression not in (None, Compression.NoCompression):
+            raise NotImplementedError("grpclib does not implement gRPC compression")
+        for key, value in options or ():
+            if key != "grpc.primary_user_agent":
+                raise NotImplementedError(f"Unsupported gRPC channel option: {key}")
+        parsed = urlparse(target if "://" in target else "//" + target)
+        if not parsed.hostname or parsed.path not in ("", "/"):
+            raise ValueError(f"Unsupported gRPC target: {target}")
+        if not proxy_bypass(parsed.netloc) and any(key in getproxies() for key in ("grpc", "http", "https", "all")):
+            raise NotImplementedError("grpclib does not implement gRPC proxies")
+        self._host = parsed.hostname
+        self._port = parsed.port or (443 if credentials else 4317)
+        self._ssl = _ssl_context(credentials) if credentials else None
+        self._response_type = response_type
+        service = next(iter(response_type.DESCRIPTOR.file.services_by_name.values()))
+        self._route = f"/{service.full_name}/Export"
+        self._closed = False
+        self._reset()
+        forksafe.register(self._reset)
+
+    def _reset(self) -> None:
+        self._lock = Lock()
+        self._loop = asyncio.new_event_loop()
+        self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
+        self._channel = _run_sync(self._loop, self._create_channel())
+
+    async def _create_channel(self) -> _Channel:
+        return _Channel(self._host, self._port, ssl=self._ssl, loop=self._loop)
+
+    def export(self, request: Any, timeout: float | None = None, metadata: Any = None) -> Any:
+        with self._lock:
+            if self._is_closed():
+                raise GRPCError(StatusCode.CANCELLED, "Channel is closed")
+            method = UnaryUnaryMethod(self._channel, self._route, type(request), self._response_type)
+            coroutine = method(request, timeout=timeout, metadata=metadata)
+            try:
+                return _run_sync(self._loop, coroutine)
+            except asyncio.TimeoutError as error:
+                raise GRPCError(StatusCode.DEADLINE_EXCEEDED, str(error)) from error
+            except (OSError, StreamTerminatedError) as error:
+                raise GRPCError(StatusCode.UNAVAILABLE, str(error)) from error
+            finally:
+                if self._is_closed():
+                    self._close_transport()
+
+    def _is_closed(self) -> bool:
+        return self._closed
+
+    def close(self, timeout: float = 30.0) -> None:
+        if self._is_closed():
+            return
+        self._closed = True
+        forksafe.unregister(self._reset)
+        if self._lock.acquire(timeout=max(0, timeout)):
+            try:
+                self._close_transport()
+            finally:
+                self._lock.release()
+
+    def _close_transport(self) -> None:
+        if not self._loop.is_closed():
+            self._channel.close()
+            _run_sync(self._loop, asyncio.sleep(0))
+            self._loop.close()
+
+
+async def _getaddrinfo(
+    host: str,
+    port: int,
+    **kwargs: int,
+) -> list[tuple[Any, ...]]:
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[list[tuple[Any, ...]]] = loop.create_future()
+
+    def resolve() -> None:
+        result: list[tuple[Any, ...]] | None = None
+        error: Exception | None = None
+        try:
+            result = cast(list[tuple[Any, ...]], socket.getaddrinfo(host, port, **kwargs))
+        except Exception as exception:
+            error = exception
+        try:
+            loop.call_soon_threadsafe(_complete_resolution, future, result, error)
+        except RuntimeError:
+            pass
+
+    threading.Thread(target=resolve, name="ddtrace-otel-dns", daemon=True).start()
+    return await future
+
+
+def _complete_resolution(
+    future: asyncio.Future[list[tuple[Any, ...]]],
+    result: list[tuple[Any, ...]] | None,
+    error: Exception | None,
+) -> None:
+    if future.done():
+        return
+    if error is not None:
+        future.set_exception(error)
+    else:
+        future.set_result(cast(list[tuple[Any, ...]], result))
+
+
+def _run_sync(loop: asyncio.AbstractEventLoop, coroutine: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return loop.run_until_complete(coroutine)
+    result: list[Any] = []
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            result.append(loop.run_until_complete(coroutine))
+        except BaseException as error:
+            errors.append(error)
+
+    thread = Thread(target=run, name="ddtrace-otlp-grpclib")
+    thread.start()
+    thread.join()
+    if errors:
+        raise errors[0]
+    return result[0]
+
+
 
 _RETRYABLE_ERROR_CODES = frozenset(
     [
@@ -142,9 +324,7 @@ ExportResultT = TypeVar(
     MetricExportResult,
     SpanExportResult,
 )
-ExportStubT = TypeVar(
-    "ExportStubT", TraceServiceStub, MetricsServiceStub, LogsServiceStub
-)
+ExportResponseT = TypeVar("ExportResponseT")
 
 _ENVIRON_TO_COMPRESSION = {
     None: None,
@@ -265,7 +445,7 @@ def _get_credentials(
 
 # pylint: disable=no-member
 class OTLPExporterMixin(
-    ABC, Generic[SDKDataT, ExportServiceRequestT, ExportResultT, ExportStubT]
+    ABC, Generic[SDKDataT, ExportServiceRequestT, ExportResultT, ExportResponseT]
 ):
     """OTLP gRPC exporter mixin.
 
@@ -286,7 +466,7 @@ class OTLPExporterMixin(
 
     def __init__(
         self,
-        stub: ExportStubT,
+        response_type: Type[ExportResponseT],
         result: ExportResultT,
         endpoint: Optional[str] = None,
         insecure: Optional[bool] = None,
@@ -300,7 +480,7 @@ class OTLPExporterMixin(
     ):
         super().__init__()
         self._result = result
-        self._stub = stub
+        self._response_type = response_type
         self._endpoint = endpoint or environ.get(
             OTEL_EXPORTER_OTLP_ENDPOINT, "http://localhost:4317"
         )
@@ -370,30 +550,19 @@ class OTLPExporterMixin(
                 OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE,
             )
 
-        self._initialize_channel_and_stub()
+        self._initialize_client()
 
-    def _initialize_channel_and_stub(self):
-        """
-        Create a new gRPC channel and stub.
-
-        This method is used during initialization and by the reconnection
-        mechanism to reinitialize the channel on transient errors.
-        """
-        if self._insecure:
-            self._channel = insecure_channel(
-                self._endpoint,
-                compression=self._compression,
-                options=self._channel_options,
-            )
-        else:
+    def _initialize_client(self):
+        if not self._insecure:
             assert self._credentials is not None
-            self._channel = secure_channel(
-                self._endpoint,
-                self._credentials,
-                compression=self._compression,
-                options=self._channel_options,
-            )
-        self._client = self._stub(self._channel)  # type: ignore [reportCallIssue]
+        self._channel = _GRPCClient(
+            self._endpoint,
+            self._response_type,
+            credentials=None if self._insecure else self._credentials,
+            compression=self._compression,
+            options=self._channel_options,
+        )
+        self._client = self._channel
 
     @abstractmethod
     def _translate_data(
@@ -418,28 +587,26 @@ class OTLPExporterMixin(
             try:
                 if self._client is None:
                     return self._result.FAILURE
-                self._client.Export(
+                self._client.export(
                     request=self._translate_data(data),
                     metadata=self._headers,
                     timeout=deadline_sec - time(),
                 )
                 return self._result.SUCCESS  # type: ignore [reportReturnType]
-            except RpcError as error:
-                retry_info_bin = dict(error.trailing_metadata()).get(  # type: ignore [reportAttributeAccessIssue]
-                    "google.rpc.retryinfo-bin"  # type: ignore [reportArgumentType]
+            except GRPCError as error:
+                retry_info = next(
+                    (detail for detail in error.details or () if isinstance(detail, RetryInfo)),
+                    None,
                 )
-                # multiplying by a random number between .8 and 1.2 introduces a +/20% jitter to each backoff.
                 backoff_seconds = 2**retry_num * random.uniform(0.8, 1.2)
-                if retry_info_bin is not None:
-                    retry_info = RetryInfo()
-                    retry_info.ParseFromString(retry_info_bin)
+                if retry_info is not None:
                     backoff_seconds = (
                         retry_info.retry_delay.seconds
                         + retry_info.retry_delay.nanos / 1.0e9
                     )
 
                 # For UNAVAILABLE errors, reinitialize the channel to force reconnection
-                if error.code() == StatusCode.UNAVAILABLE and retry_num == 0:  # type: ignore
+                if error.status == StatusCode.UNAVAILABLE and retry_num == 0:  # type: ignore
                     logger.debug(
                         "Reinitializing gRPC channel for %s exporter due to UNAVAILABLE error",
                         self._exporting,
@@ -455,10 +622,10 @@ class OTLPExporterMixin(
                             str(e),
                         )
                     # Enable channel reconnection for subsequent calls
-                    self._initialize_channel_and_stub()
+                    self._initialize_client()
 
                 if (
-                    error.code() not in _RETRYABLE_ERROR_CODES  # type: ignore [reportAttributeAccessIssue]
+                    error.status not in _RETRYABLE_ERROR_CODES  # type: ignore [reportAttributeAccessIssue]
                     or retry_num + 1 == _MAX_RETRYS
                     or backoff_seconds > (deadline_sec - time())
                     or self._shutdown
@@ -467,13 +634,13 @@ class OTLPExporterMixin(
                         "Failed to export %s to %s, error code: %s",
                         self._exporting,
                         self._endpoint,
-                        error.code(),  # type: ignore [reportAttributeAccessIssue]
-                        exc_info=error.code() == StatusCode.UNKNOWN,  # type: ignore [reportAttributeAccessIssue]
+                        error.status,  # type: ignore [reportAttributeAccessIssue]
+                        exc_info=error.status == StatusCode.UNKNOWN,  # type: ignore [reportAttributeAccessIssue]
                     )
                     return self._result.FAILURE  # type: ignore [reportReturnType]
                 logger.warning(
                     "Transient error %s encountered while exporting %s to %s, retrying in %.2fs.",
-                    error.code(),  # type: ignore [reportAttributeAccessIssue]
+                    error.status,  # type: ignore [reportAttributeAccessIssue]
                     self._exporting,
                     self._endpoint,
                     backoff_seconds,

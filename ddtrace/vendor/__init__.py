@@ -75,6 +75,24 @@ Notes:
   - Didn't copy: cli.py, __main__.py. Rewrote "from jsonpath.x" imports as relative.
 
 
+otel_exporters
+--------------
+
+Source: https://github.com/open-telemetry/opentelemetry-python/tree/760e0248edbd01ae817941c1dfa61c07241b0727/exporter
+Version: 1.41.1
+License: Apache License 2.0 (see otel_exporters/LICENSE)
+
+Notes:
+  - Only HTTP/gRPC metrics and logs exporters are vendored; SDK and proto-common
+    encoders remain external dependencies.
+  - HTTP uses ddtrace's HTTPClient with stdlib SSL for custom certificates. gRPC
+    uses grpclib with synchronous, fork-safe lifecycle handling.
+  - Transport changes live in HTTP _common and grpc/exporter.py. Upstream owns
+    encoding, batching, compression, and retry policy; keep upgrades close to it.
+  - Exporter selection and Datadog telemetry stay outside the vendored package.
+    Do not introduce mandatory requests or grpcio dependencies.
+
+
 xmltodict
 ---------
 

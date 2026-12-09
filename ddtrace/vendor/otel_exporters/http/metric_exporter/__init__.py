@@ -29,8 +29,6 @@ from typing import (  # noqa: F401
     Optional,
 )
 
-from ddtrace.internal.opentelemetry.exporters.adapters import http as requests
-from ddtrace.internal.opentelemetry.exporters.adapters.http import TransportError as ConnectionError
 from typing_extensions import deprecated
 
 from opentelemetry.exporter.otlp.proto.common._internal import (
@@ -47,6 +45,9 @@ from ddtrace.vendor.otel_exporters.http import (
     Compression,
 )
 from ddtrace.vendor.otel_exporters.http._common import (
+    HTTPTransport,
+    RequestException,
+    TransportError as ConnectionError,
     _is_retryable,
     _load_session_from_envvar,
 )
@@ -117,7 +118,7 @@ class OTLPMetricExporter(MetricExporter, OTLPMetricExporterMixin):
         headers: dict[str, str] | None = None,
         timeout: float | None = None,
         compression: Compression | None = None,
-        session: requests.Session | None = None,
+        session: HTTPTransport | None = None,
         preferred_temporality: dict[type, AggregationTemporality]
         | None = None,
         preferred_aggregation: dict[type, Aggregation] | None = None,
@@ -133,7 +134,7 @@ class OTLPMetricExporter(MetricExporter, OTLPMetricExporterMixin):
             headers: Headers to be sent with HTTP requests at export
             timeout: Timeout in seconds for export
             compression: Compression to use; one of none, gzip, deflate
-            session: Requests session to use at export
+            session: HTTP transport to use at export
             preferred_temporality: Map of preferred temporality for each metric type.
                 See `opentelemetry.sdk.metrics.export.MetricReader` for more details on what
                 preferred temporality is.
@@ -187,7 +188,7 @@ class OTLPMetricExporter(MetricExporter, OTLPMetricExporterMixin):
             or _load_session_from_envvar(
                 _OTEL_PYTHON_EXPORTER_OTLP_HTTP_METRICS_CREDENTIAL_PROVIDER
             )
-            or requests.Session()
+            or HTTPTransport()
         )
         self._session.headers.update(self._headers)
         self._session.headers.update(_OTLP_HTTP_HEADERS)
@@ -263,7 +264,7 @@ class OTLPMetricExporter(MetricExporter, OTLPMetricExporterMixin):
                 resp = self._export(serialized_data, deadline_sec - time())
                 if resp.ok:
                     return MetricExportResult.SUCCESS
-            except requests.exceptions.RequestException as error:
+            except RequestException as error:
                 reason = error
                 retryable = isinstance(error, ConnectionError)
                 status_code = None

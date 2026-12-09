@@ -19,7 +19,6 @@ from os import environ
 from typing import Iterable, List, Tuple, Union
 from typing import Sequence as TypingSequence
 
-from ddtrace.internal.opentelemetry.exporters.adapters.grpc import ChannelCredentials, Compression
 from opentelemetry.exporter.otlp.proto.common._internal.metrics_encoder import (
     OTLPMetricExporterMixin,
 )
@@ -27,6 +26,8 @@ from opentelemetry.exporter.otlp.proto.common.metrics_encoder import (
     encode_metrics,
 )
 from ddtrace.vendor.otel_exporters.grpc.exporter import (  # noqa: F401
+    ChannelCredentials,
+    Compression,
     OTLPExporterMixin,
     _get_credentials,
     environ_to_compression,
@@ -34,9 +35,7 @@ from ddtrace.vendor.otel_exporters.grpc.exporter import (  # noqa: F401
 )
 from opentelemetry.proto.collector.metrics.v1.metrics_service_pb2 import (
     ExportMetricsServiceRequest,
-)
-from ddtrace.internal.opentelemetry.exporters.adapters.grpc import (
-    MetricsServiceStub,
+    ExportMetricsServiceResponse,
 )
 from opentelemetry.proto.common.v1.common_pb2 import (  # noqa: F401
     InstrumentationScope,
@@ -82,7 +81,7 @@ class OTLPMetricExporter(
         MetricsData,
         ExportMetricsServiceRequest,
         MetricExportResult,
-        MetricsServiceStub,
+        ExportMetricsServiceResponse,
     ],
     OTLPMetricExporterMixin,
 ):
@@ -143,7 +142,7 @@ class OTLPMetricExporter(
 
         OTLPExporterMixin.__init__(
             self,
-            stub=MetricsServiceStub,
+            response_type=ExportMetricsServiceResponse,
             result=MetricExportResult,
             endpoint=endpoint
             or environ.get(OTEL_EXPORTER_OTLP_METRICS_ENDPOINT),
