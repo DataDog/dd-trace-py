@@ -1,20 +1,29 @@
+import asyncio
 from collections.abc import AsyncGenerator
 from collections.abc import Generator
+from contextlib import contextmanager
 import os
 from unittest import mock
 
 import asyncpg
 import pytest
 
+from ddtrace import config
+from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.asyncpg.patch import _PROTOCOL_METHODS
 from ddtrace.contrib.internal.asyncpg.patch import patch
 from ddtrace.contrib.internal.asyncpg.patch import unpatch
 from ddtrace.contrib.internal.trace_utils import iswrapped
+from ddtrace.ext import db
+from ddtrace.internal import core
+from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.internal.wrapping import get_wrapped as _dd_get_wrapped
 from ddtrace.trace import tracer
 from tests.contrib.asyncio.utils import AsyncioTestCase
 from tests.contrib.config import POSTGRES_CONFIG
+from tests.utils import assert_is_not_measured
+from tests.utils import override_dbm_config
 
 
 @pytest.fixture(autouse=True)
@@ -371,12 +380,16 @@ def test_patch_unpatch_asyncpg():
     assert iswrapped(asyncpg.protocol.Protocol.bind_execute)
     assert iswrapped(asyncpg.protocol.Protocol.query)
     assert iswrapped(asyncpg.protocol.Protocol.bind_execute_many)
+    assert iswrapped(asyncpg.protocol.Protocol.bind)
+    assert iswrapped(asyncpg.connection.Connection.reset)
     unpatch()
     assert not iswrapped(asyncpg.connect)
     assert not iswrapped(asyncpg.protocol.Protocol.execute)
     assert not iswrapped(asyncpg.protocol.Protocol.bind_execute)
     assert not iswrapped(asyncpg.protocol.Protocol.query)
     assert not iswrapped(asyncpg.protocol.Protocol.bind_execute_many)
+    assert not iswrapped(asyncpg.protocol.Protocol.bind)
+    assert not iswrapped(asyncpg.connection.Connection.reset)
 
 
 def test_unpatch_removes_method_shadow():
@@ -577,3 +590,273 @@ class AsyncPgTestCase(AsyncioTestCase):
             assert patched.call_args_list[0][0][4] == dbm_comment + create_table_query, (
                 f"Expected: {dbm_comment + create_table_query},\nActual: {patched.call_args_list[0][0][4]}"
             )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom_class", [False, True])
+async def test_native_connection_identity(custom_class, test_spans):
+    class CustomConnection(asyncpg.Connection):
+        pass
+
+    connection_class = CustomConnection if custom_class else asyncpg.Connection
+    conn = await asyncpg.connect(
+        host=POSTGRES_CONFIG["host"],
+        port=POSTGRES_CONFIG["port"],
+        user=POSTGRES_CONFIG["user"],
+        password=POSTGRES_CONFIG["password"],
+        database=POSTGRES_CONFIG["dbname"],
+        **({"connection_class": connection_class} if custom_class else {}),
+    )
+    try:
+        assert type(conn) is connection_class
+        assert await conn.fetchval("SELECT 1") == 1
+    finally:
+        await conn.close()
+    assert [span.name for span in test_spans.get_spans()] == ["postgres.connect", "postgres.query"]
+
+
+@pytest.mark.asyncio
+async def test_connection_metadata_isolation(test_spans):
+    connections = []
+    try:
+        for database in (POSTGRES_CONFIG["dbname"], "template1"):
+            connections.append(
+                await asyncpg.connect(
+                    host=POSTGRES_CONFIG["host"],
+                    port=POSTGRES_CONFIG["port"],
+                    user=POSTGRES_CONFIG["user"],
+                    password=POSTGRES_CONFIG["password"],
+                    database=database,
+                )
+            )
+        test_spans.reset()
+        for conn in (connections[0], connections[1], connections[0]):
+            await conn.fetchval("SELECT current_database()")
+        assert [span.get_tag(db.NAME) for span in test_spans.get_spans()] == [
+            POSTGRES_CONFIG["dbname"],
+            "template1",
+            POSTGRES_CONFIG["dbname"],
+        ]
+    finally:
+        for conn in connections:
+            await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_connection_created_with_tracing_disabled(tracer, test_spans):
+    with mock.patch.object(tracer, "enabled", False):
+        conn = await asyncpg.connect(
+            host=POSTGRES_CONFIG["host"],
+            port=POSTGRES_CONFIG["port"],
+            user=POSTGRES_CONFIG["user"],
+            password=POSTGRES_CONFIG["password"],
+            database=POSTGRES_CONFIG["dbname"],
+        )
+        assert type(conn) is asyncpg.Connection
+        assert await conn.fetchval("SELECT 1") == 1
+    assert test_spans.get_spans() == []
+    try:
+        assert await conn.fetchval("SELECT 2") == 2
+    finally:
+        await conn.close()
+    spans = test_spans.get_spans()
+    assert len(spans) == 1
+    assert spans[0].get_tag(db.NAME) == POSTGRES_CONFIG["dbname"]
+
+
+@pytest.mark.asyncio
+async def test_pool_custom_connection_class(test_spans):
+    class CustomConnection(asyncpg.Connection):
+        pass
+
+    async with asyncpg.create_pool(
+        host=POSTGRES_CONFIG["host"],
+        port=POSTGRES_CONFIG["port"],
+        user=POSTGRES_CONFIG["user"],
+        password=POSTGRES_CONFIG["password"],
+        database=POSTGRES_CONFIG["dbname"],
+        connection_class=CustomConnection,
+        min_size=1,
+        max_size=1,
+    ) as pool:
+        async with pool.acquire() as conn:
+            assert type(conn._con) is CustomConnection
+            assert await conn.fetchval("SELECT 1") == 1
+    queries = [span for span in test_spans.get_spans() if span.resource == "SELECT 1"]
+    assert len(queries) == 1
+    assert queries[0].name == "postgres.query"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom_connection_class", [False, True])
+async def test_connect_captures_metadata_before_finishing(tracer, test_spans, custom_connection_class):
+    kwargs = {"connection_class": asyncpg.Connection} if custom_connection_class else {}
+    with tracer.trace("parent") as parent:
+        conn = await asyncpg.connect(
+            host=POSTGRES_CONFIG["host"],
+            port=POSTGRES_CONFIG["port"],
+            user=POSTGRES_CONFIG["user"],
+            password=POSTGRES_CONFIG["password"],
+            database=POSTGRES_CONFIG["dbname"],
+            **kwargs,
+        )
+        try:
+            assert tracer.current_span() is parent
+        finally:
+            await conn.close()
+
+    assert len(test_spans.spans) == 2
+    span = test_spans.spans[1]
+    assert span.name == "postgres.connect"
+    assert span.finished
+    assert span.parent_id == parent.span_id
+    assert span.span_type == "sql"
+    assert span.get_tag("component") == "asyncpg"
+    assert span.get_tag("db.system") == "postgresql"
+    assert span.get_tag("db.name") == POSTGRES_CONFIG["dbname"]
+    assert span.get_tag("db.user") == POSTGRES_CONFIG["user"]
+    assert span.get_tag("out.host") == POSTGRES_CONFIG["host"]
+    assert span.get_tag("server.address") == POSTGRES_CONFIG["host"]
+    assert span.get_metric("network.destination.port") == POSTGRES_CONFIG["port"]
+    assert_is_not_measured(span)
+
+
+@pytest.mark.asyncio
+async def test_dbm_skips_prepared_executemany_and_preserves_query_resource(tracer, test_spans, patched_conn):
+    query = "SELECT $1::int"
+    statement = await patched_conn.prepare(query)
+    test_spans.reset()
+    propagator = config.asyncpg._dbm_propagator
+    with override_dbm_config({"propagation_mode": "full"}):
+        with mock.patch.object(propagator, "inject", wraps=propagator.inject) as inject:
+            assert await statement.executemany([(1,), (2,)]) is None
+            inject.assert_not_called()
+            assert await patched_conn.execute("SELECT 1") == "SELECT 1"
+            inject.assert_called_once()
+
+    spans = test_spans.spans
+    assert len(spans) == 2
+    prepared_span, query_span = spans
+    assert prepared_span.resource == query
+    assert prepared_span.get_tag("_dd.dbm_trace_injected") is None
+    assert query_span.resource == "SELECT 1"
+    assert query_span.get_tag("_dd.dbm_trace_injected") == "true"
+    assert all(span.finished and span.error == 0 for span in spans)
+
+
+@contextmanager
+def _query_event_listener(*, block: bool = False) -> Generator[list[DbQueryEvent], None, None]:
+    events: list[DbQueryEvent] = []
+
+    def listener(event: DbQueryEvent) -> None:
+        events.append(event)
+        if block:
+            raise BlockingException
+
+    core.on(DbQueryEvent.event_name, listener)
+    try:
+        yield events
+    finally:
+        core.reset_listeners(DbQueryEvent.event_name, listener)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query,invoke",
+    [
+        ("INSERT INTO rasp_block_test VALUES ('a')", lambda conn, q: conn.execute(q)),
+        ("INSERT INTO rasp_block_test VALUES ($1)", lambda conn, q: conn.fetchval(q, "b")),
+        ("INSERT INTO rasp_block_test VALUES ($1)", lambda conn, q: conn.executemany(q, [("c",), ("d",)])),
+    ],
+    ids=["query", "bind_execute", "bind_execute_many"],
+)
+async def test_query_event_blocks_before_execution(test_spans, patched_conn, query, invoke):
+    await patched_conn.execute("CREATE TEMP TABLE rasp_block_test (val text)")
+    test_spans.reset()
+
+    with _query_event_listener(block=True) as events:
+        with pytest.raises(BlockingException):
+            await invoke(patched_conn, query)
+
+    assert events == [DbQueryEvent(query=query, db_system="postgresql")]
+    assert [s for s in test_spans.get_spans() if s.resource == query] == []
+    # Blocking before protocol execution must not have inserted any rows or corrupted the connection.
+    assert await patched_conn.fetchval("SELECT COUNT(*) FROM rasp_block_test") == 0
+
+
+@pytest.mark.asyncio
+async def test_cursor_query_event_blocks_before_execution(test_spans, patched_conn):
+    cursor_query = "SELECT 1"
+    # CursorIterator opens via Protocol.bind_execute.
+    async with patched_conn.transaction():
+        with _query_event_listener(block=True) as events:
+            with pytest.raises(BlockingException):
+                async for _ in patched_conn.cursor(cursor_query):
+                    pass
+    assert events == [DbQueryEvent(query=cursor_query, db_system="postgresql")]
+
+    # Manual Cursor opens via Protocol.bind (blocked before portal creation).
+    async with patched_conn.transaction():
+        with _query_event_listener(block=True) as events:
+            with pytest.raises(BlockingException):
+                await patched_conn.cursor(cursor_query)
+    assert events == [DbQueryEvent(query=cursor_query, db_system="postgresql")]
+    assert [s for s in test_spans.get_spans() if s.resource == cursor_query] == []
+
+
+@pytest.mark.asyncio
+async def test_cursor_emits_single_query_event_across_batches(patched_conn):
+    cursor_query = "SELECT generate_series(1, 3)"
+
+    async with patched_conn.transaction():
+        with _query_event_listener() as events:
+            rows = [row[0] async for row in patched_conn.cursor(cursor_query, prefetch=1)]
+    assert rows == [1, 2, 3]
+    assert events == [DbQueryEvent(query=cursor_query, db_system="postgresql")]
+
+    async with patched_conn.transaction():
+        with _query_event_listener() as events:
+            cur = await patched_conn.cursor(cursor_query)
+            first = await cur.fetchrow()
+            rest = await cur.fetch(2)
+    assert first is not None and first[0] == 1
+    assert [row[0] for row in rest] == [2, 3]
+    assert events == [DbQueryEvent(query=cursor_query, db_system="postgresql")]
+
+
+@pytest.mark.asyncio
+async def test_query_event_emitted_when_tracing_disabled(tracer, test_spans, patched_conn):
+    test_spans.reset()
+    with _query_event_listener() as events:
+        with mock.patch.object(tracer, "enabled", False):
+            assert await patched_conn.fetchval("SELECT 1") == 1
+
+    assert events == [DbQueryEvent(query="SELECT 1", db_system="postgresql")]
+    assert test_spans.get_spans() == []
+
+
+@pytest.mark.asyncio
+async def test_pool_connection_released_after_query_block():
+    pool = await asyncpg.create_pool(
+        host=POSTGRES_CONFIG["host"],
+        port=POSTGRES_CONFIG["port"],
+        user=POSTGRES_CONFIG["user"],
+        password=POSTGRES_CONFIG["password"],
+        database=POSTGRES_CONFIG["dbname"],
+        min_size=1,
+        max_size=1,
+    )
+    try:
+        # The listener stays active across the release: the pool reset query must not be dispatched.
+        with _query_event_listener(block=True) as events:
+            with pytest.raises(BlockingException):
+                async with pool.acquire() as conn:
+                    await conn.fetchval("SELECT 1")
+        assert events == [DbQueryEvent(query="SELECT 1", db_system="postgresql")]
+
+        # A leaked pool slot would make this acquire time out.
+        conn = await asyncio.wait_for(pool.acquire(), timeout=5)
+        assert await conn.fetchval("SELECT 42") == 42
+        await pool.release(conn)
+    finally:
+        pool.terminate()

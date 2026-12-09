@@ -261,7 +261,7 @@ def test_wrap_raises_not_implemented_on_future_py(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(NotImplementedError, match="not supported yet"):
         wrapping.wrap(f, wrapper)
     with pytest.raises(NotImplementedError, match="not supported yet"):
-        wrapping.wrap_bytecode(wrapper, f)
+        wrapping.wrap_bytecode(wrapping._LinkRef(wrapping._WrappingLink(wrapper, f)), f, f.__code__)
 
 
 @pytest.mark.skipif(not _WRAP_ON_315, reason="lazy module wrap on 3.15")

@@ -6,6 +6,7 @@ import ray
 from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
+from ddtrace._trace._registration import RAY_SUBSCRIBERS
 from ddtrace.contrib._events.ray import RayJobEvent
 from ddtrace.contrib.internal.ray.core.actor import inject_tracing_into_actor_class
 from ddtrace.contrib.internal.ray.core.actor import traced_actor_method_submission
@@ -90,7 +91,7 @@ config._add(
 
 
 def _supported_versions() -> dict[str, str]:
-    return {"ray": ">=2.46.0"}
+    return {"ray": ">=2.48.0"}
 
 
 def get_version() -> str:
@@ -271,3 +272,10 @@ def unpatch():
         unpatch_ray_serve(ray.serve)
 
     ray._datadog_patch = False
+
+
+# Ray's subscribers import SDK helpers, so they activate with the integration
+# module itself instead of during tracing startup or manual initialization.
+# Registration is idempotent by listener name, and tracing startup keeps its
+# own fallback for patches that are already in sys.modules.
+RAY_SUBSCRIBERS.register()
