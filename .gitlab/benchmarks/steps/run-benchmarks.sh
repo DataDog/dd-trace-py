@@ -30,6 +30,7 @@ fi
 # CPU 24 is skipped because it is noisier than the other cores, and CPU 25 is skipped so the
 # candidate and baseline each get the same number of CPUs.
 CPU_AFFINITY=26-35 "$SCRIPT_DIR/run-candidate.sh" &
+candidate_pid=$!
 
 # Run baseline benchmarks
 export BASELINE_WHL="${CI_PROJECT_DIR}/${BASELINE_WHL}"
@@ -40,13 +41,22 @@ if [ -f "$BASELINE_WHL" ]; then
   # cores 24-47 are for benchmarks and are on separate CPU socket 1.
   # CPUs 36-37 are skipped to match the candidate's CPU count.
   CPU_AFFINITY=38-47 "$SCRIPT_DIR/run-baseline.sh" &
+  baseline_pid=$!
 
 else
   echo "Baseline wheel not found: $BASELINE_WHL"
 fi
 
-# Wait for all tasks to finish
-pids=$(jobs -p)
-echo "Waiting for all tasks to finish: $pids"
-wait $pids
+# Wait for each run and report which one failed. Waiting on the pid list
+# (`wait $pids`) only returns the last pid's status, so a candidate failure
+# is silently swallowed when the baseline succeeds and the job later dies
+# with an unrelated jq error on the missing results files.
+status=0
+wait "$candidate_pid" || { echo "Candidate benchmark run failed"; status=1; }
+if [ -n "${baseline_pid:-}" ]; then
+  wait "$baseline_pid" || { echo "Baseline benchmark run failed"; status=1; }
+fi
+if [ "$status" -ne 0 ]; then
+  exit 1
+fi
 echo "All tasks finished"
