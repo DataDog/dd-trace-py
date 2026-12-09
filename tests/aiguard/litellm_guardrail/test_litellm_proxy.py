@@ -1158,6 +1158,20 @@ async def test_sdk_guardrails_answer_hidden_by_an_earlier_guardrail_is_checked(
     assert not is_aiguard_context_active()
 
 
+async def test_sdk_guardrails_positional_messages_are_checked_by_the_integration(
+    sdk_guardrail, openai_stub, evaluations, monkeypatch
+):
+    """The guardrail pre-call hook gets only the keyword arguments, so the integration checks positional messages."""
+    monkeypatch.setattr(_sdk_guardrail_instance(), "event_hook", ["pre_call"])
+    kwargs = {key: value for key, value in SDK_ARGS.items() if key != "model"}
+
+    assert await litellm.acompletion(SDK_ARGS["model"], MESSAGES, **kwargs)
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert sdk_guardrail == []
+    assert not is_aiguard_context_active()
+
+
 async def test_sdk_guardrails_cached_chat_answer_under_another_claim_is_not_checked_again(
     sdk_guardrail, openai_stub, evaluations, litellm_cache
 ):

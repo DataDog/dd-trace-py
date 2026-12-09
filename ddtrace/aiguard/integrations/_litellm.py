@@ -198,8 +198,8 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
         if not _can_claim(kwargs):
             return
         pre, post = _requested_guardrails(event.operation, kwargs)
-        # The guardrail pre-call hook checks only chat prompts.
-        prompt_checked = pre is not None and event.operation == "acompletion"
+        # The guardrail pre-call hook checks only chat prompts, and it gets only the keyword arguments.
+        prompt_checked = pre is not None and event.operation == "acompletion" and "messages" in kwargs
         answer_checked = post is not None and _answer_reaches(post)
         # The guardrails check with their own settings what they cover; this subscriber checks the rest with the
         # settings of the guardrail of the same direction, or else of the other one.
