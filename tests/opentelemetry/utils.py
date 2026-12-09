@@ -15,7 +15,7 @@ EPHEMERAL_PORT_START = 32768
 
 def worker_port(base):
     """
-    Return ``base`` shifted by the pytest-xdist worker number, so that concurrent workers never bind the same port.
+    Return base shifted by the pytest-xdist worker number, so that concurrent workers never bind the same port.
 
     The shift is 100 * (worker number + 1), so that even the first worker stays off the base ports, where the test
     agent service listens for OTLP (4317 and 4318). There is no shift without xdist. A base of 0 (any free port) and
