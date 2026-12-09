@@ -280,7 +280,7 @@ def collect_all_suite_venv_info(suite_configs: dict[str, dict]) -> dict[str, Sui
 
 
 def calculate_parallelism_from_venvs(
-    venv_count: int, venvs_per_job: t.Optional[int] = None, max_parallelism: int = 25
+    venv_count: int, venvs_per_job: t.Optional[int] = None, max_parallelism: int = 30
 ) -> int:
     """Calculate parallelism given a venv count and venvs_per_job packing density."""
     import math
