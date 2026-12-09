@@ -81,6 +81,9 @@ class WSGIRequestEvent(WebFrameworkRequestEvent):
 
     # Request start and the start_response hooks tag WSGI requests and responses.
     tag_http_meta_on_end = False
+    # The service is resolved at request start. Span modifiers and applications may replace
+    # it before the response finishes streaming, so completion does not resolve it again.
+    resolve_service_on_end: ClassVar[bool] = False
 
 
 @dataclass

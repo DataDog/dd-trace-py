@@ -11,7 +11,6 @@ from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace._trace.span import Span
 from ddtrace._trace.subscribers._base import TracingSubscriber
-from ddtrace._trace.subscribers._base import _finish_span
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace._trace.web_framework import WSGIRequestEvent
 from ddtrace._trace.web_framework import WSGIResponseEvent
@@ -127,16 +126,6 @@ class WSGIRequestSubscriber(WebFrameworkRequestSubscriber):
     """Trace a WSGI request whose context ends when its response iterable completes."""
 
     event_names = (WSGIRequestEvent.event_name,)
-
-    @classmethod
-    def _finish_span(
-        cls,
-        ctx: core.ExecutionContext[WebFrameworkRequestEvent],
-        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
-    ) -> None:
-        # The service is resolved at entry. Span modifiers and applications may replace it
-        # before the response finishes streaming, so do not resolve it again here.
-        _finish_span(ctx, exc_info, resolve_service=False)
 
 
 class WSGIResponseSubscriber(ContextSubscriber[WSGIResponseEvent]):
