@@ -69,11 +69,14 @@ def _log_dropped_struct_tag(key: str, exc: Exception) -> None:
 def _pack_struct_tags(live: dict[str, dict[str, Any]], packed: dict[str, bytes]) -> dict[str, bytes]:
     """Add the msgpack encoding of every live struct tag to ``packed`` and return it.
 
-    A value that cannot be encoded is left out with a single warning, so the rest of the span
+    A tag that cannot be encoded is left out with a single warning, so the rest of the span
     still ships and the writer never sees an exception.
     """
     for key, value in list(live.items()):
         try:
+            # Both encoders write the key as a msgpack str, and both fail the whole trace on a key
+            # that is not a str or holds a lone surrogate, so check it here with the value.
+            key.encode("utf-8")
             packed[key] = packb(value)
         except Exception as e:
             _log_dropped_struct_tag(key, e)

@@ -361,6 +361,23 @@ def test_encode_meta_struct_drops_a_tag_that_fails_to_encode(monkeypatch):
     assert "user secret" not in message
 
 
+def test_encode_meta_struct_drops_a_tag_whose_key_is_not_valid_utf8(monkeypatch):
+    monkeypatch.setattr(span_module, "_struct_tag_drop_logged", False)
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    span = Span(name="op", trace_id=1)
+    span._set_struct_tag("bad\ud800key", {"v": 1})
+    span._set_struct_tag("good", {"v": 2})
+    span.set_tag("kept", "yes")
+    span.finish()
+
+    encoder.put([span])
+    [(payload, _)] = encoder.encode()
+
+    [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert wire_span["meta_struct"].keys() == {"good"}
+    assert wire_span["meta"]["kept"] == "yes"
+
+
 def decode(obj, reconstruct=True):
     unpacked = msgpack.unpackb(obj, raw=True, strict_map_key=False)
 

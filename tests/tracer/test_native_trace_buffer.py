@@ -1967,6 +1967,29 @@ def test_meta_struct_not_encoded_is_not_sent():
     assert wire_span["meta"]["kept"] == "yes"
 
 
+def test_meta_struct_drops_a_tag_whose_key_is_not_valid_utf8(monkeypatch):
+    # The native span stores keys as Rust strings, which a lone surrogate cannot be. Only that tag
+    # is dropped, not the write.
+    from ddtrace._trace import span as span_module
+
+    monkeypatch.setattr(span_module, "_struct_tag_drop_logged", False)
+    span = Span(name="op", trace_id=1, span_id=1)
+    span._set_struct_tag("bad\ud800key", {"v": 1})
+    span._set_struct_tag("good", {"v": 2})
+    span.set_tag("kept", "yes")
+    span.finish()
+
+    with capture_server() as handler:
+        with buffer_writer(handler.port, api_version="v0.4") as writer:
+            writer.write([span])
+            writer.flush_queue()
+            body = _wait_for_payload(handler)
+
+    [[wire_span]] = msgpack.unpackb(body, raw=False, strict_map_key=False)
+    assert wire_span["meta_struct"].keys() == {"good"}
+    assert wire_span["meta"]["kept"] == "yes"
+
+
 def test_a_buffer_writer_stopped_before_building_its_buffer_never_builds_it():
     """A writer built in a child fork hook defers its buffer, which must not be built once the writer stops."""
     with mock.patch("ddtrace.internal.forksafe.in_child_hook", return_value=True):
