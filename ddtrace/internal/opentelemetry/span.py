@@ -6,6 +6,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Protocol
+from typing import cast
 
 from opentelemetry.trace import Span as OtelSpan
 from opentelemetry.trace import SpanContext
@@ -36,8 +37,6 @@ if TYPE_CHECKING:
     from opentelemetry.util.types import Attributes  # noqa:F401
     from opentelemetry.util.types import AttributeValue  # noqa:F401
 
-    from ddtrace.internal.compat import NumericType  # noqa:F401
-
 
 log = get_logger(__name__)
 
@@ -51,6 +50,8 @@ class _DDSpanProtocol(Protocol):
 
     name: str
     resource: str
+    service: Optional[str]
+    span_type: Optional[str]
     error: int
     start_ns: int
 
@@ -88,34 +89,6 @@ class _DDSpanProtocol(Protocol):
     def _add_event(self, name: str, attributes: Optional[Any] = None, time_unix_nano: Optional[int] = None) -> None: ...
 
 
-def _ddmap(span: _DDSpanProtocol, attribute: str, value: Union[str, bytes, NumericType]) -> _DDSpanProtocol:
-    if attribute.startswith("meta") or attribute.startswith("metrics"):
-        meta_key = attribute.split("'")[1] if len(attribute.split("'")) == 3 else None
-        if meta_key:
-            if meta_key == "http.status_code":
-                if isinstance(value, (int, float)):
-                    value = str(value)
-
-            if isinstance(value, (str, bytes)):
-                span.set_tag(meta_key, ensure_text(value))
-            # DEV: Check bool before int/float since bool subclasses from int
-            elif isinstance(value, bool):
-                span.set_tag(meta_key, str(value))
-            elif isinstance(value, (int, float)):
-                span._set_attribute(meta_key, value)
-    else:
-        setattr(span, attribute, value)
-    return span
-
-
-_OTelDatadogMapping = {
-    "service.name": "service",
-    "resource.name": "resource",
-    "span.type": "span_type",
-    "http.response.status_code": "meta['http.status_code']",
-}
-
-
 class Span(OtelSpan):
     """Initializes an OpenTelemetry compatible shim for a Datadog span
 
@@ -137,32 +110,39 @@ class Span(OtelSpan):
     @staticmethod
     def _normalize_attributes(
         attributes: Mapping[str, AttributeValue],
-    ) -> tuple[dict[str, AttributeValue], dict[str, AttributeValue]]:
-        """Return Datadog tags and span options without changing the input mapping."""
-        tags: dict[str, AttributeValue] = {}
-        span_kwargs: dict[str, AttributeValue] = {}
+    ) -> tuple[dict[str, AttributeValue], Optional[str], Optional[str]]:
+        """Return Datadog tags, resource, and service without changing the input mapping."""
+        dd_tags: dict[str, AttributeValue] = {}
+        resource = service = None
         for key, value in attributes.items():
             if not config._otel_trace_semantics_enabled:
-                mapped = _OTelDatadogMapping.get(key)
-                # service.name already updates the service through Datadog tag handling.
-                if mapped in ("resource", "span_type"):
-                    span_kwargs[mapped] = value
+                if key == "resource.name":
+                    resource = cast(str, value)
                     continue
-                if mapped == "meta['http.status_code']":
+                if key == "service.name":
+                    service = cast(str, value)
+                    continue
+                if key == "span.type":
+                    dd_tags[key] = value
+                    continue
+                if key == "http.response.status_code":
                     if not isinstance(value, (str, bytes, int, float)):
                         continue
                     key = "http.status_code"
             if is_sequence(value):
-                tags.update(flatten_key_value(key, value))
+                for flattened_key, flattened_value in flatten_key_value(key, value).items():
+                    dd_tags[flattened_key] = (
+                        str(flattened_value) if isinstance(flattened_value, (bool, bytes)) else flattened_value
+                    )
             elif key == "http.status_code" and isinstance(value, (int, float)):
-                tags[key] = str(value)
+                dd_tags[key] = str(value)
             elif isinstance(value, (str, bytes)):
-                tags[key] = ensure_text(value)
+                dd_tags[key] = ensure_text(value)
             elif isinstance(value, bool):
-                tags[key] = int(value)
+                dd_tags[key] = int(value)
             else:
-                tags[key] = value
-        return tags, span_kwargs
+                dd_tags[key] = value
+        return dd_tags, resource, service
 
     @property
     def _record_exception(self) -> bool:
@@ -231,28 +211,19 @@ class Span(OtelSpan):
         if not self.is_recording():
             return
 
-        # Override reserved OTel span attributes unless OTel trace semantics is enabled
-        if not config._otel_trace_semantics_enabled:
-            ddattribute = _OTelDatadogMapping.get(key)
-            if ddattribute is not None:
-                _ddmap(self._ddspan, ddattribute, value)
-                return
-
-        if is_sequence(value):
-            for k, v in flatten_key_value(key, value).items():
-                self._ddspan.set_tag(k, v)
-            return
-        if key == "http.status_code":
+        dd_tags, resource, service = self._normalize_attributes({key: value})
+        if resource is not None:
+            self._ddspan.resource = resource
+        if service is not None:
+            self._ddspan.service = service
+        if not config._otel_trace_semantics_enabled and "span.type" in dd_tags:
+            self._ddspan.span_type = cast(str, dd_tags.pop("span.type"))
+        for key, value in dd_tags.items():
             if isinstance(value, (int, float)):
-                value = str(value)
-        if isinstance(value, (str, bytes)):
-            value = ensure_text(value)
-            self._ddspan.set_tag(key, value)
-        elif isinstance(value, (int, float)):
-            self._ddspan._set_attribute(key, value)
-        else:
-            # TODO: get rid of this usage, `set_tag` only takes str values
-            self._ddspan.set_tag(key, value)
+                self._ddspan._set_attribute(key, value)
+            else:
+                # TODO: get rid of this usage, `set_tag` only takes str values
+                self._ddspan.set_tag(key, value)
 
     def add_event(self, name: str, attributes: Optional[Attributes] = None, timestamp: Optional[int] = None) -> None:
         """Records an event"""

@@ -89,6 +89,11 @@ def test_otel_creation_attribute_conversion_before_processors(oteltracer, semant
                     assert span._ddspan.get_tag("service.name") == "creation-service"
                     assert span._ddspan.get_tag("names.0") == "first"
                     assert span._ddspan.get_metric("counts.1") == 2
+                    assert span._ddspan.get_metric("flag") == 1
+                    assert span._ddspan.get_tag("flag") is None
+                    assert span._ddspan.get_tag("flags.0") == "True"
+                    assert span._ddspan.get_tag("flags.1") == "False"
+                    assert span._ddspan.get_metric("flags.0") is None
                     if not semantics_enabled:
                         assert span._ddspan.service == "creation-service"
                         assert span._ddspan.resource == "creation-resource"
