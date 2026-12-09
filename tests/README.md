@@ -73,27 +73,6 @@ can be declared in any file within the `/tests` sub-tree. The CI configuration
 generator will aggregate all the components and suites to build the full test
 suite specification and resolve the components after that.
 
-### Matrix defaults
-
-Set `name`, `python`, `dependencies`, `command`, and `env` on `matrix` to share
-them across variants. A variant can override the name, Python versions, or command.
-Dependencies merge by package name, with variant constraints taking precedence
-over matrix constraints and matrix constraints over the test runner defaults.
-Environment variables merge by key.
-
-```yaml
-matrix:
-  name: example
-  python: ['3.12', '3.13']
-  dependencies: [requests, 'markupsafe==2.0.1']
-  command: pytest {cmdargs} tests/example
-  variants:
-    - dependencies: ['example==1.0']
-    - dependencies: [example]
-    - python: ['3.14', '3.15']
-      dependencies: [example, markupsafe]
-```
-
 ### Discovered dependencies
 
 A suite can use `pr_paths` to override GitLab PR selection when its normal
