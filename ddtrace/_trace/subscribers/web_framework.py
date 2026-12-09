@@ -10,7 +10,7 @@ from ddtrace._trace.otel.http.resource import record_initial_instrumentation_res
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace._trace.span import Span
-from ddtrace._trace.subscribers._base import TracingSubscriber
+from ddtrace._trace.subscribers._http import HttpTracingSubscriber
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
@@ -21,10 +21,11 @@ from ddtrace.internal.span_bus import span_from_context
 log = get_logger(__name__)
 
 
-class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent]):
+class WebFrameworkRequestSubscriber(HttpTracingSubscriber[WebFrameworkRequestEvent]):
     """Shared tracing logic for web framework integrations."""
 
     event_names = (WebFrameworkRequestEvent.event_name,)
+    server = True
 
     @classmethod
     def on_started(cls, ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:

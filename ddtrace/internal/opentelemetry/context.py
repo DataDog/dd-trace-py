@@ -5,6 +5,8 @@ from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._native import Context as DDContext
 from ddtrace.internal.native._native import SpanData as DDSpanData
+from ddtrace.internal.opentelemetry._context import ScopedRuntimeContext
+from ddtrace.internal.settings._config import config
 
 
 log = get_logger(__name__)
@@ -15,6 +17,13 @@ class DDRuntimeContext:
     Responsible for converting between OpenTelemetry and Datadog spans. This class is loaded by entrypoint
     when `opentelemetry.context` is imported.
     """
+
+    def __new__(cls):
+        if config._otel_trace_semantics_enabled:
+            context = ScopedRuntimeContext()
+            core.root.set_item("otel_runtime_context", context)
+            return context
+        return super().__new__(cls)
 
     def attach(self, otel_context):
         """
