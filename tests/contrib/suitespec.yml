@@ -416,6 +416,7 @@ suites:
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [sqlalchemy, pytest-randomly, aiopg]
   algoliasearch:
+    venvs_per_job: 11
     paths:
       - '@bootstrap'
       - '@contrib'
@@ -499,6 +500,7 @@ suites:
       - '@bootstrap'
       - '@contrib'
       - '@pg'
+      - ddtrace/appsec/_contrib/dbapi/*
       - tests/contrib/asyncpg/*
       - tests/snapshots/tests.{suite}.*
       - tests/contrib/shared_tests_async.py
@@ -1699,7 +1701,7 @@ suites:
         - name: integration_registry
           dependencies: ['pip==26.2.1', 'ruamel.yaml==0.18.6', pytest-randomly, 'pytest-asyncio==0.23.7', PyYAML, jsonschema, filelock]
   jinja2:
-    venvs_per_job: 8
+    venvs_per_job: 15
     paths:
       - '@bootstrap'
       - '@contrib'
@@ -1717,10 +1719,9 @@ suites:
         - name: jinja2
           dependencies: [pytest-randomly, jinja2]
   kafka:
-    # TODO(py-315): confluent-kafka publishes no cp315 wheels and its sdist build
-    # needs librdkafka headers, so the suite cannot build on 3.15. Re-add 3.15
-    # once confluent-kafka ships cp315 wheels.
-    venvs_per_job: 4
+    # NOTE(py-315): Python 3.15 is enabled now that confluent-kafka ships cp315 wheels (previously
+    # the sdist build needed librdkafka headers and the suite could not build on 3.15).
+    venvs_per_job: 5
     retry: 2
     env:
       TEST_KAFKA_HOST: kafka
@@ -1747,7 +1748,7 @@ suites:
           python: ['3.9', '3.10']
           dependencies: [pytest-randomly, pytest-xdist, 'confluent-kafka~=1.9.2']
         - name: kafka
-          python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14']
+          python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [pytest-randomly, pytest-xdist, confluent-kafka]
   kombu:
     paths:
@@ -2250,7 +2251,7 @@ suites:
   ray:
     # TODO(py-315): ray has no cp315 wheels yet, so this suite cannot run on
     # Python 3.15. Add 3.15 to the python lists once ray publishes 3.15 wheels.
-    venvs_per_job: 3
+    venvs_per_job: 4
     paths:
       - '@contrib'
       - '@ray'
@@ -2270,8 +2271,8 @@ suites:
           python: ['3.11', '3.12', '3.13']
           dependencies: ['ray[default]~=2.48.0']
         - name: ray
-          python: ['3.11', '3.12', '3.13']
-          dependencies: ['ray[default]~=2.54.1']
+          python: ['3.11', '3.12', '3.13', '3.14']
+          dependencies: ['ray[default]']
   ray_serve:
     # TODO(py-315): ray has no cp315 wheels yet, so this suite cannot run on
     # Python 3.15. Add 3.15 to the python lists once ray publishes 3.15 wheels.

@@ -15,12 +15,11 @@ from ddtrace.internal.utils import set_argument_value
 
 @dataclass
 class DatabaseOperationBaseEvent(Event):
-    """Database operation data shared by integrations, tracing, and other products.
+    """Database operation data shared by integrations and the products that consume them.
 
     Tracing extends it with span metadata as ddtrace._trace.events.DatabaseOperationEvent.
     """
 
-    integration_config: IntegrationConfig = event_field()
     result: Optional["DatabaseResultEvent"] = event_field(default=None)
 
 
@@ -45,6 +44,7 @@ class DatabaseQueryPrepareEvent(Event):
     context: core.ExecutionContext[DatabaseOperationBaseEvent]
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
+    integration_config: IntegrationConfig
     supports_query_rewriting: bool = True
 
 

@@ -1,7 +1,12 @@
+import dataclasses
+import inspect
+from typing import Optional
+
 import mock
 import pytest
 
 from ddtrace._trace.events import DatabaseOperationEvent
+from ddtrace._trace.events import TracingEvent
 from ddtrace._trace.subscribers.database import DatabaseTracingSubscriber
 from ddtrace.contrib.dbapi import FetchTracedCursor
 from ddtrace.contrib.dbapi import TracedConnection
@@ -11,6 +16,7 @@ from ddtrace.ext import db
 from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events import event_field
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
@@ -766,6 +772,30 @@ def test_query_preparation_is_product_neutral(tracer, test_spans, method_name, c
         assert test_spans.spans[0].resource == "SELECT 1"
 
 
+def _field_spec(cls):
+    return [
+        (f.name, f.init, getattr(f, "kw_only", False), f.default, f.default_factory) for f in dataclasses.fields(cls)
+    ]
+
+
+def test_operation_event_constructor_matches_single_base_definition():
+    # Keep the constructor identical to the reference single-base definition: same field order, requiredness,
+    # keyword-only status, and defaults.
+    @dataclasses.dataclass
+    class SingleBaseDatabaseOperationEvent(TracingEvent):
+        event_name = DatabaseOperationEvent.event_name
+        span_kind = DatabaseOperationEvent.span_kind
+        span_type = DatabaseOperationEvent.span_type
+
+        operation_name: str = event_field()
+        result: Optional[DatabaseResultEvent] = event_field(default=None)
+
+    assert _field_spec(DatabaseOperationEvent) == _field_spec(SingleBaseDatabaseOperationEvent)
+    assert [(p.name, p.kind, p.default) for p in inspect.signature(DatabaseOperationEvent).parameters.values()] == [
+        (p.name, p.kind, p.default) for p in inspect.signature(SingleBaseDatabaseOperationEvent).parameters.values()
+    ]
+
+
 def test_missing_operation_span_does_not_borrow_parent(tracer, test_spans):
     propagator = mock.Mock()
     cfg = IntegrationConfig(Config(), "db-test", _dbm_propagator=propagator)
@@ -774,7 +804,7 @@ def test_missing_operation_span_does_not_borrow_parent(tracer, test_spans):
     with tracer.trace("parent") as parent:
         with core.context_with_data("unassociated", event=operation) as context:
             args = ("SELECT 1",)
-            prepare = DatabaseQueryPrepareEvent(context=context, args=args, kwargs={})
+            prepare = DatabaseQueryPrepareEvent(context=context, args=args, kwargs={}, integration_config=cfg)
             handle_query_prepare_event(prepare)
             operation.result = DatabaseResultEvent(context=context, row_count=99, tags={"wrong.target": "yes"})
             DatabaseTracingSubscriber.on_ended(context, (None, None, None))

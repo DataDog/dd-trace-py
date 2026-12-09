@@ -28,7 +28,8 @@ LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
     runtime.interpreters.head = reinterpret_cast<PyInterpreterState*>(p0);
 
     size_t interp_count = 0;
-    (void)for_each_interp(&runtime, [&interp_count](InterpreterInfo&) { interp_count++; });
+    InterpreterWalkStats stats;
+    (void)for_each_interp(&runtime, [&interp_count](InterpreterInfo&) { interp_count++; }, stats);
 
     g_data = nullptr;
     g_size = 0;

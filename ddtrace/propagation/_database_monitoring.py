@@ -185,12 +185,12 @@ def handle_dbm_injection(int_config, span, args, kwargs):
 
 
 def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
-    if not event.supports_query_rewriting or not _is_active(event.context.event.integration_config):
+    if not event.supports_query_rewriting or not _is_active(event.integration_config):
         return
     span = find_span_on_context(event.context)
     if span is None:
         return
-    _, args, kwargs = handle_dbm_injection(event.context.event.integration_config, span, event.args, event.kwargs)
+    _, args, kwargs = handle_dbm_injection(event.integration_config, span, event.args, event.kwargs)
     event.args, event.kwargs = args, kwargs
 
 

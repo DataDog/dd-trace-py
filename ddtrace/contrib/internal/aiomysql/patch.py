@@ -93,7 +93,9 @@ class AIOTracedCursor(wrapt.ObjectProxy):
         )
         with core.context_with_event(event) as ctx:
             # dispatch DBM
-            injection = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+            injection = DatabaseQueryPrepareEvent(
+                context=ctx, args=args, kwargs=kwargs, integration_config=config.aiomysql
+            )
             core.dispatch_event(injection)
             args, kwargs = injection.args, injection.kwargs
 

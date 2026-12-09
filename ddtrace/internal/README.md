@@ -247,29 +247,28 @@ with its cookie-free copy before the WAF runs.
 Products own subscriber activation. Integrations emit events without importing product bundle
 declarations or registering subscribers themselves. Unpatching one integration must retain
 shared listeners needed by other integrations and active requests.
-Web request subscribers retain explicit activation through tracing product startup or the normal
-global tracer initialization hook. With global tracer initialization disabled, importing the
-subscriber package alone does not activate the web request bundle.
+Web request subscribers activate through tracing product startup or, with normal global tracer
+initialization, when the subscriber package loads. With global tracer initialization disabled,
+importing the subscriber package alone does not activate the web request bundle.
 
 Tracing declares SDK-independent subscriber bundles in `ddtrace._trace._registration`.
 Its `register_subscribers()` helper activates every declared bundle. Product startup
-calls this helper directly. Normal `ddtrace` initialization installs an import hook
-that calls it after the subscriber package loads through contrib. Waiting for the
-package to finish avoids registering against partially initialized subscriber bases
-and preserves lightweight bare tracer imports.
+calls this helper directly. Normal `ddtrace` initialization activates the remaining
+bundles at the end of the subscriber package itself, which loads together with contrib.
+Registering there avoids registering against partially initialized subscriber bases
+and preserves lightweight bare tracer imports, without installing an import hook.
 The subscriber package also explicitly activates `MANUAL_SUBSCRIBER_BUNDLES` for
-manual instrumentation, including when global tracer creation is deferred. This does not require
-starting the product manager. The generic span bundle registers `TracingSubscriber` directly.
-Custom subclasses call `register()` or belong to a product-owned bundle. Span exception bundles
-retain their existing activation timing. Listeners remain available with `DD_TRACE_ENABLED=false` so existing integrations can finish their spans
+manual instrumentation, including when global tracer creation is deferred; the
+remaining bundles then await product startup. Web request
+and span exception bundles retain their existing activation timing. Listeners remain
+available with `DD_TRACE_ENABLED=false` so existing integrations can finish their spans
 without enabling tracing. Repeated activation restores reset listeners without duplicating spans.
-Ray's SDK-dependent bundle remains separate:
-a tracing-owned import hook activates it after `ddtrace.contrib.internal.ray.patch` finishes loading.
-This also supports manual patching with deferred global tracer initialization, without
-importing Ray during ordinary tracing startup. Repeated tracing startup restores Ray
-listeners once that integration module has loaded. Ray unpatching retains completion
-listeners for active work. Tracing retains its existing shutdown behavior
-and keeps these listeners registered.
+All subscribers require explicit registration. Integrations emit events without
+registering tracing listeners themselves. Ray's subscribers depend on its optional
+SDK, so `ddtrace.contrib.internal.ray.patch` registers `RAY_SUBSCRIBERS` when it
+finishes loading. Tracing startup never imports Ray, and this works with deferred
+tracer initialization. Restarting tracing restores the listeners if the module is
+loaded. Unpatching Ray and shutting down tracing both leave them registered.
 
 LLMObs owns its `LLM_SUBSCRIBERS` bundle in `llmobs/_registration.py`. Enabling
 LLMObs registers the shared lifecycle listener, including when product startup calls
