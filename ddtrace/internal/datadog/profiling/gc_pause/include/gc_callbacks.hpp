@@ -139,7 +139,7 @@ append_once(PyObject* callbacks, PyObject* callback) noexcept
 
 // Removes every entry that is callback itself. Identity comparisons only, so no entry's
 // __eq__ runs. The caller must hold its own reference to callback, so that no removal
-// deallocates it. Returns the number of entries removed, or -1 with an exception set.
+// deallocates it. Returns the number of entries removed.
 //
 // Defined in gc_callbacks.cpp: free-threaded builds need Py_BUILD_CORE and FT-safe
 // stores, which this shared header must not pull in. Compacts under one list critical
