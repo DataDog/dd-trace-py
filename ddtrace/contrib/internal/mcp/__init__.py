@@ -50,4 +50,19 @@ Configuration
    Set ``DD_MCP_CAPTURE_INTENT`` to ``false`` to turn off intent capture and keep sessions.
    Alternatively, set this option with the ``DD_MCP_ENRICHMENT_ENABLED`` environment variable.
    Default: ``True``
+
+.. py:data:: ddtrace.config.mcp["capture_user"]
+   Whether to record the user of each MCP server tool call for LLM Observability. Requires LLM Observability.
+   On HTTP transports, the user comes from the token that the MCP SDK's auth verified: the token's ``subject`` (or its
+   ``sub`` claim), its ``email`` and ``name`` claims, and its scopes. Register a callback with
+   :meth:`LLMObs.register_mcp_identify() <ddtrace.llmobs.LLMObs.register_mcp_identify>` to add to it or replace it,
+   for example on servers that authenticate users themselves.
+   ``id``, ``email`` and ``name`` are always hashed, in the ``anon_<hash>`` format. The server tool span gets the APM
+   user tags ``usr.id``, ``usr.email``, ``usr.name``, ``usr.role`` and ``usr.scope``, and LLM Observability records
+   ``usr.id`` as the span's user. The raw token and other claims are never recorded. The ``mcp_user_source`` tag shows where the user ID came from
+   (``sdk_auth`` or ``callback``). On HTTP transports, the ``mcp_auth`` tag shows how the call was authenticated:
+   ``sdk`` (a token verified by the MCP SDK), ``header_only`` (an ``Authorization`` header, but no SDK auth), or
+   ``none``.
+   Alternatively, set this option with the ``DD_MCP_CAPTURE_USER`` environment variable.
+   Default: ``True``
 """  # noqa: E501

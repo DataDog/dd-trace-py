@@ -1,6 +1,7 @@
 from typing import Any
 from typing import Callable
 from typing import Literal
+from typing import NamedTuple
 from typing import Optional
 from typing import TypedDict
 from typing import Union
@@ -362,3 +363,28 @@ class PromptServerError(PromptAPIError):
     """Raised on 5xx server errors."""
 
     pass
+
+
+class MCPUser(TypedDict, total=False):
+    """The user of an MCP server tool call. ``id``, ``email`` and ``name`` are hashed before they are recorded."""
+
+    id: str
+    email: str
+    name: str
+    role: str
+    scope: str
+
+
+class MCPIdentifyRequest(NamedTuple):
+    """What an MCP identify callback gets for each server tool call.
+
+    ``access_token`` is the token the MCP SDK's auth verified, or ``None``. ``headers`` are the HTTP request headers,
+    or ``None`` on transports without HTTP.
+    """
+
+    access_token: Any
+    headers: Any
+    tool_name: Optional[str]
+
+
+MCPIdentifyCallback = Callable[[MCPIdentifyRequest], Optional[MCPUser]]

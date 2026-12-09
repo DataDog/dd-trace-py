@@ -17,6 +17,7 @@ from ddtrace.contrib.internal.mcp._constants import SERVER_REQUEST_OPERATION_NAM
 from ddtrace.contrib.internal.mcp._constants import SERVER_TOOL_CALL_OPERATION_NAME
 from ddtrace.contrib.internal.mcp._constants import SESSION_OPERATION_NAME
 from ddtrace.contrib.internal.mcp._constants import TELEMETRY_ARGUMENT_EVENT
+from ddtrace.contrib.internal.mcp._constants import TOOL_CALL_USER_EVENT
 from ddtrace.contrib.internal.mcp._constants import TOOL_RESULT_EVENT
 from ddtrace.contrib.internal.mcp._constants import TOOLS_LIST_RESPONSE_EVENT
 from ddtrace.contrib.internal.mcp._tool_result import DEFAULT_TOOL_ERROR_MESSAGE
@@ -55,6 +56,7 @@ def _mcp_config() -> dict[str, bool]:
         "enrichment_enabled": enrichment_enabled,
         # DD_MCP_CAPTURE_INTENT predates DD_MCP_ENRICHMENT_ENABLED and can only turn intent capture off
         "capture_intent": enrichment_enabled and asbool(env.get("DD_MCP_CAPTURE_INTENT", default=True)),
+        "capture_user": asbool(env.get("DD_MCP_CAPTURE_USER", default=True)),
     }
 
 
@@ -165,9 +167,12 @@ async def traced_client_session_aexit(func, instance, args: tuple, kwargs: dict)
         finish_request(ctx, error=error)
 
 
+def _get_http_request(responder) -> Any:
+    return _get_attr(_get_attr(responder, "message_metadata", None), "request_context", None)
+
+
 def _get_request_headers(responder) -> Any:
-    request_context = _get_attr(_get_attr(responder, "message_metadata", None), "request_context", None)
-    return _get_attr(request_context, "headers", None)
+    return _get_attr(_get_http_request(responder), "headers", None)
 
 
 def traced_request_responder_enter(func, instance, args: tuple, kwargs: dict):
@@ -213,6 +218,11 @@ def traced_request_responder_enter(func, instance, args: tuple, kwargs: dict):
             TELEMETRY_ARGUMENT_EVENT,
             (span, request_root, get_transport_session_id(headers), connection, connection, get_user_agent(headers)),
         )
+        if config.mcp.capture_user:
+            core.dispatch(
+                TOOL_CALL_USER_EVENT,
+                (span, _get_http_request(instance), _get_attr(_get_attr(request_root, "params", None), "name", None)),
+            )
 
     return func(*args, **kwargs)
 

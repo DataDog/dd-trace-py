@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    LLM Observability, mcp: Records the user of each MCP server tool call, from the token that the MCP SDK's auth
+    verified. The user ID, email and name are hashed before they are recorded as the ``usr.*`` user tags, the user ID
+    is the span's LLM Observability user, and the ``mcp_auth`` tag shows how the call was authenticated. Use
+    ``LLMObs.register_mcp_identify()`` to identify users on servers that authenticate them another way. To turn this
+    off, set ``DD_MCP_CAPTURE_USER=false``.

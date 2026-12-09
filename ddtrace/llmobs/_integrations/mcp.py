@@ -19,11 +19,13 @@ from ddtrace.contrib.internal.mcp._constants import SESSION_OPERATION_NAME
 from ddtrace.contrib.internal.mcp._constants import TELEMETRY_KEY
 from ddtrace.contrib.internal.mcp._tool_result import get_tool_error_message
 from ddtrace.contrib.internal.mcp._tool_result import is_tool_error
+from ddtrace.ext import user
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import _get_attr
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
+from ddtrace.llmobs._mcp_identity import user_tags
 from ddtrace.llmobs._span import _LLMObsSpan
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import get_llmobs_session_id
@@ -473,6 +475,24 @@ class MCPIntegration(BaseLLMIntegration):
         ):
             span._set_ctx_item(STRUCTURED_CONVERSATION_ID, conversation_id)
         _annotate_llmobs_span_data(span, session_id=conversation_id, tags={MCP_SESSION_SOURCE_TAG: source})
+
+    def set_user_tags(self, span: _LLMObsSpan, http_request: Any, tool_name: Optional[str]) -> None:
+        if not self.llmobs_enabled:
+            return
+        tags = user_tags(http_request, tool_name)
+        user_id = tags.pop(user.ID, None)
+        for key, value in tags.items():
+            if key.startswith("usr."):
+                span.set_tag(key, value)
+        if user_id:
+            span.set_tag(user.ID, user_id)
+            # LLMObs sends the local root's usr.id as the span's user, so set it there too when the tool call is
+            # nested under another span, such as an HTTP request span, unless something else already set one
+            root = span._local_root
+            if root is not None and root is not span and not root.get_tag(user.ID):
+                root.set_tag(user.ID, user_id)
+        if tags:
+            _annotate_llmobs_span_data(span, tags=tags)
 
     def inject_tool_result(self, span: _LLMObsSpan, result: Any) -> None:
         """Give the agent the conversation ID to send on later tool calls."""

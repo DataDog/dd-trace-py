@@ -171,6 +171,7 @@ from ddtrace.llmobs._integration_api import register_llmobs_service
 from ddtrace.llmobs._integrations.agent_manifest import build_manual_agent_manifest
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime import on_bidirectional_stream
 from ddtrace.llmobs._integrations.elevenlabs import create_conversation_state
+from ddtrace.llmobs._mcp_identity import set_identify_callback as set_mcp_identify_callback
 from ddtrace.llmobs._model_ab import resolve as model_ab_resolve
 from ddtrace.llmobs._processor import LLMObsProcessor
 from ddtrace.llmobs._prompt_optimization import PromptOptimization
@@ -235,6 +236,7 @@ from ddtrace.llmobs.types import DeletedPromptResponse
 from ddtrace.llmobs.types import ExportedLLMObsSpan
 from ddtrace.llmobs.types import FeedbackSubmitter
 from ddtrace.llmobs.types import JSONType as PromptJSONType
+from ddtrace.llmobs.types import MCPIdentifyCallback
 from ddtrace.llmobs.types import Message
 from ddtrace.llmobs.types import Prompt
 from ddtrace.llmobs.types import PromptFallback
@@ -1393,6 +1395,20 @@ class LLMObs(Service):
         llmobs_ctx = task_data.get("llmobs_ctx")
         if llmobs_ctx is not None:
             self._llmobs_context_provider.activate(llmobs_ctx)
+
+    @classmethod
+    def register_mcp_identify(cls, callback: Optional[MCPIdentifyCallback]) -> None:
+        """Register a function that identifies the user of each MCP server tool call.
+
+        The MCP integration records the user that the MCP SDK's auth verified. The callback adds to it or replaces it,
+        for servers that authenticate users themselves. It runs on every server tool call, before the tool, and
+        returns a dict with any of ``id``, ``email``, ``name``, ``role`` and ``scope``, or ``None`` to keep the SDK
+        auth user. Returned fields replace the same fields from SDK auth. ``id``, ``email`` and ``name`` are hashed
+        before they are recorded. If the callback raises, the tool call keeps the SDK auth user.
+
+        :param callback: Called with an :class:`ddtrace.llmobs.types.MCPIdentifyRequest`. ``None`` removes it.
+        """
+        set_mcp_identify_callback(callback)
 
     @classmethod
     def publish_evaluator(
