@@ -31,6 +31,19 @@ wait_for_sampling_thread_exit(std::chrono::seconds timeout)
     return true;
 }
 
+bool
+call_stack_start(PyObject* stack_module)
+{
+    PyObject* result = PyObject_CallMethod(stack_module, "start", nullptr);
+    if (result == nullptr) {
+        PyErr_Print();
+        return false;
+    }
+    const bool started = result == Py_True;
+    Py_DECREF(result);
+    return started;
+}
+
 void
 call_stack_stop(PyObject* stack_module)
 {
@@ -81,11 +94,9 @@ TEST(SamplerStopTimeout, StuckSamplingThreadKeepsItsStateAndBlocksRestart)
 
     ASSERT_TRUE(wait_for_sampling_thread_exit(std::chrono::seconds(10)));
 
-    // Once the thread has exited, stop() clears the registry and the sampler can start again.
-    call_stack_stop(stack_module);
-    EXPECT_EQ(registry.size(), 0);
-
-    ASSERT_TRUE(sampler.start());
+    // Once the thread has exited, the next start() clears the registry that the timed out stop() left.
+    ASSERT_TRUE(call_stack_start(stack_module));
+    EXPECT_EQ(registry.size(), 0) << "start() kept the native call registry of the previous run";
     call_stack_stop(stack_module);
     EXPECT_FALSE(sampler.is_running());
 
