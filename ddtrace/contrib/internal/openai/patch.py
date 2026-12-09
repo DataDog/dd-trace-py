@@ -6,6 +6,7 @@ import openai
 from openai import version
 
 from ddtrace import config
+from ddtrace.contrib._events.llm import LlmRequestSendEvent
 from ddtrace.contrib.internal._sdk_streams import OPENAI_STREAM_CREATED
 from ddtrace.contrib.internal._sdk_streams import traced_stream_events
 from ddtrace.contrib.internal.openai import _endpoint_hooks
@@ -17,7 +18,6 @@ from ddtrace.contrib.trace_utils import unwrap
 from ddtrace.contrib.trace_utils import wrap
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
-from ddtrace.internal._exceptions import DDBlockException
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.formats import deep_getattr
@@ -248,7 +248,8 @@ def _traced_endpoint(endpoint_hook, instance, args, kwargs):
         hook = endpoint_hook().handle_request(ctx, instance, span, args, kwargs)
         hook.send(None)
 
-        resp, err = yield
+        # Hand the span to the caller, which sends the request inside it.
+        resp, err = yield span
 
         # Record any error information
         if err is not None:
@@ -267,6 +268,55 @@ def _traced_endpoint(endpoint_hook, instance, args, kwargs):
             ctx.dispatch_ended_event()
 
 
+def _request_event_name(patch_hook):
+    """The core event dispatched around this endpoint's request (AppSec, AI Guard), or "" for none."""
+    if patch_hook in _CHAT_COMPLETION_HOOKS:
+        return "openai.chat.completions.create"
+    if patch_hook in _RESPONSE_HOOKS:
+        return "openai.responses.create"
+    if patch_hook in _COMPLETION_HOOKS:
+        return "openai.completions.create"
+    return ""
+
+
+def _send(span, func, args, kwargs):
+    """Issue one attempt of the provider call, recording the model it actually sends.
+
+    The hook recorded openai.request.model before any product changed the request, and LLMObs falls
+    back to that tag for model_name when a response carries none (e.g. on an error).
+    """
+    if kwargs.get("model") is not None:
+        span._set_attribute("openai.request.model", str(kwargs["model"]))
+    return func(*args, **kwargs)
+
+
+def _send_request(span, instance, patch_hook, func, args, kwargs, is_async):
+    """Send the request, letting a product that takes part in sending (model A/B) wrap the attempt."""
+    send = lambda: _send(span, func, args, kwargs)  # noqa: E731
+    if not core.has_listeners(LlmRequestSendEvent.event_name):
+        return send()
+    event = LlmRequestSendEvent(
+        component=COMPONENT,
+        request_kwargs=kwargs,
+        span=span,
+        instance=instance,
+        operation_id=patch_hook.OPERATION_ID,
+        is_async=is_async,
+    )
+    core.dispatch_event(event)
+    return event.invoke(send) if event.invoke is not None else send()
+
+
+def _notify_untraced_request(patch_hook, instance, kwargs):
+    # Raw-response streams are sent without a span; a product may still need to know they happened.
+    if core.has_listeners(LlmRequestSendEvent.event_name):
+        core.dispatch_event(
+            LlmRequestSendEvent(
+                component=COMPONENT, request_kwargs=kwargs, instance=instance, operation_id=patch_hook.OPERATION_ID
+            )
+        )
+
+
 def _patched_endpoint(patch_hook):
     def patched_endpoint(func, instance, args, kwargs):
         if (
@@ -275,22 +325,13 @@ def _patched_endpoint(patch_hook):
         ):
             kwargs[OPENAI_WITH_RAW_RESPONSE_ARG] = True
             return func(*args, **kwargs)
-        is_chat = patch_hook in _CHAT_COMPLETION_HOOKS
-        is_response = patch_hook in _RESPONSE_HOOKS
-        is_completion = patch_hook in _COMPLETION_HOOKS
+        event = _request_event_name(patch_hook)
         if kwargs.pop(OPENAI_WITH_RAW_RESPONSE_ARG, False) and kwargs.get("stream", False):
             # Raw-response streaming: dispatch .before for AppSec listeners but
             # do NOT create an LLMObs span — existing tests assert 0 spans for
             # this path, and there is no response to trace anyway.
             # If dispatch raises (e.g. a future block), open+close a span so the
             # error is recorded before re-raising.
-            event = ""
-            if is_chat:
-                event = "openai.chat.completions.create"
-            elif is_response:
-                event = "openai.responses.create"
-            elif is_completion:
-                event = "openai.completions.create"
             if event:
                 try:
                     core.dispatch(f"{event}.before", (kwargs,), allow_raise=True)
@@ -302,23 +343,19 @@ def _patched_endpoint(patch_hook):
                     except StopIteration:
                         pass
                     raise
+                _notify_untraced_request(patch_hook, instance, kwargs)
             return func(*args, **kwargs)
 
         g = _traced_endpoint(patch_hook, instance, args, kwargs)
-        g.send(None)
+        span = g.send(None)
         resp, err = None, None
         override_return = None
-        event = ""
-        if is_chat:
-            event = "openai.chat.completions.create"
-        elif is_response:
-            event = "openai.responses.create"
-        elif is_completion:
-            event = "openai.completions.create"
         try:
             if event:
                 core.dispatch(f"{event}.before", (kwargs,), allow_raise=True)
-            resp = func(*args, **kwargs)
+                resp = _send_request(span, instance, patch_hook, func, args, kwargs, False)
+            else:
+                resp = func(*args, **kwargs)
             if event and not kwargs.get("stream") and resp is not None:
                 core.dispatch(f"{event}.after", (kwargs, resp), allow_raise=True)
         except BaseException as e:
@@ -456,20 +493,11 @@ def _patched_endpoint_async(patch_hook):
         ):
             kwargs[OPENAI_WITH_RAW_RESPONSE_ARG] = True
             return func(*args, **kwargs)
-        is_chat = patch_hook in _CHAT_COMPLETION_HOOKS
-        is_response = patch_hook in _RESPONSE_HOOKS
-        is_completion = patch_hook in _COMPLETION_HOOKS
+        event = _request_event_name(patch_hook)
         if kwargs.pop(OPENAI_WITH_RAW_RESPONSE_ARG, False) and kwargs.get("stream", False):
             # Raw-response streaming: dispatch .before for AppSec but no LLMObs span
             # on the success path (same rationale as sync path above).
             # Dispatch is synchronous; span is created only if it raises.
-            event = ""
-            if is_chat:
-                event = "openai.chat.completions.create"
-            elif is_response:
-                event = "openai.responses.create"
-            elif is_completion:
-                event = "openai.completions.create"
             if event:
                 try:
                     core.dispatch(f"{event}.before", (kwargs,), allow_raise=True)
@@ -481,10 +509,13 @@ def _patched_endpoint_async(patch_hook):
                     except StopIteration:
                         pass
                     raise
+                _notify_untraced_request(patch_hook, instance, kwargs)
             # Return immediately like the sync path: no span and no second
             # .before dispatch for raw-response streaming on the success path.
             return func(*args, **kwargs)
-        result = func(*args, **kwargs)
+        # The SDK coroutine captures kwargs when it is built, so for these endpoints it is built only when
+        # the request is sent, after any product has changed it; none of them return an AsyncPaginator.
+        result = None if event else func(*args, **kwargs)
         # Detect AsyncPaginator objects (have both __aiter__ and __await__).
         # These must be returned directly (not awaited) to preserve iteration behavior.
         if hasattr(result, "__aiter__") and hasattr(result, "__await__"):
@@ -492,28 +523,16 @@ def _patched_endpoint_async(patch_hook):
 
         async def async_wrapper():
             g = _traced_endpoint(patch_hook, instance, args, kwargs)
-            g.send(None)
+            span = g.send(None)
             resp, err = None, None
             override_return = None
-            event = ""
-            if is_chat:
-                event = "openai.chat.completions.create"
-            elif is_response:
-                event = "openai.responses.create"
-            elif is_completion:
-                event = "openai.completions.create"
             try:
                 if event:
-                    try:
-                        core.dispatch(f"{event}.before", (kwargs,), allow_raise=True)
-                    except DDBlockException:
-                        # AI Guard blocked the request — discard the unstarted SDK
-                        # coroutine so Python doesn't emit a "coroutine was never
-                        # awaited" warning for it.
-                        if hasattr(result, "close"):
-                            result.close()
-                        raise
-                resp = await result
+                    # No SDK coroutine exists yet, so an AI Guard block here leaves none unawaited.
+                    core.dispatch(f"{event}.before", (kwargs,), allow_raise=True)
+                    resp = await _send_request(span, instance, patch_hook, func, args, kwargs, True)
+                else:
+                    resp = await result
                 if event and not kwargs.get("stream") and resp is not None:
                     core.dispatch(f"{event}.after", (kwargs, resp), allow_raise=True)
             except BaseException as e:
