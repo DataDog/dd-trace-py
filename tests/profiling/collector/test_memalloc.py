@@ -2106,7 +2106,15 @@ def test_mem_domain_realloc_retracks(tmp_path: Path) -> None:
     ddup.upload()
     profile = pprof_utils.parse_newest_profile(output_filename)
     samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
-    assert len(samples) > 0, "heap tracker must not be corrupted by repeated MEM reallocs"
+    heap_space_idx = pprof_utils.get_sample_type_index(profile, "heap-space")
+    domains = pprof_utils.get_label_str_values(profile, samples, ALLOCATOR_DOMAIN_KEY)
+    live_mem_bytes = sum(
+        sample.value[heap_space_idx] for sample, domain in zip(samples, domains) if domain == ALLOCATOR_DOMAIN_MEM
+    )
+    # The final ob_item buffer holds 200,000 pointers and is tracked only if the realloc hook re-tracks it.
+    assert live_mem_bytes >= 200_000 * 8, (
+        f"Expected the final list buffer in the live MEM heap, got {live_mem_bytes} bytes"
+    )
     del lst
 
 
