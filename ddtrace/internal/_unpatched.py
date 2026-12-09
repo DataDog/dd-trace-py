@@ -21,6 +21,18 @@ previous_loaded_modules = frozenset(sys.modules.keys())
 from subprocess import Popen as unpatched_Popen  # noqa # nosec B404
 from os import close as unpatched_close  # noqa: F401, E402
 
+# These names are re-exported for internal callers (e.g. ipc.py, profiling,
+# appsec) that need unpatched builtins; listing them makes the re-exports
+# explicit for mypy.
+__all__ = [
+    "_gc",
+    "_threading",
+    "unpatched_close",
+    "unpatched_json_loads",
+    "unpatched_open",
+    "unpatched_Popen",
+]
+
 loaded_modules = frozenset(sys.modules.keys())
 for module in previous_loaded_modules - loaded_modules:
     del sys.modules[module]

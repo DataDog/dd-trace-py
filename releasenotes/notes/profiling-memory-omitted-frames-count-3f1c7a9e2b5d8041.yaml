@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where memory profiles showed ``<1 frame omitted>`` for every stack deeper than
+    ``DD_PROFILING_MAX_FRAMES``. They now show the number of omitted frames, counted up to 1024 frames deep.

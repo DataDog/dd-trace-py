@@ -84,6 +84,7 @@ description does not tell you about.
 |------|------|
 | Commits, pushing, pull requests, fork PR mirroring | `pull-request`, `releasenote` |
 | Tests, environments | `run-tests`; `docs/contributing-testing.rst` |
+| Authoring or proposing lint or static-analysis rules | `lint`; `.agents/skills/lint/references/authoring-rules.md` |
 | Threads, locks, fork hooks, layering | `architecture-review`; `docs/contributing-architecture.rst`; `ddtrace/internal/README.md` |
 | Contrib integrations | `apm-integrations`; `.cursor/rules/isolated-responsibility.mdc` |
 | LLMObs integrations | `llmobs-integrations` (plus `apm-integrations` for contrib plumbing) |

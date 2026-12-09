@@ -2812,6 +2812,13 @@
         "default": "true"
       }
     ],
+    "DD_OPENAI_REALTIME_SIDEBAND_AUDIO_RETRIEVAL_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
     "DD_OPENAI_SERVICE": [
       {
         "implementation": "A",
@@ -6020,6 +6027,14 @@
         "implementation": "A",
         "type": "boolean",
         "default": "true",
+        "internal": true
+      }
+    ],
+    "_DD_APPSEC_RASP_TIMEOUT": [
+      {
+        "implementation": "A",
+        "type": "decimal",
+        "default": "250.0",
         "internal": true
       }
     ],

@@ -1,3 +1,4 @@
+import importlib
 import io
 import logging
 import logging.handlers
@@ -407,6 +408,51 @@ def test_get_logger_normalizes_package_module_names(name, expected):
         assert ddtrace.internal.logger.log_filter in logger.filters
         # Stdlib-logging modules use logger_name directly and land on the same logger.
         assert logger_name(name) == expected
+
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "ddtrace.internal._runtime_id",
+        "ddtrace.internal.atexit",
+        "ddtrace.internal.forksafe",
+        "ddtrace.internal.native_runtime",
+        "ddtrace.internal.packages",
+        "ddtrace.internal.utils.formats",
+        "ddtrace.internal.test_visibility.coverage_report_utils",
+        "ddtrace.internal.utils.entry_points",
+        "ddtrace.testing.internal.api_client",
+        "ddtrace.testing.internal.cached_file_provider",
+        "ddtrace.testing.internal.ci",
+        "ddtrace.testing.internal.dynamic_atr_retries",
+        "ddtrace.testing.internal.env_tags",
+        "ddtrace.testing.internal.git",
+        "ddtrace.testing.internal.http",
+        "ddtrace.testing.internal.logs",
+        "ddtrace.testing.internal.offline_mode",
+        "ddtrace.testing.internal.pytest._discovery",
+        "ddtrace.testing.internal.pytest.bdd",
+        "ddtrace.testing.internal.pytest.plugin",
+        "ddtrace.testing.internal.pytest.utils",
+        "ddtrace.testing.internal.pytest.xdist",
+        "ddtrace.testing.internal.session_manager",
+        "ddtrace.testing.internal.settings_data",
+        "ddtrace.testing.internal.telemetry",
+        "ddtrace.testing.internal.tracer_api.context",
+        "ddtrace.testing.internal.tracer_api.coverage",
+        "ddtrace.testing.internal.version",
+        "ddtrace.testing.internal.writer",
+    ],
+)
+def test_stdlib_logger_modules_use_logger_name(module_name):
+    module = importlib.import_module(module_name)
+    module_logger = getattr(module, "log", None) or getattr(module, "_log", None) or module.LOG
+
+    assert module_logger.name == logger_name(module.__name__)
+    # The name the module gets once ported into its package maps back to the module's current path.
+    package = "_ddtrace_testing" if module_name.startswith("ddtrace.testing") else "_ddtrace_internal"
+    ported_name = module_name.replace(package.replace("_ddtrace_", "ddtrace.", 1), package, 1)
+    assert logger_name(ported_name) == module_name
 
 
 def test_logger_log_level_from_env_applies_to_moved_code(monkeypatch):

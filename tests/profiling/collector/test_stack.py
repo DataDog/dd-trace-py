@@ -397,16 +397,24 @@ def test_stack_locations(tmp_path: Path) -> None:
     pprof_utils.assert_profile_has_sample(profile, samples=samples, expected_sample=expected_sample)
 
 
-@pytest.mark.skipif(sys.version_info < (3, 14), reason="requires CPython's code object generation")
+@pytest.mark.xfail(
+    sys.version_info < (3, 14),
+    strict=True,
+    raises=(),
+    reason="the sampler caches frames by code object address, so a reused address keeps the freed one's name",
+)
 @pytest.mark.subprocess()
 def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
     import gc
     import os
     from pathlib import Path
+    import sys
     import tempfile
     import time
     from types import FunctionType
     import weakref
+
+    import pytest
 
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
@@ -428,9 +436,14 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
     exec(compile(source, code_filename, "exec"), namespace)
     template_code = namespace["template"].__code__
 
+    def make_code(name: str):
+        # Python 3.11+ samples co_qualname, older versions co_name.
+        if sys.version_info >= (3, 11):
+            return template_code.replace(co_name=name, co_qualname=name)
+        return template_code.replace(co_name=name)
+
     def make_function(name: str):
-        code = template_code.replace(co_name=name, co_qualname=name)
-        return FunctionType(code, {"time": time})
+        return FunctionType(make_code(name), {"time": time})
 
     old_name = "old_dynamic_function"
     old_function = make_function(old_name)
@@ -450,7 +463,7 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
         replacement_name = "new_dynamic_function"
         candidates = [None] * 10_000
         for i in range(len(candidates)):
-            code = template_code.replace(co_name=replacement_name, co_qualname=replacement_name)
+            code = make_code(replacement_name)
             if id(code) == old_address:
                 break
             candidates[i] = code
@@ -470,6 +483,8 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
         for location in (pprof_utils.get_location_from_id(profile, location_id) for location_id in sample.location_id)
         if location.filename == code_filename
     }
+    if sys.version_info < (3, 14) and sampled_names != {replacement_name}:
+        pytest.xfail(f"the reused code object was sampled as {sampled_names}")
     assert replacement_name in sampled_names
     assert old_name not in sampled_names
 
@@ -487,6 +502,78 @@ def test_code_object_address_reuse_does_not_return_stale_frame() -> None:
             locations=[pprof_utils.StackLocation(function_name=old_name, filename=code_filename, line_no=-1)]
         ),
     )
+
+
+@pytest.mark.xfail(
+    sys.version_info < (3, 14),
+    strict=True,
+    raises=(),
+    reason="only the 3.14+ code object generation check calls invalidate_frame_identity_cache(), so before 3.14 the "
+    "echion StringTable keeps the name of every code object it has sampled",
+)
+@pytest.mark.subprocess(env=dict(_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="false"))
+def test_string_table_does_not_grow_with_short_lived_functions() -> None:
+    import json
+    import os
+    from pathlib import Path
+    import sys
+    import tempfile
+    import time
+    from types import FunctionType
+    from typing import Any
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import stack
+    from tests.profiling.collector import pprof_utils
+
+    test_name = "test_string_table_does_not_grow_with_short_lived_functions"
+    pprof_prefix = str(Path(tempfile.mkdtemp(prefix=test_name)) / test_name)
+    output_filename = pprof_prefix + "." + str(os.getpid())
+
+    assert ddup.is_available
+    ddup.config(env="test", service=test_name, version="my_version", output_filename=pprof_prefix)
+    ddup.start()
+
+    # 400 modules of 50 chained functions each: 20,000 distinct names. The leaf sleeps for about one sampling
+    # interval so that most chains are sampled. Unique first line numbers keep the frame cache from returning a
+    # freed function's frame for a new one at the same address.
+    depth = 50
+    names: list[object] = []
+    with stack.StackCollector():
+        for i in range(400):
+            source = "\n" * (i * 2 * depth) + "".join(
+                f"def f_{i}_{j}():\n    return f_{i}_{j + 1}()\n" for j in range(depth - 1)
+            )
+            source += f"def f_{i}_{depth - 1}():\n    time.sleep(0.01)\n"
+            namespace: dict[str, Any] = {"time": time}
+            exec(compile(source, f"<short-lived-{i}>", "exec"), namespace)
+            namespace[f"f_{i}_0"]()
+            # Names are immortal from 3.12. Keep them alive on older versions too, so that a new name does not reuse a
+            # freed one's address.
+            names.extend(
+                (function.__code__.co_name, getattr(function.__code__, "co_qualname", None))
+                for function in namespace.values()
+                if isinstance(function, FunctionType)
+            )
+            # Break the function <-> globals cycle so the code objects are freed right away.
+            namespace.clear()
+        ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(output_filename)
+    sampled_names = {profile.string_table[function.name] for function in profile.function}
+    sampled_count = sum(name.startswith("f_") for name in sampled_names)
+    assert sampled_count > 10_000, f"only {sampled_count} of the 20,000 functions were sampled"
+
+    files = pprof_utils.get_internal_metadata_files(output_filename)
+    assert files, f"No internal metadata files found at {output_filename}.*"
+    with open(files[-1]) as fp:
+        string_table_count = json.load(fp)["string_table_count"]
+
+    if sys.version_info < (3, 14) and string_table_count >= 5_000:
+        pytest.xfail(f"string_table_count is {string_table_count} after sampling 20,000 short-lived functions")
+    assert string_table_count < 5_000
 
 
 def test_push_span(tmp_path: Path, tracer: Tracer) -> None:
@@ -752,6 +839,42 @@ def test_thread_spanning_restart_with_wrapper_is_unregistered() -> None:
             t.join()
 
     assert [c.args for c in unregister_thread.call_args_list if c.args == (t.ident,)] == [(t.ident,)]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=(),
+    reason="threads started before the profiler skip the patched _bootstrap_inner, so they are never unregistered",
+)
+@pytest.mark.subprocess(out=None)
+def test_thread_running_before_start_is_unregistered() -> None:
+    import threading
+    from unittest.mock import patch
+
+    import pytest
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import stack
+
+    ddup.config(env="test", service="test_thread_running_before_start_is_unregistered", version="my_version")
+    ddup.start()
+
+    release = threading.Event()
+    t = threading.Thread(target=release.wait)
+    t.start()
+
+    with patch("ddtrace.internal.datadog.profiling.stack.register_thread") as register_thread:
+        with patch("ddtrace.internal.datadog.profiling.stack.unregister_thread") as unregister_thread:
+            with stack.StackCollector():
+                release.set()
+                t.join()
+
+    # The native thread registry is not visible from Python, so check the calls into it.
+    registered = [c.args[0] for c in register_thread.call_args_list].count(t.ident)
+    unregistered = [c.args for c in unregister_thread.call_args_list].count((t.ident,))
+    assert registered == 1, f"registered {registered} time(s)"
+    if unregistered != 1:
+        pytest.xfail(f"registered {registered} time(s), unregistered {unregistered} time(s)")
 
 
 def test_push_non_web_span(tmp_path: Path, tracer: Tracer) -> None:
@@ -1156,6 +1279,7 @@ def test_gevent_greenlets_emit_task_labels() -> None:
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
 @pytest.mark.subprocess(
+    ddtrace_run=True,
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_collect_gevent_task_started_before_profiler",
     ),
@@ -1233,6 +1357,7 @@ def test_collect_gevent_task_started_before_profiler() -> None:
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
 @pytest.mark.subprocess(
+    ddtrace_run=True,
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_gevent_cpu_time_total_accuracy",
         _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
@@ -1593,6 +1718,7 @@ def test_collect_nested_span_id(tmp_path: Path, tracer: Tracer, request: Fixture
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
 @pytest.mark.subprocess(
+    ddtrace_run=True,
     env=dict(
         DD_PROFILING_OUTPUT_PPROF="/tmp/test_gevent_greenlet_switch_not_blocked_by_profiler",
     ),

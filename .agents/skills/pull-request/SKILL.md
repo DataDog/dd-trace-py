@@ -80,5 +80,6 @@ every public text you write against it before posting.
 
 Before mirroring a fork PR into credentialed CI, review its exact head SHA and
 be willing to merge it pending the final checks. Follow "Merging Pull Requests
-from Forks" in `docs/contributing.rst` for the shadow PR, the SHA checks and the
-cleanup. Never mirror partially reviewed code just to run CI.
+from Forks" in `docs/contributing.rst` and use `scripts/mirror-fork-pr` to verify
+the SHA and open the replacement PR. Never mirror partially reviewed code just to
+run CI.
