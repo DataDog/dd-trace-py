@@ -1226,6 +1226,43 @@ class TestSafety:
 
         start.assert_called_once()
 
+    def test_remote_config_enabling_llmobs_during_preload_starts_model_ab(self, model_ab_enabled):
+        """A Remote Config enable that lands while post_preload imports openfeature must still start model A/B."""
+        import threading
+
+        from ddtrace.llmobs import LLMObs
+        from ddtrace.llmobs import _llmobs as llmobs_module
+
+        LLMObs.disable()
+        enabler = threading.Thread(target=LLMObs._reconcile_enabled)
+
+        def can_start_while_remote_config_enables():
+            # Runs inside post_preload's window, after it saw LLMObs disabled and before it marks the preload.
+            enabler.start()
+            enabler.join(0.5)
+            return True
+
+        with (
+            override_global_config(
+                {
+                    "_llmobs_enabled": True,
+                    "_llmobs_ml_app": "rc-app",
+                    "_remote_config_enabled": True,
+                    "env": "staging",
+                    "_llmobs_agentless_enabled": False,
+                }
+            ),
+            mock.patch.object(resolve_module, "can_start", side_effect=can_start_while_remote_config_enables),
+            mock.patch.object(llmobs_module, "start_model_ab") as start,
+            mock.patch.object(LLMObs, "_model_ab_preloaded", False),
+        ):
+            LLMObs._start_model_ab()  # post_preload, with LLMObs still off
+            enabler.join(5)
+            assert not enabler.is_alive()
+            LLMObs.disable()
+
+        start.assert_called_once()
+
     def test_a_forked_child_can_still_make_a_call(self):
         """Under a pre-fork server, a lock held across fork() leaves children stuck forever.
 

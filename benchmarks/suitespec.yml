@@ -420,6 +420,7 @@ suites:
       - ddtrace/llmobs/_product.py
       - ddtrace/llmobs/_registration.py
       - ddtrace/llmobs/_subscribers.py
+      - ddtrace/llmobs/_model_ab/*
       - benchmarks/startup/*
       - benchmarks/suitespec.yml
     cpus_per_run: 2

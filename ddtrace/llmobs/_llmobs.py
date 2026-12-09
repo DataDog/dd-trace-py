@@ -2155,8 +2155,13 @@ class LLMObs(Service):
         log.debug("%s disabled", cls.__name__)
 
     @classmethod
+    @_serialized
     def _start_model_ab(cls) -> None:
-        """Start model A/B's Feature Flags provider if LLMObs is enabled. Called from the product's post_preload."""
+        """Start model A/B's Feature Flags provider if LLMObs is enabled. Called from the product's post_preload.
+
+        Serialized with Remote Config activation: an enable that landed between the check and setting the
+        preload marker would see no marker, and nothing would start model A/B afterwards.
+        """
         if cls.enabled:
             start_model_ab()
         elif config._remote_config_enabled and model_ab_resolve.can_start():

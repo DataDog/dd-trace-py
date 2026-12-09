@@ -26,6 +26,8 @@ markupsafe==3.0.2
     # via
     #   jinja2
     #   werkzeug
+openfeature-sdk==0.8.4
+    # via model A/B startup scenarios
 sqlparse==0.5.3
     # via django
 typing-extensions==4.12.2
