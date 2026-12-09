@@ -38,6 +38,7 @@ from ddtrace.internal.inferred_spans import is_inferred_span
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.security._context import _ASM_CONTEXT
+from ddtrace.internal.security._context import ctx_items
 from ddtrace.internal.security._context import get_entry_span as get_entry_span
 from ddtrace.internal.security._taint_sources import iast_suppress_context
 from ddtrace.internal.security.stack_traces import flush_stack_traces
@@ -417,10 +418,18 @@ def update_span_metrics(span: SpanData, name: str, value: Union[float, int]) -> 
     span._set_attribute(name, value + (span._get_numeric_attribute(name) or 0.0))
 
 
+_WAF_TRIGGERS = "_dd.appsec.waf_triggers"
+
+
 def flush_waf_triggers(env: ASM_Environment) -> None:
     entry_span = env.entry_span
     if env.waf_triggers:
-        report_list = env.waf_triggers
+        # Requests under one custom parent span each get an ASM environment but share that span
+        # as their entry span, so keep the combined list in the span's ctx-item store without
+        # reading back meta_struct.
+        store = ctx_items(entry_span)
+        report_list = (store._get_ctx_item(_WAF_TRIGGERS) or []) + env.waf_triggers
+        store._set_ctx_item(_WAF_TRIGGERS, report_list)
         if asm_config._use_metastruct_for_triggers:
             entry_span._set_struct_tag(APPSEC.STRUCT, {"triggers": report_list})
         else:
@@ -429,7 +438,7 @@ def flush_waf_triggers(env: ASM_Environment) -> None:
         parent: Optional[SpanData] = entry_span._parent
         if parent is not None and is_inferred_span(parent):
             if asm_config._use_metastruct_for_triggers:
-                parent._set_struct_tag(APPSEC.STRUCT, {"triggers": list(report_list)})
+                parent._set_struct_tag(APPSEC.STRUCT, {"triggers": report_list})
             else:
                 parent._set_attribute(APPSEC.JSON, json.dumps({"triggers": report_list}, separators=(",", ":")))
 

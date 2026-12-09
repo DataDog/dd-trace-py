@@ -4,7 +4,7 @@ import django
 import pytest
 
 from ddtrace.appsec import _asm_request_context
-from ddtrace.appsec._utils import get_triggers
+from tests.appsec.utils import get_triggers
 from tests.utils import assert_span_http_status_code
 from tests.utils import override_global_config
 
