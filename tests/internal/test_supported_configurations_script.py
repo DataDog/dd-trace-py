@@ -52,6 +52,17 @@ def test_check_registry_reports_unregistered_var_in_extra_root(tmp_path, capsys,
     assert str(tmp_path) in out
 
 
+def test_check_registry_excludes_only_known_upstream_provider_hooks(tmp_path, capsys, isolated_package_roots):
+    source = tmp_path / "mod.py"
+    source.write_text('import os\nos.environ.get("OTEL_PYTHON_EXPORTER_OTLP_HTTP_CREDENTIAL_PROVIDER")\n')
+    assert _MODULE.check_registry(_registry(), scan_roots=[tmp_path]) == 0
+    capsys.readouterr()
+
+    source.write_text('import os\nos.environ.get("OTEL_PYTHON_EXPORTER_OTLP_UNKNOWN_CREDENTIAL_PROVIDER")\n')
+    assert _MODULE.check_registry(_registry(), scan_roots=[tmp_path]) == 1
+    assert "OTEL_PYTHON_EXPORTER_OTLP_UNKNOWN_CREDENTIAL_PROVIDER" in capsys.readouterr().out
+
+
 def test_check_registry_accepts_registered_var_in_extra_root(tmp_path, isolated_package_roots):
     (tmp_path / "mod.py").write_text('import os\nos.environ.get("DD_PACKAGE_ONLY_VAR")\n')
 

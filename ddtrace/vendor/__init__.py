@@ -91,6 +91,14 @@ Notes:
     encoding, batching, compression, and retry policy; keep upgrades close to it.
   - Exporter selection and Datadog telemetry stay outside the vendored package.
     Do not introduce mandatory requests or grpcio dependencies.
+  - When upgrading, copy both protocols from the same release and retain the
+    license, version modules, and upstream formatting. Review Python support,
+    SDK/proto-common requirements, and optional transport fallbacks together.
+  - Discover exporter tests with scripts/run-tests --list
+    tests/opentelemetry/test_upstream_exporters.py, then run the selected hashes.
+    Cover configuration, retries, TLS, forks, and shutdown without requests/grpcio.
+  - Upstream credential-provider hooks use os.environ and stay outside ddtrace's
+    configuration registry.
 
 
 xmltodict
