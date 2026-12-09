@@ -191,6 +191,19 @@ If you previously added a ``docker-compose.override.yml`` that sets ``user: "${U
 not work with the current image, because the image's home directory, which holds the Python and Rust
 installations, is not accessible to other users.
 
+Why is ``scripts/ddtest`` waiting for an sccache slot?
+------------------------------------------------------
+
+sccache's local disk cache supports only one sccache server at a time, so concurrent ``scripts/ddtest`` runs (for
+example, from several worktrees) each take one of a few sccache slots, each with its own cache directory and
+server port. ``DD_SCCACHE_SLOTS`` sets the number of slots (default 4, at most 16). When every slot is in use,
+``scripts/ddtest`` waits for one to become free. To build without sccache instead of waiting, set
+``DD_SCCACHE_SLOT_WAIT=0``:
+
+.. code-block:: bash
+
+    $ DD_SCCACHE_SLOT_WAIT=0 scripts/run-tests <test-path>
+
 Build issues when running tests
 -------------------------------
 

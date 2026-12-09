@@ -24,7 +24,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # so source paths in cache keys are identical across worktrees (no SCCACHE_BASEDIRS needed).
 # Concurrent builds with different content are also safe: sccache keys include a hash of the
 # preprocessed source, so divergent files produce separate cache entries, never stale hits.
-# Only the cache directory is shared, not the sccache server: see SCCACHE_SERVER_PORT below.
+# Concurrent runs still use separate sccache directories and servers: see the sccache slots below.
 # NOTE: If building outside the container (without ddtest/run-tests), source paths differ
 # across worktrees. Set SCCACHE_BASEDIRS to the repo root to normalize paths in cache keys.
 # Users can override with DD_TEST_CACHE_DIR for a fully custom location.
@@ -71,12 +71,91 @@ if [ -z "${COMPOSE_PROJECT_NAME:-}" ]; then
     export COMPOSE_PROJECT_NAME="ddtracepy-${PATH_HASH}"
 fi
 
-# The testrunner uses host networking, so every container's sccache client would use the first
-# sccache server listening on localhost. That server compiles files from its own container's
-# /home/bits/project, i.e. another worktree's sources. Give each compose project its own server port.
-if [ -z "${SCCACHE_SERVER_PORT:-}" ]; then
-    PROJECT_CHECKSUM=$(printf '%s' "$COMPOSE_PROJECT_NAME" | cksum | cut -d ' ' -f 1)
-    export SCCACHE_SERVER_PORT=$((20000 + PROJECT_CHECKSUM % 20000))
+# sccache local storage supports only one server per cache directory, and the testrunner uses host
+# networking, so a client uses whichever server listens on its port (and that server compiles its own
+# container's /home/bits/project). Each run therefore holds one of DD_SCCACHE_SLOTS (default 4, at most
+# 16) slots, locked through $CACHE_DIR/sccache-slots/slot<i>.lock until the container exits. Slot i
+# selects the cache directory ($CACHE_DIR/sccache for slot 0, $CACHE_DIR/sccache-slot<i> otherwise) and
+# the server port (a base derived from $CACHE_DIR, so separate cache directories do not collide, plus i).
+# When every slot is busy, wait for one; with DD_SCCACHE_SLOT_WAIT=0, build without sccache instead.
+# Setting SCCACHE_SERVER_PORT skips the slots and uses $CACHE_DIR/sccache. The host's SCCACHE_DIR is not
+# used inside the container.
+lock_sccache_slot_fd() {
+    # A flock belongs to the open file behind fd 9, so it outlives the locking process.
+    if command -v flock >/dev/null 2>&1; then
+        flock -n 9
+    else
+        perl -e 'use Fcntl qw(:flock); open(my $fd, ">&=", 9) or exit 1; flock($fd, LOCK_EX | LOCK_NB) or exit 1'
+    fi
+}
+
+SCCACHE_RUN_ARGS=()
+SCCACHE_ENABLED=1
+if [ "${DD_TEST_PODMAN_COMPAT:-0}" = "1" ]; then
+    # docker-compose.podman.yml disables sccache unless the host enables it.
+    case "$(printf '%s' "${DD_USE_SCCACHE:-0}" | tr '[:upper:]' '[:lower:]')" in
+        1|yes|on|true) ;;
+        *) SCCACHE_ENABLED=0 ;;
+    esac
+fi
+if [ -n "${SCCACHE_SERVER_PORT:-}" ]; then
+    SCCACHE_RUN_ARGS=(-e "SCCACHE_SERVER_PORT=$SCCACHE_SERVER_PORT")
+elif [ "$SCCACHE_ENABLED" = "0" ]; then
+    export DD_SCCACHE_SLOT=none
+else
+    SCCACHE_SLOTS="${DD_SCCACHE_SLOTS:-4}"
+    case "$SCCACHE_SLOTS" in
+        [1-9]|1[0-6]) ;;
+        *)
+            echo "Error: DD_SCCACHE_SLOTS must be a number from 1 to 16, got '$SCCACHE_SLOTS'." >&2
+            exit 1
+            ;;
+    esac
+    CACHE_DIR_CHECKSUM=$(printf '%s' "$CACHE_DIR" | cksum | cut -d ' ' -f 1)
+    SCCACHE_PORT_BASE=$((10000 + CACHE_DIR_CHECKSUM % 1000 * 16))
+    mkdir -p "$CACHE_DIR/sccache-slots"
+    DD_SCCACHE_SLOT=""
+    SLOT_WAIT_REPORTED=0
+    while :; do
+        for ((slot = 0; slot < SCCACHE_SLOTS; slot++)); do
+            # fd 9 stays open, and is inherited by the compose process, until the container exits.
+            exec 9>>"$CACHE_DIR/sccache-slots/slot$slot.lock"
+            if lock_sccache_slot_fd; then
+                DD_SCCACHE_SLOT=$slot
+                break
+            fi
+            exec 9>&-
+        done
+        if [ -n "$DD_SCCACHE_SLOT" ]; then
+            break
+        fi
+        if [ "${DD_SCCACHE_SLOT_WAIT:-1}" = "0" ]; then
+            echo "All $SCCACHE_SLOTS sccache slots are busy; building without sccache." >&2
+            DD_SCCACHE_SLOT=none
+            break
+        else
+            if [ "$SLOT_WAIT_REPORTED" = "0" ]; then
+                echo "All $SCCACHE_SLOTS sccache slots are busy; waiting for one (DD_SCCACHE_SLOT_WAIT=0 builds without sccache)." >&2
+                SLOT_WAIT_REPORTED=1
+            fi
+            sleep 5
+        fi
+    done
+    export DD_SCCACHE_SLOT
+    if [ "$DD_SCCACHE_SLOT" = "none" ]; then
+        SCCACHE_RUN_ARGS=(-e "DD_USE_SCCACHE=0")
+    else
+        SLOT_CACHE_NAME=sccache
+        if [ "$DD_SCCACHE_SLOT" != "0" ]; then
+            SLOT_CACHE_NAME="sccache-slot$DD_SCCACHE_SLOT"
+        fi
+        mkdir -p "$CACHE_DIR/$SLOT_CACHE_NAME"
+        SCCACHE_RUN_ARGS=(
+            -e "SCCACHE_DIR=/home/bits/.cache/$SLOT_CACHE_NAME"
+            -e "SCCACHE_SERVER_PORT=$((SCCACHE_PORT_BASE + DD_SCCACHE_SLOT))"
+        )
+    fi
+    SCCACHE_RUN_ARGS+=(-e "DD_SCCACHE_SLOT=$DD_SCCACHE_SLOT")
 fi
 
 if [ "${DD_TEST_PODMAN_COMPAT:-0}" = "1" ]; then
@@ -168,7 +247,7 @@ if [ "${DD_TEST_PODMAN_COMPAT:-0}" = "1" ]; then
         RUN_ARGS+=(-e "DD_TEST_RUNTIME_PROBE=$DD_TEST_RUNTIME_PROBE")
     fi
 
-    RUN_ARGS+=(-e "SCCACHE_SERVER_PORT=$SCCACHE_SERVER_PORT")
+    RUN_ARGS+=("${SCCACHE_RUN_ARGS[@]}")
 
     # Remove the one-off testrunner container after its command finishes.
     RUN_ARGS+=(--rm)
@@ -208,7 +287,7 @@ else
     docker compose ${COMPOSE_FILES[@]} run $BUILD_FLAG \
            -e DD_TRACE_AGENT_URL \
            -e DD_TEST_RUNTIME_PROBE \
-           -e SCCACHE_SERVER_PORT \
+           "${SCCACHE_RUN_ARGS[@]}" \
            "${GIT_MOUNT_ARGS[@]}" \
            "${DOCKER_USER_ARGS[@]}" \
            --rm \
