@@ -12,7 +12,6 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.native._threads import PERIODIC_STOP
 from ddtrace.internal.native._threads import PeriodicThread as _PeriodicThread
-from ddtrace.internal.native._threads import _join_exited_threads
 from ddtrace.internal.native._threads import periodic_threads
 
 
@@ -365,10 +364,3 @@ def _before_fork() -> None:
     for thread in _threads_to_restart_after_fork:
         log.debug("Joining thread %s before fork", thread.name)
         thread.join()
-
-    # join() returns once a thread is done with Python, but its OS thread can
-    # still be exiting, running thread-local destructors that hold process-wide
-    # locks (e.g. OpenSSL's). A fork then would leave those locks held forever
-    # in the child. Wait for the OS exit of these threads, and of any that
-    # stopped on their own since the last fork or thread start.
-    _join_exited_threads()

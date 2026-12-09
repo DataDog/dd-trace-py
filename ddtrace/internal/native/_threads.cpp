@@ -6,14 +6,23 @@
 #include <cstring>
 #include <stddef.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
-#include <new>
+#include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__linux__)
+#include <dlfcn.h>
+#include <link.h>
+#elif defined(__APPLE__)
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#endif
 
 // Platform-specific includes for thread naming
 #if defined(__linux__)
@@ -39,8 +48,6 @@ typedef struct periodic_thread PeriodicThread;
 // Forward declarations for module callbacks defined later in this file.
 static PyObject*
 _threads_at_exit(PyObject* module, PyObject* args);
-static PyObject*
-_threads_join_exited_threads(PyObject* module, PyObject* args);
 static int
 _threads_exec(PyObject* module);
 static int
@@ -92,10 +99,6 @@ struct module_state
 // ----------------------------------------------------------------------------
 static PyMethodDef _threads_methods[] = {
     { "_at_exit", _threads_at_exit, METH_NOARGS, "Signal that Python is exiting" },
-    { "_join_exited_threads",
-      _threads_join_exited_threads,
-      METH_NOARGS,
-      "Wait until every stopped periodic thread has exited at the OS level" },
     { NULL, NULL, 0, NULL } /* Sentinel */
 };
 
@@ -468,128 +471,121 @@ safe_reset_thread(std::unique_ptr<std::thread>& thread_ptr) noexcept
 }
 
 // ----------------------------------------------------------------------------
-// OS threads whose worker has finished its work but that nobody has joined
-// yet.
+// OpenSSL per-thread cleanup.
 //
-// A worker's Python side can be done while its OS thread is still exiting and
-// running thread-local destructors. Some of those take process-wide locks, e.g.
-// OpenSSL 3 write-locks its global thread-registration lock to remove the
-// thread's cleanup handlers. A fork in that window gives the child the lock in
-// its locked state, with no thread left to release it, and the child's first
-// new thread that uses OpenSSL then waits on it forever. Each worker therefore
-// moves its own handle here when it is done with its work, and the parent joins
-// them all before forking, so that no thread of ours is still exiting at the
-// fork.
+// OpenSSL 3 frees a thread's state from a thread-local destructor, which runs
+// when the OS thread exits, after join() has returned. The destructor
+// write-locks a process-wide lock (the global thread-registration lock). A fork
+// while it is held gives the child the lock in its locked state, with no
+// thread left to release it, and the child's first new thread that uses
+// OpenSSL then waits on it forever.
 //
-// The handles are process-wide, like the threads, and shared by every
-// interpreter. The container and its mutex are heap-allocated and never freed:
-// destroying a joinable std::thread at process exit would call
-// std::terminate(), and the child replaces the mutex, which another thread may
-// have held at the fork.
-struct ExitedThread
-{
-    std::thread thread;
-    // Set by the worker once it no longer runs any Python code.
-    std::shared_ptr<Event> stopped;
-};
+// A worker therefore frees its OpenSSL state itself with OPENSSL_thread_stop()
+// before it releases the GIL for the last time. The forking thread holds the
+// GIL, so the fork cannot happen while the lock is held, and the destructor has
+// nothing left to do at the OS exit. OPENSSL_thread_stop() takes the lock even
+// for a thread that never used OpenSSL, which is why it must not run without
+// the GIL.
+//
+// ddtrace does not link OpenSSL. The function is looked up in every copy of
+// libcrypto already loaded in the process: each copy has its own lock. A copy
+// linked statically into another library, with hidden symbols, is not found.
+#if defined(__linux__) || defined(__APPLE__)
+typedef void (*openssl_thread_stop_fn)(void);
 
-static std::mutex* exited_threads_mutex = new std::mutex();
-static std::vector<ExitedThread>* exited_threads = new std::vector<ExitedThread>();
-
-// Called by a worker on its own thread, with the GIL held. Detaches instead if
-// the handle cannot be recorded, as the thread did before.
-static inline void
-record_exited_thread(std::thread& thread, const std::shared_ptr<Event>& stopped) noexcept
+class OpenSSLThreadStop
 {
-    try {
-        std::lock_guard<std::mutex> lock(*exited_threads_mutex);
-        // Reserve first: only this can throw, and it does before the handle
-        // moves, so a failure never destroys a joinable std::thread.
-        exited_threads->reserve(exited_threads->size() + 1);
-        exited_threads->push_back(ExitedThread{ std::move(thread), stopped });
-    } catch (...) {
-        try {
-            if (thread.joinable())
-                thread.detach();
-        } catch (...) {
-            // The handle is no longer usable. Leak it rather than crash.
-        }
-    }
-}
-
-// Leak a handle that cannot be joined rather than crash, since destroying it
-// while joinable would call std::terminate().
-static inline void
-leak_thread(std::thread& thread) noexcept
-{
-    if (new (std::nothrow) std::thread(std::move(thread)) == nullptr) {
-        try {
-            thread.detach();
-        } catch (...) {
-        }
-    }
-}
-
-// Join the recorded threads, waiting for their OS-level exit. Must be called
-// without the GIL. A worker records its handle while it still holds the GIL and
-// then releases its last references, which can run finalizers. With
-// only_stopped, threads still doing that are skipped and stay recorded, so that
-// a caller holding a lock such a finalizer might take cannot deadlock. The
-// before-fork path joins them all: join() already waits for those finalizers.
-static inline void
-join_exited_threads(bool only_stopped = false) noexcept
-{
-    std::vector<ExitedThread> threads;
+  public:
+    // Find the loaded copies of libcrypto. Must be called without the GIL: the
+    // dynamic loader's lock can be held by a thread waiting for the GIL.
+    void find() noexcept
     {
-        std::lock_guard<std::mutex> lock(*exited_threads_mutex);
-        if (!only_stopped) {
-            threads.swap(*exited_threads);
-        } else {
-            // Move the stopped threads to the end with swaps, which, unlike
-            // assigning to a joinable std::thread, never call std::terminate().
-            auto pending = exited_threads->begin();
-            for (auto it = exited_threads->begin(); it != exited_threads->end(); ++it) {
-                if (!it->stopped->wait(std::chrono::milliseconds(0))) {
-                    if (pending != it) {
-                        std::swap(pending->thread, it->thread);
-                        std::swap(pending->stopped, it->stopped);
-                    }
-                    ++pending;
-                }
-            }
-            try {
-                threads.reserve(exited_threads->end() - pending);
-            } catch (...) {
-                // Leave them recorded for the next call.
-                return;
-            }
-            for (auto it = pending; it != exited_threads->end(); ++it)
-                threads.push_back(std::move(*it));
-            exited_threads->erase(pending, exited_threads->end());
-        }
-    }
-
-    for (auto& exited : threads) {
         try {
-            if (exited.thread.joinable() && exited.thread.get_id() != std::this_thread::get_id())
-                exited.thread.join();
+            // A copy linked into the executable or loaded with RTLD_GLOBAL.
+            add(RTLD_DEFAULT, false);
+
+            // Collect the paths first: dlopen() must not run while the loader
+            // iterates its list of objects.
+            std::vector<std::string> paths;
+#if defined(__linux__)
+            dl_iterate_phdr(
+              [](struct dl_phdr_info* info, size_t, void* data) -> int {
+                  try {
+                      if (info->dlpi_name != nullptr && is_libcrypto(info->dlpi_name))
+                          static_cast<std::vector<std::string>*>(data)->emplace_back(info->dlpi_name);
+                  } catch (...) {
+                      return 1; // Stop iterating; use what was collected.
+                  }
+                  return 0;
+              },
+              &paths);
+#else
+            for (uint32_t i = 0, n = _dyld_image_count(); i < n; i++) {
+                const char* name = _dyld_get_image_name(i);
+                if (name != nullptr && is_libcrypto(name))
+                    paths.emplace_back(name);
+            }
+#endif
+
+            // Only take a handle on a library that is already loaded, so that it
+            // stays loaded until close().
+            for (const auto& path : paths) {
+                void* handle = dlopen(path.c_str(), RTLD_LAZY | RTLD_NOLOAD);
+                if (handle != nullptr)
+                    add(handle, true);
+            }
         } catch (...) {
-            leak_thread(exited.thread);
+            // Use the copies found so far.
         }
     }
-}
 
-#if !defined(_WIN32)
-// Child side of the fork: the recorded threads belong to the parent and do not
-// exist here, so their handles must never be joined. Leak them, and replace the
-// mutex in case another parent thread held it at the fork. Only plain native
-// state is touched, with no Python VM calls.
-static void
-exited_threads_after_fork_child()
-{
-    exited_threads_mutex = new std::mutex();
-    exited_threads = new std::vector<ExitedThread>();
-}
+    // Free the current thread's state in each copy. Must be called with the GIL.
+    void stop() const noexcept
+    {
+        for (auto fn : _fns)
+            fn();
+    }
+
+    // Release the handles taken by find(). Must be called without the GIL.
+    void close() noexcept
+    {
+        for (auto handle : _handles)
+            dlclose(handle);
+        _handles.clear();
+        _fns.clear();
+    }
+
+  private:
+    static bool is_libcrypto(const char* path) noexcept
+    {
+        const char* base = strrchr(path, '/');
+        base = base == nullptr ? path : base + 1;
+        return strncmp(base, "libcrypto", 9) == 0;
+    }
+
+    void add(void* handle, bool owned) noexcept
+    {
+        try {
+            if (owned)
+                _handles.push_back(handle);
+        } catch (...) {
+            dlclose(handle);
+            return;
+        }
+
+        auto fn = reinterpret_cast<openssl_thread_stop_fn>(dlsym(handle, "OPENSSL_thread_stop"));
+        if (fn == nullptr || std::find(_fns.begin(), _fns.end(), fn) != _fns.end())
+            return;
+        try {
+            _fns.push_back(fn);
+        } catch (...) {
+            // Skip this copy rather than fail the thread's exit.
+        }
+    }
+
+    std::vector<openssl_thread_stop_fn> _fns;
+    std::vector<void*> _handles;
+};
 #endif
 
 // ----------------------------------------------------------------------------
@@ -770,16 +766,6 @@ PeriodicThread__on_shutdown(PeriodicThread* self)
 static PyObject*
 _PeriodicThread_do_start(PeriodicThread* self, bool reset_next_call_time = false, bool even_if_stopping = false)
 {
-    // Join the threads that have exited since the last fork or start, so that
-    // a process that never forks does not keep their stacks around. Callers can
-    // hold locks here (e.g. the fork lock), so skip the threads that can still
-    // run Python code.
-    {
-        AllowThreads _(self->_state);
-
-        join_exited_threads(true);
-    }
-
     // PyRef is constructed before the lock — it only requires the
     // GIL (held here), not _thread_mutex. This keeps self alive across the
     // entire window between std::thread creation and the moment the lambda
@@ -824,6 +810,9 @@ _PeriodicThread_do_start(PeriodicThread* self, bool reset_next_call_time = false
         try {
             self->_thread = std::make_unique<std::thread>([self, stopped_event, ref = std::move(_self_ref)]() mutable {
                 module_state* state = self->_state;
+#if defined(__linux__) || defined(__APPLE__)
+                OpenSSLThreadStop openssl;
+#endif
 
                 // DEV: GILGuard and PyRef are in an inner scope that exits BEFORE
                 // stopped_event->set(). This ensures that all Python VM interactions
@@ -925,31 +914,36 @@ _PeriodicThread_do_start(PeriodicThread* self, bool reset_next_call_time = false
                             PyErr_Print();
                     }
 
-                    // Hand our own OS handle over to the exited threads, so the
-                    // parent of a fork joins it first (see exited_threads).
-                    // This happens before stopped_event->set(), so a join() that
-                    // returns finds the handle there. The starter assigned
-                    // _thread while holding the GIL, which we have since
-                    // acquired, so it refers to this thread unless a later start
-                    // replaced it. self is still alive: we hold _ref.
-                    {
-                        std::lock_guard<std::mutex> _lock(*self->_thread_mutex);
-                        if (self->_thread != nullptr && self->_thread->get_id() == std::this_thread::get_id())
-                            record_exited_thread(*self->_thread, stopped_event);
-                    }
-
                     // Release the worker's Python reference before GILGuard
                     // clears the thread state so values added by its deallocator
                     // are included in that clear.
                     _ref.reset();
 
+#if defined(__linux__) || defined(__APPLE__)
+                    // Free this thread's OpenSSL state while holding the GIL, after
+                    // the last Python code that could use it, so that no fork can
+                    // see OpenSSL's lock held by our exit (see OpenSSLThreadStop).
+                    if (!state->is_finalizing()) {
+                        {
+                            AllowThreads _(state);
+
+                            openssl.find();
+                        }
+                        openssl.stop();
+                    }
+#endif
+
                     // Inner scope ends here. GILGuard::~GILGuard clears and deletes
                     // the worker's thread state, then releases the GIL.
                 }
 
-                // All Python VM interactions are done. Signal that the thread has
-                // stopped. join() waits on this event. The OS thread may still be
-                // exiting after it: join_exited_threads() waits for that.
+#if defined(__linux__) || defined(__APPLE__)
+                openssl.close();
+#endif
+
+                // All Python VM interactions are done. Signal that the thread has fully
+                // stopped. join() waits on this event; since the thread is detached
+                // (no OS join), this is the sole synchronisation point.
                 // DEV: The thread might have been destructed at this point, so we have
                 // to interact with the stopped_event directly instead of self->_stopped
                 // to avoid potential use-after-free of self.
@@ -966,9 +960,19 @@ _PeriodicThread_do_start(PeriodicThread* self, bool reset_next_call_time = false
             return NULL;
         }
 
-        // The thread is not detached. It moves its own handle to the exited
-        // threads when its Python side is done, and the handle is joined from
-        // there: before the next fork, or before the next thread starts.
+        // Detach immediately. The thread is self-managing: its OS resources are
+        // released automatically on exit. join() synchronises via stopped_event
+        // (set only after all Python VM teardown), so no OS join is ever needed.
+        try {
+            self->_thread->detach();
+        } catch (const std::exception& e) {
+            // Detach should not fail on a just-constructed thread, but guard
+            // against it anyway: leak the handle rather than leave a joinable
+            // std::thread around that would std::terminate() on destruction.
+            (void)self->_thread.release();
+            PyErr_Format(PyExc_RuntimeError, "failed to detach periodic thread: %s", e.what());
+            return NULL;
+        }
 
     } // _thread_mutex released here — before blocking on _started.
 
@@ -1079,10 +1083,9 @@ PeriodicThread_join(PeriodicThread* self, PyObject* args, PyObject* kwargs)
             return NULL;
     }
 
+    // The thread is always detached at creation time, so no OS join is needed.
     // _stopped is set only after all Python VM interactions complete (GIL
-    // release, Py_DECREF), so waiting on it is sufficient for the Python side
-    // of the teardown. The OS thread can still be exiting; the before-fork hook
-    // waits for that with _join_exited_threads().
+    // release, Py_DECREF), so waiting on it is sufficient for full teardown.
     if (timeout == Py_None) {
         AllowThreads _(self->_state);
 
@@ -1161,13 +1164,14 @@ PeriodicThread__after_fork(PeriodicThread* self, PyObject* args, PyObject* kwarg
     // periodic() call after restart (or linger in the no-restart case).
     self->_request->clear(REQUEST_REASON_FORK_STOP);
 
-    // A worker that stopped for the fork moved its handle to the exited
-    // threads, so the handle left here is not joinable.
+    // _before_fork() detaches every handle in the parent before the fork, so
+    // joinable() is always false here. No OS call needed on the inherited handle.
 
     if (should_restart) {
-        // Just release the handle. Use safe_reset_thread so we never crash if
-        // it is still joinable, e.g. in a child forked while the worker was
-        // still running, without the before-fork hooks.
+        // Thread was detached at creation; just release the handle. Use
+        // safe_reset_thread so we never crash if the inherited handle is
+        // somehow still joinable (e.g. detach did not actually take effect
+        // across the fork boundary).
         {
             std::lock_guard<std::mutex> _lock(*self->_thread_mutex);
             safe_reset_thread(self->_thread);
@@ -1229,9 +1233,9 @@ PeriodicThread_dealloc(PeriodicThread* self)
     // hits zero, we arrive here from within the thread. This is safe because:
     //
     // 1. The GIL is held (GILGuard is still alive), so Py_XDECREF is safe.
-    // 2. The thread moved its handle to the exited threads before releasing
-    //    its reference, so destroying _thread (non-joinable std::thread) is a
-    //    no-op regardless of which thread calls it.
+    // 2. The thread is always detached at creation, so destroying _thread
+    //    (non-joinable std::thread) is a no-op regardless of which thread
+    //    calls it.
     // 3. After dealloc returns, the lambda only tears down its current thread
     //    state and calls stopped_event->set() — it never accesses self again.
     // 4. GILGuard::~GILGuard (which runs after PyRef::~PyRef) only accesses
@@ -1245,11 +1249,10 @@ PeriodicThread_dealloc(PeriodicThread* self)
 
     PeriodicThread_clear(self);
 
-    // A worker moves its handle to the exited threads before releasing its
-    // reference, so joinable() is false here and no OS call is needed. Use
-    // safe_reset_thread to guard against the edge case where the handle is
-    // still joinable (e.g. inherited from a fork) — we must never crash inside
-    // tp_dealloc.
+    // Threads are always detached at creation, so joinable() is always false
+    // and no OS call is needed. Use safe_reset_thread to guard against the
+    // edge case where the handle is still joinable (corrupted state) — we
+    // must never crash inside tp_dealloc.
     safe_reset_thread(self->_thread);
 
     self->_started = nullptr;
@@ -1357,29 +1360,6 @@ _threads_at_exit(PyObject* module, PyObject* Py_UNUSED(args))
 }
 
 // ----------------------------------------------------------------------------
-/**
- * Wait until every periodic thread that has stopped has also exited at the OS
- * level. The parent calls this before forking, after joining the threads it
- * stopped, so that none of them is still running thread-local destructors
- * that hold process-wide locks at the fork.
- */
-static PyObject*
-_threads_join_exited_threads(PyObject* module, PyObject* Py_UNUSED(args))
-{
-    module_state* state = (module_state*)PyModule_GetState(module);
-    if (state == nullptr) {
-        join_exited_threads();
-        Py_RETURN_NONE;
-    }
-
-    AllowThreads _(state);
-
-    join_exited_threads();
-
-    Py_RETURN_NONE;
-}
-
-// ----------------------------------------------------------------------------
 static int
 _threads_traverse(PyObject* module, visitproc visit, void* arg)
 {
@@ -1438,19 +1418,6 @@ _threads_exec(PyObject* m)
 
     if (PyType_Ready(&PeriodicThreadType) < 0)
         return -1;
-
-#if !defined(_WIN32)
-    // Once per process, whatever the number of interpreters, like the exited
-    // threads it resets.
-    static std::once_flag atfork_registered;
-    static int atfork_result = 0;
-    std::call_once(atfork_registered,
-                   []() { atfork_result = pthread_atfork(NULL, NULL, exited_threads_after_fork_child); });
-    if (atfork_result != 0) {
-        PyErr_Format(PyExc_OSError, "failed to register the periodic thread fork handler: %s", strerror(atfork_result));
-        return -1;
-    }
-#endif
 
     // Initialize module state (placement new for std::atomic + PyObject* members).
     module_state* state = (module_state*)PyModule_GetState(m);

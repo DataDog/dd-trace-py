@@ -518,12 +518,11 @@ the parent.
 > returning until the operation completes, which can hang pre-fork servers.
 
 `join()` returns once a worker is done with Python, while its OS thread can
-still be exiting and running thread-local destructors. Some of those hold
-process-wide native locks (OpenSSL 3 takes its global thread-registration lock),
-which a fork in that window would leave locked forever in the child. The
-before-fork hook therefore also waits for the OS-level exit of every worker that
-has stopped since the last fork or thread start, including those that stopped on
-their own.
+still be exiting and running thread-local destructors. OpenSSL 3 takes a
+process-wide lock in its destructor, which a fork in that window would leave
+locked forever in the child. Each worker therefore frees its OpenSSL state with
+`OPENSSL_thread_stop()` before it releases the GIL for the last time, so that
+nothing of OpenSSL's runs at its OS exit.
 
 **Phase 2 — after fork**
 
