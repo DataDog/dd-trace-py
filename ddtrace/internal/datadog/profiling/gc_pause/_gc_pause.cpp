@@ -209,17 +209,22 @@ set_field(PyObject* window, WindowField field, PyObject* item) noexcept
 PyObject*
 build_window(PyTypeObject* window_type, const gc_pause::Window& window, std::uint64_t skipped) noexcept
 {
+    // Snapshot before any Python allocation. A fork during those allocations can run
+    // reset_after_fork() in the child and clear the drained window while this build still
+    // holds a reference to it; reading event_count again would leave unset tuple slots.
+    const gc_pause::Window local = window;
+
     Owned result(PyStructSequence_New(window_type));
     if (!result) {
         return nullptr;
     }
 
-    Owned events(PyTuple_New(static_cast<Py_ssize_t>(window.event_count)));
+    Owned events(PyTuple_New(static_cast<Py_ssize_t>(local.event_count)));
     if (!events) {
         return nullptr;
     }
-    for (std::size_t i = 0; i < window.event_count; ++i) {
-        const gc_pause::Event& event = window.events[i];
+    for (std::size_t i = 0; i < local.event_count; ++i) {
+        const gc_pause::Event& event = local.events[i];
         PyObject* item = int_tuple(event.generation,
                                    event.pause_ns,
                                    event.context.end_monotonic_ns,
@@ -232,11 +237,11 @@ build_window(PyTypeObject* window_type, const gc_pause::Window& window, std::uin
     }
 
     PyObject* const out = result.get();
-    if (!set_field(out, pause_count_field, per_generation_tuple(window.pause_count)) ||
-        !set_field(out, pause_total_ns_field, per_generation_tuple(window.pause_total_ns)) ||
+    if (!set_field(out, pause_count_field, per_generation_tuple(local.pause_count)) ||
+        !set_field(out, pause_total_ns_field, per_generation_tuple(local.pause_total_ns)) ||
         !set_field(out, events_field, events.release()) ||
-        !set_field(out, dropped_pauses_field, new_int(window.dropped_pauses)) ||
-        !set_field(out, dropped_pause_ns_field, new_int(window.dropped_pause_ns)) ||
+        !set_field(out, dropped_pauses_field, new_int(local.dropped_pauses)) ||
+        !set_field(out, dropped_pause_ns_field, new_int(local.dropped_pause_ns)) ||
         !set_field(out, skipped_field, new_int(skipped))) {
         return nullptr;
     }
