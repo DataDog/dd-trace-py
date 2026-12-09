@@ -128,8 +128,10 @@ class heap_tracker_t
     /* Global instance of the heap tracker */
     static heap_tracker_t* instance;
 
-    /* Get the sampling interval R */
-    uint64_t get_sample_size() const { return sample_size; }
+    /* Return the heap-live-samples count for a sampled allocation of the given size: the number of
+     * live allocations of that size it represents. Draws from the PRNG, so must be called with the GIL
+     * held and without making any C Python API calls. */
+    int64_t heap_live_count_no_cpython(size_t size);
 
     /* Traceback pool operations */
     std::unique_ptr<traceback_t> pool_get_with_alloc_data_invokes_cpython(size_t size,
@@ -143,6 +145,9 @@ class heap_tracker_t
 
     /* Test helper: reseed the PRNG with seed and draw a sampling target the way the tracker does. */
     uint64_t test_next_sample_size_no_cpython(uint64_t seed);
+
+    /* Test helper: reseed the PRNG with seed and return the sum of n heap_live_count_no_cpython(size) draws. */
+    uint64_t test_heap_live_count_sum_no_cpython(size_t size, uint64_t seed, uint64_t n);
 
   private:
     uint64_t next_sample_size_no_cpython(uint64_t sample_size);
@@ -239,6 +244,38 @@ heap_tracker_t::next_sample_size_no_cpython(uint64_t sample_size)
        listed as async-signal-safe by POSIX, but do not use locks in practice.
        We assume they are safe to call from heap_tracker_t::postfork_child. */
     return dd_sampling_next_gap(&rng, static_cast<double>(sample_size), UINT64_MAX / 2);
+}
+
+int64_t
+heap_tracker_t::heap_live_count_no_cpython(size_t size)
+{
+    memalloc_gil_debug_guard_t guard(gil_guard);
+
+    /* The weight is w = 1 / p with p = 1 - (1 - 1/R)^S (see memalloc_heap_track_invokes_cpython).
+       expm1 and log1p keep p accurate when S is much smaller than R; with R <= 1 every allocation is
+       sampled. */
+    if (sample_size <= 1) {
+        return 1;
+    }
+    const double s = static_cast<double>(size > 0 ? size : 1);
+    const double r = static_cast<double>(sample_size);
+    const double p = -std::expm1(s * std::log1p(-1.0 / r));
+    /* p is in (0, 1], so w >= 1. "Not greater than 1" also catches NaN. */
+    const double w = 1.0 / p;
+    if (!(w > 1.0)) {
+        return 1;
+    }
+    /* Clamp before the cast: converting an out-of-range double to an integer is undefined. With
+       R <= UINT32_MAX, w stays below about 4.3e9, so this never triggers in practice. */
+    if (w >= 9223372036854775808.0) { /* 2^63 */
+        return INT64_MAX;
+    }
+    /* Round w up with probability equal to its fractional part (to within 2^-53), so the expected
+       count is w. Truncating would instead give every allocation sampled with probability above 1/2 a
+       count of 1, as little as half its weight. */
+    const double whole = std::floor(w);
+    const int64_t count = static_cast<int64_t>(whole);
+    return dd_sampling_uniform(&rng) < w - whole ? count + 1 : count;
 }
 
 /* Seed for a new heap tracker, so processes with the same sample size draw
@@ -394,6 +431,20 @@ heap_tracker_t::test_next_sample_size_no_cpython(uint64_t seed)
     return next_sample_size_no_cpython(sample_size);
 }
 
+uint64_t
+heap_tracker_t::test_heap_live_count_sum_no_cpython(size_t size, uint64_t seed, uint64_t n)
+{
+    {
+        memalloc_gil_debug_guard_t guard(gil_guard);
+        dd_sampling_rng_seed(&rng, seed);
+    }
+    uint64_t sum = 0;
+    for (uint64_t i = 0; i < n; ++i) {
+        sum += static_cast<uint64_t>(heap_live_count_no_cpython(size));
+    }
+    return sum;
+}
+
 // Static member definition
 heap_tracker_t* heap_tracker_t::instance = nullptr;
 
@@ -417,6 +468,16 @@ memalloc_heap_test_next_sample_size_no_cpython(uint64_t seed, uint64_t* sample_s
         return false;
     }
     *sample_size = heap_tracker_t::instance->test_next_sample_size_no_cpython(seed);
+    return true;
+}
+
+bool
+memalloc_heap_test_live_count_sum_no_cpython(size_t size, uint64_t seed, uint64_t n, uint64_t* sum)
+{
+    if (!heap_tracker_t::instance) {
+        return false;
+    }
+    *sum = heap_tracker_t::instance->test_heap_live_count_sum_no_cpython(size, seed, n);
     return true;
 }
 
@@ -518,13 +579,10 @@ memalloc_heap_track_invokes_cpython(uint16_t max_nframe, void* ptr, size_t size,
         // p = 1 - (1 - 1/R)^S, where S is the allocation size and R is the sampling interval.
         // Every byte is sampled with probability 1/R, so p is the probability that
         // an allocation of S bytes is sampled. Each sampled allocation of size S
-        // represents w real allocations of that size in the population. expm1 and
-        // log1p keep p accurate when S is much smaller than R; with R <= 1 every
-        // allocation is sampled.
-        double s = static_cast<double>(size > 0 ? size : 1);
-        double r = static_cast<double>(heap_tracker_t::instance->get_sample_size());
-        double p = r > 1.0 ? -std::expm1(s * std::log1p(-1.0 / r)) : 1.0;
-        int64_t heap_count = static_cast<int64_t>(1.0 / p);
+        // represents w real allocations of that size in the population. w is rounded
+        // to an integer stochastically (see heap_live_count_no_cpython), so live counts
+        // stay unbiased.
+        int64_t heap_count = heap_tracker_t::instance->heap_live_count_no_cpython(size);
         tb->sample.push_heap(static_cast<int64_t>(allocated_memory_val), heap_count);
     } catch (...) {
         if (heap_tracker_t::instance) {

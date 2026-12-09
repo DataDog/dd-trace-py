@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import gc
 import inspect
+import itertools
 import json
 import math
 import os
@@ -919,17 +920,16 @@ def test_heap_live_samples_aggregate_accuracy(tmp_path: Path) -> None:
         print(f"Reported heap-live-samples: {total_heap_live_count}")
         print(f"Count ratio: {total_heap_live_count / num_objects:.2f}")
 
-        # The aggregate should be close to the actual count.
-        # With the Horvitz-Thompson estimator w = 1/(1-(1-1/R)^S), the weight
-        # is deterministic for a given allocation size. For our allocations
-        # (size much greater than R), w ~= 1, so the sum should be very close to num_objects.
-        # We allow some slack (not all 500 may be sampled if
-        # an allocation lands exactly on a boundary, and bytearray allocations skew the count higher)
+        # The aggregate should be close to the actual count of live allocations: the Horvitz-Thompson
+        # weight w = 1/(1-(1-1/R)^S), rounded stochastically, makes it unbiased. The tuple is one
+        # allocation, while bytearray(size) allocates the object and its buffer; the object is smaller
+        # than R, so its weight (about 1.7) adds the most noise, a standard deviation of about 2%.
         assert total_heap_live_count > 0, "heap-live-samples aggregate should be > 0"
-        ratio = total_heap_live_count / num_objects
-        assert 1 <= ratio <= 2, (
-            f"heap-live-samples aggregate ({total_heap_live_count}) should be within 2x of "
-            f"actual count ({num_objects}), got ratio={ratio:.2f}"
+        live_allocations = num_objects if PY_313_OR_ABOVE else 2 * num_objects
+        ratio = total_heap_live_count / live_allocations
+        assert 0.8 <= ratio <= 1.2, (
+            f"heap-live-samples aggregate ({total_heap_live_count}) should be within 20% of "
+            f"actual count ({live_allocations}), got ratio={ratio:.2f}"
         )
 
         del live_objects
@@ -1059,19 +1059,20 @@ def test_memalloc_sampling_rate_matches_heap_sample_size(tmp_path: Path) -> None
         profile = mc.snapshot_and_parse_pprof(output_filename)
     del held
 
-    # Samples with the same stack are merged, so count them through heap-live-samples: an allocation
-    # of heap_sample_size bytes is sampled with probability about 1 - 1/e > 1/2, so each sample's
-    # Horvitz-Thompson weight 1/p truncates to 1.
+    # Samples with the same stack are merged, so count them through heap-live-samples: each sample's
+    # weight is 1/p, with p the sampling probability for its size, so the sum estimates alloc_count.
+    # If allocations were sampled at a different rate than p, the sum would be off by that ratio.
     heap_live_idx = pprof_utils.get_sample_type_index(profile, "heap-live-samples")
     heap_samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
-    sampled = sum(
+    estimated = sum(
         sample.value[heap_live_idx]
         for sample in pprof_utils.get_samples_with_function(profile, heap_samples, "_probe_alloc")
     )
-    # Ignores the bytes object header, which only adds about 1% to the sampling probability.
-    expected = alloc_count * (1.0 - (1.0 - 1.0 / heap_sample_size) ** alloc_size)
-    # The standard deviation is about 22 samples, so this is a margin of about 7 deviations.
-    assert 0.88 * expected <= sampled <= 1.12 * expected, f"Expected about {expected:.0f} samples, got {sampled}"
+    # An allocation of about heap_sample_size bytes is sampled with p ~= 1 - 1/e and weighted 1 or 2, so the
+    # standard deviation is about 38, and this is a margin of about 8 deviations.
+    assert 0.85 * alloc_count <= estimated <= 1.15 * alloc_count, (
+        f"Expected about {alloc_count} allocations, got {estimated}"
+    )
 
 
 def test_memory_collector_exception_handling(tmp_path: Path) -> None:
@@ -1673,6 +1674,23 @@ def test_heap_sample_size_max_draws_full_range_targets() -> None:
     assert 0.5 * heap_sample_size <= sum(targets) / len(targets) <= 1.5 * heap_sample_size
 
 
+@pytest.mark.parametrize("size", [100, 2839, 4500])
+def test_heap_live_count_is_unbiased(size: int) -> None:
+    """Summed heap-live-samples of sampled allocations estimate their count divided by the sampling probability."""
+    from ddtrace.profiling.collector import _memalloc
+
+    heap_sample_size = 4096
+    draws = 1_000_000
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size):
+        # A fixed seed makes the draws deterministic.
+        total = _memalloc._test_heap_live_count_sum(size, 0, draws)
+
+    expected = draws / (1.0 - (1.0 - 1.0 / heap_sample_size) ** size)
+    # Rounding has a standard deviation of at most 0.5 * sqrt(draws), under 0.04% of expected. Truncating
+    # the weights would undercount by about 1% for size 100, 33% for 4500 and 50% for 2839.
+    assert abs(total - expected) <= 0.002 * expected, f"Expected about {expected:.0f}, got {total}"
+
+
 def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:
     """Regression test for duplicate dropped frames indicator bug.
 
@@ -2076,11 +2094,13 @@ def test_mem_domain_free_untracks(tmp_path: Path) -> None:
 def test_mem_domain_realloc_retracks(tmp_path: Path) -> None:
     """Growing a list (reallocs ob_item via PyMem_Realloc) must not corrupt the heap tracker."""
     output_filename: str = _setup_profiling_prelude(tmp_path, "test_mem_domain_realloc")
-    mc: memalloc.MemoryCollector = memalloc.MemoryCollector(heap_sample_size=256 * 1024, mem_domain_enabled=True)
+    # heap_sample_size=1 samples every allocation, so the result does not depend on the sampling draws.
+    mc: memalloc.MemoryCollector = memalloc.MemoryCollector(heap_sample_size=1, mem_domain_enabled=True)
     lst: list[None]
     with mc:
         lst = []
-        for _ in range(200_000):  # repeated appends trigger ob_item reallocs
+        # repeated appends trigger ob_item reallocs; repeat() yields no new objects to sample
+        for _ in itertools.repeat(None, 200_000):
             lst.append(None)
         mc.snapshot()
     ddup.upload()
@@ -2094,11 +2114,12 @@ def test_mem_domain_realloc_retracks(tmp_path: Path) -> None:
 def test_obj_and_mem_domain_coexist(tmp_path: Path) -> None:
     """OBJ and MEM allocations in the same session must not corrupt heap tracker state."""
     output_filename: str = _setup_profiling_prelude(tmp_path, "test_obj_mem_coexist")
-    mc: memalloc.MemoryCollector = memalloc.MemoryCollector(heap_sample_size=256 * 1024, mem_domain_enabled=True)
+    # heap_sample_size=1 samples every allocation, so the result does not depend on the sampling draws.
+    mc: memalloc.MemoryCollector = memalloc.MemoryCollector(heap_sample_size=1, mem_domain_enabled=True)
     d: dict[int, int]
     lst: list[None]
     with mc:
-        d = {i: i for i in range(50_000)}  # OBJ domain
+        d = {i: i for i in range(5_000)}  # OBJ domain
         lst = [None] * 200_000  # MEM domain (ob_item)
         mc.snapshot()
     ddup.upload()
