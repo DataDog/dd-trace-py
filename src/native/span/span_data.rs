@@ -1186,15 +1186,6 @@ impl SpanData {
         dict.bind(py).set_item(key, val)
     }
 
-    fn _set_ctx_items(slf: &Bound<'_, Self>, items: &Bound<'_, PyMapping>) -> PyResult<()> {
-        let py = slf.py();
-        if items.is_empty()? {
-            return Ok(());
-        }
-        let dict = Self::get_or_init_ctx_store(slf)?;
-        dict.bind(py).update(items)
-    }
-
     fn _get_ctx_item<'py>(
         slf: &Bound<'py, Self>,
         key: &Bound<'py, PyAny>,

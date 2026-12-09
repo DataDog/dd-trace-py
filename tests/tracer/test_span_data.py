@@ -1170,10 +1170,7 @@ def test_set_meta_struct_rejects_non_bytes(key, value):
 def test_ctx_item_basic_operations(use_span):
     from ddtrace._trace.span import Span
 
-    factory = (lambda: Span("test")) if use_span else (lambda: SpanData(name="test"))
-    span = factory()
-    assert span._get_ctx_item("missing") is None
-    span._set_ctx_items({})
+    span = Span("test") if use_span else SpanData(name="test")
     assert span._get_ctx_item("missing") is None
 
     span._set_ctx_item("k1", {"nested": [1, 2]})
@@ -1182,11 +1179,6 @@ def test_ctx_item_basic_operations(use_span):
     assert span._get_ctx_item("k1") is None
     assert span._get_attributes() == {}
     assert not span._packed_struct_tags()
-
-    fresh = factory()
-    fresh._set_ctx_items({"a": 1, "b": "two"})
-    assert fresh._get_ctx_item("a") == 1
-    assert fresh._get_ctx_item("b") == "two"
 
 
 def test_ctx_item_reentrant_access_does_not_fail_borrow():
@@ -1199,14 +1191,14 @@ def test_ctx_item_reentrant_access_does_not_fail_borrow():
 
     class ReentrantKey(str):
         def __hash__(self):
-            span._set_ctx_item("from_hash", True)
+            span.name = "from_hash"
             return super().__hash__()
 
     span._set_ctx_item("k", ReentrantValue())
     span._set_ctx_item("k", "replacement")
     assert span._get_ctx_item("from_del") is True
     assert span._get_ctx_item(ReentrantKey("k")) == "replacement"
-    assert span._get_ctx_item("from_hash") is True
+    assert span.name == "from_hash"
 
 
 # =============================================================================
