@@ -1936,7 +1936,7 @@ suites:
           python: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
           dependencies: [pytest-randomly, mysqlclient]
   opentelemetry:
-    venvs_per_job: 7
+    venvs_per_job: 4
     timeout: 30m
     paths:
       - '@bootstrap'
@@ -1955,18 +1955,20 @@ suites:
         DD_TRACE_OTEL_ENABLED: 'true'
       # API 1.46 removes the logging module ddtrace imports.
       variants:
+        # Historical dependencies run on the oldest tested Python; latest spans all versions.
         # APIs before 1.19 import pkg_resources, removed in setuptools 82.
         # Flask instrumentation needs API 1.28 to avoid pkg_resources.
-        - dependencies: ['opentelemetry-api~=1.0.0', 'setuptools<82']
-        - dependencies: ['opentelemetry-api~=1.15.0', 'setuptools<82']
-        - dependencies: ['opentelemetry-api~=1.26.0', 'setuptools>=82']
+        - python: ['3.10']
+          dependencies: ['opentelemetry-api~=1.0.0', 'setuptools<82']
+        - python: ['3.10']
+          dependencies: ['opentelemetry-api~=1.15.0', 'setuptools<82']
+        - python: ['3.10']
+          dependencies: ['opentelemetry-api~=1.26.0', 'setuptools>=82']
         - dependencies: [opentelemetry-instrumentation-flask, 'opentelemetry-api<1.46']
         - python: ['3.14', '3.15']
           dependencies: [opentelemetry-instrumentation-flask, markupsafe, 'opentelemetry-api<1.46']
-        - dependencies: ['opentelemetry-instrumentation-flask>=0.49b0', 'opentelemetry-exporter-otlp==1.29.0', 'opentelemetry-sdk==1.29.0', 'setuptools>=82']
-          env:
-            SDK_EXPORTER_INSTALLED: '1'
-        - dependencies: [opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp==1.34.1', 'opentelemetry-sdk==1.34.1']
+        - python: ['3.10']
+          dependencies: ['opentelemetry-instrumentation-flask>=0.49b0', 'opentelemetry-exporter-otlp==1.29.0', 'opentelemetry-sdk==1.29.0', 'setuptools>=82']
           env:
             SDK_EXPORTER_INSTALLED: '1'
         - dependencies: [opentelemetry-instrumentation-flask, 'opentelemetry-exporter-otlp<1.46', 'opentelemetry-sdk<1.46']
