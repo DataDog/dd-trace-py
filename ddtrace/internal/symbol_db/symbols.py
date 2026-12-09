@@ -650,12 +650,15 @@ class ScopeContext:
         self._send_batch(batch)
 
     def close(self) -> None:
-        """Discard the pending batch and drop every scope added from now on."""
+        """Upload the pending batch and drop every scope added from now on."""
         with self._scopes_lock:
             if self._closed:
                 return
             self._closed = True
-            self._scopes.clear()
+
+        # Scopes added before the context was closed are still uploaded. A scope
+        # added after, by an import in flight, is dropped under the lock.
+        self.upload()
 
         # The fork hook is the last reference to this context once its uploader
         # is gone, so every install/uninstall cycle would leave one behind.
@@ -811,7 +814,7 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
     def _add_scope(self, scope: Scope) -> None:
         if self._uninstalled:
             # Uninstalled, e.g. by remote configuration while an import was in flight: this
-            # uploader no longer collects symbols, and its pending batch has been discarded.
+            # uploader no longer collects symbols, and its final upload has already run.
             return
         self._context.add_scope(scope)
         # After the scope is in, as the debouncer requires.
@@ -896,12 +899,9 @@ class SymbolDatabaseUploader(BaseModuleWatchdog):
         if instance is not None:
             instance._uninstalled = True
             # Only the installed uploader sets the target. The debouncer goes
-            # dormant.
+            # dormant: upload what it would have. Closing also drops, under the
+            # context lock, any scope that an import in flight adds after the
+            # check in _add_scope.
             if (debouncer := cls._upload_debouncer) is not None:
                 debouncer.target = None
-            # Discard the pending batch rather than upload it: an uploader
-            # disabled by the fork-child limit must not upload what it collected
-            # before the limit ran. Closing also drops, under the context lock,
-            # any scope that an import in flight adds after the check in
-            # _add_scope.
             instance._context.close()

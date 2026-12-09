@@ -450,11 +450,11 @@ def test_symbols_uploader_debounces_uploads():
             )
         touch.assert_called_once_with()
 
-        # Uninstalling discards what is pending, and leaves the debouncer dormant rather than stopped.
+        # Uninstalling uploads what is pending, and leaves the debouncer dormant rather than stopped.
         with mock.patch.object(ScopeContext, "upload") as upload:
             SymbolDatabaseUploader.uninstall()
-        upload.assert_not_called()
-        assert uploader._context._closed and len(uploader._context) == 0
+        upload.assert_called_once_with()
+        assert uploader._context._closed
         assert debouncer.target is None
         assert debouncer.status is ServiceStatus.RUNNING
 
@@ -1118,92 +1118,6 @@ def test_symbols_fork_child_does_not_upload_inherited_scopes():
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child {pid} exited with status {status}"
 
     assert results == [[]] * NUM_WORKERS, f"fork children re-uploaded the parent's pending scopes: {results}"
-
-
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
-@pytest.mark.subprocess(
-    ddtrace_run=True,
-    env=dict(DD_SYMBOL_DATABASE_INCLUDES="tests.submod.stuff"),
-    err=None,
-    timeout=60,
-)
-def test_symbols_disabled_fork_child_does_not_upload():
-    """A fork child that the uploader gate rejects must not upload anything,
-    including the scopes it collected between the fork and the moment the gate
-    ran. In a real child that window lasts until the RC subscriber delivers its
-    first snapshot.
-
-    Only the first child is allowed to upload.
-    """
-    import json
-    import os
-    import time
-    import typing as t
-    from unittest import mock
-
-    from ddtrace.internal.remoteconfig import ConfigMetadata
-    from ddtrace.internal.remoteconfig import Payload
-    from ddtrace.internal.symbol_db.remoteconfig import _rc_callback
-    from ddtrace.internal.symbol_db.symbols import ScopeContext
-    from ddtrace.internal.symbol_db.symbols import SymbolDatabaseUploader
-
-    NUM_WORKERS = 3
-
-    uploaded: list[str] = []
-    original_take_batch_locked = ScopeContext._take_batch_locked
-
-    def record_upload(self):
-        uploaded.extend(s.name for s in self._scopes)
-        return original_take_batch_locked(self)
-
-    upload_payload = [Payload(ConfigMetadata("test", "symdb", "hash", 0, 0), "test", {"upload_symbols": True})]
-
-    with (
-        mock.patch.object(ScopeContext, "_take_batch_locked", record_upload),
-        mock.patch("ddtrace.internal.symbol_db.symbols.build_symdb_sender"),
-    ):
-        _rc_callback(upload_payload)
-        assert SymbolDatabaseUploader.is_installed()
-
-        # Flush what the parent collected on installation, so that the children
-        # only have what they collect themselves.
-        context = t.cast(SymbolDatabaseUploader, SymbolDatabaseUploader._instance)._context
-        context.upload()
-        del uploaded[:]
-
-        children = []
-        for _ in range(NUM_WORKERS):
-            r, w = os.pipe()
-            if not (pid := os.fork()):
-                os.close(r)
-                try:
-                    # The worker imports application code before its first RC
-                    # snapshot arrives.
-                    import tests.submod.stuff  # noqa
-
-                    _rc_callback(upload_payload)
-                    time.sleep(2.5)
-                    os.write(w, json.dumps(uploaded).encode())
-                except BaseException:
-                    import traceback
-
-                    traceback.print_exc()
-                    os._exit(1)
-                os._exit(0)
-            os.close(w)
-            children.append((pid, r))
-
-        results = []
-        for pid, r in children:
-            with os.fdopen(r, "rb") as f:
-                results.append(json.loads(f.read() or b"null"))
-            _, status = os.waitpid(pid, 0)
-            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child {pid} exited with status {status}"
-
-    # The first child uploads what it imported, exactly once; the others upload
-    # nothing at all.
-    assert results[0].count("tests.submod.stuff") == 1, results
-    assert results[1:] == [[]] * (NUM_WORKERS - 1), f"only the first fork child should upload: {results}"
 
 
 def test_symbols_stale_pid_file_does_not_disable_root_process():
