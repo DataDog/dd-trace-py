@@ -243,6 +243,7 @@ src/native_heap_gotter/                           @DataDog/profiling-python
 scripts/check_profiling_native_coverage.py        @DataDog/profiling-python
 benchmarks/code_provenance/                       @DataDog/profiling-python
 benchmarks/exception_profiler_monitoring/         @DataDog/profiling-python
+benchmarks/gc_pause_callback/                     @DataDog/profiling-python
 tests/commands/ddtrace_run_profiling.py           @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
 .gitlab/native.yml                                @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
 .gitlab/scripts/upload-debug-symbols-to-backend.sh @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
