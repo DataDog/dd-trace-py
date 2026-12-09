@@ -53,6 +53,7 @@ _PR_SET_PDEATHSIG = 1
 # Exit statuses a copy reports when it cannot produce a result.
 _EXIT_HOOK_FAILED = 70
 _EXIT_CALLBACK_FAILED = 71
+_EXIT_SETUP_FAILED = 72
 
 
 def install_snapshot_restore_py() -> None:
@@ -109,13 +110,26 @@ def _clone() -> int:
     return pid
 
 
-def _run_copy(write_fd: int, callback: t.Callable[[], t.Any]) -> None:
+def _libc_prctl() -> t.Callable[..., int]:
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+    prctl.restype = ctypes.c_int
+    return prctl
+
+
+def _run_copy(write_fd: int, callback: t.Callable[[], t.Any], prctl: t.Callable[..., int], parent_pid: int) -> None:
     # Runs in the copy and never returns. Failures are reported on stderr and through the exit
     # status, because the copy must not raise back into the test code it was copied from.
-    status = _EXIT_HOOK_FAILED
+    status = _EXIT_SETUP_FAILED
     try:
         # Die with the test process, so a copy hung on an inherited lock never outlives it.
-        ctypes.CDLL(None).prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+        if prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG) failed")
+        if os.getppid() != parent_pid:
+            # The test process died before the signal was armed, so nothing will collect this
+            # copy and nothing will kill it later.
+            os._exit(_EXIT_SETUP_FAILED)
+        status = _EXIT_HOOK_FAILED
         run_after_restore_hooks()
         status = _EXIT_CALLBACK_FAILED
         data = json.dumps(callback()).encode()
@@ -161,6 +175,8 @@ def _collect(pid: int, read_fd: int, deadline: float) -> t.Any:
             os.waitpid(pid, 0)
 
     exit_code = os.waitstatus_to_exitcode(wait_status)
+    if exit_code == _EXIT_SETUP_FAILED:
+        raise AssertionError(f"restored copy {pid} could not be set up; see its stderr")
     if exit_code == _EXIT_HOOK_FAILED:
         raise AssertionError(f"an after-restore hook failed in restored copy {pid}; see its stderr")
     if exit_code == _EXIT_CALLBACK_FAILED:
@@ -187,6 +203,10 @@ def restore_copies(count: int, callback: t.Callable[[], t.Any], timeout: float =
     sys.stdout.flush()
     sys.stderr.flush()
 
+    # Resolved before cloning, so a copy only has to make the call. The parent PID lets a copy
+    # tell whether the test process died before the copy armed its parent-death signal.
+    prctl = _libc_prctl()
+    parent_pid = os.getpid()
     deadline = time.monotonic() + timeout
     results = []
     for _ in range(count):
@@ -199,7 +219,7 @@ def restore_copies(count: int, callback: t.Callable[[], t.Any], timeout: float =
             raise
         if pid == 0:
             os.close(read_fd)
-            _run_copy(write_fd, callback)
+            _run_copy(write_fd, callback, prctl, parent_pid)
         os.close(write_fd)
         results.append(_collect(pid, read_fd, deadline))
     return results

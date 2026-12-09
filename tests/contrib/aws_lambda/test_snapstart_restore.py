@@ -16,9 +16,10 @@ pytestmark = pytest.mark.skipif(not SUPPORTED, reason=UNSUPPORTED_REASON)
 SNAPSTART_ENV = {
     "AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start",
     "AWS_LAMBDA_MICROVM_IMAGE_ARN": None,
-    # AWS_LAMBDA_FUNCTION_NAME stays unset. With it, and without the Datadog Lambda extension
-    # installed, ddtrace writes traces to logs instead of sending them to an agent, which is no
-    # closer to a function using the extension.
+    # Removed even if the test runner's environment sets it. With it, and without the Datadog
+    # Lambda extension installed, ddtrace writes traces to logs instead of sending them to an
+    # agent, which is no closer to a function using the extension.
+    "AWS_LAMBDA_FUNCTION_NAME": None,
     #
     # A runtime identity refresh stops the native telemetry worker, which waits for the worker's
     # thread. That thread does not exist in a copy, so the refresh would hang. Telemetry's
@@ -102,6 +103,12 @@ def test_snapstart_restores_get_their_own_runtime_id():
 
     copies = restore_copies(3, handle_invocation)
 
+    # Checked before the xfail below, so that it covers only the missing runtime ID refresh.
+    for copy in copies:
+        assert copy["span_runtime_id"] == copy["runtime_id"], copy
+        # A restore is not a fork, so the snapshot's runtime ID is not recorded as a parent.
+        assert copy["parent_runtime_id"] == snapshot_parent_runtime_id, copy
+
     runtime_ids = [copy["runtime_id"] for copy in copies]
     if set(runtime_ids) == {snapshot_runtime_id}:
         # TODO: remove this xfail once ddtrace refreshes the runtime ID after a SnapStart restore.
@@ -110,10 +117,6 @@ def test_snapstart_restores_get_their_own_runtime_id():
         pytest.xfail("ddtrace does not refresh the runtime ID after a SnapStart restore")
     assert snapshot_runtime_id not in runtime_ids, copies
     assert len(set(runtime_ids)) == len(runtime_ids), copies
-    for copy in copies:
-        assert copy["span_runtime_id"] == copy["runtime_id"], copy
-        # A restore is not a fork, so the snapshot's runtime ID is not recorded as a parent.
-        assert copy["parent_runtime_id"] == snapshot_parent_runtime_id, copy
 
 
 # The tests below check tests.snapstart itself, so a broken harness cannot make the tests above
@@ -137,7 +140,9 @@ def test_harness_runs_after_restore_hooks_in_every_copy():
 
     register_after_restore(hook, 1, key="value")
 
-    copies = restore_copies(3, lambda: calls)
+    # A copy of the list, so the result shows what the callback saw rather than what hooks
+    # appended after it returned.
+    copies = restore_copies(3, lambda: list(calls))
 
     assert copies == [[[[1], {"key": "value"}]]] * 3, copies
     # Hooks run only in the copies.
