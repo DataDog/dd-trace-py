@@ -223,10 +223,12 @@ Flask and WSGI open a `WSGIRequestEvent` context that stays open until the respo
 iterable completes, with a nested `WSGIResponseEvent` context for the response span.
 - AppSec and IAST finalize on `wsgi.application.returned`, at application return, before
   the response is iterated.
-- Completion tags only the response status. Request attributes, response headers and the
-  service are tagged at entry or by `start_response` hooks, so later overrides survive.
-- Iteration failures and early closure mark only the response span (`GeneratorExit` is
-  not an error). Failures before the iterable is returned mark both spans.
+- Completion does not tag HTTP metadata. Request attributes, the response status and
+  headers, and the service are tagged at entry or by `start_response` hooks, so changes
+  made while the response streams survive.
+- Iteration failures and early closure mark only the response span. Only `Exception`
+  subclasses are errors; `GeneratorExit` and shutdown signals such as `GreenletExit` are
+  not. Failures before the iterable is returned mark both spans.
 
 ## Remote Configuration Callbacks
 

@@ -61,9 +61,9 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
     # Tag the request headers and the peer IP when the span starts, so listeners see them while the handler runs.
     tag_request_on_start: bool = event_field(default=False)
 
-    # Whether completion replays request attributes and response headers. Integrations that
-    # tag them as they happen disable it so later overrides and redactions are not replaced.
-    tag_request_on_end: ClassVar[bool] = True
+    # Whether completion tags HTTP request and response metadata. Integrations that tag it
+    # as it happens disable this so changes made before completion are not overwritten.
+    tag_http_meta_on_end: ClassVar[bool] = True
     # Set by a web.request.inspect listener to replace callback execution with a status, headers, and byte body.
     response_override: Optional[tuple[int, Mapping[str, str], bytes]] = event_field(default=None)
 
@@ -79,7 +79,8 @@ class WSGIRequestEvent(WebFrameworkRequestEvent):
 
     event_name = WebFrameworkEvents.WSGI_REQUEST.value
 
-    tag_request_on_end = False
+    # Request start and the start_response hooks tag WSGI requests and responses.
+    tag_http_meta_on_end = False
 
 
 @dataclass

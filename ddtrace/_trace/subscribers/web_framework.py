@@ -71,9 +71,6 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
         event: WebFrameworkRequestEvent = ctx.event
         status_code = event.response_status_code
         method = event.request_method
-        # Integrations that tag at entry (WSGI start_response hooks) skip replaying headers
-        # here, which would overwrite later span-tag edits or restore removed tags.
-        res_headers = event.response_headers if event.tag_request_on_end else None
 
         span: Span = span_from_context(ctx)
 
@@ -92,31 +89,34 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
         elif event.set_resource and status_code is not None:
             set_instrumentation_resource(span, f"{method} {status_code}")
 
-        try:
-            response_headers = dict(res_headers) if res_headers is not None else None
-        except Exception:
-            log.debug("%s: error reading response headers", event.integration_config.integration_name, exc_info=True)
-            response_headers = None
+        if event.tag_http_meta_on_end:
+            res_headers = event.response_headers
+            try:
+                response_headers = dict(res_headers) if res_headers is not None else None
+            except Exception:
+                log.debug(
+                    "%s: error reading response headers", event.integration_config.integration_name, exc_info=True
+                )
+                response_headers = None
 
-        request_tagged = event.tag_request_on_start
-        try:
-            set_http_meta(
-                span=span,
-                integration_config=event.integration_config,
-                method=method,
-                url=event.request_url,
-                query=event.query,
-                trace_query_string=event.trace_query_string,
-                status_code=status_code,
-                request_headers=None if request_tagged else event.request_headers,
-                response_headers=response_headers,
-                headers_are_case_sensitive=event.headers_case_sensitive,
-                route=event.request_route,
-                peer_ip=None if request_tagged else event.peer_ip,
-                response_only=not event.tag_request_on_end,
-            )
-        except Exception:
-            log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
+            request_tagged = event.tag_request_on_start
+            try:
+                set_http_meta(
+                    span=span,
+                    integration_config=event.integration_config,
+                    method=method,
+                    url=event.request_url,
+                    query=event.query,
+                    trace_query_string=event.trace_query_string,
+                    status_code=status_code,
+                    request_headers=None if request_tagged else event.request_headers,
+                    response_headers=response_headers,
+                    headers_are_case_sensitive=event.headers_case_sensitive,
+                    route=event.request_route,
+                    peer_ip=None if request_tagged else event.peer_ip,
+                )
+            except Exception:
+                log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
 
         _set_inferred_proxy_tags(span, status_code)
         for tk, tv in event.additional_tags.items():

@@ -1707,6 +1707,39 @@ def test_wsgi_streaming_shutdown_signals_are_not_errors(
     assert spans["wsgi.request"].error == 0
 
 
+def test_wsgi_completion_keeps_request_span_changes_made_while_streaming(tracer: Any, test_spans: Any) -> None:
+    roots: list[Span] = []
+
+    def body() -> Iterator[bytes]:
+        # start_response already tagged the 500 and marked the request span as an error.
+        assert roots[0].error == 1
+        roots[0].error = 0
+        roots[0]._set_attribute("http.status_code", "599")
+        yield b"partial"
+
+    def app(environ: dict[str, Any], start_response: Any) -> Iterator[bytes]:
+        start_response("500 Internal Server Error", [])
+        return body()
+
+    response = DDWSGIMiddleware(app, span_modifier=lambda span, environ: roots.append(span))(
+        {
+            "REQUEST_METHOD": "GET",
+            "PATH_INFO": "/",
+            "SERVER_NAME": "localhost",
+            "SERVER_PORT": "80",
+            "wsgi.url_scheme": "http",
+        },
+        lambda *args: None,
+    )
+    assert list(response) == [b"partial"]
+    response.close()
+
+    request = next(span for span in test_spans.pop() if span.name == "wsgi.request")
+    assert request.finished
+    assert request.error == 0
+    assert request.get_tag("http.status_code") == "599"
+
+
 @pytest.mark.subprocess(
     env={
         "DD_APPSEC_ENABLED": "true",
