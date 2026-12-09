@@ -1105,26 +1105,26 @@ def test_span_api_invalid_utf8_falls_back_to_empty_string(invalid_bytes):
 # only holds their msgpack encoding.
 
 
-def test_encoded_struct_tags_start_empty_and_round_trip():
+def test_meta_structs_start_empty_and_round_trip():
     """The native span stores the encoded form only, and keeps one entry per key."""
     span = SpanData(name="test")
-    assert not span._has_encoded_struct_tags()
-    assert span._get_encoded_struct_tags() == {}
-    assert span._get_encoded_struct_tag("k") is None
-    span._set_encoded_struct_tag("k", b"\x81\xa1v\x01")
-    span._set_encoded_struct_tag("k", b"\x81\xa1v\x02")
-    span._set_encoded_struct_tag("j", b"\xc0")
-    assert span._has_encoded_struct_tags()
-    assert span._get_encoded_struct_tag("k") == b"\x81\xa1v\x02"
-    assert span._get_encoded_struct_tags() == {"k": b"\x81\xa1v\x02", "j": b"\xc0"}
+    assert not span._has_meta_structs()
+    assert span._get_meta_structs() == {}
+    assert span._get_meta_struct("k") is None
+    span._set_meta_struct("k", b"\x81\xa1v\x01")
+    span._set_meta_struct("k", b"\x81\xa1v\x02")
+    span._set_meta_struct("j", b"\xc0")
+    assert span._has_meta_structs()
+    assert span._get_meta_struct("k") == b"\x81\xa1v\x02"
+    assert span._get_meta_structs() == {"k": b"\x81\xa1v\x02", "j": b"\xc0"}
 
 
 def test_encode_struct_tags_on_a_native_span_is_a_no_op():
     """The writer encodes every span it takes; a native span has no live struct tags to encode."""
     span = SpanData(name="test")
-    span._set_encoded_struct_tag("k", b"\x01")
+    span._set_meta_struct("k", b"\x01")
     assert span._encode_struct_tags() is None
-    assert span._get_encoded_struct_tags() == {"k": b"\x01"}
+    assert span._get_meta_structs() == {"k": b"\x01"}
 
 
 @pytest.mark.parametrize(
@@ -1138,12 +1138,12 @@ def test_encode_struct_tags_on_a_native_span_is_a_no_op():
         (None, b"\x01"),
     ],
 )
-def test_set_encoded_struct_tag_rejects_non_bytes(key, value):
+def test_set_meta_struct_rejects_non_bytes(key, value):
     """Native storage holds `str -> bytes`, so anything else is a programming error."""
     span = SpanData(name="test")
     with pytest.raises(TypeError):
-        span._set_encoded_struct_tag(key, value)
-    assert not span._has_encoded_struct_tags()
+        span._set_meta_struct(key, value)
+    assert not span._has_meta_structs()
 
 
 # =============================================================================

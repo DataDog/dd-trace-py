@@ -1088,10 +1088,11 @@ impl SpanData {
     }
     // meta_struct methods
     //
-    // The names differ from the `_set_struct_tag` family on the Python `Span`: that family holds the
-    // live, mutable dicts, and these hold their encoded form.
+    // meta_struct maps a key to bytes the product has already encoded, as the agent spec defines
+    // it. The `_set_struct_tag` family on the Python `Span` holds live, mutable dicts instead and
+    // is transitional: the writers encode those dicts into these methods.
 
-    fn _set_encoded_struct_tag(&mut self, key: &str, value: &Bound<'_, PyBytes>) {
+    fn _set_meta_struct(&mut self, key: &str, value: &Bound<'_, PyBytes>) {
         let encoded = Bytes::from_owned_bytes(value.as_bytes().to_vec());
         match self.meta_struct.iter_mut().find(|(k, _)| k.as_ref() == key) {
             Some((_, slot)) => *slot = encoded,
@@ -1101,11 +1102,7 @@ impl SpanData {
         }
     }
 
-    fn _get_encoded_struct_tag<'py>(
-        &self,
-        py: Python<'py>,
-        key: &str,
-    ) -> Option<Bound<'py, PyBytes>> {
+    fn _get_meta_struct<'py>(&self, py: Python<'py>, key: &str) -> Option<Bound<'py, PyBytes>> {
         self.meta_struct
             .iter()
             .find(|(k, _)| k.as_ref() == key)
@@ -1120,14 +1117,14 @@ impl SpanData {
     /// Return the struct tags the Python encoders write. A native span holds only encoded tags; the
     /// Python `Span` overrides it to add the encoding of its live dicts.
     fn _packed_struct_tags<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        self._get_encoded_struct_tags(py)
+        self._get_meta_structs(py)
     }
 
-    fn _has_encoded_struct_tags(&self) -> bool {
+    fn _has_meta_structs(&self) -> bool {
         !self.meta_struct.is_empty()
     }
 
-    fn _get_encoded_struct_tags<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    fn _get_meta_structs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let out = PyDict::new(py);
         for (k, v) in &self.meta_struct {
             out.set_item(k.as_ref(), PyBytes::new(py, v.as_ref()))?;
@@ -1295,7 +1292,7 @@ impl SpanData {
             v.traverse(&visit)?;
         }
         // meta_struct values are encoded bytes with no Python references. The keys visit nothing
-        // today either, because `_set_encoded_struct_tag` copies them into Rust strings. They are
+        // today either, because `_set_meta_struct` copies them into Rust strings. They are
         // visited anyway, like every other `PyBackedString`, so that the GC stays correct if the
         // setter ever keeps the caller's `str` instead of copying it.
         for (k, _) in self.meta_struct.iter() {

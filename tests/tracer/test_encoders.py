@@ -289,13 +289,13 @@ def test_encode_meta_struct_reads_the_live_dicts_when_the_writer_takes_the_span(
 
     [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
     assert msgpack.unpackb(wire_span["meta_struct"]["k"], raw=False) == {"early": True, "late": True}
-    assert not span._has_encoded_struct_tags()
+    assert not span._has_meta_structs()
 
 
 def test_encode_meta_struct_ships_the_tags_a_product_encoded():
     encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
     span = Span(name="op", trace_id=1)
-    span._set_encoded_struct_tag("encoded", msgpack.packb({"v": 1}))
+    span._set_meta_struct("encoded", msgpack.packb({"v": 1}))
     span._set_struct_tag("live", {"v": 2})
     span.finish()
 
@@ -312,7 +312,7 @@ def test_encode_meta_struct_ships_the_tags_a_product_encoded():
 def test_encode_meta_struct_ships_the_live_dict_for_a_key_set_both_ways():
     encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
     span = Span(name="op", trace_id=1)
-    span._set_encoded_struct_tag("k", msgpack.packb({"from": "encoded"}))
+    span._set_meta_struct("k", msgpack.packb({"from": "encoded"}))
     span._set_struct_tag("k", {"from": "live"})
     span.finish()
 
@@ -384,7 +384,7 @@ def test_encode_meta_struct_of_a_bare_native_span():
     encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
     plain = SpanData(name="plain", trace_id=1, span_id=1)
     tagged = SpanData(name="tagged", trace_id=1, span_id=2)
-    tagged._set_encoded_struct_tag("k", msgpack.packb({"v": 1}))
+    tagged._set_meta_struct("k", msgpack.packb({"v": 1}))
 
     encoder.put([plain, tagged])
     [(payload, _)] = encoder.encode()
