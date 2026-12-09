@@ -5,6 +5,8 @@ from opentelemetry.trace import set_span_in_context
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 import pytest
 
+from ddtrace import config
+from ddtrace._trace.processor import SpanProcessor
 from ddtrace.contrib.internal.flask.patch import flask_version
 from ddtrace.internal.opentelemetry.trace import OTEL_VERSION
 from tests.contrib.flask.test_flask_snapshot import flask_client  # noqa:F401
@@ -23,6 +25,98 @@ def test_otel_creation_attributes(oteltracer):
         assert span._ddspan.get_tag("customer.tier") == "premium"
         assert span._ddspan.get_tag("span.kind") == "server"
     assert attributes == {"customer.tier": "premium"}
+
+
+@pytest.mark.parametrize("semantics_enabled", [False, True])
+@pytest.mark.parametrize("with_parent", [False, True])
+def test_otel_creation_attribute_conversion_before_processors(oteltracer, semantics_enabled, with_parent):
+    attributes = {
+        "service.name": "creation-service",
+        "resource.name": "creation-resource",
+        "span.type": "web",
+        "http.response.status_code": 201,
+        "names": ("first", "second"),
+        "counts": (1, 2),
+        "flags": (True, False),
+        "ratio": 0.5,
+        "empty": (),
+        "flag": True,
+    }
+    original_attributes = dict(attributes)
+    keys = (set(attributes) - {"service.name"}) | {
+        "http.status_code",
+        "names.0",
+        "names.1",
+        "counts.0",
+        "counts.1",
+        "flags.0",
+        "flags.1",
+        "span.kind",
+    }
+
+    def state(span):
+        return (
+            span.service,
+            span.resource,
+            span.span_type,
+            {key: span.get_tag(key) for key in keys},
+            {key: span.get_metric(key) for key in keys},
+        )
+
+    parent = oteltracer.start_span("parent") if with_parent else None
+    context = set_span_in_context(parent) if parent else None
+    try:
+        with (
+            mock.patch.object(config, "_otel_trace_semantics_enabled", semantics_enabled),
+            mock.patch.dict(config.service_mapping, {"creation-service": "mapped-service"}),
+        ):
+            with oteltracer.start_span(
+                "operation", context=context, kind=opentelemetry.trace.SpanKind.SERVER
+            ) as reference:
+                reference.set_attributes(attributes)
+                expected = state(reference._ddspan)
+
+            observed = []
+            processor = mock.Mock(spec=SpanProcessor)
+            processor.on_span_start.side_effect = lambda span: observed.append(state(span))
+            with mock.patch.object(SpanProcessor, "__processors__", [processor]):
+                with oteltracer.start_span(
+                    "operation", context=context, kind=opentelemetry.trace.SpanKind.SERVER, attributes=attributes
+                ) as span:
+                    processor.on_span_start.assert_called_once_with(span._ddspan)
+                    assert observed == [expected]
+                    assert state(span._ddspan) == expected
+                    assert span._ddspan.get_tag("service.name") == "creation-service"
+                    assert span._ddspan.get_tag("names.0") == "first"
+                    assert span._ddspan.get_metric("counts.1") == 2
+                    if not semantics_enabled:
+                        assert span._ddspan.service == "creation-service"
+                        assert span._ddspan.resource == "creation-resource"
+                        assert span._ddspan.span_type == "web"
+                        assert span._ddspan.get_tag("http.status_code") == "201"
+    finally:
+        if parent:
+            parent.end()
+    assert attributes == original_attributes
+
+
+def test_otel_creation_attributes_preserve_processor_updates(oteltracer):
+    processor = mock.Mock(spec=SpanProcessor)
+    processor.on_span_start.side_effect = lambda span: span.set_tag("initial", "processed")
+    with mock.patch.object(SpanProcessor, "__processors__", [processor]):
+        with oteltracer.start_span("operation", attributes={"initial": "created"}) as span:
+            assert span._ddspan.get_tag("initial") == "processed"
+
+
+def test_datadog_creation_attributes_keep_tag_semantics(tracer):
+    attributes = {"resource.name": "tagged-resource", "span.type": "web", "flag": True}
+    with tracer.start_span("operation", attributes=attributes) as span:
+        assert span.resource == "operation"
+        assert span.span_type is None
+        assert span.get_tag("resource.name") == "tagged-resource"
+        assert span.get_tag("span.type") == "web"
+        assert span.get_tag("flag") == "True"
+        assert span.get_metric("flag") is None
 
 
 @pytest.mark.snapshot(wait_for_num_traces=2, ignores=["meta.error.stack"])

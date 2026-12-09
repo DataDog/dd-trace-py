@@ -134,6 +134,36 @@ class Span(OtelSpan):
         if set_status_on_exception is not None:
             self._set_status_on_exception = set_status_on_exception
 
+    @staticmethod
+    def _normalize_attributes(
+        attributes: Mapping[str, AttributeValue],
+    ) -> tuple[dict[str, AttributeValue], dict[str, AttributeValue]]:
+        """Return Datadog tags and span options without changing the input mapping."""
+        tags: dict[str, AttributeValue] = {}
+        span_kwargs: dict[str, AttributeValue] = {}
+        for key, value in attributes.items():
+            if not config._otel_trace_semantics_enabled:
+                mapped = _OTelDatadogMapping.get(key)
+                # service.name already updates the service through Datadog tag handling.
+                if mapped in ("resource", "span_type"):
+                    span_kwargs[mapped] = value
+                    continue
+                if mapped == "meta['http.status_code']":
+                    if not isinstance(value, (str, bytes, int, float)):
+                        continue
+                    key = "http.status_code"
+            if is_sequence(value):
+                tags.update(flatten_key_value(key, value))
+            elif key == "http.status_code" and isinstance(value, (int, float)):
+                tags[key] = str(value)
+            elif isinstance(value, (str, bytes)):
+                tags[key] = ensure_text(value)
+            elif isinstance(value, bool):
+                tags[key] = int(value)
+            else:
+                tags[key] = value
+        return tags, span_kwargs
+
     @property
     def _record_exception(self) -> bool:
         # default value is True, if record exception key is not set return True
