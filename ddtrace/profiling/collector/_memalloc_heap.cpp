@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <random>
 #include <vector>
@@ -115,6 +116,12 @@ class heap_tracker_t
      * is deleted internally. */
     void add_sample_no_cpython(void* ptr, std::unique_ptr<traceback_t> tb);
 
+    /* Give up on an allocation we decided to sample because building or exporting its
+     * sample threw (e.g. std::bad_alloc). Counts the drop and arms the next sample, so a
+     * failure doesn't make every following allocation try to sample. Same requirements
+     * as add_sample_no_cpython(). */
+    void abandon_failed_sample_no_cpython();
+
     void export_heap_no_cpython();
 
     /* Global instance of the heap tracker */
@@ -134,7 +141,7 @@ class heap_tracker_t
     void postfork_child();
 
   private:
-    uint32_t next_sample_size_no_cpython(uint32_t sample_size);
+    uint64_t next_sample_size_no_cpython(uint64_t sample_size);
 
     /* This function is called from heap_tracker_t::postfork_child() as part of
        the fork handler to reset the sampling state. */
@@ -161,6 +168,10 @@ class heap_tracker_t
      * Accumulated across the lifetime of this tracker instance and surfaced
      * via ProfilerStats so the backend / user can detect data loss. */
     size_t cap_drops{ 0 };
+
+    /* Number of samples dropped because building or exporting them threw (e.g.
+     * std::bad_alloc). Surfaced via ProfilerStats like cap_drops. */
+    size_t failed_drops{ 0 };
 
     /* Debug guard to assert that GIL-protected critical sections are maintained
      * while accessing the profiler's state */
@@ -212,8 +223,8 @@ heap_tracker_t::pool_put_no_cpython(std::unique_ptr<traceback_t> tb)
     /* If pool is full, tb automatically deletes the traceback when it goes out of scope */
 }
 
-uint32_t
-heap_tracker_t::next_sample_size_no_cpython(uint32_t sample_size)
+uint64_t
+heap_tracker_t::next_sample_size_no_cpython(uint64_t sample_size)
 {
     /* Draw a sampling target from an exponential distribution with mean
        sample_size. std::exponential_distribution handles the inverse-transform
@@ -222,8 +233,12 @@ heap_tracker_t::next_sample_size_no_cpython(uint32_t sample_size)
        NOTE: std::exponential_distribution calls log internally. log is not
        listed as async-signal-safe by POSIX, but does not use locks in practice.
        We assume it is safe to call from heap_tracker_t::postfork_child. */
-    std::exponential_distribution<double> dist(1.0 / (sample_size + 1));
-    return static_cast<uint32_t>(dist(rng));
+    // Compute in double: sample_size + 1 overflows uint32_t for the largest accepted size.
+    std::exponential_distribution<double> dist(1.0 / (static_cast<double>(sample_size) + 1.0));
+    const double draw = dist(rng);
+    // Converting a double that doesn't fit is undefined behaviour, so clamp the (vanishingly rare) huge draws.
+    constexpr auto max_draw = static_cast<double>(std::numeric_limits<int64_t>::max());
+    return draw < max_draw ? static_cast<uint64_t>(draw) : static_cast<uint64_t>(max_draw);
 }
 
 // Method implementations
@@ -254,6 +269,12 @@ bool
 heap_tracker_t::should_sample_no_cpython(size_t size, uint64_t* allocated_memory_val)
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
+
+    /* A sample size of 0 means heap profiling is disabled: never sample. */
+    if (sample_size == 0) {
+        return false;
+    }
+
     allocated_memory += size;
     *allocated_memory_val = allocated_memory;
 
@@ -290,6 +311,15 @@ heap_tracker_t::add_sample_no_cpython(void* ptr, std::unique_ptr<traceback_t> tb
 }
 
 void
+heap_tracker_t::abandon_failed_sample_no_cpython()
+{
+    memalloc_gil_debug_guard_t guard(gil_guard);
+
+    ++failed_drops;
+    reset_sampling_state_no_cpython();
+}
+
+void
 heap_tracker_t::export_heap_no_cpython()
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
@@ -300,9 +330,11 @@ heap_tracker_t::export_heap_no_cpython()
         tb->sample.export_sample();
     }
 
-    auto& stats = Datadog::Sample::profile_borrow().stats();
+    auto borrow = Datadog::Sample::profile_borrow();
+    auto& stats = borrow.stats();
     stats.set_heap_tracker_size(allocs_m.size());
     stats.set_heap_tracker_cap_drops(cap_drops);
+    stats.set_heap_tracker_failed_drops(failed_drops);
 }
 
 void
@@ -331,6 +363,7 @@ heap_tracker_t::postfork_child()
     allocs_m.clear();
 
     cap_drops = 0;
+    failed_drops = 0;
 
     // Reset the sampling state to start fresh after fork.
     reset_sampling_state_no_cpython();
@@ -425,36 +458,51 @@ memalloc_heap_track_invokes_cpython(uint16_t max_nframe, void* ptr, size_t size,
         return;
     }
 
-    auto tb = heap_tracker_t::instance->pool_get_with_alloc_data_invokes_cpython(
-      size, allocated_memory_val, max_nframe, domain);
+    std::unique_ptr<traceback_t> tb;
+    // An exception unwinding into CPython's allocator frames would call std::terminate.
+    // Drop the sample instead; the allocation itself has already succeeded.
+    try {
+        tb = heap_tracker_t::instance->pool_get_with_alloc_data_invokes_cpython(
+          size, allocated_memory_val, max_nframe, domain);
 
-    // Stamp the birth time once. it persists across all future export_sample() calls.
-    tb->birth_ns = Datadog::get_monotonic_ns();
-    tb->sample.push_monotonic_ns(tb->birth_ns);
+        // Stamp the birth time once. it persists across all future export_sample() calls.
+        tb->birth_ns = Datadog::get_monotonic_ns();
+        tb->sample.push_monotonic_ns(tb->birth_ns);
 
-    // Export allocation sample right away to avoid holding it
-    tb->sample.export_sample();
-    // Reset the allocation data, keep heap data for tracking
-    tb->sample.reset_alloc();
-    // pool_get_with_alloc_data_invokes_cpython() creates sample with allocation data only (no heap data)
-    // to avoid double-pushing allocation data, we manually push heap data here.
-    // Use the weighted size (allocated_memory_val) so the heap profile accounts
-    // for sampling, matching the tcmalloc/Go pprof approach: each sampled live
-    // allocation represents ~R bytes of heap, not just its own raw size.
-    //
-    // For heap-live-samples, use the Horvitz-Thompson estimator: w = 1 / (1 - exp(-S/R))
-    // where S is the allocation size and R is the sampling interval.
-    // This is the inverse of the probability that a contiguous region of S bytes
-    // contains at least one Poisson sample point. Each sampled allocation of size S
-    // represents w real allocations of that size in the population.
-    double s = static_cast<double>(size > 0 ? size : 1);
-    double r = static_cast<double>(heap_tracker_t::instance->get_sample_size());
-    double p = 1.0 - std::exp(-s / r);
-    int64_t heap_count = static_cast<int64_t>(1.0 / p);
-    tb->sample.push_heap(static_cast<int64_t>(allocated_memory_val), heap_count);
+        // Export allocation sample right away to avoid holding it
+        tb->sample.export_sample();
+        // Reset the allocation data, keep heap data for tracking
+        tb->sample.reset_alloc();
+        // pool_get_with_alloc_data_invokes_cpython() creates sample with allocation data only (no heap data)
+        // to avoid double-pushing allocation data, we manually push heap data here.
+        // Use the weighted size (allocated_memory_val) so the heap profile accounts
+        // for sampling, matching the tcmalloc/Go pprof approach: each sampled live
+        // allocation represents ~R bytes of heap, not just its own raw size.
+        //
+        // For heap-live-samples, use the Horvitz-Thompson estimator: w = 1 / (1 - exp(-S/R))
+        // where S is the allocation size and R is the sampling interval.
+        // This is the inverse of the probability that a contiguous region of S bytes
+        // contains at least one Poisson sample point. Each sampled allocation of size S
+        // represents w real allocations of that size in the population.
+        double s = static_cast<double>(size > 0 ? size : 1);
+        double r = static_cast<double>(heap_tracker_t::instance->get_sample_size());
+        double p = 1.0 - std::exp(-s / r);
+        int64_t heap_count = static_cast<int64_t>(1.0 / p);
+        tb->sample.push_heap(static_cast<int64_t>(allocated_memory_val), heap_count);
+    } catch (...) {
+        if (heap_tracker_t::instance) {
+            heap_tracker_t::instance->abandon_failed_sample_no_cpython();
+        }
+        return;
+    }
 
     // Check that instance is still valid after GIL release in constructor
     if (heap_tracker_t::instance) {
+        // Deliberately not caught: an exception from the insert terminates the process. In release builds
+        // the map is absl's flat_hash_map, whose insert only allocates when it grows the table, and a
+        // growth that throws leaves the map inconsistent, so dropping the sample and carrying on could
+        // corrupt the heap tracker. Debug and DD_FAST_BUILD builds use std::unordered_map, which could
+        // recover, but behave the same so they don't hide this failure.
         heap_tracker_t::instance->add_sample_no_cpython(ptr, std::move(tb));
     }
     // If instance is gone, tb's unique_ptr automatically deletes the traceback
