@@ -56,11 +56,14 @@ def _log_dropped_struct_tag(key: str, exc: Exception) -> None:
     The packer fails on the shape of a value, not on one instance of it, so the same drop repeats for
     every span that AppSec, IAST or LLMObs tags. One line per span would flood the log, so later
     drops stay silent.
+
+    Only the type of the error is logged: its message can quote the value, such as the text that
+    AI Guard evaluated.
     """
     global _struct_tag_drop_logged
     if not _struct_tag_drop_logged:
         _struct_tag_drop_logged = True
-        log.warning("dropped the meta_struct entry %r and will not log further drops: %r", key, exc)
+        log.warning("dropped the meta_struct entry %r and will not log further drops: %s", key, type(exc).__name__)
 
 
 def _pack_struct_tags(live: dict[str, dict[str, Any]], packed: dict[str, bytes]) -> dict[str, bytes]:

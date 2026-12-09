@@ -328,7 +328,7 @@ def test_encode_meta_struct_drops_a_tag_that_fails_to_encode(monkeypatch):
 
     def packb(value):
         if value.get("poison"):
-            raise ValueError("cannot encode")
+            raise ValueError("cannot encode the value 'user secret'")
         return real_packb(value)
 
     monkeypatch.setattr(span_module, "packb", packb)
@@ -354,6 +354,11 @@ def test_encode_meta_struct_drops_a_tag_that_fails_to_encode(monkeypatch):
         assert wire_span["meta"]["kept"] == "yes"
     # One warning for the process, not one per span.
     assert warning.call_count == 1
+    # The error message can quote the value, so only its type is logged.
+    (fmt, *args), _ = warning.call_args
+    message = fmt % tuple(args)
+    assert "ValueError" in message
+    assert "user secret" not in message
 
 
 def decode(obj, reconstruct=True):
