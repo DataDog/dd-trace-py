@@ -120,7 +120,7 @@ Datadog::ProfilerStats::copy_fast_copy_metadata_from(const ProfilerStats& other)
 }
 
 void
-Datadog::ProfilerStats::record_pending(Counter counter, size_t count)
+Datadog::ProfilerStats::add_pending(Counter counter, size_t count)
 {
     g_pending_counts[static_cast<size_t>(counter)].fetch_add(count, std::memory_order_relaxed);
 }
