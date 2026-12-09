@@ -17,7 +17,6 @@ from ddtrace.contrib.trace_utils import unwrap
 from ddtrace.contrib.trace_utils import wrap
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
-from ddtrace.internal._exceptions import DDBlockException
 from ddtrace.internal.core.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
