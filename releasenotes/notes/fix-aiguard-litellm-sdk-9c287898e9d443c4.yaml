@@ -8,5 +8,6 @@ fixes:
   - |
     AI Guard: Fixes an issue where a blocked LiteLLM SDK call raised ``litellm.BadRequestError``, or returned ``None``
     when ``litellm.drop_params`` is set, instead of ``ddtrace.aiguard.AIGuardAbortError``. On asynchronous calls that
-    pass the Datadog AI Guard guardrail in ``guardrails``, a block of the guardrail itself does not change, and the
-    checks it does not cover follow its ``block`` option.
+    pass the Datadog AI Guard guardrail in ``guardrails``, its own blocks do not change, the checks it does not cover
+    follow its ``block`` option, and before LiteLLM 1.108.1 the OpenAI integration can still block a prompt that the
+    guardrail also checks with ``DD_AI_GUARD_BLOCK`` and raise ``litellm.BadRequestError``.

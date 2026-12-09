@@ -22,6 +22,7 @@ from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import AIGuardClient
 from ddtrace.aiguard._context import aiguard_context
 from ddtrace.aiguard._context import is_aiguard_context_active
+from ddtrace.aiguard.integrations import _litellm
 from ddtrace.aiguard.integrations.litellm import GUARDRAIL_NAME
 from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrail
 from ddtrace.contrib.internal.litellm.patch import patch as patch_litellm
@@ -1113,6 +1114,18 @@ def litellm_cache():
         yield
     finally:
         litellm.cache = cache
+
+
+async def test_sdk_guardrails_cached_text_answer_is_checked(sdk_guardrail, openai_stub, evaluations, monkeypatch):
+    """The tested litellm versions do not cache text completions, so the cache hit is simulated."""
+    monkeypatch.setattr(_litellm, "_is_cache_hit", lambda response: True)
+
+    assert await _sdk_call("atext_completion")
+
+    # The guardrail post-call hook and the integration both check the answer.
+    assert evaluations == [("litellm", "prompt"), ("litellm", "answer"), ("litellm", "answer")]
+    assert [_target(messages) for messages in sdk_guardrail] == ["answer"]
+    assert not is_aiguard_context_active()
 
 
 async def test_sdk_guardrails_cached_chat_answer_is_checked(sdk_guardrail, openai_stub, evaluations, litellm_cache):

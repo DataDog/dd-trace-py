@@ -3,6 +3,7 @@ The guardrail of the LiteLLM proxy is in litellm.py.
 """
 
 import sys
+from types import TracebackType
 from typing import Any
 from typing import Callable
 from typing import ClassVar
@@ -222,15 +223,20 @@ class LiteLLMCallSubscriber(ContextSubscriber[LlmCallEvent]):
             raise
 
     @classmethod
-    def on_ended(cls, ctx: ExecutionContext[LlmCallEvent], exc_info: Any) -> None:
+    def on_ended(
+        cls,
+        ctx: ExecutionContext[LlmCallEvent],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+    ) -> None:
         if ctx.event.component != AI_GUARD.INTEGRATION_LITELLM:
             return
         try:
             event = ctx.event
             convert = _CONVERSATIONS.get(event.operation)
-            # litellm returns a cached chat answer before the guardrail post-call hook.
-            cached_chat = event.operation == "acompletion" and _is_cache_hit(event.response)
-            answer_checked = ctx.get_item(_ANSWER_CHECKED) and not cached_chat
+            # litellm returns a cached chat answer before the guardrail post-call hook. Text completions are included
+            # in case litellm caches them too.
+            cached = event.operation in _ASYNC_OPERATIONS and _is_cache_hit(event.response)
+            answer_checked = ctx.get_item(_ANSWER_CHECKED) and not cached
             if (
                 cls.client
                 and convert
