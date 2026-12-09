@@ -319,15 +319,15 @@ TEST(ProfilerStatsTest, SnapshotKeepsCollectedInternFailedCount)
     Datadog::ProfilerStats discard;
     discard.reset_state();
 
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
 
     Datadog::ProfilerStats snapshot;
     snapshot.collect_pending();
 
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
 
     const std::string metadata = snapshot.get_internal_metadata_json();
     EXPECT_NE(metadata.find(intern_failed_field(3)), std::string::npos) << metadata;
@@ -353,23 +353,23 @@ TEST(ProfilerStatsTest, SnapshotKeepsCollectedInternFailedCount)
 TEST(ProfilerStatsTest, ResetStateDropsPendingInternFailedCount)
 {
     Datadog::ProfilerStats stats;
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
     stats.reset_state();
     stats.collect_pending();
     EXPECT_EQ(stats.get(Counter::intern_failed_count), 0u);
 }
 
-// record() runs on threads that do not hold the profile lock.
+// add_lock_free() runs on threads that do not hold the profile lock.
 TEST(ProfilerStatsTest, RecordFromAnotherThread)
 {
     Datadog::ProfilerStats stats;
     stats.reset_state();
 
-    std::thread([] { Datadog::ProfilerStats::record<Counter::intern_failed_count>(4); }).join();
+    std::thread([] { Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count, 4); }).join();
     stats.collect_pending();
     EXPECT_EQ(stats.get(Counter::intern_failed_count), 4u);
 
-    std::thread([] { Datadog::ProfilerStats::record<Counter::intern_failed_count>(); }).join();
+    std::thread([] { Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count); }).join();
     stats.reset_state();
     stats.collect_pending();
     EXPECT_EQ(stats.get(Counter::intern_failed_count), 0u);

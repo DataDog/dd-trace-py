@@ -225,7 +225,7 @@ copy_memory(proc_ref_t proc_ref, const void* addr, ssize_t len, void* buf)
                                  reinterpret_cast<mach_vm_size_t*>(&result));
 
     if (kr != KERN_SUCCESS) {
-        Datadog::ProfilerStats::record<Datadog::ProfilerStats::Counter::copy_memory_error_count>();
+        Datadog::ProfilerStats::add_lock_free(Datadog::ProfilerStats::Counter::copy_memory_error_count);
         return -1;
     }
 
@@ -233,7 +233,7 @@ copy_memory(proc_ref_t proc_ref, const void* addr, ssize_t len, void* buf)
 
     int ret = len != result;
     if (ret) {
-        Datadog::ProfilerStats::record<Datadog::ProfilerStats::Counter::copy_memory_error_count>();
+        Datadog::ProfilerStats::add_lock_free(Datadog::ProfilerStats::Counter::copy_memory_error_count);
     }
     return ret;
 }

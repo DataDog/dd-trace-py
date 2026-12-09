@@ -45,7 +45,7 @@ Most statistics belong to one of three groups, each indexed by an enum with a ma
 table (JSON key, and for flags the reset rule). Each enum and its table are in alphabetical order
 of JSON key. Statistics whose update or reset rule differs from their group's stay named fields.
 
-Apart from the static record(), none of its methods are thread-safe and it should typically used
+Apart from the static add_lock_free(), none of its methods are thread-safe and it should typically used
 with a mutex to protect access to the data.
 */
 class ProfilerStats
@@ -82,7 +82,7 @@ class ProfilerStats
         Counter id;
         std::string_view name;
         // Counted lock-free, then folded under the profile lock: code that does not hold the profile
-        // lock calls record<counter>() from any thread, which adds to a process-wide pending count.
+        // lock calls add_lock_free(counter) from any thread, which adds to a process-wide pending count.
         // collect_pending(), called under the profile lock when the profile is snapshotted, moves the
         // pending counts onto this object, and reset_state() drops them with the discarded profile.
         bool lock_free;
@@ -180,7 +180,7 @@ class ProfilerStats
     static_assert(names_sorted(flag_info), "flag_info names must be in alphabetical order");
 
   private:
-    static void record_pending(Counter counter, size_t count);
+    static void add_pending(Counter counter, size_t count);
 
     std::array<size_t, counter_info.size()> counters{};
     std::array<std::optional<size_t>, gauge_info.size()> gauges{};
@@ -215,15 +215,22 @@ class ProfilerStats
     // fast_copy_memory_* are process-static; carry them across ProfilerStats swaps.
     void copy_fast_copy_metadata_from(const ProfilerStats& other);
 
-    // Adds to the pending count of a lock-free counter (see CounterInfo::lock_free). Safe to call
-    // from any thread.
-    template<Counter counter>
-    static void record(size_t count = 1)
+    // A Counter checked at compile time to be lock-free (see CounterInfo::lock_free).
+    struct LockFreeCounter
     {
-        static_assert(counter_info[static_cast<size_t>(counter)].lock_free,
-                      "record() is for lock-free counters; use add() under the profile lock");
-        record_pending(counter, count);
-    }
+        consteval LockFreeCounter(Counter c)
+          : counter(c)
+        {
+            if (!counter_info[static_cast<size_t>(c)].lock_free) {
+                // Not evaluated at run time: a throw makes the compile-time evaluation fail.
+                throw "add_lock_free() is for lock-free counters; use add() under the profile lock";
+            }
+        }
+        Counter counter;
+    };
+
+    // Adds to the pending count of a lock-free counter. Safe to call from any thread.
+    static void add_lock_free(LockFreeCounter counter, size_t count = 1) { add_pending(counter.counter, count); }
 
     // Moves the counts recorded since the last call onto the lock-free counters of this object.
     void collect_pending();
