@@ -86,6 +86,12 @@ def test_parallelism_defaults_to_one_job(gen_gitlab_config_mod):
     assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(12) == 1
 
 
+def test_parallelism_gives_each_venv_its_own_job_above_25(gen_gitlab_config_mod):
+    # profiling::profile has 26 venvs; a 25-job cap doubled up its first shard.
+    assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(26, 1) == 26
+    assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(100, 1) == 30
+
+
 @pytest.mark.parametrize(
     "path, ref, nightly, selected, run_gpu",
     [

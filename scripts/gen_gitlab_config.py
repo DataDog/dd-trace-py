@@ -280,9 +280,15 @@ def collect_all_suite_venv_info(suite_configs: dict[str, dict]) -> dict[str, Sui
 
 
 def calculate_parallelism_from_venvs(
-    venv_count: int, venvs_per_job: t.Optional[int] = None, max_parallelism: int = 25
+    venv_count: int, venvs_per_job: t.Optional[int] = None, max_parallelism: int = 30
 ) -> int:
-    """Calculate parallelism given a venv count and venvs_per_job packing density."""
+    """Calculate parallelism given a venv count and venvs_per_job packing density.
+
+    The cap sits above the largest suite (profiling::profile, 26 venvs at one per job).
+    A suite that hits the cap packs extra venvs onto the first shards round-robin, which
+    makes those shards roughly twice as long as the rest. MAX_TOTAL_TEST_JOBS still
+    bounds the total.
+    """
     import math
 
     # AIDEV-NOTE: Suitespec owns shard density. Avoid a global minimum job count,
