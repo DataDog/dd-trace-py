@@ -30,3 +30,9 @@ variables:
 deploy_to_reliability_env:
   rules:
     - when: never
+
+# Speedlab's include adds this job, which needs speedlab-python-synthetic-profiling. That job is off here,
+# so this one must be too, or GitLab refuses to create the pipeline.
+speedlab-python-synthetic-profiling-pr-comment:
+  rules:
+    - when: never
