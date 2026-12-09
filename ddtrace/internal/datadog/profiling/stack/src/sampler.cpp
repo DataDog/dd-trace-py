@@ -1091,7 +1091,8 @@ Sampler::untrack_greenlet(uintptr_t greenlet_id)
     if (auto link = greenlet_parent_map.find(greenlet_id); link != greenlet_parent_map.end()) {
         release_greenlet_parent(greenlet_parent_child_count, link->second);
     }
-    // The greenlet can finish while greenlets that it joined still run (e.g. the join timed out).
+    // If the greenlet is a parent, remove its children's links too: it can finish while greenlets it joined still run
+    // (e.g. the join timed out).
     if (greenlet_parent_child_count.erase(greenlet_id) > 0) {
         std::erase_if(greenlet_parent_map,
                       [greenlet_id](const auto& child_link) { return child_link.second == greenlet_id; });
@@ -1136,8 +1137,8 @@ Sampler::record_greenlet_switch(uintptr_t origin_id,
     if (auto origin = greenlet_info_map.find(origin_id); origin != greenlet_info_map.end()) {
         origin->second->frame = origin_frame;
     }
-    // The target frame is None, as the target is running. A parent greenlet keeps its last frame instead, which the
-    // sampler unwinds under the stacks of the greenlets linked to it.
+    // target_frame is None because the target is now running. A parent keeps its last frame instead: the sampler
+    // unwinds it under the stacks of the greenlets linked to it.
     if (echion->greenlet_parent_child_count().contains(target_id)) {
         return;
     }

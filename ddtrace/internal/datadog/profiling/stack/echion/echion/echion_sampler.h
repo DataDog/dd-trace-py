@@ -50,7 +50,9 @@ class EchionSampler
 
     // Greenlet maps
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr> greenlet_info_map_;
-    // Parent greenlet ID -> number of greenlets linked to it in greenlet_parent_map_
+    // Number of children each greenlet has in greenlet_parent_map_. A greenlet has an entry only while it has
+    // children, so a switch can tell whether its target is a parent without scanning greenlet_parent_map_. Kept in
+    // step with greenlet_parent_map_ under greenlet_info_map_lock.
     std::unordered_map<GreenletInfo::ID, size_t> greenlet_parent_child_count_;
     std::unordered_map<GreenletInfo::ID, GreenletInfo::ID> greenlet_parent_map_;
     std::unordered_map<uintptr_t, GreenletInfo::ID> greenlet_thread_map_;

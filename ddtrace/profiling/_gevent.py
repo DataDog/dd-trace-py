@@ -25,8 +25,9 @@ _get_native_thread_ident: t.Callable[[], int] = get_original("_thread", "get_ide
 TraceCallback = t.Callable[[str, t.Any], object]
 
 # Global package state
-# Greenlets that are tracked, or that the tracer has seen. The native module keeps the links between greenlets,
-# but the tracer checks this set on every switch, which is cheaper than asking the native module.
+# IDs of greenlets this module has already handled: the ones it tracks, and ones the tracer saw switching even if
+# tracking them failed (such as the Hub), so they are not retried. The tracer checks this set on every switch, which
+# is cheaper than calling into the native module, where the greenlet state itself lives.
 _tracked_greenlets: set[int] = set()
 _original_greenlet_tracers: dict[int, t.Optional[TraceCallback]] = {}
 # When another tracer is installed on top of ours, unpatch cannot remove ours from
@@ -124,12 +125,13 @@ def greenlet_tracer(event: str, args: t.Any) -> None:
             # If this is being set to None, it means the greenlet is likely
             # finished. We use the sentinel again to signal this.
             origin_frame = t.cast(t.Optional[FrameType], origin.gr_frame) or FRAME_NOT_SET
-            # The native module keeps the frame of a parent greenlet, so that it can still be unwound.
             record_greenlet_switch(
                 origin_id,
                 origin_frame,
                 target_id,
-                target.gr_frame,  # This is None for the running target.
+                # None for the running target; the native module keeps a parent's previous frame instead, so it
+                # can still be unwound.
+                target.gr_frame,
             )
         except KeyError:
             # TODO: Log missing greenlet
@@ -185,7 +187,7 @@ def untrack_greenlet(gl: _Greenlet) -> None:
 
 
 def link_greenlets(greenlet_id: int, parent_id: int) -> None:
-    # The native module ignores greenlets that it does not track (e.g. finished ones).
+    # The native module ignores the link if the child is not tracked (e.g. it already finished).
     stack.link_greenlets(greenlet_id, parent_id)
 
 
