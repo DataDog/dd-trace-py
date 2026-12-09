@@ -9,7 +9,6 @@ import asyncpg
 import pytest
 
 from ddtrace import config
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.asyncpg.patch import _PROTOCOL_METHODS
 from ddtrace.contrib.internal.asyncpg.patch import patch
 from ddtrace.contrib.internal.asyncpg.patch import unpatch
@@ -17,6 +16,7 @@ from ddtrace.contrib.internal.trace_utils import iswrapped
 from ddtrace.ext import db
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.utils.version import parse_version
 from ddtrace.internal.wrapping import get_wrapped as _dd_get_wrapped
 from ddtrace.trace import tracer
