@@ -158,6 +158,72 @@ def test_thread_stopped_right_after_start_still_runs_target():
     assert missed == 0, missed
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="relies on glibc thread-local destructor order")
+@pytest.mark.subprocess(timeout=30)
+def test_before_fork_waits_for_threads_to_exit_at_os_level():
+    """Regression: the fork hooks must wait until stopped threads have exited at the OS level.
+
+    join() returns once a thread is done with Python, while its OS thread can still be running
+    thread-local destructors. Some take process-wide locks (OpenSSL 3 does), which a fork in
+    that window leaves locked forever in the child. Each thread here keeps two thread-local
+    values whose destructors glibc runs in key order at OS exit: usleep(500 ms), then close()
+    of a pipe's write end. The read end is at EOF once the OS thread is done.
+    """
+    import ctypes
+    import os
+    import threading
+
+    from ddtrace.internal import threads
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    sleep_key = ctypes.c_uint()
+    close_key = ctypes.c_uint()
+    assert libc.pthread_key_create(ctypes.byref(sleep_key), ctypes.cast(libc.usleep, ctypes.c_void_p)) == 0
+    assert libc.pthread_key_create(ctypes.byref(close_key), ctypes.cast(libc.close, ctypes.c_void_p)) == 0
+
+    def slow_exit_target(write_fd, ran):
+        def target():
+            if not ran.is_set():
+                libc.pthread_setspecific(sleep_key.value, ctypes.c_void_p(500_000))
+                libc.pthread_setspecific(close_key.value, ctypes.c_void_p(write_fd))
+                ran.set()
+
+        return target
+
+    def exited(read_fd):
+        try:
+            return os.read(read_fd, 1) == b""
+        except BlockingIOError:
+            return False
+
+    def slow_exit_pipe():
+        read_fd, write_fd = os.pipe()
+        os.set_blocking(read_fd, False)
+        return read_fd, write_fd, threading.Event()
+
+    # A thread that is running at the fork, and one that stopped on its own before it.
+    periodic_read, periodic_write, periodic_ran = slow_exit_pipe()
+    one_shot_read, one_shot_write, one_shot_ran = slow_exit_pipe()
+    periodic = threads.PeriodicThread(
+        0.01, slow_exit_target(periodic_write, periodic_ran), name="test-slow-exit-periodic", no_wait_at_start=True
+    )
+    one_shot = threads.Thread(target=slow_exit_target(one_shot_write, one_shot_ran), name="test-slow-exit-one-shot")
+    periodic.start()
+    one_shot.start()
+    one_shot.join()
+    assert periodic_ran.wait(timeout=5) and one_shot_ran.is_set()
+    assert not exited(one_shot_read), "the one-shot thread exited before the fork hooks ran"
+
+    try:
+        threads._before_fork()
+        assert exited(periodic_read), "the periodic thread was still exiting after the before-fork hook"
+        assert exited(one_shot_read), "the one-shot thread was still exiting after the before-fork hook"
+    finally:
+        threads._after_fork_parent()
+        periodic.shut_down()
+        periodic.join()
+
+
 def test_thread_queued_start_during_fork_does_not_run_in_child():
     calls = []
 

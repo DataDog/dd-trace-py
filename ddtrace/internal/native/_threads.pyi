@@ -37,3 +37,5 @@ class PeriodicThread:
 
 periodic_threads: dict[int, PeriodicThread]
 PERIODIC_STOP: object
+
+def _join_exited_threads() -> None: ...
