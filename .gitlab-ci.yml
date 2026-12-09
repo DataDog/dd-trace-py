@@ -22,7 +22,7 @@ variables:
   DD_VPA_TEMPLATE: "vpa-template-cpu-p70-10percent-2x-oom-min-cap"
   # CI_DEBUG_SERVICES: "true"
   # Automatically managed, use scripts/update-system-tests-version to update
-  SYSTEM_TESTS_REF: "f991b4321e2fa9604a979b38b8723c517f0bf32c"
+  SYSTEM_TESTS_REF: "4aa598cd841f4f1527b96ef5c90acac910c23900"
 
   # Profiling native build image (built from dd/images/dd-trace-py/profiling_native)
   PROFILING_NATIVE_IMAGE: "registry.ddbuild.io/dd-trace-py:v148356102-1e18d4b-profiling_native"
@@ -1061,4 +1061,3 @@ publishing-gate:
   artifacts:
     # Retain the shared setup artifact paths and preserve monthly evidence for a year.
     expire_in: 13 mos
-
