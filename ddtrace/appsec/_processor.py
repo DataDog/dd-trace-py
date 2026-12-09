@@ -467,6 +467,10 @@ def waf_update(
     """Update the WAF rules with the provided removals and updates."""
     if AppSecSpanProcessor._instance is not None:
         AppSecSpanProcessor._instance._update_rules(removals, updates)
+    else:
+        # Remote config acknowledges these updates even though they are not applied, and
+        # does not send them again until the targets change.
+        log.debug("appsec::processor::waf_update::no_processor removals=%d updates=%d", len(removals), len(updates))
 
 
 core.on("test.config.override", AppSecSpanProcessor._reset)
