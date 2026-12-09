@@ -48,12 +48,12 @@ lost_ownership_clause(const char* verb, const std::string& foreign_signals) noex
 void
 Datadog::update_fast_copy_process_flags()
 {
-    auto& flags = ProfilerState::get().process_flags;
-    flags.set(ProcessFlags::Flag::fast_copy_memory_user_disabled, fast_copy_user_disabled);
-    flags.set(ProcessFlags::Flag::fast_copy_memory_capable, safe_memcpy_initialized);
-    flags.set(ProcessFlags::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
-    flags.set(ProcessFlags::Flag::fast_copy_memory_enabled, fast_copy_active);
-    flags.set(ProcessFlags::Flag::fast_copy_memory_desired, fast_copy_desired);
+    auto& process_stats = ProfilerState::get().process_stats;
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_user_disabled, fast_copy_user_disabled);
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_capable, safe_memcpy_initialized);
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_enabled, fast_copy_active);
+    process_stats.set(ProcessStats::Flag::fast_copy_memory_desired, fast_copy_desired);
 }
 
 // Helper class for spawning a std::thread with control over its default stack size
@@ -262,7 +262,7 @@ Sampler::adapt_sampling_interval()
     }
 
     sample_interval_us.store(new_interval);
-    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval);
+    ProfilerState::get().process_stats.set(ProcessStats::Gauge::sampling_interval_us, new_interval);
 
     // Update the counters for the next iteration
     process_count = new_process_count;
@@ -619,7 +619,7 @@ Sampler::set_interval(double new_interval_s)
 {
     microsecond_t new_interval_us = static_cast<microsecond_t>(new_interval_s * 1e6);
     sample_interval_us.store(new_interval_us);
-    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval_us);
+    ProfilerState::get().process_stats.set(ProcessStats::Gauge::sampling_interval_us, new_interval_us);
 }
 
 bool

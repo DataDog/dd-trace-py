@@ -82,12 +82,12 @@ class ProfilerState
     // Uploaded via the `info` channel of the libdatadog exporter, which the
     // backend auto-indexes for filtering profiles by configuration. Lives on
     // ProfilerState (not on the per-profile ProfilerStats) because it is
-    // process-global static configuration; ProfilerStats is std::swap-ped on
-    // every upload in UploaderBuilder::build, which would drop the value.
+    // process-global static configuration; ProfilerStats is reset on every
+    // upload in UploaderBuilder::build, which would drop the value.
     std::string profiler_settings_info_json;
 
-    // Flags that describe the process, reported with every profile (see ProcessFlags).
-    ProcessFlags process_flags{};
+    // Statistics that describe the process, reported with every profile (see ProcessStats).
+    ProcessStats process_stats{};
 
     // ========================================================================
     // Native call tracking state

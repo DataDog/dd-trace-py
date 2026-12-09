@@ -3,7 +3,6 @@
 #include "code_provenance.hpp"
 #include "libdatadog_helpers.hpp"
 #include "profiler_state.hpp"
-#include "profiler_stats.hpp"
 
 #include <fstream>  // ofstream
 #include <sstream>  // ostringstream
@@ -15,12 +14,12 @@ using namespace Datadog;
 Datadog::Uploader::Uploader(std::string_view _output_filename,
                             ddog_prof_ProfileExporter _ddog_exporter,
                             ddog_prof_EncodedProfile _encoded_profile,
-                            Datadog::ProfilerStats _stats,
+                            std::string _internal_metadata_json,
                             std::string_view _process_tags)
   : output_filename{ _output_filename }
   , ddog_exporter{ _ddog_exporter }
   , encoded_profile{ _encoded_profile }
-  , profiler_stats{ _stats }
+  , internal_metadata_json{ std::move(_internal_metadata_json) }
   , process_tags{ _process_tags }
 {
     // Increment the upload sequence number every time we build an uploader.
@@ -46,7 +45,7 @@ Datadog::Uploader::~Uploader()
 }
 
 bool
-Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded, std::string_view internal_metadata_json)
+Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded)
 {
     // Write the profile to a file using the following format for filename:
     // <output_filename>.<process_id>.<sequence_number>
@@ -100,8 +99,7 @@ bool
 Datadog::Uploader::upload_unlocked()
 {
     if (!output_filename.empty()) {
-        return export_to_file(encoded_profile,
-                              profiler_stats.get_internal_metadata_json(ProfilerState::get().process_flags));
+        return export_to_file(encoded_profile);
     }
 
     std::vector<ddog_prof_Exporter_File> to_compress_files;
@@ -116,7 +114,6 @@ Datadog::Uploader::upload_unlocked()
         });
     }
 
-    auto internal_metadata_json = profiler_stats.get_internal_metadata_json(ProfilerState::get().process_flags);
     auto internal_metadata_json_slice = to_slice(internal_metadata_json);
 
     ddog_CharSlice process_tags_slice;

@@ -39,16 +39,35 @@ names_sorted(const Table& table)
 }
 
 /*
-ProcessFlags holds flags that describe the process rather than the current profile, reported with
-every profile. ProfilerState owns the process's instance, so resetting or swapping out the
-ProfilerStats of a profile leaves them as they are, and a forked child keeps the parent's values.
+ProcessStats holds statistics that describe the process rather than the current profile, reported
+with every profile. ProfilerState owns the process's instance, so taking or resetting the
+ProfilerStats of a profile leaves them as they are, and a forked child keeps the parent's gauges and
+flags.
 
 Lock-free: the stack sampler sets them from its thread and from Python calls, and the uploader reads
-them without the profile lock. Each flag is read and written on its own.
+them when it takes the profile. Each value is read and written on its own.
 */
-class ProcessFlags
+class ProcessStats
 {
   public:
+    // Latest values: set() overwrites and the JSON includes them only once set.
+    enum class Gauge : std::uint8_t
+    {
+        // Latest sampling interval (in microseconds), as set at start or by adaptive sampling
+        sampling_interval_us,
+        Length_
+    };
+    struct GaugeInfo
+    {
+        Gauge id;
+        std::string_view name;
+    };
+    static constexpr std::array<GaugeInfo, static_cast<size_t>(Gauge::Length_)> gauge_info{ {
+      { Gauge::sampling_interval_us, "sampling_interval_us" },
+    } };
+    static_assert(covers_every_value_in_order(gauge_info), "gauge_info must list every Gauge once, in enum order");
+    static_assert(names_sorted(gauge_info), "gauge_info names must be in alphabetical order");
+
     // Latest values: set() overwrites and the JSON includes them only once set.
     enum class Flag : std::uint8_t
     {
@@ -79,10 +98,28 @@ class ProcessFlags
     static_assert(covers_every_value_in_order(flag_info), "flag_info must list every Flag once, in enum order");
     static_assert(names_sorted(flag_info), "flag_info names must be in alphabetical order");
 
+    void set(Gauge gauge, size_t value);
+    std::optional<size_t> get(Gauge gauge) const;
+
     void set(Flag flag, bool value);
     std::optional<bool> get(Flag flag) const;
 
+    // Counts a profile dropped because it failed to serialize.
+    void record_serialize_failure();
+    // Returns the profiles dropped since the last call, for the next profile that serializes to report.
+    size_t take_serialize_failures();
+
+    // In the child after a fork, drops the parent's serialize failures, which the parent reports.
+    void postfork_child();
+
   private:
+    // Profiles dropped since the last profile that serialized (see take_serialize_failures).
+    std::atomic<size_t> serialize_failed_count{ 0 };
+
+    // gauges[i] is meaningful once gauges_set[i] is true; set() publishes the value with the flag.
+    std::array<std::atomic<size_t>, gauge_info.size()> gauges{};
+    std::array<std::atomic<bool>, gauge_info.size()> gauges_set{};
+
     // Each holds unset, false_value or true_value.
     static constexpr std::uint8_t unset = 0;
     static constexpr std::uint8_t false_value = 1;
@@ -136,8 +173,8 @@ class ProfilerStats
         std::string_view name;
         // Counted lock-free, then folded under the profile lock: code that does not hold the profile
         // lock calls record<counter>() from any thread, which adds to a process-wide pending count.
-        // collect_pending(), called under the profile lock when the profile is snapshotted, moves the
-        // pending counts onto this object, and reset_state() drops them with the discarded profile.
+        // take_internal_metadata_json(), called under the profile lock once the profile serialized, moves
+        // the pending counts onto this object, and reset_state() drops them with the discarded profile.
         bool lock_free;
     };
     static constexpr std::array<CounterInfo, static_cast<size_t>(Counter::Length_)> counter_info{ {
@@ -155,6 +192,7 @@ class ProfilerStats
     static_assert(names_sorted(counter_info), "counter_info names must be in alphabetical order");
 
     // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
+    // Gauges that describe the process rather than the profile are in ProcessStats.
     enum class Gauge : std::uint8_t
     {
         // Discovered asyncio runtime offsets
@@ -169,8 +207,6 @@ class ProfilerStats
         // Heap samples dropped because building or exporting them threw, e.g. out of memory
         // (cumulative over tracker lifetime)
         heap_tracker_failed_drops,
-        // Latest sampling interval (in microseconds) as determined by adaptive sampling
-        sampling_interval_us,
         // Entries in the echion StringTable
         string_table_count,
         Length_
@@ -187,14 +223,13 @@ class ProfilerStats
       { Gauge::heap_tracker_cap_drops, "heap_tracker_cap_drops" },
       { Gauge::heap_tracker_count, "heap_tracker_count" },
       { Gauge::heap_tracker_failed_drops, "heap_tracker_failed_drops" },
-      { Gauge::sampling_interval_us, "sampling_interval_us" },
       { Gauge::string_table_count, "string_table_count" },
     } };
     static_assert(covers_every_value_in_order(gauge_info), "gauge_info must list every Gauge once, in enum order");
     static_assert(names_sorted(gauge_info), "gauge_info names must be in alphabetical order");
 
     // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
-    // Flags that describe the process rather than the profile are in ProcessFlags.
+    // Flags that describe the process rather than the profile are in ProcessStats.
     enum class Flag : std::uint8_t
     {
         // Asyncio diagnostics used to distinguish hook, offset discovery, and task traversal failures
@@ -213,21 +248,21 @@ class ProfilerStats
     } };
     static_assert(covers_every_value_in_order(flag_info), "flag_info must list every Flag once, in enum order");
     static_assert(names_sorted(flag_info), "flag_info names must be in alphabetical order");
-    // The JSON writes the ProcessFlags right after these, so together they stay in alphabetical order.
-    static_assert(flag_info.back().name < ProcessFlags::flag_info.front().name,
-                  "ProcessFlags names must sort after ProfilerStats flag names");
+    // The JSON writes the ProcessStats flags right after these, so together they stay in alphabetical order.
+    static_assert(flag_info.back().name < ProcessStats::flag_info.front().name,
+                  "ProcessStats flag names must sort after ProfilerStats flag names");
 
   private:
     static void record_pending(Counter counter, size_t count);
 
+    // Moves the counts recorded since the last call onto the lock-free counters of this object.
+    void collect_pending();
+
+    std::string build_internal_metadata_json(const ProcessStats& process_stats, size_t serialize_failed_count) const;
+
     std::array<size_t, counter_info.size()> counters{};
     std::array<std::optional<size_t>, gauge_info.size()> gauges{};
     std::array<std::optional<bool>, flag_info.size()> flags{};
-
-    // Earlier profiles that failed to serialize, and so were dropped, since the last profile that
-    // serialized. Reported with the next profile that serializes. reset_state() keeps it, because the
-    // failed attempts it counts are not part of the profile being discarded.
-    size_t serialize_failed_count = 0;
 
     // Whether any sampled thread had a tracked asyncio loop during the current profile period.
     // Stays true once set (see set_asyncio_loop_tracked).
@@ -240,6 +275,8 @@ class ProfilerStats
   public:
     ProfilerStats() = default;
     ~ProfilerStats() = default;
+    ProfilerStats(const ProfilerStats&) = delete;
+    ProfilerStats& operator=(const ProfilerStats&) = delete;
 
     void add(Counter counter, size_t count = 1);
     size_t get(Counter counter) const;
@@ -260,22 +297,15 @@ class ProfilerStats
         record_pending(counter, count);
     }
 
-    // Moves the counts recorded since the last call onto the lock-free counters of this object.
-    void collect_pending();
-
-    void add_serialize_failed_count(size_t count);
-    size_t get_serialize_failed_count() const;
-    // For a process that must not report the failures of another one (the child after a fork).
-    void clear_serialize_failed_count();
-
     void set_asyncio_loop_tracked(bool tracked);
 
     void set_asyncio_task_count(size_t count);
     std::optional<size_t> get_asyncio_task_count() const;
 
-    // Returns a JSON string containing relevant Profiler Stats, and the process_flags, to be included
-    // in the libdatadog payload.
-    std::string get_internal_metadata_json(const ProcessFlags& process_flags) const;
+    // Returns the JSON included in the libdatadog payload of the profile that just serialized: these
+    // stats with the pending lock-free counts, the process_stats and the serialize failures taken
+    // from it. Then resets these stats for the next profile.
+    std::string take_internal_metadata_json(ProcessStats& process_stats);
 
     void reset_state();
 };
