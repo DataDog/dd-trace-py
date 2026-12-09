@@ -136,7 +136,7 @@ table (JSON key, and for counters whether they are counted lock-free). Each enum
 in alphabetical order of JSON key. Statistics whose update or reset rule differs from their group's
 stay named fields.
 
-Apart from the static record(), none of its methods are thread-safe and it should typically used
+Apart from the static add_lock_free(), none of its methods are thread-safe and it should typically used
 with a mutex to protect access to the data.
 */
 class ProfilerStats
@@ -146,13 +146,14 @@ class ProfilerStats
     // always includes them.
     enum class Counter : std::uint8_t
     {
-        // copy_memory errors
+        // copy_memory errors. Lock-free: copy_memory runs without the profile lock.
         copy_memory_error_count,
         // Frames left out of a sample because interning the name or function failed. Lock-free: the
         // skip can happen on a thread that does not hold the profile lock.
         intern_failed_count,
         // Interpreter list walks that stopped at an id not below the previous one (a cycle or
-        // corrupted list)
+        // corrupted list). Lock-free, like the other interpreter_walk_* counters: the walk runs
+        // without the profile lock.
         interpreter_walk_cycle_count,
         // Interpreter list walks that stopped at the interpreter limit with interpreters left in the list
         interpreter_walk_limit_count,
@@ -172,17 +173,17 @@ class ProfilerStats
         Counter id;
         std::string_view name;
         // Counted lock-free, then folded under the profile lock: code that does not hold the profile
-        // lock calls record<counter>() from any thread, which adds to a process-wide pending count.
+        // lock calls add_lock_free(counter) from any thread, which adds to a process-wide pending count.
         // take_internal_metadata_json(), called under the profile lock once the profile serialized, moves
         // the pending counts onto this object, and reset_state() drops them with the discarded profile.
         bool lock_free;
     };
     static constexpr std::array<CounterInfo, static_cast<size_t>(Counter::Length_)> counter_info{ {
-      { Counter::copy_memory_error_count, "copy_memory_error_count", false },
+      { Counter::copy_memory_error_count, "copy_memory_error_count", true },
       { Counter::intern_failed_count, "intern_failed_count", true },
-      { Counter::interpreter_walk_cycle_count, "interpreter_walk_cycle_count", false },
-      { Counter::interpreter_walk_limit_count, "interpreter_walk_limit_count", false },
-      { Counter::interpreter_walk_uninitialised_count, "interpreter_walk_uninitialised_count", false },
+      { Counter::interpreter_walk_cycle_count, "interpreter_walk_cycle_count", true },
+      { Counter::interpreter_walk_limit_count, "interpreter_walk_limit_count", true },
+      { Counter::interpreter_walk_uninitialised_count, "interpreter_walk_uninitialised_count", true },
       { Counter::sample_capture_cpu_time_us, "sample_capture_cpu_time_us", false },
       { Counter::sample_count, "sample_count", false },
       { Counter::sampling_event_count, "sampling_event_count", false },
@@ -253,10 +254,7 @@ class ProfilerStats
                   "ProcessStats flag names must sort after ProfilerStats flag names");
 
   private:
-    static void record_pending(Counter counter, size_t count);
-
-    // Moves the counts recorded since the last call onto the lock-free counters of this object.
-    void collect_pending();
+    static void add_pending(Counter counter, size_t count);
 
     std::string build_internal_metadata_json(const ProcessStats& process_stats, size_t serialize_failed_count) const;
 
@@ -287,15 +285,26 @@ class ProfilerStats
     void set(Flag flag, bool value);
     std::optional<bool> get(Flag flag) const;
 
-    // Adds to the pending count of a lock-free counter (see CounterInfo::lock_free). Safe to call
-    // from any thread.
-    template<Counter counter>
-    static void record(size_t count = 1)
+    // A Counter checked at compile time to be lock-free (see CounterInfo::lock_free).
+    struct LockFreeCounter
     {
-        static_assert(counter_info[static_cast<size_t>(counter)].lock_free,
-                      "record() is for lock-free counters; use add() under the profile lock");
-        record_pending(counter, count);
-    }
+        consteval LockFreeCounter(Counter c)
+          : counter(c)
+        {
+            if (!counter_info[static_cast<size_t>(c)].lock_free) {
+                // Not evaluated at run time: a throw makes the compile-time evaluation fail.
+                throw "add_lock_free() is for lock-free counters; use add() under the profile lock";
+            }
+        }
+        Counter counter;
+    };
+
+    // Adds to the pending count of a lock-free counter. Safe to call from any thread.
+    static void add_lock_free(LockFreeCounter counter, size_t count = 1) { add_pending(counter.counter, count); }
+
+    // Moves the counts added since the last call onto the lock-free counters of this object. Uploads
+    // call it through take_internal_metadata_json(); tests call it to read the pending counts.
+    void collect_pending();
 
     void set_asyncio_loop_tracked(bool tracked);
 

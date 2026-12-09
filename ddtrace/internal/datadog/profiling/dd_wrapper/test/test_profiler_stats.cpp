@@ -336,14 +336,14 @@ TEST(ProfilerStatsTest, TakeInternalMetadataJsonCollectsPendingInternFailedCount
     discard.reset_state();
 
     Datadog::ProfilerStats stats;
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
     EXPECT_EQ(stats.get(Counter::intern_failed_count), 0u);
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("intern_failed_count"), "3");
 
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("intern_failed_count"), "2");
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("intern_failed_count"), "0");
 }
@@ -353,22 +353,22 @@ TEST(ProfilerStatsTest, ResetStateDropsPendingInternFailedCount)
 {
     Datadog::ProcessStats process_stats;
     Datadog::ProfilerStats stats;
-    Datadog::ProfilerStats::record<Counter::intern_failed_count>();
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
     stats.reset_state();
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("intern_failed_count"), "0");
 }
 
-// record() runs on threads that do not hold the profile lock.
+// add_lock_free() runs on threads that do not hold the profile lock.
 TEST(ProfilerStatsTest, RecordFromAnotherThread)
 {
     Datadog::ProcessStats process_stats;
     Datadog::ProfilerStats stats;
     stats.reset_state();
 
-    std::thread([] { Datadog::ProfilerStats::record<Counter::intern_failed_count>(4); }).join();
+    std::thread([] { Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count, 4); }).join();
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("intern_failed_count"), "4");
 
-    std::thread([] { Datadog::ProfilerStats::record<Counter::intern_failed_count>(); }).join();
+    std::thread([] { Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count); }).join();
     stats.reset_state();
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("intern_failed_count"), "0");
 }

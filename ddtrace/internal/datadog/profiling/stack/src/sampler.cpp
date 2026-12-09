@@ -276,10 +276,8 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
     size_t sampled_thread_count = 0;
 
     interpreter_candidates.clear();
-    const bool all_interpreter_data_captured = for_each_interp(
-      runtime,
-      [&](InterpreterInfo& interp) { interpreter_candidates.push_back(interp); },
-      echion->interpreter_walk_stats());
+    const bool all_interpreter_data_captured =
+      for_each_interp(runtime, [&](InterpreterInfo& interp) { interpreter_candidates.push_back(interp); });
 #if PY_VERSION_HEX >= 0x030e0000
     // This lock-free snapshot can race with code destruction during the sampling cycle. In that case, the current
     // cycle may use stale frame metadata; the next cycle observes the generation change and clears the cache.
@@ -502,7 +500,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
             }
         }
 
-        // Reset per-cycle asyncio and interpreter walk accumulators before iterating sampled threads.
+        // Reset per-cycle asyncio accumulators before iterating sampled threads.
         echion->reset_cycle_counts();
 
         try {
@@ -515,11 +513,6 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 const std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
                 greenlet_count = echion->greenlet_info_map().size();
             }
-
-            // Drain copy_memory errors accumulated since the last sampling cycle.
-            // Same pattern as the lock-free ProfilerStats counters, kept separate because echion cannot
-            // depend on dd_wrapper.
-            auto copy_errors = g_copy_memory_error_count.exchange(0, std::memory_order_relaxed);
 
             if (do_adaptive_sampling) {
                 // Adjust the sampling interval at most every second
@@ -557,18 +550,6 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 borrow.stats().set(ProfilerStats::Gauge::asyncio_thread_tasks_head_offset, asyncio_thread_offset);
 #endif
                 borrow.stats().set(ProfilerStats::Gauge::greenlet_count, greenlet_count);
-
-                if (copy_errors > 0) {
-                    borrow.stats().add(ProfilerStats::Counter::copy_memory_error_count, copy_errors);
-                }
-
-                const InterpreterWalkStats& interpreter_walk_stats = echion->interpreter_walk_stats();
-                borrow.stats().add(ProfilerStats::Counter::interpreter_walk_cycle_count,
-                                   interpreter_walk_stats.cycle_count);
-                borrow.stats().add(ProfilerStats::Counter::interpreter_walk_uninitialised_count,
-                                   interpreter_walk_stats.uninitialised_count);
-                borrow.stats().add(ProfilerStats::Counter::interpreter_walk_limit_count,
-                                   interpreter_walk_stats.limit_count);
 
                 size_t cpu_diff = sample_capture_cpu_after - sample_capture_cpu_before;
                 if (cpu_diff > 0) {

@@ -1,7 +1,6 @@
 #include "profiler_stats.hpp"
 
 #include <atomic>
-#include <charconv>
 
 namespace {
 
@@ -21,9 +20,7 @@ void
 append_field(std::string& s, std::string_view key, size_t value)
 {
     append_key(s, key);
-    char buf[128];
-    auto [ptr, ec] = std::to_chars(std::begin(buf), std::end(buf), value);
-    s.append(buf, ptr);
+    s += std::to_string(value);
 }
 
 void
@@ -161,7 +158,7 @@ Datadog::ProfilerStats::reset_state()
 }
 
 void
-Datadog::ProfilerStats::record_pending(Counter counter, size_t count)
+Datadog::ProfilerStats::add_pending(Counter counter, size_t count)
 {
     g_pending_counts[static_cast<size_t>(counter)].fetch_add(count, std::memory_order_relaxed);
 }
