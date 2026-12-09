@@ -53,22 +53,19 @@ take_pending(size_t index)
 } // namespace
 
 void
-Datadog::ProcessStats::set(Gauge gauge, size_t value)
+Datadog::ProcessStats::set_sampling_interval_us(size_t interval_us)
 {
-    const auto index = static_cast<size_t>(gauge);
-    gauges[index].store(value, std::memory_order_relaxed);
-    // Release, so that a reader that sees the gauge set also sees a value stored with it.
-    gauges_set[index].store(true, std::memory_order_release);
+    sampling_interval_us.store(interval_us, std::memory_order_relaxed);
 }
 
 std::optional<size_t>
-Datadog::ProcessStats::get(Gauge gauge) const
+Datadog::ProcessStats::get_sampling_interval_us() const
 {
-    const auto index = static_cast<size_t>(gauge);
-    if (!gauges_set[index].load(std::memory_order_acquire)) {
+    const size_t interval_us = sampling_interval_us.load(std::memory_order_relaxed);
+    if (interval_us == sampling_interval_unset) {
         return std::nullopt;
     }
-    return gauges[index].load(std::memory_order_relaxed);
+    return interval_us;
 }
 
 void
@@ -224,13 +221,7 @@ Datadog::ProfilerStats::build_internal_metadata_json(const ProcessStats& process
     for (size_t i = 0; i < gauges.size(); ++i) {
         append_field(internal_metadata_json, gauge_info[i].name, gauges[i]);
     }
-    // The ProcessStats gauges follow the ProfilerStats ones, so their names are not merged into
-    // alphabetical order.
-    for (size_t i = 0; i < ProcessStats::gauge_info.size(); ++i) {
-        append_field(internal_metadata_json,
-                     ProcessStats::gauge_info[i].name,
-                     process_stats.get(static_cast<ProcessStats::Gauge>(i)));
-    }
+    append_field(internal_metadata_json, "sampling_interval_us", process_stats.get_sampling_interval_us());
     append_field(internal_metadata_json, "asyncio_task_count", asyncio_task_count);
 
     for (size_t i = 0; i < flags.size(); ++i) {

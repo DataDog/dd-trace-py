@@ -9,7 +9,6 @@ using Counter = Datadog::ProfilerStats::Counter;
 using Flag = Datadog::ProfilerStats::Flag;
 using Gauge = Datadog::ProfilerStats::Gauge;
 using ProcessFlag = Datadog::ProcessStats::Flag;
-using ProcessGauge = Datadog::ProcessStats::Gauge;
 
 namespace {
 
@@ -68,7 +67,7 @@ set_every_stat(Datadog::ProfilerStats& stats)
 
 // Pins every key the backend receives, spelled out, so renaming an enum value or a metadata table entry
 // fails here. Each stat is set by name so the expected values do not depend on enum order. sample_count,
-// sampling_interval_us and asyncio_initialized are written twice: add() accumulates, set() overwrites.
+// sampling_interval_us and asyncio_initialized are written twice: add() accumulates, setters overwrite.
 TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
 {
     Datadog::ProfilerStats stats;
@@ -92,8 +91,8 @@ TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
     stats.set(Gauge::heap_tracker_count, 102);
     stats.set(Gauge::heap_tracker_failed_drops, 104);
     stats.set(Gauge::string_table_count, 101);
-    process_stats.set(ProcessGauge::sampling_interval_us, 1);
-    process_stats.set(ProcessGauge::sampling_interval_us, 100);
+    process_stats.set_sampling_interval_us(1);
+    process_stats.set_sampling_interval_us(100);
     stats.set_asyncio_task_count(8);
     stats.set(Flag::asyncio_initialized, true);
     stats.set(Flag::asyncio_initialized, false);
@@ -156,7 +155,7 @@ TEST(ProfilerStatsTest, ResetStateAndTakeInternalMetadataJsonLeaveFreshStats)
 TEST(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
 {
     Datadog::ProcessStats process_stats;
-    process_stats.set(ProcessGauge::sampling_interval_us, 100);
+    process_stats.set_sampling_interval_us(100);
     process_stats.set(ProcessFlag::fast_copy_memory_enabled, true);
     Datadog::ProfilerStats stats;
     (void)stats.take_internal_metadata_json(process_stats);
@@ -165,6 +164,10 @@ TEST(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
     const auto fields = parse_fields(stats.take_internal_metadata_json(process_stats));
     EXPECT_EQ(fields.at("sampling_interval_us"), "100");
     EXPECT_EQ(fields.at("fast_copy_memory_enabled"), "true");
+
+    // 0 is a set interval: only a fresh ProcessStats leaves it out (see fresh_fields).
+    process_stats.set_sampling_interval_us(0);
+    EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("sampling_interval_us"), "0");
 }
 
 TEST(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
@@ -210,7 +213,7 @@ TEST(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
 TEST(ProfilerStatsTest, SerializeFailuresReportedOnceByNextProfile)
 {
     Datadog::ProcessStats process_stats;
-    process_stats.set(ProcessGauge::sampling_interval_us, 10000);
+    process_stats.set_sampling_interval_us(10000);
     process_stats.set(ProcessFlag::fast_copy_memory_capable, true);
     Datadog::ProfilerStats stats;
     process_stats.record_serialize_failure();

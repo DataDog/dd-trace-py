@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -41,32 +42,18 @@ names_sorted(const Table& table)
 /*
 ProcessStats holds statistics that describe the process rather than the current profile, reported
 with every profile. ProfilerState owns the process's instance, so taking or resetting the
-ProfilerStats of a profile leaves them as they are, and a forked child keeps the parent's gauges and
-flags.
+ProfilerStats of a profile leaves them as they are, and a forked child keeps the parent's values.
 
-Lock-free: the stack sampler sets them from its thread and from Python calls, and the uploader reads
-them when it takes the profile. Each value is read and written on its own.
+Lock-free: the stack sampler sets them and the uploader reads them. Each value is read and written on
+its own.
 */
 class ProcessStats
 {
   public:
-    // Latest values: set() overwrites and the JSON includes them only once set.
-    enum class Gauge : std::uint8_t
-    {
-        // Latest sampling interval (in microseconds), as set at start or by adaptive sampling
-        sampling_interval_us,
-        Length_
-    };
-    struct GaugeInfo
-    {
-        Gauge id;
-        std::string_view name;
-    };
-    static constexpr std::array<GaugeInfo, static_cast<size_t>(Gauge::Length_)> gauge_info{ {
-      { Gauge::sampling_interval_us, "sampling_interval_us" },
-    } };
-    static_assert(covers_every_value_in_order(gauge_info), "gauge_info must list every Gauge once, in enum order");
-    static_assert(names_sorted(gauge_info), "gauge_info names must be in alphabetical order");
+    // Latest sampling interval in microseconds, as set at start or by adaptive sampling. The JSON
+    // includes it only once set.
+    void set_sampling_interval_us(size_t interval_us);
+    std::optional<size_t> get_sampling_interval_us() const;
 
     // Latest values: set() overwrites and the JSON includes them only once set.
     enum class Flag : std::uint8_t
@@ -98,9 +85,6 @@ class ProcessStats
     static_assert(covers_every_value_in_order(flag_info), "flag_info must list every Flag once, in enum order");
     static_assert(names_sorted(flag_info), "flag_info names must be in alphabetical order");
 
-    void set(Gauge gauge, size_t value);
-    std::optional<size_t> get(Gauge gauge) const;
-
     void set(Flag flag, bool value);
     std::optional<bool> get(Flag flag) const;
 
@@ -116,9 +100,9 @@ class ProcessStats
     // Profiles dropped since the last profile that serialized (see take_serialize_failures).
     std::atomic<size_t> serialize_failed_count{ 0 };
 
-    // gauges[i] is meaningful once gauges_set[i] is true; set() publishes the value with the flag.
-    std::array<std::atomic<size_t>, gauge_info.size()> gauges{};
-    std::array<std::atomic<bool>, gauge_info.size()> gauges_set{};
+    // Unset is not 0: Sampler::set_interval does not clamp, so an interval below 1us stores 0.
+    static constexpr size_t sampling_interval_unset = std::numeric_limits<size_t>::max();
+    std::atomic<size_t> sampling_interval_us{ sampling_interval_unset };
 
     // Each holds unset, false_value or true_value.
     static constexpr std::uint8_t unset = 0;
@@ -193,7 +177,7 @@ class ProfilerStats
     static_assert(names_sorted(counter_info), "counter_info names must be in alphabetical order");
 
     // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
-    // Gauges that describe the process rather than the profile are in ProcessStats.
+    // The sampling interval, which describes the process, is in ProcessStats.
     enum class Gauge : std::uint8_t
     {
         // Discovered asyncio runtime offsets
@@ -249,9 +233,6 @@ class ProfilerStats
     } };
     static_assert(covers_every_value_in_order(flag_info), "flag_info must list every Flag once, in enum order");
     static_assert(names_sorted(flag_info), "flag_info names must be in alphabetical order");
-    // The JSON writes the ProcessStats flags right after these, so together they stay in alphabetical order.
-    static_assert(flag_info.back().name < ProcessStats::flag_info.front().name,
-                  "ProcessStats flag names must sort after ProfilerStats flag names");
 
   private:
     static void add_pending(Counter counter, size_t count);
