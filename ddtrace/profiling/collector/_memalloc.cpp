@@ -69,8 +69,9 @@ typedef struct
     /* Calls of the malloc, calloc and realloc hooks, counted whether tracking
      * is enabled or not, so memalloc_hooks_reachable() can tell whether an
      * allocation went through them.
-     * TODO: report the call counts in internal metadata so that a hook a third
-     * party bypasses is visible. */
+     * TODO: report the per-domain call counts in internal metadata, optionally
+     * split by operation and including frees, so that a hook a third party
+     * bypasses is visible. */
     uint64_t calls;
 } memalloc_domain_hooks_t;
 
@@ -85,21 +86,32 @@ static bool g_mem_tracking = false;
 #endif // PY312_AND_LATER
 
 /* Return whether the current allocator of domain reaches our installed hooks
- * through the wrappers installed on top of them: allocates and frees one byte
- * through domain and checks whether the hooks counted the call.
+ * through the wrappers installed on top of them: runs a malloc, a realloc and
+ * a calloc through domain and checks whether the hooks counted any of them.
+ * Any operation counts because a wrapper may route some operations past the
+ * allocator it saved, and wrongly finding the hooks unreachable would make
+ * memalloc_install_hooks() save an allocator that forwards back into them,
+ * which recurses forever.
  *
  * Must run while tracking is disabled, so the hooks record nothing.  The
- * allocation fails no worse than the next one would, for example on a stale
- * hook a third party left installed.  It can't recurse: memalloc_install_hooks()
- * never saves an allocator that reaches the hooks. */
+ * allocations fail no worse than the next ones would, for example on a stale
+ * hook a third party left installed.  They can't recurse:
+ * memalloc_install_hooks() never saves an allocator that reaches the hooks. */
 static bool
 memalloc_hooks_reachable(PyMemAllocatorDomain domain, const memalloc_domain_hooks_t& hooks)
 {
     const uint64_t calls_before = hooks.calls;
     if (domain == PYMEM_DOMAIN_OBJ) {
-        PyObject_Free(PyObject_Malloc(1));
+        void* ptr = PyObject_Malloc(1);
+        void* resized = PyObject_Realloc(ptr, 2);
+        /* A failed realloc leaves ptr allocated. */
+        PyObject_Free(resized ? resized : ptr);
+        PyObject_Free(PyObject_Calloc(1, 1));
     } else {
-        PyMem_Free(PyMem_Malloc(1));
+        void* ptr = PyMem_Malloc(1);
+        void* resized = PyMem_Realloc(ptr, 2);
+        PyMem_Free(resized ? resized : ptr);
+        PyMem_Free(PyMem_Calloc(1, 1));
     }
     return hooks.calls != calls_before;
 }
