@@ -2514,6 +2514,13 @@
         "default": null
       }
     ],
+    "DD_LLMOBS_MODEL_AB_ENABLED": [
+      {
+        "implementation": "B",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
     "DD_LLMOBS_PAYLOAD_SIZE_BYTES": [
       {
         "implementation": "A",
