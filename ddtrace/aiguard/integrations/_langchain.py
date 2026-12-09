@@ -31,7 +31,6 @@ from ddtrace.aiguard.integrations._mcp import local_tool_call_id
 from ddtrace.aiguard.integrations._mcp import mcp_reference
 from ddtrace.aiguard.integrations._mcp import release_mcp_transports
 from ddtrace.aiguard.messages import try_format_json
-from ddtrace.contrib.internal.trace_utils import iswrapped
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
 import ddtrace.internal.logger as ddlogger
@@ -75,6 +74,8 @@ _MCP_ATTR = "_dd_ai_guard_mcp"
 _MCP_ADAPTER_MODULE = "langchain_mcp_adapters.tools"
 # Module hook that wraps the langchain-mcp-adapters converter, registered while LangChain is patched.
 _mcp_adapter_hook: Optional[Callable[[ModuleType], None]] = None
+# The converter wrapper this integration installed; any other wrapper is left alone.
+_mcp_converter: Any = None
 # Whether this integration uses the MCP SDK transport capture, which names the server of a session.
 _captures_mcp_transports = False
 
@@ -682,7 +683,9 @@ def _evaluate_langchain_tool_call(client: AIGuardClient, instance: Any, args: An
             function=Function(name=tool_name, arguments=try_format_json(call.get("args", {}))),
         )
         messages.append(Message(role="assistant", tool_calls=[tool_call]))
-        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, _reference_mcp_calls(messages, tools_by_name))
+        # Earlier calls stay unreferenced: the current tools may not be the ones that made them.
+        mcp_servers = _add_mcp_reference(tool_call, mcp) if mcp is not None else None
+        evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, mcp_servers)
     except AIGuardAbortError:
         raise
     except Exception:
@@ -734,29 +737,6 @@ def _add_mcp_reference(tool_call: ToolCall, mcp: tuple[MCPServer, str]) -> list[
     return [server]
 
 
-def _reference_mcp_calls(messages: list[Message], tools_by_name: Any) -> Optional[list[MCPServer]]:
-    """Reference the server of each call to an MCP tool of tools_by_name, history included.
-
-    Returns the mcp_servers of the request, one entry per server numbered in order, or None without MCP calls.
-    """
-    servers: dict[str, MCPServer] = {}
-    for message in messages:
-        for tool_call in message.get("tool_calls") or ():
-            name = tool_call["function"]["name"]
-            mcp = _mcp_tool_metadata(tools_by_name.get(name)) if isinstance(name, str) else None
-            if mcp is None:
-                continue
-            # Each converted tool holds its own copy of the entry of its server.
-            key = repr(sorted((field, value) for field, value in mcp[0].items() if field not in ("id", "tools")))
-            server = servers.get(key)
-            if server is None:
-                server = servers[key] = mcp[0].copy()
-                server["id"] = f"mcp_{len(servers)}"
-                server["tools"] = {}
-            tool_call["mcp"] = mcp_reference(server, name, mcp[1])
-    return list(servers.values()) or None
-
-
 def _install_mcp_adapter(client: AIGuardClient) -> None:
     """Wrap the langchain-mcp-adapters converter once its module is imported, and capture the MCP transports.
 
@@ -773,7 +753,7 @@ def _install_mcp_adapter(client: AIGuardClient) -> None:
 
 
 def _uninstall_mcp_adapter() -> None:
-    global _mcp_adapter_hook, _captures_mcp_transports
+    global _mcp_adapter_hook, _captures_mcp_transports, _mcp_converter
     if _captures_mcp_transports:
         _captures_mcp_transports = False
         release_mcp_transports()
@@ -781,8 +761,18 @@ def _uninstall_mcp_adapter() -> None:
         ModuleWatchdog.unregister_module_hook(_MCP_ADAPTER_MODULE, _mcp_adapter_hook)
         _mcp_adapter_hook = None
     module = sys.modules.get(_MCP_ADAPTER_MODULE)
-    if module is not None and iswrapped(module, "convert_mcp_tool_to_langchain_tool"):
+    if _mcp_converter is not None and getattr(module, "convert_mcp_tool_to_langchain_tool", None) is _mcp_converter:
         unwrap(module, "convert_mcp_tool_to_langchain_tool")
+        _mcp_converter = None
+
+
+def _wraps_mcp_converter(function: Any) -> bool:
+    """Whether function is the installed converter wrapper or wraps it, as another instrumentor's layer does."""
+    while function is not None:
+        if function is _mcp_converter:
+            return True
+        function = getattr(function, "__wrapped__", None)
+    return False
 
 
 def _wrap_mcp_adapter(client: AIGuardClient, module: ModuleType) -> None:
@@ -790,10 +780,13 @@ def _wrap_mcp_adapter(client: AIGuardClient, module: ModuleType) -> None:
 
     A half-imported module has no converter yet: the bootstrap's watchdog runs the hook again after the import.
     """
+    global _mcp_converter
     try:
         converter = "convert_mcp_tool_to_langchain_tool"
-        if hasattr(module, converter) and not iswrapped(module, converter):
+        current = getattr(module, converter, None)
+        if current is not None and not _wraps_mcp_converter(current):
             wrap(module, converter, partial(_langchain_mcp_convert_tool, client))
+            _mcp_converter = getattr(module, converter)
     except Exception:
         logger.debug("Failed to instrument langchain-mcp-adapters", exc_info=True)
 

@@ -202,7 +202,9 @@ openai-agents client-managed MCP (`MCPServerStdio`, `MCPServerSse`, `MCPServerSt
 
 LangChain client-managed MCP (`managed_by: client`) is captured in `_langchain.py` by wrapping
 `langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool` from a ModuleWatchdog hook that
-`langchain.patch` registers and `langchain.unpatch` removes. The hook never imports the module: when an
+`langchain.patch` registers and `langchain.unpatch` removes. The hook wraps on top of any other
+wrapper, never again over a wrapper that already holds its own, and unpatch removes only the wrapper it
+installed (`_mcp_converter`), when it is still the outer one. The hook never imports the module: when an
 app imports `langchain_mcp_adapters.tools` before any other LangChain module, the patch fires while that
 module is half-imported, and the hook wraps the converter when the import ends (the bootstrap installs
 the watchdog before the app's imports). Supported: `langchain-mcp-adapters` >= 0.2.0 (first release with
@@ -221,8 +223,10 @@ pinned to 0.2.0. Not supported yet: `langchain.mcp.MCPAdapter` (FastMCP). Keep t
 - In a `create_agent` run the model-response evaluation runs as before, without MCP metadata (it
   cannot tell MCP tools apart). The `ToolNode._arun_one` check is the MCP-aware tool-permission
   check: it evaluates the call with the conversation and `mcp_servers` even when the response
-  evaluation already covered it. Every call of the conversation to an MCP tool of that ToolNode gets
-  its `mcp` reference, with one entry per server numbered in order of first use. It then sets `_TOOLNODE_MCP_TOOL` to that tool's guarded coroutine and
+  evaluation already covered it. Only the checked call gets its `mcp` reference: earlier calls of the
+  conversation stay unreferenced, because the current tools may not be the ones that made them. This differs on purpose from
+  openai-agents, which references every call to one of its MCP tools, history included. It then
+  sets `_TOOLNODE_MCP_TOOL` to that tool's guarded coroutine and
   the evaluated arguments. The tool skips its own check only when both match (identity, never name),
   so arguments rewritten by `awrap_tool_call` middleware are checked again.
 - Outside ToolNode the converted tool evaluates a single assistant tool call, with no conversation

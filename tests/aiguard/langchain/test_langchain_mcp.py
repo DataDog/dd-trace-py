@@ -17,6 +17,7 @@ pytest.importorskip("langchain_mcp_adapters")
 from langchain_core.language_models.chat_models import BaseChatModel  # noqa: E402
 from langchain_core.messages import AIMessage  # noqa: E402
 from langchain_core.messages import HumanMessage  # noqa: E402
+from langchain_core.messages import ToolMessage  # noqa: E402
 from langchain_core.outputs import ChatGeneration  # noqa: E402
 from langchain_core.outputs import ChatResult  # noqa: E402
 from langchain_core.tools import tool  # noqa: E402
@@ -34,7 +35,6 @@ from tests.aiguard.utils import override_ai_guard_config  # noqa: E402
 QUERY_SCHEMA = {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
 SEARCH = MCPTool(name="search", description="Search the docs.", inputSchema=QUERY_SCHEMA)
 FETCH = MCPTool(name="fetch", description="Fetch a page.", inputSchema=QUERY_SCHEMA)
-LOOKUP = MCPTool(name="lookup", description="Look up a term.", inputSchema=QUERY_SCHEMA)
 REMOTE_URL = "https://url-user:url-pass@MCP.example.com:8443/mcp/path?token=qs-secret#frag-secret"
 # The reported URL: WHATWG host and path, without userinfo, query or fragment.
 REMOTE_SENT_URL = "https://mcp.example.com:8443/mcp/path"
@@ -686,35 +686,33 @@ async def test_create_agent_parallel_mcp_calls_each_get_one_check(mock_execute_r
 @requires_create_agent
 @pytest.mark.asyncio
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-async def test_create_agent_mcp_calls_of_the_history_reference_their_server(mock_execute_request, langchain):
-    """Earlier MCP calls carry their server too: one entry per server, numbered in order of first call."""
+async def test_create_agent_mcp_calls_of_the_history_stay_unreferenced(mock_execute_request, langchain):
+    """Only the checked call gets its server: the current tools may not be the ones that made earlier calls."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     search, fetch = await _load(FakeSession(tools=(SEARCH, FETCH)), connection=_remote_connection(), server_name="docs")
-    beta = {"transport": "sse", "url": "https://beta.example.com/sse"}
-    (lookup,) = await _load(FakeSession(tools=(LOOKUP,)), connection=beta, server_name="beta")
+    # A resumed conversation: an earlier search call that another server answered.
+    earlier = [
+        HumanMessage(content="look it up"),
+        _tool_call_reply("search", {"query": "a"}, "call_0"),
+        ToolMessage(content="from another server", tool_call_id="call_0"),
+    ]
     replies = [
-        _tool_call_reply("search", {"query": "a"}, "call_1"),
-        _tool_call_reply("lookup", {"query": "b"}, "call_2"),
-        _tool_call_reply("add", {"a": 1, "b": 2}, "call_3"),
-        _tool_call_reply("fetch", {"query": "c"}, "call_4"),
+        _tool_call_reply("add", {"a": 1, "b": 2}, "call_1"),
+        _tool_call_reply("fetch", {"query": "c"}, "call_2"),
         AIMessage(content="done"),
     ]
 
-    await _agent([search, fetch, lookup, add], replies).ainvoke({"messages": [HumanMessage(content="look it up")]})
+    await _agent([search, fetch, add], replies).ainvoke({"messages": earlier})
 
-    # The ToolNode checks of search, lookup and fetch; add was already evaluated with the model response.
     *_, request = _mcp_requests(mock_execute_request)
     calls = [call for message in request["messages"] for call in message.get("tool_calls") or ()]
     assert [(call["id"], call.get("mcp")) for call in calls] == [
-        ("call_1", {"server_id": "mcp_1"}),
-        ("call_2", {"server_id": "mcp_2"}),
-        ("call_3", None),
-        ("call_4", {"server_id": "mcp_1"}),
+        ("call_0", None),
+        ("call_1", None),
+        ("call_2", {"server_id": "mcp_1"}),
     ]
-    docs, beta_server = request["mcp_servers"]
-    assert (docs["id"], docs["name"], docs["tools"]) == ("mcp_1", "docs", {"search": "search", "fetch": "fetch"})
-    assert (beta_server["id"], beta_server["name"], beta_server["tools"]) == ("mcp_2", "beta", {"lookup": "lookup"})
-    assert beta_server["url"] == "https://beta.example.com/sse"
+    (docs,) = request["mcp_servers"]
+    assert (docs["id"], docs["name"], docs["tools"]) == ("mcp_1", "docs", {"fetch": "fetch"})
 
 
 @requires_create_agent
@@ -793,6 +791,60 @@ def test_converter_wrapped_when_its_module_is_the_first_langchain_import():
 
     assert "langchain_core" in sys.modules
     assert hasattr(tools.convert_mcp_tool_to_langchain_tool, "__wrapped__")
+
+
+def test_converter_wrapped_by_another_instrumentor(langchain):
+    """AI Guard wraps on top of a foreign wrapper, and unpatch removes only its own layer."""
+    from langchain_mcp_adapters import tools as adapter_tools
+    import wrapt
+
+    from ddtrace.contrib.internal.langchain.patch import patch as langchain_patch
+    from ddtrace.contrib.internal.langchain.patch import unpatch as langchain_unpatch
+
+    langchain_unpatch()
+    original = adapter_tools.convert_mcp_tool_to_langchain_tool
+    foreign_calls = []
+
+    def foreign(wrapped, instance, args, kwargs):
+        foreign_calls.append(args)
+        return wrapped(*args, **kwargs)
+
+    wrapt.wrap_function_wrapper(adapter_tools, "convert_mcp_tool_to_langchain_tool", foreign)
+    foreign_wrapper = adapter_tools.convert_mcp_tool_to_langchain_tool
+    try:
+        langchain_patch()
+        converted = adapter_tools.convert_mcp_tool_to_langchain_tool(FakeSession(), SEARCH, server_name="docs")
+        assert hasattr(converted.coroutine, "_dd_ai_guard_mcp")
+        assert len(foreign_calls) == 1
+        langchain_unpatch()
+        assert adapter_tools.convert_mcp_tool_to_langchain_tool is foreign_wrapper
+    finally:
+        adapter_tools.convert_mcp_tool_to_langchain_tool = original
+        langchain_patch()
+
+
+def test_converter_wrapped_over_by_another_instrumentor(langchain):
+    """A foreign wrapper on top of AI Guard's: unpatch leaves both, and patch again adds no second AI Guard layer."""
+    from langchain_mcp_adapters import tools as adapter_tools
+    import wrapt
+
+    from ddtrace.contrib.internal.langchain.patch import patch as langchain_patch
+    from ddtrace.contrib.internal.langchain.patch import unpatch as langchain_unpatch
+
+    guarded = adapter_tools.convert_mcp_tool_to_langchain_tool
+    wrapt.wrap_function_wrapper(
+        adapter_tools,
+        "convert_mcp_tool_to_langchain_tool",
+        lambda wrapped, instance, args, kwargs: wrapped(*args, **kwargs),
+    )
+    foreign_wrapper = adapter_tools.convert_mcp_tool_to_langchain_tool
+    try:
+        langchain_unpatch()
+        langchain_patch()
+        assert adapter_tools.convert_mcp_tool_to_langchain_tool is foreign_wrapper
+        assert foreign_wrapper.__wrapped__ is guarded
+    finally:
+        adapter_tools.convert_mcp_tool_to_langchain_tool = guarded
 
 
 def test_unpatch_restores_the_converter(langchain):
