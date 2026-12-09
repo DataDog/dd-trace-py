@@ -15,18 +15,17 @@ from os import environ
 from typing import Dict, Literal, Optional, Sequence, Tuple, Union
 from typing import Sequence as TypingSequence
 
-from ddtrace.internal.opentelemetry.exporters.adapters.grpc import ChannelCredentials, Compression
 from opentelemetry.exporter.otlp.proto.common._log_encoder import encode_logs
 from ddtrace.vendor.otel_exporters.grpc.exporter import (
+    ChannelCredentials,
+    Compression,
     OTLPExporterMixin,
     _get_credentials,
     environ_to_compression,
 )
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
-)
-from ddtrace.internal.opentelemetry.exporters.adapters.grpc import (
-    LogsServiceStub,
+    ExportLogsServiceResponse,
 )
 from opentelemetry.sdk._logs import ReadableLogRecord
 from opentelemetry.sdk._logs.export import (
@@ -52,7 +51,7 @@ class OTLPLogExporter(
         Sequence[ReadableLogRecord],
         ExportLogsServiceRequest,
         LogRecordExportResult,
-        LogsServiceStub,
+        ExportLogsServiceResponse,
     ],
 ):
     def __init__(
@@ -102,7 +101,7 @@ class OTLPLogExporter(
             headers=headers or environ.get(OTEL_EXPORTER_OTLP_LOGS_HEADERS),
             timeout=timeout or environ_timeout,
             compression=compression,
-            stub=LogsServiceStub,
+            response_type=ExportLogsServiceResponse,
             result=LogRecordExportResult,
             channel_options=channel_options,
         )

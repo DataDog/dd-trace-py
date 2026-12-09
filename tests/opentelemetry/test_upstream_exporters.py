@@ -6,6 +6,9 @@ from http.server import ThreadingHTTPServer
 from importlib import import_module
 from importlib.metadata import version
 import os
+import subprocess
+import sys
+from textwrap import dedent
 from threading import Event
 from threading import Thread
 
@@ -132,13 +135,16 @@ def test_upstream_exporters_send_and_retry(monkeypatch, protocol, signal, retry)
         event = (
             exporter._shutdown_is_occuring if (protocol, signal) == ("http", "logs") else exporter._shutdown_in_progress
         )
-        monkeypatch.setattr(event, "wait", lambda timeout: False)
+        waits = []
+        monkeypatch.setattr(event, "wait", lambda timeout: waits.append(timeout) or False)
         try:
             assert exporter.export(payload).value == 0
         finally:
             exporter.shutdown()
             provider.shutdown()
     assert len(received) == (2 if retry else 1)
+    if protocol == "grpc" and retry:
+        assert waits == [0]
     if signal == "metrics":
         metric = received[-1].resource_metrics[0].scope_metrics[0].metrics[0]
         assert metric.name == "requests"
@@ -148,14 +154,16 @@ def test_upstream_exporters_send_and_retry(monkeypatch, protocol, signal, retry)
 
 
 def test_upstream_exporters_explicit_transport_limits():
-    from ddtrace.internal.opentelemetry.exporters.adapters.grpc import Compression
-    from ddtrace.internal.opentelemetry.exporters.adapters.grpc import insecure_channel
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+
+    from ddtrace.vendor.otel_exporters.grpc.exporter import Compression
+    from ddtrace.vendor.otel_exporters.grpc.exporter import _GRPCClient
 
     assert bool(Compression.NoCompression)
     with pytest.raises(NotImplementedError, match="compression"):
-        insecure_channel("localhost:4317", compression=Compression.Gzip)
+        _GRPCClient("localhost:4317", ExportLogsServiceResponse, compression=Compression.Gzip)
     with pytest.raises(NotImplementedError, match="channel option"):
-        insecure_channel("localhost:4317", options=(("grpc.keepalive_time_ms", 1000),))
+        _GRPCClient("localhost:4317", ExportLogsServiceResponse, options=(("grpc.keepalive_time_ms", 1000),))
 
 
 @pytest.mark.parametrize("protocol", ["http", "grpc"])
@@ -227,9 +235,9 @@ def test_exporters_work_inside_asyncio_loop(protocol):
 
 
 def test_http_session_pool_and_header_overrides():
-    from ddtrace.internal.opentelemetry.exporters.adapters.http import Session
+    from ddtrace.vendor.otel_exporters.http._common import HTTPTransport
 
-    session = Session()
+    session = HTTPTransport()
     session.headers.update({"Content-Type": "original"})
     session.headers.update({"content-type": "application/x-protobuf"})
     assert len(session.headers) == 1
@@ -244,22 +252,24 @@ def test_http_session_pool_and_header_overrides():
     assert len(received) == 2
 
 
-def test_http_failure_is_requests_compatible():
-    from ddtrace.internal.opentelemetry.exporters.adapters.http import Session
-    from ddtrace.internal.opentelemetry.exporters.adapters.http import exceptions
+def test_http_transport_rejects_requests_after_shutdown():
+    from ddtrace.vendor.otel_exporters.http._common import HTTPTransport
+    from ddtrace.vendor.otel_exporters.http._common import RequestException
 
-    session = Session()
+    session = HTTPTransport()
     session.close()
-    with pytest.raises(exceptions.RequestException):
+    with pytest.raises(RequestException):
         session.post("http://localhost:4318", b"")
 
 
 def test_grpc_shutdown_respects_deadline():
     import time
 
-    from ddtrace.internal.opentelemetry.exporters.adapters.grpc import insecure_channel
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
 
-    channel = insecure_channel("localhost:4317")
+    from ddtrace.vendor.otel_exporters.grpc.exporter import _GRPCClient
+
+    channel = _GRPCClient("localhost:4317", ExportLogsServiceResponse)
     channel._lock.acquire()
     try:
         start = time.monotonic()
@@ -336,7 +346,7 @@ def test_exporter_tls(tmp_path, protocol, mutual_tls):
     from opentelemetry.sdk.resources import Resource
     import trustme
 
-    from ddtrace.internal.opentelemetry.exporters.adapters.grpc import ssl_channel_credentials
+    from ddtrace.vendor.otel_exporters.grpc.exporter import ssl_channel_credentials
 
     ca = trustme.CA()
     server_cert = ca.issue_cert("127.0.0.1")
@@ -392,7 +402,9 @@ def test_http_configuration_and_shutdown(monkeypatch, signal):
 
 
 def test_grpc_channel_initializes_on_its_loop(monkeypatch):
-    from ddtrace.internal.opentelemetry.exporters.adapters import grpc
+    from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import ExportLogsServiceResponse
+
+    from ddtrace.vendor.otel_exporters.grpc import exporter as grpc
 
     original = grpc._Channel
 
@@ -401,5 +413,34 @@ def test_grpc_channel_initializes_on_its_loop(monkeypatch):
         return original(*args, **kwargs)
 
     monkeypatch.setattr(grpc, "_Channel", create_channel)
-    channel = grpc.insecure_channel("localhost:4317")
+    channel = grpc._GRPCClient("localhost:4317", ExportLogsServiceResponse)
     channel.close()
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import ddtrace",
+        "import ddtrace.internal.opentelemetry.exporters",
+        "import ddtrace.vendor.otel_exporters.http; import ddtrace.vendor.otel_exporters.grpc",
+        "from ddtrace.internal.opentelemetry.logs import set_otel_logs_provider; set_otel_logs_provider()",
+        "from ddtrace.internal.opentelemetry.metrics import set_otel_meter_provider; set_otel_meter_provider()",
+    ],
+)
+def test_imports_without_optional_sdk(code):
+    script = dedent("""
+        import importlib.abc
+        import sys
+
+        optional = ("opentelemetry.sdk", "opentelemetry.exporter", "opentelemetry.proto", "grpclib", "grpc", "requests")
+
+        class MissingDependencies(importlib.abc.MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if any(fullname == name or fullname.startswith(name + ".") for name in optional):
+                    raise ModuleNotFoundError(fullname, name=fullname)
+
+        sys.meta_path.insert(0, MissingDependencies())
+    """)
+    script += code + "\nassert 'opentelemetry.sdk' not in sys.modules\n"
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stderr.decode()

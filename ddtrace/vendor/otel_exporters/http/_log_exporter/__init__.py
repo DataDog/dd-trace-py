@@ -22,8 +22,6 @@ from os import environ
 from time import time
 from typing import Dict, Optional, Sequence
 
-from ddtrace.internal.opentelemetry.exporters.adapters import http as requests
-from ddtrace.internal.opentelemetry.exporters.adapters.http import TransportError as ConnectionError
 
 from opentelemetry.exporter.otlp.proto.common._log_encoder import encode_logs
 from ddtrace.vendor.otel_exporters.http import (
@@ -31,6 +29,9 @@ from ddtrace.vendor.otel_exporters.http import (
     Compression,
 )
 from ddtrace.vendor.otel_exporters.http._common import (
+    HTTPTransport,
+    RequestException,
+    TransportError as ConnectionError,
     _is_retryable,
     _load_session_from_envvar,
 )
@@ -81,7 +82,7 @@ class OTLPLogExporter(LogRecordExporter):
         headers: Optional[Dict[str, str]] = None,
         timeout: Optional[float] = None,
         compression: Optional[Compression] = None,
-        session: Optional[requests.Session] = None,
+        session: Optional[HTTPTransport] = None,
     ):
         self._shutdown_is_occuring = threading.Event()
         self._endpoint = endpoint or environ.get(
@@ -127,7 +128,7 @@ class OTLPLogExporter(LogRecordExporter):
             or _load_session_from_envvar(
                 _OTEL_PYTHON_EXPORTER_OTLP_HTTP_LOGS_CREDENTIAL_PROVIDER
             )
-            or requests.Session()
+            or HTTPTransport()
         )
         self._session.headers.update(self._headers)
         self._session.headers.update(_OTLP_HTTP_HEADERS)
@@ -192,7 +193,7 @@ class OTLPLogExporter(LogRecordExporter):
                 resp = self._export(serialized_data, deadline_sec - time())
                 if resp.ok:
                     return LogRecordExportResult.SUCCESS
-            except requests.exceptions.RequestException as error:
+            except RequestException as error:
                 reason = error
                 retryable = isinstance(error, ConnectionError)
                 status_code = None

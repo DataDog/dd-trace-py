@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from contextlib import nullcontext
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 import os
@@ -28,9 +29,14 @@ except PackageNotFoundError:
 def mock_otlp_http_request():
     response = Mock(status=200, status_code=200, data=b"", content=b"", headers={}, reason="OK")
     mock_request = Mock(return_value=response)
+    vendored_transport = (
+        patch("ddtrace.vendor.otel_exporters.http._common.HTTPTransport.post", new=mock_request)
+        if EXPORTER_VERSION >= (1, 41, 1)
+        else nullcontext()
+    )
     with (
         patch("requests.sessions.Session.request", new=mock_request),
-        patch("ddtrace.internal.opentelemetry.exporters.adapters.http.Session.post", new=mock_request),
+        vendored_transport,
         patch("urllib3.poolmanager.PoolManager.request", new=mock_request),
     ):
         yield mock_request
