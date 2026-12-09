@@ -135,6 +135,9 @@ class Tracker
                 tracker_.drain_lock_.unlock();
                 return;
             }
+            // Remember the fork/reset generation so a destructor that outlives
+            // reset_after_fork() does not clear a later drain's window or unlock its lock.
+            reset_epoch_ = tracker_.reset_epoch_.load(std::memory_order_relaxed);
             window_ = &tracker_.windows_[tracker_.active_];
             tracker_.active_ ^= 1;
             skipped_ = tracker_.skipped_.exchange(0, std::memory_order_relaxed);
@@ -144,6 +147,9 @@ class Tracker
         ~Drain()
         {
             if (window_ == nullptr) {
+                return;
+            }
+            if (reset_epoch_ != tracker_.reset_epoch_.load(std::memory_order_relaxed)) {
                 return;
             }
             window_->clear();
@@ -164,6 +170,7 @@ class Tracker
         Tracker& tracker_;
         Window* window_ = nullptr;
         std::uint64_t skipped_ = 0;
+        std::uint64_t reset_epoch_ = 0;
     };
 
     // The callback's start phase. pause_clock is read only when the start is kept.
@@ -174,7 +181,10 @@ class Tracker
         if (!is_generation(generation) || !installed_.load(std::memory_order_acquire)) {
             return;
         }
-        start_ns_[static_cast<std::size_t>(generation)].store(pause_clock(), std::memory_order_relaxed);
+        const auto gen = static_cast<std::size_t>(generation);
+        // Session before start_ns so a stop that sees the start also sees its session.
+        start_session_[gen].store(session_epoch_.load(std::memory_order_acquire), std::memory_order_relaxed);
+        start_ns_[gen].store(pause_clock(), std::memory_order_relaxed);
     }
 
     // The callback's stop phase. context is called only for a pause that becomes an event,
@@ -195,9 +205,17 @@ class Tracker
             count_skipped();
             return;
         }
+        const std::uint64_t start_session = start_session_[gen].load(std::memory_order_relaxed);
+        // pause_clock may block in tests so a restart can run between taking the start and
+        // the buffer lock; the session check below drops that stale pause.
         const std::int64_t pause_ns = pause_clock() - start_ns;
         if (pause_ns < 0 || !buffer_lock_.try_lock()) {
             count_skipped();
+            return;
+        }
+        if (start_session != session_epoch_.load(std::memory_order_relaxed)) {
+            count_skipped();
+            buffer_lock_.unlock();
             return;
         }
         record(windows_[active_], gen, pause_ns, context);
@@ -212,6 +230,8 @@ class Tracker
         if (!buffer_lock_.lock_with_spin()) {
             return false;
         }
+        // New session so an in-flight stop that already took its start cannot record here.
+        session_epoch_.fetch_add(1, std::memory_order_relaxed);
         windows_[active_].clear();
         skipped_.store(0, std::memory_order_relaxed);
         threshold_ns_.store(threshold_ns, std::memory_order_relaxed);
@@ -243,6 +263,8 @@ class Tracker
             window.clear();
         }
         skipped_.store(0, std::memory_order_relaxed);
+        // Bump so a Drain that outlived the fork does not clear or unlock after a new drain.
+        reset_epoch_.fetch_add(1, std::memory_order_relaxed);
     }
 
     // The flags and the active window, for tests and debug logs. Empty when the buffer lock
@@ -301,6 +323,9 @@ class Tracker
         for (auto& start_ns : start_ns_) {
             start_ns.store(0, std::memory_order_relaxed);
         }
+        for (auto& start_session : start_session_) {
+            start_session.store(0, std::memory_order_relaxed);
+        }
     }
 
     void count_skipped() noexcept { skipped_.fetch_add(1, std::memory_order_relaxed); }
@@ -310,6 +335,11 @@ class Tracker
     // 0 means no start. CPython runs one collection at a time per interpreter, so one thread
     // at a time writes these.
     std::array<std::atomic<std::int64_t>, generation_count> start_ns_{};
+    // Session that wrote the matching start_ns_. begin() bumps session_epoch_.
+    std::array<std::atomic<std::uint64_t>, generation_count> start_session_{};
+    std::atomic<std::uint64_t> session_epoch_{ 0 };
+    // Bumped in reset_after_fork() so a stale Drain destructor stays inert.
+    std::atomic<std::uint64_t> reset_epoch_{ 0 };
     std::atomic<std::uint64_t> skipped_{ 0 };
     TryLock buffer_lock_;
     TryLock drain_lock_;
