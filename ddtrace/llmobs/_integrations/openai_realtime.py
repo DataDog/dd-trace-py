@@ -345,6 +345,47 @@ class _RealtimeState:
         # response. The next response or connection cleanup flushes any remaining hold.
         self._playing: list[Any] = []
         self._closed = False
+        self._transport_generation = 0
+        self._transport_lost_ns: Optional[int] = None
+
+    def on_transport_lost(self, *, session_persists: bool = False) -> None:
+        """End a replaced server session before the SDK records recovery-queued input."""
+        if session_persists:
+            return
+        with self._state_lock:
+            if self._closed:
+                return
+            lost_ns = time.time_ns()
+            self._transport_generation += 1
+            self._transport_lost_ns = lost_ns
+            ready = self._open_turns()
+            for turn in ready:
+                # Freeze a format confirmed after the segment began before resetting the transport.
+                for segment, mime, rate in (
+                    (turn.input.audio, self._input_audio_mime, self._input_audio_rate),
+                    (turn.audio, self._output_audio_mime, self._output_audio_rate),
+                ):
+                    segment.mime, segment.rate = _segment_format(segment, mime, rate)
+                if turn.response_done_ns is None:
+                    turn.response_done_ns = lost_ns
+                if not turn.input.transcript and turn.input.item_id is not None:
+                    turn.input.transcript = self._input_transcripts.get(turn.input.item_id, "")
+            self._responses.clear()
+            self._awaiting = []
+            self._playing = []
+            self._input_transcripts.clear()
+            self._tool_call_names.clear()
+            self._pending_input = _InputTurn()
+            self._input_buffer_ms = 0.0
+            self._input_buffer_ms_at_ns = None
+            self._pending_input_bytes = 0
+            self._pending_input_bytes_at_ns = None
+            # Recovery can queue microphone bytes before the new session confirms its format.
+            self._input_audio_mime = self._output_audio_mime = ""
+            self._input_audio_rate = self._output_audio_rate = 24000
+            self._input_transcription_enabled = False
+        for turn in ready:
+            self._finalize_turn(turn, force=True)
 
     # -- event entry points -------------------------------------------------
 
@@ -353,7 +394,6 @@ class _RealtimeState:
             with self._state_lock:
                 if self._closed:
                     return
-            self._flush_playing()
             event_type = _event_type(event)
             if event_type == "conversation.item.truncate":
                 # Client -> server: "the listener only got this far into that item."
@@ -370,6 +410,7 @@ class _RealtimeState:
                     self._pending_input.discard_audio()
             elif event_type == "conversation.item.create":
                 self._absorb_input_item(_get_attr(event, "item", None))
+            self._flush_playing()
         except Exception:
             log.debug("error handling realtime client event", exc_info=True)
 
@@ -378,7 +419,6 @@ class _RealtimeState:
             with self._state_lock:
                 if self._closed:
                     return
-            self._flush_playing()
             event_type = _event_type(event)
             if event_type in ("session.created", "session.updated"):
                 self._update_session_config(_get_attr(event, "session", None))
@@ -444,6 +484,11 @@ class _RealtimeState:
             self._handle_response_delta(event, event_type)
         except Exception:
             log.debug("error handling realtime server event", exc_info=True)
+        finally:
+            try:
+                self._flush_playing()
+            except Exception:
+                log.debug("error flushing realtime playback", exc_info=True)
 
     def _handle_response_delta(self, event: Any, event_type: str) -> None:
         with self._state_lock:
@@ -661,6 +706,8 @@ class _RealtimeState:
     def _flush_playing(self, force: bool = False) -> None:
         """Detach completed playback holds atomically and finalize outside the state lock."""
         with self._state_lock:
+            if self._closed and not force:
+                return
             now = time.time_ns()
             ready = [t for t in self._playing if force or t.playback_end_ns is None or t.playback_end_ns <= now]
             self._playing = [t for t in self._playing if t not in ready]
@@ -675,11 +722,14 @@ class _RealtimeState:
         # A new turn starting means a prior turn's input transcription is almost certainly not coming
         # anymore, and that any held playback is over (or was cut off without a truncation reaching
         # us), so flush both rather than let a span hang.
-        self._flush_awaiting()
-        self._flush_playing(force=True)
         with self._state_lock:
             input_turn = self._pending_input
             self._pending_input = _InputTurn()
+            transport_generation = self._transport_generation
+            response_start_ns = time.time_ns()
+            ready = list(self._awaiting) + list(self._playing)
+        for previous in ready:
+            self._finalize_turn(previous, force=True)
         turn = _ResponseTurn(input_turn)
         turn.model = self._model
         # Turn root (workflow): the whole perceived turn and the root of this turn's trace, grouped by
@@ -692,9 +742,10 @@ class _RealtimeState:
                 instance=SimpleNamespace(_client=self._client),
                 activate=False,
             )
-            turn_start = turn.input.speech_start_ns or turn.input.audio.start_ns or turn.input.speech_end_ns
-            if turn_start is not None:
-                turn.root_span.start_ns = int(turn_start)
+            turn_start = (
+                turn.input.speech_start_ns or turn.input.audio.start_ns or turn.input.speech_end_ns or response_start_ns
+            )
+            turn.root_span.start_ns = int(turn_start)
         except Exception:
             log.debug("error starting realtime turn span", exc_info=True)
             turn.root_span = None
@@ -709,15 +760,17 @@ class _RealtimeState:
                 activate=False,
                 parent_context=turn.root_span,
             )
-            llm_start = turn.input.speech_end_ns or turn.input.audio.start_ns
-            if llm_start is not None:
-                turn.span.start_ns = int(llm_start)
+            llm_start = turn.input.speech_end_ns or turn.input.audio.start_ns or response_start_ns
+            turn.span.start_ns = int(llm_start)
         except Exception:
             log.debug("error starting realtime response span", exc_info=True)
         with self._state_lock:
-            closed = self._closed
+            superseded = transport_generation != self._transport_generation
+            closed = self._closed or superseded
             if not closed:
                 self._responses[response_id] = turn
+            elif superseded:
+                turn.response_done_ns = self._transport_lost_ns
         if closed:
             self._finalize_turn(turn, force=True)
 

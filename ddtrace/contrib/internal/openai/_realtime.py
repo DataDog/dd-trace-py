@@ -7,6 +7,7 @@ each observed event to the session observer that a product (LLM Observability) a
 connection opens. Nothing is observed when no product attaches one.
 """
 
+from collections.abc import Mapping
 from contextvars import ContextVar
 import importlib
 from types import ModuleType
@@ -48,6 +49,11 @@ def patched_connect(func: Callable[..., Any], instance: Any, args: tuple[Any, ..
         manager._dd_client = getattr(instance, "_client", None)
         model = kwargs.get("model")
         manager._dd_model = model if isinstance(model, str) else None
+        call_id = kwargs.get("call_id")
+        query = kwargs.get("extra_query")
+        if not isinstance(call_id, str) and isinstance(query, Mapping):
+            call_id = query.get("call_id")
+        manager._dd_realtime_call_id = call_id if isinstance(call_id, str) else None
     except Exception:
         log.debug("error annotating realtime connection manager", exc_info=True)
     return manager
@@ -77,6 +83,7 @@ def _attach_session(instance: Any, connection: Any) -> None:
         if state is None:
             return
         connection._dd_realtime_state = state
+        connection._dd_realtime_persistent_session = bool(getattr(instance, "_dd_realtime_call_id", None))
         # An observer may hold events until a later one, or until `finish_session`, so a caller that
         # drops the connection without `close()` - and without `recv()` raising ConnectionClosed - would
         # lose them entirely. `with` blocks are already covered (the SDK's `__exit__` closes), so this
@@ -227,6 +234,24 @@ async def patched_async_iter(
         yield event
 
 
+def _receive_failed(instance: Any) -> None:
+    state = getattr(instance, "_dd_realtime_state", None)
+    if state is None:
+        return
+    scope = _iteration.get()
+    if scope is None or scope.connection is not instance:
+        state.finish_session()
+        return
+    # A model reconnect creates a new server session, while a call attachment keeps its session.
+    # Older observers need not implement this optional lifecycle notification.
+    on_transport_lost = getattr(state, "on_transport_lost", None)
+    if callable(on_transport_lost):
+        try:
+            on_transport_lost(session_persists=getattr(instance, "_dd_realtime_persistent_session", False))
+        except Exception:
+            log.debug("error resetting realtime observer after transport loss", exc_info=True)
+
+
 def patched_recv(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     # Server events are observed via parse_event; here we only need to catch the connection closing
     # (which raises out of recv) so the session is finalized even when the caller iterates/recvs
@@ -235,11 +260,8 @@ def patched_recv(func: Callable[..., Any], instance: Any, args: tuple[Any, ...],
     try:
         return func(*args, **kwargs)
     except BaseException as exc:
-        scope = _iteration.get()
-        if _is_connection_closed(exc) and (scope is None or scope.connection is not instance):
-            state = getattr(instance, "_dd_realtime_state", None)
-            if state is not None:
-                state.finish_session()
+        if _is_connection_closed(exc):
+            _receive_failed(instance)
         raise
 
 
@@ -249,11 +271,8 @@ async def patched_async_recv(
     try:
         return await func(*args, **kwargs)
     except BaseException as exc:
-        scope = _iteration.get()
-        if _is_connection_closed(exc) and (scope is None or scope.connection is not instance):
-            state = getattr(instance, "_dd_realtime_state", None)
-            if state is not None:
-                state.finish_session()
+        if _is_connection_closed(exc):
+            _receive_failed(instance)
         raise
 
 
