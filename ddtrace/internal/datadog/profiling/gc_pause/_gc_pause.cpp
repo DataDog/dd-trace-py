@@ -235,10 +235,16 @@ set_field(PyObject* window, WindowField field, PyObject* item) noexcept
 PyObject*
 build_window(PyTypeObject* window_type, const gc_pause::Window& window, std::uint64_t skipped) noexcept
 {
-    // Snapshot before any Python allocation. A fork during those allocations can run
-    // reset_after_fork() in the child and clear the drained window while this build still
-    // holds a reference to it; reading event_count again would leave unset tuple slots.
-    const gc_pause::Window local = window;
+    // Snapshot on the heap before any Python allocation that can run GC. A fork during
+    // those allocations can reset and clear the drained window in the child. A stack copy
+    // is about 41 KiB and can blow a 32 KiB worker stack.
+    static_assert(std::is_trivially_destructible_v<gc_pause::Window>);
+    std::unique_ptr<gc_pause::Window, decltype(&PyMem_Free)> snapshot(
+      static_cast<gc_pause::Window*>(PyMem_Malloc(sizeof(gc_pause::Window))), PyMem_Free);
+    if (!snapshot) {
+        return PyErr_NoMemory();
+    }
+    const gc_pause::Window& local = *std::construct_at(snapshot.get(), window);
 
     Owned result(PyStructSequence_New(window_type));
     if (!result) {
