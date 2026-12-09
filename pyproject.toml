@@ -56,7 +56,7 @@ dependencies = [
 [project.optional-dependencies]
 opentelemetry = [
     "opentelemetry-exporter-otlp>=1,<2",
-    "opentelemetry-instrumentation-logging>=0.19b0",
+    "opentelemetry-instrumentation-logging>=0.19b0,<1",
 ]
 openfeature = [
     "openfeature-sdk>=0.8,<1",
