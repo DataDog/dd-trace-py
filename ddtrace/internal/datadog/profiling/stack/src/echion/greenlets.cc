@@ -125,6 +125,7 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
 
     auto snapshot_leaf = [&](const GreenletInfo& greenlet) {
         GreenletSnapshot snap{ greenlet.greenlet_id, greenlet.name, greenlet.frame, {} };
+        ++snapshots.copied_names;
 
         auto current_id = greenlet.greenlet_id;
         visited.clear();
@@ -150,6 +151,7 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
                 break;
 
             snap.parent_chain.emplace_back(git->second->name, parent_frame);
+            ++snapshots.copied_names;
 
             // Move up the greenlet chain
             current_id = parent_id;

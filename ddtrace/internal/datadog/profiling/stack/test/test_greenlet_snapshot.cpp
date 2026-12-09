@@ -4,108 +4,13 @@
 
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <cstddef>
-#include <cstdlib>
 #include <map>
 #include <memory>
-#include <new>
 #include <set>
 #include <string>
 #include <string_view>
 #include <vector>
-
-// Counts the allocations made by the calling thread while t_count_allocations is set, to measure the work done for
-// a sample without timing it.
-namespace {
-std::atomic<size_t> g_allocations{ 0 };
-thread_local bool t_count_allocations = false;
-} // namespace
-
-// Every non-aligned form is replaced so that the sanitizer runtimes never see a block allocated by their operator new
-// being released by this file's operator delete (or the reverse). Valgrind intercepts these operators even when the
-// executable defines them, so nothing is replaced and no allocations are counted there.
-#if !defined(DD_VALGRIND)
-namespace {
-void*
-counted_malloc(std::size_t size) noexcept
-{
-    if (t_count_allocations) {
-        g_allocations.fetch_add(1, std::memory_order_relaxed);
-    }
-    return std::malloc(size == 0 ? 1 : size);
-}
-
-void*
-counted_malloc_or_throw(std::size_t size)
-{
-    if (void* ptr = counted_malloc(size)) {
-        return ptr;
-    }
-    throw std::bad_alloc();
-}
-} // namespace
-
-void*
-operator new(std::size_t size)
-{
-    return counted_malloc_or_throw(size);
-}
-
-void*
-operator new[](std::size_t size)
-{
-    return counted_malloc_or_throw(size);
-}
-
-void*
-operator new(std::size_t size, const std::nothrow_t&) noexcept
-{
-    return counted_malloc(size);
-}
-
-void*
-operator new[](std::size_t size, const std::nothrow_t&) noexcept
-{
-    return counted_malloc(size);
-}
-
-void
-operator delete(void* ptr) noexcept
-{
-    std::free(ptr);
-}
-
-void
-operator delete[](void* ptr) noexcept
-{
-    std::free(ptr);
-}
-
-void
-operator delete(void* ptr, std::size_t) noexcept
-{
-    std::free(ptr);
-}
-
-void
-operator delete[](void* ptr, std::size_t) noexcept
-{
-    std::free(ptr);
-}
-
-void
-operator delete(void* ptr, const std::nothrow_t&) noexcept
-{
-    std::free(ptr);
-}
-
-void
-operator delete[](void* ptr, const std::nothrow_t&) noexcept
-{
-    std::free(ptr);
-}
-#endif
 
 namespace {
 
@@ -128,7 +33,6 @@ name_of(const TaskName& name)
 std::string
 literal_name(GreenletInfo::ID id)
 {
-    // Longer than the small-string buffer, so every copy of the name allocates.
     return "greenlet-with-a-long-name-" + std::to_string(id);
 }
 
@@ -171,31 +75,16 @@ TEST(GreenletSnapshot, CappedSnapshotCopiesOnlySelectedLeaves)
 
     // Names and parent chains are copied under greenlet_info_map_lock, which every greenlet switch takes. Only the
     // leaves selected for the sample should pay for that.
-    auto counted_snapshot = [&](size_t n_off_cpu_leaves, GreenletSnapshots& snapshots) {
-        EchionSampler echion;
-        echion.set_max_tasks_per_sample(max_tasks);
-        track_leaves_with_shared_chain(echion, n_off_cpu_leaves, depth);
-        track(echion, ON_CPU_LEAF_ID, Py_None);
-        link(echion, 1, ON_CPU_LEAF_ID);
-
-        const size_t before = g_allocations.load();
-        t_count_allocations = true;
-        snapshots = snapshot_greenlets(echion, NATIVE_ID);
-        t_count_allocations = false;
-        return g_allocations.load() - before;
-    };
-
     constexpr size_t n_leaves = 1000;
-    GreenletSnapshots snapshots;
-#if !defined(DD_VALGRIND)
-    const size_t few_leaves = counted_snapshot(n_leaves / 10, snapshots);
-    const size_t many_leaves = counted_snapshot(n_leaves, snapshots);
-    EXPECT_LT(many_leaves, 2 * few_leaves)
-      << n_leaves / 10 << " leaves: " << few_leaves << ", " << n_leaves << " leaves: " << many_leaves;
-#else
-    counted_snapshot(n_leaves, snapshots);
-#endif
+    EchionSampler echion;
+    echion.set_max_tasks_per_sample(max_tasks);
+    track_leaves_with_shared_chain(echion, n_leaves, depth);
+    track(echion, ON_CPU_LEAF_ID, Py_None);
+    link(echion, 1, ON_CPU_LEAF_ID);
 
+    auto snapshots = snapshot_greenlets(echion, NATIVE_ID);
+
+    EXPECT_EQ(snapshots.copied_names, max_tasks * (depth + 1));
     EXPECT_EQ(snapshots.n_leaves, n_leaves + 1);
     ASSERT_EQ(snapshots.selected.size(), max_tasks);
     EXPECT_EQ(snapshots.selected[0].greenlet_id, ON_CPU_LEAF_ID);

@@ -64,6 +64,9 @@ struct GreenletSnapshots
     std::vector<GreenletSnapshot> selected;
     // Number of leaf greenlets that could have been selected.
     size_t n_leaves = 0;
+    // Number of greenlet names copied under greenlet_info_map_lock: each selected leaf's name and the names in its
+    // parent chain.
+    size_t copied_names = 0;
 };
 
 // Selects the leaf greenlets to unwind for the thread with the given native ID and copies their names and parent
