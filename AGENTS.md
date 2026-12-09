@@ -69,6 +69,11 @@ Layering and imports:
   core events.
 - Classify new top-level modules in `layers.json`. New zone exceptions need a stated
   architectural reason for human review.
+- Reach another product only through its public package or the interface it registers in shared
+  code (Feature Flags: the `openfeature` client and `ddtrace.internal.feature_flags`). Never
+  import its underscore modules or read its private structs, such as
+  `ddtrace.internal.openfeature._config._FfeSnapshot`. If the public surface lacks what you need,
+  stop and ask its owners (`.github/CODEOWNERS`) instead of changing their internals (LA-9).
 
 ## Docstrings and Comments
 
@@ -115,7 +120,7 @@ current signatures and defaults.
 | Task | Skill or reference |
 |------|--------------------|
 | Test selection, execution, environment rebuilds | `run-tests`; `docs/contributing-testing.rst` |
-| Formatting, typing, quality checks | `lint`; `scripts/lint --help` |
+| Formatting, typing, quality checks; authoring or proposing lint/static-analysis rules | `lint`; `scripts/lint --help`; `.agents/skills/lint/references/authoring-rules.md` |
 | PR release-note decision | `releasenote`; `docs/releasenotes.rst` |
 | New or renamed configuration | `add-new-configuration` |
 | Contrib integration changes | `apm-integrations`; `.cursor/rules/isolated-responsibility.mdc` |

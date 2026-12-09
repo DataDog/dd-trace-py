@@ -1,6 +1,8 @@
 import math
 import re
+import traceback
 from typing import Any
+from unittest import mock
 
 from hypothesis import given
 from hypothesis.strategies import text
@@ -12,6 +14,7 @@ from ddtrace.appsec._iast._taint_tracking import get_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
 from ddtrace.appsec._iast._taint_tracking.aspects import add_aspect
+from ddtrace.internal.telemetry import telemetry_writer
 from tests.appsec.iast.aspects.aspect_utils import BaseReplacement
 from tests.appsec.iast.aspects.aspect_utils import _to_tainted_string_with_origin
 from tests.appsec.iast.iast_utils import _iast_patched_module
@@ -406,6 +409,32 @@ class TestModuloAspectEdgeCases:
         result = mod.do_modulo("Hello %s", param)
 
         assert result == "Hello Alice \ud800bad"
+
+    def test_modulo_with_tainted_template_and_mapping_falls_back_cleanly(self) -> None:
+        # Named placeholders with a tainted template cause native do_modulo to fail when
+        # mapping args are wrapped in a tuple; the aspect must clear that internal error
+        # and return the native result rather than raising SystemError.
+        template = taint_pyobject(
+            "Hello %(name)s", source_name="tpl", source_value="Hello %(name)s", source_origin=OriginType.BODY
+        )
+        result = mod.do_modulo(template, {"name": "Alice"})
+        assert result == "Hello Alice"
+
+    def test_modulo_error_has_no_ddtrace_frame_and_is_not_reported_as_ddtrace_error(self) -> None:
+        with pytest.raises(TypeError, match="not enough arguments for format string") as exc_info:
+            mod.do_modulo("%s %s", ("only_one",))
+        exc = exc_info.value
+
+        frames = traceback.extract_tb(exc.__traceback__)
+        assert frames[-1].name == "do_modulo"
+        assert all("ddtrace/" not in frame.filename.replace("\\", "/") for frame in frames)
+
+        with mock.patch.object(telemetry_writer, "add_error_log") as add_error_log:
+            with mock.patch.object(telemetry_writer, "app_shutdown") as app_shutdown:
+                telemetry_writer._telemetry_excepthook(type(exc), exc, exc.__traceback__)
+
+        add_error_log.assert_not_called()
+        app_shutdown.assert_called_once()
 
 
 @pytest.mark.parametrize("is_tainted", [True, False])
