@@ -7,6 +7,7 @@ from typing import Optional
 from ddtrace._trace.events import TracingEvent
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
+from ddtrace.internal import core
 from ddtrace.internal.constants import WEB_REQUEST_STARTING_EVENT
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
@@ -21,6 +22,7 @@ class WebFrameworkEvents(str, Enum):
     WSGI_REQUEST = "web.request.wsgi"
     WSGI_RESPONSE = "web.response.wsgi"
     WEB_REQUEST_INSPECT = "web.request.inspect"
+    WEB_RESPONSE_STARTED = "web.response.started"
 
 
 @dataclass
@@ -58,8 +60,13 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
     # Address of the connected peer, reported as the network peer IP.
     peer_ip: Optional[str] = event_field(default=None)
 
-    # Tag the request headers and the peer IP when the span starts, so listeners see them while the handler runs.
+    # Tag the request (method, URL, query, headers and peer IP) when the span starts, so listeners
+    # see it while the handler runs and completion does not overwrite later changes.
     tag_request_on_start: bool = event_field(default=False)
+
+    # Tag the response status and headers when the response starts (WebFrameworkResponseStartedEvent)
+    # instead of at completion, so changes made while the response streams survive.
+    tag_response_on_start: bool = event_field(default=False)
 
     # Whether completion tags HTTP request and response metadata. Integrations that tag it
     # as it happens disable this so changes made before completion are not overwritten.
@@ -84,6 +91,15 @@ class WSGIRequestEvent(WebFrameworkRequestEvent):
     # The service is resolved at request start. Span modifiers and applications may replace
     # it before the response finishes streaming, so completion does not resolve it again.
     resolve_service_on_end: ClassVar[bool] = False
+
+
+@dataclass
+class WebFrameworkResponseStartedEvent(Event):
+    """The response status and headers on context's request event are known; the body may still stream."""
+
+    event_name = WebFrameworkEvents.WEB_RESPONSE_STARTED.value
+
+    context: core.ExecutionContext[WebFrameworkRequestEvent]
 
 
 @dataclass

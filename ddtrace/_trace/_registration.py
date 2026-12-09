@@ -9,6 +9,7 @@ WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.web_framework",
     subscribers=(
         "WebFrameworkRequestSubscriber",
+        "WebFrameworkResponseStartedSubscriber",
         "WSGIRequestSubscriber",
         "WSGIResponseSubscriber",
     ),

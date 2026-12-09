@@ -601,7 +601,7 @@ def test_manual_wsgi_with_deferred_tracer_initialization() -> None:
     assert manager._products is None
 
 
-def test_completion_preserves_legacy_user_agent_lookup(tracer, test_spans) -> None:
+def test_request_span_tags_user_agent(tracer, test_spans) -> None:
     entry_header_modes: list[bool] = []
 
     def started(ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
@@ -618,8 +618,8 @@ def test_completion_preserves_legacy_user_agent_lookup(tracer, test_spans) -> No
     assert entry_header_modes == [True]
     request_span = test_spans.pop()[0]
     assert request_span.name == "wsgi.request"
-    # Legacy WSGI metadata lookup does not add this tag from title-cased headers.
-    assert request_span.get_tag("http.useragent") is None
+    # The request is tagged from the event, whose headers keep WSGI's title-cased names.
+    assert request_span.get_tag("http.useragent") == "test-user-agent"
 
 
 def test_http_response_header_tracing(tracer, test_spans):

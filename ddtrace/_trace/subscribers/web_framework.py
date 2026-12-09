@@ -12,11 +12,13 @@ from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace._trace.span import Span
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
+from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace._trace.web_framework import WSGIRequestEvent
 from ddtrace._trace.web_framework import WSGIResponseEvent
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core.subscriber import ContextSubscriber
+from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.otel_semantics import http as otel_http
 from ddtrace.internal.span_bus import find_span_on_context
@@ -54,6 +56,10 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
                 set_http_meta(
                     span=span_from_context(ctx),
                     integration_config=event.integration_config,
+                    method=event.request_method or None,
+                    url=event.request_url or None,
+                    query=event.query,
+                    trace_query_string=event.trace_query_string,
                     request_headers=event.request_headers,
                     headers_are_case_sensitive=event.headers_case_sensitive,
                     peer_ip=event.peer_ip,
@@ -89,7 +95,9 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
             set_instrumentation_resource(span, f"{method} {status_code}")
 
         if event.tag_http_meta_on_end:
-            res_headers = event.response_headers
+            # Response metadata tagged when the response started is not tagged again either.
+            response_tagged = event.tag_response_on_start
+            res_headers = None if response_tagged else event.response_headers
             try:
                 response_headers = dict(res_headers) if res_headers is not None else None
             except Exception:
@@ -98,16 +106,17 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
                 )
                 response_headers = None
 
+            # Request attributes tagged at start are not tagged again, so later changes survive.
             request_tagged = event.tag_request_on_start
             try:
                 set_http_meta(
                     span=span,
                     integration_config=event.integration_config,
-                    method=method,
-                    url=event.request_url,
-                    query=event.query,
+                    method=None if request_tagged else method,
+                    url=None if request_tagged else event.request_url,
+                    query=None if request_tagged else event.query,
                     trace_query_string=event.trace_query_string,
-                    status_code=status_code,
+                    status_code=None if response_tagged else status_code,
                     request_headers=None if request_tagged else event.request_headers,
                     response_headers=response_headers,
                     headers_are_case_sensitive=event.headers_case_sensitive,
@@ -120,6 +129,29 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
         _set_inferred_proxy_tags(span, status_code)
         for tk, tv in event.additional_tags.items():
             span._set_attribute(tk, tv)
+
+
+class WebFrameworkResponseStartedSubscriber(Subscriber):
+    """Tag the request span when the response starts, for events with tag_response_on_start."""
+
+    event_names = (WebFrameworkResponseStartedEvent.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: WebFrameworkResponseStartedEvent) -> None:
+        ctx = event_instance.context
+        event: WebFrameworkRequestEvent = ctx.event
+        span = find_span_on_context(ctx)
+        if span is None:
+            return
+        try:
+            set_http_meta(
+                span=span,
+                integration_config=event.integration_config,
+                status_code=event.response_status_code,
+                response_headers=event.response_headers,
+            )
+        except Exception:
+            log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
 
 
 class WSGIRequestSubscriber(WebFrameworkRequestSubscriber):

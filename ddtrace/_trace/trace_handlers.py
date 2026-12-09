@@ -355,12 +355,10 @@ def _on_traced_request_context_started_flask(ctx):
 
 
 def _maybe_start_http_response_span(ctx: core.ExecutionContext) -> None:
+    # The request span's status and response headers are tagged by
+    # WebFrameworkResponseStartedSubscriber when start_response reaches the server.
     request_span = ctx.get_item("request_span")
-    middleware = ctx.get_item("middleware")
-    status_code, status_msg = ctx.get_item("status").split(" ", 1)
-    trace_utils.set_http_meta(
-        request_span, middleware._config, status_code=status_code, response_headers=ctx.get_item("environ")
-    )
+    status_msg = ctx.get_item("status").split(" ", 1)[1]
     if ctx.get_item("start_span", False):
         request_span._set_attribute(http.STATUS_MSG, status_msg)
         _start_span(
@@ -429,16 +427,6 @@ def _on_response_prepared(resp_span, response):
         resp_class = getattr(response.__class__, "__name__", None)
         if resp_class:
             resp_span._set_attribute("result_class", resp_class)
-
-
-def _on_request_prepared(middleware, req_span, url, request_headers, environ):
-    method = environ.get("REQUEST_METHOD")
-    query_string = environ.get("QUERY_STRING")
-    trace_utils.set_http_meta(
-        req_span, middleware._config, method=method, url=url, query=query_string, request_headers=request_headers
-    )
-    if middleware.span_modifier:
-        middleware.span_modifier(req_span, environ)
 
 
 def _set_flask_request_tags(request, span, flask_config):
@@ -1669,7 +1657,6 @@ def _on_proxy_request_end(
 
 def listen():
     core.on("wsgi.request.prepare", _on_request_prepare)
-    core.on("wsgi.request.prepared", _on_request_prepared)
     core.on("wsgi.app.success", _on_app_success)
     core.on("wsgi.app.exception", _on_app_exception)
     core.on("wsgi.response.prepared", _on_response_prepared)

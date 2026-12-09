@@ -10,3 +10,6 @@ fixes:
     flask: Fixes incorrect trace and span identifiers in native crash reports
     after handling streamed responses on Linux with Python 3.9–3.13. The same
     fix applies to WSGI middleware.
+  - |
+    wsgi: Fixes an issue where request spans from ``DDWSGIMiddleware`` were missing
+    the ``http.useragent`` tag.

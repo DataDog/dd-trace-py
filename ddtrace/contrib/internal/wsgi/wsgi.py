@@ -9,6 +9,7 @@ from typing import Iterable
 from typing import Optional
 
 from ddtrace._trace.http_tags import set_instrumentation_resource
+from ddtrace.contrib._events.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace.contrib._events.web_framework import WSGIRequestEvent
 from ddtrace.contrib._events.web_framework import WSGIResponseEvent
 from ddtrace.internal.compat import ExcInfoType
@@ -206,6 +207,16 @@ class _DDWSGIMiddlewareBase:
         "Returns the name of a response span. Example: `flask.response`"
         raise NotImplementedError
 
+    def _request_event_fields(self, environ: dict[str, Any]) -> dict[str, Any]:
+        """Request metadata for WSGIRequestEvent; subclasses that tag the request themselves leave it empty."""
+        return {
+            "request_method": "",
+            "request_url": "",
+            "query": None,
+            # Middlewares that wrap start_response themselves (Flask) tag the response in that hook.
+            "tag_response_on_start": not hasattr(self, "_wrapped_start_response"),
+        }
+
     def __call__(self, environ: dict[str, Any], start_response: Callable[..., Any]) -> _WSGIResponseIterable:
         # Publish before the root span so request-start listeners run ahead of it.
         trace_utils.dispatch_wsgi_web_request_starting(environ)
@@ -216,13 +227,11 @@ class _DDWSGIMiddlewareBase:
             http_operation=(
                 self._request_call_name if hasattr(self, "_request_call_name") else self._request_span_name
             ),
-            request_method="",
-            request_url="",
             request_headers=headers,
             headers_case_sensitive=True,
-            query=None,
             service=trace_utils.int_service(None, self._config),
             activate_distributed_headers=True,
+            **self._request_event_fields(environ),
             measured=False,
         )
         ctx = core.context_with_event(event, dispatch_end_event=False)
@@ -241,12 +250,14 @@ class _DDWSGIMiddlewareBase:
         def report_start_response(
             status: str, response_headers: list[tuple[str, str]], *args: Any, **kwargs: Any
         ) -> Any:
-            # Observe the final status after framework/security adaptations. Response headers
-            # are tagged by the start_response hooks; WSGIRequestEvent does not replay them.
+            # Observe the final response after framework/security adaptations.
             try:
                 event.response_status_code = int(status.split(" ", 1)[0])
+                if event.tag_response_on_start:
+                    event.response_headers = response_headers
+                    core.dispatch_event(WebFrameworkResponseStartedEvent(context=ctx))
             except Exception:
-                log.debug("Failed to collect WSGI response status", exc_info=True)
+                log.debug("Failed to collect WSGI response metadata", exc_info=True)
             return original_start_response(status, response_headers, *args, **kwargs)
 
         start_response = report_start_response
@@ -576,12 +587,20 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
         ):
             return start_response(status, environ, exc_info)
 
+    def _request_event_fields(self, environ):
+        # WebFrameworkRequestSubscriber tags these when the span starts, before span_modifier
+        # runs, and does not tag them again at completion, so the modifier's changes survive.
+        return {
+            "request_method": environ.get("REQUEST_METHOD") or "",
+            "request_url": construct_url(environ),
+            "query": environ.get("QUERY_STRING"),
+            "tag_request_on_start": True,
+            "tag_response_on_start": True,
+        }
+
     def _request_span_modifier(self, req_span, environ, parsed_headers=None):
-        url = construct_url(environ)
-        request_headers = parsed_headers if parsed_headers is not None else get_request_headers(environ)
-        # Request metadata is tagged here, before span_modifier runs, and is not copied
-        # onto the event, so completion cannot overwrite the modifier's changes.
-        core.dispatch("wsgi.request.prepared", (self, req_span, url, request_headers, environ))
+        if self.span_modifier:
+            self.span_modifier(req_span, environ)
 
     def _response_span_modifier(self, resp_span, response):
         core.dispatch("wsgi.response.prepared", (resp_span, response))
