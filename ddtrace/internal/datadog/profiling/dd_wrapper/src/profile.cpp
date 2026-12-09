@@ -222,6 +222,8 @@ Datadog::Profile::postfork_child()
 {
     // Reset the profiler stats to clear any samples collected in the parent process
     cur_profiler_stats.reset_state();
+    // The parent reports its own failed serializations.
+    cur_profiler_stats.clear_serialize_failed_count();
 
     // Drop the old profile - it references the old (now-released) dictionary
     ddog_prof_Profile_drop(&cur_profile);

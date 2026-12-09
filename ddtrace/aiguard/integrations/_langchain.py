@@ -11,7 +11,6 @@ from typing import Callable
 from typing import Iterator
 from typing import Optional
 from typing import Sequence
-import uuid
 
 from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import AIGuardClient
@@ -35,6 +34,7 @@ from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.module import ModuleWatchdog
+from ddtrace.internal.native import uuid4
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.utils import get_argument_value
 
@@ -591,7 +591,7 @@ def _handle_agent_action_result(client: AIGuardClient, result: Any, args: Any, k
                 if intermediate_steps:
                     for intermediate_step, output in intermediate_steps:
                         if isinstance(intermediate_step, AgentActionMessageLog):
-                            tool_call_id = str(uuid.uuid4())
+                            tool_call_id = uuid4()
                             tool_call = ToolCall(
                                 id=tool_call_id,
                                 function=Function(

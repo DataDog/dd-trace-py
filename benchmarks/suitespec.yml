@@ -379,7 +379,8 @@ suites:
       - ddtrace/internal/datadog/profiling/dd_wrapper/*
       - ddtrace/profiling/collector/_exception.pyx
       - ddtrace/profiling/collector/_exception.pyi
-      - ddtrace/profiling/collector/_fast_poisson.*
+      - ddtrace/profiling/collector/_fast_sampling.*
+      - ddtrace/profiling/collector/_sampling_gap.h
       - ddtrace/profiling/collector/exception.py
       - benchmarks/exception_profiler_monitoring/*
       - benchmarks/suitespec.yml
