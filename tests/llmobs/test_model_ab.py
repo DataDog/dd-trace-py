@@ -902,16 +902,19 @@ class TestRetry:
         assert captured.models == [REPLACEMENT, ORIGINAL]
         assert [body["tools"] for _, body in captured.requests] == [[tool], [tool]]
 
-    def test_the_fallback_resends_iterators_nested_in_messages(self, model_ab_enabled, llmobs):
+    @pytest.mark.parametrize("container", [list, tuple])
+    def test_the_fallback_resends_iterators_nested_in_messages(self, model_ab_enabled, llmobs, container):
         """An assistant message's tool_calls may be a generator; the SDK consumes it building the first request."""
         from tests.llmobs._model_ab_utils import _openai_client
 
         tool_call = {"id": "call-1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}
-        messages = [
-            {"role": "user", "content": "Hello"},
-            {"role": "assistant", "tool_calls": (c for c in [tool_call])},
-            {"role": "tool", "tool_call_id": "call-1", "content": "42"},
-        ]
+        messages = container(
+            [
+                {"role": "user", "content": "Hello"},
+                {"role": "assistant", "tool_calls": (c for c in [tool_call])},
+                {"role": "tool", "tool_call_id": "call-1", "content": "42"},
+            ]
+        )
         captured = CapturedRequests(fail_models={REPLACEMENT: ProviderError.model_not_found(REPLACEMENT)})
         deliver(swap_flag())
 

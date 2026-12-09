@@ -110,7 +110,7 @@ def _make_replayable(kwargs: dict[str, Any]) -> None:
     for key, value in kwargs.items():
         if isinstance(value, Iterator):
             kwargs[key] = value = list(value)
-        if isinstance(value, list):
+        if isinstance(value, (list, tuple)):
             for item in value:
                 if isinstance(item, dict):
                     for field, field_value in item.items():
