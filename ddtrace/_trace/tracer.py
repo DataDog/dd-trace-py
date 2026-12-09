@@ -30,6 +30,7 @@ from ddtrace._trace.provider import BaseContextProvider
 from ddtrace._trace.provider import DefaultContextProvider
 from ddtrace._trace.span import _RUNTIME_IDENTITY_GENERATION_KEY
 from ddtrace._trace.span import Span
+from ddtrace._trace.types import _TagValueType
 from ddtrace.constants import _HOSTNAME_KEY
 from ddtrace.constants import ENV_KEY
 from ddtrace.constants import PID
@@ -575,7 +576,7 @@ class Tracer:
         span_type: Optional[str] = None,
         activate: bool = False,
         span_api: str = SPAN_API_DATADOG,
-        attributes: Optional[Mapping[str, Any]] = None,
+        attributes: Optional[Mapping[str, _TagValueType]] = None,
     ) -> Span:
         """Return a span that represents an operation called ``name``.
 
@@ -766,7 +767,8 @@ class Tracer:
                 span._set_attribute(VERSION_KEY, config.version)
 
         if attributes:
-            span.set_tags(cast(dict[str, str], attributes))
+            # Keep set_tags' legacy public annotation while accepting creation attributes.
+            span.set_tags(attributes)  # type: ignore[arg-type]
 
         if activate:
             self.context_provider.activate(span)
@@ -794,7 +796,7 @@ class Tracer:
         span_type: Optional[str] = None,
         activate: bool = False,
         span_api: str = SPAN_API_DATADOG,
-        attributes: Optional[Mapping[str, Any]] = None,
+        attributes: Optional[Mapping[str, _TagValueType]] = None,
     ) -> Span:
         span = self._start_span(
             name,
