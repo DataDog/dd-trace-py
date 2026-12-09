@@ -310,6 +310,7 @@ RuntimeErrors
 runtimes
 Runtimes
 sanic
+sccache
 screenshots
 sdk
 serializable
@@ -398,6 +399,7 @@ websockets
 whitelist
 whitespace
 workflow
+worktrees
 Wrapt
 wsgi
 xfail
