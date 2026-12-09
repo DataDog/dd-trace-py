@@ -4,6 +4,7 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+import copy
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import is_dataclass
@@ -330,6 +331,49 @@ def _sanitize_span_event_data(obj: Any) -> Any:
         return _walk(loaded, depth, path) if isinstance(loaded, (dict, list)) else loaded
 
     return _walk(obj, 0, "")
+
+
+def _snapshot_span_data(*objs: Any) -> list[Any]:
+    """Copies of objs as they are now, for span data that is read later (deferred span processing),
+    so what the caller changes afterwards does not reach it.
+
+    Every dict and list reached through dicts and lists is a new one of the same type (iteratively, so
+    any depth is copied), and every other value is a deep copy, except strings, numbers and None,
+    which cannot change, and a value that cannot be copied (a lock, a client), which stays the same
+    object and is read when the data is. What objs share stays shared between the copies.
+    """
+    memo: dict[int, Any] = {}
+    pending: list[Any] = []
+
+    def snapshot(node: Any) -> Any:
+        if node is None or isinstance(node, (str, int, float, bytes)):
+            return node
+        if id(node) in memo:
+            return memo[id(node)]
+        if isinstance(node, (dict, list)):
+            copied = memo[id(node)] = copy.copy(node)
+            pending.append(copied)
+            return copied
+        added_after = len(memo)
+        try:
+            return copy.deepcopy(node, memo)
+        except Exception:
+            # Forget the copies the failed attempt left half built (the memo keeps insertion order).
+            for key in list(memo)[added_after:]:
+                del memo[key]
+            memo[id(node)] = node
+            return node
+
+    copies = [snapshot(obj) for obj in objs]
+    while pending:
+        container = pending.pop()
+        if isinstance(container, dict):
+            for key, value in container.items():
+                container[key] = snapshot(value)
+        else:
+            for index, value in enumerate(container):
+                container[index] = snapshot(value)
+    return copies
 
 
 def load_data_value(value: Any) -> Any:

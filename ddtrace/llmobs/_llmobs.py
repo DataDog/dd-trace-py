@@ -1,8 +1,10 @@
 from collections.abc import Sequence
 from contextlib import contextmanager
+import contextvars
 import csv
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 import functools
 import inspect
 import math
@@ -130,10 +132,12 @@ from ddtrace.llmobs._constants import UNKNOWN_MODEL_PROVIDER
 from ddtrace.llmobs._constants import VERTEXAI_APM_SPAN_NAME
 from ddtrace.llmobs._constants import LLMObsExportMode
 from ddtrace.llmobs._context import LLMObsContextProvider
+from ddtrace.llmobs._deferred import DeferredSpanRunner
 from ddtrace.llmobs._eval_metric import _build_evaluation_metric_event
 from ddtrace.llmobs._eval_metric import _build_feedback_metric_event
 from ddtrace.llmobs._eval_metric import _SubmissionTelemetryContext
 from ddtrace.llmobs._evaluators.runner import EvaluatorRunner
+from ddtrace.llmobs._event_types import LLMObsSpanData
 from ddtrace.llmobs._experiment import AsyncEvaluatorType
 from ddtrace.llmobs._experiment import AsyncSummaryEvaluatorType
 from ddtrace.llmobs._experiment import AsyncTaskType
@@ -184,6 +188,7 @@ from ddtrace.llmobs._prompts.manager import PromptManager
 from ddtrace.llmobs._registration import LLM_SUBSCRIBERS
 from ddtrace.llmobs._routing import _ROUTING_CONTEXTVAR
 from ddtrace.llmobs._routing import RoutingContextType
+from ddtrace.llmobs._routing import RoutingTarget
 from ddtrace.llmobs._routing import build_routing_context
 from ddtrace.llmobs._routing import get_routing_context
 from ddtrace.llmobs._routing import routing_targets
@@ -199,6 +204,7 @@ from ddtrace.llmobs._utils import _get_parent_prompt
 from ddtrace.llmobs._utils import _normalize_wire_trace_id_to_hex
 from ddtrace.llmobs._utils import _resolve_parent_agent
 from ddtrace.llmobs._utils import _sanitize_span_event_data
+from ddtrace.llmobs._utils import _snapshot_span_data
 from ddtrace.llmobs._utils import _stamp_agent_attribution
 from ddtrace.llmobs._utils import _trace_id_to_wire
 from ddtrace.llmobs._utils import _validate_prompt
@@ -565,35 +571,20 @@ def _reconstruct_documents(meta_io: _MetaIO, messages: list[Message]) -> None:
 
 def _normalize_llmobs_meta(
     span: Span,
-    llmobs_span: LLMObsSpan,
     llmobs_meta: _Meta,
     span_kind: str,
-    input_type: Literal["value", "messages", "documents", ""],
-    output_type: Literal["value", "messages", "documents", ""],
     export_to_llmobs: bool,
-) -> None:
-    """Normalize the llmobs meta dict in place so `_llmobs_span_event()` can read it directly.
+) -> bool:
+    """Normalize the parts of the llmobs meta dict in place that the span decides.
 
-    Writes post-user-processor I/O back, inherits parent prompts for LLM spans, drops
-    invalid prompts, populates the error field, normalizes model_provider, and removes
-    empty optional fields.
+    Inherits parent prompts for LLM spans, drops invalid prompts, populates the error field,
+    normalizes model_provider, and removes empty optional fields. Everything here reads the span or
+    its ancestors, so it runs when the span finishes; the user span processor's result is written
+    by ``_write_processed_span`` afterwards.
+
+    Returns whether the processor's I/O is written back: experiment spans keep their raw values.
     """
     llmobs_meta[LLMOBS_STRUCT.SPAN] = _SpanField(kind=span_kind)
-
-    current_metadata = llmobs_meta.get(LLMOBS_STRUCT.METADATA)
-    if not isinstance(current_metadata, dict):
-        current_metadata = {}
-    preserved_dd = current_metadata.get(LLMOBS_STRUCT.METADATA_DD)
-    # The user span processor may assign a non-dict despite the declared field type.
-    user_metadata: object = llmobs_span.metadata
-    if not isinstance(user_metadata, dict):
-        log.warning("LLMObs span processor set non-dict metadata (%r); ignoring.", type(user_metadata))
-        user_metadata = current_metadata
-    # Drop any user-supplied `_dd` so internal metadata cannot be spoofed, then restore the real one.
-    new_metadata = {k: v for k, v in user_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
-    if preserved_dd is not None:
-        new_metadata[LLMOBS_STRUCT.METADATA_DD] = preserved_dd
-    llmobs_meta[LLMOBS_STRUCT.METADATA] = new_metadata
 
     model_name = llmobs_meta.pop(LLMOBS_STRUCT.MODEL_NAME, None)
     model_provider = llmobs_meta.pop(LLMOBS_STRUCT.MODEL_PROVIDER, None)
@@ -625,11 +616,9 @@ def _normalize_llmobs_meta(
 
     if span.context.get_baggage_item(EXPERIMENT_ID_KEY) and span_kind == "experiment":
         # experiment i/o is stored as raw values — already in place from annotation
-        return
+        return False
 
     meta_input: _MetaIO = cast(_MetaIO, dict(llmobs_meta.get(LLMOBS_STRUCT.INPUT) or {}))
-    meta_output: _MetaIO = cast(_MetaIO, dict(llmobs_meta.get(LLMOBS_STRUCT.OUTPUT) or {}))
-
     input_prompt = meta_input.get(LLMOBS_STRUCT.PROMPT)
     if input_prompt is not None and span_kind != "llm":
         log.warning("Dropping prompt on non-LLM span kind, annotating prompts is only supported for LLM span kinds.")
@@ -638,6 +627,43 @@ def _normalize_llmobs_meta(
         parent_prompt = _get_parent_prompt(span)
         if parent_prompt is not None:
             meta_input[LLMOBS_STRUCT.PROMPT] = parent_prompt
+    if meta_input:
+        llmobs_meta[LLMOBS_STRUCT.INPUT] = meta_input
+    else:
+        llmobs_meta.pop(LLMOBS_STRUCT.INPUT, None)
+    return True
+
+
+def _write_processed_span(
+    llmobs_span: LLMObsSpan,
+    llmobs_meta: _Meta,
+    input_type: Literal["value", "messages", "documents", ""],
+    output_type: Literal["value", "messages", "documents", ""],
+    write_io: bool,
+) -> None:
+    """Write the user span processor's metadata and, unless ``write_io`` is False, its I/O into the
+    llmobs meta dict in place, so `_llmobs_span_event()` can read it directly.
+    """
+    current_metadata = llmobs_meta.get(LLMOBS_STRUCT.METADATA)
+    if not isinstance(current_metadata, dict):
+        current_metadata = {}
+    preserved_dd = current_metadata.get(LLMOBS_STRUCT.METADATA_DD)
+    # The user span processor may assign a non-dict despite the declared field type.
+    user_metadata: object = llmobs_span.metadata
+    if not isinstance(user_metadata, dict):
+        log.warning("LLMObs span processor set non-dict metadata (%r); ignoring.", type(user_metadata))
+        user_metadata = current_metadata
+    # Drop any user-supplied `_dd` so internal metadata cannot be spoofed, then restore the real one.
+    new_metadata = {k: v for k, v in user_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
+    if preserved_dd is not None:
+        new_metadata[LLMOBS_STRUCT.METADATA_DD] = preserved_dd
+    llmobs_meta[LLMOBS_STRUCT.METADATA] = new_metadata
+
+    if not write_io:
+        return
+
+    meta_input: _MetaIO = cast(_MetaIO, dict(llmobs_meta.get(LLMOBS_STRUCT.INPUT) or {}))
+    meta_output: _MetaIO = cast(_MetaIO, dict(llmobs_meta.get(LLMOBS_STRUCT.OUTPUT) or {}))
 
     if input_type == "messages":
         meta_input[LLMOBS_STRUCT.MESSAGES] = llmobs_span.input
@@ -662,6 +688,37 @@ def _normalize_llmobs_meta(
         llmobs_meta.pop(LLMOBS_STRUCT.OUTPUT, None)
 
 
+@dataclass
+class _CollectedSpanData:
+    """What ``LLMObs._collect_llmobs_span_data`` read from a finished span: everything
+    ``LLMObs._process_llmobs_span_data`` needs to run the user span processor without the span.
+    """
+
+    llmobs_data: LLMObsSpanData
+    llmobs_meta: _Meta
+    # The span's I/O before normalization, which the processor's LLMObsSpan is built from.
+    llmobs_input: _MetaIO
+    llmobs_output: _MetaIO
+    span_kind: str
+    export_mode: LLMObsExportMode
+    write_io: bool
+    processor_tags: Optional[dict[str, str]]
+    # The user span processor registered when the span finished, which is the one that processes it.
+    processor: Optional[Callable[[LLMObsSpan], Optional[LLMObsSpan]]]
+
+
+@dataclass
+class _DeferredSpan:
+    """A span event waiting in ``DeferredSpanRunner`` for its user span processor."""
+
+    collected: _CollectedSpanData
+    span_event: LLMObsSpanEvent
+    span: Span
+    targets: Optional[list[RoutingTarget]]
+    # The context the span finished in, which the processor runs in.
+    context: contextvars.Context
+
+
 class LLMObs(Service):
     _instance: "LLMObs"
     enabled = False
@@ -674,11 +731,13 @@ class LLMObs(Service):
         self,
         tracer: Optional[Tracer] = None,
         span_processor: Optional[Callable[[LLMObsSpan], Optional[LLMObsSpan]]] = None,
+        defer_span_processing: bool = False,
     ) -> None:
         super().__init__()
         self.tracer = tracer or ddtrace.tracer
         self._llmobs_context_provider = LLMObsContextProvider()
         self._user_span_processor = span_processor
+        self._defer_span_processing = defer_span_processing
         agentless_enabled = should_use_agentless(user_defined_agentless_enabled=config._llmobs_agentless_enabled)
         if _env.get("DD_LLMOBS_OVERRIDE_ORIGIN", "") or not standalone_config.apm_tracing_enabled:
             # An override origin means events must always go directly to the LLMObs writer's
@@ -705,6 +764,10 @@ class LLMObs(Service):
         self._evaluator_runner = EvaluatorRunner(
             interval=float(_env.get("_DD_LLMOBS_EVALUATOR_INTERVAL", 1.0)),
             llmobs_service=self,
+        )
+        self._deferred_span_runner = DeferredSpanRunner(
+            interval=float(_env.get("_DD_LLMOBS_WRITER_INTERVAL", 1.0)),
+            finish=self._finish_deferred_span,
         )
         # Without a local app key, fall back to the agent's EVP proxy, which supplies both
         # credentials. An override origin stands in for intake, not an agent, so it stays direct.
@@ -760,6 +823,9 @@ class LLMObs(Service):
         self._sampling_resolver.resolve_if_root(span)
 
         targets = routing_targets(span._get_ctx_item(CACHED_LLMOBS_ROUTING_CTX_KEY))
+        if self._defer_span_processing:
+            self._defer_llmobs_span(span, span_kind, targets)
+            return
         # Routed spans go straight to the LLMObs intake whatever the process export mode is, so
         # they must be built for it: APM_AGENTLESS would drop the error fields and rewrite tag keys.
         export_mode = LLMObsExportMode.LLMOBS_AGENTLESS if targets else self._export_mode
@@ -808,6 +874,77 @@ class LLMObs(Service):
         span._set_ctx_item(CACHED_LLMOBS_EXPORT_MODE_CTX_KEY, self._export_mode)
         span._set_ctx_item(CACHED_LLMOBS_EVENT_CTX_KEY, span_event)
 
+    def _defer_llmobs_span(self, span: Span, span_kind: Optional[str], targets: Optional[list[RoutingTarget]]) -> None:
+        """Read what the span event needs from the span and leave the rest to ``DeferredSpanRunner``:
+        the user span processor, writing its result into the event, and enqueueing the event.
+
+        The event goes to the LLMObs intake as a routed one does, since it is not ready before the
+        APM trace may be sent. The processor runs later, on the runner's thread, in a copy of the
+        context the span finished in.
+        """
+        export_mode = LLMObsExportMode.LLMOBS_AGENTLESS
+        collected = None
+        span_event = None
+        try:
+            collected = self._collect_llmobs_span_data(span, span_kind, export_mode)
+            if collected is not None:
+                span_event = self._llmobs_span_event(span, export_mode)
+        except (KeyError, TypeError, ValueError):
+            log.error(
+                "Error generating LLMObs span event for span %s, likely due to malformed span",
+                span,
+                exc_info=True,
+            )
+        if collected is None or span_event is None:
+            span._remove_struct_tag(LLMOBS_STRUCT.KEY)
+            return
+        if self._sampling_resolver.resolves_late:
+            # LLMObsProcessor never sees this span, so resolve here, as for a routed span.
+            sample_rate, sampling_decision = self._resolve_sampling(span)
+            event_dd = span_event.get(LLMOBS_STRUCT.DD)
+            if event_dd is not None and sample_rate is not None and sampling_decision is not None:
+                event_dd[LLMOBS_STRUCT.SAMPLE_RATE] = sample_rate
+                event_dd[LLMOBS_STRUCT.SAMPLING_DECISION] = sampling_decision
+        # Before removing the struct tag, which the telemetry tags are read from.
+        telemetry.record_span_created(span, export_mode)
+        # Keep the LLMObs trace ID for export_span(), so evaluations join to the span.
+        span._set_ctx_item(CACHED_LLMOBS_TRACE_ID_CTX_KEY, span_event.get("trace_id"))
+        span._remove_struct_tag(LLMOBS_STRUCT.KEY)
+        span.set_tag(LLMOBS_SUBMITTED_TAG_KEY, "1")
+        # The span's data still holds the caller's own values (metadata, message fields), which the
+        # inline path copies now (`_sanitize_span_event_data`); copy them now too, so the processor and
+        # the event see them as they were when the span finished.
+        data, meta, llmobs_input, llmobs_output, processor_tags, span_event = _snapshot_span_data(
+            collected.llmobs_data,
+            collected.llmobs_meta,
+            collected.llmobs_input,
+            collected.llmobs_output,
+            collected.processor_tags,
+            span_event,
+        )
+        collected = replace(
+            collected,
+            llmobs_data=data,
+            llmobs_meta=meta,
+            llmobs_input=llmobs_input,
+            llmobs_output=llmobs_output,
+            processor_tags=processor_tags,
+        )
+        self._deferred_span_runner.enqueue(
+            _DeferredSpan(collected, span_event, span, targets, contextvars.copy_context())
+        )
+
+    def _finish_deferred_span(self, deferred: _DeferredSpan) -> None:
+        """Run the user span processor on a deferred span and enqueue its event (``_defer_llmobs_span``)."""
+        if not deferred.context.run(self._process_llmobs_span_data, deferred.collected):
+            return
+        span_event = deferred.span_event
+        # The event was assembled before the processor ran; its meta is the processed one now.
+        span_event["meta"] = deferred.collected.llmobs_data[LLMOBS_STRUCT.META]
+        if self._evaluator_runner and deferred.collected.span_kind == "llm":
+            self._evaluator_runner.enqueue(span_event, deferred.span)
+        self._llmobs_span_writer.enqueue(span_event, deferred.targets)
+
     def _enrich_with_http_client_ip(self, span: Span) -> None:
         # Only enrich the LLMObs root span; non-root spans join against the root at query time.
         if get_llmobs_parent_id(span) != ROOT_PARENT_ID:
@@ -828,26 +965,26 @@ class LLMObs(Service):
             ip_tags[net.CLIENT_IP] = network_client_ip
         _annotate_llmobs_span_data(span, tags=ip_tags)
 
-    def _apply_user_span_processor(self, span: Span, llmobs_span: LLMObsSpan) -> Optional[LLMObsSpan]:
-        """Run the user span processor.
+    def _apply_user_span_processor(
+        self, llmobs_span: LLMObsSpan, processor: Optional[Callable[[LLMObsSpan], Optional[LLMObsSpan]]]
+    ) -> Optional[LLMObsSpan]:
+        """Run the user span processor registered when the span finished.
 
         Returns the possibly mutated span, or None if the span should be dropped.
         On error, logs and returns the original span unchanged.
         """
-        if self._user_span_processor is None:
+        if processor is None:
             return llmobs_span
         error = False
         try:
-            llmobs_span._tags = get_llmobs_tags(span) or {}
-            llmobs_span._tags["span.kind"] = get_llmobs_span_kind(span) or ""
-            result = self._user_span_processor(llmobs_span)
+            result = processor(llmobs_span)
             if result is None:
                 return None
             if not isinstance(result, LLMObsSpan):
                 raise TypeError("User span processor must return an LLMObsSpan or None, got %r" % type(result))
             return result
         except Exception as e:
-            log.error("Error in LLMObs span processor (%r): %r", self._user_span_processor, e)
+            log.error("Error in LLMObs span processor (%r): %r", processor, e)
             error = True
             return llmobs_span
         finally:
@@ -866,6 +1003,19 @@ class LLMObs(Service):
         the span has no LLMObs data, the user processor dropped it, or finalization
         failed.
         """
+        collected = self._collect_llmobs_span_data(span, span_kind, export_mode)
+        if collected is None or not self._process_llmobs_span_data(collected):
+            return False
+        span._set_struct_tag(LLMOBS_STRUCT.KEY, cast(dict[str, Any], collected.llmobs_data))
+        return True
+
+    def _collect_llmobs_span_data(
+        self, span: Span, span_kind: Optional[str], export_mode: Optional[LLMObsExportMode] = None
+    ) -> Optional[_CollectedSpanData]:
+        """The part of ``_prepare_llmobs_span_data`` that reads the span: agent annotations, gen_ai
+        APM tags, the span-decided meta rules (``_normalize_llmobs_meta``) and the tags the user
+        span processor sees. Returns None if the span has no LLMObs data or span kind.
+        """
         export_mode = export_mode or self._export_mode
         llmobs_data = _get_llmobs_data_metastruct(span)
         if not llmobs_data:
@@ -873,13 +1023,13 @@ class LLMObs(Service):
                 "Error preparing LLMObs span event for span %s, missing LLMObs data in span context.",
                 span,
             )
-            return False
+            return None
         if not span_kind:
             log.error(
                 "Error preparing LLMObs span event for span %s, missing span kind in span context.",
                 span,
             )
-            return False
+            return None
 
         # Agent annotations are applied here, where the span kind is known: annotation_context
         # reaches every span in its block, but only agent spans carry the manifest.
@@ -890,7 +1040,7 @@ class LLMObs(Service):
             declared_manifest = span._get_ctx_item(AGENT_MANIFEST)
             if declared_manifest:
                 # Both levels are type-checked because caller metadata is not sanitized until
-                # _normalize_llmobs_meta runs below, so a forged `_dd` is still raw here. A
+                # _write_processed_span runs after the span processor, so a forged `_dd` is still raw here. A
                 # non-mapping would otherwise raise AttributeError, which the handler around
                 # this path does not catch. Must precede the llmobs_meta read below.
                 existing = (llmobs_data.get(LLMOBS_STRUCT.META) or {}).get(LLMOBS_STRUCT.METADATA)
@@ -925,7 +1075,7 @@ class LLMObs(Service):
                 llmobs_data.setdefault(LLMOBS_STRUCT.TAGS, {})[AGENT_VERSION_TAG_KEY] = parent_agent_version
 
         # Write the gateway on the llm spans of a gateway request. This runs after the integration and annotate
-        # writes, and _normalize_llmobs_meta keeps _dd safe from the span processor.
+        # writes, and _write_processed_span keeps _dd safe from the span processor.
         gateway = span._get_ctx_item(GATEWAY) if span_kind == "llm" else None
         if gateway:
             _annotate_llmobs_span_data(span, gateway=gateway)
@@ -939,36 +1089,56 @@ class LLMObs(Service):
             log.debug("Error setting gen_ai APM tags for span %s", span, exc_info=True)
         llmobs_input = llmobs_meta.get(LLMOBS_STRUCT.INPUT) or _MetaIO()
         llmobs_output = llmobs_meta.get(LLMOBS_STRUCT.OUTPUT) or _MetaIO()
+        processor = self._user_span_processor
+        processor_tags = None
+        if processor is not None:
+            processor_tags = get_llmobs_tags(span) or {}
+            processor_tags["span.kind"] = get_llmobs_span_kind(span) or ""
 
-        llmobs_span, input_type, output_type = _build_llmobs_span(span_kind, llmobs_input, llmobs_output)
-        original_metadata = llmobs_meta.get(LLMOBS_STRUCT.METADATA)
-        if not isinstance(original_metadata, dict):
-            original_metadata = {}
-        llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
-        user_processed_span = self._apply_user_span_processor(span, llmobs_span)
-        if user_processed_span is None:
-            log.debug("LLMObs span %s dropped by user processor", span)
-            return False
-
-        _normalize_llmobs_meta(
-            span,
-            user_processed_span,
-            llmobs_meta,
-            span_kind,
-            input_type,
-            output_type,
-            export_to_llmobs=export_mode != LLMObsExportMode.APM_AGENTLESS,
+        write_io = _normalize_llmobs_meta(
+            span, llmobs_meta, span_kind, export_to_llmobs=export_mode != LLMObsExportMode.APM_AGENTLESS
         )
-        llmobs_data[LLMOBS_STRUCT.META] = _sanitize_span_event_data(llmobs_meta)
         config = llmobs_data.get(LLMOBS_STRUCT.CONFIG)
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
-        if export_mode == LLMObsExportMode.APM_AGENTLESS:
+        return _CollectedSpanData(
+            llmobs_data,
+            llmobs_meta,
+            llmobs_input,
+            llmobs_output,
+            span_kind,
+            export_mode,
+            write_io,
+            processor_tags,
+            processor,
+        )
+
+    def _process_llmobs_span_data(self, collected: _CollectedSpanData) -> bool:
+        """The part of ``_prepare_llmobs_span_data`` that does not read the span: run the user span
+        processor and write its result into the meta. Returns False if the processor dropped the span.
+        """
+        llmobs_span, input_type, output_type = _build_llmobs_span(
+            collected.span_kind, collected.llmobs_input, collected.llmobs_output
+        )
+        original_metadata = collected.llmobs_meta.get(LLMOBS_STRUCT.METADATA)
+        if not isinstance(original_metadata, dict):
+            original_metadata = {}
+        llmobs_span.metadata = {k: v for k, v in original_metadata.items() if k != LLMOBS_STRUCT.METADATA_DD}
+        if collected.processor_tags is not None:
+            llmobs_span._tags = collected.processor_tags
+        user_processed_span = self._apply_user_span_processor(llmobs_span, collected.processor)
+        if user_processed_span is None:
+            log.debug("LLMObs span dropped by user processor")
+            return False
+        _write_processed_span(
+            user_processed_span, collected.llmobs_meta, input_type, output_type, write_io=collected.write_io
+        )
+        collected.llmobs_data[LLMOBS_STRUCT.META] = _sanitize_span_event_data(collected.llmobs_meta)
+        if collected.export_mode == LLMObsExportMode.APM_AGENTLESS:
             # APM agentless ingestion treats dots in tag keys as nested-path separators;
             # replace them with underscores before encoding.
-            tags = {k.replace(".", "_"): v for k, v in llmobs_data.get(LLMOBS_STRUCT.TAGS, {}).items()}
-            llmobs_data[LLMOBS_STRUCT.TAGS] = tags
-        span._set_struct_tag(LLMOBS_STRUCT.KEY, cast(dict[str, Any], llmobs_data))
+            tags = {k.replace(".", "_"): v for k, v in collected.llmobs_data.get(LLMOBS_STRUCT.TAGS, {}).items()}
+            collected.llmobs_data[LLMOBS_STRUCT.TAGS] = tags
         return True
 
     def _llmobs_span_event(
@@ -1063,6 +1233,7 @@ class LLMObs(Service):
         self._llmobs_span_writer = self._llmobs_span_writer.recreate()
         self._llmobs_eval_metric_writer = self._llmobs_eval_metric_writer.recreate()
         self._evaluator_runner = self._evaluator_runner.recreate()
+        self._deferred_span_runner = self._deferred_span_runner.recreate()
         LLMObs._prompt_manager = None
         # The tracer's fork handler keeps whatever writer was active; we didn't swap it here,
         # so clear the flag to stop disable() reverting it in the child.
@@ -1087,7 +1258,20 @@ class LLMObs(Service):
         except ServiceStatusError:
             log.debug("Error starting evaluator runner")
 
+        if self._defer_span_processing:
+            try:
+                self._deferred_span_runner.start()
+            except ServiceStatusError:
+                log.debug("Error starting deferred span runner")
+
     def _stop_service(self) -> None:
+        if self._defer_span_processing:
+            try:
+                # Before the evaluator runner and writers: it finishes events and enqueues them there.
+                self._deferred_span_runner.stop()
+            except ServiceStatusError:
+                log.debug("Error stopping deferred span runner")
+
         try:
             self._evaluator_runner.stop()
             # flush remaining evaluation spans & evaluations
@@ -1151,6 +1335,7 @@ class LLMObs(Service):
         span_processor: Optional[Callable[[LLMObsSpan], Optional[LLMObsSpan]]] = None,
         sample_rate: Optional[float] = None,
         agent_service: Optional[str] = None,
+        defer_span_processing: bool = False,
         _tracer: Optional[Tracer] = None,
         _auto: bool = False,
     ) -> None:
@@ -1174,6 +1359,11 @@ class LLMObs(Service):
         :param float sample_rate: The proportion of LLMObs traces to sample, between 0.0 and 1.0 (inclusive).
             Takes precedence over the DD_LLMOBS_SAMPLE_RATE environment variable. Defaults to that env var, or 1.0
             (sample everything) if neither is set or within the valid range.
+        :param bool defer_span_processing: set to `True` to run ``span_processor`` and finish each span event
+            on a background thread instead of in the thread that finishes the span, for a processor too slow to
+            run there (an event loop, for instance). The processor runs in a copy of the context the span
+            finished in, on one span at a time, in the order the spans finished. Events are then sent to
+            LLM Observability directly rather than with the APM trace.
         """
         if cls.enabled:
             log.debug("%s already enabled", cls.__name__)
@@ -1251,7 +1441,9 @@ class LLMObs(Service):
                 cls._patch_integrations()
 
             # override the default _instance with a new tracer
-            cls._instance = cls(tracer=_tracer, span_processor=span_processor)
+            cls._instance = cls(
+                tracer=_tracer, span_processor=span_processor, defer_span_processing=defer_span_processing
+            )
 
             cls.enabled = True
             # Align config._llmobs_enabled with effective state for user-initiated calls.
@@ -2652,6 +2844,13 @@ class LLMObs(Service):
             return
 
         error = None
+        try:
+            # Spans whose processing was deferred become events here, before evaluation and writing.
+            cls._instance._deferred_span_runner.periodic()
+        except Exception:
+            error = "deferred_span_flush_error"
+            log.warning("Failed to finish deferred LLMObs spans.", exc_info=True)
+
         try:
             cls._instance._evaluator_runner.periodic()
         except Exception:

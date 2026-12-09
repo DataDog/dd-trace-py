@@ -1,0 +1,9 @@
+---
+features:
+  - |
+    LLM Observability: Adds the ``defer_span_processing`` option to ``LLMObs.enable()``. When ``True``, the
+    ``span_processor`` runs on a background thread after the span has finished, instead of on the thread that
+    finished it, so a slow processor (for example one that redacts content) no longer delays the application, such
+    as an asyncio event loop. Spans are processed one at a time, in the order they finished, each in a copy of the
+    context it finished in. Their events are sent directly to the LLM Observability intake. ``LLMObs.flush()`` and
+    ``LLMObs.disable()`` process the spans that are still waiting first.
