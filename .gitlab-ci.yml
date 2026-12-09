@@ -100,7 +100,23 @@ include:
   - local: ".gitlab/one-pipeline.locked.yml"
   - local: ".gitlab/services.yml" # Include early so others can use the definitions
   - local: ".gitlab/package.yml"
+  - local: ".gitlab/third-party-wheels.yml"
+  - local: ".gitlab/release.yml"
+  - local: ".gitlab/testrunner.yml"
+  - local: ".gitlab/debugging-exploration.yml"
+  - local: ".gitlab/multi-os-tests.yml"
+  - local: ".gitlab/benchmarks/serverless.yml"
+  - local: ".gitlab/native.yml"
+  - local: ".gitlab/system-tests.yml"
+  - local: ".gitlab/fuzz.yml"
+  - local: ".gitlab/config-registry.yml"
+  # Speedlab synthetic profiling benchmark on a dedicated m7i.metal-24xl host.
+  # ref and SPEEDLAB_REF must name the same speedlab ref.
+  - project: 'DataDog/apm-reliability/speedlab'
+    file: '.gitlab/ci-sdk-python-synthetic-profiling.yml'
+    ref: 'main'
   - local: ".gitlab/macos-wheel-smoke.yml"
+    # Keep this include after the speedlab one: a later include overrides the jobs of an earlier one.
     rules:
       # Use YAML aliases here because GitLab resolves !reference after includes.
       - if: *is_main
@@ -117,21 +133,6 @@ include:
           $CI_COMMIT_MESSAGE =~ /ci:macos-(intel-)?full/
         when: never
       - when: always
-  - local: ".gitlab/third-party-wheels.yml"
-  - local: ".gitlab/release.yml"
-  - local: ".gitlab/testrunner.yml"
-  - local: ".gitlab/debugging-exploration.yml"
-  - local: ".gitlab/multi-os-tests.yml"
-  - local: ".gitlab/benchmarks/serverless.yml"
-  - local: ".gitlab/native.yml"
-  - local: ".gitlab/system-tests.yml"
-  - local: ".gitlab/fuzz.yml"
-  - local: ".gitlab/config-registry.yml"
-  # Speedlab synthetic profiling benchmark on a dedicated m7i.metal-24xl host.
-  # ref and SPEEDLAB_REF must name the same speedlab ref.
-  - project: 'DataDog/apm-reliability/speedlab'
-    file: '.gitlab/ci-sdk-python-synthetic-profiling.yml'
-    ref: 'main'
 
 "pipeline variables":
   stage: .pre
