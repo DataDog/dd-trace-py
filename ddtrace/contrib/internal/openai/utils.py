@@ -83,8 +83,6 @@ def finish_request(ctx: core.ExecutionContext[LlmRequestEvent], response: Any = 
 
 class BaseOpenAIStreamHandler:
     def handle_exception(self, exception: Optional[BaseException]) -> None:
-        if not self.primary_span:
-            return
         exc_info = (type(exception), exception, exception.__traceback__) if exception is not None else sys.exc_info()
         core.dispatch_event(ContextExceptionEvent(context=self.options["ctx"], exc_info=exc_info))
 
