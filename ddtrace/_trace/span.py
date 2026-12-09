@@ -76,7 +76,7 @@ def _pack_struct_tags(live: dict[str, dict[str, Any]], packed: dict[str, bytes])
         try:
             # Both encoders write the key as a msgpack str, and both fail the whole trace on a key
             # that is not a str or holds a lone surrogate, so check it here with the value.
-            key.encode("utf-8")
+            str.encode(key, "utf-8")
             packed[key] = packb(value)
         except Exception as e:
             _log_dropped_struct_tag(key, e)
