@@ -23,6 +23,14 @@ if [ -z "$PYTHON_PACKAGE_VERSION" ]; then
 
   #strip after -
   PYTHON_PACKAGE_VERSION=${WITHOUT_BEGINNING%%-*}
+
+  # The wheel version comes from the static version in pyproject.toml, so every
+  # pipeline on a branch builds the same version (for example, each main and PR
+  # pipeline builds 4.18.0rc1). The OCI package is pushed to a tag named after
+  # this version. Add the per-pipeline suffix that the package-oci job exports,
+  # so builds that are not for a release tag cannot overwrite each other or the
+  # release build.
+  PYTHON_PACKAGE_VERSION="${PYTHON_PACKAGE_VERSION}${CI_VERSION_SUFFIX:-}"
 fi
 
 mkdir -p sources/ddtrace_pkgs
