@@ -37,7 +37,10 @@ def _user_tags(http_request, tool_name="calculator"):
     with LLMObs.tool(name=tool_name) as span:
         get_integration("mcp").set_user_tags(span, http_request, tool_name)
     tags = {k: v for k, v in span.get_tags().items() if k.startswith("usr.")}
-    tags.update({k: v for k, v in get_llmobs_tags(span).items() if k.startswith("mcp_")})
+    llmobs_tags = get_llmobs_tags(span)
+    # The user goes to LLMObs as the span's user, not as LLMObs tags
+    assert not [k for k in llmobs_tags if k.startswith("usr")]
+    tags.update({k: v for k, v in llmobs_tags.items() if k.startswith("mcp_")})
     llmobs_user = (_get_llmobs_data_metastruct(span) or {}).get("usr")
     if llmobs_user is not None:
         assert llmobs_user == {"id": tags["usr.id"]}
@@ -52,8 +55,6 @@ def test_sdk_auth_user_is_hashed(mcp_llmobs):
 
     assert tags == {
         "usr.id": hash_user_value("alice-sub"),
-        "usr.email": hash_user_value("alice@example.com"),
-        "usr.name": hash_user_value("Alice"),
         "usr.scope": "read write",
         "mcp_auth": "sdk",
         "mcp_user_source": "sdk_auth",
@@ -102,7 +103,6 @@ def test_identify_callback_replaces_fields(mcp_llmobs):
 
     assert tags == {
         "usr.id": hash_user_value("user-1"),
-        "usr.email": hash_user_value("alice@example.com"),
         "usr.role": "admin",
         "usr.scope": "read write",
         "mcp_auth": "sdk",
@@ -129,6 +129,18 @@ def test_identify_callback_error_keeps_sdk_auth_user(mcp_llmobs):
     tags, _ = _user_tags(_http_request(_token(subject="alice-sub")))
 
     assert tags["usr.id"] == hash_user_value("alice-sub")
+
+
+@pytest.mark.parametrize("root_user", [None, "app-user"])
+def test_user_is_set_on_the_tool_span_only(mcp_llmobs, root_user):
+    with LLMObs.workflow(name="http.request") as root:
+        if root_user:
+            root.set_tag("usr.id", root_user)
+        with LLMObs.tool(name="calculator") as span:
+            get_integration("mcp").set_user_tags(span, _http_request(_token(subject="alice-sub")), "calculator")
+
+    assert root.get_tag("usr.id") == root_user
+    assert (_get_llmobs_data_metastruct(span) or {}).get("usr") == {"id": hash_user_value("alice-sub")}
 
 
 def test_long_plain_values_are_cut(mcp_llmobs):

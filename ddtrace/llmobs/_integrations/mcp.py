@@ -19,7 +19,6 @@ from ddtrace.contrib.internal.mcp._constants import SESSION_OPERATION_NAME
 from ddtrace.contrib.internal.mcp._constants import TELEMETRY_KEY
 from ddtrace.contrib.internal.mcp._tool_result import get_tool_error_message
 from ddtrace.contrib.internal.mcp._tool_result import is_tool_error
-from ddtrace.ext import user
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.utils import get_argument_value
@@ -480,19 +479,13 @@ class MCPIntegration(BaseLLMIntegration):
         if not self.llmobs_enabled:
             return
         tags = user_tags(http_request, tool_name)
-        user_id = tags.pop(user.ID, None)
+        # Set on this span only, which LLMObs sends as the span's user, so a request span's user is not changed
         for key, value in tags.items():
             if key.startswith("usr."):
                 span.set_tag(key, value)
-        if user_id:
-            span.set_tag(user.ID, user_id)
-            # LLMObs sends the local root's usr.id as the span's user, so set it there too when the tool call is
-            # nested under another span, such as an HTTP request span, unless something else already set one
-            root = span._local_root
-            if root is not None and root is not span and not root.get_tag(user.ID):
-                root.set_tag(user.ID, user_id)
-        if tags:
-            _annotate_llmobs_span_data(span, tags=tags)
+        llmobs_tags = {k: v for k, v in tags.items() if not k.startswith("usr.")}
+        if llmobs_tags:
+            _annotate_llmobs_span_data(span, tags=llmobs_tags)
 
     def inject_tool_result(self, span: _LLMObsSpan, result: Any) -> None:
         """Give the agent the conversation ID to send on later tool calls."""

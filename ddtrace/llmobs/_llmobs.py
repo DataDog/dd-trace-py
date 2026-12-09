@@ -978,8 +978,9 @@ class LLMObs(Service):
         config = llmobs_data.get(LLMOBS_STRUCT.CONFIG)
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
-        # Read at finish: set_user writes usr.id on the local root, often after this span started.
-        user_id = (span._local_root or span).get_tag(user.ID)
+        # Read at finish: set_user writes usr.id on the local root, often after this span started. Integrations that
+        # know the user of one span, such as MCP server tool calls, set it on that span.
+        user_id = span.get_tag(user.ID) or (span._local_root or span).get_tag(user.ID)
         if user_id:
             llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
             # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
@@ -1402,9 +1403,9 @@ class LLMObs(Service):
 
         The MCP integration records the user that the MCP SDK's auth verified. The callback adds to it or replaces it,
         for servers that authenticate users themselves. It runs on every server tool call, before the tool, and
-        returns a dict with any of ``id``, ``email``, ``name``, ``role`` and ``scope``, or ``None`` to keep the SDK
-        auth user. Returned fields replace the same fields from SDK auth. ``id``, ``email`` and ``name`` are hashed
-        before they are recorded. If the callback raises, the tool call keeps the SDK auth user.
+        returns a dict with any of ``id``, ``role`` and ``scope``, or ``None`` to keep the SDK auth user. Returned
+        fields replace the same fields from SDK auth. ``id`` is hashed before it is recorded. If the callback raises,
+        the tool call keeps the SDK auth user.
 
         :param callback: Called with an :class:`ddtrace.llmobs.types.MCPIdentifyRequest`. ``None`` removes it.
         """

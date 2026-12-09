@@ -3,6 +3,7 @@
 import hashlib
 from typing import Any
 from typing import Optional
+from typing import cast
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils.formats import _get_attr
@@ -14,8 +15,8 @@ log = get_logger(__name__)
 
 MCP_AUTH_TAG = "mcp_auth"
 MCP_USER_SOURCE_TAG = "mcp_user_source"
-# Personal data, recorded only as hashes
-HASHED_FIELDS = ("id", "email", "name")
+# Recorded only as a hash. Like AppSec's anonymized users, emails and names are not recorded.
+HASHED_FIELDS = ("id",)
 PLAIN_FIELDS = ("role", "scope")
 USER_FIELDS = HASHED_FIELDS + PLAIN_FIELDS
 MAX_PLAIN_VALUE_LENGTH = 256
@@ -41,8 +42,6 @@ def _token_user(token: Any) -> dict[str, Any]:
     return {
         # mcp<1.28 tokens have no subject, and FastMCP tokens always carry the JWT claims
         "id": _get_attr(token, "subject", None) or claims.get("sub"),
-        "email": claims.get("email"),
-        "name": claims.get("name"),
         "scope": " ".join(s for s in scopes if isinstance(s, str)) if isinstance(scopes, (list, tuple)) else None,
     }
 
@@ -54,7 +53,7 @@ def _clean(value: Any) -> Optional[str]:
 def user_tags(http_request: Any, tool_name: Optional[str]) -> dict[str, str]:
     """Tags for a tool call's user: the SDK-verified token's user, updated by the identify callback's fields.
 
-    The usr.* keys are the APM user tags. The mcp_* keys are LLMObs tags.
+    The usr.* keys are APM user tags, and LLMObs sends usr.id as the span's user. The mcp_* keys are LLMObs tags.
     """
     tags: dict[str, str] = {}
     scope = _get_attr(http_request, "scope", None)
@@ -75,7 +74,7 @@ def user_tags(http_request: Any, tool_name: Optional[str]) -> dict[str, str]:
             log.warning("MCP identify callback raised %s, so the call keeps the SDK auth user", type(e).__name__)
             result = None
         if isinstance(result, dict):
-            returned: dict[str, Any] = dict(result)
+            returned = cast(dict[str, Any], result)
             given = {f: returned[f] for f in USER_FIELDS if _clean(returned.get(f))}
             fields.update(given)
             if "id" in given:
