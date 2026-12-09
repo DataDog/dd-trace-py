@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from importlib.metadata import version
 import os
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -770,3 +771,8 @@ def test_otel_logs_missing_logging_instrumentation():
     assert get_logger_provider() is provider
     assert logging.getLogger().handlers == handlers
     assert not logs.DD_LOGS_PROVIDER_CONFIGURED
+
+
+@pytest.mark.skipif(EXPORTER_VERSION == (0, 0, 0), reason="Requires OTLP exporters")
+def test_otel_exporter_sdk_api_versions_match():
+    assert version("opentelemetry-exporter-otlp") == version("opentelemetry-sdk") == version("opentelemetry-api")
