@@ -69,19 +69,44 @@ default:
 .is_devflow_merge_queue: $CI_COMMIT_BRANCH =~ /^mq-working-branch-.*$/
 
 # trigger new commit cancel
+# Every pipeline is still created: SPEEDLAB_RUN and SPEEDLAB_RUN_JOBS only start the Speedlab
+# Flask RealWorld macrobenchmark jobs. Speedlab cadence:
+# - main nightly with pinned dependencies (NIGHTLY_BENCHMARKS=true) and release branches:
+#   all benchmark jobs start.
+# - main nightly with unpinned dependencies (UNPIN_DEPENDENCIES=true): manual, since it
+#   builds a different wheel.
+# - other main pipelines: speedlab-python-flask-realworld starts; the rest stay manual.
+# - anything else (merge queue, PRs, tags): manual.
+# Pipeline variables override these: a pipeline run with SPEEDLAB_RUN=true starts the jobs on
+# any branch. On main it still gets the SPEEDLAB_RUN_JOBS subset below unless SPEEDLAB_RUN_JOBS
+# is also set (e.g. /.*/). See .gitlab/benchmarks/README.md.
 workflow:
   auto_cancel:
     on_new_commit: interruptible
   rules:
+    - if: $CI_COMMIT_REF_NAME == "main" && $NIGHTLY_BENCHMARKS == "true"
+      variables:
+        EXT_CACHE_POLICY: "pull-push"
+        SPEEDLAB_RUN: "true"
+      auto_cancel:
+        on_new_commit: none
+    - if: $CI_COMMIT_REF_NAME == "main" && $UNPIN_DEPENDENCIES == "true"
+      variables:
+        EXT_CACHE_POLICY: "pull-push"
+      auto_cancel:
+        on_new_commit: none
     - if: !reference [.is_main]
       variables:
         EXT_CACHE_POLICY: "pull-push"
+        SPEEDLAB_RUN: "true"
+        SPEEDLAB_RUN_JOBS: /^speedlab-python-flask-realworld$/
       auto_cancel:
         on_new_commit: none
     - if: !reference [.is_release_branch]
       variables:
         DD_GIT_REPOSITORY_URL: "https://github.com/DataDog/dd-trace-py-release.git"
         EXT_CACHE_POLICY: "pull-push"
+        SPEEDLAB_RUN: "true"
       auto_cancel:
         on_new_commit: none
     - when: always
@@ -110,8 +135,9 @@ include:
   - local: ".gitlab/system-tests.yml"
   - local: ".gitlab/fuzz.yml"
   - local: ".gitlab/config-registry.yml"
-  # Flask RealWorld macrobenchmarks on Speedlab (manual trial; runs next to the
-  # existing benchmark jobs). `ref` and `speedlab_ref` must name the same Speedlab ref.
+  # Speedlab Flask RealWorld macrobenchmarks measuring this pipeline's build; allowed to fail,
+  # started per the workflow:rules above, next to the existing benchmark jobs.
+  # `ref` and `speedlab_ref` must name the same Speedlab ref. See .gitlab/benchmarks/README.md.
   - project: 'DataDog/apm-reliability/speedlab'
     ref: 'a66a5d18ef5669bbd6ec100dfac7a0d2a583734b'
     file: '.gitlab/ci-sdk-python-flask-realworld.yml'
