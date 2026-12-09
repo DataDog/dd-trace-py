@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <random>
 #include <vector>
@@ -323,6 +324,12 @@ bool
 heap_tracker_t::should_sample_no_cpython(size_t size, uint64_t* allocated_memory_val)
 {
     memalloc_gil_debug_guard_t guard(gil_guard);
+
+    /* A sample size of 0 means heap profiling is disabled: never sample. */
+    if (sample_size == 0) {
+        return false;
+    }
+
     allocated_memory += size;
     *allocated_memory_val = allocated_memory;
 

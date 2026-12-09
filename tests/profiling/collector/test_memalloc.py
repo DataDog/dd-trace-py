@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -1498,28 +1497,55 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
         _memalloc.stop()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(),
-    reason="memalloc_stop() nulls g_saved_alloc_pub, so the hooks tracemalloc.stop() reinstalls fail every allocation",
-)
-@pytest.mark.subprocess(err=None)
-def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
+@pytest.mark.subprocess(err=None, timeout=30)
+def test_memalloc_survives_tracemalloc_reinstalling_stopped_hooks() -> None:
     import os
+    import resource
     import tracemalloc
 
     from ddtrace.profiling.collector import _memalloc
 
-    _memalloc.start(32, 512, False)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the child crashes
+    _memalloc.start(32, 512, True)
     tracemalloc.start()
     _memalloc.stop()
-    tracemalloc.stop()
+    tracemalloc.stop()  # reinstalls the memalloc hooks it saved
     try:
         bytes(1000)
+        bytearray(1000)  # MEM domain on 3.13 and 3.14
+        [None] * 1000  # MEM domain on 3.12 and 3.15+
     except MemoryError:
-        # Nothing can allocate now, so write a constant and exit 78, which the subprocess marker reports as xfail.
-        os.write(1, b"bytes(1000) raised MemoryError\n")
-        os._exit(78)
+        # If nothing can allocate, write a constant and fail without running more Python.
+        os.write(1, b"allocating after tracemalloc.stop() raised MemoryError\n")
+        os._exit(1)
+
+    # Restarting must not save the reinstalled hooks as the allocator to forward to.
+    _memalloc.start(32, 512, True)
+    objects = [bytes(100) for _ in range(1000)]
+    del objects
+    _memalloc.stop()
+
+
+@pytest.mark.skipif(not PY_312_OR_ABOVE, reason="the MEM domain hooks require Python 3.12+")
+def test_obj_only_stop_keeps_third_party_mem_allocator() -> None:
+    import tracemalloc
+
+    from ddtrace.profiling.collector import _memalloc
+
+    _memalloc.start(32, 512, True)
+    _memalloc.stop()
+    tracemalloc.start()
+    try:
+        # This cycle does not install the MEM hooks, so its stop() must not restore MEM over tracemalloc's hook.
+        _memalloc.start(32, 512, False)
+        _memalloc.stop()
+        before = tracemalloc.get_traced_memory()[0]
+        obj = _make_mem_domain_object(1 << 20)
+        traced = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+    del obj
+    assert traced >= 1 << 20, f"tracemalloc traced only {traced} bytes for a 1 MiB MEM-domain allocation"
 
 
 @pytest.mark.xfail(
@@ -1543,34 +1569,6 @@ def test_stop_keeps_tracemalloc_tracing() -> None:
     traced = tracemalloc.get_traced_memory()[0] - before
     print(f"tracemalloc traced {traced} bytes for {len(objects)} new bytes(200) objects", flush=True)
     os._exit(0 if traced >= 200 * len(objects) else 78)  # skip finalization, which would reinstall memalloc's hooks
-
-
-@pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.start() saves its own hooks and recurses")
-def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(python_process: PythonProcess) -> None:
-    code = (
-        "import resource\n"
-        "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # crashing on purpose, no core dump\n"
-        "import tracemalloc\n"
-        "from ddtrace.profiling.collector import _memalloc\n"
-        "_memalloc.start(32, 512, False)\n"
-        "tracemalloc.start()\n"
-        "_memalloc.stop()\n"
-        "tracemalloc.stop()\n"
-        "_memalloc.start(32, 512, False)\n"
-        "objects = [bytes(100) for _ in range(1000)]\n"
-        "del objects\n"
-        "_memalloc.stop()\n"
-    )
-    try:
-        # A healthy child exits in well under a second.
-        result = python_process(code, timeout=5)
-    except subprocess.TimeoutExpired:
-        pytest.xfail("the process hung for 5 s after memalloc restarted, and was killed")
-    if result.returncode == -signal.SIGSEGV:
-        pytest.xfail("the process crashed with SIGSEGV after memalloc restarted")
-    assert result.returncode == 0, (
-        f"the process exited with {result.returncode} after memalloc restarted: {result.stderr[-2000:]!r}"
-    )
 
 
 def test_heap_stress() -> None:
@@ -1634,30 +1632,19 @@ def test_memalloc_sample_size(
         assert predicate(_derive_default_heap_sample_size(config.heap, default))
 
 
-def _count_sampled_allocations(tmp_path: Path, test_name: str, heap_sample_size: int) -> int:
-    """Run the memory collector over about 10,000 small allocations and count how many it sampled."""
-    output_filename = _setup_profiling_prelude(tmp_path, test_name)
-    # Allocation samples go into the shared profile as soon as they are taken, so flush what earlier
-    # tests left there before counting.
+def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
+    output_filename = _setup_profiling_prelude(tmp_path, "test_heap_sample_size_zero_samples_nothing")
+    # The ddup profile is process-wide, so flush samples that earlier tests exported without uploading.
     ddup.upload()
 
-    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size) as mc:
+    with memalloc.MemoryCollector(heap_sample_size=0) as mc:
         live_objects = [_allocate_1k() for _ in range(10)]  # noqa: F841
         mc.snapshot()
     ddup.upload()
 
     profile = pprof_utils.parse_newest_profile(output_filename, assert_samples=False)
     alloc_samples_idx = pprof_utils.get_sample_type_index(profile, "alloc-samples")
-    return sum(sample.value[alloc_samples_idx] for sample in profile.sample)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="next_sample_size_no_cpython() samples heap_sample_size=0 (disabled) with a 1-byte mean",
-)
-def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
-    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
+    assert sum(sample.value[alloc_samples_idx] for sample in profile.sample) == 0
 
 
 def test_heap_sample_size_max_draws_full_range_targets() -> None:

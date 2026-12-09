@@ -18,6 +18,7 @@
 #include <echion/config.h>
 #include <echion/cpython/asyncio_debug.h>
 #include <echion/frame.h>
+#include <echion/interp.h>
 #include <echion/strings.h>
 #include <echion/threads.h>
 
@@ -87,6 +88,10 @@ class EchionSampler
     // needed.
     bool asyncio_loop_tracked_ = false;
     size_t asyncio_task_count_ = 0;
+
+    // Early stops and skips of the current sampling cycle's interpreter list walk. Only accessed from the sampling
+    // thread.
+    InterpreterWalkStats interpreter_walk_stats_;
 
     // Maximum number of frames to collect for plain thread stacks.
     size_t stack_max_frames_ = g_default_max_nframes;
@@ -266,15 +271,17 @@ class EchionSampler
     PyObject* current_gc_frame() const { return current_gc_frame_; }
     [[nodiscard]] GCFrameScope use_gc_frame(PyObject* frame) { return GCFrameScope(*this, frame); }
 
-    void reset_asyncio_counts()
+    void reset_cycle_counts()
     {
         asyncio_loop_tracked_ = false;
         asyncio_task_count_ = 0;
+        interpreter_walk_stats_ = {};
     }
     void mark_asyncio_loop_tracked() { asyncio_loop_tracked_ = true; }
     bool asyncio_loop_tracked() const { return asyncio_loop_tracked_; }
     void add_asyncio_task_count(size_t count) { asyncio_task_count_ += count; }
     size_t asyncio_task_count() const { return asyncio_task_count_; }
+    InterpreterWalkStats& interpreter_walk_stats() { return interpreter_walk_stats_; }
 
     void set_max_frames(size_t max_frames) { stack_max_frames_ = std::max<size_t>(max_frames, 1); }
     [[nodiscard]] size_t stack_max_frames() const { return stack_max_frames_; }
@@ -371,6 +378,7 @@ class EchionSampler
         uvloop_boundary_frame_.reset();
         asyncio_loop_tracked_ = false;
         asyncio_task_count_ = 0;
+        interpreter_walk_stats_ = {};
         rng_ = std::minstd_rand{ std::random_device{}() };
 
         new (&seen_frames_scratch_) std::unordered_set<PyObject*>();
