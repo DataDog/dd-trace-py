@@ -6,6 +6,7 @@ import socket
 import socketserver
 from threading import Event
 from threading import Thread
+from typing import Any
 
 
 def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port=4317):
@@ -119,7 +120,7 @@ def _capture_http_traces(port):
         yield requests
 
 
-class _CapturedHTTPRequests(list):
+class _CapturedHTTPRequests(list[Any]):
     port: int
 
 
