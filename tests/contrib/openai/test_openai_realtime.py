@@ -2553,9 +2553,10 @@ def test_realtime_transport_loss_cannot_publish_a_stale_turn(monkeypatch):
 )
 def test_realtime_connection_tracks_persistent_call_attachment(openai, openai_llmobs, options, persistent):
     client = openai.OpenAI()
-    if "call_id" not in inspect.signature(client.realtime.connect).parameters:
+    realtime = getattr(client, "realtime", None)
+    if realtime is None or "call_id" not in inspect.signature(realtime.connect).parameters:
         pytest.skip("SDK predates call attachments")
-    manager = client.realtime.connect(**options)
+    manager = realtime.connect(**options)
     conn = RealtimeConnection(_FakeWebSocket([]))
     _realtime._attach_session(manager, conn)
     assert conn._dd_realtime_persistent_session is persistent
@@ -2661,3 +2662,218 @@ def test_realtime_transport_loss_during_mic_export_drops_old_input(monkeypatch):
     assert finished.is_set()
     assert b"".join(base64.b64decode(chunk) for chunk in state._pending_input.audio.chunks) == recovery_pcm
     assert state._input_buffer_ms == 20
+
+
+@pytest.mark.parametrize("source", ["client", "server"])
+@pytest.mark.parametrize("phase", ["generating", "playing"])
+def test_realtime_response_keeps_generation_settings(monkeypatch, source, phase):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="old")))
+    state.on_server_event(
+        _ns(type="response.output_audio.delta", response_id="old", item_id="audio_old", delta=_b64(_agent_pcm(1000)))
+    )
+    if phase == "playing":
+        state.on_server_event(_ns(type="response.done", response=_ns(id="old", status="completed")))
+    clock.advance_ms(1100)
+    event = {
+        "type": "session.update" if source == "client" else "session.updated",
+        "session": {"instructions": "instructions for the next generation"},
+    }
+    (state.on_client_event if source == "client" else state.on_server_event)(event)
+    if phase == "generating":
+        state.on_server_event(_ns(type="response.done", response=_ns(id="old", status="completed")))
+    assert integration.responses[0]["metadata"]["instructions"] == "be brief"
+    assert integration.responses[0]["metadata"]["voice"] == "alloy"
+    state.on_server_event(_ns(type="response.created", response=_ns(id="new")))
+    state.on_server_event(_ns(type="response.output_text.done", response_id="new", text="new"))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="new", status="completed")))
+    assert integration.responses[1]["metadata"]["instructions"] == "instructions for the next generation"
+
+
+@pytest.mark.skipif(RealtimeConnection is None, reason="openai realtime API not available")
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("input_item", [False, True])
+@pytest.mark.parametrize(
+    "explicit,next_call,changed",
+    [
+        (False, "call-b", True),
+        (False, "call-a", False),
+        (True, "call-b", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_realtime_reconnect_uses_effective_call_identity(
+    openai, openai_llmobs, test_spans, monkeypatch, asynchronous, input_item, explicit, next_call, changed
+):
+    pytest.importorskip("websockets")
+    from websockets.exceptions import ConnectionClosedError
+    from websockets.exceptions import ConnectionClosedOK
+    from websockets.frames import Close
+
+    from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+
+    cls = AsyncRealtimeConnection if asynchronous else RealtimeConnection
+    if "on_reconnecting" not in inspect.signature(cls).parameters:
+        pytest.skip("SDK predates reconnect callbacks")
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    socket_cls = _FakeAsyncWebSocket if asynchronous else _FakeWebSocket
+    initial = [
+        _server_messages()[0],
+        json.dumps({"type": "input_audio_buffer.committed", "item_id": "old-input"}),
+        json.dumps({"type": "response.created", "response": {"id": "old"}}),
+        json.dumps(
+            {
+                "type": "response.output_audio.delta",
+                "response_id": "old",
+                "item_id": "old-audio",
+                "delta": _b64(_agent_pcm(100)),
+            }
+        ),
+        ConnectionClosedError(None, None),
+    ]
+    first = socket_cls(initial)
+    terminal = ConnectionClosedOK(Close(1000, "done"), Close(1000, "done"), True)
+    recovered_messages = [_server_messages()[0]]
+    if not changed:
+        recovered_messages.append(
+            json.dumps({"type": "response.done", "response": {"id": "old", "status": "completed"}})
+        )
+    recovered_messages += [
+        json.dumps({"type": "input_audio_buffer.committed", "item_id": "new-input"}),
+        json.dumps({"type": "response.created", "response": {"id": "new"}}),
+        json.dumps({"type": "response.output_text.done", "response_id": "new", "text": "new reply"}),
+        json.dumps({"type": "response.done", "response": {"id": "new", "status": "completed"}}),
+        terminal,
+    ]
+    recovered = socket_cls(recovered_messages)
+    pending = []
+    drops = []
+
+    def send_text(text):
+        conn.send(
+            {
+                "type": "conversation.item.create",
+                "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+            }
+        )
+
+    async def send_async_text(text):
+        await conn.send(
+            {
+                "type": "conversation.item.create",
+                "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+            }
+        )
+
+    def audio_event(duration, transcript):
+        audio = _b64(_agent_pcm(duration))
+        if input_item:
+            return {
+                "type": "conversation.item.create",
+                "item": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_audio", "audio": audio, "transcript": transcript}],
+                },
+            }
+        return {"type": "input_audio_buffer.append", "audio": audio}
+
+    async def queue_new():
+        await send_async_text("new pending")
+        await conn.send(audio_event(20, "new spoken"))
+
+    def reconnecting(event):
+        drops.append(clock.now)
+        if asynchronous:
+            pending.append(asyncio.create_task(queue_new()))
+        else:
+            send_text("new pending")
+            conn.send(audio_event(20, "new spoken"))
+        return {"extra_query": {"call_id": next_call}}
+
+    def make_ws(query, headers):
+        clock.advance_ms(2000)
+        return recovered
+
+    async def async_make_ws(query, headers):
+        if pending:
+            await asyncio.gather(*pending)
+        return make_ws(query, headers)
+
+    conn = cls(
+        first,
+        extra_query={"call_id": "call-a"},
+        make_ws=async_make_ws if asynchronous else make_ws,
+        on_reconnecting=reconnecting,
+        initial_delay=0,
+        max_delay=0,
+        max_retries=1,
+    )
+    original_factory, original_callback = conn._make_ws, conn._on_reconnecting
+    owner = SimpleNamespace(
+        _dd_client=openai.AsyncOpenAI() if asynchronous else openai.OpenAI(),
+        _dd_model="gpt-realtime",
+        _dd_realtime_call_id="call-a",
+        _dd_realtime_explicit_call_id="call-a" if explicit else None,
+    )
+    _realtime._attach_session(owner, conn)
+    old = None
+    sessions = 0
+
+    async def observed(event):
+        nonlocal old, sessions
+        clock.advance_ms(1)
+        if event.type == "response.created" and event.response.id == "old":
+            old = conn._dd_realtime_state._responses["old"]
+            if asynchronous:
+                await send_async_text("old pending")
+                await conn.send(audio_event(10, "old spoken"))
+            else:
+                send_text("old pending")
+                conn.send(audio_event(10, "old spoken"))
+        if event.type == "response.created" and event.response.id == "new":
+            turn = conn._dd_realtime_state._responses["new"]
+            assert turn.input.text == ("new pending" if changed else "old pendingnew pending")
+        if event.type == "session.created":
+            sessions += 1
+            if sessions == 2:
+                assert old.finalized is changed
+                if changed:
+                    _assert_ns(old.span.start_ns + old.span.duration_ns, drops[0])
+
+    try:
+        if asynchronous:
+            async for event in conn:
+                await observed(event)
+        else:
+            for event in conn:
+                await observed(event)
+        if pending:
+            await asyncio.gather(*pending)
+        assert conn._make_ws is original_factory and conn._on_reconnecting is original_callback
+        assert conn._dd_realtime_call_id == ("call-a" if explicit else next_call)
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        data = [_get_llmobs_data_metastruct(s) for s in spans if s.resource == "createRealtimeResponse"]
+        assert len(data) == 2
+        new = next(d for d in data if d["meta"]["output"]["messages"][0]["content"] == "new reply")
+        message = new["meta"]["input"]["messages"][0]
+        expected = "new spoken" if changed else "old spokennew spoken"
+        if not input_item:
+            expected = "new pending" if changed else "old pendingnew pending"
+        assert message["content"] == expected
+        if changed:
+            assert "audio_parts" not in message
+            assert new["meta"]["metadata"]["input_audio_alignment"] == "unavailable"
+        else:
+            assert message["audio_parts"] == [
+                {"mime_type": "audio/wav", "content": _wav_b64(_agent_pcm(10) + _agent_pcm(20))}
+            ]
+    finally:
+        if asynchronous:
+            await conn.close()
+        else:
+            conn.close()

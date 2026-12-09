@@ -9,7 +9,7 @@ from ddtrace.internal.core.events import Event
 
 
 class RealtimeSessionObserver(Protocol):
-    """Observers may optionally handle on_transport_lost(session_persists=...) during recovery."""
+    """Observers may optionally handle transport-loss and reconnect-target notifications during recovery."""
 
     def on_client_event(self, event: Any) -> None: ...
     def on_server_event(self, event: Any) -> None: ...

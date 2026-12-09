@@ -1,0 +1,4 @@
+fixes:
+  - |
+    openai: Fixes Realtime responses reporting settings from a later session update
+    and unfinished generations extending across a reconnect to a different call.

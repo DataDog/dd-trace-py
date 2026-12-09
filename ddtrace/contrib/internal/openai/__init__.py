@@ -88,6 +88,13 @@ phase duration, but does not establish the device's playback start time. Transcr
 remain the provider's generated text because word-level playback boundaries are unavailable.
 
 
+Generation metadata retains the settings in effect when the response started.
+Reconnecting to a different call ends unfinished generations at the original
+disconnect time. Microphone audio queued during recovery is omitted when its
+position in the replacement call cannot be established; input metadata records
+``input_audio_alignment="unavailable"``, while queued text and audio presence remain.
+
+
 Configuration
 ~~~~~~~~~~~~~
 

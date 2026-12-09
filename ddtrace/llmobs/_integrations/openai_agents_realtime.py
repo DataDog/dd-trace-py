@@ -443,8 +443,8 @@ class _AgentsRealtimeState(_RealtimeState):
                 output_value=turn.transcript or turn.text or None,
             )
 
-    def _session_metadata(self) -> dict[str, Any]:
-        metadata = super()._session_metadata()
+    def _session_metadata(self, turn: Optional[_ResponseTurn] = None) -> dict[str, Any]:
+        metadata = super()._session_metadata(turn)
         entry = getattr(self, "_emitting", None)
         if entry and entry.derived:
             metadata["agent_speech_timing"] = "audio_duration"

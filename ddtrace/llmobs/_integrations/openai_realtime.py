@@ -272,6 +272,16 @@ class _InputTurn:
         self.audio_alignment_unavailable = False
 
 
+class _ReconnectOrigin:
+    def __init__(self, lost_ns: int, pending: _InputTurn) -> None:
+        self.lost_ns = lost_ns
+        self.pending = pending
+        self.text_chars = len(pending.text)
+        self.transcript_chars = len(pending.transcript)
+        self.tool_results = len(pending.tool_results)
+        self.audio_ns: Optional[int] = None
+
+
 class _ResponseTurn:
     """Accumulated assistant output for a single `response.*` lifecycle."""
 
@@ -282,6 +292,7 @@ class _ResponseTurn:
         self.text: str = ""
         self.usage: Any = None
         self.model: Optional[str] = None
+        self.session_metadata: Optional[dict[str, Any]] = None
         self.status: Optional[str] = None
         # `root_span` is the turn's workflow root (parents the user-speech, llm, and agent-speech
         # spans); `span` is the llm (generation) span, kept as the tool-span parent.
@@ -347,43 +358,83 @@ class _RealtimeState:
         self._closed = False
         self._transport_generation = 0
         self._transport_lost_ns: Optional[int] = None
+        self._reconnect_origin: Optional[_ReconnectOrigin] = None
+
+    def _reset_transport_locked(self, lost_ns: int) -> list[Any]:
+        """Detach a replaced session while holding the state lock; callers finalize outside it."""
+        self._transport_generation += 1
+        self._transport_lost_ns = lost_ns
+        ready = self._open_turns()
+        for turn in ready:
+            # Freeze a format confirmed after the segment began before resetting the transport.
+            for segment, mime, rate in (
+                (turn.input.audio, self._input_audio_mime, self._input_audio_rate),
+                (turn.audio, self._output_audio_mime, self._output_audio_rate),
+            ):
+                segment.mime, segment.rate = _segment_format(segment, mime, rate)
+            if turn.response_done_ns is None:
+                turn.response_done_ns = lost_ns
+            if not turn.input.transcript and turn.input.item_id is not None:
+                turn.input.transcript = self._input_transcripts.get(turn.input.item_id, "")
+        self._responses.clear()
+        self._awaiting = []
+        self._playing = []
+        self._input_transcripts.clear()
+        self._tool_call_names.clear()
+        self._pending_input = _InputTurn()
+        self._input_buffer_ms = 0.0
+        self._input_buffer_ms_at_ns = None
+        self._pending_input_bytes = 0
+        self._pending_input_bytes_at_ns = None
+        # Recovery can queue microphone bytes before the new session confirms its format.
+        self._input_audio_mime = self._output_audio_mime = ""
+        self._input_audio_rate = self._output_audio_rate = 24000
+        self._input_transcription_enabled = False
+        self._reconnect_origin = None
+        return ready
 
     def on_transport_lost(self, *, session_persists: bool = False) -> None:
-        """End a replaced server session before the SDK records recovery-queued input."""
-        if session_persists:
-            return
+        """Record the disconnect before recovery callbacks can queue new input."""
         with self._state_lock:
             if self._closed:
                 return
             lost_ns = time.time_ns()
-            self._transport_generation += 1
-            self._transport_lost_ns = lost_ns
-            ready = self._open_turns()
-            for turn in ready:
-                # Freeze a format confirmed after the segment began before resetting the transport.
-                for segment, mime, rate in (
-                    (turn.input.audio, self._input_audio_mime, self._input_audio_rate),
-                    (turn.audio, self._output_audio_mime, self._output_audio_rate),
-                ):
-                    segment.mime, segment.rate = _segment_format(segment, mime, rate)
-                if turn.response_done_ns is None:
-                    turn.response_done_ns = lost_ns
-                if not turn.input.transcript and turn.input.item_id is not None:
-                    turn.input.transcript = self._input_transcripts.get(turn.input.item_id, "")
-            self._responses.clear()
-            self._awaiting = []
-            self._playing = []
-            self._input_transcripts.clear()
-            self._tool_call_names.clear()
-            self._pending_input = _InputTurn()
-            self._input_buffer_ms = 0.0
-            self._input_buffer_ms_at_ns = None
-            self._pending_input_bytes = 0
-            self._pending_input_bytes_at_ns = None
-            # Recovery can queue microphone bytes before the new session confirms its format.
-            self._input_audio_mime = self._output_audio_mime = ""
-            self._input_audio_rate = self._output_audio_rate = 24000
-            self._input_transcription_enabled = False
+            if session_persists:
+                if self._reconnect_origin is None:
+                    self._reconnect_origin = _ReconnectOrigin(lost_ns, self._pending_input)
+                return
+            ready = self._reset_transport_locked(lost_ns)
+        for turn in ready:
+            self._finalize_turn(turn, force=True)
+
+    def on_reconnect_target(self, *, session_persists: bool, session_is_call: bool) -> None:
+        """Resolve the actual target after the SDK applies reconnect overrides."""
+        with self._state_lock:
+            if self._closed:
+                return
+            origin = self._reconnect_origin
+            if origin is None:
+                if session_is_call and not session_persists and self._pending_input.audio.present:
+                    self._pending_input.audio_alignment_unavailable = True
+                return
+            self._reconnect_origin = None
+            if session_persists:
+                return
+            queued = self._pending_input
+            same_input = queued is origin.pending
+            text = queued.text[origin.text_chars :] if same_input else queued.text
+            transcript = queued.transcript[origin.transcript_chars :] if same_input else queued.transcript
+            results = queued.tool_results[origin.tool_results :] if same_input else queued.tool_results
+            audio_ns = origin.audio_ns if queued.audio.present else None
+            ready = self._reset_transport_locked(origin.lost_ns)
+            self._pending_input.text = text
+            self._pending_input.transcript = transcript
+            self._pending_input.tool_results = list(results)
+            if audio_ns is not None:
+                # The new call's media origin is unknown: keep presence, not a misleading recording.
+                self._pending_input.audio.present = True
+                self._pending_input.audio.start_ns = audio_ns
+                self._pending_input.audio_alignment_unavailable = True
         for turn in ready:
             self._finalize_turn(turn, force=True)
 
@@ -408,6 +459,8 @@ class _RealtimeState:
                 # Discarded input audio must not be attributed to the next response.
                 with self._state_lock:
                     self._pending_input.discard_audio()
+                    if self._reconnect_origin is not None:
+                        self._reconnect_origin.audio_ns = None
             elif event_type == "conversation.item.create":
                 self._absorb_input_item(_get_attr(event, "item", None))
             self._flush_playing()
@@ -521,6 +574,8 @@ class _RealtimeState:
         """Buffer a client audio append for the pending turn and advance the input-buffer clock."""
         with self._state_lock:
             pending = self._pending_input
+            if self._reconnect_origin is not None and self._reconnect_origin.audio_ns is None:
+                self._reconnect_origin.audio_ns = time.time_ns()
             # Fold in anything buffered before the format was known first, so the base offset captured
             # below sits on the same timeline the VAD offsets are later projected against.
             self._advance_input_buffer_clock(0)
@@ -727,11 +782,14 @@ class _RealtimeState:
             self._pending_input = _InputTurn()
             transport_generation = self._transport_generation
             response_start_ns = time.time_ns()
+            session_metadata = dict(self._session_config)
+            model = self._model
             ready = list(self._awaiting) + list(self._playing)
         for previous in ready:
             self._finalize_turn(previous, force=True)
         turn = _ResponseTurn(input_turn)
-        turn.model = self._model
+        turn.model = model
+        turn.session_metadata = session_metadata
         # Turn root (workflow): the whole perceived turn and the root of this turn's trace, grouped by
         # session_id (or nested under the caller's own LLMObs context if there is one). Back-dated to
         # when the user started speaking (or spoke-end) when known.
@@ -828,6 +886,7 @@ class _RealtimeState:
             self._responses.clear()
             self._input_transcripts.clear()
             self._tool_call_names.clear()
+            self._reconnect_origin = None
 
     # -- tagging helpers ----------------------------------------------------
 
@@ -1012,7 +1071,7 @@ class _RealtimeState:
         if turn.span is None:
             return
         input_audio = turn.input.audio
-        metadata = self._session_metadata()
+        metadata = self._session_metadata(turn)
         if turn.input.audio_alignment_unavailable:
             input_audio = _AudioAccumulator()
             input_audio.present = turn.input.audio.present
@@ -1086,8 +1145,10 @@ class _RealtimeState:
             message["audio_parts"] = [audio_part]
         return message
 
-    def _session_metadata(self) -> dict[str, Any]:
+    def _session_metadata(self, turn: Optional[_ResponseTurn] = None) -> dict[str, Any]:
         with self._state_lock:
+            if turn is not None and turn.session_metadata is not None:
+                return dict(turn.session_metadata)
             return dict(self._session_config)
 
     # -- config extraction --------------------------------------------------
@@ -1171,6 +1232,8 @@ class _RealtimeState:
                 elif part_type in ("input_audio", "audio"):
                     audio = _get_attr(part, "audio", None)
                     if audio:
+                        if self._reconnect_origin is not None and self._reconnect_origin.audio_ns is None:
+                            self._reconnect_origin.audio_ns = time.time_ns()
                         self._pending_input.audio.append(audio, self._input_audio_mime, self._input_audio_rate)
                     transcript = _get_attr(part, "transcript", None)
                     if transcript:
