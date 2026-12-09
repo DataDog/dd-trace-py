@@ -325,13 +325,9 @@ class LiveSegmenter:
         if self.closed or role not in ("user", "assistant") or end_ms < start_ms:
             return
         candidates = self.pending + ([self.current] if self.current else [])
-        # A duplex window can end after newer audio for the other role. A retained
-        # owner takes precedence over the global watermark of previously emitted windows.
-        late = (
-            end_ms <= self._emitted_end_ms
-            and self._text_owner(candidates, role, start_ms, end_ms) is None
-            and self._text_owner(candidates, None, start_ms, end_ms) is None
-        )
+        # A duplex window can end after newer audio for the other role. Only retained
+        # audio for this role can override the watermark of previously emitted windows.
+        late = end_ms <= self._emitted_end_ms and self._text_owner(candidates, role, start_ms, end_ms) is None
         if late or len(self._unassigned) >= 128:
             self.late_transcripts += 1
             return
@@ -514,8 +510,9 @@ class OpenAILiveObserver:
             offset = max(0, now_ms - len(pcm) // width) if role == "user" else now_ms
         elif role == "user":
             position = max(0, now_ms - len(pcm) // width)
-            # Preserve sample continuity through jitter and queued sends, but not a real pause.
-            if position - offset >= self._state.quiet_ms:
+            # Preserve sub-200 ms jitter and queued sends. Larger gaps are treated as pauses;
+            # send timing cannot distinguish microphone silence from a stalled upload.
+            if position - offset >= min(200, self._state.quiet_ms // 2):
                 offset = position
         else:
             # Fractional samples do not change the receive-based playback clock.

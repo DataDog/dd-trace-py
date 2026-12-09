@@ -363,10 +363,12 @@ def test_live_retained_role_text_survives_another_roles_emitted_watermark():
     assert first[0].text["user"] == []
 
     state.transcript("user", " fragment", 21000, 21500)
+    state.transcript("assistant", "Expired old answer", 21000, 21500)
     second = state.advance(26000, close=True)
     assert len(second) == 1
     assert second[0].text["user"] == ["Early", " fragment"]
-    assert state.late_transcripts == 0
+    assert second[0].text["assistant"] == []
+    assert state.late_transcripts == 1
 
 
 def test_live_straddling_transcript_prefers_largest_role_overlap_then_latest_turn():

@@ -704,3 +704,61 @@ def test_live_fractional_output_uses_the_same_short_gap_playback_clock(monkeypat
     split = rate // 10 * 2
     expected = first[:split] + bytes(400 * width) + first[split:] + second + bytes(width - 2)
     assert turn_pcm(turn, "assistant") == expected
+
+
+@pytest.mark.parametrize("gaps", [(1100,), (500, 600)])
+def test_live_input_pauses_below_inactivity_do_not_fragment_on_delayed_server_events(monkeypatch, gaps):
+    observer, clock, emitted = observer_with_clock(monkeypatch)
+    cursor = 0
+    expected = bytearray()
+    captions = []
+    for burst in range(len(gaps) + 1):
+        if burst:
+            cursor += gaps[burst - 1]
+            expected.extend(bytes(48 * gaps[burst - 1]))
+        for chunk in range(10):
+            clock[0] = cursor + 100
+            if chunk:
+                text = "word "
+                captions.append(text)
+                observer.on_server_event(
+                    {
+                        "type": "session.input_transcript.delta",
+                        "delta": text,
+                        "start_ms": cursor - 100,
+                        "end_ms": cursor,
+                    }
+                )
+            observer.on_client_event({"type": "session.input_audio.append", "audio": b64()})
+            expected.extend(base64.b64decode(b64()))
+            cursor += 100
+        clock[0] = cursor + 50
+        captions.append("last ")
+        observer.on_server_event(
+            {"type": "session.input_transcript.delta", "delta": "last ", "start_ms": cursor - 100, "end_ms": cursor}
+        )
+    clock[0] = cursor + 100
+    observer.finish_session()
+    assert len(emitted) == 1
+    turn = emitted[0][0]
+    assert (turn.start_ms, turn.end_ms) == (0, cursor)
+    assert turn.text["user"] == captions
+    assert turn_pcm(turn, "user") == expected
+    assert observer._state.late_transcripts == 0
+
+
+def test_live_input_send_stall_is_recorded_as_a_pause(monkeypatch):
+    observer, clock, emitted = observer_with_clock(monkeypatch)
+    frame = struct.pack("<h", 2000) * 480
+    encoded = base64.b64encode(frame).decode()
+    for now_ms in range(20, 1001, 20):
+        clock[0] = now_ms
+        observer.on_client_event({"type": "session.input_audio.append", "audio": encoded})
+    clock[0] = 1300
+    for _ in range(15):
+        observer.on_client_event({"type": "session.input_audio.append", "audio": encoded})
+    observer.finish_session()
+    assert len(emitted) == 1
+    turn = emitted[0][0]
+    assert (turn.start_ms, turn.end_ms) == (0, 1580)
+    assert turn_pcm(turn, "user") == frame * 50 + bytes(280 * 48) + frame * 15
