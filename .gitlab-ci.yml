@@ -189,6 +189,16 @@ serverless lambda tests:
     branch: main
   needs:
     - job: "upload serverless"
+  # TODO: Temporary. Revert once the datadog-lambda-python generator job no longer
+  # installs gomplate from the public Alpine repositories.
+  rules:
+    - if: !reference [.is_main]
+      allow_failure: false
+    - if: !reference [.is_release_branch]
+      allow_failure: false
+    - if: !reference [.is_release]
+      allow_failure: false
+    - allow_failure: true
   variables:
     UPSTREAM_PIPELINE_ID: $CI_PIPELINE_ID
     UPSTREAM_PROJECT_URL: $CI_PROJECT_URL
