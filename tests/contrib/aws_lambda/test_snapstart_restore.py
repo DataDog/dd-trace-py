@@ -45,6 +45,10 @@ def test_snapstart_restores_do_not_share_trace_or_span_ids():
 
     # isort: split
     from ddtrace import tracer
+    from ddtrace.bootstrap import sitecustomize
+
+    # ddtrace.auto logs startup errors instead of raising them, and stderr is not checked here.
+    assert sitecustomize.loaded, "ddtrace.auto failed to start; see stderr"
 
     # Draw IDs before the snapshot, so the RNG state the copies inherit is initialized.
     with tracer.trace("init"):
@@ -84,7 +88,11 @@ def test_snapstart_restores_get_their_own_runtime_id():
 
     # isort: split
     from ddtrace import tracer
+    from ddtrace.bootstrap import sitecustomize
     import ddtrace.internal.runtime as runtime
+
+    # ddtrace.auto logs startup errors instead of raising them, and stderr is not checked here.
+    assert sitecustomize.loaded, "ddtrace.auto failed to start; see stderr"
 
     with tracer.trace("init"):
         pass
