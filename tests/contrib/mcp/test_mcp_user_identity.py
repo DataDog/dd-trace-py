@@ -264,7 +264,9 @@ def test_sdk_auth_user_over_http(mcp_llmobs, test_spans, stateless):
     uvicorn_server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=uvicorn_server.run, daemon=True)
     thread.start()
+    deadline = time.monotonic() + 10
     while not uvicorn_server.started:
+        assert thread.is_alive() and time.monotonic() < deadline, "the test MCP server did not start"
         time.sleep(0.01)
 
     async def call(token):

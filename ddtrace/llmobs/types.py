@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass as _dataclass
 from typing import Any
 from typing import Callable
 from typing import Literal
@@ -373,7 +373,7 @@ class MCPUser(TypedDict, total=False):
     scope: str
 
 
-@dataclass(frozen=True)
+@_dataclass(frozen=True)
 class MCPIdentifyRequest:
     """What an MCP identify callback gets for each server tool call.
 
