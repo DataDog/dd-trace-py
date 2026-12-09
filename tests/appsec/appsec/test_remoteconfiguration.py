@@ -648,3 +648,39 @@ def test_product_start_does_not_report_appsec_when_start_fails():
         calls = _start_appsec_product()
 
     assert calls == []
+
+
+def test_product_start_applies_rule_update_delivered_on_rc_registration():
+    """A rule update delivered as soon as the RC products are registered must reach the WAF.
+
+    The first remote config response can arrive before product start returns. The update is
+    acknowledged either way, so a dropped update is never delivered again.
+    """
+    from ddtrace.appsec import _listeners
+
+    was_enabled = asm_config._asm_enabled
+    _listeners.disable_appsec()
+
+    def enable_rc_and_deliver(callback):
+        callback([build_payload("ASM_DD", {"rules": []}, "rules")])
+
+    try:
+        with (
+            mock.patch.object(asm_config, "_asm_enabled", True),
+            mock.patch.object(asm_config, "_asm_can_be_enabled", False),
+            mock.patch.object(asm_config, "_asm_rc_enabled", True),
+            mock.patch.object(asm_config, "_asm_static_rule_file", None),
+            mock.patch("ddtrace.appsec._listeners.load_common_appsec_modules"),
+            mock.patch("ddtrace.appsec._remoteconfiguration.enable_appsec_rc", side_effect=enable_rc_and_deliver),
+            mock.patch.object(AppSecSpanProcessor, "_update_rules", autospec=True) as update_rules,
+        ):
+            _start_appsec_product()
+    finally:
+        _listeners.disable_appsec()
+        if was_enabled:
+            _listeners.load_appsec()
+
+    update_rules.assert_called_once()
+    _, removals, updates = update_rules.call_args.args
+    assert removals == []
+    assert [(product, path) for product, path, _ in updates] == [("ASM_DD", "Datadog/1/ASM_DD/rules")]

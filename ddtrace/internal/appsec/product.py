@@ -25,16 +25,22 @@ def start() -> None:
 
         load_common_appsec_modules()
 
+    # Load AppSec before subscribing to its remote config products. The first remote
+    # config response can arrive as soon as the rule products are enabled, and a rule
+    # update that reaches the callback before the span processor exists has nowhere to
+    # go, yet it is still acknowledged and never delivered again.
+    if config._asm_enabled:
+        from ddtrace.appsec._listeners import load_appsec
+
+        load_appsec(reconfigure_tracer=False)
+
+    # A libddwaf load failure in load_appsec() clears _asm_rc_enabled, which keeps remote
+    # config off in that case.
     if config._asm_rc_enabled:
         from ddtrace.appsec._remoteconfiguration import AppSecCallback
         from ddtrace.appsec._remoteconfiguration import enable_appsec_rc
 
         enable_appsec_rc(AppSecCallback(_enable_asm, _disable_asm))
-
-    if config._asm_enabled:
-        from ddtrace.appsec._listeners import load_appsec
-
-        load_appsec(reconfigure_tracer=False)
 
 
 def restart(join: bool = False) -> None:
