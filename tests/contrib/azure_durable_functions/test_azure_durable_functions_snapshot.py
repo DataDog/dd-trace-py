@@ -1,12 +1,15 @@
 import asyncio
+from io import BufferedRandom
 import json
 import os
 import signal
 import subprocess
+import tempfile
 import time
 from types import SimpleNamespace
 from typing import Any
 from typing import cast
+from unittest import mock
 
 from azure.durable_functions.orchestrator import Orchestrator
 from azure.functions import OrchestrationContext
@@ -36,6 +39,25 @@ from tests.webclient import Client
 
 
 DEFAULT_HEADERS = {"User-Agent": "python-httpx/x.xx.x"}
+# HTTP routes defined in azure_function_app/function_app.py.
+AZURE_FUNCTION_ROUTES = ("/api/startactivity", "/api/startfailedactivity", "/api/startentity")
+
+
+def _read_log(log_file: BufferedRandom) -> str:
+    return os.pread(log_file.fileno(), os.fstat(log_file.fileno()).st_size, 0).decode("utf-8", errors="replace")
+
+
+def _wait_for_function_routes(log_file: BufferedRandom) -> None:
+    missing = AZURE_FUNCTION_ROUTES
+    for _ in range(100):
+        stdout = _read_log(log_file)
+        missing = tuple(route for route in AZURE_FUNCTION_ROUTES if route not in stdout)
+        if not missing:
+            return
+        time.sleep(0.1)
+    raise TimeoutError(
+        "Azure Functions host did not finish indexing the durable function routes, missing: %s" % ", ".join(missing)
+    )
 
 
 @pytest.fixture
@@ -60,12 +82,16 @@ def azure_functions_client(request):
     separator = "," if additional_headers else ""
     env["_DD_TRACE_WRITER_ADDITIONAL_HEADERS"] = f"{additional_headers}{separator}X-Datadog-Test-Session-Token:{token}"
 
+    # Use temp files instead of PIPE to capture logs without deadlocking when func is verbose.
+    stdout_log = tempfile.TemporaryFile(mode="w+b")
+    stderr_log = tempfile.TemporaryFile(mode="w+b")
+
     # webservers might exec or fork into another process, so we need to os.setsid() to create a process group
     # (all of which will listen to signals sent to the parent) so that we can kill the whole application.
     proc = subprocess.Popen(
         ["func", "start", "--port", str(port)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=stdout_log,
+        stderr=stderr_log,
         close_fds=True,
         env=env,
         preexec_fn=os.setsid,
@@ -73,10 +99,18 @@ def azure_functions_client(request):
     )
     try:
         client = Client(f"http://0.0.0.0:{port}")
-        # Wait for the server to start up
+        # Wait for the server to start up. The host answers / with 200 before it has
+        # indexed the function routes, so also wait for the routes in its stdout.
         try:
             client.wait(delay=0.5)
-            yield client, token
+            _wait_for_function_routes(stdout_log)
+        except Exception as e:
+            raise TimeoutError(
+                "Azure Functions host failed to start\n======STDOUT=====%s\n\n======STDERR=====%s\n"
+                % (_read_log(stdout_log), _read_log(stderr_log))
+            ) from e
+        yield client, token
+        try:
             client.get_ignored("/shutdown")
         except Exception:
             pass
@@ -88,6 +122,8 @@ def azure_functions_client(request):
     finally:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
+        stdout_log.close()
+        stderr_log.close()
 
 
 def _wait_for_durable_completion(client: Client, response) -> None:
@@ -630,6 +666,27 @@ def test_orchestration_trigger_wrapper_traces_error_after_previous_activation():
         assert span.error == 1
         assert span.trace_id == http_span.trace_id
         assert span.parent_id == http_span.span_id
+
+
+def test_wait_for_function_routes() -> None:
+    with tempfile.TemporaryFile(mode="w+b") as stdout_log:
+        stdout_log.write("".join(route + "\n" for route in AZURE_FUNCTION_ROUTES).encode())
+        stdout_log.flush()
+
+        _wait_for_function_routes(stdout_log)
+
+
+def test_wait_for_function_routes_timeout() -> None:
+    with tempfile.TemporaryFile(mode="w+b") as stdout_log:
+        stdout_log.write(b"/api/startactivity\n")
+        stdout_log.flush()
+        with mock.patch.object(time, "sleep") as sleep:
+            with pytest.raises(
+                TimeoutError, match="did not finish indexing.*/api/startfailedactivity, /api/startentity"
+            ):
+                _wait_for_function_routes(stdout_log)
+
+    assert sleep.call_count == 100
 
 
 def test_activity_trigger_distributed_tracing_end_to_end(azure_functions_client: tuple[Client, str]) -> None:
