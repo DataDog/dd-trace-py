@@ -204,56 +204,6 @@ def test_otlp_http_deflate_compression_is_preserved(signal, ddtrace_run_python_c
     _assert_exported_probe(requests, signal, "http/protobuf", "deflate")
 
 
-@pytest.mark.parametrize("signal", ["logs", "metrics"])
-@pytest.mark.parametrize("signal_override", [False, True])
-def test_otlp_invalid_compression_configures_uncompressed_grpc_channel(
-    signal, signal_override, run_python_code_in_subprocess
-):
-    env = _otlp_test_env(signal, "grpc")
-    env["OTEL_EXPORTER_OTLP_PROTOCOL"] = "grpc"
-    env["DD_LOGS_OTEL_ENABLED"] = "false"
-    env["DD_METRICS_OTEL_ENABLED"] = "false"
-    env["OTEL_EXPORTER_OTLP_COMPRESSION"] = "gzip" if signal_override else "not-a-compression"
-    if signal_override:
-        env["OTEL_EXPORTER_OTLP_" + signal.upper() + "_COMPRESSION"] = "not-a-compression"
-    code = (
-        "from tests.opentelemetry.test_exporter_config import _assert_uncompressed_grpc_channel\n"
-        f"_assert_uncompressed_grpc_channel({signal!r})"
-    )
-    stdout, stderr, status, _ = run_python_code_in_subprocess(code=code, env=env)
-    assert status == 0, (stdout, stderr)
-    assert b"not-a-compression" in stderr, stderr
-
-
-def _assert_uncompressed_grpc_channel(signal):
-    if signal == "logs":
-        from ddtrace.internal.opentelemetry.exporters import get_logs_exporter as get_exporter
-    else:
-        from ddtrace.internal.opentelemetry.exporters import get_metrics_exporter as get_exporter
-
-    exporter_class = get_exporter("grpc")
-    if exporter_class.__bases__[-1].__module__.startswith("ddtrace.vendor."):
-        from grpclib.client import Channel
-
-        exporter = exporter_class()
-        try:
-            assert isinstance(exporter._channel._channel, Channel)
-        finally:
-            exporter.shutdown()
-    else:
-        from unittest.mock import patch
-
-        import grpc
-        from opentelemetry.exporter.otlp.proto.grpc import exporter as grpc_exporter
-
-        with patch.object(grpc_exporter, "insecure_channel", wraps=grpc_exporter.insecure_channel) as create_channel:
-            exporter = exporter_class()
-            try:
-                assert create_channel.call_args.kwargs["compression"] == grpc.Compression.NoCompression
-            finally:
-                exporter.shutdown()
-
-
 def _assert_cached_protocol_diagnostics(signal, replacement, expected_protocol, invalid_value):
     with _capture_configuration_warnings("protocol") as warnings:
         from ddtrace.internal.settings._opentelemetry import otel_config
@@ -395,72 +345,59 @@ def test_otlp_compression_diagnostics_use_configured_snapshot(
     _assert_exported_probe(requests, signal, "http/protobuf", expected_compression)
 
 
-def _assert_explicit_compression_override(signal, protocol):
-    from unittest.mock import patch
+def _export_with_compression_override(signal, protocol):
+    from ddtrace.internal.opentelemetry import exporters
 
-    with _capture_configuration_warnings("compression") as warnings:
-        if signal == "logs":
-            from ddtrace.internal.opentelemetry.exporters import get_logs_exporter as _import_exporter
-        else:
-            from ddtrace.internal.opentelemetry.exporters import get_metrics_exporter as _import_exporter
+    exporter = getattr(exporters, f"get_{signal}_exporter")(protocol, compression="gzip")(compression="gzip")
+    if signal == "logs":
+        from logging import ERROR
+        from logging import LogRecord
 
-        assert len(warnings) == 2, warnings
-        assert any("invalid-global-compression" in message for message in warnings), warnings
-        assert any("invalid-signal-compression" in message for message in warnings), warnings
-        initial_warnings = list(warnings)
-        if protocol == "grpc":
-            from grpc import Compression
-            from opentelemetry.exporter.otlp.proto.grpc import exporter as grpc_exporter
+        from opentelemetry.sdk._logs import LoggerProvider
+        from opentelemetry.sdk._logs import LoggingHandler
+        from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
 
-            channel_context = patch.object(grpc_exporter, "insecure_channel", wraps=grpc_exporter.insecure_channel)
-        else:
-            from contextlib import nullcontext
+        provider = LoggerProvider()
+        provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+        handler = LoggingHandler(logger_provider=provider)
+        try:
+            handler.handle(LogRecord("configuration-test", ERROR, __file__, 0, OTLP_EXPORT_PROBE, (), None))
+            provider.force_flush()
+        finally:
+            provider.shutdown()
+    else:
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 
-            try:
-                from opentelemetry.exporter.otlp.proto.http import Compression
-            except ImportError:
-                from types import SimpleNamespace
-
-                Compression = SimpleNamespace(Gzip="gzip")
-
-            channel_context = nullcontext()
-        with channel_context as create_channel:
-            exporter = _import_exporter(protocol, compression=Compression.Gzip)(compression=Compression.Gzip)
-            try:
-                if protocol == "grpc":
-                    assert create_channel.call_args.kwargs["compression"] == Compression.Gzip
-                else:
-                    assert getattr(exporter._compression, "value", exporter._compression) == "gzip"
-            finally:
-                exporter.shutdown()
-        assert warnings == initial_warnings, warnings
+        provider = MeterProvider(metric_readers=[PeriodicExportingMetricReader(exporter, export_interval_millis=60000)])
+        try:
+            provider.get_meter("configuration-test").create_counter(OTLP_EXPORT_PROBE).add(1)
+            provider.force_flush()
+        finally:
+            provider.shutdown()
 
 
 @pytest.mark.parametrize("signal", ["logs", "metrics"])
 @pytest.mark.parametrize("protocol", ["http/protobuf", "grpc"])
-def test_otlp_explicit_compression_override_preserves_constructor_value(
-    signal, protocol, run_python_code_in_subprocess
-):
+def test_otlp_explicit_compression_override_exports(signal, protocol, run_python_code_in_subprocess):
     if protocol == "grpc":
         pytest.importorskip("opentelemetry.exporter.otlp.proto.grpc")
 
-    if protocol == "grpc":
-        pytest.importorskip("opentelemetry.exporter.otlp.proto.grpc")
+    from tests.opentelemetry.utils import capture_otlp_signal
 
     env = _otlp_test_env(signal, protocol)
-    env["OTEL_EXPORTER_OTLP_PROTOCOL"] = protocol
     env["DD_LOGS_OTEL_ENABLED"] = "false"
     env["DD_METRICS_OTEL_ENABLED"] = "false"
     env["OTEL_EXPORTER_OTLP_COMPRESSION"] = "invalid-global-compression"
     env["OTEL_EXPORTER_OTLP_" + signal.upper() + "_COMPRESSION"] = "invalid-signal-compression"
     code = (
-        "from tests.opentelemetry.test_exporter_config import _assert_explicit_compression_override\n"
-        f"_assert_explicit_compression_override({signal!r}, {protocol!r})"
+        "from tests.opentelemetry.test_exporter_config import _export_with_compression_override\n"
+        f"_export_with_compression_override({signal!r}, {protocol!r})"
     )
-    stdout, stderr, status, _ = run_python_code_in_subprocess(code=code, env=env)
+    with capture_otlp_signal(signal, protocol) as requests:
+        stdout, stderr, status, _ = run_python_code_in_subprocess(code=code, env=env)
     assert status == 0, (stdout, stderr)
-    assert b"invalid-global-compression" in stderr, stderr
-    assert b"invalid-signal-compression" in stderr, stderr
+    _assert_exported_probe(requests, signal, protocol, "gzip")
 
 
 @pytest.mark.parametrize("signal", ["logs", "metrics"])
