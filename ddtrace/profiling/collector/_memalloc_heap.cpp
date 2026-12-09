@@ -141,6 +141,9 @@ class heap_tracker_t
     /* Reset the heap tracker state after fork in child process */
     void postfork_child();
 
+    /* Test helper: reseed the PRNG with seed and draw a sampling target the way the tracker does. */
+    uint64_t test_next_sample_size_no_cpython(uint64_t seed);
+
   private:
     uint64_t next_sample_size_no_cpython(uint64_t sample_size);
 
@@ -382,6 +385,15 @@ heap_tracker_t::postfork_child()
     reset_sampling_state_no_cpython();
 }
 
+uint64_t
+heap_tracker_t::test_next_sample_size_no_cpython(uint64_t seed)
+{
+    memalloc_gil_debug_guard_t guard(gil_guard);
+
+    dd_sampling_rng_seed(&rng, seed);
+    return next_sample_size_no_cpython(sample_size);
+}
+
 // Static member definition
 heap_tracker_t* heap_tracker_t::instance = nullptr;
 
@@ -396,6 +408,16 @@ memalloc_heap_tracker_init_no_cpython(uint32_t sample_size)
         return true;
     }
     return false;
+}
+
+bool
+memalloc_heap_test_next_sample_size_no_cpython(uint64_t seed, uint64_t* sample_size)
+{
+    if (!heap_tracker_t::instance) {
+        return false;
+    }
+    *sample_size = heap_tracker_t::instance->test_next_sample_size_no_cpython(seed);
+    return true;
 }
 
 void

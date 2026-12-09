@@ -1659,9 +1659,18 @@ def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
     assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_zero_samples_nothing", 0) == 0
 
 
-def test_heap_sample_size_max_samples_rarely(tmp_path: Path) -> None:
-    # The workload allocates a few hundred KB, so a correct sampler samples here with probability below 1e-4.
-    assert _count_sampled_allocations(tmp_path, "test_heap_sample_size_max_samples_rarely", 2**32 - 1) == 0
+def test_heap_sample_size_max_draws_full_range_targets() -> None:
+    """With heap_sample_size=UINT32_MAX, sampling targets have that mean and are not truncated to 32 bits."""
+    from ddtrace.profiling.collector import _memalloc
+
+    heap_sample_size = 2**32 - 1
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size):
+        # Fixed seeds make the draws deterministic. About 37% of geometric gaps exceed their mean.
+        targets = [_memalloc._test_heap_next_sample_size(seed) for seed in range(1000)]
+
+    assert min(targets) >= 1
+    assert max(targets) > heap_sample_size
+    assert 0.5 * heap_sample_size <= sum(targets) / len(targets) <= 1.5 * heap_sample_size
 
 
 def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:
