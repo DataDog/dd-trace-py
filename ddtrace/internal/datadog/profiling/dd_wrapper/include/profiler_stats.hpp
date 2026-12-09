@@ -55,13 +55,14 @@ class ProfilerStats
     // always includes them.
     enum class Counter : std::uint8_t
     {
-        // copy_memory errors
+        // copy_memory errors. Lock-free: copy_memory runs without the profile lock.
         copy_memory_error_count,
         // Frames left out of a sample because interning the name or function failed. Lock-free: the
         // skip can happen on a thread that does not hold the profile lock.
         intern_failed_count,
         // Interpreter list walks that stopped at an id not below the previous one (a cycle or
-        // corrupted list)
+        // corrupted list). Lock-free, like the other interpreter_walk_* counters: the walk runs
+        // without the profile lock.
         interpreter_walk_cycle_count,
         // Interpreter list walks that stopped at the interpreter limit with interpreters left in the list
         interpreter_walk_limit_count,
@@ -87,11 +88,11 @@ class ProfilerStats
         bool lock_free;
     };
     static constexpr std::array<CounterInfo, static_cast<size_t>(Counter::Length_)> counter_info{ {
-      { Counter::copy_memory_error_count, "copy_memory_error_count", false },
+      { Counter::copy_memory_error_count, "copy_memory_error_count", true },
       { Counter::intern_failed_count, "intern_failed_count", true },
-      { Counter::interpreter_walk_cycle_count, "interpreter_walk_cycle_count", false },
-      { Counter::interpreter_walk_limit_count, "interpreter_walk_limit_count", false },
-      { Counter::interpreter_walk_uninitialised_count, "interpreter_walk_uninitialised_count", false },
+      { Counter::interpreter_walk_cycle_count, "interpreter_walk_cycle_count", true },
+      { Counter::interpreter_walk_limit_count, "interpreter_walk_limit_count", true },
+      { Counter::interpreter_walk_uninitialised_count, "interpreter_walk_uninitialised_count", true },
       { Counter::sample_capture_cpu_time_us, "sample_capture_cpu_time_us", false },
       { Counter::sample_count, "sample_count", false },
       { Counter::sampling_event_count, "sampling_event_count", false },
