@@ -454,8 +454,13 @@ class TestModuloAspectEdgeCases:
         assert type(res_mod) is MarkupLike and res_mod == "<b>&lt;x&gt;</b>"
         res_rmod = mod.do_modulo(tainted, RightMod("y"))
         assert type(res_rmod) is RightMod and res_rmod == "rmod:<x>:y"
-        res_plain = mod.do_modulo(PlainSub("hi %s"), tainted)
-        assert as_formatted_evidence(res_plain, tag_mapping_function=None) == "hi :+-<q><x><q>-+:"
+        tpl = _to_tainted_string_with_origin(":+-<q><x><q>-+: %s")
+        for res, exp in (
+            (mod.do_modulo(PlainSub("hi %s"), tainted), "hi :+-<q><x><q>-+:"),
+            (mod.do_modulo(tpl, MarkupLike("y")), ":+-<q><x><q>-+: y"),
+            (mod.do_modulo(RightMod("hi %s"), tainted), "hi :+-<q><x><q>-+:"),
+        ):
+            assert as_formatted_evidence(res, tag_mapping_function=None) == exp
 
 
 @pytest.mark.parametrize("is_tainted", [True, False])

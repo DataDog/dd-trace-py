@@ -1,12 +1,21 @@
 #include "aspect_modulo.h"
 
 static bool
+uses_builtin_dunder(PyTypeObject* type, PyTypeObject* builtin_type, const char* dunder_name)
+{
+    py::str name(dunder_name);
+    PyObject* found = _PyType_Lookup(type, name.ptr());
+    PyObject* builtin_found = _PyType_Lookup(builtin_type, name.ptr());
+    return found != nullptr && found == builtin_found;
+}
+
+static bool
 uses_builtin_text_remainder(PyObject* left, PyObject* right, const PyTextType py_str_type)
 {
-    const PyTypeObject* builtin_type = py_str_type == PyTextType::UNICODE     ? &PyUnicode_Type
-                                       : py_str_type == PyTextType::BYTES     ? &PyBytes_Type
-                                       : py_str_type == PyTextType::BYTEARRAY ? &PyByteArray_Type
-                                                                              : nullptr;
+    PyTypeObject* builtin_type = py_str_type == PyTextType::UNICODE     ? &PyUnicode_Type
+                                 : py_str_type == PyTextType::BYTES     ? &PyBytes_Type
+                                 : py_str_type == PyTextType::BYTEARRAY ? &PyByteArray_Type
+                                                                        : nullptr;
     if (builtin_type == nullptr || builtin_type->tp_as_number == nullptr) {
         return false;
     }
@@ -15,15 +24,18 @@ uses_builtin_text_remainder(PyObject* left, PyObject* right, const PyTextType py
         return false;
     }
 
+    // nb_remainder is shared between __mod__ and __rmod__ on subclasses; only bail out when
+    // the method relevant to each operand position is actually overridden.
     PyTypeObject* left_type = Py_TYPE(left);
-    if (left_type->tp_as_number == nullptr || left_type->tp_as_number->nb_remainder != builtin_slot) {
+    if (left_type->tp_as_number == nullptr || (left_type->tp_as_number->nb_remainder != builtin_slot &&
+                                               !uses_builtin_dunder(left_type, builtin_type, "__mod__"))) {
         return false;
     }
 
-    // When the right operand's type is a strict subtype of the left's, CPython tries right's nb_remainder first.
     PyTypeObject* right_type = Py_TYPE(right);
     if (right_type != left_type && PyType_IsSubtype(right_type, left_type)) {
-        if (right_type->tp_as_number == nullptr || right_type->tp_as_number->nb_remainder != builtin_slot) {
+        if (right_type->tp_as_number == nullptr || (right_type->tp_as_number->nb_remainder != builtin_slot &&
+                                                    !uses_builtin_dunder(right_type, builtin_type, "__rmod__"))) {
             return false;
         }
     }
