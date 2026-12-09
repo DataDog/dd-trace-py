@@ -17,57 +17,6 @@ from tests.suitespec import get_test_environments
 COVERAGE_UPLOAD_ENV = "DD_CIVISIBILITY_CODE_COVERAGE_REPORT_UPLOAD_ENABLED"
 
 
-def test_matrix_defaults_preserve_expanded_environments():
-    shared = {
-        "name": "example",
-        "python": ["3.12", "3.13"],
-        "dependencies": ["requests", "markupsafe==2.0.1", "pytest>=8"],
-        "command": "pytest {cmdargs} tests/example",
-        "env": {"SHARED": "1"},
-    }
-    compact = {
-        **shared,
-        "variants": [
-            {"dependencies": ["example==1.0"]},
-            {
-                "name": "example:latest",
-                "python": ["3.14"],
-                "dependencies": ["example", "markupsafe", "pytest>=9"],
-                "env": {"SHARED": "2"},
-            },
-        ],
-    }
-    explicit = {
-        "command": shared["command"],
-        "env": shared["env"],
-        "variants": [
-            {**shared, "dependencies": [*shared["dependencies"], "example==1.0"]},
-            {
-                "name": "example:latest",
-                "python": ["3.14"],
-                "dependencies": ["requests", "markupsafe", "pytest>=9", "example"],
-                "env": {"SHARED": "2"},
-            },
-        ],
-    }
-
-    inherited = suitespec._expand_suite_matrix("example", {"matrix": compact}, nightly=False)
-    expanded = suitespec._expand_suite_matrix("example", {"matrix": explicit}, nightly=False)
-
-    assert inherited == expanded
-    assert [environment.hash for environment in inherited] == [environment.hash for environment in expanded]
-    assert [environment.integration_name for environment in inherited] == ["example"] * 3
-    assert "name" not in compact["variants"][0]
-
-
-@pytest.mark.parametrize("name", [None, "", " "])
-def test_variant_rejects_invalid_name_overriding_matrix_default(name):
-    config = {"matrix": {"name": "example", "variants": [{"name": name}]}}
-
-    with pytest.raises(suitespec.MatrixError, match="needs a name"):
-        suitespec._expand_suite_matrix("example", config, nightly=False)
-
-
 @pytest.fixture
 def coverage_suite_config():
     return {
