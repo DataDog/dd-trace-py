@@ -57,16 +57,16 @@ Retain the returned response until deferred completion as a fallback if an earli
 callback fails, while preserving metadata supplied by successful response preparation.
 
 Products own subscriber activation. Integrations emit events without importing product
-bundle declarations or registering subscriber classes. Tracing product startup and manual
-instrumentation use the same tracing-owned registration helper. The import hook in
-`ddtrace/_monkey.py` defers manual activation until the subscriber package finishes loading
-through contrib; product startup activates immediately. Activation also occurs when
+bundle declarations or registering subscriber classes. Tracing product startup and normal
+global tracer initialization use the same tracing-owned helper to activate all declared
+bundles. Global initialization activates them at the end of the subscriber package, which
+loads through contrib; product startup activates immediately. Activation also occurs when
 `DD_TRACE_ENABLED=false` so existing integrations can finish their spans without enabling tracing. Manual instrumentation does not need to start
 the product manager.
 All subscriber classes require explicit registration; class definitions only collect handlers.
 The tracing subscriber package preserves activation of the migrated families for manual instrumentation,
-including explicitly deferred global tracer creation. Deferred initialization activates the web request
-bundle after the subscriber package finishes loading; span exception activation still requires product startup.
+including explicitly deferred global tracer creation. Deferred initialization also activates the web request
+bundle with the subscriber package; span exception activation still requires product startup.
 The generic span bundle registers `TracingSubscriber` directly. Custom subclasses must
 call `register()` or be included in a bundle activated by their owning product.
 Ray's SDK-dependent bundle is activated by a tracing-owned import hook after its integration patch
@@ -125,6 +125,11 @@ workflow; LLMObs lifecycle and extraction details belong in that skill.
 | `ddtrace/_trace/events.py` | TracingEvent base class |
 | `ddtrace/_trace/subscribers/_base.py` | TracingSubscriber base |
 | `ddtrace/internal/core/__init__.py` | Core API (context_with_data, context_with_event) |
-| `ddtrace/internal/core/events.py` | Event + event_field() primitives |
+| `ddtrace/internal/core/events/__init__.py` | Event + event_field() primitives |
+| `ddtrace/internal/core/events/database.py` | Shared database event contracts |
 | `tests/*/suitespec.yml` | Test environment matrix |
 | `scripts/run-tests` | Test execution interface |
+
+Event contracts shared across integrations and products, such as the database events, go in
+`ddtrace/internal/core/events/`. Integration-specific events go in `ddtrace/contrib/_events/`, and
+tracing subclasses that add span fields go in `ddtrace/_trace/`.

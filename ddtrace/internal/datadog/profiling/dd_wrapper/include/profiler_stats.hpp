@@ -46,10 +46,26 @@ class ProfilerStats
     // Number of copy_memory errors accumulated since the last profile reset (i.e. since the last upload)
     size_t copy_memory_error_count = 0;
 
+    // Interpreter list walks since the last profile reset that stopped at an id not below the previous one
+    // (a cycle or corrupted list).
+    size_t interpreter_walk_cycle_count = 0;
+
+    // Interpreters skipped since the last profile reset because they were still being initialised.
+    size_t interpreter_walk_uninitialised_count = 0;
+
+    // Interpreter list walks since the last profile reset that stopped at the interpreter limit with
+    // interpreters left in the list.
+    size_t interpreter_walk_limit_count = 0;
+
     // Frames left out of a sample because interning the name or function failed.
     // Increments are counted off to the side until the upload snapshot, because
     // the skip can happen on a thread that does not hold the profile lock.
     size_t intern_failed_count = 0;
+
+    // Earlier profiles that failed to serialize, and so were dropped, since the last profile that
+    // serialized. Reported with the next profile that serializes. reset_state() keeps it, because the
+    // failed attempts it counts are not part of the profile being discarded.
+    size_t serialize_failed_count = 0;
 
     // Number of currently tracked allocations in the heap tracker
     std::optional<size_t> heap_tracker_size;
@@ -116,12 +132,26 @@ class ProfilerStats
     void add_copy_memory_error_count(size_t count);
     size_t get_copy_memory_error_count() const;
 
+    void add_interpreter_walk_cycle_count(size_t count);
+    size_t get_interpreter_walk_cycle_count() const;
+
+    void add_interpreter_walk_uninitialised_count(size_t count);
+    size_t get_interpreter_walk_uninitialised_count() const;
+
+    void add_interpreter_walk_limit_count(size_t count);
+    size_t get_interpreter_walk_limit_count() const;
+
     // One skipped frame. Safe to call from any thread.
     static void incr_intern_failed_count();
     size_t get_intern_failed_count() const;
 
     // Move skips counted since the last snapshot onto this object.
     void add_pending_intern_failed_count();
+
+    void add_serialize_failed_count(size_t count);
+    size_t get_serialize_failed_count() const;
+    // For a process that must not report the failures of another one (the child after a fork).
+    void clear_serialize_failed_count();
 
     void set_heap_tracker_size(size_t count);
     std::optional<size_t> get_heap_tracker_size() const;

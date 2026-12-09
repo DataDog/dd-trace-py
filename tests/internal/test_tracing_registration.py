@@ -205,3 +205,36 @@ def test_ray_registration_waits_for_patch_import(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(ray_patch.__spec__, "_initializing", False)
     _registration.register_subscribers(())
     ray_bundle.register.assert_called_once_with()
+
+
+@pytest.mark.subprocess()
+def test_subscriber_package_activation_registers_without_import_hooks() -> None:
+    import sys
+
+    import ddtrace
+    from ddtrace._trace import subscribers  # noqa: F401
+    from ddtrace.internal import core
+
+    # Manual instrumentation does not run the product manager, so loading this package activates every tracing family.
+    assert core.has_listeners("context.started.web.request")
+    for event_name in ("http.client.request", "llm.request", "messaging.produce", "messaging.consume"):
+        assert core.has_listeners("context.started." + event_name), event_name
+    assert not [finder for finder in sys.meta_path if type(finder).__module__.startswith("wrapt")]
+    assert ddtrace.tracer is not None
+
+
+@pytest.mark.subprocess(env=dict(_DD_GLOBAL_TRACER_INIT="false"))
+def test_subscriber_package_activation_under_deferred_init() -> None:
+    import sys
+
+    from ddtrace._trace import subscribers  # noqa: F401
+    from ddtrace.internal import core
+    from ddtrace.internal.core.exception import ContextExceptionEvent
+
+    # In deferred mode the manual families and the web bundle load with this package: WSGI
+    # requests need the web subscribers to create their spans. Span exception activation
+    # awaits product startup.
+    assert core.has_listeners("context.started.web.request")
+    assert core.has_listeners("context.started.web.request.wsgi")
+    assert not core.has_listeners(ContextExceptionEvent.event_name)
+    assert not [finder for finder in sys.meta_path if type(finder).__module__.startswith("wrapt")]
