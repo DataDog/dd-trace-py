@@ -66,7 +66,14 @@ class Session:
 
     def count_probe(self, probe_id: str) -> None:
         self._counts.update([probe_id])
+        self._tag_probe_count(probe_id)
 
+    def uncount_probe(self, probe_id: str) -> None:
+        """Take back a firing counted by count_probe that was not emitted after all."""
+        self._counts.subtract([probe_id])
+        self._tag_probe_count(probe_id)
+
+    def _tag_probe_count(self, probe_id: str) -> None:
         trace_context = self._trace_context
         if trace_context is not None:
             trace_context._metrics[f"_dd.ld.probe_id.{probe_id}"] = self._counts[probe_id]

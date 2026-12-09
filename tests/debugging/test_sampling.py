@@ -889,3 +889,11 @@ def test_session_probes_are_not_charged_their_budget_at_admission(roomy, in_sess
     assert roomy.admit(_Probe(tags={"session_id": "sid"}, budget=budget)) is Decision.FIRE
     # Not charged: its only event is still there.
     assert budget.try_acquire()
+
+
+def test_spent_budget_over_rate_leaves_the_trace_undecided(roomy):
+    with tracer.trace("chain"):
+        # Over its rate and out of budget: the budget leaves the trace for
+        # another probe to decide, rather than the rate rejecting it.
+        assert roomy.admit(_Probe("probe-a", allow=False, budget=_spent_budget())) is Decision.DROP_BUDGET
+        assert not TraceContext(tracer.current_root_span()).decided

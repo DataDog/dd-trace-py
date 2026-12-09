@@ -125,6 +125,11 @@ def _budget_probe(version=0):
     )
 
 
+def _spend(probe):
+    while probe.budget.try_acquire():
+        pass
+
+
 def _statuses(status_logger):
     statuses = [e["debugger"]["diagnostics"]["status"] for e in status_logger.queue]
     status_logger.clear()
@@ -142,6 +147,7 @@ def test_registry_budget_status():
     assert _statuses(status_logger) == ["RECEIVED", "INSTALLED", "EMITTING"]
 
     # Reported once, not for every dropped event.
+    _spend(probe)
     registry.set_budget_exceeded(probe)
     registry.set_budget_exceeded(probe)
     (entry,) = status_logger.queue
@@ -169,6 +175,7 @@ def test_registry_budget_status_reset_on_update():
     registry.register(probe)
     registry.set_installed(probe)
     registry.set_emitting(probe)
+    _spend(probe)
     registry.set_budget_exceeded(probe)
     _statuses(status_logger)
 
@@ -176,6 +183,13 @@ def test_registry_budget_status_reset_on_update():
 
     # The new version starts with a full budget.
     assert _statuses(status_logger) == ["EMITTING"]
+
+    # A firing that the previous version's budget turned away, reported after
+    # the update, says nothing about the new one.
+    registry.set_budget_exceeded(probe)
+    assert _statuses(status_logger) == []
+
+    _spend(probe)
     registry.set_budget_exceeded(probe)
     assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
 
@@ -189,6 +203,7 @@ def test_registry_budget_status_of_removed_probe():
     registry.unregister(probe)
     _statuses(status_logger)
 
+    _spend(probe)
     registry.set_budget_exceeded(probe)
     assert _statuses(status_logger) == []
 

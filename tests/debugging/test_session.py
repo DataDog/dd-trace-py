@@ -33,3 +33,13 @@ def test_tag_identity(a, b):
     _sessions_to_debug_tag is the identity function.
     """
     assert _sessions_to_debug_tag(_sessions_from_debug_tag(a)) == b
+
+
+def test_session_uncount_probe():
+    session = Session("test-session", 1)
+
+    session.count_probe("probe")
+    session.count_probe("probe")
+    session.uncount_probe("probe")
+
+    assert session.get_probe_count("probe") == 1

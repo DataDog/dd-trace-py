@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from ddtrace.debugging import _budget
-from ddtrace.debugging._budget import _WINDOW_MS
+from ddtrace.debugging._budget import _WINDOW_NS
 from ddtrace.debugging._budget import DEFAULT_LIMIT
 from ddtrace.debugging._budget import DEFAULT_UNIT
 from ddtrace.debugging._budget import MAX_SLOTS
@@ -15,7 +15,8 @@ from ddtrace.debugging._budget import TotalBudget
 from ddtrace.debugging._budget import WindowedBudget
 
 
-HOUR = _WINDOW_MS[BudgetUnit.HOUR]
+HOUR = _WINDOW_NS[BudgetUnit.HOUR]
+MS = 1_000_000
 
 
 class FakeClock:
@@ -30,7 +31,7 @@ class FakeClock:
 def clock(monkeypatch):
     """Drive the time of every budget by hand."""
     clock = FakeClock()
-    monkeypatch.setattr(_budget, "_monotonic_ms", clock)
+    monkeypatch.setattr(_budget, "_monotonic_ns", clock)
     return clock
 
 
@@ -166,7 +167,7 @@ def _simulate(clock, limit, steps, n_events, seed):
     "steps",
     [
         # bursts and gaps
-        [0, 0, 1, 10, 1000, 60_000, 600_000],
+        [0, 0, 1, 10 * MS, 1_000 * MS, 60_000 * MS, 600_000 * MS],
         # steady, saturating traffic
         [HOUR // 2000],
     ],
@@ -236,7 +237,7 @@ def test_windowed_budget_idle_reset(clock):
     while budget.try_acquire():
         clock.now += 1
 
-    clock.now += _WINDOW_MS[BudgetUnit.DAY]
+    clock.now += _WINDOW_NS[BudgetUnit.DAY]
     assert all(budget.try_acquire() for _ in range(1000))
     assert not budget.try_acquire()
 
@@ -295,3 +296,16 @@ def test_budget_fork():
     assert not probe.budget.try_acquire()
 
     DynamicInstrumentation.disable()
+
+
+def test_windowed_budget_is_exact_to_the_nanosecond(clock):
+    budget = WindowedBudget(1, BudgetUnit.HOUR)
+
+    assert budget.try_acquire()
+
+    clock.now = HOUR - 1
+    assert not budget.has_capacity()
+    assert not budget.try_acquire()
+
+    clock.now = HOUR
+    assert budget.try_acquire()

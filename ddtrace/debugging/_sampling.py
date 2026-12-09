@@ -366,6 +366,10 @@ class DebuggerSampler:
                     decision = Decision.FIRE
                 else:
                     decision = Decision.DROP_BUDGET
+            elif _out_of_budget(probe):
+                # A probe that has spent its budget leaves the context for
+                # another probe to decide, even if it is over its rate too.
+                decision = Decision.DROP_BUDGET
             else:
                 decision = cls._limit(probe, limiter, peek=False)
                 if decision is Decision.FIRE:
@@ -373,8 +377,8 @@ class DebuggerSampler:
                         context.accept()
                     else:
                         # The rate limits are spent, but only if the event
-                        # budget ran out since the gate checked it. The context
-                        # is left for another probe to decide.
+                        # budget ran out since it was checked. The context is
+                        # left for another probe to decide.
                         decision = Decision.DROP_BUDGET
                 else:
                     context.reject()

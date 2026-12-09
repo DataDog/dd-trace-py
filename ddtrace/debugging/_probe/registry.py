@@ -146,7 +146,7 @@ class ProbeRegistry(dict):  # type: ignore[type-arg]
                 self.logger.emitting(probe)
 
     def set_budget_exceeded(self, probe: Probe) -> None:
-        """Set the budget exceeded flag for a probe."""
+        """Set the budget exceeded flag for a probe that its budget turned a firing away for."""
         # Every firing of a probe that has spent its budget ends up here, so the
         # common case of the flag already set takes no lock.
         entry = cast(Optional[ProbeRegistryEntry], self.get(probe.probe_id))
@@ -155,7 +155,13 @@ class ProbeRegistry(dict):  # type: ignore[type-arg]
 
         with self._lock:
             entry = cast(Optional[ProbeRegistryEntry], self.get(probe.probe_id))
-            if entry is None or entry.budget_exceeded or (budget := get_budget(entry.probe)) is None:
+            if entry is None or entry.budget_exceeded:
+                return
+
+            # The firing may have been turned away by the budget of a version
+            # of the probe that has been replaced since, so it is the current
+            # budget that tells whether the probe has spent it.
+            if (budget := get_budget(entry.probe)) is None or budget.has_capacity():
                 return
 
             entry.budget_exceeded = True

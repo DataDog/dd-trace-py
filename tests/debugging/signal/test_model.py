@@ -6,6 +6,7 @@ from unittest import mock
 from ddtrace.debugging._budget import BudgetSpec
 from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._expressions import DDExpression
+from ddtrace.debugging._expressions import DDExpressionEvaluationError
 from ddtrace.debugging._expressions import dd_compile
 from ddtrace.debugging._signal.model import Signal
 from ddtrace.debugging._signal.model import SignalState
@@ -217,4 +218,31 @@ def test_spent_budget_skips_the_condition():
     signal = _make_signal(probe)
     with mock.patch.object(probe.condition, "callable", side_effect=AssertionError("condition evaluated")):
         signal.do_line()
+    assert signal.state is SignalState.SKIP_PROBE_BUDGET
+
+
+def test_condition_errors_are_charged_to_the_budget():
+    def condition(scope):
+        raise DDExpressionEvaluationError("x", ValueError("boom"))
+
+    probe = create_log_line_probe(
+        probe_id="test",
+        source_file="test.py",
+        line=1,
+        template="",
+        segments=[],
+        condition=DDExpression(dsl="x", callable=condition),
+        condition_error_rate=float("inf"),
+        budget_spec=BudgetSpec(1, BudgetUnit.TOTAL),
+        rate=float("inf"),
+    )
+
+    # The error is emitted, as an event of the probe.
+    signal = _make_signal(probe)
+    signal.do_line()
+    assert signal.state is SignalState.COND_ERROR
+
+    # And so it spent the budget.
+    signal = _make_signal(probe)
+    signal.do_line()
     assert signal.state is SignalState.SKIP_PROBE_BUDGET

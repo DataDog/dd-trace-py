@@ -18,7 +18,7 @@ whatever the limit, and the count is exact for limits up to MAX_SLOTS.
 
 from array import array
 from enum import Enum
-from time import monotonic_ns
+from time import monotonic_ns as _monotonic_ns
 import typing as t
 
 from ddtrace.internal.threads import RLock
@@ -40,14 +40,12 @@ class BudgetUnit(str, Enum):
 DEFAULT_UNIT = BudgetUnit.HOUR
 
 
-_WINDOW_MS = {
-    BudgetUnit.HOUR: 3_600_000,
-    BudgetUnit.DAY: 86_400_000,
+# Nanoseconds, the resolution of the clock, so that nothing leaves a window
+# before it really has.
+_WINDOW_NS = {
+    BudgetUnit.HOUR: 3_600 * 10**9,
+    BudgetUnit.DAY: 86_400 * 10**9,
 }
-
-
-def _monotonic_ms() -> int:
-    return monotonic_ns() // 1_000_000
 
 
 class ProbeBudget:
@@ -65,10 +63,15 @@ class ProbeBudget:
         self._lock = RLock()
 
     def try_acquire(self) -> bool:
-        """Atomically consume one unit of budget.
+        """Atomically consume one event of the budget.
 
         Returns whether the event may be sent.
         """
+        with self._lock:
+            return self._acquire_locked()
+
+    def _acquire_locked(self) -> bool:
+        """Consume one event of the budget, if it has room. Must hold the lock."""
         raise NotImplementedError
 
     def has_capacity(self) -> bool:
@@ -91,12 +94,11 @@ class TotalBudget(ProbeBudget):
 
         self._count = 0
 
-    def try_acquire(self) -> bool:
-        with self._lock:
-            if self._count >= self.limit:
-                return False
-            self._count += 1
-            return True
+    def _acquire_locked(self) -> bool:
+        if self._count >= self.limit:
+            return False
+        self._count += 1
+        return True
 
     def has_capacity(self) -> bool:
         # Read without the lock: a stale count is only a wrong hint.
@@ -107,7 +109,7 @@ class WindowedBudget(ProbeBudget):
     """A budget over a rolling window, counted with checkpoints."""
 
     def __init__(self, limit: int, unit: BudgetUnit) -> None:
-        self._window_ms = _WINDOW_MS[unit]
+        self._window_ns = _WINDOW_NS[unit]
 
         # The smallest stride for at most MAX_SLOTS checkpoints, and the ring
         # that it needs. The live checkpoints are never more than
@@ -131,15 +133,20 @@ class WindowedBudget(ProbeBudget):
             return
 
         checkpoints = self._emitted // self._stride
-        window_ms = self._window_ms
+        window_ns = self._window_ns
         slots = self._slots
-        while self._expired < checkpoints and now - ring[(self._expired + 1) % slots] >= window_ms:
+        while self._expired < checkpoints and now - ring[(self._expired + 1) % slots] >= window_ns:
             self._expired += 1
 
-    def _acquire_locked(self, now: int) -> bool:
+    def _acquire_locked(self) -> bool:
+        # Read under the lock, so that checkpoints are recorded in order, and
+        # none with a time from before its event was admitted, which would let
+        # it leave the window too early.
+        now = _monotonic_ns()
+
         # Every admitted event has left the window if there was no hit for a
         # whole window, so start afresh rather than expiring them one by one.
-        if self._last_seen is not None and now - self._last_seen >= self._window_ms:
+        if self._last_seen is not None and now - self._last_seen >= self._window_ns:
             self._ring = None
             self._emitted = self._expired = 0
         self._last_seen = now
@@ -156,25 +163,21 @@ class WindowedBudget(ProbeBudget):
             ring[(self._emitted // self._stride) % self._slots] = now
         return True
 
-    def try_acquire(self) -> bool:
-        with self._lock:
-            # Read under the lock, so that checkpoints are recorded in order,
-            # and none with a time from before its event was admitted, which
-            # would let it leave the window too early.
-            return self._acquire_locked(_monotonic_ms())
-
     def has_capacity(self) -> bool:
-        # Read without the lock, and without expiring anything: a stale read is
-        # only a wrong hint, as try_acquire decides under the lock.
-        if self._emitted - self._stride * self._expired < self.limit:
+        # Read without the lock, and without expiring anything. A stale read may
+        # only let a firing through to try_acquire, which decides under the
+        # lock, so any change while reading lets it through.
+        ring, expired, emitted = self._ring, self._expired, self._emitted
+        if ring is None or emitted - self._stride * expired < self.limit:
             return True
 
         # The count is at least the limit, which is at least a stride, so the
-        # oldest checkpoint not known to have expired exists, unless the ring
-        # was reset meanwhile. Capacity comes back when it leaves the window.
-        if (ring := self._ring) is None:
+        # oldest checkpoint not known to have expired exists. Capacity comes
+        # back when it leaves the window.
+        oldest = ring[(expired + 1) % self._slots]
+        if self._ring is not ring or self._expired != expired or self._emitted != emitted:
             return True
-        return _monotonic_ms() - ring[(self._expired + 1) % self._slots] >= self._window_ms
+        return _monotonic_ns() - oldest >= self._window_ns
 
 
 class BudgetSpec(t.NamedTuple):

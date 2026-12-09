@@ -191,6 +191,18 @@ class Signal(abc.ABC):
             self.state = SignalState.SKIP_COND_ERROR
         else:
             self.state = state
+            # A condition error is emitted as an event of the probe, and so is
+            # charged to its budget.
+            if state is SignalState.COND_ERROR:
+                self._charge_budget()
+
+    def _charge_budget(self) -> bool:
+        """Charge the firing to its probe's event budget, and tell whether it had room."""
+        budget = get_budget(self.probe)
+        if budget is None or budget.try_acquire():
+            return True
+        self.state = SignalState.SKIP_PROBE_BUDGET
+        return False
 
     def _session_check(self) -> bool:
         # Check that we emit signals from probes with a session ID only if the
@@ -216,17 +228,17 @@ class Signal(abc.ABC):
 
         probe = self.probe
         probe_id = probe.probe_id
-        if session.get_probe_count(probe_id) >= getattr(probe, "__session_budget__", float("inf")):
-            session.count_probe(probe_id)
+        # Counted first, so that concurrent firings cannot all take the last
+        # slot of the session budget.
+        session.count_probe(probe_id)
+        if session.get_probe_count(probe_id) > getattr(probe, "__session_budget__", float("inf")):
             self.state = SignalState.SKIP_SESSION_BUDGET
             return True
 
-        budget = get_budget(probe)
-        if budget is not None and not budget.try_acquire():
-            self.state = SignalState.SKIP_PROBE_BUDGET
+        if not self._charge_budget():
+            session.uncount_probe(probe_id)
             return True
 
-        session.count_probe(probe_id)
         return False
 
     def _skipped_by(self, decision: Decision) -> bool:

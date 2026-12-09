@@ -18,8 +18,8 @@ EXCEPTIONS = {
     # log.exception calls use constant messages
     "ddtrace/contrib/internal/aws_lambda/patch.py:34",
     # log.error in _probe/registry.py ends up with a log.debug()
-    "ddtrace/debugging/_probe/registry.py:180",
-    "ddtrace/debugging/_probe/registry.py:191",
+    "ddtrace/debugging/_probe/registry.py:186",
+    "ddtrace/debugging/_probe/registry.py:197",
     # we added a constant check for the wrapping method of add_error_log
     "ddtrace/appsec/_iast/_metrics.py:73",
     # _report_converter_error wraps add_error_log; callers pass constant messages
