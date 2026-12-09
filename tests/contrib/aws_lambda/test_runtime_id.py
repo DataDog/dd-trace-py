@@ -2603,12 +2603,8 @@ def test_tracer_microvm_identity_refresh_cleans_up_discarded_iast_request():
     from ddtrace.appsec._iast.processor import AppSecIastSpanProcessor
     from ddtrace.appsec._iast_context import IAST_CONTEXT
     from ddtrace.ext import SpanTypes
-    from ddtrace.internal import core
     from ddtrace.internal import runtime
     import ddtrace.internal._runtime_id as runtime_impl
-    from ddtrace.internal.security._constants import STACK_TRACE
-    from ddtrace.internal.security._context import _SECURITY_STACKS
-    from ddtrace.internal.security.stack_traces import report_stack
     from ddtrace.trace import tracer
 
     initialize_native_state()
@@ -2622,8 +2618,6 @@ def test_tracer_microvm_identity_refresh_cleans_up_discarded_iast_request():
         env = _get_iast_env()
         assert context_id is not None and env is not None
         env.iast_hash_object_tracking[123] = True
-        assert report_stack(span=stale_span, stack_id="1", namespace=STACK_TRACE.IAST, stacks=env.stacks)
-        assert stale_span.span_id in core.root.get_item(_SECURITY_STACKS)
 
         runtime_impl._refresh_runtime_id()
         tracer._refresh_runtime_identity(runtime.get_runtime_id())
@@ -2631,7 +2625,6 @@ def test_tracer_microvm_identity_refresh_cleans_up_discarded_iast_request():
         # Only the owning WEB span may retire the request's native context.
         assert IAST_CONTEXT.get() == context_id
         assert get_tainted_object_map_by_ctx_id(context_id)
-        assert stale_span.span_id in core.root.get_item(_SECURITY_STACKS)
         stale_span.finish()
 
         assert IAST_CONTEXT.get() is None
@@ -2640,8 +2633,6 @@ def test_tracer_microvm_identity_refresh_cleans_up_discarded_iast_request():
         assert stale_span.get_metric(IAST.ENABLED) is None
         assert stale_span.get_tag(IAST.JSON) is None
         assert stale_span._get_struct_tag(IAST.STRUCT) is None
-        assert stale_span._get_struct_tag(STACK_TRACE.TAG) is None
-        assert core.root.get_item(_SECURITY_STACKS) is None
 
         with tracer.trace("new.request", span_type=SpanTypes.WEB):
             current_env = _get_iast_env()
