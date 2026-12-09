@@ -36,6 +36,7 @@ from ddtrace.internal import atexit
 from ddtrace.internal import core
 from ddtrace.internal import forksafe
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
+from ddtrace.internal.constants import BAGGAGE_TAG_PREFIX
 from ddtrace.internal.constants import MAX_UINT_64BITS
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import generate_128bit_trace_id
@@ -257,6 +258,28 @@ _F = TypeVar("_F", bound=Callable[..., None])
 # Product start and the Remote Config handler can both call LLMObs.enable() at boot, on different threads.
 # Without this lock both pass the enabled check, and the second instance registers a second set of span hooks.
 _LIFECYCLE_LOCK = forksafe.RLock()
+
+_EXPERIMENT_BAGGAGE_KEY_TO_TAG = {
+    EXPERIMENT_ID_KEY: "experiment_id",
+    EXPERIMENT_RUN_ID_KEY: "run_id",
+    EXPERIMENT_RUN_ITERATION_KEY: "run_iteration",
+    EXPERIMENT_DATASET_NAME_KEY: "dataset_name",
+    EXPERIMENT_DATASET_ID_KEY: "dataset_id",
+    EXPERIMENT_PROJECT_ID_KEY: "project_id",
+    EXPERIMENT_PROJECT_NAME_KEY: "project_name",
+    EXPERIMENT_NAME_KEY: "experiment_name",
+}
+
+# Exclude LLMObs's own baggage keys so DD_TRACE_BAGGAGE_TAG_KEYS="*" does not echo them back as tags.
+_INTERNAL_LLMOBS_BAGGAGE_TAG_KEYS = frozenset(
+    BAGGAGE_TAG_PREFIX + key
+    for key in (
+        BAGGAGE_LLMOBS_TRACE_ID_KEY,
+        *PROPAGATED_KEY_TO_BAGGAGE_KEY.values(),
+        ANNOTATIONS_CONTEXT_ID,
+        *_EXPERIMENT_BAGGAGE_KEY_TO_TAG,
+    )
+)
 
 
 def _serialized(func: _F) -> _F:
@@ -2876,19 +2899,18 @@ class LLMObs(Service):
             initial_tags[git.COMMIT_SHA] = self._git_commit_sha
         if session_id:
             initial_tags["session_id"] = session_id
-        for baggage_key, tag_key in (
-            (EXPERIMENT_ID_KEY, "experiment_id"),
-            (EXPERIMENT_RUN_ID_KEY, "run_id"),
-            (EXPERIMENT_RUN_ITERATION_KEY, "run_iteration"),
-            (EXPERIMENT_DATASET_NAME_KEY, "dataset_name"),
-            (EXPERIMENT_DATASET_ID_KEY, "dataset_id"),
-            (EXPERIMENT_PROJECT_ID_KEY, "project_id"),
-            (EXPERIMENT_PROJECT_NAME_KEY, "project_name"),
-            (EXPERIMENT_NAME_KEY, "experiment_name"),
-        ):
+        for baggage_key, tag_key in _EXPERIMENT_BAGGAGE_KEY_TO_TAG.items():
             val = span.context.get_baggage_item(baggage_key)
             if val:
                 initial_tags[tag_key] = str(val)
+        for meta_key, meta_val in list(span.context._meta.items()):
+            if (
+                isinstance(meta_key, str)
+                and meta_key.startswith(BAGGAGE_TAG_PREFIX)
+                and meta_key not in _INTERNAL_LLMOBS_BAGGAGE_TAG_KEYS
+                and meta_val
+            ):
+                initial_tags[meta_key] = str(meta_val)
 
         # child spans created under an `LLMObs._experiment` need to set experiment scope at activation time.
         dd_scope = "experiments" if span.context.get_baggage_item(EXPERIMENT_ID_KEY) else None
