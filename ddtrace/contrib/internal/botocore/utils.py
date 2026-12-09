@@ -193,6 +193,15 @@ _JSON_WHITESPACE = " \t\r\n"
 
 def _splice_datadog_into_json_object(raw_json: str, parsed_obj: dict[str, Any], carrier_json: str) -> Optional[str]:
     """Insert or overwrite top-level "datadog" in a validated JSON object without reserializing customer values."""
+    # Injecting the top-level datadog attribute into PutEvents Detail or JSON PutRawEvents Data
+    # mutates the event payload with per-event trace context and timestamps. On AWS EventBridgeV2
+    # buses configured with DeduplicationType=CONTENT_BASED, this changes the content hash so
+    # duplicate events are delivered instead of deduplicated, and it can also affect strict
+    # downstream payload schema validation. Users hitting unexpected duplicate EventBridgeV2
+    # deliveries or schema rejections can disable payload injection by setting
+    # DD_TRACE_EVENTBRIDGEV2_INJECT_DATADOG_ATTRIBUTE_ENABLED=false, which turns off V2
+    # trace-context injection while keeping EventBridgeV2 client spans, DSM checkpoints, and
+    # distributed tracing on other AWS services enabled.
     encoded_carrier = json.dumps(carrier_json)
     stripped = raw_json.rstrip(_JSON_WHITESPACE)
     if not stripped.endswith("}"):
