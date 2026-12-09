@@ -1162,6 +1162,133 @@ def test_set_meta_struct_rejects_non_bytes(key, value):
 
 
 # =============================================================================
+# ctx-item store API tests
+# =============================================================================
+
+
+@pytest.mark.parametrize("factory", [lambda: SpanData(name="test"), lambda: _make_span("test")])
+def test_ctx_item_basic_operations(factory):
+    from types import MappingProxyType
+
+    span = factory()
+    assert span._get_ctx_item("missing") is None
+    # Empty _set_ctx_items on a fresh span is a no-op.
+    span._set_ctx_items({})
+    assert span._get_ctx_item("missing") is None
+
+    span._set_ctx_item("k1", {"nested": [1, 2]})
+    assert span._get_ctx_item("k1") == {"nested": [1, 2]}
+    assert span._get_ctx_item("missing") is None
+
+    # Overwriting with None returns None without raising.
+    span._set_ctx_item("k1", None)
+    assert span._get_ctx_item("k1") is None
+
+    span._set_ctx_items({"a": 1, "b": "two"})
+    span._set_ctx_items(MappingProxyType({"c": 3}))
+    assert span._get_ctx_item("a") == 1
+    assert span._get_ctx_item("b") == "two"
+    assert span._get_ctx_item("c") == 3
+
+    # Ctx items are in-memory only and do not appear in attributes or meta_struct.
+    assert span._get_attributes() == {}
+    assert not span._has_meta_structs()
+
+    # Non-empty _set_ctx_items lazily initializes ctx_store on a fresh span.
+    fresh = factory()
+    fresh._set_ctx_items({"x": 10, "y": 20})
+    assert fresh._get_ctx_item("x") == 10
+    assert fresh._get_ctx_item("y") == 20
+
+
+def _make_span(name: str):
+    from ddtrace._trace.span import Span
+
+    return Span(name)
+
+
+def test_ctx_item_reentrant_access_does_not_fail_borrow():
+    """Replacing a ctx item or hashing a key that mutates the span must not raise Already borrowed."""
+    span = SpanData(name="reentrant")
+    observed = []
+
+    class ReentrantValue:
+        def __init__(self, marker: str):
+            self.marker = marker
+
+        def __del__(self):
+            observed.append(span._get_ctx_item("other"))
+            span._set_ctx_item(self.marker, True)
+
+    class ReentrantKey(str):
+        def __hash__(self):
+            observed.append(span._get_ctx_item("other"))
+            span._set_ctx_item("from_hash", True)
+            return super().__hash__()
+
+    span._set_ctx_item("other", "ok")
+    span._set_ctx_item("k", ReentrantValue("from_del"))
+    span._set_ctx_item("k", ReentrantValue("from_del_items"))
+    assert span._get_ctx_item("from_del") is True
+
+    span._set_ctx_items({"k": "replacement"})
+    assert span._get_ctx_item("from_del_items") is True
+
+    rk = ReentrantKey("k")
+    assert span._get_ctx_item(rk) == "replacement"
+    assert span._get_ctx_item("from_hash") is True
+    assert "ok" in observed
+
+
+def test_ctx_item_first_write_gc_callback_reentrancy():
+    """A GC callback firing during lazy ctx_store allocation must not hit a held SpanData borrow."""
+    import gc
+
+    spans = [SpanData(name=f"gc-reentrant-{i}") for i in range(128)]
+    active_span = None
+    gc_fired = False
+    errors: list[BaseException] = []
+
+    def on_gc(phase, _info):
+        nonlocal gc_fired
+        if phase == "start" and active_span is not None:
+            gc_fired = True
+            try:
+                active_span._get_ctx_item("k")
+                active_span._set_ctx_item("from_gc", True)
+            except BaseException as exc:
+                errors.append(exc)
+
+    old_threshold = gc.get_threshold()
+    gc_was_enabled = gc.isenabled()
+    # Drain CPython's dict freelist right before the loop so PyDict_New inside _set_ctx_item
+    # allocates via _PyObject_GC_New and triggers cyclic GC synchronously.
+    _freelist_drain = [{} for _ in range(128)]
+    gc.callbacks.append(on_gc)
+    try:
+        gc.enable()
+        gc.set_threshold(1, 1, 1)
+        for i in range(len(spans)):
+            span = spans[i]
+            active_span = span
+            try:
+                span._set_ctx_item("k", i)
+            finally:
+                active_span = None
+            assert span._get_ctx_item("k") == i
+    finally:
+        gc.callbacks.remove(on_gc)
+        gc.set_threshold(*old_threshold)
+        if not gc_was_enabled:
+            gc.disable()
+        del _freelist_drain
+
+    assert not errors, errors
+    assert gc_fired
+    assert any(s._get_ctx_item("from_gc") is True for s in spans)
+
+
+# =============================================================================
 # Cyclic GC support
 # =============================================================================
 #
@@ -1416,6 +1543,62 @@ def test_tracer_trace_meta_struct_cycle_is_collectable():
         # span; clear it so the only remaining strong references are the
         # cycles we deliberately built.
         tracer.context_provider.activate(None)
+        alive = sum(1 for r in refs if r() is not None)
+        assert alive == N, f"expected {N} live spans before gc, got {alive}"
+        gc.collect()
+        gc.collect()
+        alive = sum(1 for r in refs if r() is not None)
+        assert alive == 0, f"{alive}/{N} cyclic spans uncollectable after gc.collect"
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+
+def test_ctx_store_cycle_is_collectable():
+    """Cycles formed via _set_ctx_item must be reclaimed by gc.collect()."""
+    import gc
+
+    gc.collect()
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        before = _count_objects_of_type("SpanData")
+        for _ in range(200):
+            span = SpanData(name="cycle.via.ctx_store")
+            cycle_list = []
+            span._set_ctx_item("self_ref", cycle_list)
+            cycle_list.append(span)
+            del span
+            del cycle_list
+        assert _count_objects_of_type("SpanData") - before >= 200
+        freed = gc.collect()
+        assert freed > 0, "gc.collect freed nothing — SpanData ctx_store is not visited"
+        assert _count_objects_of_type("SpanData") - before == 0
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+
+def test_full_span_ctx_store_cycle_is_collectable():
+    """Cycles formed via Span._set_ctx_item must be reclaimed by gc.collect()."""
+    import gc
+    import weakref
+
+    from ddtrace._trace.span import Span
+
+    refs: list[weakref.ReferenceType] = []
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        N = 200
+        for _ in range(N):
+            span = Span(name="cycle.full.span.ctx_store")
+            cycle_list = []
+            span._set_ctx_item("self_ref", cycle_list)
+            cycle_list.append(span)
+            refs.append(weakref.ref(span))
+            del span
+            del cycle_list
         alive = sum(1 for r in refs if r() is not None)
         assert alive == N, f"expected {N} live spans before gc, got {alive}"
         gc.collect()
