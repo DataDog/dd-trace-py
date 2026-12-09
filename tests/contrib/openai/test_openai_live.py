@@ -380,3 +380,19 @@ def test_live_straddling_transcript_prefers_largest_role_overlap_then_latest_tur
     first, second = state.advance(300, close=True)
     assert first.text["user"] == []
     assert second.text["user"] == ["Boundary"]
+
+
+@pytest.mark.parametrize("advance_during_pause", [False, True])
+@pytest.mark.parametrize("resumed_ms,continuation", [(1699, 1), (1700, None), (10000, None)])
+def test_live_duration_continuation_expires_with_audio_inactivity(advance_during_pause, resumed_ms, continuation):
+    state = LiveSegmenter(max_turn_ms=500)
+    state.audio("assistant", audio(500), 0)
+    assert state.advance(500) == []
+    if advance_during_pause:
+        for position in range(500, resumed_ms, 100):
+            state.audio("user", audio(100, 0), position)
+            state.advance(position)
+    state.audio("user", audio(), resumed_ms)
+    assert state.current is not None
+    assert state.current.continuation_of == continuation
+    assert state.current.start_ms == resumed_ms

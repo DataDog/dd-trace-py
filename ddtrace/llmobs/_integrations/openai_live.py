@@ -273,6 +273,7 @@ class LiveSegmenter:
         self._unassigned: list[tuple[str, str, int, int]] = []
         self._emitted_end_ms = -1
         self._continuation_of: Optional[int] = None
+        self._continuation_end_ms = 0
 
     def audio(self, role: str, encoded: str, start_ms: int) -> None:
         if self.closed:
@@ -287,6 +288,7 @@ class LiveSegmenter:
             raise ValueError("Audio frames must contain whole milliseconds of mono PCM16")
         samples = struct.unpack("<%dh" % (len(pcm) // 2), pcm)
         active = math.sqrt(sum(sample * sample for sample in samples) / len(samples)) >= self.rms_threshold
+        self._expire_continuation(start_ms)
         if self.current is not None and start_ms >= self.current.end_ms + self.quiet_ms:
             self.pending.append(self.current)
             self.current = None
@@ -372,9 +374,14 @@ class LiveSegmenter:
                 turn.text[role].append(text)
         self._unassigned = remaining
 
+    def _expire_continuation(self, position_ms: int) -> None:
+        if self._continuation_of is not None and position_ms >= self._continuation_end_ms + self.quiet_ms:
+            self._continuation_of = None
+
     def advance(self, now_ms: int, close: bool = False) -> list[LiveTurn]:
         if self.closed:
             return []
+        self._expire_continuation(now_ms)
         if self.current is not None:
             turn = self.current
             quiet = now_ms >= turn.end_ms + self.quiet_ms
@@ -387,6 +394,7 @@ class LiveSegmenter:
                 self.pending.append(turn)
                 self.current = None
                 self._continuation_of = turn.index if maximum and not quiet and not close else None
+                self._continuation_end_ms = turn.end_ms
         ready = [turn for turn in self.pending if close or now_ms >= turn.end_ms + self.quiet_ms + self.grace_ms]
         # Backpressure is bounded independently of silence and transcript arrival.
         if len(self.pending) > 8:
@@ -623,7 +631,7 @@ class OpenAILiveObserver:
                 log.debug("Error emitting Live audio turn", exc_info=True)
 
     def _emit(self, turn: LiveTurn, observation: dict[str, Any]) -> None:
-        if getpid() != self._pid:
+        if getpid() != self._pid or not self._integration.llmobs_enabled:
             return
         session_id = observation.pop("session_id")
         model = observation.pop("model")

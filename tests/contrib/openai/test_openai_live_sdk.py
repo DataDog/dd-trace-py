@@ -762,3 +762,36 @@ def test_live_input_send_stall_is_recorded_as_a_pause(monkeypatch):
     turn = emitted[0][0]
     assert (turn.start_ms, turn.end_ms) == (0, 1580)
     assert turn_pcm(turn, "user") == frame * 50 + bytes(280 * 48) + frame * 15
+
+
+@pytest.mark.parametrize("finalization", ["traffic", "close", "gc"])
+def test_live_disabled_mid_session_does_not_create_apm_payload_spans(
+    openai, openai_llmobs, test_spans, sdk_live, monkeypatch, finalization
+):
+    clock = [0]
+    monkeypatch.setattr(
+        openai_live,
+        "time",
+        SimpleNamespace(time_ns=lambda: 1_000_000_000, monotonic=lambda: Fraction(clock[0], 1000)),
+    )
+    socket = Socket(events())
+    mock_sync_connect(monkeypatch, lambda *args, **kwargs: socket)
+    connection = openai.OpenAI().live.connect().enter()
+    connection.recv()
+    connection.session.input_audio.append(audio=b64())
+    for _ in range(3):
+        connection.recv()
+    writer = openai_llmobs._instance._llmobs_span_writer
+    openai_llmobs.disable()
+    writer.enqueue.reset_mock()
+    clock[0] = 5000
+    if finalization == "traffic":
+        connection.recv()
+        connection.close()
+    elif finalization == "close":
+        connection.close()
+    else:
+        del connection
+        gc.collect()
+    assert spans(test_spans) == []
+    writer.enqueue.assert_not_called()
