@@ -60,7 +60,9 @@ def _build_step_span(
     # The tracer registers itself in the core registry, so LLMObs doesn't depend on the tracing package.
     tracer = core.root.get_item("tracer")
     # activate=False so the post-stream reconstructed spans don't pollute the active context.
-    span = tracer.start_span(span_name, child_of=cast(Any, parent), span_type=SpanTypes.LLM, activate=False)
+    span: _LLMObsSpan = tracer.start_span(
+        span_name, child_of=cast(Any, parent), span_type=SpanTypes.LLM, activate=False
+    )
     span._set_attribute(LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY, 1)
     span.start_ns = int(start_ns if start_ns is not None else root_span.start_ns)
 

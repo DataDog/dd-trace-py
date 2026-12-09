@@ -75,7 +75,7 @@ class BaseLLMIntegration:
         tracer = core.root.get_item("tracer")
         parent_context = kwargs.get("parent_context") or tracer.context_provider.active()
 
-        span = tracer.start_span(
+        span: _LLMObsSpan = tracer.start_span(
             span_name,
             child_of=parent_context,
             resource=operation_id,
