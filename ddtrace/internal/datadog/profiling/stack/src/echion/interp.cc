@@ -50,7 +50,8 @@ for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterIn
         // Only the main interpreter, always last, really has id 0; any other node with id 0 is still being
         // initialised. Skip it without changing prev_id so the older interpreters after it are still sampled.
         if (interpreter_info.id == 0 && interpreter_info.next != nullptr) {
-            Datadog::ProfilerStats::add_lock_free(Datadog::ProfilerStats::Counter::interpreter_walk_uninitialised_count);
+            Datadog::ProfilerStats::add_lock_free(
+              Datadog::ProfilerStats::Counter::interpreter_walk_uninitialised_count);
             all_interpreter_data_captured = false;
             interp_addr = reinterpret_cast<char*>(interpreter_info.next);
             continue;
