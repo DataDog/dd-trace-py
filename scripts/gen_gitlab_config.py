@@ -371,7 +371,7 @@ def _apply_pr_paths(
             selected.add(suite)
             continue
         lock_paths = {env.lockfile.as_posix() for env in get_test_environments(nightly=False).get(suite, ())}
-        if pr_matches_patterns(set(pr_paths) | lock_paths):
+        if pr_matches_patterns(set(pr_paths) | lock_paths, merge_queue_suite=suite):
             selected.add(suite)
         else:
             selected.discard(suite)
@@ -708,6 +708,11 @@ def gen_pre_checks() -> None:
         name="Check ddtrace error logs",
         command="scripts/lint error-log-check",
         paths={"ddtrace/*", "scripts/check_constant_log_message.py", "scripts/lint"},
+    )
+    check(
+        name="Check regex linearity",
+        command="scripts/lint regex-linearity",
+        paths={"ddtrace/*", "scripts/check_regex_linearity.py", "scripts/lint"},
     )
     check(
         name="Check profiling native coverage",
