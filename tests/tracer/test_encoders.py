@@ -32,6 +32,7 @@ from ddtrace.internal.encoding import JSONEncoderV2
 from ddtrace.internal.encoding import MsgpackEncoderV04
 from ddtrace.internal.encoding import MsgpackEncoderV05
 from ddtrace.internal.encoding import _EncoderBase
+from ddtrace.internal.native._native import SpanData
 from ddtrace.trace import Context
 from ddtrace.trace import Span
 
@@ -376,6 +377,21 @@ def test_encode_meta_struct_drops_a_tag_whose_key_is_not_valid_utf8(monkeypatch)
     [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
     assert wire_span["meta_struct"].keys() == {"good"}
     assert wire_span["meta"]["kept"] == "yes"
+
+
+def test_encode_meta_struct_of_a_bare_native_span():
+    # The tracer creates Span objects, but the encoder also takes the native SpanData it extends.
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    plain = SpanData(name="plain", trace_id=1, span_id=1)
+    tagged = SpanData(name="tagged", trace_id=1, span_id=2)
+    tagged._set_encoded_struct_tag("k", msgpack.packb({"v": 1}))
+
+    encoder.put([plain, tagged])
+    [(payload, _)] = encoder.encode()
+
+    [[wire_plain, wire_tagged]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert "meta_struct" not in wire_plain
+    assert msgpack.unpackb(wire_tagged["meta_struct"]["k"], raw=False) == {"v": 1}
 
 
 def decode(obj, reconstruct=True):

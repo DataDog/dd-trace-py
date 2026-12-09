@@ -1117,6 +1117,12 @@ impl SpanData {
     /// the Python `Span` overrides it.
     fn _encode_struct_tags(&self) {}
 
+    /// Return the struct tags the Python encoders write. A native span holds only encoded tags; the
+    /// Python `Span` overrides it to add the encoding of its live dicts.
+    fn _packed_struct_tags<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        self._get_encoded_struct_tags(py)
+    }
+
     fn _has_encoded_struct_tags(&self) -> bool {
         !self.meta_struct.is_empty()
     }
