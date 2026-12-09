@@ -339,3 +339,8 @@ emitting turns. Keep audio retention limits separate from timing validity.
 
 See [Nova Sonic](nova-sonic.md) for its turn boundaries, context propagation,
 audio budgets, interruption handling, tool metadata, and cumulative usage rules.
+
+
+Use `get_llmobs_context()` and `activate_llmobs_context(value)` for product activation.
+Use Core storage functions for silent token scopes; see
+[tracing context storage](../../../../docs/contributing-architecture.rst#tracing-context-storage).

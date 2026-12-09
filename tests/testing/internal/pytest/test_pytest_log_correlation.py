@@ -361,7 +361,7 @@ class TestAgentlessLogSubmission:
     ) -> None:
         """DD_LOGS_INJECTION=true must not install LogsHandler when _DD_CIVISIBILITY_USE_CI_CONTEXT_PROVIDER=1.
 
-        That flag enables a separate CIVisibilityTracer with its own CIContextProvider for test spans,
+        That flag enables a separate CIVisibilityTracer with its own execution key for test spans,
         independent from the global ddtrace.tracer. The ddtrace logging patch reads from the global
         tracer, so it sees no active test span and would produce zero trace/span IDs.
         """

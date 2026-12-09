@@ -22,6 +22,7 @@ from ddtrace import config
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import git as _git
 from ddtrace.ext.ci import _filter_sensitive_info
+from ddtrace.internal import core
 from ddtrace.internal import gitmetadata
 from ddtrace.internal._tagset import TagsetEncodeError
 from ddtrace.internal._tagset import encode_tagset_values
@@ -83,6 +84,23 @@ if TYPE_CHECKING:
 
 
 log = get_logger(__name__)
+
+_CONTEXT_ACTIVATE_EVENT = "ddtrace.context_provider.activate"
+
+
+def activate_llmobs_context(value: Optional[Union[SpanData, Context]]) -> None:
+    core.set_current_value(core.Product.LLMOBS, value)
+    if core.has_listeners(_CONTEXT_ACTIVATE_EVENT):
+        core.dispatch(_CONTEXT_ACTIVATE_EVENT, (core.Product.LLMOBS, value))
+
+
+def get_llmobs_context() -> Optional[Union[SpanData, Context]]:
+    current = core.get_current_value(core.Product.LLMOBS)
+    active: Optional[Union[SpanData, Context]] = SpanData._resolve_active_context(current, SpanTypes.LLM)
+    if active is not current:
+        activate_llmobs_context(active)
+    return active
+
 
 _T = TypeVar("_T")
 
@@ -461,7 +479,7 @@ def _resolve_parent_agent(
 ) -> tuple[Optional[str], Optional[str], Optional[str]]:
     """Resolve (parent_agent_name, parent_agent_span_id, parent_agent_version) from the active LLMObs parent.
 
-    active is the result of _llmobs_context_provider.active():
+    active is the current LLMObs span or distributed context:
       - a Span whose kind is "agent": the parent IS the agent, so attribute to it.
       - any other Span: it already resolved its own attribution when it activated, so
         inherit its stored PARENT_AGENT_* values (one level of lookup, no walk).
