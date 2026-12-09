@@ -9,6 +9,8 @@
 
 #include <echion/vm.h>
 
+#include "dd_wrapper/include/profiler_stats.hpp"
+
 // Returns true when _DD_PROFILING_STACK_FAST_COPY is set to a falsy value.
 // Called only during static init (constructor time), so getenv is safe here.
 static bool
@@ -223,7 +225,7 @@ copy_memory(proc_ref_t proc_ref, const void* addr, ssize_t len, void* buf)
                                  reinterpret_cast<mach_vm_size_t*>(&result));
 
     if (kr != KERN_SUCCESS) {
-        g_copy_memory_error_count.fetch_add(1, std::memory_order_relaxed);
+        Datadog::ProfilerStats::record<Datadog::ProfilerStats::Counter::copy_memory_error_count>();
         return -1;
     }
 
@@ -231,7 +233,7 @@ copy_memory(proc_ref_t proc_ref, const void* addr, ssize_t len, void* buf)
 
     int ret = len != result;
     if (ret) {
-        g_copy_memory_error_count.fetch_add(1, std::memory_order_relaxed);
+        Datadog::ProfilerStats::record<Datadog::ProfilerStats::Counter::copy_memory_error_count>();
     }
     return ret;
 }
