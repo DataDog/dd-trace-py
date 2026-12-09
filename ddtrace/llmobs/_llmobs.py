@@ -980,8 +980,9 @@ class LLMObs(Service):
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
         # Read at finish: set_user writes usr.id on the local root, often after this span started. Integrations that
         # know the user of one span, such as MCP server tool calls, set it on that span.
-        user_id = span.get_tag(user.ID) or (span._local_root or span).get_tag(user.ID)
-        if user_id:
+        user_attribute = span._get_attribute(user.ID) or (span._local_root or span)._get_attribute(user.ID)
+        if user_attribute:
+            user_id = str(user_attribute)
             llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
             # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
             llmobs_data.setdefault(LLMOBS_STRUCT.TAGS, {}).setdefault(SUBJECT_IDENTIFIER_TAG, user_id)

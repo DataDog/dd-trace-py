@@ -207,3 +207,90 @@ def test_capture_user_disabled(mcp_llmobs, test_spans):
         _call_tool_in_memory()
 
     assert "usr.id" not in _server_span_tags(test_spans)
+
+
+def _free_port():
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+@pytest.mark.parametrize("stateless", [True, False])
+def test_sdk_auth_user_over_http(mcp_llmobs, test_spans, stateless):
+    import threading
+    import time
+
+    from mcp.client.session import ClientSession
+    from mcp.server.auth.provider import AccessToken
+    from mcp.server.auth.settings import AuthSettings
+    from pydantic import AnyHttpUrl
+    import uvicorn
+
+    if "subject" not in AccessToken.model_fields:
+        pytest.skip("mcp<1.28 tokens have no subject")
+    users = {"tok-alice": "alice-sub", "tok-bob": "bob-sub"}
+    port = _free_port()
+
+    class Verifier:
+        async def verify_token(self, token):
+            if token in users:
+                return AccessToken(token=token, client_id="test-client", scopes=["read"], subject=users[token])
+            return None
+
+    auth = AuthSettings(
+        issuer_url=AnyHttpUrl("https://auth.example.com"),
+        resource_server_url=AnyHttpUrl(f"http://127.0.0.1:{port}"),
+        required_scopes=["read"],
+    )
+    if MCP_V2:
+        from mcp.server.mcpserver import MCPServer
+
+        server = MCPServer(name="TestServer", token_verifier=Verifier(), auth=auth)
+        app = server.streamable_http_app(stateless_http=stateless)
+    else:
+        from mcp.server.fastmcp import FastMCP
+
+        server = FastMCP(name="TestServer", token_verifier=Verifier(), auth=auth, stateless_http=stateless)
+        app = server.streamable_http_app()
+
+    @server.tool()
+    def calculator(a: int, b: int) -> int:
+        return a + b
+
+    uvicorn_server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=uvicorn_server.run, daemon=True)
+    thread.start()
+    while not uvicorn_server.started:
+        time.sleep(0.01)
+
+    async def call(token):
+        url = f"http://127.0.0.1:{port}/mcp"
+        headers = {"Authorization": f"Bearer {token}"}
+        if MCP_V2:
+            import httpx2
+            from mcp.client.streamable_http import streamable_http_client
+
+            transport = streamable_http_client(url, http_client=httpx2.AsyncClient(headers=headers))
+        else:
+            from mcp.client.streamable_http import streamablehttp_client
+
+            transport = streamablehttp_client(url, headers=headers)
+        async with transport as streams:
+            async with ClientSession(streams[0], streams[1]) as session:
+                await session.initialize()
+                await session.call_tool("calculator", {"a": 1, "b": 2})
+
+    async def run():
+        await asyncio.gather(call("tok-alice"), call("tok-bob"))
+
+    try:
+        asyncio.run(run())
+    finally:
+        uvicorn_server.should_exit = True
+        thread.join(timeout=5)
+
+    spans = [span for trace in test_spans.pop_traces() for span in trace if span.resource == "server_tool_call"]
+    assert sorted(span.get_tag("usr.id") for span in spans) == sorted(hash_user_value(user) for user in users.values())
+    assert {get_llmobs_tags(span)["mcp_auth"] for span in spans} == {"sdk"}
