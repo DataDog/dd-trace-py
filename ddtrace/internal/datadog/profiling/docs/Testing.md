@@ -178,7 +178,7 @@ Datadog maintainers also run internal benchmark suites.
 
 CI job: `microbenchmarks`, for the scenarios that `scripts/run-benchmarks --list` reports for the change.
 The `check-slo-breaches` gate blocks merges on the thresholds in [.gitlab/benchmarks/slos/profiling-python.yml](../../../../../.gitlab/benchmarks/slos/profiling-python.yml).
-The `macrobenchmarks` job has profiling-enabled configs. It runs on nightly pipelines and release branches, and manually otherwise.
+The Speedlab `speedlab-python-flask-realworld-matrix-*` jobs have profiling-enabled conditions. They run on the pinned-dependencies `main` nightly and release branches, and manually otherwise.
 
 
 CI jobs
@@ -196,4 +196,4 @@ CI jobs
 | End-to-end correctness | GitHub `Profiling correctness`, GitLab `prof-correctness` | Profiler path changes | No |
 | GPU | GitHub `Pytorch Unit Tests (with GPU)` | Profiler path changes | No |
 | Microbenchmarks | GitLab `microbenchmarks`, `check-slo-breaches` | Matching path changes | Yes, on SLO breach |
-| Macrobenchmarks | GitLab `macrobenchmarks` | Nightly, release branches, manual | No, on pull requests |
+| Macrobenchmarks | GitLab `speedlab-python-flask-realworld-matrix-*` | `main` nightly, release branches, manual | No |
