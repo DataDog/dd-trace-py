@@ -1896,9 +1896,11 @@ class NativeTraceBuffer(TraceWriter, AgentWriterInterface):
         dd_origin = ctx.dd_origin if ctx is not None else None
         # The Rust encoder reads struct tags only from the native span, so store their encoding now.
         # Encoding here rather than upstream covers every caller of write(), the aggregator and the
-        # paths that write spans themselves.
+        # paths that write spans themselves. A trace processor can leave an entry that is not a span;
+        # skip it here so that the buffer drops only that entry and still sends the rest.
         for span in spans:
-            span._encode_struct_tags()
+            if isinstance(span, SpanData):
+                span._encode_struct_tags()
         buffer = self._buffer
         reason = buffer.write(spans, dd_origin)
         if reason is not None and reason.startswith("AlreadyClosed"):

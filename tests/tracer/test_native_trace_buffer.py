@@ -1990,6 +1990,22 @@ def test_meta_struct_drops_a_tag_whose_key_is_not_valid_utf8(monkeypatch):
     assert wire_span["meta"]["kept"] == "yes"
 
 
+def test_write_sends_the_spans_around_an_entry_that_is_not_a_span():
+    # A trace processor can leave a stray entry in the trace. The buffer drops only that entry, so
+    # encoding the struct tags before the buffer must not fail on it either.
+    span = _struct_tag_span()
+    trace: list = [span, object()]
+
+    with capture_server() as handler:
+        with buffer_writer(handler.port, api_version="v0.4") as writer:
+            writer.write(trace)
+            writer.flush_queue()
+            body = _wait_for_payload(handler)
+
+    [[wire_span]] = msgpack.unpackb(body, raw=False, strict_map_key=False)
+    assert wire_span["meta_struct"] == _STRUCT_TAGS_WIRE
+
+
 def test_a_buffer_writer_stopped_before_building_its_buffer_never_builds_it():
     """A writer built in a child fork hook defers its buffer, which must not be built once the writer stops."""
     with mock.patch("ddtrace.internal.forksafe.in_child_hook", return_value=True):
