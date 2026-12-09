@@ -11,7 +11,7 @@ import pytest
     err=None,
 )
 def test_copy_memory_error_count_present() -> None:
-    """copy_memory_error_count and intern_failed_count are always emitted (even when 0)."""
+    """Copy-memory, intern-failure and interpreter walk counts are always emitted (even when 0)."""
     import json
     import os
     import time
@@ -36,6 +36,10 @@ def test_copy_memory_error_count_present() -> None:
         assert metadata["copy_memory_error_count"] >= 0, f"copy_memory_error_count must be non-negative: {metadata}"
         assert "intern_failed_count" in metadata, f"Missing intern_failed_count in {f}: {metadata}"
         assert metadata["intern_failed_count"] >= 0, f"intern_failed_count must be non-negative: {metadata}"
+        # A single interpreter that is never being created or torn down is walked cleanly every cycle.
+        assert metadata["interpreter_walk_cycle_count"] == 0, metadata
+        assert metadata["interpreter_walk_uninitialised_count"] == 0, metadata
+        assert metadata["interpreter_walk_limit_count"] == 0, metadata
         assert "fast_copy_memory_user_disabled" in metadata, (
             f"Missing fast_copy_memory_user_disabled in {f}: {metadata}"
         )
