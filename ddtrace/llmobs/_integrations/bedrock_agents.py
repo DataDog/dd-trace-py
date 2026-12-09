@@ -9,6 +9,7 @@ from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.contrib.internal.botocore.services._bedrock_models import parse_model_id
 from ddtrace.ext import SpanTypes
+from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils.formats import format_trace_id
 from ddtrace.llmobs._constants import LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY
@@ -25,7 +26,6 @@ from ddtrace.llmobs._utils import get_llmobs_session_id
 from ddtrace.llmobs._utils import get_llmobs_trace_id
 from ddtrace.llmobs._utils import safe_json
 from ddtrace.llmobs.types import Message
-from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
@@ -57,6 +57,8 @@ def _build_step_span(
     input_val: Optional[Any] = None,
     output_val: Optional[Any] = None,
 ) -> _LLMObsSpan:
+    # The tracer registers itself in the core registry, so LLMObs doesn't depend on the tracing package.
+    tracer = core.root.get_item("tracer")
     # activate=False so the post-stream reconstructed spans don't pollute the active context.
     span = tracer.start_span(span_name, child_of=cast(Any, parent), span_type=SpanTypes.LLM, activate=False)
     span._set_attribute(LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY, 1)

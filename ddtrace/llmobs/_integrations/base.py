@@ -5,6 +5,7 @@ from typing import Optional  # noqa:F401
 from ddtrace import config
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.ext import SpanTypes
+from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils.service import int_service
@@ -36,7 +37,6 @@ from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import get_llmobs_span_kind
 from ddtrace.llmobs._utils import get_tracked_prompt
 from ddtrace.llmobs._utils import set_gen_ai_apm_tags
-from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
@@ -71,6 +71,8 @@ class BaseLLMIntegration:
         """
         span_name = kwargs.get("span_name", None) or f"{self._integration_name}.request"
         span_type = SpanTypes.LLM if (submit_to_llmobs and self.llmobs_enabled) else None
+        # The tracer registers itself in the core registry, so LLMObs doesn't depend on the tracing package.
+        tracer = core.root.get_item("tracer")
         parent_context = kwargs.get("parent_context") or tracer.context_provider.active()
 
         span = tracer.start_span(
