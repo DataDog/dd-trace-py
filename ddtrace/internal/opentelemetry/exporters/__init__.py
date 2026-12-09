@@ -3,6 +3,7 @@ from __future__ import annotations
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version
+import os
 from typing import Any
 from urllib.parse import urlparse
 from urllib.request import getproxies
@@ -104,7 +105,12 @@ def _discover_exporter(signal: str, transport: str, use_builtin: bool) -> Any:
 
 def _custom_transport_configured(protocol: str, signal: str) -> bool:
     prefix = f"OTEL_PYTHON_EXPORTER_OTLP_{protocol.upper()}"
-    return bool(env.get(f"{prefix}_{signal.upper()}_CREDENTIAL_PROVIDER") or env.get(f"{prefix}_CREDENTIAL_PROVIDER"))
+    # Upstream credential-provider hooks are outside ddtrace's configuration registry.
+    provider_env = os.environ  # ast-grep-ignore: os-environ-fix-access
+    return bool(
+        provider_env.get(f"{prefix}_{signal.upper()}_CREDENTIAL_PROVIDER")
+        or provider_env.get(f"{prefix}_CREDENTIAL_PROVIDER")
+    )
 
 
 def _grpc_compression_configured(signal: str, compression: Any = None) -> bool:

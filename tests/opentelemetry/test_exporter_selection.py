@@ -67,6 +67,13 @@ def test_optional_upstream_fallback(monkeypatch, selection, reason):
         monkeypatch.setattr(exporters, "getproxies", lambda: {"https": "http://proxy.example:8080"})
         monkeypatch.setattr(exporters, "proxy_bypass", lambda _: False)
     elif reason == "provider":
+        read_setting = exporters.env.get
+
+        def registered_setting(name, *args, **kwargs):
+            assert not name.endswith("_CREDENTIAL_PROVIDER")
+            return read_setting(name, *args, **kwargs)
+
+        monkeypatch.setattr(exporters.env, "get", registered_setting)
         monkeypatch.setenv(
             f"OTEL_PYTHON_EXPORTER_OTLP_{transport.upper()}_{signal.upper()}_CREDENTIAL_PROVIDER", "custom"
         )
