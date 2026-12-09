@@ -472,9 +472,7 @@ def _variant_settings(
     python: str,
     nightly: bool,
 ) -> tuple[tuple[str, ...], str, tuple[TestRun, ...]]:
-    dependencies = _merge_dependencies(
-        DEFAULT_DEPENDENCIES, tuple(matrix.get("dependencies", ())), tuple(variant.get("dependencies", ()))
-    )
+    dependencies = _merge_dependencies(DEFAULT_DEPENDENCIES, tuple(variant.get("dependencies", ())))
     environment = DEFAULT_ENVIRONMENT.copy()
     if nightly:
         environment["DD_CIVISIBILITY_CODE_COVERAGE_REPORT_UPLOAD_ENABLED"] = (
@@ -505,7 +503,6 @@ def _expand_suite_matrix(
 
     environments = []
     for variant in variants:
-        variant = {"name": matrix.get("name"), **variant}
         name = variant.get("name")
         if not isinstance(name, str) or not name.strip():
             raise MatrixError(f"every variant for {suite} needs a name")
