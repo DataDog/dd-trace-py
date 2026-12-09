@@ -1119,7 +1119,9 @@ def test_django_command_injection_security_control(client, tracer, security_cont
         )
     ):
         oce.reconfigure()
-        _apply_custom_security_controls().patch()
+        iast_funcs = _apply_custom_security_controls()
+        assert iast_funcs is not None
+        iast_funcs.patch()
         span = TracerSpanContainer(tracer)
         root_span, _ = _aux_appsec_get_root_span(
             client,

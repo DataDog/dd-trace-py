@@ -4,6 +4,7 @@ This module contains tests for the IAST module patching system, including tests 
 IASTFunction and WrapFunctonsForIAST classes.
 """
 
+from typing import Callable
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
@@ -26,35 +27,41 @@ def mock_hook():
     return MagicMock()
 
 
+def _test_hook(
+    wrapped: Callable[..., object], instance: object, args: tuple[object, ...], kwargs: dict[str, object]
+) -> object:
+    return wrapped(*args, **kwargs)
+
+
 class TestIASTFunction:
     """Test cases for IASTFunction class."""
 
     def test_init(self):
         """Test IASTFunction initialization."""
-        function = IASTFunction("test_module", "test_function", "test_hook")
+        function = IASTFunction("test_module", "test_function", _test_hook)
         assert function.name == "test_module"
         assert function.function == "test_function"
-        assert function.hook == "test_hook"
+        assert function.hook is _test_hook
 
     @patch("ddtrace.appsec._iast._patch_modules.try_wrap_function_wrapper")
     def test_patch_lazy(self, mock_wrap):
         """Test patch method with lazy patching."""
-        function = IASTFunction("test_module", "test_function", "test_hook")
+        function = IASTFunction("test_module", "test_function", _test_hook)
         result = function.patch()
         assert result is True
-        mock_wrap.assert_called_once_with("test_module", "test_function", "test_hook")
+        mock_wrap.assert_called_once_with("test_module", "test_function", _test_hook)
 
     @patch("ddtrace.appsec._iast._patch_modules.try_unwrap")
     def test_unpatch(self, mock_unwrap):
         """Test unpatch method."""
-        function = IASTFunction("test_module", "test_function", "test_hook")
+        function = IASTFunction("test_module", "test_function", _test_hook)
         function.unpatch()
         mock_unwrap.assert_called_once_with("test_module", "test_function")
 
     def test_repr(self):
         """Test string representation."""
-        function = IASTFunction("test_module", "test_function", "test_hook")
-        expected = "IASTFunction(name=test_module, function=test_function, hook=test_hook)"
+        function = IASTFunction("test_module", "test_function", _test_hook)
+        expected = f"IASTFunction(name=test_module, function=test_function, hook={_test_hook})"
         assert repr(function) == expected
 
 
@@ -79,7 +86,7 @@ class TestWrapModulesForIAST:
 
     def test_add_module(self, wrap_modules):
         """Test adding a function for lazy patching."""
-        wrap_modules.wrap_function("test_add_module", "test_function", "test_hook")
+        wrap_modules.wrap_function("test_add_module", "test_function", _test_hook)
         assert len(wrap_modules.functions) == 1
         function = next(iter(wrap_modules.functions))
         assert isinstance(function, IASTFunction)
@@ -87,7 +94,7 @@ class TestWrapModulesForIAST:
     @patch("ddtrace.appsec._iast._patch_modules.IASTFunction.patch")
     def test_patch(self, mock_patch, wrap_modules):
         """Test patching all functions."""
-        wrap_modules.wrap_function("test_patch", "test_function", "test_hook")
+        wrap_modules.wrap_function("test_patch", "test_function", _test_hook)
         mock_patch.return_value = True
         wrap_modules.patch()
         mock_patch.assert_called_once()
@@ -96,7 +103,7 @@ class TestWrapModulesForIAST:
     def test_patch_with_testing(self, mock_patch, wrap_modules):
         """Test patching in testing mode."""
         wrap_modules.testing = True
-        wrap_modules.wrap_function("test_patch_with_testing", "test_function", "test_hook")
+        wrap_modules.wrap_function("test_patch_with_testing", "test_function", _test_hook)
         mock_patch.return_value = True
         already_registered = set(MODULES_TO_UNPATCH)
         wrap_modules.patch()
@@ -106,7 +113,7 @@ class TestWrapModulesForIAST:
     def test_testing_unpatch(self, mock_unpatch, wrap_modules):
         """Test unpatching in testing mode."""
         wrap_modules.testing = True
-        wrap_modules.wrap_function("test_testing_unpatch", "test_function", "test_hook")
+        wrap_modules.wrap_function("test_testing_unpatch", "test_function", _test_hook)
         already_registered = set(MODULES_TO_UNPATCH)
         wrap_modules.patch()
         assert MODULES_TO_UNPATCH - already_registered == wrap_modules.functions
@@ -118,7 +125,7 @@ class TestWrapModulesForIAST:
     def test_testing_unpatch_without_testing(self, mock_unpatch, wrap_modules):
         """Test unpatching when not in testing mode."""
         wrap_modules.testing = False
-        wrap_modules.wrap_function("test_module", "test_function", "test_hook")
+        wrap_modules.wrap_function("test_module", "test_function", _test_hook)
         wrap_modules.patch()
         wrap_modules.testing_unpatch()
         mock_unpatch.assert_not_called()

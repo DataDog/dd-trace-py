@@ -14,6 +14,7 @@ import functools
 from typing import Any
 from typing import Callable
 from typing import Optional
+from typing import Protocol
 
 from ddtrace.appsec._iast.secure_marks import SecurityControl
 from ddtrace.appsec._iast.secure_marks import get_security_controls_from_env
@@ -32,6 +33,22 @@ log = get_logger(__name__)
 MODULES_TO_UNPATCH: set["IASTFunction"] = set()
 
 
+class WraptHook(Protocol):
+    """Callback for a target resolved by module and attribute name.
+
+    The target signature, return type, and receiver type depend on the object wrapt resolves at runtime.
+    """
+
+    def __call__(
+        self,
+        wrapped: Callable[..., Any],
+        instance: Any,
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+        /,
+    ) -> object: ...
+
+
 class IASTFunction:
     """Represents a function to be patched for IAST analysis.
 
@@ -41,26 +58,22 @@ class IASTFunction:
     Attributes:
         name (str): The name of the module to patch
         function (str): The name of the function to wrap
-        hook (callable): The wrapper function to apply
+        hook (WraptHook): The wrapper function to apply
     """
 
-    name = ""
-    function = ""
-    hook = ""
-
-    def __init__(self, name, function, hook):
+    def __init__(self, name: str, function: str, hook: WraptHook) -> None:
         """Initialize an IASTFunction instance.
 
         Args:
             name (str): The name of the module to patch
             function (str): The name of the function to wrap
-            hook (callable): The wrapper function to apply
+            hook (WraptHook): The wrapper function to apply
         """
         self.name = name
         self.function = function
         self.hook = hook
 
-    def patch(self):
+    def patch(self) -> bool:
         """Apply the patch to the target module and function.
 
         This method sets up lazy patching for the target function.
@@ -71,14 +84,14 @@ class IASTFunction:
         try_wrap_function_wrapper(self.name, self.function, self.hook)
         return True
 
-    def unpatch(self):
+    def unpatch(self) -> None:
         """Remove the patch from the target module and function.
 
         This method attempts to remove any existing wrapper from the target function.
         """
         try_unwrap(self.name, self.function)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         """Return a string representation of the IASTFunction instance."""
         return f"IASTFunction(name={self.name}, function={self.function}, hook={self.hook})"
 
@@ -99,13 +112,13 @@ class WrapFunctonsForIAST:
         self.functions: set[IASTFunction] = set()
         self.testing: bool = asm_config._iast_is_testing
 
-    def wrap_function(self, name: str, function: str, hook: Callable[..., Any]) -> None:
+    def wrap_function(self, name: str, function: str, hook: WraptHook) -> None:
         """Add a function for lazy patching.
 
         Args:
             name (str): The module name
             function (str): The function name to wrap
-            hook (callable): The wrapper function to apply
+            hook (WraptHook): The wrapper function to apply
         """
         self.functions.add(IASTFunction(name, function, hook))
 
@@ -120,7 +133,7 @@ class WrapFunctonsForIAST:
                 if self.testing:
                     MODULES_TO_UNPATCH.add(module)
 
-    def testing_unpatch(self):
+    def testing_unpatch(self) -> None:
         """Remove patches from all functions in testing mode.
 
         This method is used in testing scenarios to clean up all applied patches.
@@ -133,7 +146,7 @@ class WrapFunctonsForIAST:
                 MODULES_TO_UNPATCH.remove(module)
 
 
-def _testing_unpatch_iast():
+def _testing_unpatch_iast() -> None:
     """Utility function to unpatch all IAST functions in testing mode.
 
     This function creates a WrapFunctonsForIAST instance and uses it to remove
@@ -143,7 +156,9 @@ def _testing_unpatch_iast():
     iast_funcs.testing_unpatch()
 
 
-def _apply_custom_security_controls(iast_funcs: Optional[WrapFunctonsForIAST] = None):
+def _apply_custom_security_controls(
+    iast_funcs: Optional[WrapFunctonsForIAST] = None,
+) -> Optional[WrapFunctonsForIAST]:
     """Apply custom security controls from DD_IAST_SECURITY_CONTROLS_CONFIGURATION environment variable."""
     try:
         if iast_funcs is None:
@@ -152,7 +167,7 @@ def _apply_custom_security_controls(iast_funcs: Optional[WrapFunctonsForIAST] = 
 
         if not security_controls:
             log.debug("No custom security controls configured")
-            return
+            return None
 
         log.debug("Applying %s custom security controls", len(security_controls))
 
@@ -164,16 +179,17 @@ def _apply_custom_security_controls(iast_funcs: Optional[WrapFunctonsForIAST] = 
         return iast_funcs
     except Exception:
         log.warning("Failed to load custom security controls", exc_info=True)
+        return None
 
 
-def _apply_security_control(iast_funcs: WrapFunctonsForIAST, control: SecurityControl):
+def _apply_security_control(iast_funcs: WrapFunctonsForIAST, control: SecurityControl) -> None:
     """Apply a single security control configuration.
 
     Args:
         control: SecurityControl object containing the configuration
     """
     # Create the appropriate wrapper function
-    wrapper_func: Callable[..., object]
+    wrapper_func: WraptHook
     if control.control_type == SC_SANITIZER:
         wrapper_func = functools.partial(create_sanitizer, control.vulnerability_types)
     elif control.control_type == SC_VALIDATOR:
