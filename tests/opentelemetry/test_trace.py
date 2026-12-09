@@ -28,6 +28,33 @@ def test_otel_creation_attributes(oteltracer):
 
 
 @pytest.mark.parametrize("semantics_enabled", [False, True])
+@pytest.mark.parametrize("kind", [opentelemetry.trace.SpanKind.SERVER, opentelemetry.trace.SpanKind.INTERNAL])
+@pytest.mark.parametrize("attribute", ["client", ("client", "producer"), (), []])
+def test_otel_creation_span_kind(oteltracer, semantics_enabled, kind, attribute):
+    attributes = {"span.kind": attribute}
+    expected_kind = attribute if isinstance(attribute, str) else kind.name.lower()
+    expected_tag = (
+        expected_kind if isinstance(attribute, str) or kind is not opentelemetry.trace.SpanKind.INTERNAL else None
+    )
+    observed = []
+    processor = mock.Mock(spec=SpanProcessor)
+    processor.on_span_start.side_effect = lambda span: observed.append(span.get_tag("span.kind"))
+    with (
+        mock.patch.object(config, "_otel_trace_semantics_enabled", semantics_enabled),
+        mock.patch.object(SpanProcessor, "__processors__", [processor]),
+    ):
+        with oteltracer.start_span("operation", kind=kind, attributes=attributes) as span:
+            assert span.kind == expected_kind
+            assert observed == [expected_tag]
+            assert span._ddspan.get_tag("span.kind") == expected_tag
+            if not isinstance(attribute, str):
+                for index, value in enumerate(attribute):
+                    assert span._ddspan.get_tag(f"span.kind.{index}") == value
+    assert span._ddspan.name == expected_kind
+    assert attributes == {"span.kind": attribute}
+
+
+@pytest.mark.parametrize("semantics_enabled", [False, True])
 @pytest.mark.parametrize("with_parent", [False, True])
 def test_otel_creation_attribute_conversion_before_processors(oteltracer, semantics_enabled, with_parent):
     attributes = {

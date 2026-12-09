@@ -133,13 +133,12 @@ class Tracer(OtelTracer):
             # The global Datadog tracer has not been registered yet (ddtrace.trace has not been imported).
             return INVALID_SPAN
 
-        if kind is not OtelSpanKind.INTERNAL:
-            attributes = {SPAN_KIND: kind.name.lower(), **(attributes or {})}
-
         dd_tags: dict[str, OtelAttributeValue] = {}
         resource = service = span_type = None
         if attributes:
             dd_tags, resource, service, span_type = Span._normalize_attributes(attributes)
+        if kind is not OtelSpanKind.INTERNAL:
+            dd_tags.setdefault(SPAN_KIND, kind.name.lower())
         if service is not None:
             dd_tags["service.name"] = service
 
