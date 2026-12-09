@@ -110,10 +110,10 @@ class Span(OtelSpan):
     @staticmethod
     def _normalize_attributes(
         attributes: Mapping[str, AttributeValue],
-    ) -> tuple[dict[str, AttributeValue], Optional[str], Optional[str]]:
-        """Return Datadog tags, resource, and service without changing the input mapping."""
+    ) -> tuple[dict[str, AttributeValue], Optional[str], Optional[str], Optional[str]]:
+        """Return Datadog tags, resource, service, and span type without changing the input mapping."""
         dd_tags: dict[str, AttributeValue] = {}
-        resource = service = None
+        resource = service = span_type = None
         for key, value in attributes.items():
             if not config._otel_trace_semantics_enabled:
                 if key == "resource.name":
@@ -123,7 +123,7 @@ class Span(OtelSpan):
                     service = cast(str, value)
                     continue
                 if key == "span.type":
-                    dd_tags[key] = value
+                    span_type = cast(str, value)
                     continue
                 if key == "http.response.status_code":
                     if not isinstance(value, (str, bytes, int, float)):
@@ -142,7 +142,7 @@ class Span(OtelSpan):
                 dd_tags[key] = int(value)
             else:
                 dd_tags[key] = value
-        return dd_tags, resource, service
+        return dd_tags, resource, service, span_type
 
     @property
     def _record_exception(self) -> bool:
@@ -211,13 +211,13 @@ class Span(OtelSpan):
         if not self.is_recording():
             return
 
-        dd_tags, resource, service = self._normalize_attributes({key: value})
+        dd_tags, resource, service, span_type = self._normalize_attributes({key: value})
         if resource is not None:
             self._ddspan.resource = resource
         if service is not None:
             self._ddspan.service = service
-        if not config._otel_trace_semantics_enabled and "span.type" in dd_tags:
-            self._ddspan.span_type = cast(str, dd_tags.pop("span.type"))
+        if span_type is not None:
+            self._ddspan.span_type = span_type
         for key, value in dd_tags.items():
             if isinstance(value, (int, float)):
                 self._ddspan._set_attribute(key, value)

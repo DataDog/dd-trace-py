@@ -18,7 +18,6 @@ from opentelemetry.trace.propagation import get_current_span
 from opentelemetry.trace.span import DEFAULT_TRACE_OPTIONS
 from opentelemetry.trace.span import INVALID_SPAN
 
-from ddtrace import config
 from ddtrace.constants import SPAN_KIND
 from ddtrace.internal import core
 from ddtrace.internal.constants import SPAN_API_OTEL
@@ -138,14 +137,11 @@ class Tracer(OtelTracer):
             attributes = {SPAN_KIND: kind.name.lower(), **(attributes or {})}
 
         dd_tags: dict[str, OtelAttributeValue] = {}
-        resource = service = None
+        resource = service = span_type = None
         if attributes:
-            dd_tags, resource, service = Span._normalize_attributes(attributes)
+            dd_tags, resource, service, span_type = Span._normalize_attributes(attributes)
         if service is not None:
             dd_tags["service.name"] = service
-        span_type = (
-            None if config._otel_trace_semantics_enabled else cast(Optional[str], dd_tags.pop("span.type", None))
-        )
 
         # Create a new Datadog span (not activated), then return a valid OTel span
         dd_span = ddtracer._start_span(
