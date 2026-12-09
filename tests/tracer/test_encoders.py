@@ -309,6 +309,21 @@ def test_encode_meta_struct_ships_the_tags_a_product_encoded():
     }
 
 
+def test_encode_meta_struct_leaves_out_a_removed_tag():
+    encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
+    span = Span(name="op", trace_id=1)
+    span._set_meta_struct("kept", msgpack.packb({"v": 1}))
+    span._set_meta_struct("removed", msgpack.packb({"v": 2}))
+    span.finish()
+    span._remove_meta_struct("removed")
+
+    encoder.put([span])
+    [(payload, _)] = encoder.encode()
+
+    [[wire_span]] = msgpack.unpackb(payload, raw=False, strict_map_key=False)
+    assert wire_span["meta_struct"].keys() == {"kept"}
+
+
 def test_encode_meta_struct_ships_the_live_dict_for_a_key_set_both_ways():
     encoder = MSGPACK_ENCODERS["v0.4"](1 << 20, 1 << 20)
     span = Span(name="op", trace_id=1)

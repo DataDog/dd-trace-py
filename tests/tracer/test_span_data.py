@@ -1119,6 +1119,21 @@ def test_meta_structs_start_empty_and_round_trip():
     assert span._get_meta_structs() == {"k": b"\x81\xa1v\x02", "j": b"\xc0"}
 
 
+def test_remove_meta_struct_returns_the_value_and_keeps_the_order():
+    """A product that drops its tag after finish, as LLMObs does, removes only that key."""
+    span = SpanData(name="test")
+    span._set_meta_struct("a", b"\x01")
+    span._set_meta_struct("b", b"\x02")
+    span._set_meta_struct("c", b"\x03")
+    assert span._remove_meta_struct("b") == b"\x02"
+    assert span._remove_meta_struct("b") is None
+    assert span._remove_meta_struct("missing") is None
+    assert list(span._get_meta_structs().items()) == [("a", b"\x01"), ("c", b"\x03")]
+    assert span._remove_meta_struct("a") == b"\x01"
+    assert span._remove_meta_struct("c") == b"\x03"
+    assert not span._has_meta_structs()
+
+
 def test_encode_struct_tags_on_a_native_span_is_a_no_op():
     """The writer encodes every span it takes; a native span has no live struct tags to encode."""
     span = SpanData(name="test")

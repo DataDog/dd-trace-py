@@ -1109,6 +1109,20 @@ impl SpanData {
             .map(|(_, v)| PyBytes::new(py, v.as_ref()))
     }
 
+    fn _remove_meta_struct<'py>(
+        &mut self,
+        py: Python<'py>,
+        key: &str,
+    ) -> Option<Bound<'py, PyBytes>> {
+        let index = self
+            .meta_struct
+            .iter()
+            .position(|(k, _)| k.as_ref() == key)?;
+        // `remove` rather than `swap_remove`: the encoders write the entries in insertion order.
+        let (_, value) = self.meta_struct.remove(index);
+        Some(PyBytes::new(py, value.as_ref()))
+    }
+
     /// Encode the live struct tags into this span, which the writer calls before it hands the span
     /// to the Rust encoder. A native span holds no live struct tags, so there is nothing to do;
     /// the Python `Span` overrides it.
