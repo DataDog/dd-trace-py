@@ -284,10 +284,8 @@ def calculate_parallelism_from_venvs(
 ) -> int:
     """Calculate parallelism given a venv count and venvs_per_job packing density.
 
-    The cap sits above the largest suite (profiling::profile, 26 venvs at one per job).
-    A suite that hits the cap packs extra venvs onto the first shards round-robin, which
-    makes those shards roughly twice as long as the rest. MAX_TOTAL_TEST_JOBS still
-    bounds the total.
+    A suite that needs more than max_parallelism jobs is an error. Capping it silently would pack the
+    extra venvs onto some shards and make those shards run much longer than the rest.
     """
     import math
 
@@ -295,7 +293,13 @@ def calculate_parallelism_from_venvs(
     # which makes small CI runs allocate runners unrelated to their suite timings.
     if venvs_per_job is None:
         return 1
-    return min(math.ceil(venv_count / venvs_per_job), max_parallelism)
+    jobs = math.ceil(venv_count / venvs_per_job)
+    if jobs > max_parallelism:
+        raise ValueError(
+            f"{venv_count} venvs at {venvs_per_job} per job need {jobs} jobs, more than the limit of "
+            f"{max_parallelism} jobs per suite. Increase venvs_per_job."
+        )
+    return jobs
 
 
 def gen_required_suites() -> None:
@@ -535,7 +539,10 @@ def _gen_tests(suites: dict, required_suites: list[str]) -> None:
         config = suites[suite]
         venvs_per_job = config.get("venvs_per_job")
         if suite in suite_venv_info:
-            final_jobs[suite] = calculate_parallelism_from_venvs(suite_venv_info[suite].venv_count, venvs_per_job)
+            try:
+                final_jobs[suite] = calculate_parallelism_from_venvs(suite_venv_info[suite].venv_count, venvs_per_job)
+            except ValueError as e:
+                raise ValueError(f"{suite}: {e}") from None
         else:
             final_jobs[suite] = 1
 
