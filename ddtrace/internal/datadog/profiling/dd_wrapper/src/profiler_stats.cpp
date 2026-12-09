@@ -182,7 +182,6 @@ std::string
 Datadog::ProfilerStats::get_internal_metadata_json() const
 {
     std::string internal_metadata_json;
-    internal_metadata_json.reserve(128);
 
     internal_metadata_json += "{";
 

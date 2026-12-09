@@ -70,10 +70,17 @@ set_every_stat(Datadog::ProfilerStats& stats)
 
 } // namespace
 
+// The pending lock-free counts are process-wide, so every test starts by dropping the ones earlier tests left.
+class ProfilerStatsTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override { Datadog::ProfilerStats().collect_pending(); }
+};
+
 // Pins every key the backend receives, spelled out, so renaming an enum value or a metadata table entry
 // fails here. Each stat is set by name so the expected values do not depend on enum order. sample_count,
 // sampling_interval_us and asyncio_initialized are written twice: add() accumulates, set() overwrites.
-TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
+TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
 {
     Datadog::ProfilerStats stats;
     stats.add(Counter::copy_memory_error_count, 13);
@@ -137,7 +144,7 @@ TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
     EXPECT_EQ(parse_fields(stats.get_internal_metadata_json()), expected);
 }
 
-TEST(ProfilerStatsTest, ResetStateMatchesFreshStatsExceptFastCopyFlags)
+TEST_F(ProfilerStatsTest, ResetStateMatchesFreshStatsExceptFastCopyFlags)
 {
     Datadog::ProfilerStats stats;
     EXPECT_EQ(parse_fields(stats.get_internal_metadata_json()), fresh_fields_plus_fast_copy_flags());
@@ -148,7 +155,7 @@ TEST(ProfilerStatsTest, ResetStateMatchesFreshStatsExceptFastCopyFlags)
 }
 
 // UploaderBuilder::build hands the fresh stats object the process-wide flags of the one it swapped out.
-TEST(ProfilerStatsTest, CopyFastCopyMetadataCarriesOnlyFastCopyFlags)
+TEST_F(ProfilerStatsTest, CopyFastCopyMetadataCarriesOnlyFastCopyFlags)
 {
     Datadog::ProfilerStats previous;
     set_every_stat(previous);
@@ -158,7 +165,7 @@ TEST(ProfilerStatsTest, CopyFastCopyMetadataCarriesOnlyFastCopyFlags)
               fresh_fields_plus_fast_copy_flags(parse_fields(previous.get_internal_metadata_json())));
 }
 
-TEST(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
+TEST_F(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
 {
     Datadog::ProfilerStats stats;
     stats.set_asyncio_task_count(5);
@@ -175,9 +182,8 @@ TEST(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
 
 // UploaderBuilder::build collects the pending counts onto the stats object it swapped out, and
 // reset_state() discards them with the profile.
-TEST(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
+TEST_F(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
 {
-    Datadog::ProfilerStats().collect_pending(); // drop counts left by earlier tests
     Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
     Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count, 2);
     Datadog::ProfilerStats first;
@@ -197,7 +203,7 @@ TEST(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
 
 // UploaderBuilder::build counts a failed serialize in the stats of the next profile. Discarding that
 // profile (reset_state) must keep the count, so that the next profile that serializes reports it.
-TEST(ProfilerStatsTest, SerializeFailedCountSurvivesResetUntilReported)
+TEST_F(ProfilerStatsTest, SerializeFailedCountSurvivesResetUntilReported)
 {
     Datadog::ProfilerStats stats;
     EXPECT_EQ(parse_fields(stats.get_internal_metadata_json()).at("serialize_failed_count"), "0");
