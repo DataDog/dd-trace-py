@@ -110,6 +110,7 @@ from ddtrace.llmobs._constants import LLMOBS_SAMPLING
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._constants import LLMOBS_SUBMITTED_TAG_KEY
 from ddtrace.llmobs._constants import LLMOBS_TRACE_ID_HEX_CTX_KEY
+from ddtrace.llmobs._constants import LLMOBS_USER_ID
 from ddtrace.llmobs._constants import ML_APP
 from ddtrace.llmobs._constants import PARENT_AGENT_VERSION
 from ddtrace.llmobs._constants import PROMPT_TRACKING_INSTRUMENTATION_METHOD
@@ -979,8 +980,8 @@ class LLMObs(Service):
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
         # Read at finish: set_user writes usr.id on the local root, often after this span started. Integrations that
-        # know the user of one span, such as MCP server tool calls, set it on that span.
-        user_attribute = span._get_attribute(user.ID) or (span._local_root or span)._get_attribute(user.ID)
+        # know the user of one span, such as MCP server tool calls, set it for that span only.
+        user_attribute = span._get_ctx_item(LLMOBS_USER_ID) or (span._local_root or span).get_tag(user.ID)
         if user_attribute:
             user_id = str(user_attribute)
             llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}

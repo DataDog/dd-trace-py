@@ -15,10 +15,10 @@ log = get_logger(__name__)
 
 MCP_AUTH_TAG = "mcp_auth"
 MCP_USER_SOURCE_TAG = "mcp_user_source"
-# Recorded only as a hash. Like AppSec's anonymized users, emails and names are not recorded.
-HASHED_FIELDS = ("id",)
+MCP_USER_TAG_PREFIX = "mcp_user_"
+# The id is recorded only as a hash. Like AppSec's anonymized users, emails and names are not recorded.
 PLAIN_FIELDS = ("role", "scope")
-USER_FIELDS = HASHED_FIELDS + PLAIN_FIELDS
+USER_FIELDS = ("id",) + PLAIN_FIELDS
 MAX_PLAIN_VALUE_LENGTH = 256
 
 _identify: Optional[MCPIdentifyCallback] = None
@@ -50,11 +50,8 @@ def _clean(value: Any) -> Optional[str]:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def user_tags(http_request: Any, tool_name: Optional[str]) -> dict[str, str]:
-    """Tags for a tool call's user: the SDK-verified token's user, updated by the identify callback's fields.
-
-    The usr.* keys are APM user tags, and LLMObs sends usr.id as the span's user. The mcp_* keys are LLMObs tags.
-    """
+def user_tags(http_request: Any, tool_name: Optional[str]) -> tuple[Optional[str], dict[str, str]]:
+    """A tool call's hashed user ID and LLMObs tags: the SDK-verified token's user, updated by the identify callback."""
     tags: dict[str, str] = {}
     scope = _get_attr(http_request, "scope", None)
     user = scope.get("user") if isinstance(scope, dict) else None
@@ -80,14 +77,11 @@ def user_tags(http_request: Any, tool_name: Optional[str]) -> dict[str, str]:
             if "id" in given:
                 source = "callback"
 
-    for field in HASHED_FIELDS:
-        value = _clean(fields.get(field))
-        if value:
-            tags["usr." + field] = hash_user_value(value)
+    user_id = _clean(fields.get("id"))
     for field in PLAIN_FIELDS:
         value = _clean(fields.get(field))
         if value:
-            tags["usr." + field] = value[:MAX_PLAIN_VALUE_LENGTH]
+            tags[MCP_USER_TAG_PREFIX + field] = value[:MAX_PLAIN_VALUE_LENGTH]
     if source:
         tags[MCP_USER_SOURCE_TAG] = source
-    return tags
+    return (hash_user_value(user_id) if user_id else None), tags

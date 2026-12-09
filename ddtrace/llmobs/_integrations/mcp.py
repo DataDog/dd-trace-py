@@ -23,6 +23,7 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import _get_attr
+from ddtrace.llmobs._constants import LLMOBS_USER_ID
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
 from ddtrace.llmobs._mcp_identity import user_tags
 from ddtrace.llmobs._span import _LLMObsSpan
@@ -478,14 +479,12 @@ class MCPIntegration(BaseLLMIntegration):
     def set_user_tags(self, span: _LLMObsSpan, http_request: Any, tool_name: Optional[str]) -> None:
         if not self.llmobs_enabled:
             return
-        tags = user_tags(http_request, tool_name)
-        # Set on this span only, which LLMObs sends as the span's user, so a request span's user is not changed
-        for key, value in tags.items():
-            if key.startswith("usr."):
-                span.set_tag(key, value)
-        llmobs_tags = {k: v for k, v in tags.items() if not k.startswith("usr.")}
-        if llmobs_tags:
-            _annotate_llmobs_span_data(span, tags=llmobs_tags)
+        user_id, tags = user_tags(http_request, tool_name)
+        # LLMObs only: the APM span's usr.* tags are read by other products
+        if user_id:
+            span._set_ctx_item(LLMOBS_USER_ID, user_id)
+        if tags:
+            _annotate_llmobs_span_data(span, tags=tags)
 
     def inject_tool_result(self, span: _LLMObsSpan, result: Any) -> None:
         """Give the agent the conversation ID to send on later tool calls."""

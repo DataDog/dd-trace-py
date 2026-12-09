@@ -32,20 +32,21 @@ def _http_request(token=None, authorization=None):
     return SimpleNamespace(scope=scope, headers=headers)
 
 
+def _llmobs_user_id(span):
+    return ((_get_llmobs_data_metastruct(span) or {}).get("usr") or {}).get("id")
+
+
 def _user_tags(http_request, tool_name="calculator"):
-    """The span's APM usr.* tags and LLMObs mcp_* tags, and its LLMObs user."""
+    """The span's LLMObs user ID (as "usr.id") and mcp_* LLMObs tags."""
     with LLMObs.tool(name=tool_name) as span:
         get_integration("mcp").set_user_tags(span, http_request, tool_name)
-    tags = {k: v for k, v in span.get_tags().items() if k.startswith("usr.")}
-    llmobs_tags = get_llmobs_tags(span)
-    # The user goes to LLMObs as the span's user, not as LLMObs tags
-    assert not [k for k in llmobs_tags if k.startswith("usr")]
-    tags.update({k: v for k, v in llmobs_tags.items() if k.startswith("mcp_")})
-    llmobs_user = (_get_llmobs_data_metastruct(span) or {}).get("usr")
-    if llmobs_user is not None:
-        assert llmobs_user == {"id": tags["usr.id"]}
-    else:
-        assert "usr.id" not in tags
+    # The user is recorded for LLMObs only
+    assert not [k for k in span.get_tags() if k.startswith("usr.")]
+    tags = {k: v for k, v in get_llmobs_tags(span).items() if k.startswith("mcp_")}
+    user_id = _llmobs_user_id(span)
+    if user_id:
+        tags["usr.id"] = user_id
+        assert get_llmobs_tags(span)["subject_identifier"] == user_id
     return tags, span
 
 
@@ -55,7 +56,7 @@ def test_sdk_auth_user_is_hashed(mcp_llmobs):
 
     assert tags == {
         "usr.id": hash_user_value("alice-sub"),
-        "usr.scope": "read write",
+        "mcp_user_scope": "read write",
         "mcp_auth": "sdk",
         "mcp_user_source": "sdk_auth",
     }
@@ -73,7 +74,7 @@ def test_sub_claim_used_without_subject(mcp_llmobs):
 def test_client_id_is_not_a_user(mcp_llmobs):
     tags, _ = _user_tags(_http_request(_token()))
 
-    assert tags == {"usr.scope": "read write", "mcp_auth": "sdk"}
+    assert tags == {"mcp_user_scope": "read write", "mcp_auth": "sdk"}
 
 
 @pytest.mark.parametrize(
@@ -103,8 +104,8 @@ def test_identify_callback_replaces_fields(mcp_llmobs):
 
     assert tags == {
         "usr.id": hash_user_value("user-1"),
-        "usr.role": "admin",
-        "usr.scope": "read write",
+        "mcp_user_role": "admin",
+        "mcp_user_scope": "read write",
         "mcp_auth": "sdk",
         "mcp_user_source": "callback",
     }
@@ -140,7 +141,7 @@ def test_user_is_set_on_the_tool_span_only(mcp_llmobs, root_user):
             get_integration("mcp").set_user_tags(span, _http_request(_token(subject="alice-sub")), "calculator")
 
     assert root.get_tag("usr.id") == root_user
-    assert (_get_llmobs_data_metastruct(span) or {}).get("usr") == {"id": hash_user_value("alice-sub")}
+    assert _llmobs_user_id(span) == hash_user_value("alice-sub")
 
 
 def test_long_plain_values_are_cut(mcp_llmobs):
@@ -148,7 +149,7 @@ def test_long_plain_values_are_cut(mcp_llmobs):
     tags, _ = _user_tags(None)
 
     assert tags["usr.id"] == hash_user_value("u" * 1000)
-    assert tags["usr.role"] == "r" * 256
+    assert tags["mcp_user_role"] == "r" * 256
 
 
 def _call_tool_in_memory():
@@ -181,7 +182,8 @@ def _call_tool_in_memory():
 def _server_span_tags(test_spans):
     spans = [span for trace in test_spans.pop_traces() for span in trace]
     span = next(span for span in spans if span.resource == "server_tool_call")
-    return {**get_llmobs_tags(span), **{k: v for k, v in span.get_tags().items() if k.startswith("usr.")}}
+    user_id = _llmobs_user_id(span)
+    return {**get_llmobs_tags(span), **({"usr.id": user_id} if user_id else {})}
 
 
 def test_identify_callback_runs_on_tool_calls(mcp_llmobs, test_spans):
@@ -292,5 +294,6 @@ def test_sdk_auth_user_over_http(mcp_llmobs, test_spans, stateless):
         thread.join(timeout=5)
 
     spans = [span for trace in test_spans.pop_traces() for span in trace if span.resource == "server_tool_call"]
-    assert sorted(span.get_tag("usr.id") for span in spans) == sorted(hash_user_value(user) for user in users.values())
+    assert sorted(_llmobs_user_id(span) for span in spans) == sorted(hash_user_value(user) for user in users.values())
     assert {get_llmobs_tags(span)["mcp_auth"] for span in spans} == {"sdk"}
+    assert not [k for span in spans for k in span.get_tags() if k.startswith("usr.")]
