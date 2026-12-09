@@ -99,14 +99,12 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
         if cls._instance is None:
             instance = cls._instance = cls()
             instance.register()
-            core.on("trace.span_discard", instance.on_span_discard)
 
     @classmethod
     def disable(cls) -> None:
         """Disable the AppSec span processor."""
         if cls._instance is not None:
             cls._instance.unregister()
-            core.reset_listeners("trace.span_discard", cls._instance.on_span_discard)
             cls._instance = None
 
     @property
@@ -387,14 +385,8 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
                 blocked[WAF_ACTIONS.TYPE] = "none"
             elif action == WAF_ACTIONS.STACK_ACTION:
                 stack_trace_id = parameters["stack_id"]
-                asm_env = _asm_request_context._get_asm_context()
                 report_stack(
-                    "exploit detected",
-                    entry_span,
-                    crop_trace,
-                    stack_id=stack_trace_id,
-                    namespace=STACK_TRACE.RASP,
-                    stacks=asm_env.stacks if asm_env is not None else None,
+                    "exploit detected", entry_span, crop_trace, stack_id=stack_trace_id, namespace=STACK_TRACE.RASP
                 )
                 for rule in waf_results.data:
                     rule[EXPLOIT_PREVENTION.STACK_TRACE_ID] = stack_trace_id
@@ -492,11 +484,6 @@ class AppSecSpanProcessor(SpanProcessor[SpanData]):
 
         _asm_request_context.call_waf_callback_no_instrumentation()
         _asm_request_context.end_context(span)
-
-    def on_span_discard(self, span: SpanData) -> None:
-        if span.span_type not in asm_config._asm_processed_span_types:
-            return
-        _asm_request_context.discard_context(span)
 
     @classmethod
     def _reset(cls) -> None:

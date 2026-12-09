@@ -24,8 +24,6 @@ from ddtrace.appsec._iast_context import is_iast_request_enabled as is_iast_requ
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._native import SpanData
-from ddtrace.internal.security._constants import STACK_TRACE
-from ddtrace.internal.security.stack_traces import discard_stack_traces
 from ddtrace.internal.settings.asm import config as asm_config
 
 
@@ -119,8 +117,6 @@ def _iast_finish_request(span: Optional[SpanData] = None, shoud_update_global_vu
     if env is not None and env.span is span:
         if shoud_update_global_vulnerability_limit:
             update_global_vulnerability_limit(env)
-        if span is not None:
-            discard_stack_traces(span, env.stacks, namespace=STACK_TRACE.IAST)
         core.discard_item(IAST.REQUEST_CONTEXT_KEY)
 
     if context_id is not None:

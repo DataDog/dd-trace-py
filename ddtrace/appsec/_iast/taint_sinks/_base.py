@@ -87,11 +87,7 @@ class VulnerabilityBase:
         if report:
             report._append_vulnerability(vulnerability)
         else:
-            report = IastSpanReporter(
-                vulnerabilities={vulnerability},
-                report_span=span,
-                stacks=environment.stacks if environment is not None else None,
-            )
+            report = IastSpanReporter(vulnerabilities={vulnerability}, report_span=span)
         report.add_ranges_to_evidence_and_extract_sources(vulnerability)
 
         set_iast_reporter(report)
