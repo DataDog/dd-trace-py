@@ -1288,7 +1288,10 @@ impl SpanData {
             k.traverse(&visit)?;
             v.traverse(&visit)?;
         }
-        // meta_struct values are encoded bytes with no Python references.
+        // meta_struct values are encoded bytes with no Python references. The keys visit nothing
+        // today either, because `_set_encoded_struct_tag` copies them into Rust strings. They are
+        // visited anyway, like every other `PyBackedString`, so that the GC stays correct if the
+        // setter ever keeps the caller's `str` instead of copying it.
         for (k, _) in self.meta_struct.iter() {
             k.traverse(&visit)?;
         }
