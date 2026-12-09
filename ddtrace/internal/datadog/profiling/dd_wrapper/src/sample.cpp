@@ -279,14 +279,14 @@ Datadog::Sample::incr_dropped_frames(size_t count)
 }
 
 void
-Datadog::Sample::push_frame(function_id function_id, uint64_t address, int64_t line, LeafFrameCategory category)
+Datadog::Sample::push_frame(function_id func_id, uint64_t address, int64_t line, LeafFrameCategory category)
 {
     if (needs_leaf_classification() && category != LeafFrameCategory::Unclassified) {
         leaf_category = category;
     }
 
     if (locations.size() < max_nframes) {
-        push_frame_impl(function_id, address, line);
+        push_frame_impl(func_id, address, line);
     } else {
         incr_dropped_frames();
     }

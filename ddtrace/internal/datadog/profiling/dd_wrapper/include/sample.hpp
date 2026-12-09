@@ -154,7 +154,7 @@ class Sample
 
     // Assumes frames are pushed in leaf-order
     void push_frame(std::string_view name, std::string_view filename, uint64_t address, int64_t line);
-    void push_frame(function_id function_id, // for ddog_prof_Location
+    void push_frame(function_id func_id,     // for ddog_prof_Location
                     uint64_t address,        // for ddog_prof_Location
                     int64_t line,            // for ddog_prof_Location
                     LeafFrameCategory category = LeafFrameCategory::Unclassified);
