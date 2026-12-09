@@ -294,6 +294,15 @@ experiments:
           - name: startup-ddtrace_run_llmobs
             thresholds:
               - execution_time < 10000 ms
+          - name: startup-ddtrace_run_llmobs_model_ab
+            thresholds:
+              - execution_time < 10000 ms
+          - name: startup-ddtrace_run_llmobs_model_ab_disabled
+            thresholds:
+              - execution_time < 10000 ms
+          - name: startup-ddtrace_run_llmobs_off_model_ab
+            thresholds:
+              - execution_time < 10000 ms
           - name: startup-ddtrace_run_profiling
             thresholds:
               - execution_time < 10000 ms
