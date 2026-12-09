@@ -1,3 +1,4 @@
+import html
 import math
 import re
 import traceback
@@ -435,6 +436,26 @@ class TestModuloAspectEdgeCases:
 
         add_error_log.assert_not_called()
         app_shutdown.assert_called_once()
+
+    def test_modulo_text_subclass_custom_remainder(self) -> None:
+        class MarkupLike(str):
+            def __mod__(self, arg: Any) -> "MarkupLike":
+                return MarkupLike(super().__mod__(html.escape(arg)))
+
+        class RightMod(str):
+            def __rmod__(self, left: Any) -> "RightMod":
+                return RightMod(f"rmod:{left}:{self}")
+
+        class PlainSub(str):
+            pass
+
+        tainted = taint_pyobject("<x>", source_name="q", source_value="<x>", source_origin=OriginType.PARAMETER)
+        res_mod = mod.do_modulo(MarkupLike("<b>%s</b>"), tainted)
+        assert type(res_mod) is MarkupLike and res_mod == "<b>&lt;x&gt;</b>"
+        res_rmod = mod.do_modulo(tainted, RightMod("y"))
+        assert type(res_rmod) is RightMod and res_rmod == "rmod:<x>:y"
+        res_plain = mod.do_modulo(PlainSub("hi %s"), tainted)
+        assert as_formatted_evidence(res_plain, tag_mapping_function=None) == "hi :+-<q><x><q>-+:"
 
 
 @pytest.mark.parametrize("is_tainted", [True, False])

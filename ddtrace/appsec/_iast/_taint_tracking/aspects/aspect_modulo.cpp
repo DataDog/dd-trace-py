@@ -1,5 +1,36 @@
 #include "aspect_modulo.h"
 
+static bool
+uses_builtin_text_remainder(PyObject* left, PyObject* right, const PyTextType py_str_type)
+{
+    const PyTypeObject* builtin_type = py_str_type == PyTextType::UNICODE     ? &PyUnicode_Type
+                                       : py_str_type == PyTextType::BYTES     ? &PyBytes_Type
+                                       : py_str_type == PyTextType::BYTEARRAY ? &PyByteArray_Type
+                                                                              : nullptr;
+    if (builtin_type == nullptr || builtin_type->tp_as_number == nullptr) {
+        return false;
+    }
+    const binaryfunc builtin_slot = builtin_type->tp_as_number->nb_remainder;
+    if (builtin_slot == nullptr) {
+        return false;
+    }
+
+    PyTypeObject* left_type = Py_TYPE(left);
+    if (left_type->tp_as_number == nullptr || left_type->tp_as_number->nb_remainder != builtin_slot) {
+        return false;
+    }
+
+    // When the right operand's type is a strict subtype of the left's, CPython tries right's nb_remainder first.
+    PyTypeObject* right_type = Py_TYPE(right);
+    if (right_type != left_type && PyType_IsSubtype(right_type, left_type)) {
+        if (right_type->tp_as_number == nullptr || right_type->tp_as_number->nb_remainder != builtin_slot) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 static PyObject*
 do_modulo(PyObject* text, PyObject* insert_tuple_or_obj)
 {
@@ -68,6 +99,12 @@ api_modulo_aspect(PyObject* self, PyObject* const* args, const Py_ssize_t nargs)
 
         const auto tx_map = safe_get_tainted_object_map_from_list_of_pyobjects({ candidate_text, candidate_tuple });
         if (!tx_map || tx_map->empty()) {
+            return result_o.release().ptr();
+        }
+
+        if (!uses_builtin_text_remainder(candidate_text, candidate_tuple, py_str_type)) {
+            // A subclass overrode % (__mod__ or __rmod__); return the native result untouched
+            // instead of re-formatting with plain str/bytes/bytearray formatting.
             return result_o.release().ptr();
         }
 

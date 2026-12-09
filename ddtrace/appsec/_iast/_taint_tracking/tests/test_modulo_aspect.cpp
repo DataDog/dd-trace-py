@@ -234,3 +234,30 @@ TEST_F(AspectModuloCheck, check_api_convert_escaped_text_to_taint_text_fallback_
     }
     EXPECT_EQ(Py_REFCNT(input.ptr()), refcnt_before);
 }
+
+TEST_F(AspectModuloCheck, check_api_modulo_aspect_subclass_custom_remainder)
+{
+    auto tx_map = safe_get_tainted_object_map_by_ctx_id(this->context_id.value());
+    py::dict ns;
+    ns["__builtins__"] = py::module_::import("builtins");
+    py::exec("class MarkupLike(str):\n"
+             "    def __mod__(self, a): return MarkupLike(super().__mod__(a.replace('<', '&lt;')))\n"
+             "class PlainSub(str): pass\n",
+             ns);
+    py::str param("<x>");
+    auto range = safe_allocate_taint_range(0, 3, Source("q", "<x>", OriginType::PARAMETER), {});
+    ASSERT_EQ(set_ranges(param.ptr(), TaintRangeRefs{ range }, tx_map), SetRangesResult::Stored);
+
+    py::object markup_tpl = ns["MarkupLike"]("<b>%s</b>");
+    PyObject* args1[2] = { markup_tpl.ptr(), param.ptr() };
+    py::object res1 = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args1, 2));
+    ASSERT_TRUE(static_cast<bool>(res1));
+    EXPECT_TRUE(py::isinstance(res1, ns["MarkupLike"]));
+    EXPECT_EQ(this->PyObjectStrToString(res1.ptr()), "<b>&lt;x></b>");
+
+    py::object plain_tpl = ns["PlainSub"]("hi %s");
+    PyObject* args2[2] = { plain_tpl.ptr(), param.ptr() };
+    py::object res2 = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args2, 2));
+    ASSERT_TRUE(static_cast<bool>(res2));
+    EXPECT_EQ(get_ranges(res2.ptr(), tx_map).first.size(), 1U);
+}
