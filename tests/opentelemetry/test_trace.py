@@ -7,6 +7,7 @@ import pytest
 
 from ddtrace import config
 from ddtrace._trace.processor import SpanProcessor
+from ddtrace.constants import AUTO_KEEP
 from ddtrace.contrib.internal.flask.patch import flask_version
 from ddtrace.internal.opentelemetry.trace import OTEL_VERSION
 from tests.contrib.flask.test_flask_snapshot import flask_client  # noqa:F401
@@ -138,6 +139,52 @@ def test_otel_creation_attributes_preserve_processor_updates(oteltracer):
     with mock.patch.object(SpanProcessor, "__processors__", [processor]):
         with oteltracer.start_span("operation", attributes={"initial": "created"}) as span:
             assert span._ddspan.get_tag("initial") == "processed"
+
+
+@pytest.mark.parametrize("semantics_enabled", [False, True])
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {"manual.drop": False},
+        {"manual.keep": True},
+        {"manual.drop": 2},
+        {"manual.keep": 2.5},
+        {"manual.drop": ""},
+        {"manual.keep": ""},
+        {"_dd.measured": 2},
+        {"net.target.port": 12.5},
+        {"service.version": 2},
+        {"service.version": "first", "version": 2},
+        {"version": 2, "service.version": "last"},
+    ],
+)
+def test_otel_creation_numeric_attribute_compatibility(oteltracer, semantics_enabled, attributes):
+    keys = set(attributes) | {"version"}
+
+    def state(span):
+        return (
+            span.context.sampling_priority,
+            {key: span.get_tag(key) for key in keys},
+            {key: span.get_metric(key) for key in keys},
+        )
+
+    with mock.patch.object(config, "_otel_trace_semantics_enabled", semantics_enabled):
+        with oteltracer.start_span("parent") as parent:
+            context = set_span_in_context(parent)
+            parent._ddspan.context.sampling_priority = AUTO_KEEP
+            with oteltracer.start_span("reference", context=context) as reference:
+                reference.set_attributes(attributes)
+                expected = state(reference._ddspan)
+
+            parent._ddspan.context.sampling_priority = AUTO_KEEP
+            observed = []
+            processor = mock.Mock(spec=SpanProcessor)
+            processor.on_span_start.side_effect = lambda span: observed.append(state(span))
+            with mock.patch.object(SpanProcessor, "__processors__", [processor]):
+                with oteltracer.start_span("operation", context=context, attributes=attributes) as span:
+                    assert observed == [expected]
+                    assert state(span._ddspan) == expected
+            assert parent._ddspan.context.sampling_priority == expected[0]
 
 
 def test_datadog_creation_attributes_keep_tag_semantics(tracer):

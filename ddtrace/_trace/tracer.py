@@ -52,6 +52,7 @@ from ddtrace.internal.constants import LOG_ATTR_VALUE_ZERO
 from ddtrace.internal.constants import LOG_ATTR_VERSION
 from ddtrace.internal.constants import SAMPLING_DECISION_TRACE_TAG_KEY
 from ddtrace.internal.constants import SPAN_API_DATADOG
+from ddtrace.internal.constants import SPAN_API_OTEL
 from ddtrace.internal.constants import TRACE_SOURCE_PROPAGATION_KEY
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.logger import get_logger
@@ -767,8 +768,16 @@ class Tracer:
                 span._set_attribute(VERSION_KEY, config.version)
 
         if attributes:
-            # Keep set_tags' legacy public annotation while accepting creation attributes.
-            span.set_tags(attributes)  # type: ignore[arg-type]
+            if span_api == SPAN_API_OTEL:
+                # OTel numeric attributes must not trigger Datadog tag-setter controls.
+                for key, value in attributes.items():
+                    if isinstance(value, (int, float)):
+                        span._set_attribute(key, value)
+                    else:
+                        span.set_tag(key, value)  # type: ignore[arg-type]
+            else:
+                # Keep set_tags' legacy public annotation while accepting creation attributes.
+                span.set_tags(attributes)  # type: ignore[arg-type]
 
         if activate:
             self.context_provider.activate(span)

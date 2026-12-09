@@ -55,10 +55,12 @@ def test_start_span_creation_attributes(tracer):
 
 
 @pytest.mark.parametrize("key, priority", [(MANUAL_KEEP_KEY, USER_KEEP), (MANUAL_DROP_KEY, USER_REJECT)])
-def test_start_span_creation_attributes_sampling(tracer, key, priority):
-    with tracer.start_span("operation", attributes={key: ""}) as span:
+@pytest.mark.parametrize("value", ["", False, True, 0, 1.5])
+def test_start_span_creation_attributes_sampling(tracer, key, priority, value):
+    with tracer.start_span("operation", attributes={key: value}) as span:
         assert span.context.sampling_priority == priority
         assert span.get_tag(key) is None
+        assert span.get_metric(key) is None
 
 
 @pytest.mark.parametrize("shutdown", [False, True])
