@@ -15,6 +15,7 @@ from unittest.case import SkipTest
 import pytest
 
 import ddtrace
+from ddtrace._trace.processor import SpanProcessor
 from ddtrace.constants import _HOSTNAME_KEY
 from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _SAMPLING_PRIORITY_KEY
@@ -61,6 +62,26 @@ def test_start_span_creation_attributes_sampling(tracer, key, priority, value):
         assert span.context.sampling_priority == priority
         assert span.get_tag(key) is None
         assert span.get_metric(key) is None
+
+
+@pytest.mark.parametrize("initial_service", [None, "other"])
+@pytest.mark.parametrize("service", ["parent", "child"])
+def test_start_span_creation_attributes_service_entry(tracer, initial_service, service):
+    with tracer.start_span("parent", service="parent") as parent:
+        observed = []
+        processor = mock.Mock(spec=SpanProcessor)
+        processor.on_span_start.side_effect = lambda span: observed.append(span._service_entry_span)
+        with mock.patch.object(SpanProcessor, "__processors__", [processor]):
+            with tracer.start_span(
+                "child", child_of=parent, service=initial_service, attributes={"service.name": service}
+            ) as child:
+                entry = parent if service == parent.service else child
+                assert child._service_entry_span is entry
+                assert observed == [entry]
+                assert child._parent is parent
+                assert child._local_root is parent
+                with tracer.start_span("grandchild", child_of=child) as grandchild:
+                    assert grandchild._service_entry_span is entry
 
 
 @pytest.mark.parametrize("shutdown", [False, True])

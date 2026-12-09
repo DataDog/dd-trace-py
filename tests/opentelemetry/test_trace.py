@@ -187,6 +187,28 @@ def test_otel_creation_numeric_attribute_compatibility(oteltracer, semantics_ena
             assert parent._ddspan.context.sampling_priority == expected[0]
 
 
+@pytest.mark.parametrize("semantics_enabled", [False, True])
+def test_otel_creation_service_entry_before_processors(oteltracer, semantics_enabled):
+    with mock.patch.object(config, "_otel_trace_semantics_enabled", semantics_enabled):
+        with oteltracer.start_span("parent") as parent:
+            observed = []
+            processor = mock.Mock(spec=SpanProcessor)
+            processor.on_span_start.side_effect = lambda span: observed.append(span._service_entry_span)
+            with mock.patch.object(SpanProcessor, "__processors__", [processor]):
+                with oteltracer.start_span(
+                    "child",
+                    context=set_span_in_context(parent),
+                    attributes={"service.name": "child-service", "span.type": "web"},
+                ) as child:
+                    assert child._ddspan.service == "child-service"
+                    assert child._ddspan._service_entry_span is child._ddspan
+                    assert observed == [child._ddspan]
+                    assert child._ddspan._parent is parent._ddspan
+                    assert child._ddspan._local_root is parent._ddspan
+                    if not semantics_enabled:
+                        assert child._ddspan.span_type == "web"
+
+
 def test_datadog_creation_attributes_keep_tag_semantics(tracer):
     attributes = {"resource.name": "tagged-resource", "span.type": "web", "flag": True}
     with tracer.start_span("operation", attributes=attributes) as span:

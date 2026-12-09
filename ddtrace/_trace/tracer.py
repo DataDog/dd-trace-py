@@ -768,6 +768,7 @@ class Tracer:
                 span._set_attribute(VERSION_KEY, config.version)
 
         if attributes:
+            original_service = span.service if parent is not None else None
             if span_api == SPAN_API_OTEL:
                 # OTel numeric attributes must not trigger Datadog tag-setter controls.
                 for key, value in attributes.items():
@@ -778,6 +779,8 @@ class Tracer:
             else:
                 # Keep set_tags' legacy public annotation while accepting creation attributes.
                 span.set_tags(attributes)  # type: ignore[arg-type]
+            if parent is not None and span.service != original_service:
+                span._inherit_from_parent(parent)
 
         if activate:
             self.context_provider.activate(span)
