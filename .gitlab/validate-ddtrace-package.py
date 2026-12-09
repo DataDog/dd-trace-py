@@ -70,6 +70,8 @@ def build_expected_set(version: str, args: argparse.Namespace) -> set[tuple[str,
                 expected.add((version, py_tag, platform, "_serverless"))
         else:
             for platform in required_platforms(py_tag, BASE_PLATFORMS):
+                if platform in args.skip_platform:
+                    continue
                 expected.add((version, py_tag, platform, ""))
             # Add win_arm64 for Python 3.11+
             if py_tag in WIN_ARM64_PYTHON_TAGS:
@@ -327,6 +329,13 @@ def main(args: argparse.Namespace) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="Validate DDTrace Package")
     parser.add_argument("--mode", choices=["main", "serverless"], default="main")
+    parser.add_argument(
+        "--skip-platform",
+        action="append",
+        default=[],
+        choices=BASE_PLATFORMS,
+        help="Base platform not built in this pipeline; its wheels are not expected.",
+    )
     parser.add_argument("wheels_dir", nargs="?", default="pywheels")
     args = parser.parse_args()
     main(args)

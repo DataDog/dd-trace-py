@@ -183,8 +183,19 @@ variables:
     done
     sccache --show-stats
 
+# Intel macOS runners are scarce: on PRs and merge queues these builds started 20-40 minutes
+# late and set the pipeline end. arm64 macOS builds catch the same build regressions on PRs,
+# so the Intel wheels are built only on nightly, main, release branches and tags.
+.macos_amd64_rules:
+  rules:
+    - if: $NIGHTLY_BUILD == "true"
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: !reference [.is_main]
+    - if: !reference [.is_release_branch]
+    - if: !reference [.is_release]
+
 "build macos amd64":
-  extends: .build_macos_base
+  extends: [ .build_macos_base, .macos_amd64_rules ]
   tags: [ "macos:sonoma-amd64", "specific:true" ]
   variables:
     ARCH_TAG: "amd64"
@@ -315,6 +326,7 @@ variables:
   needs:
     - job: "build macos amd64"
       artifacts: true
+      optional: true
     - job: "build macos arm64"
       artifacts: true
     - job: "package version"
@@ -551,13 +563,19 @@ variables:
   extends: .package_base
   needs:
     - "build linux"
-    - "build macos amd64"
+    - job: "build macos amd64"
+      optional: true
     - "build macos arm64"
     - "build sdist"
     - "collect windows wheels"
     - "package version"
+  rules:
+    # Pipelines that build Intel macOS wheels must publish them.
+    - !reference [.macos_amd64_rules, rules]
+    - variables:
+        SKIP_PLATFORMS: "macosx_14_0_x86_64"
   script:
-    - .gitlab/validate-ddtrace-package.py pywheels
+    - .gitlab/validate-ddtrace-package.py pywheels ${SKIP_PLATFORMS:+--skip-platform "$SKIP_PLATFORMS"}
 
 "ddtrace package serverless":
   extends: .package_base

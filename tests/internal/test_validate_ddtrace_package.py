@@ -36,3 +36,12 @@ def test_cp315_requires_linux_and_macos_not_windows(validator: ModuleType) -> No
     assert filtered == required
     assert "win32" not in filtered
     assert "win_amd64" not in filtered
+
+
+def test_skip_platform_drops_only_that_platform(validator: ModuleType) -> None:
+    from argparse import Namespace
+
+    full = validator.build_expected_set("1.0.0", Namespace(mode="main", skip_platform=[]))
+    skipped = validator.build_expected_set("1.0.0", Namespace(mode="main", skip_platform=["macosx_14_0_x86_64"]))
+    assert {e for e in full if e[2] == "macosx_14_0_x86_64"}
+    assert skipped == {e for e in full if e[2] != "macosx_14_0_x86_64"}
