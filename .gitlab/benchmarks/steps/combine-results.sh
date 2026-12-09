@@ -3,7 +3,7 @@ set -exo pipefail
 
 ARTIFACTS_DIR="${1}"
 
-# Combine all the individual results into a single results fule.
+# Combine all the individual results into a single results file.
 # We need:
 #   - to merge all the benchmarks into a single list
 #   - to keep only one copy of the metadata, removing fields that are per-benchmark specific
