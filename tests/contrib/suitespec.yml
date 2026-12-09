@@ -557,6 +557,7 @@ suites:
       - '@contrib'
       - '@aws_lambda'
       - tests/contrib/aws_lambda/*
+      - tests/snapstart.py
       - tests/snapshots/tests.{suite}.*
     snapshot: true
     matrix:

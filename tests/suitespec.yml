@@ -470,6 +470,7 @@ suites:
       - '@futures'
       - '@context_watcher'
       - tests/tracer/*
+      - tests/snapstart.py
       - tests/snapshots/test_*
     retry: 2
     matrix:

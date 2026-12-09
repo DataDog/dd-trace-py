@@ -1,7 +1,6 @@
 from itertools import chain
 import multiprocessing as mp
 import os
-import platform
 import shutil
 import subprocess
 import sys
@@ -21,6 +20,7 @@ import time
 from ddtrace._trace.span import Span
 from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
+from tests import snapstart
 
 
 def test_random():
@@ -279,52 +279,24 @@ def test_microvm_fork_no_collisions():
             os._exit(0)
 
 
-@pytest.mark.skipif(
-    sys.platform != "linux" or platform.machine() not in ("x86_64", "aarch64"),
-    reason="simulates a snapshot restore with the raw Linux clone syscall",
-)
+@pytest.mark.skipif(not snapstart.SUPPORTED, reason=snapstart.UNSUPPORTED_REASON)
 @pytest.mark.subprocess(env={"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start"})
 def test_snapstart_restored_processes_do_not_share_ids():
     """Processes restored from the same SnapStart snapshot must not generate the same IDs.
 
     Regression test for #21050. A restore copies process memory, including the thread-local RNG
     state, and runs no fork handler. libc's fork() would run the native pthread_atfork handler that
-    reseeds the RNG, so the test copies the process with the raw clone syscall instead, which runs
-    no handler at all, and every copy starts from the same RNG state as on a restore.
+    reseeds the RNG, so tests.snapstart copies the process without running any fork handler, and
+    every copy starts from the same RNG state as on a restore.
     """
-    import ctypes
-    import os
-    import platform
-    import signal
-
     from ddtrace.internal.native import rand64bits
+    from tests.snapstart import restore_copies
 
-    # PyDLL keeps the GIL held across the call, so the copy resumes holding it.
-    syscall = ctypes.PyDLL(None, use_errno=True).syscall
-    syscall.restype = ctypes.c_long
-    sys_clone = {"x86_64": 56, "aarch64": 220}[platform.machine()]
     # Seed this thread's RNG, so every copy inherits the same state.
     rand64bits()
 
-    def restore():
-        r, w = os.pipe()
-        # clone(SIGCHLD) with no new stack and no flags is a plain fork without fork handlers; its
-        # flags, stack, parent_tid, child_tid and tls arguments are in this order on x86_64, and
-        # the last two are swapped on aarch64, which doesn't matter here as both are zero.
-        pid = syscall(ctypes.c_long(sys_clone), ctypes.c_long(signal.SIGCHLD), *(ctypes.c_long(0),) * 4)
-        assert pid >= 0, f"clone failed: errno {ctypes.get_errno()}"
-        if pid == 0:
-            # Only syscalls and objects allocated under the GIL until exit: the copy has just
-            # this thread, and other threads may have held libc locks when it was made.
-            os.write(w, str(rand64bits()).encode())
-            os._exit(0)
-        os.close(w)
-        os.waitpid(pid, 0)
-        value = os.read(r, 32)
-        os.close(r)
-        return value
-
-    assert restore() != restore()
+    first, second = restore_copies(2, rand64bits)
+    assert first != second
 
 
 def _test_tracer_usage_multiprocess_target(q):
