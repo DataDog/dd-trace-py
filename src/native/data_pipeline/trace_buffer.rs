@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use libdd_capabilities_impl::NativeCapabilities;
 use libdd_data_pipeline::trace_buffer::{
-    Export, ResponseHandler, TraceBuffer, TraceBufferConfig, TraceBufferError, TraceChunk,
+    Export, ResponseHandler, TraceBuffer, TraceBufferConfig, TraceBufferError,
 };
 use libdd_data_pipeline::trace_exporter::{
     agent_response::AgentResponse,
@@ -38,6 +38,8 @@ use crate::span::SpanData;
 /// The wire span the buffer stores. Every string in it is a Python object the span keeps alive, so
 /// the worker thread reads the whole span without the GIL.
 type PySpan = Span<PyTraceData>;
+/// The chunk the buffer batches: one finished trace.
+type PyChunk = Vec<PySpan>;
 
 type Exporter = TraceExporter<NativeCapabilities, ForkSafeRuntime>;
 
@@ -68,10 +70,10 @@ struct SpanExport {
     discarding: Arc<AtomicBool>,
 }
 
-impl Export<PySpan> for SpanExport {
+impl Export<PyChunk> for SpanExport {
     fn export_trace_chunks(
         &mut self,
-        trace_chunks: Vec<TraceChunk<PySpan>>,
+        trace_chunks: Vec<PyChunk>,
         force_flush: bool,
     ) -> Pin<Box<dyn Future<Output = Result<AgentResponse, TraceExporterError>> + Send + '_>> {
         if self.discarding.load(Ordering::Acquire) {
@@ -107,7 +109,7 @@ impl Export<PySpan> for SpanExport {
 /// A bounded queue of trace chunks drained by a libdatadog worker.
 #[pyclass(name = "TraceBuffer", frozen, module = "ddtrace.internal._native")]
 pub struct TraceBufferPy {
-    buffer: TraceBuffer<PySpan>,
+    buffer: TraceBuffer<PyChunk>,
     /// Drives the worker. `shutdown` needs it to block on the worker's async stop.
     runtime: Arc<ForkSafeRuntime>,
     /// Taken by `shutdown`. While it is `Some` the worker stays registered on the runtime, so a
