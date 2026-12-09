@@ -220,8 +220,8 @@ def otel_flask_app_env(flask_wsgi_application):
             "8011",
             ["opentelemetry-instrument", "flask", "run", "--without-threads", "-h", "0.0.0.0", "-p", "8011"],
             marks=pytest.mark.skipif(
-                OTEL_VERSION < (1, 16) or find_spec("opentelemetry.instrumentation") is None,
-                reason="Requires installed OpenTelemetry Flask instrumentation and API >= 1.16",
+                OTEL_VERSION < (1, 28) or find_spec("opentelemetry.instrumentation") is None,
+                reason="Flask instrumentation without pkg_resources requires OpenTelemetry API >= 1.28",
             ),
         ),
     ],

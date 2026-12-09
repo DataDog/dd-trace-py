@@ -1954,10 +1954,11 @@ suites:
       env:
         DD_TRACE_OTEL_ENABLED: 'true'
       variants:
-        # API 1.19 drops setuptools; Flask instrumentation needs API 1.28 to avoid pkg_resources.
-        # setuptools >= 82 ensures the removed module cannot mask a dependency.
-        - dependencies: ['opentelemetry-api~=1.19.0', 'setuptools>=82']
-        - dependencies: ['opentelemetry-instrumentation-flask>=0.49b0', 'opentelemetry-api~=1.28.0', 'setuptools>=82']
+        # APIs before 1.19 import pkg_resources, removed in setuptools 82.
+        # Flask instrumentation needs API 1.28 to avoid pkg_resources.
+        - dependencies: ['opentelemetry-api~=1.0.0', 'setuptools<82']
+        - dependencies: ['opentelemetry-api~=1.15.0', 'setuptools<82']
+        - dependencies: ['opentelemetry-api~=1.26.0', 'setuptools>=82']
         - dependencies: [opentelemetry-instrumentation-flask, opentelemetry-api]
         - python: ['3.14', '3.15']
           dependencies: [opentelemetry-instrumentation-flask, markupsafe, opentelemetry-api]
@@ -1972,10 +1973,6 @@ suites:
             SDK_EXPORTER_INSTALLED: '1'
         - python: ['3.14', '3.15']
           dependencies: [opentelemetry-instrumentation-flask, markupsafe, opentelemetry-exporter-otlp, opentelemetry-sdk, opentelemetry-instrumentation-logging]
-          env:
-            SDK_EXPORTER_INSTALLED: '1'
-        - python: ['3.10', '3.12', '3.13']
-          dependencies: [opentelemetry-instrumentation-flask, opentelemetry-instrumentation-logging, markupsafe, 'opentelemetry-exporter-otlp==1.46.1', 'opentelemetry-sdk==1.46.1']
           env:
             SDK_EXPORTER_INSTALLED: '1'
   protobuf:
