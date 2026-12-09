@@ -57,11 +57,16 @@ TEST(SamplerStopTimeout, StuckSamplingThreadKeepsItsStateAndBlocksRestart)
     PyObject* stack_module = PyInit__stack();
     ASSERT_NE(stack_module, nullptr);
 
+    Sampler& sampler = Sampler::get();
+    // The first start() takes the thread info map lock in its one-time setup. Run it before the profile borrow
+    // below: the sampling thread takes the profile lock while it holds that lock.
+    ASSERT_TRUE(sampler.start());
+    call_stack_stop(stack_module);
+
     auto& registry = ProfilerState::get().native_call_registry;
     registry.register_call_site(0x1234, 2, 1, "native_function", "native_module");
     ASSERT_EQ(registry.size(), 1);
 
-    Sampler& sampler = Sampler::get();
     {
         // The sampling thread borrows the profile when it starts, so holding the borrow keeps it from
         // observing the stop request until the borrow is released.
