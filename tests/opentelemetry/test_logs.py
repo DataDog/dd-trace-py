@@ -391,31 +391,54 @@ def test_otel_logs_exporter_auto_configured_grpc():
     parametrize={"DD_LOGS_INJECTION": [None, "true"]},
 )
 def test_ddtrace_log_injection_otlp_enabled():
-    """Test that ddtrace log injection is disabled when OpenTelemetry logs are enabled."""
-    from logging import getLogger
+    """Test that log injection stays on when OpenTelemetry logs are enabled, without duplicating the
+    injected fields in the OTLP log record.
+    """
+    import logging
 
     from opentelemetry._logs import get_logger_provider
 
+    from ddtrace import config
     from ddtrace import tracer
-    from ddtrace.internal.constants import LOG_ATTR_ENV
-    from ddtrace.internal.constants import LOG_ATTR_SERVICE
-    from ddtrace.internal.constants import LOG_ATTR_SPAN_ID
-    from ddtrace.internal.constants import LOG_ATTR_TRACE_ID
-    from ddtrace.internal.constants import LOG_ATTR_VERSION
+    from ddtrace.internal.opentelemetry.logs import LOG_CORRELATION_ATTRIBUTES
+    from ddtrace.internal.utils.formats import format_trace_id
     from tests.opentelemetry.test_logs import create_mock_grpc_server
     from tests.opentelemetry.test_logs import find_log_record_by_message
 
-    log = getLogger()
+    class CapturingHandler(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+
+        def emit(self, record):
+            self.records.append(record)
+
+    capturing_handler = CapturingHandler()
+    log = logging.getLogger()
+    log.addHandler(capturing_handler)
     mock_service, server = create_mock_grpc_server()
 
     try:
         server.start()
-        with tracer.trace("test_trace"):
+        with tracer.trace("test_trace") as span:
             log.error("test_ddtrace_log_correlation")
         logger_provider = get_logger_provider()
         logger_provider.force_flush()
     finally:
         server.stop(2)
+
+    assert config._logs_injection is True, "Log injection should stay enabled when OpenTelemetry logs are enabled"
+
+    # The application's own handlers still receive the injected fields (for example, to write them to stdout).
+    (record,) = [r for r in capturing_handler.records if r.getMessage() == "test_ddtrace_log_correlation"]
+    injected = {key: getattr(record, key, None) for key in LOG_CORRELATION_ATTRIBUTES}
+    assert injected == {
+        "dd.trace_id": format_trace_id(span.trace_id),
+        "dd.span_id": str(span.span_id),
+        "dd.service": "test_service",
+        "dd.version": "1.0",
+        "dd.env": "test_env",
+    }, injected
 
     log_record = None
     for request in mock_service.received_requests:
@@ -425,14 +448,11 @@ def test_ddtrace_log_injection_otlp_enabled():
     else:
         assert False, f"No log record with message 'test_ddtrace_log_correlation' found in the request: {request}"
 
-    ddtrace_attributes = {}
-    for attr in log_record.attributes:
-        if attr.key in (LOG_ATTR_ENV, LOG_ATTR_SERVICE, LOG_ATTR_VERSION, LOG_ATTR_TRACE_ID, LOG_ATTR_SPAN_ID):
-            ddtrace_attributes[attr.key] = attr.value
-
-    assert ddtrace_attributes == {}, (
-        f"Log Injection attributes should not be present in the log record: {ddtrace_attributes}"
-    )
+    # The OTLP log record carries the trace context in its own fields, so the injected fields are not repeated.
+    assert int(log_record.trace_id.hex(), 16) == span.trace_id
+    assert int(log_record.span_id.hex(), 16) == span.span_id
+    duplicated = [attr.key for attr in log_record.attributes if attr.key in LOG_CORRELATION_ATTRIBUTES]
+    assert duplicated == [], f"Log injection attributes should not be present in the OTLP log record: {duplicated}"
 
 
 @pytest.mark.skipif(
