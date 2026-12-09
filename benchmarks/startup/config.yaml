@@ -73,6 +73,8 @@ ddtrace_run_llmobs_model_ab:
     DD_LLMOBS_AGENTLESS_ENABLED: "false"
     DD_SERVICE: "startup-benchmark"
     DD_ENV: "startup-benchmark"
+    # The default agentless source needs an API key; Remote Config lets model A/B start here.
+    DD_FEATURE_FLAGS_CONFIGURATION_SOURCE: "remote_config"
   ddtrace_run: true
 ddtrace_run_llmobs_model_ab_disabled:
   <<: *defaults
@@ -82,6 +84,8 @@ ddtrace_run_llmobs_model_ab_disabled:
     DD_LLMOBS_MODEL_AB_ENABLED: "false"
     DD_SERVICE: "startup-benchmark"
     DD_ENV: "startup-benchmark"
+    # The default agentless source needs an API key; Remote Config lets model A/B start here.
+    DD_FEATURE_FLAGS_CONFIGURATION_SOURCE: "remote_config"
   ddtrace_run: true
 # LLMObs off with Remote Config on: model A/B still imports openfeature at startup, so Remote Config can enable it later.
 ddtrace_run_llmobs_off_model_ab:
@@ -89,6 +93,8 @@ ddtrace_run_llmobs_off_model_ab:
   env:
     DD_SERVICE: "startup-benchmark"
     DD_ENV: "startup-benchmark"
+    # The default agentless source needs an API key; Remote Config lets model A/B start here.
+    DD_FEATURE_FLAGS_CONFIGURATION_SOURCE: "remote_config"
   ddtrace_run: true
 ddtrace_run_profiling:
   <<: *defaults
