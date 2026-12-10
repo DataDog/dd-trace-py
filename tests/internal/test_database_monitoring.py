@@ -153,7 +153,7 @@ def test_dbm_full_mode_child_of_remote_context_carries_remote_trace_id():
     )
     assert remote_ctx._is_remote is True
 
-    tracer.context_provider.activate(remote_ctx)
+    tracer._context_provider.activate(remote_ctx)
     with tracer.trace("dbspan", service="orders-db") as dbspan:
         # since inject() below will call the sampler we just call the sampler here
         # so sampling priority will align in the traceparent

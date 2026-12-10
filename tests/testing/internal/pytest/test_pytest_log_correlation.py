@@ -123,7 +123,7 @@ def test_log_correlation():
     )
     assert hasattr(record, "dd.span_id"), "dd.span_id missing from log record"
 
-    active = ddtrace.tracer.context_provider.active()
+    active = ddtrace.tracer._context_provider.active()
     assert active is not None, "No active ddtrace span during test"
 
     assert getattr(record, "dd.span_id") == str(active.span_id), (
@@ -191,7 +191,7 @@ def test_agentless_handler_installed_and_forwards():
     assert len(captured) == 1, f"Expected 1 forwarded event, got {len(captured)}"
     event = captured[0]
 
-    active = ddtrace.tracer.context_provider.active()
+    active = ddtrace.tracer._context_provider.active()
     assert active is not None, "No active ddtrace span"
 
     assert event["dd.trace_id"] == format_trace_id(active.trace_id), (

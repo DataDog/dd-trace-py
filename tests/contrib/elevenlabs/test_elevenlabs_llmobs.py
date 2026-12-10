@@ -1005,7 +1005,7 @@ def test_late_interrupted_events_preserve_next_input_and_activity(state, test_sp
 def test_captured_parent_is_independent_of_event_processing_context(monkeypatch, tracer, test_spans, parent_kind):
     clock = Clock()
     monkeypatch.setattr(_state.time, "time_ns", lambda: clock.now)
-    assert tracer.context_provider.active() is None
+    assert tracer._context_provider.active() is None
     parent = None
     if parent_kind == "apm":
         parent = tracer.trace("captured-apm")
@@ -1014,18 +1014,18 @@ def test_captured_parent_is_independent_of_event_processing_context(monkeypatch,
     value = ConversationState(ElevenLabsIntegration(config.elevenlabs), SimpleNamespace(agent_id="agent"), parent)
     if parent_kind == "finished_workflow":
         parent.finish()
-    tracer.context_provider.activate(None)
+    tracer._context_provider.activate(None)
     activate_llmobs_context(None)
     with LLMObs.workflow(name="unrelated-workflow") as unrelated:
         receive(value, metadata())
         input_audio(value)
         receive(value, event("agent_response", 37, agent_response="Answer"))
         receive(value, event("audio", 37, audio_base_64=B64))
-        assert tracer.context_provider.active() is unrelated
+        assert tracer._context_provider.active() is unrelated
         assert LLMObs._instance._current_span() is unrelated
         clock.advance(0.2)
         value.close()
-        assert tracer.context_provider.active() is unrelated
+        assert tracer._context_provider.active() is unrelated
         assert LLMObs._instance._current_span() is unrelated
     if parent is not None and not parent.finished:
         parent.finish()
@@ -1061,7 +1061,7 @@ def test_sync_start_failure_retry_captures_new_parent(monkeypatch, tracer, test_
         assert raised.value is failure
         failed_state = instance._dd_elevenlabs_state
         assert failed_state.closed
-        assert tracer.context_provider.active() is first
+        assert tracer._context_provider.active() is first
     monkeypatch.setattr(instance, "_get_signed_url", lambda: "wss://synthetic")
     patch_module.unpatch()
     socket = Socket(instance, [metadata(), event("agent_response", 37, agent_response="Retry answer")], Clock())
@@ -1071,7 +1071,7 @@ def test_sync_start_failure_retry_captures_new_parent(monkeypatch, tracer, test_
         instance.start_session()
         instance.wait_for_session_end()
         assert instance._dd_elevenlabs_state is not failed_state
-        assert tracer.context_provider.active() is second
+        assert tracer._context_provider.active() is second
     root, row = next((span, row) for span, row in rows(test_spans) if row["name"] == "elevenlabs audio turn")
     assert root.parent_id == second.span_id
     assert row["parent_id"] == str(second.span_id)
@@ -1113,7 +1113,7 @@ async def test_async_start_failure_retry_captures_new_parent(monkeypatch, tracer
             assert raised.value is failure
             failed_state = instance._dd_elevenlabs_state
         assert failed_state.closed
-        assert tracer.context_provider.active() is first
+        assert tracer._context_provider.active() is first
     monkeypatch.setattr(loop, "run_in_executor", run_in_executor)
     monkeypatch.setattr(instance, "_get_signed_url", lambda: "wss://synthetic")
 
@@ -1144,7 +1144,7 @@ async def test_async_start_failure_retry_captures_new_parent(monkeypatch, tracer
         await instance.start_session()
         await instance.wait_for_session_end()
         assert instance._dd_elevenlabs_state is not failed_state
-        assert tracer.context_provider.active() is second
+        assert tracer._context_provider.active() is second
     root, row = next((span, row) for span, row in rows(test_spans) if row["name"] == "elevenlabs audio turn")
     assert root.parent_id == second.span_id
     assert row["parent_id"] == str(second.span_id)
@@ -1398,7 +1398,7 @@ async def test_nested_tool_spans_and_caller_context_restoration(state, tracer, t
                     )
                 if outcome == "error":
                     assert raised.value is failure
-            assert tracer.context_provider.active() is caller
+            assert tracer._context_provider.active() is caller
             assert LLMObs._instance._current_span() is caller
             assert not value.tool_spans
         finally:

@@ -8,7 +8,7 @@ from greenlet import getcurrent
 import pytest
 
 from ddtrace._trace.provider import ActiveTrace
-from ddtrace._trace.provider import BaseContextProvider
+from ddtrace._trace.provider import _BaseContextProvider
 from ddtrace.constants import _SAMPLING_PRIORITY_KEY
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import USER_KEEP
@@ -20,7 +20,7 @@ from tests.utils import TracerTestCase
 from .utils import silence_errors
 
 
-class _GreenletContextProvider(BaseContextProvider):
+class _GreenletContextProvider(_BaseContextProvider):
     def __init__(self) -> None:
         super().__init__()
         self._contexts: dict[object, Optional[ActiveTrace]] = {}
@@ -267,7 +267,7 @@ class TestGeventTracer(TracerTestCase):
         # create multiple futures so that we expect multiple
         # traces instead of a single one
         ctx = Context(trace_id=100, span_id=101)
-        self.tracer.context_provider.activate(ctx)
+        self.tracer._context_provider.activate(ctx)
 
         def greenlet():
             with self.tracer.trace("greenlet"):
@@ -284,14 +284,14 @@ class TestGeventTracer(TracerTestCase):
 
     def test_greenlet_propagation_uses_configured_context_provider(self) -> None:
         """Propagate context through the tracer's configured provider."""
-        original_provider = self.tracer.context_provider
+        original_provider = self.tracer._context_provider
         configured_provider = _GreenletContextProvider()
         parent_context = Context(trace_id=100, span_id=101)
         self.tracer.configure(context_provider=configured_provider)
         configured_provider.activate(parent_context)
 
         try:
-            propagated_context = gevent.spawn(self.tracer.context_provider.active).get()
+            propagated_context = gevent.spawn(self.tracer._context_provider.active).get()
 
             assert propagated_context is parent_context, "The greenlet did not receive the parent context"
             assert configured_provider.activation_count == 2, (
@@ -445,7 +445,7 @@ def test_context_switches_publish_for_raw_native_thread_hub_entries() -> None:
         observed_span_ids = active_span_ids_by_thread.get(threading.get_ident())
         if observed_span_ids is None:
             return
-        active = tracer.context_provider.active()
+        active = tracer._context_provider.active()
         observed_span_ids.append(active.span_id if active is not None else None)
 
     def enter_hub(entrypoint: str) -> None:
@@ -466,14 +466,14 @@ def test_context_switches_publish_for_raw_native_thread_hub_entries() -> None:
         span_id, entrypoint = args
         native_thread_id = threading.get_ident()
         active_span_ids_by_thread[native_thread_id] = []
-        tracer.context_provider.activate(Context(trace_id=span_id, span_id=span_id))
+        tracer._context_provider.activate(Context(trace_id=span_id, span_id=span_id))
         try:
             hub_id = id(gevent.get_hub())
             workers_ready.wait(timeout=10)
             enter_hub(entrypoint)
             return entrypoint, span_id, hub_id, active_span_ids_by_thread[native_thread_id]
         finally:
-            tracer.context_provider.activate(None)
+            tracer._context_provider.activate(None)
 
     with gevent_patched(force_context_switch=True):
         core.on("python.context.switch", record_active_span_on_context_switch)

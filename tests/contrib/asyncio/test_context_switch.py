@@ -43,7 +43,7 @@ def context_switches(tracer, asyncio_patch_state):
     switches = []
 
     def record_context_switch():
-        switches.append(tracer.context_provider.active())
+        switches.append(tracer._context_provider.active())
 
     core.on(PYTHON_CONTEXT_SWITCH_EVENT, record_context_switch)
     try:

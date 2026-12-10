@@ -298,9 +298,9 @@ def test_direct_handler(logger):
     handler = logging.Handler()
     handler.emit = Mock()
     logger.addHandler(handler)
-    previous = ddtrace.tracer.context_provider.active()
+    previous = ddtrace.tracer._context_provider.active()
     span = Span("correlation-probe")
-    ddtrace.tracer.context_provider.activate(span)
+    ddtrace.tracer._context_provider.activate(span)
     try:
         logger.error("direct delivery probe")
         handler.emit.assert_called_once()
@@ -308,7 +308,7 @@ def test_direct_handler(logger):
         assert getattr(record, "dd.trace_id") == format_trace_id(span.trace_id)
         assert getattr(record, "dd.span_id") == str(span.span_id)
     finally:
-        ddtrace.tracer.context_provider.activate(previous)
+        ddtrace.tracer._context_provider.activate(previous)
         logger.removeHandler(handler)
 """
 

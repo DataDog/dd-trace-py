@@ -504,14 +504,14 @@ class TracerTestCases(TracerTestCase):
         self.assertIsNone(self.tracer.current_root_span())
 
     def test_default_provider_get(self):
-        ctx = self.tracer.context_provider.active()
+        ctx = self.tracer._context_provider.active()
         assert ctx is None
 
     def test_default_provider_set(self):
         # The Context Provider can set the current active Context;
         # this could happen in distributed tracing
         ctx = Context(trace_id=42, span_id=100)
-        self.tracer.context_provider.activate(ctx)
+        self.tracer._context_provider.activate(ctx)
         with self.trace("web.request") as span:
             span.assert_matches(name="web.request", trace_id=42, parent_id=100)
 
@@ -796,7 +796,7 @@ class TracerTestCases(TracerTestCase):
         assert not self.tracer._new_process
 
         child.finish()
-        self.tracer.context_provider.activate(None)
+        self.tracer._context_provider.activate(None)
 
     def test_tracer_post_fork_writer_recreation_is_single_flight(self):
         # A pending rebuild, as left by a failed runtime identity refresh.
@@ -932,10 +932,10 @@ class TracerTestCases(TracerTestCase):
 
     def test_tracer_context_provider_shutdown(self):
         context = Context(trace_id=1, span_id=1)
-        self.tracer.context_provider.activate(context)
-        assert self.tracer.context_provider.active() == context
+        self.tracer._context_provider.activate(context)
+        assert self.tracer._context_provider.active() == context
         self.tracer.shutdown()
-        assert self.tracer.context_provider.active() is None
+        assert self.tracer._context_provider.active() is None
 
 
 @pytest.mark.subprocess(env=dict(DD_AGENT_PORT=None, DD_AGENT_HOST=None, DD_TRACE_AGENT_URL=None))
@@ -1331,7 +1331,7 @@ def test_tracer_runtime_tags_fork():
 
 def test_tracer_runtime_tags_cross_execution(tracer):
     ctx = Context(trace_id=12, span_id=21)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     with tracer.trace("span") as span:
         pass
     assert span.get_tag("runtime-id") is not None
@@ -1736,7 +1736,7 @@ def test_multithreaded(tracer, test_spans):
 def test_ctx_distributed(tracer, test_spans):
     # Test activating an invalid context.
     ctx = Context(span_id=None, trace_id=None)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     assert tracer.current_span() is None
 
     with tracer.trace("test") as s1:
@@ -1751,11 +1751,11 @@ def test_ctx_distributed(tracer, test_spans):
 
     # Test activating a valid context.
     ctx = Context(span_id=1234, trace_id=4321, sampling_priority=2, dd_origin="somewhere")
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     assert tracer.current_span() is None
     assert (
         tracer.current_trace_context()
-        == tracer.context_provider.active()
+        == tracer._context_provider.active()
         == Context(span_id=1234, trace_id=4321, sampling_priority=2, dd_origin="somewhere")
     )
 
@@ -1881,9 +1881,9 @@ def test_non_active_span(tracer, test_spans):
 
     with tracer.start_span("active", activate=True) as active:
         with tracer.start_span("non active", child_of=active, activate=False):
-            assert tracer.context_provider.active() is active
+            assert tracer._context_provider.active() is active
             assert tracer.current_root_span() is active
-        assert tracer.context_provider.active() is active
+        assert tracer._context_provider.active() is active
         assert tracer.current_root_span() is active
     traces = test_spans.pop_traces()
     assert len(traces) == 1
@@ -2363,25 +2363,25 @@ def test_activate_context_nesting_and_restoration(tracer):
     """
 
     with tracer._activate_context(Context(trace_id=1, span_id=1)):
-        active = tracer.context_provider.active()
+        active = tracer._context_provider.active()
         assert active.trace_id == 1
         assert active.span_id == 1
 
         with tracer._activate_context(Context(trace_id=2, span_id=2)):
-            active = tracer.context_provider.active()
+            active = tracer._context_provider.active()
             assert active.trace_id == 2
             assert active.span_id == 2
 
-        active = tracer.context_provider.active()
+        active = tracer._context_provider.active()
         assert active.trace_id == 1
         assert active.span_id == 1
 
         with tracer._activate_context(None):
-            assert tracer.context_provider.active() is None
+            assert tracer._context_provider.active() is None
 
-        assert tracer.context_provider.active() is active
+        assert tracer._context_provider.active() is active
 
-    assert tracer.context_provider.active() is None
+    assert tracer._context_provider.active() is None
 
 
 @pytest.mark.parametrize("initial_compute_stats", [True, False])

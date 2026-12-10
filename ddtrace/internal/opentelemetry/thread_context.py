@@ -13,8 +13,8 @@ from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings._config import config
 
 
-class BaseContextProviderProtocol(Protocol):
-    """Structural stand-in for ddtrace._trace.provider.BaseContextProvider, so this module does not need to
+class _BaseContextProviderProtocol(Protocol):
+    """Structural stand-in for ddtrace._trace.provider._BaseContextProvider, so this module does not need to
     import from the tracing product.
     """
 
@@ -23,7 +23,7 @@ class BaseContextProviderProtocol(Protocol):
 
 class TracerProtocol(Protocol):
     @property
-    def context_provider(self) -> BaseContextProviderProtocol: ...
+    def _context_provider(self) -> _BaseContextProviderProtocol: ...
 
 
 _ContextActivationListener = Callable[[object, Optional[Union[Context, SpanData]]], None]
@@ -39,10 +39,10 @@ if sys.platform == "linux":
             return None
 
         def _sync_active_otel_thread_context() -> None:
-            sync_otel_thread_context(tracer.context_provider.active())
+            sync_otel_thread_context(tracer._context_provider.active())
 
         def _on_context_provider_activate(provider: object, ctx: Optional[Union[Context, SpanData]]) -> None:
-            if provider is tracer.context_provider:
+            if provider is tracer._context_provider:
                 sync_otel_thread_context(ctx)
 
         register_context_watcher()

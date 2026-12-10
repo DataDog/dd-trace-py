@@ -128,12 +128,12 @@ def _handle_error(span, response_error, status_code):
 
 @contextmanager
 def _activated_span(span: Span):
-    prev_span = tracer.context_provider.active()
-    tracer.context_provider.activate(span)
+    prev_span = tracer._context_provider.active()
+    tracer._context_provider.activate(span)
     try:
         yield
     finally:
-        tracer.context_provider.activate(prev_span)
+        tracer._context_provider.activate(prev_span)
 
 
 class _WrappedResponseCallFuture(wrapt.ObjectProxy):
@@ -221,7 +221,7 @@ class _ClientInterceptor(
 
         # Instead of using .trace, create the span and activate it at points where we call the continuations
         # This avoids the issue of spans being leaked when using the .future interface.
-        parent = tracer.context_provider.active()
+        parent = tracer._context_provider.active()
         span = tracer.start_span(
             schematize_url_operation("grpc", protocol="grpc", direction=SpanDirection.OUTBOUND),
             span_type=SpanTypes.GRPC,

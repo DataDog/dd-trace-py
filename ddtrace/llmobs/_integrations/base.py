@@ -71,7 +71,7 @@ class BaseLLMIntegration:
         """
         span_name = kwargs.get("span_name", None) or f"{self._integration_name}.request"
         span_type = SpanTypes.LLM if (submit_to_llmobs and self.llmobs_enabled) else None
-        parent_context = kwargs.get("parent_context") or tracer.context_provider.active()
+        parent_context = kwargs.get("parent_context") or tracer._context_provider.active()
 
         span = tracer.start_span(
             span_name,

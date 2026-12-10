@@ -1632,7 +1632,7 @@ def test_activate_distributed_headers_no_llmobs_trace_id_starts_new_context(llmo
         mock_extract.return_value = dummy_context
         # Patch the whole context_provider (a native pyclass whose methods are read-only)
         # rather than its `activate` method, so we can still observe the activate call.
-        with mock.patch("ddtrace.llmobs.LLMObs._instance.tracer.context_provider") as mock_provider:
+        with mock.patch("ddtrace.llmobs.LLMObs._instance.tracer._context_provider") as mock_provider:
             llmobs.activate_distributed_headers({})
             assert mock_extract.call_count == 1
             mock_llmobs_logs.debug.assert_called_once_with(
@@ -1648,7 +1648,7 @@ def test_activate_distributed_headers_activates_context(llmobs):
         mock_extract.return_value = dummy_context
         # Patch the whole context_provider (a native pyclass whose methods are read-only)
         # rather than its `activate` method, so we can still observe the activate call.
-        with mock.patch("ddtrace.llmobs.LLMObs._instance.tracer.context_provider") as mock_provider:
+        with mock.patch("ddtrace.llmobs.LLMObs._instance.tracer._context_provider") as mock_provider:
             llmobs.activate_distributed_headers({})
             assert mock_extract.call_count == 1
             mock_provider.activate.assert_called_once_with(dummy_context)

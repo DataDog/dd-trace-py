@@ -146,7 +146,7 @@ def _patched_sqs_api_call(parent_ctx, original_func, instance, args, kwargs, fun
                 span_name=call_name,
                 service=schematize_service_name(f"{ext_service(None, int_config=config.botocore)}.{endpoint_name}"),
                 span_type=SpanTypes.HTTP,
-                child_of=child_of if child_of is not None else tracer.context_provider.active(),
+                child_of=child_of if child_of is not None else tracer._context_provider.active(),
                 activate=True,
                 instance=instance,
                 args=args,

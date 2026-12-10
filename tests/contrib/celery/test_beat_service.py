@@ -59,4 +59,4 @@ def test_beat_service_snapshots_across_repatch() -> None:
             finally:
                 unpatch()
                 tracer.enabled = True
-                tracer.context_provider.activate(None)
+                tracer._context_provider.activate(None)

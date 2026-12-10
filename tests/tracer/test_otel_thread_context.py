@@ -89,26 +89,26 @@ def test_span_context_is_published_and_detached(tracer: Tracer):
 def test_span_context_publishes_trace_flags(tracer: Tracer):
     with tracer.trace("test") as span:
         span.context.sampling_priority = 1
-        tracer.context_provider.activate(span)
+        tracer._context_provider.activate(span)
         assert _published_trace_flags() == 1
 
         span.context.sampling_priority = 0
-        tracer.context_provider.activate(span)
+        tracer._context_provider.activate(span)
         assert _published_trace_flags() == 0
 
 
 def test_context_is_published_with_zero_local_root(tracer: Tracer):
     context = DDContext(trace_id=123, span_id=456, sampling_priority=1)
 
-    tracer.context_provider.activate(context)
+    tracer._context_provider.activate(context)
 
     assert _published_context() == (context.trace_id, context.span_id, 1, 0)
 
     context.sampling_priority = 0
-    tracer.context_provider.activate(context)
+    tracer._context_provider.activate(context)
     assert _published_context() == (context.trace_id, context.span_id, 0, 0)
 
-    tracer.context_provider.activate(None)
+    tracer._context_provider.activate(None)
     assert _published_context() is None
 
 
@@ -154,10 +154,10 @@ def test_native_sync_sampling_failure_detaches(use_span):
     ],
 )
 def test_invalid_context_detaches_thread_context(tracer: Tracer, trace_id, span_id):
-    tracer.context_provider.activate(DDContext(trace_id=1, span_id=2))
+    tracer._context_provider.activate(DDContext(trace_id=1, span_id=2))
     assert _published_span_id() == 2
 
-    tracer.context_provider.activate(DDContext(trace_id=trace_id, span_id=span_id))
+    tracer._context_provider.activate(DDContext(trace_id=trace_id, span_id=span_id))
 
     assert _published_span_id() is None
 
@@ -322,7 +322,7 @@ def test_python_context_switch_syncs_active_span(tracer: Tracer):
 
 def test_python_context_switch_syncs_active_context(tracer: Tracer):
     context = DDContext(trace_id=123, span_id=456, sampling_priority=1)
-    tracer.context_provider.activate(context)
+    tracer._context_provider.activate(context)
     sync_otel_thread_context(None)
 
     core.dispatch("python.context.switch")
@@ -337,7 +337,7 @@ def test_asyncio_to_thread_clears_stale_thread_context(tracer: Tracer):
         patch_futures()
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=1,
-            initializer=tracer.context_provider.activate,
+            initializer=tracer._context_provider.activate,
             initargs=(ambient_worker,),
         ) as executor:
 
@@ -363,7 +363,7 @@ def test_span_context_is_reactivated_after_fork(tracer: Tracer):
         if pid == 0:
             os._exit(0 if _published_span_id() == span.span_id else 1)
 
-        tracer.context_provider.activate(span)
+        tracer._context_provider.activate(span)
         _, status = os.waitpid(pid, 0)
 
     assert os.waitstatus_to_exitcode(status) == 0

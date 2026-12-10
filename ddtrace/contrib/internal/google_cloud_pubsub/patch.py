@@ -220,7 +220,7 @@ def _traced_publish(func, instance, args, kwargs):
         service=None,
         resource=topic_id,
         call_trace=False,
-        child_of=tracer.context_provider.active(),
+        child_of=tracer._context_provider.active(),
         project_id=project_id,
         topic_id=topic_id,
         topic_path=topic,

@@ -1297,7 +1297,7 @@ def test_inject_does_not_write_llmobs_items_to_shared_baggage(llmobs):
 def test_inject_replaces_inbound_llmobs_baggage(llmobs):
     """Inbound `llmobs.*` items stay on the extracted context; they must not be forwarded."""
     inbound = _extract_baggage_only_context(_HEX_TRACE_ID, parent_id="987654321", **{"user.id": "u1"})
-    llmobs._instance.tracer.context_provider.activate(inbound)
+    llmobs._instance.tracer._context_provider.activate(inbound)
     with llmobs.workflow("w") as span:
         headers = {}
         HTTPPropagator.inject(span.context, headers)
@@ -1355,7 +1355,7 @@ def test_reused_headers_keep_caller_baggage_and_drop_stale_llmobs_baggage(llmobs
 
 
 def test_inject_context_baggage_wins_over_caller_header(llmobs):
-    llmobs._instance.tracer.context_provider.activate(Context(trace_id=123, span_id=456, baggage={"tenant": "ctx"}))
+    llmobs._instance.tracer._context_provider.activate(Context(trace_id=123, span_id=456, baggage={"tenant": "ctx"}))
     headers = {"baggage": "tenant=caller"}
     with llmobs.workflow("w") as span:
         HTTPPropagator.inject(span.context, headers)
@@ -1408,7 +1408,7 @@ def test_thread_pool_child_ignores_inbound_placeholder_trace_id(llmobs, patched_
     import concurrent.futures
 
     inbound = _extract_baggage_only_context("cd" * 16, parent_id=ROOT_PARENT_ID)
-    llmobs._instance.tracer.context_provider.activate(inbound)
+    llmobs._instance.tracer._context_provider.activate(inbound)
     llmobs._instance._activate_llmobs_distributed_context({}, inbound)
 
     def child():

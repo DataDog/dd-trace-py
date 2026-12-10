@@ -25,8 +25,8 @@ from ddtrace._trace.processor import TopLevelSpanProcessor
 from ddtrace._trace.processor import TraceProcessor
 from ddtrace._trace.processor.endpoint_call_counter import EndpointCallCounterProcessor
 from ddtrace._trace.processor.resource_renaming import ResourceRenamingProcessor
-from ddtrace._trace.provider import BaseContextProvider
 from ddtrace._trace.provider import DefaultContextProvider
+from ddtrace._trace.provider import _BaseContextProvider
 from ddtrace._trace.span import _RUNTIME_IDENTITY_GENERATION_KEY
 from ddtrace._trace.span import Span
 from ddtrace.constants import _HOSTNAME_KEY
@@ -177,7 +177,7 @@ class Tracer:
         self._pid = getpid()
 
         self.enabled = config._tracing_enabled
-        self.context_provider: BaseContextProvider = DefaultContextProvider()
+        self._context_provider: _BaseContextProvider = DefaultContextProvider()
 
         if standalone_config.apm_opt_out:
             self.enabled = False
@@ -223,6 +223,25 @@ class Tracer:
             log.debug("Failed to store the configuration on disk", extra=dict(error=e))
 
     @property
+    def context_provider(self) -> _BaseContextProvider:
+        """Deprecated compatibility alias for the internal context provider."""
+        deprecate(
+            prefix="Tracer.context_provider is deprecated",
+            message="Use current_span(), current_trace_context(), and start_span(child_of=...) for manual tracing.",
+            removal_version="?",
+        )
+        return self._context_provider
+
+    @context_provider.setter
+    def context_provider(self, value: _BaseContextProvider) -> None:
+        deprecate(
+            prefix="Setting Tracer.context_provider is deprecated",
+            message="Custom context providers will no longer be supported.",
+            removal_version="?",
+        )
+        self._context_provider = value
+
+    @property
     def _agent_url(self) -> Optional[str]:
         if isinstance(self._span_aggregator.writer, (HTTPWriter, AgentWriterInterface)):
             # For HTTPWriter, and AgentWriterInterface, we can return the intake_url directly
@@ -256,16 +275,16 @@ class Tracer:
 
     @contextmanager
     def _activate_context(self, context: Optional[Context]):
-        prev_active = self.context_provider.active()
+        prev_active = self._context_provider.active()
         if context is not None:
             context._reactivate = True
-        self.context_provider.activate(context)
+        self._context_provider.activate(context)
         try:
             yield
         finally:
             if context is not None:
                 context._reactivate = False
-            self.context_provider.activate(prev_active)
+            self._context_provider.activate(prev_active)
 
     @property
     def data_streams_processor(self):
@@ -304,7 +323,7 @@ class Tracer:
 
         If there is no active trace then None is returned.
         """
-        active = self.context_provider.active()
+        active = self._context_provider.active()
         if isinstance(active, Context):
             return active
         elif isinstance(active, Span):
@@ -318,7 +337,7 @@ class Tracer:
         If there is no active span, a dictionary with an empty string for each value will be returned.
         """
         if active is None and (self.enabled or standalone_config.apm_opt_out):
-            active = self.context_provider.active()
+            active = self._context_provider.active()
 
         span_id = trace_id = LOG_ATTR_VALUE_ZERO
         if active:
@@ -337,7 +356,7 @@ class Tracer:
 
     def configure(
         self,
-        context_provider: Optional[BaseContextProvider] = None,
+        context_provider: Optional[_BaseContextProvider] = None,
         compute_stats_enabled: Optional[bool] = None,
         appsec_enabled: Optional[bool] = None,
         appsec_enabled_origin: Optional[str] = "",
@@ -348,8 +367,8 @@ class Tracer:
         """Configure a Tracer.
 
         :param object context_provider: The ``ContextProvider`` that will be used to retrieve
-            automatically the current call context. This is an advanced option that usually
-            doesn't need to be changed from the default value.
+            the current call context. Deprecated; custom context providers will no longer
+            be supported in a future version.
         :param bool appsec_enabled: Reflects the AppSec (ASM) state on the tracer: it updates
             ``asm_config._asm_enabled`` and forces the trace writer to a payload format compatible
             with ASM metadata. It does NOT start the WAF span processor on its own. AppSec is
@@ -400,7 +419,12 @@ class Tracer:
             )
 
         if context_provider is not None:
-            self.context_provider = context_provider
+            deprecate(
+                prefix="Tracer.configure(context_provider=...) is deprecated",
+                message="Custom context providers will no longer be supported.",
+                removal_version="?",
+            )
+            self._context_provider = context_provider
 
     def _generate_diagnostic_logs(self):
         if config._debug_mode or config._startup_logs_enabled:
@@ -454,9 +478,9 @@ class Tracer:
         self._new_process = True
         self._store_metadata()
         # Re-dispatch activation post-fork: native code clears profiler span links; inherited context is unchanged.
-        active = self.context_provider.active()
+        active = self._context_provider.active()
         if active is not None:
-            core.dispatch("ddtrace.context_provider.activate", (self.context_provider, active))
+            core.dispatch("ddtrace.context_provider.activate", (self._context_provider, active))
 
     def _ensure_post_fork_writer(self) -> bool:
         """Recreate the inherited writer once after a fork."""
@@ -527,15 +551,15 @@ class Tracer:
     def _detach_stale_context(self, stale_generation: Optional[int] = None) -> None:
         # The /run hook fires before request-header extraction, so an active context
         # belongs to the snapshot rather than the request that triggered the refresh.
-        active = self.context_provider.active()
+        active = self._context_provider.active()
         current_generation = self._span_aggregator._runtime_identity_generation
         if isinstance(active, Span):
             if active._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) != current_generation:
-                self.context_provider.activate(None)
+                self._context_provider.activate(None)
         elif isinstance(active, Context):
             if stale_generation is not None:
                 _set_runtime_identity_generation(active, stale_generation)
-            self.context_provider.activate(None)
+            self._context_provider.activate(None)
 
     def _recreate(
         self,
@@ -625,8 +649,8 @@ class Tracer:
                 # If the child_of span was active then activate the new context
                 # containing it so that the strong span referenced is removed
                 # from the execution.
-                if self.context_provider.active() is child_of:
-                    self.context_provider.activate(new_ctx)
+                if self._context_provider.active() is child_of:
+                    self._context_provider.activate(new_ctx)
                 child_of = new_ctx
 
         parent: Optional[Span] = None
@@ -733,7 +757,7 @@ class Tracer:
                 # child_of=span.context would be treated as current and join the new runtime.
                 _set_runtime_identity_generation(span.context, identity_generation)
                 if activate:
-                    self.context_provider.activate(span)
+                    self._context_provider.activate(span)
                 return span
 
         if not span._parent:
@@ -763,7 +787,7 @@ class Tracer:
                 span._set_attribute(VERSION_KEY, config.version)
 
         if activate:
-            self.context_provider.activate(span)
+            self._context_provider.activate(span)
 
         # Only call span processors if the tracer is enabled (even if APM opted out)
         if self.enabled or standalone_config.apm_opt_out or config._llmobs_enabled:
@@ -798,7 +822,7 @@ class Tracer:
     def _on_span_finish(self, span: Span) -> None:
         # PERF: active() pops finished spans off the active context (via _update_active), so it must
         # run unconditionally. Skip current_span()'s extra isinstance check when debug logging is off.
-        active = self.context_provider.active()
+        active = self._context_provider.active()
         identity_refresh_enabled = self._span_aggregator._runtime_identity is not None
         # A MicroVM identity refresh invalidates the old logical runtime before its
         # spans finish. Do not let those spans reach side-effecting finish hooks.
@@ -904,7 +928,7 @@ class Tracer:
         """
         return self.start_span(
             name,
-            child_of=self.context_provider.active(),
+            child_of=self._context_provider.active(),
             service=service,
             resource=resource,
             span_type=span_type,
@@ -943,7 +967,7 @@ class Tracer:
         (like from a distributed trace) which will not be returned by this
         method.
         """
-        active = self.context_provider.active()
+        active = self._context_provider.active()
         return active if isinstance(active, Span) else None
 
     @property
@@ -1184,7 +1208,7 @@ class Tracer:
                     processor.shutdown(timeout)
             self.enabled = False
             self._wrap_executor = None
-            self.context_provider.activate(None)
+            self._context_provider.activate(None)
             if self.start_span != self._start_span_after_shutdown:
                 # Ensure that tracer exit hooks are registered and unregistered once per instance
                 forksafe.unregister_before_fork(self._sample_before_fork)

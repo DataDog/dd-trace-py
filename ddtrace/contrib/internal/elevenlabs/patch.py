@@ -142,7 +142,7 @@ def _new_state(instance: Any) -> Optional[ConversationState]:
         if existing is not None and not existing.closed:
             return existing
         result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
-            "elevenlabs.conversation.start", (instance, tracer.context_provider.active())
+            "elevenlabs.conversation.start", (instance, tracer._context_provider.active())
         ).state
         state = cast(Optional[ConversationState], result.value)
         if state is None:
@@ -285,7 +285,7 @@ async def traced_tool(
     scope = ExitStack()
     if span is not None:
         try:
-            scope.enter_context(state.activate_tool(span, tracer.context_provider))
+            scope.enter_context(state.activate_tool(span, tracer._context_provider))
         except Exception:
             log.debug("Could not activate ElevenLabs client tool span", exc_info=True)
     try:

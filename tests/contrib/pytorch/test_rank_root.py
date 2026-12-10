@@ -226,7 +226,7 @@ def test_rank_root_nests_under_active_ray_worker_span(tracer):
     `pytorch.rank` span should become its child (not a new trace root).
     """
     ray_worker = tracer.start_span("ray.train.worker", service="ray")
-    tracer.context_provider.activate(ray_worker)
+    tracer._context_provider.activate(ray_worker)
     try:
         _rank_root.open_rank_span(rank=0, world_size=1, framework="ray", training_job_id="job-Y")
         rank_span = _th.current_rank_span()
@@ -238,7 +238,7 @@ def test_rank_root_nests_under_active_ray_worker_span(tracer):
     finally:
         _rank_root.close()
         ray_worker.finish()
-        tracer.context_provider.activate(None)
+        tracer._context_provider.activate(None)
 
 
 def test_rank_root_close_flush_is_bounded(monkeypatch):

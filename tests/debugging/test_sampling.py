@@ -309,7 +309,7 @@ def test_workers_sharing_a_root_agree_on_admission():
     with tracer.trace("shared") as span:
 
         def worker(i):
-            tracer.context_provider.activate(span)
+            tracer._context_provider.activate(span)
             ready.wait()
             outcomes.append((budget.admit(_Probe(f"probe-{i % 2}")), i % 2))
 
@@ -724,7 +724,7 @@ def test_gate_does_not_reject_a_context_admitted_meanwhile():
     with tracer.trace("shared") as span:
 
         def gate():
-            tracer.context_provider.activate(span)
+            tracer._context_provider.activate(span)
             outcomes["gate"] = budget.evaluate(_Probe("gate-probe"))
 
         t = Thread(target=gate)

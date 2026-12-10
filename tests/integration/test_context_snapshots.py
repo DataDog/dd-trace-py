@@ -21,8 +21,7 @@ from ddtrace.trace import tracer
 
 
 def _target(ctx):
-    tracer.context_provider.activate(ctx)
-    with tracer.trace("proc"):
+    with tracer.start_span("proc", child_of=ctx, activate=True):
         time.sleep(0.1)
     tracer.shutdown()
 

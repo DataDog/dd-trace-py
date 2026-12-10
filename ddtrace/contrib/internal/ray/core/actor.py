@@ -41,7 +41,7 @@ def _get_active_context():
     # Avoid capturing global tracer object in serialized actor wrappers.
     from ddtrace.trace import tracer
 
-    return tracer.context_provider.active()
+    return tracer._context_provider.active()
 
 
 def _get_ray_integration_config():

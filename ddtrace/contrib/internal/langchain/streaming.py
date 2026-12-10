@@ -144,8 +144,8 @@ def _activate_stream_span(span: Span) -> dict[str, Any]:
     # Exiting context_with_event above does not deactivate the span, but anything that becomes active
     # between pulls (another stream created before this one is consumed, or a nested stream left open by
     # a previous pull) would otherwise parent the spans created while pulling the next chunk.
-    state: dict[str, Any] = {"apm": tracer.context_provider.active()}
-    tracer.context_provider.activate(span)
+    state: dict[str, Any] = {"apm": tracer._context_provider.active()}
+    tracer._context_provider.activate(span)
     # Chunks can be token-level, so skip the dispatch entirely in APM-only setups.
     if core.has_listeners(STREAM_PULL_BEFORE_EVENT):
         core.dispatch(STREAM_PULL_BEFORE_EVENT, (span, state))
@@ -154,7 +154,7 @@ def _activate_stream_span(span: Span) -> dict[str, Any]:
 
 def _restore_caller_context(span: Span, state: dict[str, Any]) -> None:
     # The consumer's code between chunks must keep its own active context, not the stream's.
-    tracer.context_provider.activate(state["apm"])
+    tracer._context_provider.activate(state["apm"])
     if core.has_listeners(STREAM_PULL_AFTER_EVENT):
         core.dispatch(STREAM_PULL_AFTER_EVENT, (span, state))
 

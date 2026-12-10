@@ -47,4 +47,4 @@ def test_global_patch_after_app_unpatch() -> None:
             assert spans[0].parent_id == 67890
         finally:
             unpatch()
-            tracer.context_provider.activate(None)
+            tracer._context_provider.activate(None)

@@ -188,11 +188,11 @@ class CIVisibility(Service, CIVisibilityProtocol):
                 if env_agent_url is not None:
                     log.debug("Using _CI_DD_AGENT_URL for CI Visibility tracer: %s", env_agent_url)
                     self.tracer._span_aggregator.writer.intake_url = env_agent_url  # type: ignore[attr-defined]
-                self.tracer.context_provider = DefaultContextProvider(product=Product.CI_VISIBILITY)
+                self.tracer._context_provider = DefaultContextProvider(product=Product.CI_VISIBILITY)
                 core.set_current_value(Product.CI_VISIBILITY, None)
             elif asbool(env.get("DD_CIVISIBILITY_USE_BETA_WRITER")):
                 self.tracer = CIVisibilityTracer()
-                self.tracer.context_provider = DefaultContextProvider(product=Product.CI_VISIBILITY)
+                self.tracer._context_provider = DefaultContextProvider(product=Product.CI_VISIBILITY)
                 core.set_current_value(Product.CI_VISIBILITY, None)
             else:
                 self.tracer = ddtrace.tracer

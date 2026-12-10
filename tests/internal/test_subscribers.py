@@ -466,7 +466,7 @@ def test_span_context_event_no_active_context_with_distributed_context(test_span
                 integration_config={},
                 use_active_context=False,
                 activate=False,
-                distributed_context=tracer.context_provider.active(),
+                distributed_context=tracer._context_provider.active(),
             )
         ):
             # The current active span should still be "local.processing"

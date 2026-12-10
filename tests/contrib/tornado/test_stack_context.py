@@ -15,13 +15,13 @@ class TestStackContext(TornadoTestCase):
     )
     def test_without_stack_context(self):
         # without a TracerStackContext, propagation is not available
-        ctx = self.tracer.context_provider.active()
+        ctx = self.tracer._context_provider.active()
         assert ctx is None
 
     def test_stack_context(self):
         # a TracerStackContext should automatically propagate a tracing context
         with TracerStackContext():
-            ctx = self.tracer.context_provider.active()
+            ctx = self.tracer._context_provider.active()
 
         assert ctx is None
 
@@ -30,7 +30,7 @@ class TestStackContext(TornadoTestCase):
         # a new Context for distributed tracing
         with TracerStackContext():
             ctx = Context(trace_id=100, span_id=101)
-            self.tracer.context_provider.activate(ctx)
+            self.tracer._context_provider.activate(ctx)
             with self.tracer.trace("tornado"):
                 sleep(0.01)
 
@@ -47,7 +47,7 @@ class TestStackContext(TornadoTestCase):
     def test_propagation_without_stack_context(self):
         # a Context is discarded if not set inside a TracerStackContext
         ctx = Context(trace_id=100, span_id=101)
-        self.tracer.context_provider.activate(ctx)
+        self.tracer._context_provider.activate(ctx)
         with self.tracer.trace("tornado"):
             sleep(0.01)
 

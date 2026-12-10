@@ -78,7 +78,7 @@ def _wrapped_create_task(wrapped, args, kwargs):
     # Wrap the coroutine and ensure the current trace context is propagated
     async def traced_coro(*args_c, **kwargs_c):
         if dd_active != tracer.current_trace_context():
-            tracer.context_provider.activate(dd_active)
+            tracer._context_provider.activate(dd_active)
         core.dispatch("asyncio.execute_task", (task_data,))
         return await coro
 

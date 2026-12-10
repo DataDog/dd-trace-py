@@ -731,7 +731,7 @@ def test_microvm_reconfiguration_completes_after_retired_writer_failure():
                     tracer.configure(context_provider=context_provider, trace_processors=[])
                 assert aggregator.writer is not old_writer
                 assert tracer._span_processors is not old_processors
-                assert tracer.context_provider is context_provider
+                assert tracer._context_provider is context_provider
                 assert aggregator.user_processors == []
                 warning.assert_called_once_with(
                     "Failed to flush and stop retired trace writer during reconfiguration", exc_info=True
@@ -765,7 +765,7 @@ def test_retirement_error_handling_does_not_change_non_microvm_failures():
         aggregator = tracer._span_aggregator
         old_writer = aggregator.writer
         old_processors = tracer._span_processors
-        old_provider = tracer.context_provider
+        old_provider = tracer._context_provider
         try:
             assert not aggregator._identity_refresh_enabled
             for operation in ("flush_queue", "stop"):
@@ -778,7 +778,7 @@ def test_retirement_error_handling_does_not_change_non_microvm_failures():
                     tracer.configure(context_provider=DefaultContextProvider(), trace_processors=[])
                 assert aggregator.writer is old_writer
                 assert tracer._span_processors is old_processors
-                assert tracer.context_provider is old_provider
+                assert tracer._context_provider is old_provider
                 assert not aggregator._retired_writers
                 finish_retired.assert_not_called()
                 warning.assert_not_called()
@@ -1244,7 +1244,7 @@ def test_microvm_shutdown_continues_after_persistent_retired_writer_failures():
                     assert stops == ["first", "second", "active"], "reported failure before attempting all cleanup"
                     reported.append(kwargs["exc_info"][1])
 
-                tracer.context_provider.activate(Span("unfinished"))
+                tracer._context_provider.activate(Span("unfinished"))
                 tracer._wrap_executor = mock.Mock()
                 with (
                     mock.patch.object(retired[0], "stop", side_effect=first_stop),
@@ -1261,7 +1261,7 @@ def test_microvm_shutdown_continues_after_persistent_retired_writer_failures():
                         assert not fail_active
                         assert not tracer.enabled
                         assert tracer._wrap_executor is None
-                        assert tracer.context_provider.active() is None
+                        assert tracer._context_provider.active() is None
                         assert tracer.start_span == tracer._start_span_after_shutdown
                         assert tracer._atexit not in atexit._atexit_wrapped
                         assert tracer._sample_before_fork not in forksafe._registry_before_fork
@@ -2832,12 +2832,12 @@ def test_tracer_microvm_identity_refresh_rejects_stale_context_before_start_call
         stale_span = tracer.start_span("stale-child", child_of=copied_local_context, activate=True)
 
         assert started_spans == []
-        assert tracer.context_provider.active() is stale_span
+        assert tracer._context_provider.active() is stale_span
         with tracer.trace("stale-grandchild"):
             pass
         assert started_spans == []
         stale_span.finish()
-        assert tracer.context_provider.active() is None
+        assert tracer._context_provider.active() is None
         assert tracer._span_aggregator._traces == {}
     finally:
         core.reset_listeners("trace.span_start", on_span_start)
@@ -3050,7 +3050,7 @@ def test_tracer_microvm_identity_refresh_detaches_inherited_contexts():
         local_context = local_span.context
         runtime_impl._refresh_runtime_id()
         tracer._refresh_runtime_identity(runtime.get_runtime_id())
-        assert tracer.context_provider.active() is None
+        assert tracer._context_provider.active() is None
         local_span.finish()
 
         copied_local_context = local_context.copy(local_context.trace_id, local_context.span_id)
@@ -3060,10 +3060,10 @@ def test_tracer_microvm_identity_refresh_detaches_inherited_contexts():
 
         remote_context = Context(trace_id=1, span_id=2)
         remote_context._is_remote = True
-        tracer.context_provider.activate(remote_context)
+        tracer._context_provider.activate(remote_context)
         runtime_impl._refresh_runtime_id()
         tracer._refresh_runtime_identity(runtime.get_runtime_id())
-        assert tracer.context_provider.active() is None
+        assert tracer._context_provider.active() is None
 
         stale_remote_span = tracer.start_span("stale-remote", child_of=remote_context)
         stale_remote_span.finish()
@@ -3074,7 +3074,7 @@ def test_tracer_microvm_identity_refresh_detaches_inherited_contexts():
             request_headers={"x-datadog-trace-id": "3", "x-datadog-parent-id": "4"},
             override=True,
         )
-        incoming_context = tracer.context_provider.active()
+        incoming_context = tracer._context_provider.active()
         assert incoming_context is not None
         assert incoming_context.trace_id == 3
         assert incoming_context.span_id == 4
@@ -3084,7 +3084,7 @@ def test_tracer_microvm_identity_refresh_detaches_inherited_contexts():
         assert remote_span.parent_id == 4
         remote_span.finish()
 
-        tracer.context_provider.activate(None)
+        tracer._context_provider.activate(None)
         root_span = tracer.start_span("new-root")
         assert root_span.trace_id != remote_context.trace_id
         root_span.finish()
@@ -3149,7 +3149,7 @@ def test_tracer_microvm_failed_refresh_still_detaches_inherited_contexts():
         # An inherited active span would otherwise parent new spans that are rejected as stale.
         local_span = tracer.start_span("local", activate=True)
         refresh_with_failed_rebuild()
-        assert tracer.context_provider.active() is None
+        assert tracer._context_provider.active() is None
 
         # The span-start retry rebuilds the writer, and the new span is a current root.
         with tracer.trace("after-refresh") as new_span:
@@ -3160,9 +3160,9 @@ def test_tracer_microvm_failed_refresh_still_detaches_inherited_contexts():
         # An inherited active remote context would otherwise carry snapshot parentage into the new runtime.
         remote_context = Context(trace_id=1, span_id=2)
         remote_context._is_remote = True
-        tracer.context_provider.activate(remote_context)
+        tracer._context_provider.activate(remote_context)
         refresh_with_failed_rebuild()
-        assert tracer.context_provider.active() is None
+        assert tracer._context_provider.active() is None
 
         stale_remote_span = tracer.start_span("stale-remote", child_of=remote_context)
         stale_remote_span.finish()

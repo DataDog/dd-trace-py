@@ -1293,10 +1293,8 @@ class HTTPPropagator:
 
             def my_controller(url, headers):
                 context = HTTPPropagator.extract(headers)
-                if context:
-                    tracer.context_provider.activate(context)
 
-                with tracer.trace('my_controller') as span:
+                with tracer.start_span('my_controller', child_of=context, activate=True) as span:
                     span.set_tag('http.url', url)
 
         :param dict headers: HTTP headers to extract tracing attributes.

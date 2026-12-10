@@ -1009,14 +1009,14 @@ def test_activate_distributed_headers_enabled(int_config, tracer):
         HTTP_HEADER_TRACE_ID: "678910",
     }
     trace_utils.activate_distributed_headers(tracer, int_config=int_config.myint, request_headers=headers)
-    context = tracer.context_provider.active()
+    context = tracer._context_provider.active()
     assert context.trace_id == 678910
     assert context.span_id == 12345
 
     trace_utils.activate_distributed_headers(
         tracer, int_config=int_config.myint, request_headers=headers, override=True
     )
-    context = tracer.context_provider.active()
+    context = tracer._context_provider.active()
     assert context.trace_id == 678910
     assert context.span_id == 12345
 
@@ -1028,19 +1028,19 @@ def test_activate_distributed_headers_disabled(int_config, tracer):
         HTTP_HEADER_TRACE_ID: "678910",
     }
     trace_utils.activate_distributed_headers(tracer, int_config=int_config.myint, request_headers=headers)
-    assert tracer.context_provider.active() is None
+    assert tracer._context_provider.active() is None
 
     trace_utils.activate_distributed_headers(
         tracer, int_config=int_config.myint, request_headers=headers, override=False
     )
-    assert tracer.context_provider.active() is None
+    assert tracer._context_provider.active() is None
 
 
 def test_activate_distributed_headers_no_headers(int_config, tracer):
     int_config.myint["distributed_tracing_enabled"] = True
 
     trace_utils.activate_distributed_headers(tracer, int_config=int_config.myint, request_headers=None)
-    assert tracer.context_provider.active() is None
+    assert tracer._context_provider.active() is None
 
 
 @mock.patch.object(HTTPPropagator, "extract", return_value=None)
@@ -1049,7 +1049,7 @@ def test_activate_distributed_headers_missing_headers(int_config, tracer):
     # activate_distributed_headers returns early without error and leaves the tracer’s context empty.
     int_config.myint["distributed_tracing_enabled"] = True
     trace_utils.activate_distributed_headers(tracer, int_config=int_config.myint, request_headers=None, override=True)
-    assert tracer.context_provider.active() is None
+    assert tracer._context_provider.active() is None
 
 
 def test_activate_distributed_headers_override_true(int_config, tracer):
@@ -1061,7 +1061,7 @@ def test_activate_distributed_headers_override_true(int_config, tracer):
     trace_utils.activate_distributed_headers(
         tracer, int_config=int_config.myint, request_headers=headers, override=True
     )
-    context = tracer.context_provider.active()
+    context = tracer._context_provider.active()
     assert context.trace_id == 678910
     assert context.span_id == 12345
 
@@ -1075,7 +1075,7 @@ def test_activate_distributed_headers_override_false(int_config, tracer):
     trace_utils.activate_distributed_headers(
         tracer, int_config=int_config.myint, request_headers=headers, override=False
     )
-    assert tracer.context_provider.active() is None
+    assert tracer._context_provider.active() is None
 
 
 def test_activate_distributed_headers_existing_context(int_config, tracer):
@@ -1087,10 +1087,10 @@ def test_activate_distributed_headers_existing_context(int_config, tracer):
     }
 
     ctx = Context(trace_id=678910, span_id=823923)  # Note: Span id is different
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
 
     trace_utils.activate_distributed_headers(tracer, int_config=int_config.myint, request_headers=headers)
-    assert tracer.context_provider.active() == ctx
+    assert tracer._context_provider.active() == ctx
 
 
 def test_activate_distributed_headers_existing_context_different_trace_id(int_config, tracer):
@@ -1102,10 +1102,10 @@ def test_activate_distributed_headers_existing_context_different_trace_id(int_co
     }
 
     ctx = Context(trace_id=3473873, span_id=678308)  # Note: Trace id is different
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
 
     trace_utils.activate_distributed_headers(tracer, int_config=int_config.myint, request_headers=headers)
-    new_ctx = tracer.context_provider.active()
+    new_ctx = tracer._context_provider.active()
     assert new_ctx != ctx
     assert new_ctx is not None
     assert new_ctx.trace_id == 678910
