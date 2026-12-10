@@ -1,5 +1,7 @@
 ---
 features:
   - |
-    profiling: Opt-in CPython GC pause samples. Off by default; enable with
-    ``DD_PROFILING_GC_TIME_ENABLED=true``.
+    profiling: Adds an opt-in GC Time profile that records how long CPython
+    garbage collection pauses the process. Disabled by default; enable with
+    ``DD_PROFILING_GC_TIME_ENABLED=true`` to see pause time in Continuous
+    Profiler flame graphs.
