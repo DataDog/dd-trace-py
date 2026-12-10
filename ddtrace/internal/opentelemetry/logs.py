@@ -4,6 +4,7 @@ from typing import Optional
 
 import opentelemetry.version
 
+from ddtrace import config
 from ddtrace.internal.constants import LOG_ATTR_ENV
 from ddtrace.internal.constants import LOG_ATTR_SERVICE
 from ddtrace.internal.constants import LOG_ATTR_SPAN_ID
@@ -205,8 +206,11 @@ def _exclude_log_correlation_attributes(handler: logging.Handler) -> None:
     def _get_attributes(record: logging.LogRecord) -> dict[str, Any]:
         # The SDK builds a new dict for every record, so it can be changed in place.
         attributes: dict[str, Any] = get_attributes(record)
-        for key in LOG_CORRELATION_ATTRIBUTES:
-            attributes.pop(key, None)
+        # Only drop the fields when log injection set them. With injection off, any dd.* field on the record
+        # was supplied by the application (for example through ``extra``) and is exported as is.
+        if config._logs_injection:
+            for key in LOG_CORRELATION_ATTRIBUTES:
+                attributes.pop(key, None)
         return attributes
 
     handler._get_attributes = _get_attributes  # type: ignore[attr-defined]

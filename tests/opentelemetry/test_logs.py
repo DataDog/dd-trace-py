@@ -464,7 +464,9 @@ def test_ddtrace_log_injection_otlp_enabled():
     env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc", "DD_LOGS_INJECTION": "false"},
 )
 def test_ddtrace_log_injection_disabled_otlp_enabled():
-    """Test that DD_LOGS_INJECTION=false is still honored when OpenTelemetry logs are enabled."""
+    """Test that DD_LOGS_INJECTION=false is still honored when OpenTelemetry logs are enabled, and that dd.* fields
+    the application sets itself are still exported.
+    """
     import logging
 
     from opentelemetry._logs import get_logger_provider
@@ -473,6 +475,7 @@ def test_ddtrace_log_injection_disabled_otlp_enabled():
     from ddtrace import tracer
     from ddtrace.internal.opentelemetry.logs import LOG_CORRELATION_ATTRIBUTES
     from tests.opentelemetry.test_logs import create_mock_grpc_server
+    from tests.opentelemetry.test_logs import find_log_record_by_message
 
     records = []
 
@@ -486,6 +489,7 @@ def test_ddtrace_log_injection_disabled_otlp_enabled():
         server.start()
         with tracer.trace("test_trace"):
             logging.getLogger().error("test_ddtrace_log_injection_disabled")
+        logging.getLogger().error("test_app_supplied_correlation", extra={"dd.trace_id": "1234", "dd.span_id": "5678"})
         get_logger_provider().force_flush()
     finally:
         server.stop(2)
@@ -495,12 +499,24 @@ def test_ddtrace_log_injection_disabled_otlp_enabled():
     injected = [key for key in LOG_CORRELATION_ATTRIBUTES if hasattr(record, key)]
     assert injected == [], f"Log injection fields should not be added when DD_LOGS_INJECTION=false: {injected}"
 
+    for request in mock_service.received_requests:
+        log_record, _ = find_log_record_by_message(request, "test_app_supplied_correlation")
+        if log_record:
+            break
+    else:
+        assert False, "No OTLP log record with message 'test_app_supplied_correlation' was exported"
+    exported = {attr.key: attr.value.string_value for attr in log_record.attributes if attr.key.startswith("dd.")}
+    assert exported == {"dd.trace_id": "1234", "dd.span_id": "5678"}, exported
+
 
 def test_exclude_log_correlation_attributes():
-    """The OTLP handler's attributes lose the log injection fields; a handler without the SDK hook is left as is."""
+    """With log injection on, the OTLP handler's attributes lose the injected fields; with it off, dd.* fields are
+    kept; a handler without the SDK hook is left as is.
+    """
     import logging
 
     from ddtrace.internal.opentelemetry.logs import _exclude_log_correlation_attributes
+    from tests.utils import override_global_config
 
     class Handler(logging.Handler):
         @staticmethod
@@ -511,10 +527,15 @@ def test_exclude_log_correlation_attributes():
     _exclude_log_correlation_attributes(handler)
     record = logging.LogRecord("test", logging.INFO, __file__, 1, "message", None, None)
     record.__dict__.update({"dd.trace_id": "1", "dd.span_id": "2", "dd.service": "s", "dd.env": "e", "dd.version": "v"})
-    attributes = handler._get_attributes(record)
+    with override_global_config(dict(_logs_injection=True)):
+        attributes = handler._get_attributes(record)
     assert not [key for key in attributes if key.startswith("dd.")], attributes
     assert attributes["msg"] == "message"
     assert getattr(record, "dd.trace_id") == "1", "The shared LogRecord must keep the injected fields"
+
+    with override_global_config(dict(_logs_injection=False)):
+        attributes = handler._get_attributes(record)
+    assert attributes["dd.trace_id"] == "1", "Fields the application set itself must be exported when injection is off"
 
     plain_handler = logging.Handler()
     _exclude_log_correlation_attributes(plain_handler)
