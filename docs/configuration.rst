@@ -1004,15 +1004,17 @@ AI Guard
        server is identified from the MCP SDK client transport of its session: the URL of a streamable HTTP
        or SSE server, or the command and package or module name of a stdio server. Headers, environment
        variables and other command arguments are never sent. Calls of sessions on in-memory or
-       unrecognized transports, or on a transport opened before the Anthropic integration was patched, are
-       checked as ordinary tool calls, without MCP server details.
+       unrecognized transports, or on a transport opened before AI Guard wrapped the MCP SDK transports
+       (when the Anthropic or LangChain integration is enabled), are checked as ordinary tool calls,
+       without MCP server details.
 
        LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` (0.2.0 or later) are
        evaluated with their MCP server: its configured name, transport, its URL or, for stdio servers,
        the command and package or module name, and the tools called through it. Tools loaded from a
-       session take these details from the MCP SDK client transport of that session, as for Anthropic.
-       Calls made outside an agent are evaluated before the MCP request is sent. Headers, environment
-       variables and other command arguments are never sent.
+       session take these details from the MCP SDK client transport of that session, as for Anthropic;
+       on an in-memory or unrecognized transport they have the server name alone, or are checked as
+       ordinary tool calls without one. Calls made outside an agent are evaluated before the MCP request
+       is sent. Headers, environment variables and other command arguments are never sent.
 
 Code Security
 -------------
