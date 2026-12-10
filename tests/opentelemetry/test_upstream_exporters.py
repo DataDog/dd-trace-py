@@ -29,13 +29,25 @@ def clean_export_environment(monkeypatch):
             "http_proxy",
             "https_proxy",
             "all_proxy",
+            "grpc_proxy",
+            "no_proxy",
+            "no_grpc_proxy",
         ):
             monkeypatch.delenv(name)
 
 
 @contextmanager
 def receiver(
-    protocol, signal, retry=False, tls=None, reject=False, status=200, redirect=None, incomplete=False, disconnect=False
+    protocol,
+    signal,
+    retry=False,
+    tls=None,
+    reject=False,
+    status=200,
+    redirect=None,
+    incomplete=False,
+    disconnect=False,
+    on_request=None,
 ):
     module = import_module(f"opentelemetry.proto.collector.{signal}.v1.{signal}_service_pb2")
     title = signal.title()
@@ -93,6 +105,8 @@ def receiver(
     class Service:
         async def export(self, stream):
             received.append({"payload": await stream.recv_message(), "headers": dict(stream.metadata), "path": route})
+            if on_request is not None:
+                on_request()
             if disconnect and len(received) == 1:
                 stream._stream.connection.close()
                 return
@@ -506,3 +520,166 @@ def test_imports_without_optional_sdk(code):
     script += code + "\nassert 'opentelemetry.sdk' not in sys.modules\n"
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr.decode()
+
+
+@pytest.mark.parametrize(
+    "grpc_exclusion, http_exclusion, direct",
+    [
+        ("127.0.0.1", "", True),
+        ("127.0.0.0/8", "", True),
+        ("other.example, 127.0.0.1", "", True),
+        (None, "127.0.0.1", True),
+        ("", "127.0.0.1", False),
+        ("other.example", "127.0.0.1", False),
+    ],
+)
+def test_grpc_proxy_exclusions(monkeypatch, grpc_exclusion, http_exclusion, direct):
+    monkeypatch.setenv("grpc_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("no_proxy", http_exclusion)
+    if grpc_exclusion is not None:
+        monkeypatch.setenv("no_grpc_proxy", grpc_exclusion)
+    with receiver("grpc", "logs") as (endpoint, received), export_payload("logs") as payload:
+        if not direct:
+            with pytest.raises(NotImplementedError, match="proxies"):
+                exporter_type("logs", "grpc")(endpoint=endpoint)
+            return
+        exporter = exporter_type("logs", "grpc")(endpoint=endpoint)
+        try:
+            assert exporter.export(payload).name == "SUCCESS"
+        finally:
+            exporter.shutdown()
+    assert len(received) == 1
+    assert_exported(received[0], "logs")
+
+
+@pytest.mark.parametrize("export_in_child", [False, True])
+@pytest.mark.parametrize("tls", [False, True])
+def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_in_child, tls):
+    import ssl
+
+    import trustme
+
+    context = None
+    if tls:
+        ca = trustme.CA()
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ca.issue_cert("127.0.0.1").configure_cert(context)
+        context.set_alpn_protocols(["h2"])
+        ca.cert_pem.write_to_path(tmp_path / "ca.pem")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(tmp_path / "ca.pem"))
+    with receiver("grpc", "logs", tls=context) as (endpoint, received):
+        if tls:
+            endpoint = endpoint.replace("http:", "https:")
+        code = dedent(f"""
+            import gc
+            import os
+            import socket
+            import stat
+            from urllib.parse import urlparse
+            from tests.opentelemetry.test_upstream_exporters import exporter_type, export_payload
+
+            endpoint = {endpoint!r}
+            port = urlparse(endpoint).port
+
+            def connections():
+                count = 0
+                for fd in os.listdir('/dev/fd'):
+                    try:
+                        if not stat.S_ISSOCK(os.fstat(int(fd)).st_mode):
+                            continue
+                        connection = socket.socket(fileno=int(fd))
+                    except OSError:
+                        continue
+                    try:
+                        peer = connection.getpeername()
+                        count += isinstance(peer, tuple) and peer[1] == port
+                    except OSError:
+                        pass
+                    finally:
+                        connection.detach()
+                return count
+
+            with export_payload("logs") as payload:
+                exporter = exporter_type("logs", "grpc")(endpoint=endpoint, timeout=2)
+                assert exporter.export(payload).name == "SUCCESS"
+                gc.disable()
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        assert connections() == 1
+                        if {export_in_child!r}:
+                            assert exporter.export(payload).name == "SUCCESS"
+                        exporter.shutdown()
+                        assert connections() == 0
+                    except BaseException:
+                        import traceback
+                        traceback.print_exc()
+                        os._exit(1)
+                    os._exit(0)
+                _, status = os.waitpid(pid, 0)
+                assert os.waitstatus_to_exitcode(status) == 0
+                assert exporter.export(payload).name == "SUCCESS"
+                exporter.shutdown()
+        """)
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr.decode()
+    assert len(received) == (3 if export_in_child else 2)
+    for request in received:
+        assert_exported(request, "logs")
+
+
+def test_grpc_metric_reader_shutdown_honors_budget():
+    from time import monotonic
+
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+
+    entered = Event()
+    release = Event()
+
+    def hold_response():
+        entered.set()
+        release.wait(5)
+
+    with receiver("grpc", "metrics", on_request=hold_response) as (endpoint, received):
+        exporter = exporter_type("metrics", "grpc")(endpoint=endpoint, timeout=5)
+        reader = PeriodicExportingMetricReader(exporter, export_interval_millis=float("inf"))
+        provider = MeterProvider(metric_readers=[reader])
+        provider.get_meter("exporter-test").create_counter("requests").add(2)
+        thread = Thread(target=reader.collect)
+        thread.start()
+        try:
+            assert entered.wait(5)
+            started = monotonic()
+            reader.shutdown(timeout_millis=50)
+            assert monotonic() - started < 1
+        finally:
+            release.set()
+            thread.join(5)
+            provider.shutdown()
+        assert not thread.is_alive()
+    assert len(received) == 1
+    assert received[0]["payload"].resource_metrics[0].scope_metrics[0].metrics[0].sum.data_points[0].as_int == 2
+
+
+def test_grpc_metric_force_flush_offloaded_from_asyncio(monkeypatch):
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+    from opentelemetry.sdk.resources import Resource
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "DELTA")
+    with receiver("grpc", "metrics") as (endpoint, received):
+        exporter = exporter_type("metrics", "grpc")(endpoint=endpoint)
+        reader = PeriodicExportingMetricReader(exporter, export_interval_millis=float("inf"))
+        provider = MeterProvider(resource=Resource.create({"service.name": "exporter-test"}), metric_readers=[reader])
+        provider.get_meter("exporter-test").create_counter("requests").add(2)
+
+        async def flush():
+            try:
+                assert await asyncio.to_thread(provider.force_flush)
+            finally:
+                await asyncio.to_thread(provider.shutdown)
+
+        asyncio.run(flush())
+    assert len(received) == 1
+    assert_exported(received[0], "metrics")

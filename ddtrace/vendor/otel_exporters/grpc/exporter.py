@@ -56,11 +56,10 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 import socket
+import selectors
 import ssl
 from tempfile import TemporaryDirectory
 from typing import cast
-from urllib.request import getproxies
-from urllib.request import proxy_bypass
 
 from grpclib.client import Channel as _Channel
 from grpclib.client import UnaryUnaryMethod
@@ -77,6 +76,7 @@ from opentelemetry.exporter.otlp.proto.common._internal import (
 )
 from ddtrace.vendor.otel_exporters.grpc import (
     _OTLP_GRPC_CHANNEL_OPTIONS,
+    grpc_proxy_required,
 )
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
@@ -174,7 +174,7 @@ class _GRPCClient:
         parsed = urlparse(target if "://" in target else "//" + target)
         if not parsed.hostname or parsed.path not in ("", "/"):
             raise ValueError(f"Unsupported gRPC target: {target}")
-        if not proxy_bypass(parsed.netloc) and any(key in getproxies() for key in ("grpc", "http", "https", "all")):
+        if grpc_proxy_required(target):
             raise NotImplementedError("grpclib does not implement gRPC proxies")
         self._host = parsed.hostname
         self._port = parsed.port or (443 if credentials else 4317)
@@ -185,17 +185,36 @@ class _GRPCClient:
         self._closed = False
         self._is_shutdown = is_shutdown
         self._lock = forksafe.Lock()
-        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop: asyncio.SelectorEventLoop | None = None
         self._pid = getpid()
 
     def _reset(self) -> None:
-        self._loop = asyncio.new_event_loop()
+        if self._loop is not None and self._pid != getpid():
+            self._discard_inherited_transport()
+        self._loop = asyncio.SelectorEventLoop()
         self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
         self._connect = self._loop.create_connection
         self._loop.create_connection = self._create_connection  # type: ignore[method-assign]
         self._channel: _Channel | None = None
         self._transport: asyncio.Transport | None = None
         self._pid = getpid()
+
+    def _discard_inherited_transport(self) -> None:
+        loop = self._loop
+        assert loop is not None
+        # Never unregister the parent's selector watches or replay inherited callbacks.
+        # Close only the child's descriptors, without writing to the shared connection.
+        loop._selector.close()
+        loop._selector = selectors.SelectSelector()
+        loop._thread_id = None
+        if self._transport is not None:
+            inherited_socket = self._transport.get_extra_info("socket")
+            self._transport.abort()
+            if inherited_socket is not None:
+                getattr(inherited_socket, "_sock", inherited_socket).close()
+        if self._channel is not None:
+            self._channel.close()
+        loop.close()
 
     async def _create_channel(self) -> _Channel:
         return _Channel(self._host, self._port, ssl=self._ssl, loop=self._loop)
@@ -221,7 +240,7 @@ class _GRPCClient:
         else:
             message = (
                 "Synchronous gRPC export cannot run inside an active asyncio loop; "
-                "use the SDK's BatchLogRecordProcessor or PeriodicExportingMetricReader."
+                "use SDK background exporting or asyncio.to_thread() for explicit force_flush()/collect()."
             )
             logger.warning(message)
             raise GRPCError(StatusCode.FAILED_PRECONDITION, message)

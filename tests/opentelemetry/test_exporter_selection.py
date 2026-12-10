@@ -31,11 +31,13 @@ def selection(request, monkeypatch):
             "http_proxy",
             "https_proxy",
             "all_proxy",
+            "grpc_proxy",
+            "no_proxy",
+            "no_grpc_proxy",
         ):
             monkeypatch.delenv(name)
     signal, protocol = request.param
     monkeypatch.setattr(exporters.otel_config.exporter, signal.upper() + "_COMPRESSION", "none")
-    monkeypatch.setattr(exporters, "getproxies", lambda: {})
     return signal, protocol, getattr(exporters, f"get_{signal}_exporter")
 
 
@@ -74,8 +76,7 @@ def test_optional_upstream_fallback(monkeypatch, selection, reason):
     elif reason == "compression":
         monkeypatch.setattr(exporters.otel_config.exporter, signal.upper() + "_COMPRESSION", "gzip")
     elif reason == "proxy":
-        monkeypatch.setattr(exporters, "getproxies", lambda: {"https": "http://proxy.example:8080"})
-        monkeypatch.setattr(exporters, "proxy_bypass", lambda _: False)
+        monkeypatch.setenv("https_proxy", "http://proxy.example:8080")
     elif reason == "provider":
         read_setting = exporters.env.get
 
@@ -135,3 +136,20 @@ def test_selected_exporter_sends_data_and_telemetry(monkeypatch, selection, reje
             "otel.metrics_export_failures" if reject else "otel.metrics_export_successes": 1,
         }
     )
+
+
+def test_grpc_proxy_exclusion_uses_vendored_exporter(monkeypatch, selection):
+    signal, protocol, select = selection
+    if protocol != "grpc":
+        pytest.skip("gRPC-specific proxy setting")
+    monkeypatch.setenv("grpc_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("no_grpc_proxy", "127.0.0.1")
+    with receiver("grpc", signal) as (endpoint, received), export_payload(signal) as payload:
+        monkeypatch.setenv(f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT", endpoint)
+        exporter = select(protocol)(endpoint=endpoint)
+        try:
+            assert exporter.export(payload).name == "SUCCESS"
+        finally:
+            exporter.shutdown()
+    assert len(received) == 1
+    assert_exported(received[0], signal)

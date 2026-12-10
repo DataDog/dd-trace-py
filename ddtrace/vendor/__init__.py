@@ -91,9 +91,9 @@ Notes:
     workers and resets capacity after fork; OS DNS calls cannot be cancelled or joined.
   - DNS workers intentionally bypass ddtrace's join-before-fork thread lifecycle so
     a stalled resolver cannot block fork; queued resolution work is never created.
-  - Direct synchronous gRPC export inside an active asyncio loop returns failure;
-    use the SDK's batch log processor or periodic metric reader in async apps.
-  - Transport changes live in HTTP _common and grpc/exporter.py. Upstream owns
+  - Direct synchronous gRPC export inside an active asyncio loop returns failure.
+    Use SDK background exporting; offload explicit force_flush/collect with asyncio.to_thread.
+  - Transport changes live in HTTP _common and the grpc package. Upstream owns
     encoding, batching, compression, and retry policy; keep upgrades close to it.
   - Exporter selection and Datadog telemetry stay outside the vendored package.
     Do not introduce mandatory requests or grpcio dependencies.

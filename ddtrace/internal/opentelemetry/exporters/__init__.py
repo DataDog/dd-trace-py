@@ -5,14 +5,12 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version
 import os
 from typing import Any
-from urllib.parse import urlparse
-from urllib.request import getproxies
-from urllib.request import proxy_bypass
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.opentelemetry.exporters.exporter_telemetry import exporter_with_telemetry
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._opentelemetry import otel_config
+from ddtrace.vendor.otel_exporters.grpc import grpc_proxy_required
 
 
 log = get_logger(__name__)
@@ -127,14 +125,7 @@ def _grpc_compression_configured(signal: str, compression: Any = None) -> bool:
 def _grpc_proxy_configured(signal: str) -> bool:
     prefix = f"OTEL_EXPORTER_OTLP_{signal.upper()}"
     endpoint = env.get(f"{prefix}_ENDPOINT") or env.get("OTEL_EXPORTER_OTLP_ENDPOINT") or "http://localhost:4317"
-    parsed = urlparse(endpoint if "://" in endpoint else f"//{endpoint}")
-    if not parsed.hostname:
-        return False
-    bypass_host = parsed.netloc.rsplit("@", 1)[-1]
-    if proxy_bypass(bypass_host):
-        return False
-    proxies = getproxies()
-    return any(proxies.get(name) for name in ("grpc", "https", "http", "all"))
+    return grpc_proxy_required(endpoint)
 
 
 def _parse_version(exporter_version: str) -> tuple[int, int, int]:
