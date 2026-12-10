@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    rq: Adds Data Streams Monitoring checkpoints for rq jobs, linking the enqueue with the worker run so queue
+    pathways and latencies appear in Data Streams Monitoring. Enable it with ``DD_DATA_STREAMS_ENABLED=true``.

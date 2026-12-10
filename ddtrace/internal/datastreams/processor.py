@@ -15,6 +15,7 @@ from typing import Union
 
 from ddtrace.internal import atexit as ddtrace_atexit
 from ddtrace.internal import compat
+from ddtrace.internal import forksafe
 from ddtrace.internal import process_tags
 from ddtrace.internal.atexit import register_on_exit_signal
 from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
@@ -121,9 +122,7 @@ class DataStreamsProcessor(PeriodicService):
         self._timeout = timeout
         # Have the bucket size match the interval in which flushes occur.
         self._bucket_size_ns: int = int(interval * 1e9)
-        self._buckets: defaultdict[int, Bucket] = defaultdict(
-            lambda: Bucket(defaultdict(PathwayStats), defaultdict(int), defaultdict(int))
-        )
+        self._buckets: defaultdict[int, Bucket] = self._new_buckets()
         self._version = __version__
         self._headers: dict[str, str] = {
             "Datadog-Meta-Lang": "python",
@@ -134,6 +133,7 @@ class DataStreamsProcessor(PeriodicService):
         self._hostname = compat.ensure_text(get_hostname())
         self._service = compat.ensure_text(config._get_service(DEFAULT_SERVICE_NAME))
         self._lock = Lock()
+        self._upload_lock = Lock()
         self._current_context: ContextVar[Optional[DataStreamsCtx]] = ContextVar(
             "datastreams_current_context", default=None
         )
@@ -144,9 +144,19 @@ class DataStreamsProcessor(PeriodicService):
             initial_wait=0.618 * self.interval / (1.618**retry_attempts) / 2,
         )(self._flush_stats)
 
+        forksafe.register(self._reset_after_fork)
         register_on_exit_signal(partial(_atexit, obj=self))
         ddtrace_atexit.register(partial(_atexit, obj=self))
         self.start()
+
+    @staticmethod
+    def _new_buckets() -> defaultdict[int, Bucket]:
+        return defaultdict(lambda: Bucket(defaultdict(PathwayStats), defaultdict(int), defaultdict(int)))
+
+    def _reset_after_fork(self) -> None:
+        self._lock = Lock()
+        self._upload_lock = Lock()
+        self._buckets = self._new_buckets()
 
     def on_checkpoint_creation(
         self,
@@ -284,39 +294,44 @@ class DataStreamsProcessor(PeriodicService):
                 log.debug("sent %s to %s", _human_size(len(payload)), self._agent_endpoint)
 
     def periodic(self) -> None:
-        with self._lock:
-            serialized_stats = self._serialize_buckets()
-
-        if not serialized_stats:
-            log.debug("No data streams reported. Skipping flushing.")
+        if not self._upload_lock.acquire(timeout=SHUTDOWN_TIMEOUT):
             return
-        raw_payload: dict[str, Union[list[dict], str, list[str]]] = {
-            "Service": self._service,
-            "TracerVersion": self._version,
-            "Lang": "python",
-            "Stats": serialized_stats,
-            "Hostname": self._hostname,
-        }
-        if config.env:
-            raw_payload["Env"] = compat.ensure_text(config.env)
-        if config.version:
-            raw_payload["Version"] = compat.ensure_text(config.version)
-        if p_tags := process_tags.process_tags_list:
-            raw_payload["ProcessTags"] = p_tags
-
-        payload = packb(raw_payload)
-        compressed = gzip_compress(payload)
         try:
-            self._flush_stats_with_backoff(compressed)
-        except Exception as e:
-            log.warning(
-                "retry limit exceeded submitting pathway stats to %s (%s); "
-                "the last 10 seconds of DSM data is dropped, DSM continues "
-                "normally on the next flush. Frequent occurrences indicate "
-                "agent->backend round-trip latency above 1s.",
-                self._agent_endpoint,
-                e,
-            )
+            with self._lock:
+                serialized_stats = self._serialize_buckets()
+
+            if not serialized_stats:
+                log.debug("No data streams reported. Skipping flushing.")
+                return
+            raw_payload: dict[str, Union[list[dict], str, list[str]]] = {
+                "Service": self._service,
+                "TracerVersion": self._version,
+                "Lang": "python",
+                "Stats": serialized_stats,
+                "Hostname": self._hostname,
+            }
+            if config.env:
+                raw_payload["Env"] = compat.ensure_text(config.env)
+            if config.version:
+                raw_payload["Version"] = compat.ensure_text(config.version)
+            if p_tags := process_tags.process_tags_list:
+                raw_payload["ProcessTags"] = p_tags
+
+            payload = packb(raw_payload)
+            compressed = gzip_compress(payload)
+            try:
+                self._flush_stats_with_backoff(compressed)
+            except Exception as e:
+                log.warning(
+                    "retry limit exceeded submitting pathway stats to %s (%s); "
+                    "the last 10 seconds of DSM data is dropped, DSM continues "
+                    "normally on the next flush. Frequent occurrences indicate "
+                    "agent->backend round-trip latency above 1s.",
+                    self._agent_endpoint,
+                    e,
+                )
+        finally:
+            self._upload_lock.release()
 
     def shutdown(self, timeout: Optional[float]) -> None:
         self.periodic()
