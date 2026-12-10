@@ -422,6 +422,8 @@ def test_otlp_traces_sent_via_http_protobuf_default():
     env={
         "OTEL_TRACES_EXPORTER": "otlp",
         "DD_TRACE_SAMPLE_RATE": "1",
+        "DD_TRACE_ENABLED": None,
+        "OTEL_SDK_DISABLED": None,
         "DD_TRACE_AGENT_PROTOCOL_VERSION": None,
         "DD_TRACE_API_VERSION": None,
     },
@@ -447,21 +449,22 @@ def test_otlp_meta_struct_export():
         expected_writer = "NativeTraceBuffer" if native_buffer_requested else "NativeWriter"
         assert type(tracer._span_aggregator.writer).__name__ == expected_writer
 
-        encoded = b"\x81\xa1v\x01"
+        # The exporter must preserve opaque bytes, even if they are not valid MessagePack.
+        payload = b"\xc1\x00\xff"
         with tracer.trace("meta-struct-span") as span:
-            span._set_meta_struct("ms.test", encoded)
+            span._set_meta_struct("ms.test", payload)
         tracer.flush()
         # The periodic writer may still be sending after flush returns.
         tracer.shutdown()
 
-    [span] = (
+    [exported_span] = (
         span
         for request in requests
         for resource_spans in request.resource_spans
         for scope_spans in resource_spans.scope_spans
         for span in scope_spans.spans
     )
-    assert span.name == "meta-struct-span"
-    [attribute] = (attribute for attribute in span.attributes if attribute.key == "ms.test")
+    assert exported_span.name == "meta-struct-span"
+    [attribute] = (attribute for attribute in exported_span.attributes if attribute.key == "ms.test")
     assert attribute.value.WhichOneof("value") == "bytes_value"
-    assert attribute.value.bytes_value == encoded
+    assert attribute.value.bytes_value == payload
