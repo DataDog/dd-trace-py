@@ -267,3 +267,53 @@ def test_otel_mode_semantics_default_has_the_default_origin():
     assert agent_config._trace_otel_semantics_enabled is None
     assert agent_config.trace_otel_semantics_enabled is True
     assert agent_config.value_source("DD_TRACE_OTEL_SEMANTICS_ENABLED") == "default"
+
+
+@pytest.mark.parametrize("semantics", [None, "false"])
+@pytest.mark.parametrize(
+    "protocol_settings,ignored",
+    [
+        ({"DD_TRACE_AGENT_PROTOCOL_VERSION": "v0.4"}, b"DD_TRACE_AGENT_PROTOCOL_VERSION"),
+        ({"DD_TRACE_API_VERSION": "v0.4"}, b"DD_TRACE_API_VERSION"),
+        (
+            {"DD_TRACE_AGENT_PROTOCOL_VERSION": "v0.4", "DD_TRACE_API_VERSION": "v0.4"},
+            b"DD_TRACE_AGENT_PROTOCOL_VERSION and DD_TRACE_API_VERSION",
+        ),
+    ],
+)
+def test_otel_mode_takes_precedence_over_datadog_protocol_settings(
+    effective_settings, semantics, protocol_settings, ignored
+):
+    env = {"DD_SDK_MODE": "otel", **protocol_settings}
+    if semantics is not None:
+        env["DD_TRACE_OTEL_SEMANTICS_ENABLED"] = semantics
+    settings, err = effective_settings(env)
+
+    assert settings["otlp_traces"] is True
+    assert err == (
+        b"Ignoring " + ignored + b": DD_SDK_MODE=otel exports traces over OTLP, and the settings of the Datadog trace "
+        b"protocol are not supported in OpenTelemetry mode.\n"
+    )
+
+
+def test_datadog_protocol_settings_without_otel_mode_dont_warn(effective_settings):
+    settings, err = effective_settings({"DD_TRACE_AGENT_PROTOCOL_VERSION": "v0.4", "OTEL_TRACES_EXPORTER": "otlp"})
+
+    # As without DD_SDK_MODE, the Datadog protocol setting turns OTLP export off
+    assert settings["otlp_traces"] is False
+    assert err == b""
+
+
+def test_disabled_trace_export_with_datadog_protocol_settings_doesnt_warn(effective_settings):
+    env = {
+        "DD_SDK_MODE": "otel",
+        "DD_TRACE_OTEL_SEMANTICS_ENABLED": "false",
+        "OTEL_TRACES_EXPORTER": "none",
+        "DD_TRACE_AGENT_PROTOCOL_VERSION": "v0.4",
+    }
+    settings, err = effective_settings(env)
+
+    # Traces aren't exported, so the Datadog protocol setting doesn't conflict with OTLP export
+    assert settings["tracing"] is False
+    assert settings["otlp_traces"] is False
+    assert err == b""

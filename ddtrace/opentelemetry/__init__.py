@@ -35,6 +35,9 @@ A setting configured explicitly, from any source, keeps its value. For example, 
 ``OTEL_SDK_DISABLED=true`` still disables tracing and the OpenTelemetry tracing API, metrics and logs. Like other
 settings, ``DD_SDK_MODE`` can be set in stable configuration files.
 
+``DD_SDK_MODE=otel`` takes precedence over ``DD_TRACE_AGENT_PROTOCOL_VERSION`` and ``DD_TRACE_API_VERSION``: they only
+apply to the Datadog protocol, so they are ignored with a warning, and traces are still exported over OTLP.
+
 Traces, metrics and logs are sent to the OTLP endpoints, which default to port ``4318`` of the Datadog Agent host, so
 an OTLP receiver must listen there or at the endpoint set with ``OTEL_EXPORTER_OTLP_ENDPOINT``. Other Datadog products,
 such as Remote Configuration, profiling and instrumentation telemetry, keep using the Datadog Agent. Metrics and logs

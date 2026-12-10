@@ -106,11 +106,11 @@ def _derive_trace_otlp_export_enabled(config: "AgentConfig") -> bool:
     # OTel semantics force OTLP export ahead of the agent-protocol override.
     if config.trace_otel_semantics_enabled:
         return True
-    return (
-        _traces_exporter(config) == "otlp"
-        and not config._trace_agent_protocol_version
-        and not config._trace_api_version
-    )
+    if _traces_exporter(config) != "otlp":
+        return False
+    # The Datadog protocol settings turn OTLP export off, unless DD_SDK_MODE=otel, which takes precedence over them.
+    # The tracer configuration warns about the conflict.
+    return config.sdk_mode == "otel" or not (config._trace_agent_protocol_version or config._trace_api_version)
 
 
 def _derive_trace_native_span_events(config: "AgentConfig") -> bool:
@@ -201,7 +201,7 @@ class AgentConfig(DDConfig):
         default=None,
         help_type="String",
         help="Stores the agent protocol version override; when set, OTLP export is disabled "
-        "unless OTel semantics are enabled",
+        "unless OTel semantics are enabled or DD_SDK_MODE is otel",
     )
 
     _trace_api_version = DDConfig.v(
@@ -210,7 +210,7 @@ class AgentConfig(DDConfig):
         default=None,
         help_type="String",
         help="Stores the trace API version override; when set, OTLP export is disabled "
-        "unless OTel semantics are enabled",
+        "unless OTel semantics are enabled or DD_SDK_MODE is otel",
     )
 
     _sdk_mode = DDConfig.v(

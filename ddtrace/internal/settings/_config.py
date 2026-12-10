@@ -316,6 +316,25 @@ def get_error_ranges(error_range_str: str) -> list[tuple[int, int]]:
     return error_ranges  # type: ignore[return-value]
 
 
+def _warn_datadog_trace_protocol_settings_ignored() -> None:
+    """Warn about the Datadog trace protocol settings, which DD_SDK_MODE=otel ignores to export traces over OTLP."""
+    ignored = [
+        name
+        for name, value in (
+            ("DD_TRACE_AGENT_PROTOCOL_VERSION", agent_config._trace_agent_protocol_version),
+            ("DD_TRACE_API_VERSION", agent_config._trace_api_version),
+        )
+        if value
+    ]
+    if ignored:
+        # A single warning, because ddtrace rate-limits repeated logs from the same call site.
+        log.warning(
+            "Ignoring %s: DD_SDK_MODE=otel exports traces over OTLP, and the settings of the Datadog trace protocol "
+            "are not supported in OpenTelemetry mode.",
+            " and ".join(ignored),
+        )
+
+
 def _report_otel_sdk_disabled_overrides(dd_envs: list[str], otel_value: str) -> None:
     """Warn that OTEL_SDK_DISABLED=true disabled dd_envs, and report their effective values to telemetry."""
     # A single warning, because ddtrace rate-limits repeated logs from the same call site.
@@ -543,6 +562,8 @@ class Config:
             log.error(
                 "Setting DD_TRACE_API_VERSION to ``v0.3`` is not supported. The default ``v0.5`` format will be used.",
             )
+        if self._sdk_mode == "otel" and agent_config.trace_otlp_export_enabled:
+            _warn_datadog_trace_protocol_settings_ignored()
         self._trace_writer_buffer_size = _get_config("DD_TRACE_WRITER_BUFFER_SIZE_BYTES", DEFAULT_BUFFER_SIZE, int)
         self._trace_writer_payload_size = _get_config(
             "DD_TRACE_WRITER_MAX_PAYLOAD_SIZE_BYTES", DEFAULT_MAX_PAYLOAD_SIZE, int

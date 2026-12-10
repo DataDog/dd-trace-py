@@ -174,3 +174,32 @@ def test_trace_otlp_export_disabled_by_default_outside_otel_sdk_mode(monkeypatch
     config = AgentConfig()
 
     assert config.trace_otlp_export_enabled is False
+
+
+@pytest.mark.parametrize(
+    "protocol_settings",
+    [
+        {"DD_TRACE_AGENT_PROTOCOL_VERSION": "v0.4"},
+        {"DD_TRACE_API_VERSION": "v0.4"},
+        {"DD_TRACE_AGENT_PROTOCOL_VERSION": "v0.4", "DD_TRACE_API_VERSION": "v0.5"},
+    ],
+)
+@pytest.mark.parametrize("traces_exporter", [None, "otlp"])
+def test_otel_sdk_mode_takes_precedence_over_datadog_protocol_settings(monkeypatch, protocol_settings, traces_exporter):
+    from ddtrace.internal.settings._agent import AgentConfig
+
+    for name in ("DD_TRACE_AGENT_PROTOCOL_VERSION", "DD_TRACE_API_VERSION"):
+        monkeypatch.delenv(name, raising=False)
+    # Semantics already take precedence over these settings, so turn them off to check the mode on its own
+    monkeypatch.setenv("DD_TRACE_OTEL_SEMANTICS_ENABLED", "false")
+    monkeypatch.setenv("DD_SDK_MODE", "otel")
+    if traces_exporter is None:
+        monkeypatch.delenv("OTEL_TRACES_EXPORTER", raising=False)
+    else:
+        monkeypatch.setenv("OTEL_TRACES_EXPORTER", traces_exporter)
+    for name, value in protocol_settings.items():
+        monkeypatch.setenv(name, value)
+
+    config = AgentConfig()
+
+    assert config.trace_otlp_export_enabled is True

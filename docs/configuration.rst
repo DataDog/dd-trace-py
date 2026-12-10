@@ -1684,7 +1684,9 @@ Other
          ``otel`` changes the defaults of ``OTEL_TRACES_EXPORTER`` to ``otlp``, and of ``DD_TRACE_OTEL_ENABLED``,
          ``DD_TRACE_OTEL_SEMANTICS_ENABLED``, ``DD_METRICS_OTEL_ENABLED`` and ``DD_LOGS_OTEL_ENABLED`` to ``true``. A
          setting configured explicitly, from any source, keeps its value, and ``OTEL_SDK_DISABLED=true`` still disables
-         tracing and the OpenTelemetry tracing API, metrics and logs. See :mod:`ddtrace.opentelemetry` for details.
+         tracing and the OpenTelemetry tracing API, metrics and logs. ``otel`` takes precedence over
+         ``DD_TRACE_AGENT_PROTOCOL_VERSION`` and ``DD_TRACE_API_VERSION``, which only apply to the Datadog protocol: they
+         are ignored with a warning. See :mod:`ddtrace.opentelemetry` for details.
 
      version_added:
        v4.19.0:
