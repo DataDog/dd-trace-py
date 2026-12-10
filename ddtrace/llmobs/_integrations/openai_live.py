@@ -128,7 +128,7 @@ class LiveTurn:
     start_ms: int
     end_ms: int
     audio: dict[str, LiveAudio] = field(default_factory=lambda: {"user": LiveAudio(), "assistant": LiveAudio()})
-    text: dict[str, list[str]] = field(default_factory=lambda: {"user": [], "assistant": []})
+    _captions: dict[str, dict[int, str]] = field(default_factory=lambda: {"user": {}, "assistant": {}})
     partial: bool = False
     close_reason: str = "joint_audio_inactivity"
     continuation_of: Optional[int] = None
@@ -137,6 +137,16 @@ class LiveTurn:
     def __post_init__(self) -> None:
         for audio in self.audio.values():
             audio.sample_rate = self.sample_rate
+
+    @property
+    def text(self) -> dict[str, list[str]]:
+        # A caption assigned at emission can precede captions with known owners.
+        return {role: [captions[index] for index in sorted(captions)] for role, captions in self._captions.items()}
+
+    def add_caption(self, role: str, index: int, text: str) -> None:
+        captions = self._captions[role]
+        if sum(map(len, captions.values())) + len(text) <= 32000:
+            captions[index] = text
 
     def fixture(self, session_id: str, epoch_ns: int, budget: int = LLMOBS_AUDIO_INLINE_MAX_BYTES) -> dict[str, Any]:
         """Build inspectable trace data using Realtime's names, siblings, and audio messages."""
@@ -158,10 +168,11 @@ class LiveTurn:
         messages: dict[str, list[dict[str, Any]]] = {}
         phases: list[dict[str, Any]] = []
         # Reserve room for text, metadata and the enclosing event before attaching audio.
-        budget = max(0, budget - sum(len("".join(parts).encode()) * 6 for parts in self.text.values()) - 16384)
+        texts = {role: "".join(parts) for role, parts in self.text.items()}
+        budget = max(0, budget - sum(len(text.encode()) * 6 for text in texts.values()) - 16384)
         for role in ("user", "assistant"):
             audio = self.audio[role]
-            text = "".join(self.text[role])
+            text = texts[role]
             message: dict[str, Any] = {"role": role, "content": text}
             if audio.start_ms is not None:
                 # Continuous Live streams can contain silence in either direction.
@@ -211,8 +222,8 @@ class LiveTurn:
                 "kind": "workflow",
                 "start_ms": self.start_ms,
                 "end_ms": self.end_ms,
-                "input_value": "".join(self.text["user"]),
-                "output_value": "".join(self.text["assistant"]),
+                "input_value": texts["user"],
+                "output_value": texts["assistant"],
             }
         ]
         spans.append(
@@ -270,7 +281,8 @@ class LiveSegmenter:
         self.next_index = 1
         self.closed = False
         self.late_transcripts = 0
-        self._unassigned: list[tuple[str, str, int, int]] = []
+        self._unassigned: list[tuple[str, str, int, int, int]] = []
+        self._next_caption_index = 0
         self._emitted_end_ms = -1
         self._continuation_of: Optional[int] = None
         self._continuation_end_ms = 0
@@ -324,20 +336,23 @@ class LiveSegmenter:
         self._assign_text()
 
     def transcript(self, role: str, text: str, start_ms: int, end_ms: int) -> None:
-        if self.closed or role not in ("user", "assistant") or end_ms < start_ms:
+        if self.closed or not text or role not in ("user", "assistant") or end_ms < start_ms:
             return
         candidates = self.pending + ([self.current] if self.current else [])
-        # A duplex window can end after newer audio for the other role. Only retained
-        # audio for this role can override the watermark of previously emitted windows.
-        late = end_ms <= self._emitted_end_ms and self._text_owner(candidates, role, start_ms, end_ms) is None
-        if late or len(self._unassigned) >= 128:
-            self.late_transcripts += 1
-            return
-        if sum(len(part[1]) for part in self._unassigned) + len(text) > 32000:
-            self.late_transcripts += 1
-            return
-        self._unassigned.append((role, text, start_ms, end_ms))
-        self._assign_text()
+        # Newer audio for one speaker can fall behind the emitted watermark for
+        # the other. A retained same-role owner takes precedence over that watermark.
+        owner = self._text_owner(candidates, role, start_ms, end_ms)
+        if owner is not None:
+            owner.add_caption(role, self._next_caption_index, text)
+        else:
+            if end_ms <= self._emitted_end_ms or len(self._unassigned) >= 128:
+                self.late_transcripts += 1
+                return
+            if sum(len(part[1]) for part in self._unassigned) + len(text) > 32000:
+                self.late_transcripts += 1
+                return
+            self._unassigned.append((role, text, start_ms, end_ms, self._next_caption_index))
+        self._next_caption_index += 1
 
     @staticmethod
     def _text_owner(candidates: list[LiveTurn], role: Optional[str], start_ms: int, end_ms: int) -> Optional[LiveTurn]:
@@ -359,19 +374,40 @@ class LiveSegmenter:
         return owner
 
     def _assign_text(self) -> None:
+        if not self._unassigned:
+            return
         candidates = self.pending + ([self.current] if self.current else [])
-        # Timestamp ownership lets late fragments amend retained windows without attaching
-        # an old utterance to the newest response. No text-delivery timeout defines silence.
         remaining = []
-        for role, text, start_ms, end_ms in self._unassigned:
+        for caption in self._unassigned:
+            role, text, start_ms, end_ms, index = caption
             turn = self._text_owner(candidates, role, start_ms, end_ms)
             if turn is None:
-                # Text without retained speech still belongs in the bounded observation.
-                turn = self._text_owner(candidates, None, start_ms, end_ms)
-            if turn is None:
-                remaining.append((role, text, start_ms, end_ms))
-            elif sum(len(part) for part in turn.text[role]) + len(text) <= 32000:
-                turn.text[role].append(text)
+                remaining.append(caption)
+            else:
+                turn.add_caption(role, index, text)
+        self._unassigned = remaining
+
+    def _settle_unassigned_text(self, ready: list[LiveTurn], now_ms: int, close: bool) -> None:
+        if not self._unassigned:
+            return
+        candidates = self.pending + ([self.current] if self.current else [])
+        ready_indexes = {turn.index for turn in ready}
+        remaining = []
+        for caption in self._unassigned:
+            role, text, start_ms, end_ms, index = caption
+            expired = now_ms >= end_ms + self.quiet_ms + self.grace_ms
+            if not ready and not expired and not close:
+                remaining.append(caption)
+                continue
+            fallback = self._text_owner(candidates, None, start_ms, end_ms)
+            # The other speaker's audio may anchor text at emission, after its own
+            # audio has had a chance to claim it in a continuation.
+            if fallback is not None and fallback.index in ready_indexes:
+                fallback.add_caption(role, index, text)
+            elif not close and (fallback is not None or not expired):
+                remaining.append(caption)
+            else:
+                self.late_transcripts += 1
         self._unassigned = remaining
 
     def _expire_continuation(self, position_ms: int) -> None:
@@ -399,12 +435,10 @@ class LiveSegmenter:
         # Backpressure is bounded independently of silence and transcript arrival.
         if len(self.pending) > 8:
             ready = self.pending[:-8] + [turn for turn in ready if turn not in self.pending[:-8]]
+        self._settle_unassigned_text(ready, now_ms, close)
         self.pending = [turn for turn in self.pending if turn not in ready]
         if ready:
             self._emitted_end_ms = max(self._emitted_end_ms, max(turn.end_ms for turn in ready))
-        retained = [part for part in self._unassigned if not close and now_ms < part[3] + self.quiet_ms + self.grace_ms]
-        self.late_transcripts += len(self._unassigned) - len(retained)
-        self._unassigned = retained
         self.closed = close
         return ready
 
@@ -412,13 +446,15 @@ class LiveSegmenter:
 def _copy_context(context: Optional[Context]) -> Optional[Context]:
     if context is None:
         return None
-    return Context(
-        trace_id=context.trace_id,
-        span_id=context.span_id,
-        meta=dict(context._meta),
-        metrics=dict(context._metrics),
-        baggage=dict(context._baggage),
-    )
+    # The native copy protocol preserves propagation state. Isolate containers
+    # without running copy hooks on application objects held in their values.
+    snapshot_context = Context()
+    snapshot_context.__setstate__(Context.__getstate__(context))
+    snapshot_context._meta = dict(context._meta)
+    snapshot_context._metrics = dict(context._metrics)
+    snapshot_context._baggage = dict(context._baggage)
+    snapshot_context._span_links = list(context._span_links)
+    return snapshot_context
 
 
 @dataclass(frozen=True)

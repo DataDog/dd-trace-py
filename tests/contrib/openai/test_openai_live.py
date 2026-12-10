@@ -331,6 +331,52 @@ def test_live_duration_continuations_preserve_samples_and_transcript_once():
     assert "".join(texts) == "A continuous answer"
 
 
+def test_live_early_caption_follows_its_audio_into_size_continuation():
+    state = LiveSegmenter()
+    frame = audio()
+    for start in range(0, 15500, 100):
+        state.audio("user", frame, start)
+        state.audio("assistant", frame, start)
+    state.audio("user", frame, 15500)
+    state.audio("user", frame, 15600)
+    state.transcript("assistant", "Next frame", 15500, 15600)
+    state.audio("assistant", frame, 15500)
+
+    first, second = state.advance(16000, close=True)
+    assert first.text["assistant"] == []
+    assert second.text["assistant"] == ["Next frame"]
+    assert second.audio["assistant"].speech_start_ms == 15500
+    assert second.continuation_of == first.index
+
+
+def test_live_text_without_its_audio_falls_back_at_emission_in_order():
+    state = LiveSegmenter()
+    state.audio("user", audio(1000), 0)
+    state.transcript("assistant", "Early ", 0, 100)
+    state.audio("assistant", audio(), 900)
+    state.transcript("assistant", "later", 900, 1000)
+    # The early caption is older than the grace period, but its fallback window
+    # is still retained and must keep the caption until emission.
+    assert state.advance(3400) == []
+
+    turn = state.advance(4200)[0]
+    assert turn.text["assistant"] == ["Early ", "later"]
+    assert state.late_transcripts == 0
+
+
+def test_live_caption_with_audio_can_be_assigned_when_pending_queue_is_full():
+    state = LiveSegmenter()
+    state.audio("user", audio(), 0)
+    for _ in range(129):
+        state.transcript("assistant", "a", 0, 100)
+    state.transcript("user", "Known owner", 0, 100)
+
+    turn = state.advance(4000)[0]
+    assert turn.text["user"] == ["Known owner"]
+    assert turn.text["assistant"] == ["a"] * 128
+    assert state.late_transcripts == 1
+
+
 def test_live_size_continuation_text_uses_its_roles_audio():
     state = LiveSegmenter()
     for start in range(0, 15500, 100):

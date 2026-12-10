@@ -15,9 +15,11 @@ import wave
 
 import pytest
 
+from ddtrace._trace._span_link import SpanLink
 from ddtrace.contrib.internal.openai import _live
 from ddtrace.llmobs._integrations import openai_live
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from ddtrace.trace import Context
 
 
 def b64(sample=1000, rate=24000):
@@ -331,6 +333,42 @@ def test_live_observer_retains_parent_and_restores_receivers_context(
     root = next(span for span in captured if span.resource == "gpt live audio turn")
     assert root.parent_id == owner.span_id
     assert _get_llmobs_data_metastruct(root)["parent_id"] == str(owner.span_id)
+
+
+def test_live_sdk_preserves_parent_context_state(openai, openai_llmobs, test_spans, sdk_live, monkeypatch):
+    mock_sync_connect(monkeypatch, lambda *args, **kwargs: Socket(events()))
+    tracer = openai_llmobs._instance.tracer
+    link = SpanLink(trace_id=123, span_id=456)
+    parent = Context(trace_id=100, span_id=200, span_links=[link], is_remote=False, baggage={"owner": "live"})
+
+    class OpaqueBaggage:
+        def __deepcopy__(self, memo):
+            raise TypeError("cannot deep-copy application state")
+
+    opaque = OpaqueBaggage()
+    parent.set_baggage_item("opaque", opaque)
+    parent._otel_sampling_state_data = 0.25
+    previous = tracer.context_provider.active()
+    tracer.context_provider.activate(parent)
+    try:
+        connection = openai.OpenAI().live.connect().enter()
+    finally:
+        tracer.context_provider.activate(previous)
+    try:
+        snapshot = connection._connection._observer.capture_context.apm_parent
+        assert snapshot.trace_id == parent.trace_id
+        assert snapshot.span_id == parent.span_id
+        assert snapshot._is_remote is False
+        assert snapshot._otel_sampling_state_data == 0.25
+        parent._baggage["owner"] = "changed"
+        assert snapshot._baggage["owner"] == "live"
+        assert snapshot.get_baggage_item("opaque") is opaque
+        consume_live_session(connection)
+    finally:
+        connection.close()
+    root = next(span for span in spans(test_spans) if span.resource == "gpt live audio turn")
+    assert root.parent_id == parent.span_id
+    assert root._get_links() == [link]
 
 
 def test_live_dropped_socket_finalizes_once(openai, openai_llmobs, test_spans, sdk_live, monkeypatch):
