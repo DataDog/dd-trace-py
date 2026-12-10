@@ -996,7 +996,7 @@ AI Guard
        prompts for chat requests that LiteLLM sends through the OpenAI SDK's ``create`` method. This
        includes OpenAI and Azure OpenAI chat before LiteLLM 1.108.1, and Azure OpenAI chat except for
        o-series models starting with 1.108.1. With ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED=true``,
-       the OpenAI integration can also buffer and evaluate streamed chat answers from the OpenAI SDK,
+       the OpenAI integration can also buffer streamed chat answers and evaluate them with the prompt,
        whether LiteLLM sent the request with ``create`` or ``post``. It can block these answers when
        blocking is enabled. Set ``DD_AI_GUARD_OPENAI_ENABLED=false`` to disable both OpenAI evaluation
        paths. The Datadog AI Guard guardrail keeps checking the asynchronous calls that pass it in
