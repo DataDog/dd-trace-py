@@ -8,6 +8,7 @@ from ddtrace.internal.utils.formats import asbool
 
 
 # Preserve manual instrumentation when global tracer creation is deferred.
+# Error notifications are part of manual tracing.
 register_subscribers(MANUAL_SUBSCRIBER_BUNDLES)
 
 if asbool(env.get("_DD_GLOBAL_TRACER_INIT", "true")):
@@ -15,6 +16,6 @@ if asbool(env.get("_DD_GLOBAL_TRACER_INIT", "true")):
     # remaining bundles activate with this package and its integrations.
     register_subscribers()
 else:
-    # WSGI requests finish their spans through the web bundle, so it activates without
-    # product startup. Product startup still owns the exception bundle in this mode.
+    # WSGI requests create and finish their spans through the web bundle, so it
+    # activates without product startup.
     register_subscribers((WEB_FRAMEWORK_SUBSCRIBERS,))

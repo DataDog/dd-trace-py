@@ -65,8 +65,8 @@ loads through contrib; product startup activates immediately. Activation also oc
 the product manager.
 All subscriber classes require explicit registration; class definitions only collect handlers.
 The tracing subscriber package preserves activation of the migrated families for manual instrumentation,
-including explicitly deferred global tracer creation. Deferred initialization also activates the web request
-bundle with the subscriber package; span exception activation still requires product startup.
+including explicitly deferred global tracer creation; span exception recording is one of those families.
+Deferred initialization also activates the web request bundle with the subscriber package.
 The generic span bundle registers `TracingSubscriber` directly. Custom subclasses must
 call `register()` or be included in a bundle activated by their owning product.
 Ray's SDK-dependent bundle is activated by a tracing-owned import hook after its integration patch

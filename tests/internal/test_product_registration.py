@@ -127,4 +127,4 @@ def test_subscriber_package_import_activates_manual_request_bundles() -> None:
     assert core.has_listeners("context.started.web.request")
     assert core.has_listeners("context.ended.web.request")
     assert core.has_listeners("context.started.web.response.wsgi")
-    assert not core.has_listeners("context.exception")
+    assert core.has_listeners("context.exception")
