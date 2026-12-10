@@ -69,7 +69,8 @@ _SKIPPED_KEYS: frozenset[str] = frozenset(
         "asyncio_thread_tasks_head_offset",
         # Backend-only diagnostic
         "serialize_failed_count",
-        # Emitted separately by scheduler._report_frame_stats.
+        # Still present in stats_json metadata; emitted via frame_stats=
+        # (ddup.take_frame_stats()), not the counter/gauge tables below.
         "frame_truncation",
         "memalloc_walk_ns",
     }
@@ -81,6 +82,7 @@ def emit_profiler_telemetry(
     snapshot_wall_time_ns: int,
     upload_wall_time_ns: int,
     stats_json: str,
+    frame_stats: dict[str, Any] | None = None,
 ) -> None:
     """Parse native ProfilerStats and emit telemetry metrics.
 
@@ -91,6 +93,8 @@ def emit_profiler_telemetry(
     :param upload_wall_time_ns: Wall-clock duration of the upload phase in nanoseconds.
     :param stats_json: JSON string returned by ``ddup.upload()``, captured at
         the swap boundary so it reflects the exact completed period.
+    :param frame_stats: Named dict from ``ddup.take_frame_stats()`` for
+        per-collector truncation metrics. Not parsed from ``stats_json``.
     """
     telemetry_writer.add_distribution_metric(_NS, "flush.wall_time_ms", flush_wall_time_ns / 1e6)
     telemetry_writer.add_distribution_metric(_NS, "flush.snapshot_wall_time_ms", snapshot_wall_time_ns / 1e6)
@@ -98,15 +102,39 @@ def emit_profiler_telemetry(
 
     if stats_json:
         try:
-            stats = json.loads(stats_json)
+            stats: dict[str, Any] = json.loads(stats_json)
         except (json.JSONDecodeError, TypeError):
             LOG.debug("[profiling] Failed to parse profiler stats JSON: %s", stats_json, exc_info=True)
         else:
             _emit_native_stats(stats)
 
+    if frame_stats is not None:
+        _emit_frame_stats(frame_stats)
+
     _emit_lock_metrics()
     _emit_exception_metrics()
     _emit_memalloc_metrics()
+
+
+def _emit_frame_stats(frame_stats: dict[str, Any]) -> None:
+    """Emit per-collector stack truncation counts for one uploaded profile."""
+    collectors: dict[str, dict[str, Any]] = frame_stats["collectors"]
+    for collector, stats in collectors.items():
+        tags: tuple[tuple[str, str], ...] = (("collector", collector), ("max_frames", str(stats["max_frames"])))
+        telemetry_writer.add_count_metric(_NS, "frames.samples", stats["samples"], tags)
+        telemetry_writer.add_count_metric(_NS, "frames.samples_truncated", stats["samples_truncated"], tags)
+        # frames_dropped stays in profile metadata; intake registers
+        # frames.samples_truncated, not a frames.dropped metric.
+        telemetry_writer.add_distribution_metric(_NS, "frames.max_depth", stats["max_depth"], tags)
+        depth_buckets: dict[str, int] = stats["depth_buckets"]
+        for bucket, count in depth_buckets.items():
+            if count:
+                telemetry_writer.add_count_metric(_NS, "frames.stack_depth", count, tags + (("depth", bucket),))
+
+    walk_ns: int = frame_stats["memalloc_walk_ns"]
+    if walk_ns and "alloc" in collectors:
+        memalloc_tags: tuple[tuple[str, str], ...] = (("max_frames", str(collectors["alloc"]["max_frames"])),)
+        telemetry_writer.add_distribution_metric(_NS, "memalloc.walk_ns", walk_ns, memalloc_tags)
 
 
 def _emit_native_stats(stats: dict[str, Any]) -> None:

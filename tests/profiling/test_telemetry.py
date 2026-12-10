@@ -2,6 +2,7 @@ import json
 import sys
 import threading
 import time
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -280,6 +281,46 @@ class TestEmitProfilerTelemetryEdgeCases:
         assert "stack.sampling_interval_us" not in gauge_names
         assert "stack.string_table_count" not in gauge_names
         assert "memalloc.heap.tracker_size" not in gauge_names
+
+    def test_frame_stats_emits_truncation_metrics(self, mock_tw) -> None:
+        frame_stats: dict[str, Any] = {
+            "collectors": {
+                "alloc": {
+                    "max_frames": 64,
+                    "samples": 10,
+                    "samples_truncated": 4,
+                    "frames_dropped": 144,
+                    "max_depth": 100,
+                    "depth_buckets": {"le_64": 6, "le_128": 4, "le_256": 0, "le_599": 0, "gt_599": 0},
+                },
+            },
+            "memalloc_walk_ns": 5000,
+        }
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, "", frame_stats=frame_stats)
+
+        tags: tuple[tuple[str, str], ...] = (("collector", "alloc"), ("max_frames", "64"))
+        assert mock_tw.add_count_metric.call_args_list == [
+            mock.call(_NS, "frames.samples", 10, tags),
+            mock.call(_NS, "frames.samples_truncated", 4, tags),
+            mock.call(_NS, "frames.stack_depth", 6, tags + (("depth", "le_64"),)),
+            mock.call(_NS, "frames.stack_depth", 4, tags + (("depth", "le_128"),)),
+        ]
+        # Flush timings are always emitted; frame depth / walk follow.
+        assert mock.call(_NS, "frames.max_depth", 100, tags) in mock_tw.add_distribution_metric.call_args_list
+        assert (
+            mock.call(_NS, "memalloc.walk_ns", 5000, (("max_frames", "64"),))
+            in mock_tw.add_distribution_metric.call_args_list
+        )
+
+    def test_none_frame_stats_skips_truncation_metrics(self, mock_tw) -> None:
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, "", frame_stats=None)
+
+        metric_names: set[str] = {c.args[1] for c in mock_tw.add_count_metric.call_args_list} | {
+            c.args[1] for c in mock_tw.add_distribution_metric.call_args_list
+        }
+        assert "frames.samples" not in metric_names
+        assert "frames.max_depth" not in metric_names
+        assert "memalloc.walk_ns" not in metric_names
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
