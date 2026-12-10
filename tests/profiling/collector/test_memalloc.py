@@ -1951,6 +1951,10 @@ def test_memalloc_allocator_hook_does_not_release_gil() -> None:
 # PYMEM_DOMAIN_MEM tests
 # ---------------------------------------------------------------------------
 
+# Computed at import, so _make_mem_domain_object leaves no live allocations (such as
+# struct's format cache) under its frame once its result is freed.
+_PTR_SIZE: int = struct.calcsize("P")
+
 
 def _make_mem_domain_object(size_bytes: int) -> object:
     """Return an object whose primary allocation goes through PYMEM_DOMAIN_MEM.
@@ -1967,11 +1971,10 @@ def _make_mem_domain_object(size_bytes: int) -> object:
         return bytearray(size_bytes)
     # PyList_New calls PyMem_Calloc (PYMEM_DOMAIN_MEM) for the ob_item pointer
     # array; N pointers × sizeof(void*) bytes → size_bytes total.  Using
-    # struct.calcsize("P") so this stays correct on 32-bit builds where pointers
+    # _PTR_SIZE so this stays correct on 32-bit builds where pointers
     # are 4 bytes.  The list header (PyListObject) goes through PYMEM_DOMAIN_OBJ
     # and is negligible in size.
-    ptr_size: int = struct.calcsize("P")
-    n_ptrs: int = size_bytes // ptr_size
+    n_ptrs: int = size_bytes // _PTR_SIZE
     return [None] * n_ptrs
 
 
@@ -2066,13 +2069,15 @@ def test_mem_domain_free_untracks(tmp_path: Path) -> None:
         del obj
         mc.snapshot()
         ddup.upload()
-        profile = pprof_utils.parse_newest_profile(output_filename)
+        # With the object freed, this profile is empty unless an unrelated allocation
+        # happened to be sampled since the last upload.
+        profile = pprof_utils.parse_newest_profile(output_filename, assert_samples=False)
         heap_samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
         samples_after_free = _count_heap_samples_with_function(profile, heap_samples, "_make_mem_domain_object")
 
     assert samples_after_alloc > 0, "Expected heap-space samples attributed to _make_mem_domain_object after alloc"
-    assert samples_after_free < samples_after_alloc, (
-        f"Expected _make_mem_domain_object heap-space count to drop after del "
+    assert samples_after_free == 0, (
+        f"Expected no _make_mem_domain_object heap-space samples after del "
         f"(alloc={samples_after_alloc}, free={samples_after_free})"
     )
 
