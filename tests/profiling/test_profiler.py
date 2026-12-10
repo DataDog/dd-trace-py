@@ -113,6 +113,19 @@ def test_disable_memory() -> None:
     assert all(not isinstance(col, memalloc.MemoryCollector) for col in profiler.Profiler()._profiler._collectors)
 
 
+@pytest.mark.subprocess(env=dict(DD_PROFILING_MEMORY_ENABLED="true", DD_PROFILING_HEAP_ENABLED="false"))
+def test_heap_disabled_does_not_start_memory_collector() -> None:
+    from ddtrace.internal.settings.profiling import config as profiling_config
+    from ddtrace.profiling import profiler
+    from ddtrace.profiling.collector import memalloc
+
+    assert profiling_config.memory.enabled is False
+
+    # Remote config can ask for the memory collector, so the Profiler checks the heap sample size too.
+    collectors = profiler.Profiler(_memory_collector_enabled=True)._profiler._collectors
+    assert not any(isinstance(col, memalloc.MemoryCollector) for col in collectors)
+
+
 def test_copy() -> None:
     p = profiler._ProfilerInstance(env="123", version="dwq", service="foobar")
     c = p.copy()

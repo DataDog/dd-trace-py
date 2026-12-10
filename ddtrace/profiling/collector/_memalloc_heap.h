@@ -14,6 +14,17 @@ memalloc_heap_tracker_init_no_cpython(uint32_t sample_size);
 void
 memalloc_heap_tracker_deinit_no_cpython(void);
 
+/* Test helper: reseed the running heap tracker's PRNG with seed and store its next sampling target in
+ * sample_size. Returns false if the heap tracker is not initialized. */
+[[nodiscard]] bool
+memalloc_heap_test_next_sample_size_no_cpython(uint64_t seed, uint64_t* sample_size);
+
+/* Test helper: reseed the running heap tracker's PRNG with seed and store in sum the total
+ * heap-live-samples count of n sampled allocations of the given size. Returns false if the heap
+ * tracker is not initialized. */
+[[nodiscard]] bool
+memalloc_heap_test_live_count_sum_no_cpython(size_t size, uint64_t seed, uint64_t n, uint64_t* sum);
+
 void
 memalloc_heap_no_cpython(void);
 

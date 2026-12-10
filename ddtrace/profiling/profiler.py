@@ -422,8 +422,12 @@ class _ProfilerInstance(service.Service):
             ]
             self._collectors_on_import.extend(torch_hooks)
 
+        # _memory_collector_enabled keeps the requested value, which remote config compares with the one it wants.
         if self._memory_collector_enabled:
-            self._collectors.append(memalloc.MemoryCollector())
+            if profiling_config.heap.sample_size > 0:
+                self._collectors.append(memalloc.MemoryCollector())
+            else:
+                LOG.debug("[profiling] heap sample size is 0, not starting the memory collector")
 
         scheduler_class: type[Union[scheduler.Scheduler, scheduler.ServerlessScheduler]] = (
             scheduler.ServerlessScheduler if self._lambda_function_name else scheduler.Scheduler
