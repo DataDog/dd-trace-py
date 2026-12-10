@@ -569,6 +569,42 @@ TEST(GCPauseCoreTest, StaleStopAcrossRestartIsSkipped)
     EXPECT_EQ(state.skipped, 1U);
 }
 
+// Same race as above, but stop()/end() without begin(): session_epoch_ is unchanged, so
+// only an installed_ recheck under the buffer lock drops the late record after the final drain.
+TEST(GCPauseCoreTest, StaleStopAfterEndIsSkipped)
+{
+    auto tracker = installed_tracker(0);
+    std::atomic<bool> holding{ false };
+    std::atomic<bool> may_continue{ false };
+
+    FakeClock start_clock;
+    tracker->on_start(0, start_clock);
+
+    HoldUntilReleasedClock stop_clock{ &holding, &may_continue, start_clock.now_ns + 5 };
+    FakeContext context;
+    std::thread stopper([&] { tracker->on_stop(0, stop_clock, context); });
+
+    while (!holding.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+
+    tracker->end();
+    {
+        Tracker::Drain drain(*tracker);
+        ASSERT_TRUE(drain.acquired());
+        EXPECT_EQ(drain.window().event_count, 0U);
+    }
+
+    may_continue.store(true, std::memory_order_release);
+    stopper.join();
+
+    const Tracker::State state = state_of(*tracker);
+    EXPECT_EQ(state.event_count, 0U);
+    EXPECT_EQ(state.pause_count[0], 0U);
+    EXPECT_EQ(state.skipped, 1U);
+    EXPECT_FALSE(state.drain_busy);
+}
+
 // Holds the buffer lock inside a stop until the test releases it.
 struct BlockingContext
 {
