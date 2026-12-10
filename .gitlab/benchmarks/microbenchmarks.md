@@ -46,7 +46,9 @@ Execution, once per pipeline:
    `main`, where the performance run uses a release baseline. The smoke check can run
    independently of the performance jobs.
    The smoke job uses the scenario's own dependencies and does not collect timing data.
-   If CI cannot determine the changed files, it skips the smoke job.
+   For branch builds before a PR opens, CI checks the diff from the merge base with the target
+   branch, using the repository default when CI has no explicit target. If CI cannot determine
+   the changed files, it skips the smoke job.
 3. Each `microbenchmarks` matrix job runs its scenarios against both wheels and uploads results.
 4. `check-slo-breaches` scores the results against the filtered SLO file;
    `benchmarks-upload` sends them to the Benchmarking API and `benchmarks-pr-comment` posts the

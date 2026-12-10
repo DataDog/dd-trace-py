@@ -457,7 +457,7 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
     if args.suites or (
         not args.files
         and (
-            ref in ("", "main")
+            ref in ("", "main", "staging")
             or os.getenv("CI_COMMIT_TAG")
             or _get_bool_env("NIGHTLY_BUILD") == "true"
             or re.fullmatch(r"[0-9]+\.[0-9]+", ref)
@@ -466,10 +466,15 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
     ):
         return []
 
+    branch_base = (
+        os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME")
+        or os.getenv("GITHUB_BASE_REF")
+        or os.getenv("CI_DEFAULT_BRANCH")
+    )
     try:
-        changed_files = get_pr_changed_files()
+        changed_files = get_pr_changed_files(branch_base=branch_base)
     except Exception:
-        LOGGER.warning("Skipping release-baseline-smoke because the PR's changed files are unavailable.")
+        LOGGER.warning("Skipping release-baseline-smoke because the changed files are unavailable.")
         return []
 
     changed_helpers = {path for path in changed_files if path.startswith("benchmarks/bm/")}
