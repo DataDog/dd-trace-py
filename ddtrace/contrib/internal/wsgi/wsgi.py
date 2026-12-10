@@ -600,7 +600,14 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
 
     def _request_span_modifier(self, req_span, environ, parsed_headers=None):
         if self.span_modifier:
-            self.span_modifier(req_span, environ)
+            # A failing user modifier must not stop request preparation (the app span and the
+            # traced start_response are set up after this call).
+            try:
+                self.span_modifier(req_span, environ)
+            except Exception:
+                if config._raise:
+                    raise
+                log.debug("Failed to apply WSGI span modifier", exc_info=True)
 
     def _response_span_modifier(self, resp_span, response):
         core.dispatch("wsgi.response.prepared", (resp_span, response))

@@ -1707,6 +1707,21 @@ def test_wsgi_streaming_shutdown_signals_are_not_errors(
     assert spans["wsgi.request"].error == 0
 
 
+def test_failing_span_modifier_does_not_break_the_request(tracer: Any, test_spans: Any) -> None:
+    def span_modifier(span: Span, environ: dict[str, Any]) -> None:
+        raise RuntimeError("span modifier failed")
+
+    app = TestApp(DDWSGIMiddleware(application, span_modifier=span_modifier))
+    with override_global_config(dict(_raise=False)):
+        response = app.get("/")
+
+    assert response.status_int == 200
+    spans = {span.name: span for span in test_spans.pop()}
+    assert {"wsgi.request", "wsgi.application", "wsgi.start_response", "wsgi.response"} <= set(spans)
+    assert all(span.finished for span in spans.values())
+    assert spans["wsgi.request"].get_tag("http.status_code") == "200"
+
+
 def test_wsgi_completion_keeps_request_span_changes_made_while_streaming(tracer: Any, test_spans: Any) -> None:
     roots: list[Span] = []
 
