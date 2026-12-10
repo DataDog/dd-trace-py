@@ -59,8 +59,6 @@ import socket
 import ssl
 from tempfile import TemporaryDirectory
 from typing import cast
-from urllib.request import getproxies
-from urllib.request import proxy_bypass
 
 from grpclib.client import Channel as _Channel
 from grpclib.client import UnaryUnaryMethod
@@ -77,6 +75,7 @@ from opentelemetry.exporter.otlp.proto.common._internal import (
 )
 from ddtrace.vendor.otel_exporters.grpc import (
     _OTLP_GRPC_CHANNEL_OPTIONS,
+    grpc_proxy_required,
 )
 from opentelemetry.proto.collector.logs.v1.logs_service_pb2 import (
     ExportLogsServiceRequest,
@@ -174,7 +173,7 @@ class _GRPCClient:
         parsed = urlparse(target if "://" in target else "//" + target)
         if not parsed.hostname or parsed.path not in ("", "/"):
             raise ValueError(f"Unsupported gRPC target: {target}")
-        if not proxy_bypass(parsed.netloc) and any(key in getproxies() for key in ("grpc", "http", "https", "all")):
+        if grpc_proxy_required(target):
             raise NotImplementedError("grpclib does not implement gRPC proxies")
         self._host = parsed.hostname
         self._port = parsed.port or (443 if credentials else 4317)

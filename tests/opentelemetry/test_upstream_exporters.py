@@ -29,6 +29,9 @@ def clean_export_environment(monkeypatch):
             "http_proxy",
             "https_proxy",
             "all_proxy",
+            "grpc_proxy",
+            "no_proxy",
+            "no_grpc_proxy",
         ):
             monkeypatch.delenv(name)
 
@@ -506,3 +509,33 @@ def test_imports_without_optional_sdk(code):
     script += code + "\nassert 'opentelemetry.sdk' not in sys.modules\n"
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr.decode()
+
+
+@pytest.mark.parametrize(
+    "grpc_exclusion, http_exclusion, direct",
+    [
+        ("127.0.0.1", "", True),
+        ("127.0.0.0/8", "", True),
+        ("other.example, 127.0.0.1", "", True),
+        (None, "127.0.0.1", True),
+        ("", "127.0.0.1", False),
+        ("other.example", "127.0.0.1", False),
+    ],
+)
+def test_grpc_proxy_exclusions(monkeypatch, grpc_exclusion, http_exclusion, direct):
+    monkeypatch.setenv("grpc_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("no_proxy", http_exclusion)
+    if grpc_exclusion is not None:
+        monkeypatch.setenv("no_grpc_proxy", grpc_exclusion)
+    with receiver("grpc", "logs") as (endpoint, received), export_payload("logs") as payload:
+        if not direct:
+            with pytest.raises(NotImplementedError, match="proxies"):
+                exporter_type("logs", "grpc")(endpoint=endpoint)
+            return
+        exporter = exporter_type("logs", "grpc")(endpoint=endpoint)
+        try:
+            assert exporter.export(payload).name == "SUCCESS"
+        finally:
+            exporter.shutdown()
+    assert len(received) == 1
+    assert_exported(received[0], "logs")
