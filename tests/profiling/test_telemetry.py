@@ -280,3 +280,69 @@ class TestEmitProfilerTelemetryEdgeCases:
         assert "stack.sampling_interval_us" not in gauge_names
         assert "stack.string_table_count" not in gauge_names
         assert "memalloc.heap.tracker_size" not in gauge_names
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+@pytest.mark.subprocess(out="ok", err=None)
+def test_fork_resets_telemetry_counters() -> None:
+    """After fork, Cython telemetry counters must be zero so the child
+    does not re-report the parent's pending events.
+    """
+    import os
+    import threading
+
+    from ddtrace.profiling import profiler
+    from ddtrace.profiling.collector import CaptureSampler
+
+    p = profiler.Profiler()
+    p.start()
+
+    # Override samplers to 100% so every lock event is captured.
+    for col in p._profiler._collectors:
+        if hasattr(col, "_capture_sampler"):
+            col._capture_sampler = CaptureSampler(100.0)
+
+    # Generate lock and exception events in the parent.
+    lock = threading.Lock()
+    for _ in range(20):
+        lock.acquire()
+        lock.release()
+    for _ in range(50):
+        try:
+            raise ValueError("parent exception")
+        except ValueError:
+            pass
+
+    pid = os.fork()
+    if pid == 0:
+        # Child: forksafe hooks should have zeroed the parent's counters.
+        # The parent accumulated 20+ lock events and 50+ exception events.
+        # If the hooks ran, the child sees at most a few stray events from
+        # internal exceptions during fork setup
+        from ddtrace.profiling.collector._exception import _get_and_reset_exception_telemetry
+        from ddtrace.profiling.collector._lock import _get_and_reset_lock_telemetry
+        from ddtrace.profiling.collector.memalloc import _get_and_reset_memalloc_telemetry
+
+        lock_events, _, _ = _get_and_reset_lock_telemetry()
+        exc_seen, _ = _get_and_reset_exception_telemetry()
+        memalloc_ns = _get_and_reset_memalloc_telemetry()
+
+        # Parent had 20+ lock events; child must have far fewer.
+        if lock_events > 5:
+            os._exit(1)
+        # Parent had 50+ exception events seen; child must have far fewer.
+        if exc_seen > 5:
+            os._exit(2)
+        if memalloc_ns != 0:
+            os._exit(3)
+
+        print("ok", end="")
+        os._exit(0)
+    else:
+        _, status = os.waitpid(pid, 0)
+        p.stop(flush=False)
+        assert os.WIFEXITED(status), f"child did not exit cleanly: {status}"
+        assert os.WEXITSTATUS(status) == 0, (
+            f"child exit code {os.WEXITSTATUS(status)}: "
+            "1=lock counters nonzero, 2=exception counters nonzero, 3=memalloc counter nonzero"
+        )
