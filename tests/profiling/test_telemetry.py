@@ -199,6 +199,46 @@ class TestCollectStatsJson:
         assert isinstance(stats["sample_capture_cpu_time_us"], int)
 
 
+@pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
+class TestProfilerStatsTelemetrySync:
+    """Verify that every ProfilerStats JSON key is covered by the telemetry mapping."""
+
+    def test_all_stats_keys_are_mapped_or_skipped(self):
+        """Every key in the native stats JSON must appear in _COUNTER_METRICS,
+        _GAUGE_METRICS, or _SKIPPED_KEYS.  If this test fails, a new field was
+        added to ProfilerStats without updating telemetry.py.
+        """
+        from ddtrace.profiling.telemetry import _COUNTER_METRICS
+        from ddtrace.profiling.telemetry import _GAUGE_METRICS
+        from ddtrace.profiling.telemetry import _SKIPPED_KEYS
+
+        # Get a real stats JSON with all fields populated by running the sampler briefly.
+        ddup.config(env="test", service="test", version="0.0.0", tags={})
+        ddup.start()
+
+        p = profiler.Profiler()
+        p.start()
+        try:
+            time.sleep(0.2)
+            p._profiler._scheduler.flush()
+        finally:
+            p.stop(flush=False)
+
+        ddup.upload()
+        stats_json = ddup.collect_stats_json()
+        assert stats_json, "collect_stats_json returned empty string"
+        stats = json.loads(stats_json)
+
+        mapped_keys = {k for k, _ in _COUNTER_METRICS} | {k for k, _ in _GAUGE_METRICS}
+        all_covered = mapped_keys | _SKIPPED_KEYS
+
+        unmapped = set(stats.keys()) - all_covered
+        assert not unmapped, (
+            f"ProfilerStats JSON keys not covered in telemetry.py: {unmapped}. "
+            "Add them to _COUNTER_METRICS, _GAUGE_METRICS, or _SKIPPED_KEYS."
+        )
+
+
 @mock.patch("ddtrace.profiling.telemetry.telemetry_writer")
 class TestEmitProfilerTelemetryEdgeCases:
     """Unit tests for edge cases that don't need native extensions."""

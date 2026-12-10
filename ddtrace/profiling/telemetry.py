@@ -16,6 +16,62 @@ LOG = get_logger(__name__)
 
 _NS = TELEMETRY_NAMESPACE.PROFILER
 
+# ---------------------------------------------------------------------------
+# Native ProfilerStats → telemetry mapping
+#
+# Each entry maps a JSON key from get_internal_metadata_json() to a telemetry
+# metric name and type.  To emit a new ProfilerStats field, add one row here.
+# The JSON key comes from the C++ counter_info / gauge_info / flag_info tables
+# in profiler_stats.hpp; keep the two in sync.
+# ---------------------------------------------------------------------------
+
+# (json_key, telemetry_name, emit_function)
+# "count" metrics accumulate over the period and reset on swap.
+# "gauge" metrics are point-in-time snapshots (last value wins).
+_COUNTER_METRICS: list[tuple[str, str]] = [
+    ("copy_memory_error_count", "stack.copy_memory_error_count"),
+    ("intern_failed_count", "stack.intern_failed_count"),
+    ("interpreter_walk_cycle_count", "stack.interpreter_walk_cycle_count"),
+    ("interpreter_walk_limit_count", "stack.interpreter_walk_limit_count"),
+    ("interpreter_walk_uninitialised_count", "stack.interpreter_walk_uninitialised_count"),
+    ("sample_capture_cpu_time_us", "stack.capture_cpu_time_us"),
+    ("sample_count", "stack.sample_count"),
+    ("sampling_event_count", "stack.sampling_event_count"),
+]
+
+_GAUGE_METRICS: list[tuple[str, str]] = [
+    ("asyncio_task_count", "stack.asyncio_task_count"),
+    ("greenlet_count", "stack.greenlet_count"),
+    ("heap_tracker_cap_drops", "memalloc.heap.cap_drops"),
+    ("heap_tracker_count", "memalloc.heap.tracker_size"),
+    ("heap_tracker_failed_drops", "memalloc.heap.failed_drops"),
+    ("sampling_interval_us", "stack.sampling_interval_us"),
+    ("string_table_count", "stack.string_table_count"),
+]
+
+# JSON keys from ProfilerStats that are intentionally not emitted as telemetry metrics.
+# Flags are boolean diagnostics, not numeric overhead metrics.
+# serialize_failed_count is a backend-only diagnostic.
+# asyncio offsets are internal implementation details.
+_SKIPPED_KEYS: frozenset[str] = frozenset(
+    {
+        # Flags (boolean diagnostics)
+        "asyncio_initialized",
+        "asyncio_loop_tracked",
+        "asyncio_runtime_offsets_discovered",
+        "fast_copy_memory_capable",
+        "fast_copy_memory_desired",
+        "fast_copy_memory_enabled",
+        "fast_copy_memory_syscall_fallback",
+        "fast_copy_memory_user_disabled",
+        # Internal offsets
+        "asyncio_interpreter_tasks_head_offset",
+        "asyncio_thread_tasks_head_offset",
+        # Backend-only diagnostic
+        "serialize_failed_count",
+    }
+)
+
 
 def emit_profiler_telemetry(
     flush_wall_time_ns: int,
@@ -43,50 +99,24 @@ def emit_profiler_telemetry(
         except (json.JSONDecodeError, TypeError):
             LOG.debug("[profiling] Failed to parse profiler stats JSON: %s", stats_json, exc_info=True)
         else:
-            _emit_stack_sampler_metrics(stats)
-            _emit_memory_metrics(stats)
+            _emit_native_stats(stats)
 
     _emit_lock_metrics()
     _emit_exception_metrics()
     _emit_memalloc_metrics()
 
 
-def _emit_stack_sampler_metrics(stats: dict[str, Any]) -> None:
-    """Emit metrics from the native stack sampler."""
-    cpu_time_us = stats.get("sample_capture_cpu_time_us")
-    if cpu_time_us is not None:
-        telemetry_writer.add_count_metric(_NS, "stack.capture_cpu_time_us", cpu_time_us)
+def _emit_native_stats(stats: dict[str, Any]) -> None:
+    """Emit all native ProfilerStats fields as telemetry metrics."""
+    for json_key, metric_name in _COUNTER_METRICS:
+        value = stats.get(json_key)
+        if value is not None:
+            telemetry_writer.add_count_metric(_NS, metric_name, value)
 
-    sample_count = stats.get("sample_count")
-    if sample_count is not None:
-        telemetry_writer.add_count_metric(_NS, "stack.sample_count", sample_count)
-
-    sampling_event_count = stats.get("sampling_event_count")
-    if sampling_event_count is not None:
-        telemetry_writer.add_count_metric(_NS, "stack.sampling_event_count", sampling_event_count)
-
-    sampling_interval_us = stats.get("sampling_interval_us")
-    if sampling_interval_us is not None:
-        telemetry_writer.add_gauge_metric(_NS, "stack.sampling_interval_us", sampling_interval_us)
-
-    string_table_count = stats.get("string_table_count")
-    if string_table_count is not None:
-        telemetry_writer.add_gauge_metric(_NS, "stack.string_table_count", string_table_count)
-
-    asyncio_task_count = stats.get("asyncio_task_count")
-    if asyncio_task_count is not None:
-        telemetry_writer.add_gauge_metric(_NS, "stack.asyncio_task_count", asyncio_task_count)
-
-    greenlet_count = stats.get("greenlet_count")
-    if greenlet_count is not None:
-        telemetry_writer.add_gauge_metric(_NS, "stack.greenlet_count", greenlet_count)
-
-
-def _emit_memory_metrics(stats: dict[str, Any]) -> None:
-    """Emit heap tracker metrics."""
-    heap_tracker_size = stats.get("heap_tracker_count")
-    if heap_tracker_size is not None:
-        telemetry_writer.add_gauge_metric(_NS, "memalloc.heap.tracker_size", heap_tracker_size)
+    for json_key, metric_name in _GAUGE_METRICS:
+        value = stats.get(json_key)
+        if value is not None:
+            telemetry_writer.add_gauge_metric(_NS, metric_name, value)
 
 
 def _emit_lock_metrics() -> None:
