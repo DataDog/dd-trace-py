@@ -275,7 +275,7 @@ def test_mcp_servers_param_overridden_by_extra_body_is_not_read(mock_execute_req
 # ---------------------------------------------------------------------------
 
 
-CREATE = dict(model=MODEL, max_tokens=64, messages=USER, mcp_servers=[CONNECTOR], betas=["mcp-client-2025-11-20"])
+CREATE = dict(model=MODEL, max_tokens=64, messages=USER, mcp_servers=[dict(CONNECTOR)], betas=["mcp-client-2025-11-20"])
 BODY = {
     "id": "msg_connector",
     "type": "message",
@@ -478,7 +478,7 @@ def test_sdk_buffered_stream_with_iterable_mcp_servers(mock_execute_request, ant
     """The deferred stream evaluation reads the listed servers, not an exhausted generator."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     transport = MessagesTransport([BODY])
-    create = dict(CREATE, mcp_servers=(server for server in [CONNECTOR]))
+    create = dict(CREATE, mcp_servers=(dict(server) for server in [CONNECTOR]))
 
     for _ in sync_client(anthropic_sdk_buffered, transport).beta.messages.create(stream=True, **create):
         pass
@@ -492,7 +492,7 @@ def test_sdk_buffered_stream_with_iterable_mcp_servers(mock_execute_request, ant
 async def test_sdk_async_buffered_stream_with_iterable_mcp_servers(mock_execute_request, anthropic_sdk_buffered):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     transport = MessagesTransport([BODY])
-    create = dict(CREATE, mcp_servers=(server for server in [CONNECTOR]))
+    create = dict(CREATE, mcp_servers=(dict(server) for server in [CONNECTOR]))
 
     async for _ in await async_client(anthropic_sdk_buffered, transport).beta.messages.create(stream=True, **create):
         pass
@@ -527,7 +527,7 @@ def test_sdk_extra_body_mcp_servers(mock_execute_request, anthropic_sdk, declare
     create = {key: value for key, value in CREATE.items() if key != "mcp_servers"}
     if declared is not None:
         create["mcp_servers"] = declared
-    extra_body = {"mcp_servers": servers([CONNECTOR])}
+    extra_body = {"mcp_servers": servers([dict(CONNECTOR)])}
     caller_servers = extra_body["mcp_servers"]
 
     sync_client(anthropic_sdk, transport).beta.messages.create(extra_body=extra_body, **create)
