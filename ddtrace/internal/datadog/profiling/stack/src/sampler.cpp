@@ -48,11 +48,11 @@ lost_ownership_clause(const char* verb, const std::string& foreign_signals) noex
 static void
 update_fast_copy_stats(ProfilerStats& stats)
 {
-    stats.set_fast_copy_memory_user_disabled(fast_copy_user_disabled);
-    stats.set_fast_copy_memory_capable(safe_memcpy_initialized);
-    stats.set_fast_copy_memory_syscall_fallback(fast_copy_syscall_fallback);
-    stats.set_fast_copy_memory_enabled(fast_copy_active);
-    stats.set_fast_copy_memory_desired(fast_copy_desired);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_user_disabled, fast_copy_user_disabled);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_capable, safe_memcpy_initialized);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_enabled, fast_copy_active);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_desired, fast_copy_desired);
 }
 
 void
@@ -267,7 +267,7 @@ Sampler::adapt_sampling_interval()
     }
 
     sample_interval_us.store(new_interval);
-    Sample::profile_borrow().stats().set_sampling_interval_us(new_interval);
+    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval);
 
     // Update the counters for the next iteration
     process_count = new_process_count;
@@ -506,7 +506,7 @@ Sampler::sampling_thread(const uint64_t seq_num)
         }
 
         // Reset per-cycle asyncio accumulators before iterating sampled threads.
-        echion->reset_asyncio_counts();
+        echion->reset_cycle_counts();
 
         try {
             const size_t sampled_thread_count = capture_samples(wall_time_us);
@@ -518,9 +518,6 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 const std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
                 greenlet_count = echion->greenlet_info_map().size();
             }
-
-            // Drain copy_memory errors accumulated since the last sampling cycle.
-            auto copy_errors = g_copy_memory_error_count.exchange(0, std::memory_order_relaxed);
 
             if (do_adaptive_sampling) {
                 // Adjust the sampling interval at most every second
@@ -542,30 +539,27 @@ Sampler::sampling_thread(const uint64_t seq_num)
             {
                 auto borrow = Sample::profile_borrow();
 
-                borrow.stats().increment_sample_count(sampled_thread_count);
-                borrow.stats().increment_sampling_event_count();
-                borrow.stats().set_string_table_count(echion->string_table().size());
+                borrow.stats().add(ProfilerStats::Counter::sample_count, sampled_thread_count);
+                borrow.stats().add(ProfilerStats::Counter::sampling_event_count);
+                borrow.stats().set(ProfilerStats::Gauge::string_table_count, echion->string_table().size());
                 update_fast_copy_stats(borrow.stats());
-                borrow.stats().set_asyncio_initialized(echion->asyncio_initialized());
+                borrow.stats().set(ProfilerStats::Flag::asyncio_initialized, echion->asyncio_initialized());
                 borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
                 borrow.stats().set_asyncio_task_count(echion->asyncio_task_count());
 #if PY_VERSION_HEX >= 0x030e0000
                 const size_t asyncio_interpreter_offset = echion->asyncio_interpreter_tasks_head_offset();
                 const size_t asyncio_thread_offset = echion->asyncio_thread_tasks_head_offset();
-                borrow.stats().set_asyncio_runtime_offsets_discovered(asyncio_interpreter_offset != 0 &&
-                                                                      asyncio_thread_offset != 0);
-                borrow.stats().set_asyncio_interpreter_tasks_head_offset(asyncio_interpreter_offset);
-                borrow.stats().set_asyncio_thread_tasks_head_offset(asyncio_thread_offset);
+                borrow.stats().set(ProfilerStats::Flag::asyncio_runtime_offsets_discovered,
+                                   asyncio_interpreter_offset != 0 && asyncio_thread_offset != 0);
+                borrow.stats().set(ProfilerStats::Gauge::asyncio_interpreter_tasks_head_offset,
+                                   asyncio_interpreter_offset);
+                borrow.stats().set(ProfilerStats::Gauge::asyncio_thread_tasks_head_offset, asyncio_thread_offset);
 #endif
-                borrow.stats().set_greenlet_count(greenlet_count);
-
-                if (copy_errors > 0) {
-                    borrow.stats().add_copy_memory_error_count(copy_errors);
-                }
+                borrow.stats().set(ProfilerStats::Gauge::greenlet_count, greenlet_count);
 
                 size_t cpu_diff = sample_capture_cpu_after - sample_capture_cpu_before;
                 if (cpu_diff > 0) {
-                    borrow.stats().add_sample_capture_cpu_time_us(cpu_diff);
+                    borrow.stats().add(ProfilerStats::Counter::sample_capture_cpu_time_us, cpu_diff);
                 }
             }
         } catch (const std::exception& e) {
@@ -610,7 +604,7 @@ Sampler::set_interval(double new_interval_s)
 {
     microsecond_t new_interval_us = static_cast<microsecond_t>(new_interval_s * 1e6);
     sample_interval_us.store(new_interval_us);
-    Sample::profile_borrow().stats().set_sampling_interval_us(new_interval_us);
+    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval_us);
 }
 
 bool

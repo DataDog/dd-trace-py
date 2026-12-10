@@ -1,0 +1,122 @@
+[[
+  {
+    "name": "openai.request",
+    "service": "tests.contrib.openai",
+    "resource": "createRealtimeTurn",
+    "trace_id": 0,
+    "span_id": 1,
+    "parent_id": 0,
+    "type": "llm",
+    "meta": {
+      "_dd.llmobs.artificial_gen_ai_tags": "true",
+      "_dd.p.dm": "-0",
+      "_dd.p.tid": "6b172a1600000000",
+      "_dd.sdk.otlp_export": "false",
+      "_dd.svc_src": "openai",
+      "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.openai",
+      "component": "openai",
+      "gen_ai.application.name": "<ml-app-name>",
+      "gen_ai.conversation.id": "80a23fdf512040f69bf2ff49d27f5a37",
+      "gen_ai.operation.name": "workflow",
+      "language": "python",
+      "llmobs_parent_id": "10803854825244012635",
+      "llmobs_trace_id": "6b172a1600000000510e2b54f7bacf82",
+      "openai.request.provider": "OpenAI",
+      "runtime-id": "b03b0d1517ff4a1f99d649b2da43bb82"
+    },
+    "metrics": {
+      "_dd.llmobs.enabled": 1.0,
+      "_dd.measured": 1.0,
+      "_dd.top_level": 1.0,
+      "_dd.tracer_kr": 1.0,
+      "_sampling_priority_v1": 1.0,
+      "process_id": 1.0
+    },
+    "duration": 170000064,
+    "start": 1700000000037000000
+  },
+     {
+       "name": "openai.request",
+       "service": "tests.contrib.openai",
+       "resource": "createRealtimeUserSpeech",
+       "trace_id": 0,
+       "span_id": 2,
+       "parent_id": 1,
+       "type": "llm",
+       "meta": {
+         "_dd.llmobs.artificial_gen_ai_tags": "true",
+         "_dd.svc_src": "openai",
+         "component": "openai",
+         "gen_ai.application.name": "<ml-app-name>",
+         "gen_ai.conversation.id": "80a23fdf512040f69bf2ff49d27f5a37",
+         "gen_ai.operation.name": "workflow",
+         "openai.request.provider": "OpenAI"
+       },
+       "metrics": {
+         "_dd.llmobs.enabled": 1.0,
+         "_dd.measured": 1.0
+       },
+       "duration": 66000064,
+       "start": 1700000000037000000
+     },
+     {
+       "name": "openai.request",
+       "service": "tests.contrib.openai",
+       "resource": "createRealtimeResponse",
+       "trace_id": 0,
+       "span_id": 3,
+       "parent_id": 1,
+       "type": "llm",
+       "meta": {
+         "_dd.llmobs.artificial_gen_ai_tags": "true",
+         "_dd.llmobs.model_name": "gpt-realtime-2025",
+         "_dd.llmobs.model_provider": "openai",
+         "_dd.llmobs.span_kind": "llm",
+         "_dd.svc_src": "openai",
+         "component": "openai",
+         "gen_ai.application.name": "<ml-app-name>",
+         "gen_ai.conversation.id": "80a23fdf512040f69bf2ff49d27f5a37",
+         "gen_ai.operation.name": "llm",
+         "gen_ai.provider.name": "openai",
+         "gen_ai.request.model": "gpt-realtime-2025",
+         "openai.request.provider": "OpenAI"
+       },
+       "metrics": {
+         "_dd.llmobs.cache_read_input_tokens": 4000.0,
+         "_dd.llmobs.enabled": 1.0,
+         "_dd.llmobs.input_tokens": 5000.0,
+         "_dd.llmobs.output_tokens": 1300.0,
+         "_dd.llmobs.total_tokens": 6300.0,
+         "_dd.measured": 1.0,
+         "gen_ai.usage.cache_read_input_tokens": 4000.0,
+         "gen_ai.usage.input_tokens": 5000.0,
+         "gen_ai.usage.output_tokens": 1300.0,
+         "gen_ai.usage.total_tokens": 6300.0
+       },
+       "duration": 5000000,
+       "start": 1700000000103000000
+     },
+     {
+       "name": "openai.request",
+       "service": "tests.contrib.openai",
+       "resource": "createRealtimeAgentSpeech",
+       "trace_id": 0,
+       "span_id": 4,
+       "parent_id": 1,
+       "type": "llm",
+       "meta": {
+         "_dd.llmobs.artificial_gen_ai_tags": "true",
+         "_dd.svc_src": "openai",
+         "component": "openai",
+         "gen_ai.application.name": "<ml-app-name>",
+         "gen_ai.conversation.id": "80a23fdf512040f69bf2ff49d27f5a37",
+         "gen_ai.operation.name": "workflow",
+         "openai.request.provider": "OpenAI"
+       },
+       "metrics": {
+         "_dd.llmobs.enabled": 1.0,
+         "_dd.measured": 1.0
+       },
+       "duration": 100000064,
+       "start": 1700000000107000000
+     }]]
