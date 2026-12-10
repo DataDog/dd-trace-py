@@ -212,7 +212,12 @@ Datadog::UploaderBuilder::build()
 
         // Save the telemetry snapshot now, at the swap boundary, so it survives a
         // serialization failure that returns before the Uploader is created.
-        state.last_upload_stats_json = stats.get_internal_metadata_json();
+        // If allocation fails, proceed without telemetry rather than crashing.
+        try {
+            state.last_upload_stats_json = stats.get_internal_metadata_json();
+        } catch (const std::bad_alloc&) {
+            state.last_upload_stats_json.clear();
+        }
 
         // Try to encode the Profile (which will also reset it)
         encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);

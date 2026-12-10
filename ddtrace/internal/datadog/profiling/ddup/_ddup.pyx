@@ -138,9 +138,8 @@ cdef extern from "ddup_interface.hpp":
     void ddup_start()
     void ddup_profile_set_endpoints(unordered_map[int64_t, string_view] span_ids_to_endpoints)
     void ddup_profile_add_endpoint_counts(unordered_map[string_view, int64_t] trace_endpoints_to_counts)
-    bint ddup_upload() nogil
+    cpp_string ddup_upload() nogil
     bint ddup_reset() nogil
-    cpp_string ddup_collect_stats_json()
 
 
 cdef extern from "code_provenance.hpp" namespace "Datadog":
@@ -461,7 +460,14 @@ def _get_endpoint(tracer: Tracer) -> str:
     return endpoint
 
 
-def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None) -> None:
+def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None) -> str:
+    """Upload the profile and return the ProfilerStats JSON for the completed period.
+
+    The stats are captured at the swap boundary inside the native uploader,
+    so the returned JSON reflects the exact period with no gap between read
+    and reset. Returns an empty string when the upload is not initialized or
+    the stats snapshot cannot be allocated.
+    """
     global _code_provenance_set
 
     call_func_with_str(UploaderBuilder.set_runtime_id, get_runtime_id())
@@ -486,8 +492,10 @@ def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Op
             call_code_provenance_set_file_path(code_provenance_file)
             _code_provenance_set = True
 
+    cdef cpp_string result
     with nogil:
-        ddup_upload()
+        result = ddup_upload()
+    return result.c_str()[:result.size()].decode("utf-8")
 
 
 def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:
@@ -497,16 +505,6 @@ def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:
 
     with nogil:
         ddup_reset()
-
-
-def collect_stats_json() -> str:
-    """Return the ProfilerStats JSON captured at the last upload swap boundary.
-
-    Call this after ``upload()``. The returned JSON reflects the exact stats
-    for the completed period with no gap between read and reset.
-    """
-    cdef cpp_string result = ddup_collect_stats_json()
-    return result.c_str()[:result.size()].decode("utf-8")
 
 
 cdef class SampleHandle:

@@ -46,7 +46,7 @@ ddup_cleanup()
     Datadog::ProfilerState::get().cleanup();
 }
 
-bool
+std::string
 ddup_upload() // cppcheck-suppress unusedFunction
 {
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
@@ -55,7 +55,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
             already_warned = true;
             std::cerr << "ddup_upload() called before ddup_start()" << std::endl;
         }
-        return false;
+        return {};
     }
 
     // Acquire the upload lock before building the uploader.
@@ -68,35 +68,41 @@ ddup_upload() // cppcheck-suppress unusedFunction
         Datadog::Uploader::unlock();
     };
 
-    // Clear previous stats so a failed build does not re-report stale data.
-    auto& state = Datadog::ProfilerState::get();
-    state.last_upload_stats_json.clear();
-
     // Build the Uploader, which takes care of serializing the Profile and capturing ProfilerStats.
     // This takes a reference in a way that locks the areas where the profile might
     // be modified. It gets cleared and released as soon as serialization is complete (or has failed).
     auto uploader_or_err = Datadog::UploaderBuilder::build();
+
+    // last_upload_stats_json was captured at the swap boundary inside build(),
+    // so it survives serialization failures and is available even when build
+    // returns an error after the swap.
+    auto& state = Datadog::ProfilerState::get();
+    std::string stats_json;
+    try {
+        stats_json = std::move(state.last_upload_stats_json);
+    } catch (const std::bad_alloc&) {
+        // If copying/moving the string fails, proceed without telemetry stats
+        // rather than crashing the application.
+    }
+    state.last_upload_stats_json.clear();
 
     if (std::holds_alternative<std::string>(uploader_or_err)) {
         if (!already_warned) {
             already_warned = true;
             std::cerr << "Failed to create uploader: " << std::get<std::string>(uploader_or_err) << std::endl;
         }
-        return false;
+        return stats_json;
     }
 
     // Get the reference to the uploader
     auto& uploader = std::get<Datadog::Uploader>(uploader_or_err);
 
-    // last_upload_stats_json was already captured at the swap boundary inside
-    // UploaderBuilder::build(), so it survives serialization failures too.
-
     // Upload while holding the lock (encoding has already been done in UploaderBuilder::build)
     // This also cancels inflight uploads. There are better ways to do this, but this is what
     // we have for now.
-    bool result = uploader.upload_unlocked();
+    uploader.upload_unlocked();
 
-    return result;
+    return stats_json;
 }
 
 bool
@@ -129,22 +135,6 @@ ddup_reset() // cppcheck-suppress unusedFunction
         return false;
     }
     return true;
-}
-
-std::string
-ddup_collect_stats_json()
-{
-    // Returns the stats JSON captured at the last upload swap boundary.
-    // The writer (ddup_upload) holds upload_lock while modifying
-    // last_upload_stats_json, so we must synchronize. Use try_to_lock
-    // to avoid blocking the Python caller (who holds the GIL) while
-    // an upload is in progress.
-    auto& state = Datadog::ProfilerState::get();
-    std::unique_lock<std::mutex> lock(state.upload_lock, std::try_to_lock);
-    if (!lock.owns_lock()) {
-        return {};
-    }
-    return state.last_upload_stats_json;
 }
 
 // Pass by value is intentional: the map may be modified concurrently by other threads,

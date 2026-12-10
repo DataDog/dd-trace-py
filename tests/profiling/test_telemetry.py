@@ -172,8 +172,8 @@ class TestMemallocTelemetryEndToEnd:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")
-class TestCollectStatsJson:
-    """Verify ddup.collect_stats_json() returns valid, populated stats."""
+class TestUploadReturnsStats:
+    """Verify ddup.upload() returns valid ProfilerStats JSON."""
 
     @pytest.fixture(autouse=True)
     def _init_ddup(self):
@@ -181,13 +181,12 @@ class TestCollectStatsJson:
         ddup.start()
 
     def test_returns_valid_json(self):
-        ddup.upload()
-        stats = json.loads(ddup.collect_stats_json())
+        stats_json = ddup.upload()
+        stats = json.loads(stats_json)
         assert isinstance(stats, dict)
 
     def test_contains_required_keys(self):
-        ddup.upload()
-        stats = json.loads(ddup.collect_stats_json())
+        stats = json.loads(ddup.upload())
         assert "sample_count" in stats
         assert "sampling_event_count" in stats
         assert "sample_capture_cpu_time_us" in stats
@@ -197,8 +196,7 @@ class TestCollectStatsJson:
         handle.push_walltime(1, 1)
         handle.flush_sample()
 
-        ddup.upload()
-        stats = json.loads(ddup.collect_stats_json())
+        stats = json.loads(ddup.upload())
         assert isinstance(stats["sample_count"], int)
         assert isinstance(stats["sample_capture_cpu_time_us"], int)
 
@@ -228,9 +226,8 @@ class TestProfilerStatsTelemetrySync:
         finally:
             p.stop(flush=False)
 
-        ddup.upload()
-        stats_json = ddup.collect_stats_json()
-        assert stats_json, "collect_stats_json returned empty string"
+        stats_json = ddup.upload()
+        assert stats_json, "upload returned empty stats JSON"
         stats = json.loads(stats_json)
 
         mapped_keys = {k for k, _ in _COUNTER_METRICS} | {k for k, _ in _GAUGE_METRICS}

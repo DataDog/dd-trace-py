@@ -63,10 +63,11 @@ class Scheduler(periodic.PeriodicService):
         snapshot_end_ns = time.monotonic_ns()
 
         upload_start_ns = time.monotonic_ns()
-        upload_succeeded = False
+        # upload() returns the ProfilerStats JSON captured at the swap boundary,
+        # bundled with the upload that produced it. No separate read step needed.
+        stats_json: str = ""
         try:
-            ddup.upload(self._tracer, self._enable_code_provenance)
-            upload_succeeded = True
+            stats_json = ddup.upload(self._tracer, self._enable_code_provenance)
         except Exception:
             LOG.error("[profiling] Failed to upload profile", exc_info=True)
         finally:
@@ -74,18 +75,6 @@ class Scheduler(periodic.PeriodicService):
         upload_end_ns = time.monotonic_ns()
 
         if emit_telemetry:
-            # Collect native stats after upload. The upload swap captures the stats
-            # at the exact boundary where ProfilerStats is reset, so there is no gap
-            # between read and reset. Skip if upload raised from Python-side setup
-            # (e.g. endpoint counter reset) before the native upload ran, since
-            # last_upload_stats_json would still hold the previous window's snapshot.
-            stats_json: str = ""
-            if upload_succeeded:
-                try:
-                    stats_json = ddup.collect_stats_json()
-                except Exception:
-                    LOG.debug("[profiling] Failed to collect profiler stats", exc_info=True)
-
             try:
                 from ddtrace.profiling.telemetry import emit_profiler_telemetry
 

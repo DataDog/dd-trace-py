@@ -28,17 +28,15 @@ extern "C"
       // NOLINTNEXTLINE(performance-unnecessary-value-param)
       std::unordered_map<std::string_view, int64_t> trace_endpoints_to_counts);
 
-    bool ddup_upload();
-
     // Discards the samples and stats collected so far and restarts the profile window at the current time.
     bool ddup_reset();
 #ifdef __cplusplus
 } // extern "C"
 #endif
 
-// Returns the ProfilerStats JSON captured at the last upload swap boundary.
-// ddup_upload() saves the stats after UploaderBuilder::build() swaps and resets
-// ProfilerStats, so the returned JSON reflects the exact completed period with
-// no gap between read and reset. Call this after ddup_upload().
+// Uploads the profile and returns the ProfilerStats JSON captured at the swap
+// boundary inside UploaderBuilder::build(). The stats reflect the exact
+// completed period. Returns an empty string when the upload is not initialized
+// or when the stats snapshot cannot be allocated.
 std::string
-ddup_collect_stats_json();
+ddup_upload();

@@ -86,8 +86,8 @@ def emit_profiler_telemetry(
     :param flush_wall_time_ns: Total wall-clock duration of the flush in nanoseconds.
     :param snapshot_wall_time_ns: Wall-clock duration of the snapshot phase in nanoseconds.
     :param upload_wall_time_ns: Wall-clock duration of the upload phase in nanoseconds.
-    :param stats_json: JSON string from ``ddup.collect_stats_json()``, captured at
-        the upload swap boundary so it reflects the exact completed period.
+    :param stats_json: JSON string returned by ``ddup.upload()``, captured at
+        the swap boundary so it reflects the exact completed period.
     """
     telemetry_writer.add_distribution_metric(_NS, "flush.wall_time_ms", flush_wall_time_ns / 1e6)
     telemetry_writer.add_distribution_metric(_NS, "flush.snapshot_wall_time_ms", snapshot_wall_time_ns / 1e6)
