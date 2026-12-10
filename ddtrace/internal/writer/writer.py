@@ -45,6 +45,7 @@ from .. import forksafe
 from .. import periodic
 from .. import process_tags
 from .. import service
+from .. import uwsgi
 from .._encoding import BufferFull
 from .._encoding import BufferItemTooLarge
 from ..agent import get_connection
@@ -453,15 +454,6 @@ class HTTPWriter(periodic.PeriodicService, TraceWriter):
     def _write_with_client(self, client: WriterClientBase, spans: Optional[Sequence[SpanData]] = None) -> None:
         if spans is None:
             return
-
-        if self._sync_mode is False:
-            # Start the HTTPWriter on first write.
-            try:
-                if self.status != service.ServiceStatus.RUNNING:
-                    self.start()
-
-            except service.ServiceStatusError:
-                pass
 
         self._metrics_dist("writer.accepted.traces")
         self._metrics["accepted_traces"] += 1
@@ -901,15 +893,52 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         self._writer_lock = forksafe.RLock() if in_aws_lambda_microvm() else None
         self._accepting_writes = True
         self._exporter_dropped = False
+        # A fork child leaves the exporter it inherits to the parent, see recreate().
+        self._pid = os.getpid()
         self._owner_pid = os.getpid()
 
         # Native exporter methods require exclusive access because PyO3 rejects
         # overlapping mutable borrows.
         self._exporter_lock = forksafe.RLock()
-        # MicroVM stop must close publication without waiting on an exporter send or build.
-        self._exporter_lifecycle_lock = forksafe.RLock() if self._writer_lock is not None else self._exporter_lock
+        # Stop must close publication without waiting on an exporter send or build. Only writers
+        # whose stop closes it (see _begin_shutdown) need a lock of their own.
+        self._exporter_lifecycle_lock = (
+            forksafe.RLock() if self._writer_lock is not None or self._sync_mode else self._exporter_lock
+        )
         self._exporter_stopping = False
-        self._exporter = self._create_exporter()
+        # Native workers must not be rebuilt while the child fork hooks run: process managers like
+        # Celery close inherited file descriptors after the hooks return. A writer built in a child
+        # hook builds its exporter on its first flush instead, see _ensure_exporter.
+        self._exporter: Optional[native.TraceExporter] = None if forksafe.in_child_hook() else self._create_exporter()
+
+    def _ensure_exporter(self) -> bool:
+        """Build the exporter of a writer built in a child fork hook. Return whether it can send."""
+        if self._exporter is not None:
+            return True
+        if forksafe.in_child_hook():
+            return False
+        # Built outside the exporter lock, as in _downgrade(): _create_exporter() can take the
+        # telemetry enable lock, whose holder notifies _on_telemetry_worker_changed(), which takes
+        # the exporter lock.
+        try:
+            new_exporter = self._create_exporter()
+        except BaseException as e:
+            if not (isinstance(e, Exception) or is_panic_exception(e)):
+                raise
+            # Keep the payloads, and the writer thread: the next flush tries again.
+            _safelog(log.warning, "failed to build the trace exporter, retrying on the next flush", exc_info=True)
+            return False
+        with self._exporter_lock, self._exporter_lifecycle_lock:
+            # A build that finishes after stop() or a refresh must not install an exporter.
+            installed = self._exporter is None and not self._discarded_by_refresh and not self._exporter_stopping
+            if installed:
+                self._exporter = new_exporter
+        if not installed:
+            if self._discarded_by_refresh:
+                new_exporter.drop()
+            else:
+                self._shutdown_exporter(new_exporter)
+        return self._exporter is not None
 
     def __del__(self) -> None:
         # WorkerHandle must be explicitly stopped; dropping the native exporter leaves its
@@ -1018,7 +1047,8 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         """Follow the telemetry writer onto a rebuilt worker (or off a stopped one)."""
         try:
             with self._exporter_lock:
-                self._exporter.set_telemetry_handle(worker)
+                if (exporter := self._exporter) is not None:
+                    exporter.set_telemetry_handle(worker)
         except Exception:
             log.debug("Failed to re-point the trace exporter at the telemetry worker", exc_info=True)
 
@@ -1045,12 +1075,16 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         :param token: The test session token to use for authentication.
         """
         self._test_session_token = token
-        old_exporter = self._exporter
-        self._exporter = self._create_exporter()
-        self._shutdown_exporter(old_exporter)
+        new_exporter = self._create_exporter()
+        with self._exporter_lock:
+            old_exporter, self._exporter = self._exporter, new_exporter
+        if old_exporter is not None:
+            self._shutdown_exporter(old_exporter)
 
     def _begin_shutdown(self) -> None:
-        if self._writer_lock is not None:
+        # An async writer still builds a deferred exporter for its final flush. A sync writer has
+        # sent everything on write, and must not build one after shutdown, e.g. on a later flush.
+        if self._writer_lock is not None or self._sync_mode:
             with self._exporter_lifecycle_lock:
                 self._exporter_stopping = True
 
@@ -1063,21 +1097,23 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         """Tear down the native exporter without going through ``stop()``."""
         self._begin_shutdown()
         if self._writer_lock is None:
-            self._shutdown_exporter(self._exporter, timeout)
+            if (exporter := self._exporter) is not None:
+                self._shutdown_exporter(exporter, timeout)
             return
         with self._exporter_lock:
             if self._discarded_by_refresh:
                 self._drop_exporter()
-            else:
+            elif (exporter := self._exporter) is not None:
                 # Refresh can close the gate after this check. Current libdatadog cannot
                 # cancel native shutdown, so a racing shutdown may still flush old stats.
-                self._shutdown_exporter(self._exporter, timeout)
+                self._shutdown_exporter(exporter, timeout)
 
     def _drop_exporter(self) -> None:
         with self._exporter_lock:
             # The refresh, the finishing sender, and on_shutdown() may all get here; only one drops.
             if not self._exporter_dropped:
-                self._exporter.drop()
+                if (exporter := self._exporter) is not None:
+                    exporter.drop()
                 self._exporter_dropped = True
 
     def _try_drop_exporter(self) -> None:
@@ -1102,9 +1138,11 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             # Stop the writer to ensure it is not running while we reconfigure it.
             self.stop()
         except ServiceStatusError:
-            # Writers like AgentWriter may not start until the first trace is encoded.
-            # Stopping them before that will raise a ServiceStatusError.
-            if not exporter_dropped and not self._discarded_by_refresh:
+            # A writer that was never started, e.g. in sync mode or one that was not
+            # created by create_trace_writer, raises a ServiceStatusError when stopped.
+            # A fork child skips the shutdown, which would send the stats of the parent
+            # again, from its fork hook.
+            if not exporter_dropped and not self._discarded_by_refresh and os.getpid() == self._pid:
                 self.shutdown_exporter()
 
         return self._recreate(appsec_enabled, llmobs_enabled, compute_stats_enabled, stats_opt_out)
@@ -1129,7 +1167,7 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             otlp_metrics_endpoint = _drop_conflicting_otlp_metrics_endpoint(
                 agentless_stats_endpoint, otlp_metrics_endpoint
             )
-        return self.__class__(
+        replacement = self.__class__(
             intake_url=self.intake_url,
             processing_interval=self._interval,
             compute_stats_enabled=(
@@ -1150,6 +1188,8 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             api_key=self._api_key,
             agentless_stats_endpoint=agentless_stats_endpoint,
         )
+        start_writer(replacement)
+        return replacement
 
     def _downgrade(self, status, client):
         if self._discarded_by_refresh:
@@ -1182,7 +1222,9 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
                 # race shutdown. Always drop here; a flushing shutdown could outlive the refresh.
                 # Without a refresh this leaves the old exporter's native workers running (see the
                 # MicroVM known gap); a writer downgrades at most once, so at most one set leaks.
-                if self._writer_lock is not None:
+                if old_exporter is None:
+                    pass
+                elif self._writer_lock is not None:
                     old_exporter.drop()
                 else:
                     self._shutdown_exporter(old_exporter)
@@ -1248,9 +1290,9 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
             with self._exporter_lock:
                 # drop_buffered_traces() closes the gate before taking this lock, so no send
                 # starts after a refresh and none reaches a dropped exporter.
-                if self._discarded_by_refresh:
+                if self._discarded_by_refresh or (exporter := self._exporter) is None:
                     return
-                response_body = self._exporter.send(payload)
+                response_body = exporter.send(payload)
         except native.RequestError as e:
             try:
                 # Request errors are formatted as "Error code: {code}, Response: {response}"
@@ -1331,15 +1373,6 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         if spans is None:
             return
 
-        if self._sync_mode is False:
-            # Start the Writer on first write.
-            try:
-                if self.status != service.ServiceStatus.RUNNING:
-                    self.start()
-
-            except service.ServiceStatusError:
-                _safelog(log.warning, "failed to start writer service")
-
         self._metrics_dist("writer.accepted.traces")
         self._metrics["accepted_traces"] += 1
         self._set_keep_rate(spans)
@@ -1379,6 +1412,9 @@ class NativeWriter(periodic.PeriodicService, TraceWriter, AgentWriterInterface):
         # Not under the writer lock: span finishes take it under the span aggregator lock, so it
         # must not be held across send() retries. _send_payload() rechecks the gate atomically.
         if self._discarded_by_refresh:
+            return
+        if not self._ensure_exporter():
+            # Keep the payloads until the exporter can be built, after the child fork hooks.
             return
         try:
             for client in self._clients:
@@ -1540,9 +1576,41 @@ def _drop_conflicting_otlp_metrics_endpoint(
     return otlp_metrics_endpoint
 
 
+def start_writer(writer: TraceWriter) -> None:
+    """Start the background thread of a writer that is created for use.
+
+    Writers start when they are created for use, never on their first write: writes come
+    from application threads, which must not start ddtrace threads, as they might be holding
+    locks of their own, e.g. logging's while the application configures logging.
+    """
+    if not isinstance(writer, periodic.PeriodicService) or getattr(writer, "_sync_mode", False):
+        return
+    if writer.status == service.ServiceStatus.RUNNING:
+        return
+    if uwsgi.will_fork_without_fork_hooks():
+        # A worker forked while a thread of the master holds the GIL hangs. Each worker
+        # rebuilds and starts the writer from the fork hooks that uwsgi runs after the fork.
+        return
+    try:
+        writer.start()
+    except service.ServiceStatusError:
+        # Another thread started it after the status check.
+        pass
+
+
 def create_trace_writer(
     response_callback: Optional[Callable[[AgentResponse], None]] = None,
     agentless: bool = False,
+) -> TraceWriter:
+    """Create the trace writer for the current configuration, with its background thread running."""
+    writer = _create_trace_writer(response_callback, agentless)
+    start_writer(writer)
+    return writer
+
+
+def _create_trace_writer(
+    response_callback: Optional[Callable[[AgentResponse], None]],
+    agentless: bool,
 ) -> TraceWriter:
     if _use_log_writer():
         return LogWriter()
