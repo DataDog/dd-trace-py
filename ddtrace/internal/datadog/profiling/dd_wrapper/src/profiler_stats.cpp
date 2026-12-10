@@ -189,12 +189,6 @@ Datadog::ProfilerStats::set_asyncio_task_count(size_t count)
     }
 }
 
-std::optional<size_t>
-Datadog::ProfilerStats::get_asyncio_task_count() const
-{
-    return asyncio_task_count;
-}
-
 std::string
 Datadog::ProfilerStats::take_internal_metadata_json(ProcessStats& process_stats)
 {
@@ -209,7 +203,6 @@ Datadog::ProfilerStats::build_internal_metadata_json(const ProcessStats& process
                                                      size_t serialize_failed_count) const
 {
     std::string internal_metadata_json;
-    internal_metadata_json.reserve(128);
 
     internal_metadata_json += "{";
 

@@ -65,10 +65,17 @@ set_every_stat(Datadog::ProfilerStats& stats)
 
 } // namespace
 
+// The pending lock-free counts are process-wide, so every test starts by dropping the ones earlier tests left.
+class ProfilerStatsTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override { Datadog::ProfilerStats().collect_pending(); }
+};
+
 // Pins every key the backend receives, spelled out, so renaming an enum value or a metadata table entry
 // fails here. Each stat is set by name so the expected values do not depend on enum order. sample_count,
-// sampling_interval_us and asyncio_initialized are written twice: add() accumulates, setters overwrite.
-TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
+// sampling_interval_us and asyncio_initialized are written twice: add() accumulates, set() overwrites.
+TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
 {
     Datadog::ProfilerStats stats;
     Datadog::ProcessStats process_stats;
@@ -137,7 +144,7 @@ TEST(ProfilerStatsTest, InternalMetadataJsonGolden)
 
 // Taking the JSON of a profile that serialized (UploaderBuilder::build) starts the next profile from
 // fresh stats, as reset_state() does.
-TEST(ProfilerStatsTest, ResetStateAndTakeInternalMetadataJsonLeaveFreshStats)
+TEST_F(ProfilerStatsTest, ResetStateAndTakeInternalMetadataJsonLeaveFreshStats)
 {
     Datadog::ProcessStats process_stats;
     Datadog::ProfilerStats stats;
@@ -152,7 +159,7 @@ TEST(ProfilerStatsTest, ResetStateAndTakeInternalMetadataJsonLeaveFreshStats)
 
 // The process-wide stats are not part of a profile: taking the JSON of a profile (UploaderBuilder::build)
 // or resetting the ProfilerStats (ddup_reset, the child after a fork) leaves them reported.
-TEST(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
+TEST_F(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
 {
     Datadog::ProcessStats process_stats;
     process_stats.set_sampling_interval_us(100);
@@ -170,7 +177,7 @@ TEST(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("sampling_interval_us"), "0");
 }
 
-TEST(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
+TEST_F(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
 {
     Datadog::ProcessStats process_stats;
     Datadog::ProfilerStats stats;
@@ -188,10 +195,9 @@ TEST(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
 
 // UploaderBuilder::build takes the JSON of a profile that serialized, which collects the pending counts
 // onto its stats, and reset_state() discards them with the profile.
-TEST(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
+TEST_F(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
 {
     Datadog::ProcessStats process_stats;
-    Datadog::ProfilerStats().collect_pending(); // drop counts left by earlier tests
     Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
     Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count, 2);
     Datadog::ProfilerStats first;
@@ -210,7 +216,7 @@ TEST(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
 
 // UploaderBuilder::build records a failed serialize and discards that profile's stats (reset_state). The
 // next profile that serializes reports the failures once; a forked child does not report the parent's.
-TEST(ProfilerStatsTest, SerializeFailuresReportedOnceByNextProfile)
+TEST_F(ProfilerStatsTest, SerializeFailuresReportedOnceByNextProfile)
 {
     Datadog::ProcessStats process_stats;
     process_stats.set_sampling_interval_us(10000);

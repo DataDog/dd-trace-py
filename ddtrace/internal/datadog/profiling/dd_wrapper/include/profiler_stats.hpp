@@ -290,7 +290,6 @@ class ProfilerStats
     void set_asyncio_loop_tracked(bool tracked);
 
     void set_asyncio_task_count(size_t count);
-    std::optional<size_t> get_asyncio_task_count() const;
 
     // Returns the JSON included in the libdatadog payload of the profile that just serialized: these
     // stats with the pending lock-free counts, the process_stats and the serialize failures taken
