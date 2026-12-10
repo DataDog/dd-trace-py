@@ -46,7 +46,8 @@ class SignalCollector:
     def __init__(self, tracks: dict[SignalTrack, BufferedEncoder]) -> None:
         self._tracks = tracks
 
-    def _enqueue(self, log_signal: LogSignal) -> None:
+    def _enqueue(self, log_signal: LogSignal) -> bool:
+        """Queue the signal for encoding, and tell whether it was queued."""
         try:
             log.debug(
                 "[%s][P: %s] SignalCollector enqueue signal on track %s",
@@ -55,6 +56,7 @@ class SignalCollector:
                 log_signal.__track__,
             )
             self._tracks[log_signal.__track__].put(log_signal)
+            return True
         except BufferFull:
             log.debug("Encoder buffer full")
             guardrails_meter.increment(
@@ -63,6 +65,7 @@ class SignalCollector:
             )
         except KeyError:
             log.error("No encoder for signal track %s", log_signal.__track__)
+        return False
 
     def push(self, signal: Signal) -> bool:
         """Collect the signal, and tell whether it emitted an event."""
@@ -142,8 +145,7 @@ class SignalCollector:
         ):
             log.debug("Enqueueing signal %s", signal)
             # This signal emits a log message
-            self._enqueue(signal)
-            return True
+            return self._enqueue(signal)
 
         log.debug(
             "Skipping signal %s (has message: %s)", signal, isinstance(signal, LogSignal) and signal.has_message()

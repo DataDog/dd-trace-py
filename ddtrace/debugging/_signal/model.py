@@ -128,6 +128,9 @@ class Signal(abc.ABC):
     timestamp: float = field(default_factory=time.time)
     uuid: str = field(default_factory=uuid4, init=False)
     _eval_duration_ms: Optional[float] = field(default=None, init=False, repr=False)
+    # The version of the probe when it fired. Probes are updated in place, so
+    # the probe may be at a newer version by the time the signal is reported.
+    probe_version: int = field(init=False, repr=False)
 
     def __init_subclass__(cls, probes: tuple[type[Probe], ...] = (), **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -144,6 +147,7 @@ class Signal(abc.ABC):
 
     def __post_init__(self) -> None:
         probe = self.probe
+        self.probe_version = probe.version
         if isinstance(probe, TimingMixin):
             eval_at = probe.evaluate_at
             self._timing = self.__default_timing__ if eval_at is ProbeEvalTiming.DEFAULT else eval_at

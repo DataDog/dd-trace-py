@@ -7,6 +7,7 @@ import sys
 import tempfile
 from threading import Thread
 import time
+from types import SimpleNamespace
 from unittest import mock
 
 from mock.mock import call
@@ -17,6 +18,7 @@ from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.debugging._budget import BudgetSpec
 from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._debugger import DebuggerWrappingContext
+from ddtrace.debugging._debugger import _report_status
 from ddtrace.debugging._probe.model import DDExpression
 from ddtrace.debugging._probe.model import LiteralTemplateSegment
 from ddtrace.debugging._probe.model import MetricProbeKind
@@ -2524,3 +2526,29 @@ def test_on_run_module_via_m_flag():
     out, err, status, _ = call_program("ddtrace-run", sys.executable, "-m", "target", cwd=str(cwd), env=env)
 
     assert out.strip() == b"OK", err.decode()
+
+
+@pytest.mark.parametrize(
+    "state,emitted,status",
+    [
+        (SignalState.DONE, False, "set_emitting"),
+        (SignalState.COND_ERROR, True, "set_emitting"),
+        (SignalState.SKIP_PROBE_BUDGET, False, "set_budget_exceeded"),
+    ],
+)
+def test_report_status_ignores_firings_of_a_previous_version(state, emitted, status):
+    probe = create_log_line_probe(
+        probe_id="report-status", version=1, source_file="tests/submod/stuff.py", line=36, template="", segments=[]
+    )
+    signal = SimpleNamespace(probe=probe, probe_version=1, state=state)
+    registry = mock.Mock()
+
+    _report_status(registry, signal, emitted)
+    getattr(registry, status).assert_called_once_with(probe)
+
+    # The probe was updated in place since it fired.
+    registry.reset_mock()
+    probe.version = 2
+    _report_status(registry, signal, emitted)
+    registry.set_emitting.assert_not_called()
+    registry.set_budget_exceeded.assert_not_called()

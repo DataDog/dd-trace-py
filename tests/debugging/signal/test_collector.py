@@ -427,3 +427,10 @@ def test_push_emits_template_eval_duration_when_measured():
 def test_push_tells_whether_an_event_was_emitted(state, emitted):
     collector, _ = _make_collector()
     assert collector.push(_snapshot(state=state)) is emitted
+
+
+def test_push_does_not_count_a_dropped_event_as_emitted():
+    collector, encoder = _make_collector()
+    encoder.put.side_effect = BufferFull(0, 0)
+
+    assert collector.push(_snapshot(state=SignalState.DONE)) is False

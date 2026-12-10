@@ -64,6 +64,20 @@ from ddtrace.internal.wrapping.context import WrappingContext
 log = get_logger(__name__)
 
 
+def _report_status(registry: ProbeRegistry, signal: Signal, emitted: bool) -> None:
+    """Report what the firing of a probe says about its status."""
+    probe = signal.probe
+    if probe.version != signal.probe_version:
+        # The probe was updated since it fired, so the firing says nothing about
+        # the current version.
+        return
+
+    if emitted or signal.state is SignalState.DONE:
+        registry.set_emitting(probe)
+    elif signal.state is SignalState.SKIP_PROBE_BUDGET:
+        registry.set_budget_exceeded(probe)
+
+
 class TracerProtocol(Protocol):
     """Structural stand-in for ddtrace.trace.Tracer, so this module does not need to import from the tracing
     product.
@@ -174,11 +188,7 @@ class DebuggerWrappingContext(WrappingContext):
                 telemetry_writer.add_error_log("Failed to exit signal", e)
                 continue
 
-            emitted = self._collector.push(signal)
-            if emitted or signal.state is SignalState.DONE:
-                self._probe_registry.set_emitting(signal.probe)
-            elif signal.state is SignalState.SKIP_PROBE_BUDGET:
-                self._probe_registry.set_budget_exceeded(signal.probe)
+            _report_status(self._probe_registry, signal, self._collector.push(signal))
 
     def __enter__(self) -> "DebuggerWrappingContext":
         super().__enter__()
@@ -380,12 +390,7 @@ class Debugger(Service):
             if (collector := self.__uploader__.get_collector()) is None:
                 log.error("No collector available to push signal %s", signal)
                 return
-            emitted = collector.push(signal)
-
-            if emitted or signal.state is SignalState.DONE:
-                self._probe_registry.set_emitting(probe)
-            elif signal.state is SignalState.SKIP_PROBE_BUDGET:
-                self._probe_registry.set_budget_exceeded(probe)
+            _report_status(self._probe_registry, signal, collector.push(signal))
 
         except Exception:
             log.error("Failed to execute probe hook", exc_info=True)
