@@ -32,6 +32,13 @@ log = logging.getLogger(logger_name(__name__))
 
 TEST_FILTER_OPTION_DEST = "ddtrace-test-filter"
 
+_F = t.TypeVar("_F", bound=t.Callable[..., t.Any])
+
+
+def _tryfirst(function: _F) -> _F:
+    """pytest.hookimpl(tryfirst=True), typed: the decorator keeps the hook's signature."""
+    return t.cast(_F, pytest.hookimpl(tryfirst=True)(function))
+
 
 def matches(name: str, names: t.AbstractSet[str]) -> bool:
     """Whether a test's name in its file, or a class or function it lies under, is in names."""
@@ -155,14 +162,14 @@ class TestFilterPlugin:
         self.test_filter: t.Optional[TestFilter] = None
 
     # tryfirst: refuse a filter before Test Optimization starts its session, in the xdist controller as in the workers.
-    @pytest.hookimpl(tryfirst=True)
+    @_tryfirst
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         self.test_filter = TestFilter.load(session.config)
         if self.test_filter is not None:
             self.test_filter.check_arguments(session.config.args)
 
     # tryfirst: deselect before other plugins, such as Test Optimization, select among the items.
-    @pytest.hookimpl(tryfirst=True)
+    @_tryfirst
     def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]) -> None:
         if self.test_filter is not None:
             self.test_filter.apply(config, items)
