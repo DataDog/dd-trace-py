@@ -149,13 +149,8 @@ def dsm_kafka_message_consume(instance, message, span):
     cluster_id = core.find_item("kafka_cluster_id")
     group = instance._group_id
 
-    payload_size = 0
-    if hasattr(message, "len"):
-        # message.len() is only supported for some versions of confluent_kafka
-        payload_size += message.len()
-    else:
-        payload_size += _calculate_byte_size(message.value())
-
+    # confluent_kafka.Message has no len() method (only __len__), so the value is always measured.
+    payload_size = _calculate_byte_size(message.value())
     payload_size += _calculate_byte_size(message.key())
     headers_size, pathway_headers = _consumed_headers_size_and_pathway(header_list)
     payload_size += headers_size
