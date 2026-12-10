@@ -1588,6 +1588,69 @@ def test_heap_stress() -> None:
         _memalloc.stop()
 
 
+@pytest.mark.skipif(not PY_314_OR_ABOVE, reason="concurrent.interpreters requires Python 3.14+")
+@pytest.mark.subprocess(
+    env=dict(DD_PROFILING_OUTPUT_PPROF="/tmp/test_memalloc_ignores_other_interpreters"),
+    err=None,
+    timeout=120,
+)
+def test_memalloc_ignores_other_interpreters() -> None:
+    """Subinterpreters with their own GIL allocate in parallel with the profiled interpreter."""
+    from concurrent import interpreters
+    import os
+    import resource
+    import threading
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import memalloc
+    from tests.profiling.collector import pprof_utils
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the child crashes
+
+    def _allocate_in_main_interpreter() -> list[object]:
+        return [(bytes(100), bytearray(100), [None] * 16, {"k": str(i)}) for i in range(200)]
+
+    subinterpreter_code = """
+def _allocate_in_subinterpreter():
+    held = []
+    for _ in range(300):
+        held = [(bytes(100), bytearray(100), [None] * 16, {"k": str(i)}) for i in range(200)]
+    return held
+
+held = _allocate_in_subinterpreter()
+"""
+
+    pprof_prefix = os.environ["DD_PROFILING_OUTPUT_PPROF"]
+    output_filename = pprof_prefix + "." + str(os.getpid())
+    ddup.config(service="test_memalloc_ignores_other_interpreters", version="test", env="test", output_filename=pprof_prefix)
+    ddup.start()
+
+    subinterpreters = [interpreters.create() for _ in range(4)]
+    mc = memalloc.MemoryCollector(heap_sample_size=64, mem_domain_enabled=True)
+    with mc:
+        threads = [threading.Thread(target=interp.exec, args=(subinterpreter_code,)) for interp in subinterpreters]
+        for thread in threads:
+            thread.start()
+        held = _allocate_in_main_interpreter()
+        while any(thread.is_alive() for thread in threads):
+            held = _allocate_in_main_interpreter()
+        for thread in threads:
+            thread.join()
+
+        profile = mc.snapshot_and_parse_pprof(output_filename)
+        # Tearing a subinterpreter down frees its objects while the profiler is still running.
+        for interp in subinterpreters:
+            interp.close()
+
+    heap_samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
+    assert pprof_utils.get_samples_with_function(profile, heap_samples, "_allocate_in_main_interpreter"), (
+        f"No live heap sample was attributed to the {len(held)} objects allocated by the main interpreter"
+    )
+    assert not pprof_utils.get_samples_with_function(profile, profile.sample, "_allocate_in_subinterpreter"), (
+        "The profiler sampled allocations made by another interpreter"
+    )
+
+
 @pytest.mark.parametrize("heap_sample_size", (0, 512 * 1024, 1024 * 1024, 2048 * 1024, 4096 * 1024))
 def test_memalloc_speed(benchmark: Any, heap_sample_size: int) -> None:
     if heap_sample_size:
