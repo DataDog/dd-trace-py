@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    opentelemetry: Adds ``DD_SDK_MODE`` to enable OpenTelemetry mode with one setting. ``DD_SDK_MODE=otel`` enables the
+    OpenTelemetry tracing, metrics and logs APIs and the OpenTelemetry semantic conventions, and exports traces, metrics
+    and logs over OTLP, replacing ``OTEL_TRACES_EXPORTER=otlp``, ``DD_TRACE_OTEL_ENABLED=true``,
+    ``DD_TRACE_OTEL_SEMANTICS_ENABLED=true``, ``DD_METRICS_OTEL_ENABLED=true`` and ``DD_LOGS_OTEL_ENABLED=true``. Each of
+    these settings, when set explicitly, still takes precedence. The default, ``datadog``, keeps the current behavior.

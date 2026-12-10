@@ -494,6 +494,19 @@ class Config:
         # Union of `_default_service*` string values from integrations registered via `_add`.
         self._integration_default_services: frozenset[str] = frozenset()
 
+        # The agent configuration reads DD_SDK_MODE, as it needs it first, and telemetry reports it with the agent
+        # configuration: an invalid value as it is set, and "otel" for the "opentelemetry" alias
+        self._sdk_mode = agent_config.sdk_mode
+        # The raw value is "datadog" or "otel" when it is valid, and an invalid value as it is set. The warning is
+        # logged here rather than in the agent configuration, which is built before ddtrace configures its logger, so
+        # that it honors DD_TRACE_LOG_FILE and the log level.
+        if agent_config._sdk_mode not in ("datadog", "otel"):
+            log.warning(
+                "DD_SDK_MODE is set to the invalid value %r. Valid values are 'datadog' and 'otel' (or its alias "
+                "'opentelemetry'). Using 'datadog'.",
+                agent_config._sdk_mode,
+            )
+
         self._debug_mode = _get_config("DD_TRACE_DEBUG", False, asbool, "OTEL_LOG_LEVEL")
         self._startup_logs_enabled = _get_config("DD_TRACE_STARTUP_LOGS", True, asbool)
 
@@ -563,7 +576,15 @@ class Config:
 
         self._inferred_base_service = detect_service(sys.argv)
 
-        self._otel_trace_semantics_enabled = agent_config._trace_otel_semantics_enabled
+        self._otel_trace_semantics_enabled = agent_config.trace_otel_semantics_enabled
+        # Telemetry reports the settings of the agent configuration as they are set, so the semantics are unset unless
+        # DD_TRACE_OTEL_SEMANTICS_ENABLED is: report the value that the agent configuration resolved from the mode
+        telemetry_writer.add_configuration(
+            "DD_TRACE_OTEL_SEMANTICS_ENABLED",
+            self._otel_trace_semantics_enabled,
+            agent_config.value_source("DD_TRACE_OTEL_SEMANTICS_ENABLED"),
+            agent_config.config_id("DD_TRACE_OTEL_SEMANTICS_ENABLED"),
+        )
 
         # Mirrors ddtrace.internal.schema's span-service-name-schema resolution
         # (v0 vs v1) without importing that package, which would recreate the
@@ -627,7 +648,11 @@ class Config:
 
         # Validate OTEL_METRICS_EXPORTER at most once, so its warnings and telemetry are not duplicated.
         runtime_metrics_enabled = _get_config("DD_RUNTIME_METRICS_ENABLED", False, asbool)
-        otel_metrics_enabled = _get_config("DD_METRICS_OTEL_ENABLED", False, asbool, "OTEL_SDK_DISABLED")
+        # DD_SDK_MODE=otel makes true the default of DD_METRICS_OTEL_ENABLED, DD_TRACE_OTEL_ENABLED and
+        # DD_LOGS_OTEL_ENABLED. OTEL_SDK_DISABLED=true still disables them.
+        otel_metrics_enabled = _get_config(
+            "DD_METRICS_OTEL_ENABLED", self._sdk_mode == "otel", asbool, "OTEL_SDK_DISABLED"
+        )
         otel_metrics_exporter_enabled = (
             runtime_metrics_enabled or otel_metrics_enabled
         ) and validate_and_report_otel_metrics_exporter_enabled()
@@ -762,7 +787,12 @@ class Config:
         self._test_visibility_early_flake_detection_enabled = _get_config(
             "DD_CIVISIBILITY_EARLY_FLAKE_DETECTION_ENABLED", True, asbool
         )
-        self._otel_trace_enabled = _get_config("DD_TRACE_OTEL_ENABLED", False, asbool, "OTEL_SDK_DISABLED")
+        self._otel_trace_enabled = _get_config(
+            "DD_TRACE_OTEL_ENABLED", self._sdk_mode == "otel", asbool, "OTEL_SDK_DISABLED"
+        )
+        # The agent configuration selects the trace exporter. Report it under its own name, as DD_SDK_MODE=otel makes
+        # otlp its default.
+        _get_config("OTEL_TRACES_EXPORTER", "otlp" if self._sdk_mode == "otel" else None)
         if self._otel_trace_semantics_enabled:
             _peer_service_defaults_enabled = _get_config(
                 "DD_TRACE_PEER_SERVICE_DEFAULTS_ENABLED", False, asbool, report_telemetry=False
@@ -793,7 +823,7 @@ class Config:
         self._otel_metrics_enabled = otel_metrics_enabled and otel_metrics_exporter_enabled
         self._otel_logs_enabled = _get_config(
             "DD_LOGS_OTEL_ENABLED",
-            False,
+            self._sdk_mode == "otel",
             asbool,
             ["OTEL_LOGS_EXPORTER", "OTEL_SDK_DISABLED"],
         )

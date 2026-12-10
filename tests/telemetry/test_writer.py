@@ -862,6 +862,89 @@ def test_otel_sdk_disabled_overrides_dd_otel_signals_telemetry(test_agent_sessio
         assert configurations[name] == {"name": name, "origin": "otel_env_var", "value": "true"}
 
 
+# The settings that DD_SDK_MODE replaces, unset so that the mode decides their values
+_SDK_MODE_SETTINGS = {
+    "OTEL_TRACES_EXPORTER": "otlp",
+    "DD_TRACE_OTEL_ENABLED": "true",
+    "DD_TRACE_OTEL_SEMANTICS_ENABLED": "true",
+    "DD_METRICS_OTEL_ENABLED": "true",
+    "DD_LOGS_OTEL_ENABLED": "true",
+}
+
+
+def _sdk_mode_env(**settings: str) -> dict[str, str]:
+    # The OpenTelemetry settings, such as OTEL_SDK_DISABLED, can override the ones of the mode
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in _SDK_MODE_SETTINGS and name != "DD_SDK_MODE" and not name.startswith("OTEL_")
+    }
+    env.update(settings)
+    return env
+
+
+@pytest.mark.parametrize("sdk_mode", ["otel", "opentelemetry"])
+def test_sdk_mode_otel_defaults_telemetry(test_agent_session, run_python_code_in_subprocess, sdk_mode):
+    """DD_SDK_MODE=otel changes defaults, so telemetry reports the values it sets with the default origin."""
+    _, stderr, status, _ = run_python_code_in_subprocess("import ddtrace", env=_sdk_mode_env(DD_SDK_MODE=sdk_mode))
+    assert status == 0, stderr
+
+    configurations = {c["name"]: c for c in test_agent_session.get_configurations(remove_seq_id=True, effective=True)}
+    # "opentelemetry" is reported as "otel", the value it is an alias of
+    assert configurations["DD_SDK_MODE"] == {"name": "DD_SDK_MODE", "origin": "env_var", "value": "otel"}
+    for name, value in _SDK_MODE_SETTINGS.items():
+        assert configurations[name] == {"name": name, "origin": "default", "value": value}
+
+
+def test_sdk_mode_explicit_settings_telemetry(test_agent_session, run_python_code_in_subprocess):
+    """Settings set to the values that DD_SDK_MODE=otel would set keep their origin."""
+    env = _sdk_mode_env(DD_SDK_MODE="otel", **_SDK_MODE_SETTINGS)
+    _, stderr, status, _ = run_python_code_in_subprocess("import ddtrace", env=env)
+    assert status == 0, stderr
+
+    configurations = {c["name"]: c for c in test_agent_session.get_configurations(remove_seq_id=True, effective=True)}
+    for name, value in _SDK_MODE_SETTINGS.items():
+        assert configurations[name] == {"name": name, "origin": "env_var", "value": value}
+
+
+def test_sdk_mode_datadog_default_telemetry(test_agent_session, run_python_code_in_subprocess):
+    """DD_SDK_MODE is reported when it is not set, and changes no default."""
+    _, stderr, status, _ = run_python_code_in_subprocess("import ddtrace", env=_sdk_mode_env())
+    assert status == 0, stderr
+
+    configurations = {c["name"]: c for c in test_agent_session.get_configurations(remove_seq_id=True, effective=True)}
+    assert configurations["DD_SDK_MODE"] == {"name": "DD_SDK_MODE", "origin": "default", "value": "datadog"}
+    for name in ("DD_TRACE_OTEL_ENABLED", "DD_TRACE_OTEL_SEMANTICS_ENABLED", "DD_METRICS_OTEL_ENABLED"):
+        assert configurations[name] == {"name": name, "origin": "default", "value": "false"}
+    assert configurations["OTEL_TRACES_EXPORTER"] == {
+        "name": "OTEL_TRACES_EXPORTER",
+        "origin": "default",
+        "value": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "override_env,origin",
+    [("_DD_SC_LOCAL_FILE_OVERRIDE", "local_stable_config"), ("_DD_SC_MANAGED_FILE_OVERRIDE", "fleet_stable_config")],
+)
+def test_sdk_mode_stable_config_telemetry(
+    test_agent_session, run_python_code_in_subprocess, tmp_path, override_env, origin
+):
+    """DD_SDK_MODE set in a stable configuration file is reported with the origin of that file."""
+    stable_config = tmp_path / "application_monitoring.yaml"
+    stable_config.write_text("apm_configuration_default:\n  DD_SDK_MODE: otel\n")
+    env = _sdk_mode_env(**{override_env: str(stable_config)})
+
+    _, stderr, status, _ = run_python_code_in_subprocess("import ddtrace", env=env)
+    assert status == 0, stderr
+
+    configurations = {c["name"]: c for c in test_agent_session.get_configurations(remove_seq_id=True, effective=True)}
+    sdk_mode = configurations["DD_SDK_MODE"]
+    assert (sdk_mode["origin"], sdk_mode["value"]) == (origin, "otel")
+    semantics = configurations["DD_TRACE_OTEL_SEMANTICS_ENABLED"]
+    assert (semantics["origin"], semantics["value"]) == ("default", "true")
+
+
 def test_otel_exporter_otlp_headers_telemetry_omitted(test_agent_session, run_python_code_in_subprocess):
     """The OTEL_EXPORTER_OTLP_*_HEADERS family is excluded from configuration telemetry, while
     non-sensitive OTLP exporter configurations are still reported.

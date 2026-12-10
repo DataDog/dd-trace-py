@@ -218,7 +218,7 @@ Traces
          Select OpenTelemetry HTTP semantics mode for tracing. When enabled, traces use
          OTLP export and span attribute schema ``v0``, and automatic peer-service names are
          disabled. This setting takes precedence over conflicting trace API, schema, and
-         peer-service settings.
+         peer-service settings. Defaults to ``True`` with ``DD_SDK_MODE=otel``.
 
    DD_TRACE_CLOUD_PAYLOAD_TAGGING_MAX_DEPTH:
       type: Integer
@@ -331,7 +331,7 @@ Traces
 
      description: |
          When used with ``ddtrace-run`` this configuration enables OpenTelemetry support. To enable OpenTelemetry without `ddtrace-run` refer
-         to the following :mod:`docs <ddtrace.opentelemetry>`.
+         to the following :mod:`docs <ddtrace.opentelemetry>`. Defaults to ``True`` with ``DD_SDK_MODE=otel``.
 
      version_added:
        v1.12.0:
@@ -657,6 +657,7 @@ computation to the OpenTelemetry Collector or Datadog intake by default.
      description: |
         When used with ``ddtrace-run`` this configuration enables support for exporting OTLP metrics generated
         by the OpenTelemetry Metrics API. The application must also include its own OTLP metrics exporter.
+        Defaults to ``True`` with ``DD_SDK_MODE=otel``.
 
      version_added:
        v3.11.0:
@@ -1456,6 +1457,7 @@ Logs
          by the OpenTelemetry Logging API. Setting ``OTEL_LOGS_EXPORTER=otlp`` also enables this support, while
          ``OTEL_LOGS_EXPORTER=none`` disables it. If both environment variables are set,
          ``DD_LOGS_OTEL_ENABLED`` takes precedence. The application must also include its own OTLP logs exporter.
+         Defaults to ``True`` with ``DD_SDK_MODE=otel``.
 
      version_added:
        v3.12.0: Adds support for submitting logs via an OTLP Exporter.
@@ -1668,6 +1670,24 @@ Other
 
      description: |
          Enables sending :ref:`telemetry <Instrumentation Telemetry>` events to the agent.
+
+   DD_SDK_MODE:
+     type: String
+     default: datadog
+
+     description: |
+         Selects how the SDK runs. ``datadog`` uses the Datadog semantic conventions and the Datadog protocol.
+         ``otel``, or its alias ``opentelemetry``, runs the SDK in OpenTelemetry mode: it enables the OpenTelemetry
+         tracing, metrics and logs APIs and the OpenTelemetry semantic conventions, and exports traces, metrics and logs
+         over OTLP. Values are case-insensitive. Other values log a warning and select ``datadog``.
+
+         ``otel`` changes the defaults of ``OTEL_TRACES_EXPORTER`` to ``otlp``, and of ``DD_TRACE_OTEL_ENABLED``,
+         ``DD_TRACE_OTEL_SEMANTICS_ENABLED``, ``DD_METRICS_OTEL_ENABLED`` and ``DD_LOGS_OTEL_ENABLED`` to ``true``. A
+         setting configured explicitly, from any source, keeps its value, and ``OTEL_SDK_DISABLED=true`` still disables
+         tracing and the OpenTelemetry tracing API, metrics and logs. See :mod:`ddtrace.opentelemetry` for details.
+
+     version_added:
+       v4.19.0:
 
    DD_TRACE_EXPERIMENTAL_FEATURES_ENABLED:
      type: string

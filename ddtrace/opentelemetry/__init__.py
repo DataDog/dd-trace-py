@@ -14,6 +14,33 @@ The minimum supported Datadog Agent version is ``v7.33.0`` (but recommended to u
 ``import opentelemetry...`` or ``from opentelemetry....`` is present in your code.
 
 
+OpenTelemetry mode
+------------------
+
+Set ``DD_SDK_MODE=otel`` and use ``ddtrace.auto`` or ``ddtrace-run`` to run ``dd-trace-py`` as an OpenTelemetry SDK. It
+enables the OpenTelemetry tracing, metrics and logs support described below and the OpenTelemetry semantic conventions,
+and exports traces, metrics and logs over OTLP. ``opentelemetry`` is an alias of ``otel``. The default, ``datadog``, keeps
+the Datadog semantic conventions and the Datadog protocol.
+
+``DD_SDK_MODE=otel`` replaces the following settings, by changing their defaults:
+
+- ``OTEL_TRACES_EXPORTER=otlp``
+- ``DD_TRACE_OTEL_ENABLED=true``
+- ``DD_TRACE_OTEL_SEMANTICS_ENABLED=true``
+- ``DD_METRICS_OTEL_ENABLED=true``
+- ``DD_LOGS_OTEL_ENABLED=true``
+
+A setting configured explicitly, from any source, keeps its value. For example, ``DD_SDK_MODE=otel`` with
+``DD_LOGS_OTEL_ENABLED=false`` runs traces and metrics in OpenTelemetry mode, and leaves logs out of it.
+``OTEL_SDK_DISABLED=true`` still disables tracing and the OpenTelemetry tracing API, metrics and logs. Like other
+settings, ``DD_SDK_MODE`` can be set in stable configuration files.
+
+Traces, metrics and logs are sent to the OTLP endpoints, which default to port ``4318`` of the Datadog Agent host, so
+an OTLP receiver must listen there or at the endpoint set with ``OTEL_EXPORTER_OTLP_ENDPOINT``. Other Datadog products,
+such as Remote Configuration, profiling and instrumentation telemetry, keep using the Datadog Agent. Metrics and logs
+also require an OTLP exporter, as described below.
+
+
 Tracing
 -------
 
@@ -167,15 +194,19 @@ Supported Configuration
 The Datadog SDK supports many of the configurations available in the OpenTelemetry SDK.
 The following environment variables are supported:
 
+- ``DD_SDK_MODE``
+  Set this to ``otel`` to enable OpenTelemetry mode with one setting (default: ``datadog``). See `OpenTelemetry mode`_.
+
 - ``DD_{LOGS,TRACE,METRICS}_OTEL_ENABLED``
-  Enable OpenTelemetry logs, metrics, or traces (default: ``false``).
+  Enable OpenTelemetry logs, metrics, or traces (default: ``false``, or ``true`` with ``DD_SDK_MODE=otel``).
   These features are off by default, allowing Datadog to track adoption by customer or service when the configuration is set to ``true``.
 
 - ``OTEL_{METRICS,LOGS}_EXPORTER``
   This value defaults to ``otlp``. We can gauge the prevalence of other exporters by observing other values, such as ``prometheus``, ``console``, or ``none``.
 
 - ``OTEL_TRACES_EXPORTER``
-  Set this to ``otlp`` to export traces using OTLP instead of the Datadog Agent protocol.
+  Set this to ``otlp`` to export traces using OTLP instead of the Datadog Agent protocol. This is the default with
+  ``DD_SDK_MODE=otel``.
 
 - Exporter lists in ``OTEL_{TRACES,METRICS,LOGS}_EXPORTER``
   ddtrace does not export a signal to several exporters at once, but a comma-separated list falls

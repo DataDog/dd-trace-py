@@ -70,12 +70,44 @@ def _derive_stats_url(config: "AgentConfig") -> str:
     return url
 
 
+def _parse_sdk_mode(value: str) -> Optional[str]:
+    """Return the mode that a DD_SDK_MODE value selects, "datadog" or "otel", or None when the value is invalid.
+
+    Values are matched ignoring case and surrounding whitespace, and "opentelemetry" is an alias of "otel". An empty
+    value selects the datadog mode, like an unset one.
+    """
+    mode = value.strip().lower()
+    if mode in ("", "datadog"):
+        return "datadog"
+    if mode in ("otel", "opentelemetry"):
+        return "otel"
+    return None
+
+
+def _derive_sdk_mode(config: "AgentConfig") -> str:
+    # An invalid value selects the datadog mode
+    return config._sdk_mode if config._sdk_mode in ("datadog", "otel") else "datadog"
+
+
+def _derive_trace_otel_semantics_enabled(config: "AgentConfig") -> bool:
+    # Unless DD_TRACE_OTEL_SEMANTICS_ENABLED is set, DD_SDK_MODE=otel enables OTel semantics
+    if config._trace_otel_semantics_enabled is None:
+        return config.sdk_mode == "otel"
+    return config._trace_otel_semantics_enabled
+
+
+def _traces_exporter(config: "AgentConfig") -> Optional[str]:
+    """Return the trace exporter that OTEL_TRACES_EXPORTER selects, or else its default, otlp with DD_SDK_MODE=otel."""
+    exporter = select_exporter("OTEL_TRACES_EXPORTER", env.get("OTEL_TRACES_EXPORTER", ""))
+    return exporter or ("otlp" if config.sdk_mode == "otel" else None)
+
+
 def _derive_trace_otlp_export_enabled(config: "AgentConfig") -> bool:
     # OTel semantics force OTLP export ahead of the agent-protocol override.
-    if config._trace_otel_semantics_enabled:
+    if config.trace_otel_semantics_enabled:
         return True
     return (
-        select_exporter("OTEL_TRACES_EXPORTER", env.get("OTEL_TRACES_EXPORTER", "")) == "otlp"
+        _traces_exporter(config) == "otlp"
         and not config._trace_agent_protocol_version
         and not config._trace_api_version
     )
@@ -181,12 +213,23 @@ class AgentConfig(DDConfig):
         "unless OTel semantics are enabled",
     )
 
+    _sdk_mode = DDConfig.v(
+        str,
+        "sdk_mode",
+        default="datadog",
+        # Keeps an invalid value as it is set, so that telemetry reports it and the tracer configuration warns about it
+        parser=lambda value: _parse_sdk_mode(value) or value.strip(),
+        help_type="String",
+        help="Stores the configured SDK mode: datadog, otel, or an invalid value; read sdk_mode instead",
+    )
+
     _trace_otel_semantics_enabled = DDConfig.v(
-        bool,
+        Optional[bool],
         "trace_otel_semantics_enabled",
-        default=False,
+        default=None,
         help_type="Boolean",
-        help="Stores whether OTel HTTP semantic conventions are enabled",
+        help="Stores whether OTel HTTP semantic conventions are enabled, or None when unset; read "
+        "trace_otel_semantics_enabled instead",
     )
 
     _trace_native_span_events = DDConfig.v(
@@ -196,6 +239,9 @@ class AgentConfig(DDConfig):
         help_type="Boolean",
         help="Stores whether native span events are enabled",
     )
+    # Derived items are computed in the order they are defined, so each one can only read the ones above it
+    sdk_mode = DDConfig.d(str, _derive_sdk_mode)
+    trace_otel_semantics_enabled = DDConfig.d(bool, _derive_trace_otel_semantics_enabled)
     trace_otlp_export_enabled = DDConfig.d(bool, _derive_trace_otlp_export_enabled)
     trace_native_span_events = DDConfig.d(bool, _derive_trace_native_span_events)
     # Effective trace agent URL (this is the one that will be used)

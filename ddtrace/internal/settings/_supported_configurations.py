@@ -463,6 +463,7 @@ SUPPORTED_CONFIGURATIONS: frozenset[str] = frozenset(
         "DD_RUNTIME_METRICS_INTERVAL",
         "DD_SANIC_SERVICE",
         "DD_SCCACHE_PATH",
+        "DD_SDK_MODE",
         "DD_SELENIUM_SERVICE",
         "DD_SERVERLESS_BUILD",
         "DD_SERVICE",
