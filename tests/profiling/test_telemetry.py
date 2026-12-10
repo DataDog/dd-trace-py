@@ -120,14 +120,18 @@ class TestLockTelemetryEndToEnd:
 class TestExceptionTelemetryEndToEnd:
     """Start a real profiler, raise exceptions, and verify telemetry."""
 
-    def test_flush_emits_exception_metrics(self):
+    def test_flush_emits_exception_metrics(self, monkeypatch):
+        from ddtrace.internal.settings.profiling import config as profiling_config
+
+        # Set sampling_interval to 1 so every exception is sampled, avoiding
+        # flakiness from the default interval of 100 with a random first gap.
+        monkeypatch.setattr(profiling_config.exception, "sampling_interval", 1)
+
         with mock.patch("ddtrace.profiling.telemetry.telemetry_writer") as mock_tw:
             p = profiler.Profiler(_exception_profiling_enabled=True)
             p.start()
             try:
-                # Default sampling_interval is 100, so raise enough exceptions
-                # to guarantee at least one is sampled.
-                for _ in range(300):
+                for _ in range(10):
                     try:
                         raise ValueError("test")
                     except ValueError:

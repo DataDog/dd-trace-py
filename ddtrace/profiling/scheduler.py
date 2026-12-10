@@ -44,8 +44,13 @@ class Scheduler(periodic.PeriodicService):
             self._stop_service()
             self.status = service.ServiceStatus.STOPPED
 
-    def flush(self) -> None:
-        """Flush profiles to exporters."""
+    def flush(self, emit_telemetry: bool = True) -> None:
+        """Flush profiles to exporters.
+
+        :param emit_telemetry: Whether to emit profiler telemetry metrics after the flush.
+            Set to False for signal-driven flushes to avoid deadlocking on the
+            telemetry writer's metric-registration lock.
+        """
         LOG.debug("[profiling] Flushing profiles")
         flush_start_ns = time.monotonic_ns()
 
@@ -58,34 +63,40 @@ class Scheduler(periodic.PeriodicService):
         snapshot_end_ns = time.monotonic_ns()
 
         upload_start_ns = time.monotonic_ns()
+        upload_succeeded = False
         try:
             ddup.upload(self._tracer, self._enable_code_provenance)
+            upload_succeeded = True
         except Exception:
             LOG.error("[profiling] Failed to upload profile", exc_info=True)
         finally:
             self._last_export = time.time_ns()
         upload_end_ns = time.monotonic_ns()
 
-        # Collect native stats after upload. The upload swap captures the stats
-        # at the exact boundary where ProfilerStats is reset, so there is no gap
-        # between read and reset.
-        stats_json: str = ""
-        try:
-            stats_json = ddup.collect_stats_json()
-        except Exception:
-            LOG.debug("[profiling] Failed to collect profiler stats", exc_info=True)
+        if emit_telemetry:
+            # Collect native stats after upload. The upload swap captures the stats
+            # at the exact boundary where ProfilerStats is reset, so there is no gap
+            # between read and reset. Skip if upload raised from Python-side setup
+            # (e.g. endpoint counter reset) before the native upload ran, since
+            # last_upload_stats_json would still hold the previous window's snapshot.
+            stats_json: str = ""
+            if upload_succeeded:
+                try:
+                    stats_json = ddup.collect_stats_json()
+                except Exception:
+                    LOG.debug("[profiling] Failed to collect profiler stats", exc_info=True)
 
-        try:
-            from ddtrace.profiling.telemetry import emit_profiler_telemetry
+            try:
+                from ddtrace.profiling.telemetry import emit_profiler_telemetry
 
-            emit_profiler_telemetry(
-                flush_wall_time_ns=upload_end_ns - flush_start_ns,
-                snapshot_wall_time_ns=snapshot_end_ns - flush_start_ns,
-                upload_wall_time_ns=upload_end_ns - upload_start_ns,
-                stats_json=stats_json,
-            )
-        except Exception:
-            LOG.error("[profiling] Failed to emit profiler telemetry", exc_info=True)
+                emit_profiler_telemetry(
+                    flush_wall_time_ns=upload_end_ns - flush_start_ns,
+                    snapshot_wall_time_ns=snapshot_end_ns - flush_start_ns,
+                    upload_wall_time_ns=upload_end_ns - upload_start_ns,
+                    stats_json=stats_json,
+                )
+            except Exception:
+                LOG.error("[profiling] Failed to emit profiler telemetry", exc_info=True)
 
     def periodic(self) -> None:
         start_time = time.monotonic()

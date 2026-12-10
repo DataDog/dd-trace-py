@@ -247,7 +247,7 @@ class _ProfiledLock:
         return self._acquire(self.__wrapped__.__aenter__, *args, **kwargs)
 
     def _acquire(self, inner_func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        global _telemetry_events_sampled, _telemetry_acquire_overhead_total_ns, _telemetry_acquire_overhead_count
+        global _telemetry_acquire_overhead_total_ns, _telemetry_acquire_overhead_count
         cdef CaptureSampler sampler = <CaptureSampler>self.capture_sampler
         cdef unsigned long long generation = self._profiling_generation
         if generation == 0:
@@ -294,8 +294,8 @@ class _ProfiledLock:
                 pass  # nosec
 
             end = time.monotonic_ns()
-            _telemetry_events_sampled += 1
-            # Overhead is the time spent in instrumentation (after the lock was acquired).
+            # Overhead is the time spent in instrumentation (after the lock was acquired),
+            # regardless of whether a sample was produced.
             _telemetry_acquire_overhead_total_ns += end - after_lock
             _telemetry_acquire_overhead_count += 1
 
@@ -317,7 +317,6 @@ class _ProfiledLock:
         return self._release(self.__wrapped__.__aexit__, *args, **kwargs)
 
     def _release(self, inner_func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        global _telemetry_events_sampled
         start: Optional[int] = getattr(self, "acquired_time", None)
         self.acquired_time = None
 
@@ -335,7 +334,6 @@ class _ProfiledLock:
 
         try:
             self._flush_sample(start, time.monotonic_ns(), False)
-            _telemetry_events_sampled += 1
         except AssertionError:
             if config.enable_asserts:
                 raise
@@ -346,6 +344,7 @@ class _ProfiledLock:
 
     def _flush_sample(self, long long start, long long end, bint is_acquire) -> None:
         """Push lock profiling data to ddup."""
+        global _telemetry_events_sampled
         cdef long long duration_ns = end - start
         try:
             handle: ddup.SampleHandle = ddup.SampleHandle()
@@ -386,6 +385,7 @@ class _ProfiledLock:
             handle.push_pyframes(frame)
 
             handle.flush_sample()
+            _telemetry_events_sampled += 1
         except AssertionError:
             if config.enable_asserts:
                 raise

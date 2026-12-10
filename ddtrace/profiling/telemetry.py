@@ -152,6 +152,32 @@ def _emit_exception_metrics() -> None:
         telemetry_writer.add_count_metric(_NS, "exception.events_sampled", events_sampled)
 
 
+def discard_pending_telemetry() -> None:
+    """Discard all pending collector telemetry counters without emitting.
+
+    Called when the profiler stops without flushing, so the next profiler
+    instance does not inherit stale counts.
+    """
+    try:
+        from ddtrace.profiling.collector._lock import _get_and_reset_lock_telemetry
+
+        _get_and_reset_lock_telemetry()
+    except ImportError:
+        pass
+    try:
+        from ddtrace.profiling.collector._exception import _get_and_reset_exception_telemetry
+
+        _get_and_reset_exception_telemetry()
+    except ImportError:
+        pass
+    try:
+        from ddtrace.profiling.collector.memalloc import _get_and_reset_memalloc_telemetry
+
+        _get_and_reset_memalloc_telemetry()
+    except ImportError:
+        pass
+
+
 def _emit_memalloc_metrics() -> None:
     """Emit memory allocation profiler overhead metrics."""
     try:

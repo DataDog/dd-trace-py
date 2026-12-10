@@ -163,6 +163,7 @@ class Profiler:
             return
 
         try:
+            self._profiler._in_signal_handler = True
             self._profiler.stop(flush=True)
         except service.ServiceStatusError:
             pass
@@ -611,9 +612,21 @@ class _ProfilerInstance(service.Service):
             if flush:
                 # Do not stop the collectors before flushing, they might be needed (snapshot)
                 try:
-                    self._scheduler.flush()
+                    # Skip telemetry emission when stopping from a signal handler to avoid
+                    # deadlocking on the telemetry writer's metric-registration lock.
+                    self._scheduler.flush(emit_telemetry=(not getattr(self, "_in_signal_handler", False)))
                 except Exception:
                     LOG.error("Error while flushing the last profile", exc_info=True)
+
+        if not flush:
+            # Discard pending telemetry counters so the next profiler instance
+            # does not inherit this one's un-flushed work.
+            try:
+                from ddtrace.profiling.telemetry import discard_pending_telemetry
+
+                discard_pending_telemetry()
+            except Exception:
+                LOG.debug("[profiling] Failed to discard pending telemetry", exc_info=True)
 
         # Reset endpoint counter to prevent it from growing forever
         self._disable_endpoint_collection()

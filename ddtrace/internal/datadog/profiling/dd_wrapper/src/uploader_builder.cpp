@@ -210,6 +210,10 @@ Datadog::UploaderBuilder::build()
         // this object is destroyed and the counts go with it.
         stats.collect_pending();
 
+        // Save the telemetry snapshot now, at the swap boundary, so it survives a
+        // serialization failure that returns before the Uploader is created.
+        state.last_upload_stats_json = stats.get_internal_metadata_json();
+
         // Try to encode the Profile (which will also reset it)
         encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);
         if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
