@@ -1697,6 +1697,9 @@ class RemoteConfigReader:
         """Forget delivered state so the next ``read()`` returns the full snapshot."""
         ...
 
+REMOTE_CONFIG_AGENTLESS_SUPPORTED: bool
+"""Whether this build supports agentless Remote Config (False in serverless builds)."""
+
 class RemoteConfigClient:
     """Native single-target remote config client (origin process).
 
