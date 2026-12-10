@@ -660,3 +660,26 @@ def test_grpc_metric_reader_shutdown_honors_budget():
         assert not thread.is_alive()
     assert len(received) == 1
     assert received[0]["payload"].resource_metrics[0].scope_metrics[0].metrics[0].sum.data_points[0].as_int == 2
+
+
+def test_grpc_metric_force_flush_offloaded_from_asyncio(monkeypatch):
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+    from opentelemetry.sdk.resources import Resource
+
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "DELTA")
+    with receiver("grpc", "metrics") as (endpoint, received):
+        exporter = exporter_type("metrics", "grpc")(endpoint=endpoint)
+        reader = PeriodicExportingMetricReader(exporter, export_interval_millis=float("inf"))
+        provider = MeterProvider(resource=Resource.create({"service.name": "exporter-test"}), metric_readers=[reader])
+        provider.get_meter("exporter-test").create_counter("requests").add(2)
+
+        async def flush():
+            try:
+                assert await asyncio.to_thread(provider.force_flush)
+            finally:
+                await asyncio.to_thread(provider.shutdown)
+
+        asyncio.run(flush())
+    assert len(received) == 1
+    assert_exported(received[0], "metrics")

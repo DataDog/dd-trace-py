@@ -240,7 +240,7 @@ class _GRPCClient:
         else:
             message = (
                 "Synchronous gRPC export cannot run inside an active asyncio loop; "
-                "use the SDK's BatchLogRecordProcessor or PeriodicExportingMetricReader."
+                "use SDK background exporting or asyncio.to_thread() for explicit force_flush()/collect()."
             )
             logger.warning(message)
             raise GRPCError(StatusCode.FAILED_PRECONDITION, message)
