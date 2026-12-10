@@ -2802,6 +2802,13 @@
         "default": "false"
       }
     ],
+    "DD_NATIVE_SHARED_TARGET": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "false"
+      }
+    ],
     "DD_OPENAI_AGENTS_SERVICE": [
       {
         "implementation": "A",

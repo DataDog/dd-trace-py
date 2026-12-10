@@ -129,14 +129,32 @@ IAST_DIR = DDTRACE_DIR / "appsec" / "_iast" / "_taint_tracking"
 DDUP_DIR = DDTRACE_DIR / "internal" / "datadog" / "profiling" / "ddup"
 STACK_DIR = DDTRACE_DIR / "internal" / "datadog" / "profiling" / "stack"
 VENDOR_DIR = DDTRACE_DIR / "vendor"
-# Windows CI overrides this to keep lock-prone Rust DLLs out of the
+
+
+# Cargo target dir for the native build.
+# Windows CI overrides it with ``_DD_NATIVE_CARGO_TARGET_DIR`` to keep lock-prone Rust DLLs out of the
 # Git checkout.
-CARGO_TARGET_DIR = Path(
-    os.getenv(
-        "_DD_NATIVE_CARGO_TARGET_DIR",
-        NATIVE_CRATE.absolute() / f"target{sys.version_info.major}.{sys.version_info.minor}",
-    )
-).absolute()
+#
+# Default: ``src/native/target{major}.{minor}`` inside the checkout.
+# Opt-in ``DD_NATIVE_SHARED_TARGET=1``: ``~/.cache/dd-native/target{major}.{minor}[t]``,
+# shared by every checkout on the machine (``t`` = free-threaded build). Cargo locks the dir,
+# so concurrent builds of one Python minor queue rather than corrupt it; but ``include/`` holds one
+# set of generated headers, so checkouts on different libdatadog revisions can see each other's.
+# ``_DD_NATIVE_CARGO_TARGET_DIR`` always wins over both.
+def _resolve_cargo_target_dir() -> Path:
+    override: t.Optional[str] = os.getenv("_DD_NATIVE_CARGO_TARGET_DIR")
+    if override:
+        return Path(override).absolute()
+    dir_name: str = f"target{sys.version_info.major}.{sys.version_info.minor}"
+    if os.getenv("DD_NATIVE_SHARED_TARGET", "0").lower() in ("1", "yes", "on", "true"):
+        # Free-threaded and regular builds of one minor have different ABIs.
+        if "t" in getattr(sys, "abiflags", ""):
+            dir_name += "t"
+        return (Path.home() / ".cache" / "dd-native" / dir_name).absolute()
+    return (NATIVE_CRATE.absolute() / dir_name).absolute()
+
+
+CARGO_TARGET_DIR: Path = _resolve_cargo_target_dir()
 DD_CARGO_ARGS = shlex.split(os.getenv("DD_CARGO_ARGS", ""))
 
 if sys.platform == "win32":
