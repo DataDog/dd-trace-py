@@ -395,12 +395,8 @@ impl SharedRuntimePy {
                 .spawn(move || inner.shutdown(timeout))
                 .map(|thread| thread.join())
         })
-        .map_err(|_| {
-            pyo3::exceptions::PyRuntimeError::new_err("Failed to start shutdown thread")
-        })?
-        .map_err(|_| {
-            pyo3::exceptions::PyRuntimeError::new_err("Failed to join shutdown thread")
-        })?
+        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("Failed to start shutdown thread"))?
+        .map_err(|_| pyo3::exceptions::PyRuntimeError::new_err("Failed to join shutdown thread"))?
         .map_err(shared_runtime_error_to_pyerr)
     }
 
