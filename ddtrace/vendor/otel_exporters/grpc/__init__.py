@@ -95,7 +95,7 @@ def grpc_proxy_required(target: str) -> bool:
     bypass_host = parsed.netloc.rsplit("@", 1)[-1]
     if "no_grpc_proxy" in environ:
         proxies["no"] = environ["no_grpc_proxy"]
-        bypass = proxy_bypass_environment(bypass_host, proxies)
+        bypass = proxy_bypass_environment(parsed.hostname, proxies)
     else:
         bypass = proxy_bypass(bypass_host)
     if bypass:

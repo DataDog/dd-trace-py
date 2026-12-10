@@ -531,14 +531,15 @@ def test_imports_without_optional_sdk(code):
         (None, "127.0.0.1", True),
         ("", "127.0.0.1", False),
         ("other.example", "127.0.0.1", False),
+        ("{authority}", "", False),
     ],
 )
 def test_grpc_proxy_exclusions(monkeypatch, grpc_exclusion, http_exclusion, direct):
     monkeypatch.setenv("grpc_proxy", "http://127.0.0.1:9")
     monkeypatch.setenv("no_proxy", http_exclusion)
-    if grpc_exclusion is not None:
-        monkeypatch.setenv("no_grpc_proxy", grpc_exclusion)
     with receiver("grpc", "logs") as (endpoint, received), export_payload("logs") as payload:
+        if grpc_exclusion is not None:
+            monkeypatch.setenv("no_grpc_proxy", grpc_exclusion.replace("{authority}", endpoint.split("://", 1)[-1]))
         if not direct:
             with pytest.raises(NotImplementedError, match="proxies"):
                 exporter_type("logs", "grpc")(endpoint=endpoint)
