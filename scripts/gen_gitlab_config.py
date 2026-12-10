@@ -389,12 +389,12 @@ def _apply_pr_paths(
     return sorted(selected)
 
 
+def _is_enabled_benchmark(config: dict) -> bool:
+    return "benchmark" in config.get("type", "test") and not config.get("skip")
+
+
 def _gen_benchmarks(suites: dict, required_suites: list[str]) -> None:
-    suites = {
-        name: config
-        for name, config in suites.items()
-        if "benchmark" in config.get("type", "test") and not config.get("skip")
-    }
+    suites = {name: config for name, config in suites.items() if _is_enabled_benchmark(config)}
     required_suites = [suite for suite in required_suites if suite in suites]
     smoke_scenarios = _release_baseline_smoke_scenarios(suites)
 
@@ -477,15 +477,39 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
         LOGGER.warning("Skipping release-baseline-smoke because the changed files are unavailable.")
         return []
 
+    newly_enabled = set()
+    if "benchmarks/suitespec.yml" in changed_files:
+        newly_enabled = _newly_enabled_benchmark_suites(suites, branch_base)
+
     changed_helpers = {path for path in changed_files if path.startswith("benchmarks/bm/")}
     scenarios = []
     for suite, config in suites.items():
         name = suite.split("::")[-1]
-        if any(path.startswith(f"benchmarks/{name}/") for path in changed_files) or any(
-            fnmatchcase(path, pattern) for path in changed_helpers for pattern in config.get("paths", ())
+        if (
+            suite in newly_enabled
+            or any(path.startswith(f"benchmarks/{name}/") for path in changed_files)
+            or any(fnmatchcase(path, pattern) for path in changed_helpers for pattern in config.get("paths", ()))
         ):
             scenarios.append(name)
     return sorted(scenarios)
+
+
+def _newly_enabled_benchmark_suites(suites: dict, branch_base: t.Optional[str]) -> set[str]:
+    from ruamel.yaml import YAML
+
+    from needs_testrun import get_pr_base_file
+
+    try:
+        base_spec = get_pr_base_file("benchmarks/suitespec.yml", branch_base=branch_base)
+        with YAML(typ="safe") as yaml:
+            old_suites = yaml.load(base_spec)["suites"] if base_spec is not None else {}
+        previously_enabled = {
+            f"benchmarks::{name}" for name, config in old_suites.items() if _is_enabled_benchmark(config)
+        }
+    except Exception:
+        LOGGER.warning("Cannot compare benchmark suite registrations against the merge base.")
+        return set()
+    return {suite for suite in suites if suite.rpartition("::")[0] == "benchmarks"} - previously_enabled
 
 
 def _filter_benchmarks_slos_file(classnames: list) -> None:
