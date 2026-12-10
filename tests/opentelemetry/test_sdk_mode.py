@@ -317,3 +317,36 @@ def test_disabled_trace_export_with_datadog_protocol_settings_doesnt_warn(effect
     assert settings["tracing"] is False
     assert settings["otlp_traces"] is False
     assert err == b""
+
+
+@pytest.mark.parametrize(
+    "env,semantics",
+    [
+        ({}, b"OpenTelemetry"),
+        # OTLP stays the default trace exporter of the mode
+        ({"DD_TRACE_OTEL_SEMANTICS_ENABLED": "false"}, b"Datadog"),
+    ],
+)
+def test_trace_enabled_with_otel_sdk_disabled_in_otel_mode_warns(effective_settings, env, semantics):
+    settings, err = effective_settings(
+        {"DD_SDK_MODE": "otel", "OTEL_SDK_DISABLED": "true", "DD_TRACE_ENABLED": "true", **env}
+    )
+
+    # DD_TRACE_ENABLED=true turns tracing back on, with the trace exporter of the mode
+    assert settings["tracing"] is True
+    assert settings["otlp_traces"] is True
+    assert settings["otel_tracing_api"] is False
+    assert settings["otel_metrics"] is False
+    assert settings["otel_logs"] is False
+    assert err == (
+        b"DD_SDK_MODE=otel, OTEL_SDK_DISABLED=true and DD_TRACE_ENABLED=true are set together, which is not supported: "
+        b"tracing is enabled, but the OpenTelemetry tracing API, metrics and logs are disabled. Traces are exported "
+        b"over OTLP, with " + semantics + b" semantics.\n"
+    )
+
+
+def test_trace_enabled_with_otel_sdk_disabled_without_otel_mode_doesnt_warn(effective_settings):
+    settings, err = effective_settings({"OTEL_SDK_DISABLED": "true", "DD_TRACE_ENABLED": "true"})
+
+    assert settings == DATADOG_MODE
+    assert err == b""

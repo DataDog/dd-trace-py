@@ -335,6 +335,22 @@ def _warn_datadog_trace_protocol_settings_ignored() -> None:
         )
 
 
+def _warn_tracing_enabled_with_otel_sdk_disabled(otel_tracing_api_enabled: bool, otel_semantics_enabled: bool) -> None:
+    """Warn that DD_TRACE_ENABLED=true turns tracing back on in OpenTelemetry mode, after OTEL_SDK_DISABLED=true.
+
+    The mode still sets the defaults of the trace exporter and semantics, so the warning says how traces are exported.
+    """
+    log.warning(
+        "DD_SDK_MODE=otel, OTEL_SDK_DISABLED=true and DD_TRACE_ENABLED=true are set together, which is not supported: "
+        "tracing is enabled, but %s disabled. Traces are exported %s, with %s semantics.",
+        "OpenTelemetry metrics and logs are"
+        if otel_tracing_api_enabled
+        else "the OpenTelemetry tracing API, metrics and logs are",
+        "over OTLP" if agent_config.trace_otlp_export_enabled else "with the Datadog protocol",
+        "OpenTelemetry" if otel_semantics_enabled else "Datadog",
+    )
+
+
 def _report_otel_sdk_disabled_overrides(dd_envs: list[str], otel_value: str) -> None:
     """Warn that OTEL_SDK_DISABLED=true disabled dd_envs, and report their effective values to telemetry."""
     # A single warning, because ddtrace rate-limits repeated logs from the same call site.
@@ -864,6 +880,11 @@ class Config:
                 overridden.append("DD_LOGS_OTEL_ENABLED")
             if overridden:
                 _report_otel_sdk_disabled_overrides(overridden, otel_sdk_disabled_raw)
+            # OTEL_SDK_DISABLED=true disables tracing too, so only an explicit DD_TRACE_ENABLED=true turns it back on
+            if self._sdk_mode == "otel" and self._tracing_enabled:
+                _warn_tracing_enabled_with_otel_sdk_disabled(
+                    self._otel_trace_enabled, self._otel_trace_semantics_enabled
+                )
         if self._otel_trace_enabled or self._otel_logs_enabled or self._otel_metrics_enabled:
             # Replaces the default otel api runtime context with DDRuntimeContext
             # https://github.com/open-telemetry/opentelemetry-python/blob/v1.16.0/opentelemetry-api/src/opentelemetry/context/__init__.py#L53

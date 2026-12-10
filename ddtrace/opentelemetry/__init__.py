@@ -32,7 +32,9 @@ the Datadog semantic conventions and the Datadog protocol.
 
 A setting configured explicitly, from any source, keeps its value. For example, ``DD_SDK_MODE=otel`` with
 ``DD_LOGS_OTEL_ENABLED=false`` runs traces and metrics in OpenTelemetry mode, and leaves logs out of it.
-``OTEL_SDK_DISABLED=true`` still disables tracing and the OpenTelemetry tracing API, metrics and logs. Like other
+``OTEL_SDK_DISABLED=true`` still disables tracing and the OpenTelemetry tracing API, metrics and logs. Adding
+``DD_TRACE_ENABLED=true`` is a misconfiguration, which logs a warning: it turns tracing back on, with the trace exporter
+and semantics of OpenTelemetry mode, while the OpenTelemetry tracing API, metrics and logs stay disabled. Like other
 settings, ``DD_SDK_MODE`` can be set in stable configuration files.
 
 ``DD_SDK_MODE=otel`` takes precedence over ``DD_TRACE_AGENT_PROTOCOL_VERSION`` and ``DD_TRACE_API_VERSION``: they only
