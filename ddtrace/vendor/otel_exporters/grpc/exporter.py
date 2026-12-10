@@ -191,7 +191,11 @@ class _GRPCClient:
     def _reset(self) -> None:
         if self._loop is not None and self._pid != getpid():
             self._discard_inherited_transport()
-        self._loop = asyncio.SelectorEventLoop()
+        selector = None
+        if selectors.DefaultSelector is getattr(selectors, "KqueueSelector", None):
+            # Older Python versions retain a stale kqueue descriptor after fork.
+            selector = getattr(selectors, "PollSelector", selectors.SelectSelector)()
+        self._loop = asyncio.SelectorEventLoop(selector)
         self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
         self._connect = self._loop.create_connection
         self._loop.create_connection = self._create_connection  # type: ignore[method-assign]
