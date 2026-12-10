@@ -198,20 +198,24 @@ def _source_name_for_key(key: object, origin: OriginType) -> str:
     # empty results; fast-path common ASCII str keys without encoding.
     if type(key) is str and key and key[0] != "\x00" and key.isascii():
         return key
-    if isinstance(key, OriginType):
+    # Check real C types before calling unbound builtin methods to avoid subclass
+    # overrides and __class__-spoofing proxies (e.g. SimpleLazyObject).
+    key_type = type(key)
+    if issubclass(key_type, OriginType):
         return origin_to_str(key)
-    if isinstance(key, str):
+    if issubclass(key_type, str) and isinstance(key, str):
+        name = str.__str__(key)
         try:
-            key.encode("utf-8")
+            name.encode("utf-8")
         except UnicodeEncodeError:
             name = ""
-        else:
-            name = key
-    elif isinstance(key, (bytes, bytearray)):
-        name = key.decode("utf-8", errors="ignore")
-    elif isinstance(key, int):
+    elif issubclass(key_type, bytes) and isinstance(key, bytes):
+        name = bytes.decode(key, "utf-8", errors="ignore")
+    elif issubclass(key_type, bytearray) and isinstance(key, bytearray):
+        name = bytearray.decode(key, "utf-8", errors="ignore")
+    elif issubclass(key_type, int) and isinstance(key, int):
         try:
-            name = str(key)
+            name = str(key) if key_type is bool else int.__repr__(key)
         except ValueError:  # exceeds sys.int_max_str_digits
             name = ""
     else:

@@ -264,6 +264,18 @@ def test_lazy_taint_dict_pop_sources(iast_context_defaults):
     assert value_range.source.name == "second"
     assert value_range.source.origin == OriginType.PARAMETER
 
+    # Key normalization must not invoke overridden methods on builtin subclasses.
+    class _HostileStr(str):
+        def encode(self, *args, **kwargs):
+            raise RuntimeError("should not be called")
+
+    hostile_key = _HostileStr("sub")
+    hostile_val = LazyTaintDict(
+        {hostile_key: "".join(("val", ""))},
+        origins=(OriginType.PARAMETER_NAME, OriginType.PARAMETER),
+    ).pop(hostile_key)
+    assert get_tainted_ranges(hostile_val)[0].source.name == "sub"
+
 
 @pytest.mark.parametrize(
     ("key", "expected_name"),
