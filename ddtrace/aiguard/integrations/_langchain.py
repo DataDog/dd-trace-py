@@ -800,7 +800,8 @@ def _langchain_mcp_convert_tool(
     """
     tool = func(*args, **kwargs)
     try:
-        if aiguard_config._ai_guard_mcp_enabled:
+        # A wrapper kept under another instrumentor's layer after unpatch passes conversions through.
+        if _mcp_adapter_hook is not None and aiguard_config._ai_guard_mcp_enabled:
             mcp_tool = get_argument_value(args, kwargs, 1, "tool")
             _guard_mcp_tool(client, tool, mcp_tool, get_argument_value(args, kwargs, 0, "session"), kwargs)
     except Exception:

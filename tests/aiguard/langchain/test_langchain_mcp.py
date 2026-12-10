@@ -840,7 +840,12 @@ def test_converter_wrapped_over_by_another_instrumentor(langchain):
     foreign_wrapper = adapter_tools.convert_mcp_tool_to_langchain_tool
     try:
         langchain_unpatch()
+        # The retained AI Guard layer passes conversions through while unpatched.
+        converted = adapter_tools.convert_mcp_tool_to_langchain_tool(FakeSession(), SEARCH, server_name="docs")
+        assert not hasattr(converted.coroutine, "_dd_ai_guard_mcp")
         langchain_patch()
+        converted = adapter_tools.convert_mcp_tool_to_langchain_tool(FakeSession(), SEARCH, server_name="docs")
+        assert hasattr(converted.coroutine, "_dd_ai_guard_mcp")
         assert adapter_tools.convert_mcp_tool_to_langchain_tool is foreign_wrapper
         assert foreign_wrapper.__wrapped__ is guarded
     finally:
