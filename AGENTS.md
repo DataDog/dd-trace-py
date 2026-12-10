@@ -50,6 +50,9 @@ processes. Correctness, fork and thread safety, and startup cost come before spe
 - Never hide a circular import or layering violation with a function-local import or a
   type-checking guard; fix the ownership or the dependency direction (`circular-import-analysis`,
   `dependency-direction-analysis`).
+- Reach another product only through its public package or the interface it registers in shared
+  code, never its underscore modules or private structs. If that surface lacks what you need, stop
+  and ask its owners (`.github/CODEOWNERS`) instead of changing their internals (LA-9).
 - Before committing a change that touches threads, locks, fork hooks, services, writers, remote
   config callbacks, module layout or cross-package imports, run `architecture-review` on the diff
   and fix what it reports. The rules (`FS-*`, `LA-*`) are in `docs/contributing-architecture.rst`.

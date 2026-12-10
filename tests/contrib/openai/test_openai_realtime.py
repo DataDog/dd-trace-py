@@ -6,13 +6,18 @@ patched `RealtimeConnection` backed by a fake websocket (integration test).
 """
 
 import base64
+from contextlib import nullcontext
 import gc
+import inspect
 import json
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from ddtrace.contrib.internal.openai import _realtime
+from ddtrace.internal.threads import Thread
+from ddtrace.internal.threads import original_Event
 from ddtrace.llmobs._integrations import openai_realtime
 from ddtrace.llmobs._integrations.openai_realtime import _RealtimeState
 from ddtrace.llmobs._integrations.utils import g711_to_pcm16
@@ -1135,15 +1140,13 @@ def test_realtime_state_long_lead_in_does_not_discard_the_users_speech(monkeypat
     assert not state._pending_input.audio.oversize, "the trim must reopen the accumulator"
     speech_index = len(mic.blocks)
     mic.stream(200)  # the user speaks
-    # The 50 ms of padding ahead of the onset is gone for good - `append` dropped it when the cap
-    # tripped - but everything from the onset on is captured, which is what the window reports.
-    # Snapshot before `_respond`, which keeps streaming into the *next* turn's buffer.
+    # The cap discarded the prefix padding. Preserve newly captured speech internally, but
+    # do not place this suffix at an onset that precedes its first retained sample.
     spoken = b"".join(mic.blocks[speech_index:])
+    assert b"".join(base64.b64decode(c) for c in state._pending_input.audio.chunks) == spoken
     _respond(state, mic, "r1", agent_audio_ms=100)
-
-    assert integration.responses[0]["input_messages"][0]["audio_parts"] == [
-        {"mime_type": "audio/wav", "content": _wav_b64(spoken)}
-    ], "the user's speech must survive a lead-in that spent the cap"
+    assert "audio_parts" not in integration.responses[0]["input_messages"][0]
+    assert integration.responses[0]["metadata"]["input_audio_alignment"] == "unavailable"
 
 
 @pytest.mark.parametrize("raw_len", [0, 1, 2, 3, 4, 159, 160, 161, 1920, 3199])
@@ -1172,6 +1175,235 @@ def test_realtime_state_trim_leading_keeps_the_byte_cap_consistent():
     assert len(accumulator.chunks) == 7
     assert accumulator._bytes == sum(openai_realtime._decoded_b64_len(c) for c in accumulator.chunks)
     assert not accumulator.oversize
+
+
+@pytest.mark.parametrize("delayed_format", [0, 100, 200])
+@pytest.mark.parametrize("onset_ms", [100, 137])
+@pytest.mark.parametrize("clear_buffer", [False, True])
+def test_realtime_first_input_alignment(monkeypatch, delayed_format, onset_ms, clear_buffer):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    mic = _Mic(state, clock)
+    if not delayed_format:
+        state.on_server_event(_session_created())
+    if clear_buffer:
+        mic.stream(100)
+        state.on_client_event({"type": "input_audio_buffer.clear"})
+    start_ms = mic.buffer_ms
+    if delayed_format:
+        mic.stream(delayed_format)
+        state.on_server_event(_session_created())
+        mic.stream(200 - delayed_format)
+    else:
+        mic.stream(200)
+    # Confirmation at 200 ms has no subsequent append: onset must recover the clock too.
+    onset = start_ms + onset_ms
+    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=onset))
+    expected = b"".join(mic.blocks)[int(onset * 48) :]
+    assert state._pending_input.audio.total_decoded_bytes == len(expected)
+    assert b"".join(base64.b64decode(c) for c in state._pending_input.audio.chunks) == expected
+    expected_start = state._input_buffer_ms_at_ns - (200 - onset_ms) * 1_000_000
+    expected_end = clock.now
+    _respond(state, mic, "aligned", agent_audio_ms=100)
+    assert integration.responses[0]["input_messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(expected)}
+    ]
+    user = next(w["span"] for w in integration.workflows if w["name"] == "user speech")
+    _assert_ns(user.start_ns, expected_start)
+    _assert_ns(user.finish_ns, expected_end)
+
+
+@pytest.mark.parametrize("mime", ["", "audio/unsupported"])
+def test_realtime_unknown_input_alignment_omits_recording(monkeypatch, mime):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(input_mime=mime))
+    mic = _Mic(state, clock)
+    mic.stream(200)
+    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=100))
+    _respond(state, mic, "unknown", agent_audio_ms=100)
+    response = integration.responses[0]
+    assert response["metadata"]["input_audio_alignment"] == "unavailable"
+    assert "audio_parts" not in response["input_messages"][0]
+    assert response["input_messages"][0]["content"]
+
+
+@pytest.mark.parametrize("offset", [None, float("nan"), float("inf"), -1])
+def test_realtime_invalid_onset_omits_recording(monkeypatch, offset):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created())
+    mic = _Mic(state, clock)
+    mic.stream(200)
+    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=offset))
+    _respond(state, mic, "invalid", agent_audio_ms=100)
+    assert integration.responses[0]["metadata"]["input_audio_alignment"] == "unavailable"
+    assert "audio_parts" not in integration.responses[0]["input_messages"][0]
+
+
+@pytest.mark.parametrize("initial_ms,onset", [(0, None), (0, 0), (100, 200)])
+def test_realtime_unmappable_onset_cannot_anchor_later_audio(monkeypatch, initial_ms, onset):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created())
+    mic = _Mic(state, clock)
+    mic.stream(initial_ms)
+    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=onset))
+    mic.stream(200)
+    _respond(state, mic, "unmappable", agent_audio_ms=100)
+    assert integration.responses[0]["metadata"]["input_audio_alignment"] == "unavailable"
+    assert "audio_parts" not in integration.responses[0]["input_messages"][0]
+
+
+def test_realtime_capped_input_cannot_export_a_misaligned_suffix(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    monkeypatch.setattr(openai_realtime, "_AUDIO_ACCUM_MAX_BYTES", _BLOCK_BYTES * 2)
+    integration, state = _new_state()
+    state.on_server_event(_session_created())
+    mic = _Mic(state, clock)
+    mic.stream(200)
+    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=100))
+    mic.stream(50)
+    _respond(state, mic, "capped", agent_audio_ms=100)
+    assert integration.responses[0]["metadata"]["input_audio_alignment"] == "unavailable"
+    assert "audio_parts" not in integration.responses[0]["input_messages"][0]
+
+
+def test_realtime_replacement_state_recovers_its_own_input_origin(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    _, previous = _new_state()
+    previous.on_server_event(_session_created())
+    _Mic(previous, clock).stream(500)
+    integration, state = _new_state()
+    mic = _Mic(state, clock)
+    mic.stream(200)
+    state.on_server_event(_session_created())
+    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=100))
+    expected = b"".join(mic.blocks)[4800:]
+    _respond(state, mic, "replacement", agent_audio_ms=100)
+    assert integration.responses[0]["input_messages"][0]["audio_parts"][0]["content"] == _wav_b64(expected)
+
+
+def test_realtime_onset_before_retained_buffer_preserves_aligned_audio(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created())
+    mic = _Mic(state, clock)
+    mic.stream(100)
+    mic.speech_started()
+    mic.stream(200)
+    _respond(state, mic, "first", agent_audio_ms=100)
+    pending = state._pending_input
+    retained = b"".join(base64.b64decode(c) for c in pending.audio.chunks)
+    first_sample_ns = pending.audio.start_ns
+    state._on_speech_started(pending.audio_base_ms - 50)
+    assert pending.speech_start_ns == first_sample_ns
+    _respond(state, mic, "second", agent_audio_ms=100)
+    assert integration.responses[1]["input_messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(retained)}
+    ]
+
+
+def test_realtime_clock_recovery_is_atomic_with_microphone_append(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    first = b"\x01\x00" * 2400
+    second = b"\x02\x00" * 2400
+    state._append_input_audio(_b64(first))
+    state.on_server_event(_session_created())
+    clock.advance_ms(100)
+    source, start = inspect.getsourcelines(_RealtimeState._advance_input_buffer_clock)
+    reset_line = start + next(i for i, line in enumerate(source) if line.strip() == "self._pending_input_bytes = 0")
+    paused, release, entered, received, sent = (original_Event() for _ in range(5))
+    errors = []
+
+    def preempt(frame, event, arg):
+        if (
+            frame.f_code is _RealtimeState._advance_input_buffer_clock.__code__
+            and event == "line"
+            and frame.f_lineno == reset_line
+            and not paused.is_set()
+        ):
+            paused.set()
+            if not release.wait(5):
+                raise RuntimeError("sender gate timed out")
+        return preempt
+
+    def send():
+        try:
+            sys.settrace(preempt)
+            state._append_input_audio(_b64(second))
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            sys.settrace(None)
+            sent.set()
+
+    def receive():
+        entered.set()
+        try:
+            state._on_speech_started(100)
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            received.set()
+
+    sender, receiver = Thread(target=send), Thread(target=receive)
+    sender.start()
+    try:
+        assert paused.wait(5)
+        receiver.start()
+        assert entered.wait(5)
+        assert not received.wait(0.05), "onset must wait for the complete input append transaction"
+    finally:
+        release.set()
+        sender.join(5)
+        if entered.is_set():
+            receiver.join(5)
+    assert sent.is_set() and received.is_set()
+    assert not errors
+    assert state._input_buffer_ms == 200
+    assert state._pending_input.audio_base_ms == 0
+    assert b"".join(base64.b64decode(c) for c in state._pending_input.audio.chunks) == second
+    assert state._pending_input.audio._bytes == len(second)
+
+
+def test_realtime_detaches_input_before_span_callbacks(monkeypatch):
+    integration, state = _new_state()
+    state.on_server_event(_session_created())
+    chunk = _b64(_agent_pcm(100))
+    state._append_input_audio(chunk)
+    captured = state._pending_input
+    trace = integration.trace
+    completed = []
+
+    def capture_during_trace(*args, **kwargs):
+        done = original_Event()
+
+        def append():
+            state._append_input_audio(chunk)
+            done.set()
+
+        sender = Thread(target=append)
+        sender.start()
+        sender.join(2)
+        completed.append(done.is_set())
+        return trace(*args, **kwargs)
+
+    monkeypatch.setattr(integration, "trace", capture_during_trace)
+    state._start_response("detached")
+    assert completed == [True, True]
+    assert state._responses["detached"].input is captured
+    assert captured.audio.total_decoded_bytes == 4800
+    assert state._pending_input.audio.total_decoded_bytes == 9600
 
 
 def test_realtime_state_input_buffer_clock_survives_a_late_session_format(monkeypatch):
@@ -1391,6 +1623,82 @@ def test_realtime_integration_spans(openai, openai_llmobs, test_spans):
 
     # The turn is grouped into a conversation via session_id.
     assert data.get("session_id")
+
+
+@pytest.mark.skipif(RealtimeConnection is None, reason="openai realtime API not available")
+@pytest.mark.parametrize("parented", [False, True])
+# The snapshot agent compares meta_struct opaquely; its IDs and audio are checked below.
+@pytest.mark.snapshot(ignores=["meta.llmobs_parent_id", "meta.llmobs_trace_id", "meta_struct"])
+def test_realtime_aligned_recording_preserves_trace_tree(openai, openai_llmobs, test_spans, monkeypatch, parented):
+    from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    messages = _server_messages()
+    messages.insert(
+        1,
+        json.dumps(
+            {"type": "input_audio_buffer.speech_started", "event_id": "vad", "item_id": "item_1", "audio_start_ms": 137}
+        ),
+    )
+    messages.insert(
+        -1,
+        json.dumps(
+            {
+                "type": "response.output_audio.delta",
+                "event_id": "audio",
+                "response_id": "resp_1",
+                "item_id": "item_2",
+                "output_index": 0,
+                "content_index": 0,
+                "delta": _b64(_agent_pcm(100)),
+            }
+        ),
+    )
+    context = openai_llmobs.workflow(name="caller") if parented else nullcontext()
+    with context as caller:
+        conn = RealtimeConnection(_FakeWebSocket(messages))
+        _realtime._attach_session(SimpleNamespace(_dd_client=openai.OpenAI(), _dd_model="gpt-realtime"), conn)
+        raw = b"\x01\x00" * 2400 + b"\x02\x00" * 2400
+        conn.input_audio_buffer.append(audio=_b64(raw[:4800]))
+        clock.advance_ms(100)
+        conn.input_audio_buffer.append(audio=_b64(raw[4800:]))
+        for _ in messages:
+            clock.advance_ms(1)
+            conn.recv()
+        conn.close()
+    spans = [span for trace in test_spans.pop_traces() for span in trace]
+    phases = {span.resource: span for span in spans if span.resource.startswith("createRealtime")}
+    assert set(phases) == {
+        "createRealtimeTurn",
+        "createRealtimeResponse",
+        "createRealtimeUserSpeech",
+        "createRealtimeAgentSpeech",
+    }
+    root = phases["createRealtimeTurn"]
+    root_data = _get_llmobs_data_metastruct(root)
+    assert root_data["meta"]["span"]["kind"] == "workflow"
+    assert root.parent_id == (caller.span_id if parented else None)
+    if parented:
+        assert root_data["parent_id"] == str(caller.span_id)
+    session = root_data["session_id"]
+    for operation in ("createRealtimeResponse", "createRealtimeUserSpeech", "createRealtimeAgentSpeech"):
+        child = phases[operation]
+        data = _get_llmobs_data_metastruct(child)
+        assert child.parent_id == root.span_id
+        assert child.trace_id == root.trace_id
+        assert data["parent_id"] == str(root.span_id)
+        assert data["trace_id"] == root_data["trace_id"]
+        assert data["session_id"] == session
+    llm = _get_llmobs_data_metastruct(phases["createRealtimeResponse"])
+    assert llm["meta"]["span"]["kind"] == "llm"
+    assert llm["meta"]["input"]["messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(raw[137 * 48 :])}
+    ]
+    assert llm["meta"]["output"]["messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(_agent_pcm(100))}
+    ]
+    assert root.start_ns == phases["createRealtimeUserSpeech"].start_ns
 
 
 class _FakeConnectionClosedOK(Exception):
