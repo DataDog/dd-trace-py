@@ -1161,12 +1161,12 @@ def test_symbols_slot_is_free_once_its_holder_exits(symdb_slots):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the slot holder uses fcntl")
-def test_symbols_sibling_services_get_their_own_uploader_slots():
+def test_symbols_sibling_services_get_their_own_uploader_slots(tmp_path):
     """Processes that share a parent but run different services must not
     compete for the same slot, e.g. the Python agents and workers that Ray's
     native raylet spawns. Each service still gets a single uploader.
     """
-    import uuid
+    import select
 
     child = (
         "import sys\n"
@@ -1186,8 +1186,13 @@ def test_symbols_sibling_services_get_their_own_uploader_slots():
         "sys.stdin.read()\n"
     )
 
-    # Unique names, since the real slot files are keyed by this process's PID.
-    services = [f"agent-{uuid.uuid4().hex}", f"worker-{uuid.uuid4().hex}"]
+    def decision(p: subprocess.Popen) -> int:
+        stdout = t.cast(t.IO[bytes], p.stdout)
+        if not select.select([stdout], [], [], 30)[0]:
+            return -1
+        return int(stdout.readline() or b"-1")
+
+    services = ["agent", "worker"]
     procs: dict[str, list[subprocess.Popen]] = {service: [] for service in services}
     try:
         for _ in range(3):
@@ -1195,23 +1200,24 @@ def test_symbols_sibling_services_get_their_own_uploader_slots():
                 procs[service].append(
                     subprocess.Popen(
                         [sys.executable, "-c", child],
-                        env=dict(os.environ, DD_SERVICE=service),
+                        # The slot files are created in the temp directory.
+                        env=dict(os.environ, DD_SERVICE=service, TMPDIR=str(tmp_path)),
                         stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,
                     )
                 )
 
-        decisions = {
-            service: [int(t.cast(t.IO[bytes], p.stdout).readline() or b"-1") for p in ps]
-            for service, ps in procs.items()
-        }
+        decisions = {service: [decision(p) for p in ps] for service, ps in procs.items()}
     finally:
         for ps in procs.values():
             for p in ps:
-                p.communicate(timeout=30)
+                try:
+                    p.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.communicate()
 
-    # One uploader per service: before slots were per service, only one of all
-    # six siblings would upload.
+    # One uploader per service.
     assert all(sorted(d) == [0, 0, 1] for d in decisions.values()), decisions
 
 

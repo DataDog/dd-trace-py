@@ -136,11 +136,11 @@ class SymbolDatabaseCallback(RCCallback):
             return
 
         for payload in payloads:
-            config = payload.content
-            if not isinstance(config, dict):
+            content = payload.content
+            if not isinstance(content, dict):
                 continue
 
-            upload_symbols = config.get("upload_symbols")
+            upload_symbols = content.get("upload_symbols")
             if upload_symbols is None:
                 continue
 
