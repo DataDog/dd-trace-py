@@ -1,4 +1,5 @@
 from collections import defaultdict
+import sys
 from typing import Any
 from typing import AsyncGenerator
 from typing import Generator
@@ -15,6 +16,7 @@ from ddtrace.contrib.internal.stream_handler import StreamHandler
 from ddtrace.contrib.internal.trace_utils import int_service
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT as COMPONENT_TAG
+from ddtrace.internal.core.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.openai import openai_construct_completion_from_streamed_chunks
@@ -80,6 +82,10 @@ def finish_request(ctx: core.ExecutionContext[LlmRequestEvent], response: Any = 
 
 
 class BaseOpenAIStreamHandler:
+    def handle_exception(self, exception: Optional[BaseException]) -> None:
+        exc_info = (type(exception), exception, exception.__traceback__) if exception is not None else sys.exc_info()
+        core.dispatch_event(ContextExceptionEvent(context=self.options["ctx"], exc_info=exc_info))
+
     def initialize_chunk_storage(self):
         return defaultdict(list)
 

@@ -236,7 +236,8 @@ _PACKAGES = [
         "This is a secret message.",
         "This is a secret message.",
         "",
-        import_module_to_validate="cryptography.fernet",
+        # cryptography>=51.0.0 moved Fernet to Rust, leaving cryptography.fernet as a thin re-export stub.
+        import_module_to_validate="cryptography.x509.base",
         test_propagation=True,
         fixme_propagation_fails=False,
     ),
