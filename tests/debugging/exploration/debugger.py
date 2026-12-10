@@ -147,7 +147,7 @@ class ExplorationSignalCollector(SignalCollector):
         self._failed_encoding = []
         self.on_snapshot = None
 
-    def _enqueue(self, snapshot: Snapshot) -> None:
+    def _enqueue(self, snapshot: Snapshot) -> bool:  # type: ignore[override]
         if config.encode:
             try:
                 self._snapshots.append(self._encoder.encode(snapshot))
@@ -157,6 +157,7 @@ class ExplorationSignalCollector(SignalCollector):
         self._probes.append(snapshot.probe)
         if self.on_snapshot:
             self.on_snapshot(snapshot)
+        return True
 
     @property
     def snapshots(self) -> list[t.Optional[bytes]]:
@@ -188,7 +189,7 @@ class NoopSignalUploader(SignalUploader):
 
 
 class LightProbeRegistry(_debugger.ProbeRegistry):
-    def set_emitting(self, probe: Probe) -> None:
+    def set_emitting(self, probe: Probe, version: int) -> None:
         pass
 
 

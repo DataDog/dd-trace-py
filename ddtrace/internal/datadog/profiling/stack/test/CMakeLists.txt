@@ -151,3 +151,12 @@ if(Python3_VERSION VERSION_GREATER_EQUAL "3.15")
     target_compile_definitions(test_frame_state_315 PRIVATE ECHION_FUZZING)
     target_include_directories(test_frame_state_315 PRIVATE ../fuzz)
 endif()
+# test_pygen_yf covers the PyGen_yf variants for Python 3.9 to 3.13, which read the stack depth from the frame. All test
+# bodies are gated on PY_VERSION_HEX < 0x030e0000.
+if(Python3_VERSION VERSION_LESS "3.14")
+    dd_wrapper_add_test(test_pygen_yf test_pygen_yf.cpp)
+    # Route copy_memory through echion_fuzz_copy_memory so the tests can drive it with a buffer-backed fake process
+    # image (fuzz/fuzz_memory_image.h) and record how much PyGen_yf reads.
+    target_compile_definitions(test_pygen_yf PRIVATE ECHION_FUZZING)
+    target_include_directories(test_pygen_yf PRIVATE ../fuzz)
+endif()

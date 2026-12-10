@@ -1,5 +1,6 @@
 import uuid
 
+from ddtrace.debugging._budget import DEFAULT_BUDGET
 from ddtrace.debugging._expressions import DDExpression
 from ddtrace.debugging._expressions import dd_compile
 from ddtrace.debugging._probe.model import DEFAULT_CAPTURE_LIMITS
@@ -78,6 +79,7 @@ def timing_defaults(f):
 
 def log_probe_defaults(f):
     def _wrapper(*args, **kwargs):
+        kwargs.setdefault("budget_spec", DEFAULT_BUDGET)
         kwargs.setdefault("take_snapshot", False)
         kwargs.setdefault("rate", DEFAULT_PROBE_RATE)
         kwargs.setdefault("limits", DEFAULT_CAPTURE_LIMITS)
@@ -89,6 +91,7 @@ def log_probe_defaults(f):
 
 def snapshot_probe_defaults(f):
     def _wrapper(*args, **kwargs):
+        kwargs.setdefault("budget_spec", DEFAULT_BUDGET)
         kwargs.setdefault("take_snapshot", True)
         kwargs.setdefault("rate", DEFAULT_SNAPSHOT_PROBE_RATE)
         kwargs.setdefault("limits", DEFAULT_CAPTURE_LIMITS)
@@ -102,6 +105,7 @@ def snapshot_probe_defaults(f):
 
 def capture_expressions_probe_defaults(f):
     def _wrapper(*args, **kwargs):
+        kwargs.setdefault("budget_spec", DEFAULT_BUDGET)
         kwargs.setdefault("take_snapshot", False)
         kwargs.setdefault("rate", DEFAULT_SNAPSHOT_PROBE_RATE)
         kwargs.setdefault("limits", DEFAULT_CAPTURE_LIMITS)
