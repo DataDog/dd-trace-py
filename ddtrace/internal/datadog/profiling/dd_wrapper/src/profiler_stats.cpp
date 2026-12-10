@@ -305,7 +305,8 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
     }
     append_field(internal_metadata_json, "asyncio_loop_tracked", asyncio_loop_tracked);
 
-    append_field(internal_metadata_json, "memalloc_walk_ns", frame_stats.memalloc_walk_ns);
+    append_key(internal_metadata_json, "memalloc_walk_ns");
+    internal_metadata_json += std::to_string(frame_stats.memalloc_walk_ns);
     append_frame_truncation_json(internal_metadata_json, frame_stats);
 
     internal_metadata_json += "}";
