@@ -228,7 +228,9 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
     assert needs_testrun.get_pr_changed_files(branch_base="main") == {old_path, new_path}
 
 
-def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, monkeypatch, tmp_path):
+@pytest.mark.parametrize("lookup", ["github-sha", "missing-mirror-sha", "github-branch", "pre-pr"])
+@pytest.mark.parametrize("depth", [None, "3"])
+def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup, depth):
     module = gen_gitlab_config_mod
     path = "benchmarks/suitespec.yml"
     enabled = {"type": "microbenchmark", "paths": []}
@@ -261,20 +263,27 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
     _git(repo, "commit", "-qam", "advance target suite spec")
     target_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     checkout = tmp_path / "checkout"
-    _git(repo, "clone", "-q", "--depth", "3", "--single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
+    depth_options = ["--depth", depth] if depth else []
+    _git(repo, "clone", "-q", *depth_options, "--single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
     # A cached target ref can predate the change that disabled Flask streaming.
     _git(checkout, "update-ref", "refs/remotes/origin/target", "HEAD~2")
 
     monkeypatch.chdir(checkout)
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
-    monkeypatch.setenv("CI_DEFAULT_BRANCH", "unavailable-default")
+    monkeypatch.setenv("CI_DEFAULT_BRANCH", "target" if lookup == "pre-pr" else "unavailable-default")
     for name in ("CI_COMMIT_TAG", "NIGHTLY_BUILD", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "GITHUB_BASE_REF"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setitem(sys.modules, "tests.suitespec", types.SimpleNamespace(get_patterns=lambda _: set()))
     needs_testrun = _load_needs_testrun(monkeypatch)
-    api = mock.Mock(
-        side_effect=[[{"number": 123, "base": {"ref": "target", "sha": target_sha}}], [{"filename": path}], []]
-    )
+    if lookup == "pre-pr":
+        api = mock.Mock(return_value=[])
+    else:
+        pr_base = {"ref": "target"}
+        if lookup == "github-sha":
+            pr_base["sha"] = target_sha
+        elif lookup == "missing-mirror-sha":
+            pr_base["sha"] = "f" * 40
+        api = mock.Mock(side_effect=[[{"number": 123, "base": pr_base}], [{"filename": path}], []])
     monkeypatch.setattr(needs_testrun, "github_api", api)
     safe_yaml = mock.MagicMock()
     safe_yaml.__enter__.return_value.load.side_effect = yaml.safe_load

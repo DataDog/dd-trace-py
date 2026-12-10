@@ -285,31 +285,45 @@ def get_pr_changed_files(*, branch_base: t.Optional[str] = None) -> set[str]:
     return _git_changed_paths(_branch_merge_base(branch_base, base_sha=base_sha), "HEAD")
 
 
+def _fetch_merge_base_target(fetch: list[str], target: str, remote_base: str) -> str:
+    if target != remote_base:
+        try:
+            check_output([*fetch, target], timeout=30)
+            return target
+        except CalledProcessError:
+            LOGGER.warning("Could not fetch target commit %s. Trying the target branch.", target)
+    check_output(fetch, timeout=30)
+    return remote_base
+
+
+@cache
 def _branch_merge_base(branch_base: str, *, base_sha: t.Optional[str] = None) -> str:
     remote_base = f"refs/remotes/origin/{branch_base}"
     target = base_sha if base_sha and re.fullmatch(r"[0-9a-f]{40}", base_sha) else remote_base
-    merge_base = ["git", "merge-base", "HEAD", target]
-    try:
-        base = check_output(merge_base, text=True, stderr=DEVNULL).strip()
-    except CalledProcessError:
-        # A branch pipeline can start with a shallow checkout of just its own ref.
-        options = ["--no-tags"]
-        refs = [f"+refs/heads/{branch_base}:{remote_base}"]
-        if target != remote_base:
-            refs.append(target)
-        is_shallow = ["git", "rev-parse", "--is-shallow-repository"]
-        if check_output(is_shallow, text=True).strip() == "true":
-            options.append("--deepen=50")
-            refs.append(check_output(["git", "rev-parse", "HEAD"], text=True).strip())
-        check_output(["git", "fetch", *options, "origin", *refs], timeout=30)
+    merge_base = ["git", "merge-base", "HEAD"]
+    if target != remote_base:
         try:
-            base = check_output(merge_base, text=True, stderr=DEVNULL).strip()
+            return check_output([*merge_base, target], text=True, stderr=DEVNULL).strip()
         except CalledProcessError:
-            if check_output(is_shallow, text=True).strip() != "true":
-                raise
-            check_output(["git", "fetch", "--no-tags", "--unshallow", "origin", *refs], timeout=30)
-            base = check_output(merge_base, text=True).strip()
-    return base
+            pass
+
+    # Refresh the target ref before using it as a base. The checkout may also be shallow.
+    options = ["--no-tags"]
+    refs = [f"+refs/heads/{branch_base}:{remote_base}"]
+    is_shallow = ["git", "rev-parse", "--is-shallow-repository"]
+    if check_output(is_shallow, text=True).strip() == "true":
+        options.append("--deepen=50")
+        refs.append(check_output(["git", "rev-parse", "HEAD"], text=True).strip())
+    target = _fetch_merge_base_target(["git", "fetch", *options, "origin", *refs], target, remote_base)
+    try:
+        return check_output([*merge_base, target], text=True, stderr=DEVNULL).strip()
+    except CalledProcessError:
+        if check_output(is_shallow, text=True).strip() != "true":
+            raise
+        target = _fetch_merge_base_target(
+            ["git", "fetch", "--no-tags", "--unshallow", "origin", *refs], target, remote_base
+        )
+        return check_output([*merge_base, target], text=True).strip()
 
 
 def get_pr_base_file(path: str, *, branch_base: t.Optional[str] = None) -> t.Optional[str]:
