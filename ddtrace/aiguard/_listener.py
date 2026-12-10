@@ -33,6 +33,7 @@ from ddtrace.aiguard.integrations._langchain import _langchain_patch
 from ddtrace.aiguard.integrations._langchain import _langchain_stream_finally
 from ddtrace.aiguard.integrations._langchain import _langchain_stream_started
 from ddtrace.aiguard.integrations._langchain import _langchain_unpatch
+from ddtrace.aiguard.integrations._litellm import LiteLLMCallSubscriber
 from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_call_tool_before
 from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_invoke_tool_before
 from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_to_function_tool_after
@@ -68,6 +69,7 @@ _openai_wrapped_targets: list[tuple[Any, str]] = []
 def ai_guard_listen() -> None:
     client = new_ai_guard_client()
     _langchain_listen(client)
+    _litellm_listen(client)
     _openai_listen(client)
     _openai_agents_listen(client)
     _anthropic_listen(client)
@@ -120,6 +122,11 @@ def _langchain_listen(client: AIGuardClient) -> None:
     core.on("langchain.llm.agenerate.finally", _langchain_generate_finally)
     core.on("langchain.chatmodel.stream.finally", _langchain_stream_finally)
     core.on("langchain.llm.stream.finally", _langchain_stream_finally)
+
+
+def _litellm_listen(client: AIGuardClient) -> None:
+    LiteLLMCallSubscriber.client = client
+    LiteLLMCallSubscriber.register()
 
 
 def _openai_listen(client: AIGuardClient) -> None:

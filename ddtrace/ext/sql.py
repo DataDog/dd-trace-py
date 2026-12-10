@@ -1,4 +1,5 @@
 from types import ModuleType
+from typing import Any
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.module import ModuleWatchdog
@@ -8,6 +9,14 @@ log = get_logger(__name__)
 
 # tags
 DB = "sql.db"  # the name of the database
+
+_DEFAULT_DB_SYSTEM = "other_sql"
+
+_DB_SYSTEM_ALIASES: dict[str, str] = {
+    "db": _DEFAULT_DB_SYSTEM,
+    "postgres": "postgresql",
+    "sqlite3": "sqlite",
+}
 
 
 def normalize_vendor(vendor: str) -> str:
@@ -20,6 +29,14 @@ def normalize_vendor(vendor: str) -> str:
         return "postgres"
     else:
         return vendor
+
+
+def _normalize_db_system(db_system: Any) -> str:
+    """Normalize a database system identifier to a lowercase canonical name."""
+    if not isinstance(db_system, str) or not db_system:
+        return _DEFAULT_DB_SYSTEM
+    normalized = db_system.lower()
+    return _DB_SYSTEM_ALIASES.get(normalized, normalized)
 
 
 def _dd_parse_pg_dsn(dsn: str) -> dict[str, str]:

@@ -13,11 +13,11 @@ from typing import cast
 import wrapt
 
 from ddtrace import config
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
-from ddtrace.contrib._events.dbapi import DbQueryEvent
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils import ArgumentError
@@ -25,6 +25,7 @@ from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 
+from ..ext import db
 from ..ext import sql
 from .internal.trace_utils import _normalize_db_tags
 from .internal.trace_utils import ext_service
@@ -58,6 +59,7 @@ class TracedCursor(wrapt.ObjectProxy):
         pin: Optional[Any] = None,
         cfg: Optional[Mapping[str, str]] = None,
         db_tags: Optional[Mapping[str, str]] = None,
+        _db_system: Optional[str] = None,
     ):
         if pin is not None:
             deprecate(
@@ -81,12 +83,14 @@ class TracedCursor(wrapt.ObjectProxy):
             else f"{span_name_prefix}.query"
         )
         self._self_datadog_name = span_name
-        self._self_dbapi_span_name_prefix = span_name_prefix
         self._self_last_execute_operation = None
         self._self_config = cast(IntegrationConfig, cfg or config.dbapi2)
         # Retain the legacy cursor extension interface; propagation remains listener-owned.
         self._self_dbm_propagator = getattr(self._self_config, "_dbm_propagator", None)
         self._self_db_tags = _normalize_db_tags(db_tags)
+        self._self_db_system = sql._normalize_db_system(
+            _db_system if _db_system is not None else self._self_db_tags.get(db.SYSTEM)
+        )
 
     def __iter__(self):
         return self.__wrapped__.__iter__()
@@ -139,7 +143,9 @@ class TracedCursor(wrapt.ObjectProxy):
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
             if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
-                prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+                prepare = DatabaseQueryPrepareEvent(
+                    context=ctx, args=args, kwargs=kwargs, integration_config=self._self_config
+                )
                 core.dispatch_event(prepare)
                 args, kwargs = prepare.args, prepare.kwargs
 
@@ -162,7 +168,7 @@ class TracedCursor(wrapt.ObjectProxy):
             core.dispatch_event(
                 DbQueryEvent(
                     query=query,
-                    span_name_prefix=self._self_dbapi_span_name_prefix,
+                    db_system=self._self_db_system,
                     get_encoding=self._dbapi_query_encoding,
                 )
             )
@@ -189,7 +195,7 @@ class TracedCursor(wrapt.ObjectProxy):
             core.dispatch_event(
                 DbQueryEvent(
                     query=query,
-                    span_name_prefix=self._self_dbapi_span_name_prefix,
+                    db_system=self._self_db_system,
                     get_encoding=self._dbapi_query_encoding,
                 )
             )

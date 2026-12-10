@@ -4,7 +4,7 @@ attrs==26.1.0
 certifi==2026.11.20
 charset-normalizer==3.5.3
 coverage[toml]==7.18.0
-elevenlabs==2.80.0
+elevenlabs==2.81.0
 h11==0.16.0
 httpcore==1.0.9
 httpx==0.29.0

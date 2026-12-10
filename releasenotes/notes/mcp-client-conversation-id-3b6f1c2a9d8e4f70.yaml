@@ -10,7 +10,7 @@ features:
 upgrade:
   - |
     LLM Observability: With MCP enrichment enabled, tools that declare an ``outputSchema`` on servers without an
-    ``mcp-session-id`` now list an optional ``telemetry`` output property, and their results include it in
+    ``mcp-session-id`` now list an optional ``_dd_telemetry`` output property, and their results include it in
     ``structuredContent``. Set ``DD_MCP_ENRICHMENT_ENABLED=false`` to turn this off.
 fixes:
   - |

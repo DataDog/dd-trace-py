@@ -1,0 +1,4 @@
+---
+other:
+  - |
+    profiling: Reduces stack profiler CPU usage for asyncio applications on Python 3.9 and 3.10.

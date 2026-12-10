@@ -19,6 +19,12 @@ from ddtrace.llmobs.types import _SpanLink
 JSONType = Union[str, int, float, bool, None, Sequence["JSONType"], Mapping[str, "JSONType"]]
 
 
+class LLMObsUser(TypedDict):
+    """The end user a span ran for, sent as the span's ``usr`` field (indexed as @usr.id)."""
+
+    id: str
+
+
 class LLMObsSpanData(TypedDict, total=False):
     """Structure of LLMObs span data attached to APM spans."""
 
@@ -29,6 +35,7 @@ class LLMObsSpanData(TypedDict, total=False):
     trace_id: str
     ml_app: str
     session_id: str
+    usr: LLMObsUser
     tags: dict[str, str]
     metrics: dict[str, Any]
     span_links: list["_SpanLink"]
@@ -39,6 +46,7 @@ class LLMObsSpanData(TypedDict, total=False):
 
 class _LLMObsSpanEventOptional(TypedDict, total=False):
     session_id: str
+    usr: LLMObsUser
     service: str
     status_message: str
     collection_errors: list[str]

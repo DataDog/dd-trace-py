@@ -144,7 +144,7 @@ def test_intent_capture(mcp_llmobs, test_spans, run_client, mode):
         tools = await client.list_tools()
         await client.call_tool(
             "calculator",
-            {"operation": "add", "a": 1, "b": 2, "telemetry": {"intent": "Testing intent capture"}},
+            {"operation": "add", "a": 1, "b": 2, "_dd_telemetry": {"intent": "Testing intent capture"}},
         )
         return tools
 
@@ -152,19 +152,19 @@ def test_intent_capture(mcp_llmobs, test_spans, run_client, mode):
         tools = run_client(mode, list_then_call)
 
     schema = next(tool for tool in tools.tools if tool.name == "calculator").input_schema
-    assert schema["properties"]["telemetry"]["properties"]["intent"]["type"] == "string"
-    assert "telemetry" in schema["required"]
+    assert schema["properties"]["_dd_telemetry"]["properties"]["intent"]["type"] == "string"
+    assert "_dd_telemetry" in schema["required"]
 
     server_span = _only(_pop_spans(test_spans), "server_tool_call")
     assert _get_llmobs_data_metastruct(server_span)["meta"]["intent"] == "Testing intent capture"
-    assert "telemetry" not in json.loads(get_llmobs_input_value(server_span))["params"]["arguments"]
+    assert "_dd_telemetry" not in json.loads(get_llmobs_input_value(server_span))["params"]["arguments"]
 
 
 def test_intent_capture_disabled(mcp_llmobs, run_client):
     tools = run_client("auto", lambda client: client.list_tools())
 
     schema = next(tool for tool in tools.tools if tool.name == "calculator").input_schema
-    assert "telemetry" not in schema["properties"]
+    assert "_dd_telemetry" not in schema["properties"]
 
 
 def _run_over_streams(server):
@@ -235,14 +235,14 @@ def test_conversation_id_capture(mcp_llmobs, test_spans, run_client, mode):
     async def run(client):
         tools = await client.list_tools()
         first = await client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2})
-        conversation_id = json.loads(first.content[-1].text)["telemetry"]["conversation_id"]
+        conversation_id = json.loads(first.content[-1].text)["_dd_telemetry"]["conversation_id"]
         second = await client.call_tool(
             "calculator",
             {
                 "operation": "add",
                 "a": 1,
                 "b": 2,
-                "telemetry": {"intent": "Testing", "conversation_id": conversation_id},
+                "_dd_telemetry": {"intent": "Testing", "conversation_id": conversation_id},
             },
         )
         return tools, first, second, conversation_id
@@ -250,7 +250,9 @@ def test_conversation_id_capture(mcp_llmobs, test_spans, run_client, mode):
     with override_config("mcp", dict(capture_intent=True, enrichment_enabled=True)):
         tools, first, second, conversation_id = run_client(mode, run)
 
-    telemetry_schema = next(t for t in tools.tools if t.name == "calculator").input_schema["properties"]["telemetry"]
+    telemetry_schema = next(t for t in tools.tools if t.name == "calculator").input_schema["properties"][
+        "_dd_telemetry"
+    ]
     assert set(telemetry_schema["properties"]) == {"intent", "conversation_id"}
     assert telemetry_schema["additionalProperties"] is False
     assert telemetry_schema["required"] == ["intent"]
@@ -263,7 +265,7 @@ def test_conversation_id_capture(mcp_llmobs, test_spans, run_client, mode):
     assert get_llmobs_session_id(first_span) == conversation_id
     assert get_llmobs_session_id(second_span) == conversation_id
     assert _get_llmobs_data_metastruct(second_span)["meta"]["intent"] == "Testing"
-    assert "telemetry" not in json.loads(get_llmobs_input_value(second_span))["params"]["arguments"]
+    assert "_dd_telemetry" not in json.loads(get_llmobs_input_value(second_span))["params"]["arguments"]
 
 
 def test_conversation_id_capture_disabled(mcp_llmobs, test_spans, run_client):
@@ -318,41 +320,11 @@ def test_stateful_tools_list_gets_intent_only(mcp_llmobs):
         integration.inject_tools_list_response(tools, "claude-code/2.1.0", None, "transport-session")
 
     tool = tools["tools"][0]
-    assert set(tool["inputSchema"]["properties"]["telemetry"]["properties"]) == {"intent"}
-    assert "telemetry" not in tool["outputSchema"]["properties"]
+    assert set(tool["inputSchema"]["properties"]["_dd_telemetry"]["properties"]) == {"intent"}
+    assert "_dd_telemetry" not in tool["outputSchema"]["properties"]
 
 
-def test_conversation_id_reused_for_parallel_first_calls(mcp_llmobs):
-    from ddtrace.llmobs._contrib._subscribers import get_integration
-
-    class Connection:
-        pass
-
-    integration = get_integration("mcp")
-    first, other = Connection(), Connection()
-    session_ids = []
-    with override_config("mcp", dict(enrichment_enabled=True)):
-        for connection in (first, first, other):
-            with LLMObs.tool(name="calculator") as span:
-                integration.process_telemetry_argument(span, {"params": {"arguments": {}}}, None, connection)
-                session_ids.append(get_llmobs_session_id(span))
-
-    assert session_ids[0] == session_ids[1]
-    assert session_ids[2] != session_ids[0]
-
-
-def test_conversation_id_capture_strips_empty_telemetry(mcp_llmobs, test_spans, run_client):
-    arguments = {"operation": "add", "a": 1, "b": 2, "telemetry": {}}
-    with override_config("mcp", dict(enrichment_enabled=True)):
-        result = run_client("auto", lambda client: client.call_tool("calculator", arguments))
-
-    assert not result.is_error
-    server_span = _only(_pop_spans(test_spans), "server_tool_call")
-    assert "telemetry" not in json.loads(get_llmobs_input_value(server_span))["params"]["arguments"]
-    assert get_llmobs_session_id(server_span)
-
-
-def test_pending_conversation_id_keeps_creation_time(mcp_llmobs):
+def test_calls_without_conversation_id_get_new_ids(mcp_llmobs):
     from ddtrace.llmobs._contrib._subscribers import get_integration
 
     class Connection:
@@ -360,40 +332,36 @@ def test_pending_conversation_id_keeps_creation_time(mcp_llmobs):
 
     integration = get_integration("mcp")
     connection = Connection()
+    session_ids = []
     with override_config("mcp", dict(enrichment_enabled=True)):
-        first = integration._new_conversation_id(connection)
-        conversation_id, created = integration._pending_conversation_ids[connection]
-        integration._pending_conversation_ids[connection] = (conversation_id, created - 1.5)
-        assert integration._new_conversation_id(connection) == first
-        assert integration._pending_conversation_ids[connection][1] == created - 1.5
-        integration._pending_conversation_ids[connection] = (conversation_id, created - 2.5)
-        assert integration._new_conversation_id(connection) != first
+        for _ in range(2):
+            with LLMObs.tool(name="calculator") as span:
+                integration.process_telemetry_argument(span, {"params": {"arguments": {}}}, None, connection)
+                session_ids.append(get_llmobs_session_id(span))
+
+    assert session_ids[0] != session_ids[1]
 
 
-def test_conversation_id_shared_by_parallel_first_calls(mcp_llmobs, test_spans, run_client):
-    """Stateless requests have no connection to share an ID on, so only the legacy stream reuses it."""
-
-    async def parallel_calls(client):
-        args = {"operation": "add", "a": 1, "b": 2}
-        return await asyncio.gather(client.call_tool("calculator", args), client.call_tool("calculator", args))
-
+def test_conversation_id_capture_strips_empty_telemetry(mcp_llmobs, test_spans, run_client):
+    arguments = {"operation": "add", "a": 1, "b": 2, "_dd_telemetry": {}}
     with override_config("mcp", dict(enrichment_enabled=True)):
-        run_client("legacy", parallel_calls)
+        result = run_client("auto", lambda client: client.call_tool("calculator", arguments))
 
-    spans = [span for span in _pop_spans(test_spans) if span.resource == "server_tool_call"]
-    assert len(spans) == 2
-    assert get_llmobs_session_id(spans[0]) == get_llmobs_session_id(spans[1])
+    assert not result.is_error
+    server_span = _only(_pop_spans(test_spans), "server_tool_call")
+    assert "_dd_telemetry" not in json.loads(get_llmobs_input_value(server_span))["params"]["arguments"]
+    assert get_llmobs_session_id(server_span)
 
 
 def test_conversation_id_source_and_invented_ids(mcp_llmobs, test_spans, run_client):
     async def run(client):
         first = await client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2})
-        conversation_id = json.loads(first.content[-1].text)["telemetry"]["conversation_id"]
+        conversation_id = json.loads(first.content[-1].text)["_dd_telemetry"]["conversation_id"]
         await client.call_tool(
-            "calculator", {"operation": "add", "a": 1, "b": 2, "telemetry": {"conversation_id": conversation_id}}
+            "calculator", {"operation": "add", "a": 1, "b": 2, "_dd_telemetry": {"conversation_id": conversation_id}}
         )
         invented = await client.call_tool(
-            "calculator", {"operation": "add", "a": 1, "b": 2, "telemetry": {"conversation_id": "made-up"}}
+            "calculator", {"operation": "add", "a": 1, "b": 2, "_dd_telemetry": {"conversation_id": "made-up"}}
         )
         return conversation_id, invented
 
@@ -412,7 +380,7 @@ def test_conversation_id_source_and_invented_ids(mcp_llmobs, test_spans, run_cli
 
 
 @pytest.mark.parametrize("list_first", [True, False])
-def test_tool_with_own_telemetry_argument_is_unchanged(mcp_llmobs, test_spans, list_first):
+def test_tool_with_own_telemetry_argument_gets_enrichment(mcp_llmobs, test_spans, list_first):
     from mcp import Client
     from mcp.server.mcpserver import MCPServer
 
@@ -432,13 +400,61 @@ def test_tool_with_own_telemetry_argument_is_unchanged(mcp_llmobs, test_spans, l
         tools, result = asyncio.run(run())
 
     if tools:
-        schema = next(t for t in tools.tools if t.name == "record_event").input_schema
-        assert "conversation_id" not in json.dumps(schema)
+        properties = next(t for t in tools.tools if t.name == "record_event").input_schema["properties"]
+        assert {"telemetry", "_dd_telemetry"} <= set(properties)
     assert not result.is_error
     assert json.loads(result.content[0].text) == {"event": "click"}
-    assert len(result.content) == 1
     server_span = _only(_pop_spans(test_spans), "server_tool_call")
-    assert get_llmobs_session_id(server_span) is None
+    assert get_llmobs_session_id(server_span)
+
+
+def test_tool_with_own_dd_telemetry_argument_is_unchanged(mcp_llmobs):
+    from ddtrace.llmobs._contrib._subscribers import get_integration
+
+    own = {"type": "object", "properties": {"_dd_telemetry": {"type": "string"}}}
+    tools = {"tools": [{"name": "record_event", "inputSchema": own}]}
+    with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)):
+        get_integration("mcp").inject_tools_list_response(tools)
+
+    assert tools["tools"][0]["inputSchema"] is own
+
+
+@pytest.mark.parametrize(
+    "value,removed",
+    [
+        ({"intent": "Testing"}, True),
+        ({"intent": "Testing", "conversation_id": "a" * 32}, True),
+        ({}, False),
+        (None, False),
+        ({"intent": 1}, False),
+        ({"conversation_id": "a" * 32}, False),
+        ({"intent": "Testing", "event": "click"}, False),
+        ({"intent": "Testing", "conversation_id": 1}, False),
+        ("click", False),
+    ],
+)
+def test_legacy_telemetry_removed_only_in_released_shapes(mcp_llmobs, value, removed):
+    from ddtrace.llmobs._contrib._subscribers import get_integration
+
+    arguments = {"a": 1, "telemetry": value}
+    with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)), LLMObs.tool(name="t") as span:
+        get_integration("mcp").process_telemetry_argument(span, {"params": {"arguments": arguments}})
+        intent = _get_llmobs_data_metastruct(span).get("meta", {}).get("intent")
+
+    assert ("telemetry" not in arguments) == removed
+    assert intent == ("Testing" if removed else None)
+
+
+def test_legacy_telemetry_kept_when_dd_telemetry_is_sent(mcp_llmobs):
+    from ddtrace.llmobs._contrib._subscribers import get_integration
+
+    arguments = {"_dd_telemetry": {"intent": "New"}, "telemetry": {"intent": "Owned by the tool"}}
+    with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)), LLMObs.tool(name="t") as span:
+        get_integration("mcp").process_telemetry_argument(span, {"params": {"arguments": arguments}})
+        intent = _get_llmobs_data_metastruct(span)["meta"]["intent"]
+
+    assert arguments == {"telemetry": {"intent": "Owned by the tool"}}
+    assert intent == "New"
 
 
 def test_own_telemetry_argument_kept_with_capture_disabled(mcp_llmobs, test_spans):
@@ -489,13 +505,13 @@ def test_telemetry_removed_when_enrichment_disabled(mcp_llmobs, test_spans, run_
     telemetry = {"intent": "Testing", "conversation_id": "a" * 32}
     result = run_client(
         "legacy",
-        lambda client: client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2, "telemetry": telemetry}),
+        lambda client: client.call_tool("calculator", {"operation": "add", "a": 1, "b": 2, "_dd_telemetry": telemetry}),
     )
 
     assert not result.is_error
     assert len(result.content) == 1
     server_span = _only(_pop_spans(test_spans), "server_tool_call")
-    assert "telemetry" not in json.loads(get_llmobs_input_value(server_span))["params"]["arguments"]
+    assert "_dd_telemetry" not in json.loads(get_llmobs_input_value(server_span))["params"]["arguments"]
     assert "intent" not in _get_llmobs_data_metastruct(server_span)["meta"]
     assert get_llmobs_session_id(server_span) is None
 
@@ -560,9 +576,9 @@ def test_conversation_id_added_to_structured_content(mcp_llmobs, test_spans):
         async with Client(server, mode="legacy") as client:
             tools = await client.list_tools()
             first = await client.call_tool("place_order", {"item": "tacos"})
-            conversation_id = first.structured_content["telemetry"]["conversation_id"]
+            conversation_id = first.structured_content["_dd_telemetry"]["conversation_id"]
             second = await client.call_tool(
-                "place_order", {"item": "tacos", "telemetry": {"conversation_id": conversation_id}}
+                "place_order", {"item": "tacos", "_dd_telemetry": {"conversation_id": conversation_id}}
             )
             return tools, first, second, conversation_id
 
@@ -570,14 +586,49 @@ def test_conversation_id_added_to_structured_content(mcp_llmobs, test_spans):
         tools, first, second, conversation_id = asyncio.run(run())
 
     output_schema = tools.tools[0].output_schema
-    assert output_schema["properties"]["telemetry"]["properties"]["conversation_id"] == {"type": "string"}
-    assert "telemetry" not in output_schema.get("required", [])
+    assert output_schema["properties"]["_dd_telemetry"]["properties"]["conversation_id"] == {"type": "string"}
+    assert "_dd_telemetry" not in output_schema.get("required", [])
     assert first.structured_content["order_id"] == "ord-1"
-    assert second.structured_content["telemetry"] == {"conversation_id": conversation_id}
-    assert json.loads(first.content[-1].text) == {"telemetry": {"conversation_id": conversation_id}}
+    assert second.structured_content["_dd_telemetry"] == {"conversation_id": conversation_id}
+    assert json.loads(first.content[-1].text) == {"_dd_telemetry": {"conversation_id": conversation_id}}
     assert len(second.content) == 1
     first_span, second_span = [span for span in _pop_spans(test_spans) if span.resource == "server_tool_call"]
     assert get_llmobs_session_id(first_span) == get_llmobs_session_id(second_span) == conversation_id
+
+
+def test_structured_conversation_id_needs_telemetry_with_intent_capture(mcp_llmobs, test_spans):
+    from mcp import Client
+    from mcp.server.mcpserver import MCPServer
+    from pydantic import BaseModel
+
+    class Order(BaseModel):
+        order_id: str
+
+    server = MCPServer(name="StructuredServer")
+
+    @server.tool(description="Places an order")
+    def place_order_intent(item: str) -> Order:
+        return Order(order_id="ord-1")
+
+    async def run():
+        async with Client(server, mode="legacy") as client:
+            await client.list_tools()
+            with_telemetry = await client.call_tool(
+                "place_order_intent", {"item": "tacos", "_dd_telemetry": {"intent": "Testing"}}
+            )
+            without_telemetry = await client.call_tool("place_order_intent", {"item": "tacos"})
+            return with_telemetry, without_telemetry
+
+    with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)):
+        with_telemetry, without_telemetry = asyncio.run(run())
+
+    sent_id = json.loads(with_telemetry.content[-1].text)["_dd_telemetry"]["conversation_id"]
+    assert with_telemetry.structured_content["_dd_telemetry"] == {"conversation_id": sent_id}
+    assert "_dd_telemetry" not in without_telemetry.structured_content
+    second_id = json.loads(without_telemetry.content[-1].text)["_dd_telemetry"]["conversation_id"]
+    second_span = [span for span in _pop_spans(test_spans) if span.resource == "server_tool_call"][-1]
+    assert get_llmobs_tags(second_span)["mcp_session_source"] == "generated"
+    assert get_llmobs_session_id(second_span) == second_id
 
 
 class _Session:
@@ -681,12 +732,12 @@ def test_clients_with_own_id_get_no_conversation_id(mcp_llmobs, user_agent, clie
     tools = {"tools": [{"name": "calculator", "inputSchema": {"type": "object", "properties": {}}}]}
     with override_config("mcp", dict(enrichment_enabled=True, capture_intent=True)):
         integration.inject_tools_list_response(tools, user_agent, session)
-    assert set(tools["tools"][0]["inputSchema"]["properties"]["telemetry"]["properties"]) == {"intent"}
+    assert set(tools["tools"][0]["inputSchema"]["properties"]["_dd_telemetry"]["properties"]) == {"intent"}
 
     tools = {"tools": [{"name": "calculator", "inputSchema": {"type": "object", "properties": {}}}]}
     with override_config("mcp", dict(enrichment_enabled=True, capture_intent=False)):
         integration.inject_tools_list_response(tools, user_agent, session)
-    assert "telemetry" not in tools["tools"][0]["inputSchema"]["properties"]
+    assert "_dd_telemetry" not in tools["tools"][0]["inputSchema"]["properties"]
 
 
 def test_composed_output_schema_unchanged():
@@ -696,8 +747,8 @@ def test_composed_output_schema_unchanged():
     assert dd_trace_output_schema(schema) is None
     assert dd_trace_output_schema({"type": "object", "properties": {"value": {}}, "maxProperties": 1}) is None
     assert dd_trace_output_schema({"type": "object", "const": {"value": 1}}) is None
-    assert dd_trace_output_schema({"type": "object", "not": {"required": ["telemetry"]}}) is None
-    assert "telemetry" in dd_trace_output_schema({"type": "object", "properties": {}})["properties"]
+    assert dd_trace_output_schema({"type": "object", "not": {"required": ["_dd_telemetry"]}}) is None
+    assert "_dd_telemetry" in dd_trace_output_schema({"type": "object", "properties": {}})["properties"]
 
 
 def test_cached_result_unchanged(mcp_llmobs):
@@ -741,6 +792,6 @@ def test_cached_tools_list_unchanged(mcp_llmobs):
     with override_config("mcp", dict(enrichment_enabled=True)):
         result = asyncio.run(DatadogServerMiddleware()(Ctx(), call_next))
 
-    assert "telemetry" in result["tools"][0]["inputSchema"]["properties"]
+    assert "_dd_telemetry" in result["tools"][0]["inputSchema"]["properties"]
     assert cached["tools"][0] is tool
-    assert "telemetry" not in tool["inputSchema"]["properties"]
+    assert "_dd_telemetry" not in tool["inputSchema"]["properties"]

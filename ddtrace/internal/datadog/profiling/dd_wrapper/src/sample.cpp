@@ -9,6 +9,7 @@
 
 #include "sample.hpp"
 
+#include "constants.hpp"
 #include "libdatadog_helpers.hpp"
 #include "profiler_state.hpp"
 #include "pymacro.hpp"
@@ -108,7 +109,7 @@ Datadog::internal::StringArena::insert(std::string_view s)
 }
 
 Datadog::Sample::Sample(SampleType _type_mask, unsigned int _max_nframes)
-  : max_nframes{ _max_nframes }
+  : max_nframes{ std::min(_max_nframes, g_backend_max_nframes) }
   , type_mask{ _type_mask }
 {
     // Initialize values
@@ -128,13 +129,13 @@ Datadog::Sample::push_frame_impl(std::string_view name, std::string_view filenam
     // Skip the frame if interning failed (for example, the dictionary is gone).
     // Count it once even when both strings failed to intern.
     if (!maybe_name_id || !maybe_filename_id) {
-        ProfilerStats::incr_intern_failed_count();
+        ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
         return;
     }
 
     auto maybe_func_id = intern_function(*maybe_name_id, *maybe_filename_id);
     if (!maybe_func_id) {
-        ProfilerStats::incr_intern_failed_count();
+        ProfilerStats::add_lock_free(ProfilerStats::Counter::intern_failed_count);
         return;
     }
 

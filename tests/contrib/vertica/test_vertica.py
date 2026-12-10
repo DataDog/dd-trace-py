@@ -8,7 +8,6 @@ from ddtrace import config
 from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.vertica.patch import _dispatch_query_event
 from ddtrace.contrib.internal.vertica.patch import _find_routine_config
 from ddtrace.contrib.internal.vertica.patch import _install
@@ -18,6 +17,7 @@ from ddtrace.contrib.internal.vertica.patch import unpatch
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.compat import is_wrapted
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.schema.default import DEFAULT_SPAN_SERVICE_NAME
 from ddtrace.internal.settings._config import _deepmerge
 from ddtrace.internal.settings.integration import IntegrationConfig
@@ -68,7 +68,7 @@ class TestVerticaPatching(TracerTestCase):
                 with pytest.raises(BlockingException):
                     _dispatch_query_event(method, args, {})
 
-            dispatch_event.assert_called_once_with(DbQueryEvent(query=args[0], span_name_prefix="vertica"))
+            dispatch_event.assert_called_once_with(DbQueryEvent(query=args[0], db_system="vertica"))
 
     def test_non_string_query_does_not_dispatch_event(self):
         with mock.patch.object(core, "dispatch_event") as dispatch_event:

@@ -10,7 +10,6 @@ from ddtrace import config
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib import trace_utils
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.psycopg.cursor import psycopg2_python_encoding
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import set_service_and_source
@@ -19,6 +18,7 @@ from ddtrace.ext import SpanTypes
 from ddtrace.ext import db
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.trace import tracer
 
@@ -108,7 +108,7 @@ class AIOTracedCursor(wrapt.ObjectProxy):
         # with different libs.
         if isinstance(query, (str, bytes, bytearray, memoryview)):
             core.dispatch_event(
-                DbQueryEvent(query=query, span_name_prefix="postgres", get_encoding=self._dbapi_query_encoding)
+                DbQueryEvent(query=query, db_system="postgresql", get_encoding=self._dbapi_query_encoding)
             )
         result = await self._trace_method(
             self.__wrapped__.executemany, query, {"sql.executemany": "true"}, query, *args, **kwargs
@@ -118,7 +118,7 @@ class AIOTracedCursor(wrapt.ObjectProxy):
     async def execute(self, query, *args, **kwargs):
         if isinstance(query, (str, bytes, bytearray, memoryview)):
             core.dispatch_event(
-                DbQueryEvent(query=query, span_name_prefix="postgres", get_encoding=self._dbapi_query_encoding)
+                DbQueryEvent(query=query, db_system="postgresql", get_encoding=self._dbapi_query_encoding)
             )
         result = await self._trace_method(self.__wrapped__.execute, query, {}, query, *args, **kwargs)
         return result
