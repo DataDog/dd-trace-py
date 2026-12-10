@@ -378,29 +378,30 @@ impl SharedRuntimePy {
         Ok(())
     }
 
-    fn shutdown(&self, timeout_ms: Option<u64>) -> PyResult<()> {
+    fn shutdown(&self, py: Python<'_>, timeout_ms: Option<u64>) -> PyResult<()> {
         let timeout = timeout_ms.map(Duration::from_millis);
-        self.inner
-            .current()
-            .shutdown(timeout)
+        let inner = self.inner.current();
+        crate::shutdown::detach_for_shutdown(py, move || inner.shutdown(timeout))
             .map_err(shared_runtime_error_to_pyerr)
     }
 
     /// Shutdown the runtime in a new thread.
     /// This is can be used when thread local storage have been destroyed.
-    fn shutdown_in_thread(&self, timeout_ms: Option<u64>) -> PyResult<()> {
+    fn shutdown_in_thread(&self, py: Python<'_>, timeout_ms: Option<u64>) -> PyResult<()> {
         let timeout = timeout_ms.map(Duration::from_millis);
         let inner = self.inner.current();
-        thread::Builder::new()
-            .spawn(move || inner.shutdown(timeout))
-            .map_err(|_| {
-                pyo3::exceptions::PyRuntimeError::new_err("Failed to start shutdown thread")
-            })?
-            .join()
-            .map_err(|_| {
-                pyo3::exceptions::PyRuntimeError::new_err("Failed to join shutdown thread")
-            })?
-            .map_err(shared_runtime_error_to_pyerr)
+        crate::shutdown::detach_for_shutdown(py, move || {
+            thread::Builder::new()
+                .spawn(move || inner.shutdown(timeout))
+                .map(|thread| thread.join())
+        })
+        .map_err(|_| {
+            pyo3::exceptions::PyRuntimeError::new_err("Failed to start shutdown thread")
+        })?
+        .map_err(|_| {
+            pyo3::exceptions::PyRuntimeError::new_err("Failed to join shutdown thread")
+        })?
+        .map_err(shared_runtime_error_to_pyerr)
     }
 
     fn debug(&self) -> String {

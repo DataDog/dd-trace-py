@@ -382,11 +382,12 @@ impl TraceExporterPy {
         Ok(())
     }
 
-    fn shutdown(&mut self, timeout_ns: u64) -> PyResult<()> {
+    fn shutdown(&mut self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
         if let Some(exporter) = self.inner.take() {
-            exporter
-                .shutdown(Some(Duration::from_nanos(timeout_ns)))
-                .map_err(TraceExporterErrorPy::from)?;
+            crate::shutdown::detach_for_shutdown(py, move || {
+                exporter.shutdown(Some(Duration::from_nanos(timeout_ns)))
+            })
+            .map_err(TraceExporterErrorPy::from)?;
         }
         Ok(())
     }
