@@ -86,6 +86,8 @@ Stop conditions:
 4. A new exception in `layers.json` without an architectural justification for human review
    (LA-7).
 5. Tracing code importing contrib (LA-1). The detector does not report this edge.
+6. Product code importing another product's underscore modules, reading its private state, or
+   changing its internals for its own use (LA-9). Test setup and reset are exempt.
 
 ## 3. Run the tools
 
