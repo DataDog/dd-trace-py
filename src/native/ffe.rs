@@ -149,6 +149,37 @@ pub mod ffe {
             })
         }
 
+        #[staticmethod]
+        fn from_protobuf(config_bytes: Vec<u8>) -> PyResult<FfeConfiguration> {
+            let flags = UniversalFlagConfig::from_protobuf(&config_bytes)
+                .map_err(|_| PyValueError::new_err("invalid protobuf rules response"))?;
+            Ok(FfeConfiguration {
+                inner: Configuration::from_server_response(flags),
+            })
+        }
+
+        #[getter]
+        fn observe_full_evaluation_data(&self) -> bool {
+            self.inner.observe_full_evaluation_data()
+        }
+
+        #[getter]
+        fn semantic_configuration(&self) -> PyResult<String> {
+            let response = self
+                .inner
+                .get_flags_configuration()
+                .ok_or_else(|| PyValueError::new_err("missing rules configuration"))?;
+            let mut value: serde_json::Value = serde_json::from_slice(&response)
+                .map_err(|_| PyValueError::new_err("invalid rules configuration"))?;
+            // Build timestamps do not change evaluation semantics or exposure identity.
+            if let Some(object) = value.as_object_mut() {
+                object.remove("createdAt");
+            }
+            value.sort_all_objects();
+            serde_json::to_string(&value)
+                .map_err(|_| PyValueError::new_err("invalid rules configuration"))
+        }
+
         fn resolve_value<'py>(
             &self,
             flag_key: &str,
