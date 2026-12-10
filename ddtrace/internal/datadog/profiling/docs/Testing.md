@@ -48,11 +48,12 @@ The `run-tests` skill (`.agents/skills/run-tests/`) explains environment selecti
 
 | Suite | Covers | Python |
 |-------|--------|--------|
-| `profile` | All of `tests/profiling/` except memalloc and `collector/stack/` and `collector/lock/`. Includes subprocess, fork, gunicorn, and uWSGI tests. | 3.9 to 3.15 |
-| `profile` gevent variant | The same tests with `DD_PROFILE_TEST_GEVENT=1`, which enables `test_gevent.py` and gevent workers in `test_gunicorn.py` and `test_uwsgi.py`. Pick a hash whose packages include `gevent`. | 3.9 to 3.15 |
+| `profile` | All of `tests/profiling/` except memalloc, `collector/stack/`, `collector/lock/` and `wsgi/`. Includes subprocess and fork tests. | 3.9 to 3.15 |
+| `profile` gevent variant | The same tests with `DD_PROFILE_TEST_GEVENT=1`, which enables `test_gevent.py`. Pick a hash whose packages include `gevent`. | 3.9 to 3.15 |
 | `profile-stack` | Stack sampler tests in `collector/stack/`, including asyncio and uvloop. Has default, gevent (`DD_PROFILE_TEST_GEVENT=1`) and uvloop (`USE_UVLOOP=1`) variants. | 3.9 to 3.15 |
 | `profile-lock` | Lock collector tests in `collector/lock/`. Has the same three variants as `profile-stack`. | 3.9 to 3.15 |
-| `profile-uwsgi` | `test_uwsgi.py` with `uwsgi<2.0.30`. | 3.9 to 3.13 |
+| `profile-wsgi` | gunicorn and uWSGI tests in `wsgi/`. The gevent variant (`DD_PROFILE_TEST_GEVENT=1`) adds gevent workers. | 3.9 to 3.15 |
+| `profile-uwsgi` | `wsgi/test_uwsgi.py` with `uwsgi<2.0.30`. | 3.9 to 3.13 |
 | `profile-memalloc` | `collector/test_memalloc.py` and `test_memalloc_fork.py`, run once per `PYTHONMALLOC` mode (`malloc`, `pymalloc`, `malloc_debug`, `pymalloc_debug`). | 3.9 to 3.15 |
 
 Many tests use `@pytest.mark.subprocess` and run in a fresh interpreter.
@@ -187,7 +188,7 @@ CI jobs
 
 | Check | CI job | Runs on | Blocks merge |
 |-------|--------|---------|--------------|
-| Python suites | GitLab `profiling/profile`, `profiling/profile-stack`, `profiling/profile-lock`, `profiling/profile-uwsgi`, `profiling/profile-memalloc`, `core/crashtracker` | Matching path changes, `main` | Yes |
+| Python suites | GitLab `profiling/profile`, `profiling/profile-stack`, `profiling/profile-lock`, `profiling/profile-wsgi`, `profiling/profile-uwsgi`, `profiling/profile-memalloc`, `core/crashtracker` | Matching path changes, `main` | Yes |
 | Native unit tests, sanitizers, Valgrind | GitLab `profiling_native` | Native path changes, `main`, schedules | Yes |
 | clang-tidy | GitLab `clang-tidy profiling` | Every pipeline | Yes |
 | Rust | GitLab `rust ci` | Every pipeline | Yes |

@@ -2,7 +2,7 @@
 
 These tests use a fake ``uwsgi`` module so they can exercise check_uwsgi()'s
 decision logic directly, without spawning a real uwsgi process. End-to-end
-coverage against a real uwsgi binary lives in tests/profiling/test_uwsgi.py.
+coverage against a real uwsgi binary lives in tests/profiling/wsgi/test_uwsgi.py.
 """
 
 import os

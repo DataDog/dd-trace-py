@@ -10,7 +10,7 @@ suites:
   profile:
     env:
       DD_TRACE_AGENT_URL: ''
-    venvs_per_job: 2
+    venvs_per_job: 3
     paths:
       - '@bootstrap'
       - '@profiling'
@@ -24,6 +24,7 @@ suites:
         pytest -v --capture=no
         --ignore='tests/profiling/collector/test_memalloc.py' --ignore='tests/profiling/test_memalloc_fork.py'
         --ignore='tests/profiling/collector/stack' --ignore='tests/profiling/collector/lock'
+        --ignore='tests/profiling/wsgi'
         {cmdargs} tests/profiling
       env:
         CPUCOUNT: '12'
@@ -31,18 +32,15 @@ suites:
         DD_PROFILING_ENABLE_ASSERTS: '1'
         DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY: '1'
         PYTHONWARNINGS: ignore::UserWarning:gevent.events
-        # uWSGI leaves native objects in uv's shared source cache across Python builds,
-        # which breaks any job that builds more than one environment.
-        UV_NO_CACHE: '1'
         _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
       variants:
         - name: profile
           python: ['3.9', '3.10']
-          dependencies: [gunicorn, jsonschema, zstandard, pytest-benchmark, 'py-cpuinfo~=8.0.0', 'pytest-asyncio==0.21.1', pytest-randomly, numpy, uwsgi, 'protobuf==3.19.0']
+          dependencies: [jsonschema, zstandard, pytest-randomly, 'protobuf==3.19.0']
         - name: profile
-          dependencies: [gunicorn, jsonschema, zstandard, pytest-benchmark, 'py-cpuinfo~=8.0.0', 'pytest-asyncio==0.21.1', pytest-randomly, numpy, uwsgi, protobuf]
+          dependencies: [jsonschema, zstandard, pytest-randomly, protobuf]
         - name: profile
-          dependencies: [gunicorn, jsonschema, zstandard, pytest-benchmark, 'py-cpuinfo~=8.0.0', 'pytest-asyncio==0.21.1', pytest-randomly, numpy, uwsgi, 'gunicorn[gevent]', gevent, protobuf]
+          dependencies: [jsonschema, zstandard, pytest-randomly, gevent, protobuf]
           env:
             DD_PROFILE_TEST_GEVENT: '1'
         # TODO(py-315): protobuf 4.22.0 has no cp315 wheels and its sdist does not
@@ -52,7 +50,7 @@ suites:
         # supports it.
         - name: profile
           python: ['3.11', '3.12', '3.13']
-          dependencies: [gunicorn, jsonschema, zstandard, pytest-benchmark, 'py-cpuinfo~=8.0.0', 'pytest-asyncio==0.21.1', pytest-randomly, numpy, uwsgi, 'protobuf==4.22.0']
+          dependencies: [jsonschema, zstandard, pytest-randomly, 'protobuf==4.22.0']
   profile-stack:
     venvs_per_job: 2
     env:
@@ -119,6 +117,38 @@ suites:
           dependencies: [zstandard, pytest-asyncio, pytest-randomly, uvloop, protobuf]
           env:
             USE_UVLOOP: '1'
+  profile-wsgi:
+    venvs_per_job: 4
+    env:
+      DD_TRACE_AGENT_URL: ''
+    paths:
+      - '@bootstrap'
+      - '@profiling'
+      - '@vendor'
+      - tests/profiling/suitespec.yml
+      - tests/profiling/*
+    pattern: profile-wsgi
+    retry: 2
+    matrix:
+      command: >-
+        pytest -v --capture=no {cmdargs} tests/profiling/wsgi
+      env:
+        CPUCOUNT: '12'
+        DD_CIVISIBILITY_ITR_ENABLED: 'false'
+        DD_PROFILING_ENABLE_ASSERTS: '1'
+        DD_PROFILING_MEMALLOC_ASSERT_ON_REENTRY: '1'
+        PYTHONWARNINGS: ignore::UserWarning:gevent.events
+        # uWSGI leaves native objects in uv's shared source cache across Python builds,
+        # which breaks any job that builds more than one environment.
+        UV_NO_CACHE: '1'
+        _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
+      variants:
+        - name: profile-wsgi
+          dependencies: [gunicorn, uwsgi, zstandard, pytest-randomly, typing_extensions, protobuf]
+        - name: profile-wsgi
+          dependencies: [gunicorn, 'gunicorn[gevent]', gevent, uwsgi, zstandard, pytest-randomly, typing_extensions, protobuf]
+          env:
+            DD_PROFILE_TEST_GEVENT: '1'
   profile-uwsgi:
     # TODO(py-315): uwsgi 2.0.29 does not build on 3.15 (PyThreadState has no
     # c_recursion_remaining member). Re-add 3.15 once uwsgi supports it or the
@@ -136,7 +166,7 @@ suites:
     retry: 2
     matrix:
       command: >-
-        pytest -v --capture=no {cmdargs} tests/profiling/test_uwsgi.py
+        pytest -v --capture=no {cmdargs} tests/profiling/wsgi/test_uwsgi.py
       env:
         CPUCOUNT: '12'
         DD_CIVISIBILITY_ITR_ENABLED: 'false'

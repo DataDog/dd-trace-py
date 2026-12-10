@@ -41,7 +41,7 @@ RunGunicornFunc: TypeAlias = Callable[..., subprocess.Popen[bytes]]
 _WORKER_TMP_DIR = "/dev/shm" if os.path.isdir("/dev/shm") else "/tmp"
 
 
-def _run_gunicorn(*args: str, app: str = "tests.profiling.gunicorn-app:app") -> subprocess.Popen[bytes]:
+def _run_gunicorn(*args: str, app: str = "tests.profiling.wsgi.gunicorn-app:app") -> subprocess.Popen[bytes]:
     cmd = (
         [
             "ddtrace-run",
@@ -300,7 +300,7 @@ def test_gunicorn_profile_export_count_two_workers(
     monkeypatch.setenv("_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED", "0")
 
     args: tuple[str, ...] = ("-k", "gevent") if TESTING_GEVENT else ()
-    proc = gunicorn("-w", "2", *args, app="tests.profiling.gunicorn_count_app:app")
+    proc = gunicorn("-w", "2", *args, app="tests.profiling.wsgi.gunicorn_count_app:app")
     time.sleep(5)
 
     if proc.poll() is not None:
@@ -363,7 +363,7 @@ def test_gunicorn_profile_export_count_two_workers_flush_false(
             "-w",
             "2",
             *args,
-            "tests.profiling.gunicorn_count_app:app",
+            "tests.profiling.wsgi.gunicorn_count_app:app",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
