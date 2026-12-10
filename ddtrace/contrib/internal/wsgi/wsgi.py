@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import sys
+from types import GeneratorType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
@@ -94,9 +95,14 @@ class _WSGIResponseIterable:
         _set(self, "_closed", False)
         # PEP 3333 requires calling close() on the iterable the application returned,
         # which differs from the iterator when its __iter__ returns a new object.
-        # That iterator (usually a generator) is still closed so it exits promptly.
+        # A generator iterator is also closed so it exits promptly; closing it twice is a
+        # no-op. Other iterators are left to the iterable, whose close() may already close them.
         _set(self, "_close", getattr(wrapped, "close", None))
-        _set(self, "_iterator_close", getattr(iterator, "close", None) if iterator is not wrapped else None)
+        _set(
+            self,
+            "_iterator_close",
+            iterator.close if iterator is not wrapped and isinstance(iterator, GeneratorType) else None,
+        )
 
     def __iter__(self) -> _WSGIResponseIterable:
         return self

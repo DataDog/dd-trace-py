@@ -968,31 +968,63 @@ def test_wsgi_response_iterable_closes_returned_iterable(wrapped_is_iterator: bo
 def test_wsgi_response_iterable_closes_returned_iterable_when_iterator_close_fails() -> None:
     close_calls: list[str] = []
 
-    class FailingIterator:
-        def __iter__(self) -> "FailingIterator":
-            return self
-
-        def __next__(self) -> bytes:
-            raise StopIteration
-
-        def close(self) -> None:
-            raise RuntimeError("iterator close failure")
-
     class Response:
-        def __iter__(self) -> FailingIterator:
-            return FailingIterator()
+        def __iter__(self) -> Iterator[bytes]:
+            try:
+                yield b"one"
+            finally:
+                raise RuntimeError("iterator close failure")
 
         def close(self) -> None:
             close_calls.append("response")
 
     completions: list[ExcInfoType] = []
     iterable = _WSGIResponseIterable(Response(), completions.append)
+    assert next(iterable) == b"one"
     with pytest.raises(RuntimeError, match="iterator close failure"):
         iterable.close()
 
     assert close_calls == ["response"]
     assert len(completions) == 1
     assert completions[0][0] is RuntimeError
+
+
+def test_wsgi_response_iterable_closes_delegated_iterator_once() -> None:
+    class Iterator_:
+        def __init__(self) -> None:
+            self.closes = 0
+            self.items = iter([b"one"])
+
+        def __iter__(self) -> "Iterator_":
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self.items)
+
+        def close(self) -> None:
+            self.closes += 1
+            if self.closes > 1:
+                raise RuntimeError("iterator closed twice")
+
+    class Response:
+        def __init__(self) -> None:
+            self.iterator = Iterator_()
+
+        def __iter__(self) -> Iterator_:
+            return self.iterator
+
+        def close(self) -> None:
+            # Closing the response closes its iterator, as many WSGI responses do.
+            self.iterator.close()
+
+    response = Response()
+    completions: list[ExcInfoType] = []
+    iterable = _WSGIResponseIterable(response, completions.append)
+    assert list(iterable) == [b"one"]
+    iterable.close()
+
+    assert response.iterator.closes == 1
+    assert completions == [(None, None, None)]
 
 
 def test_wsgi_response_iterable_reports_error_once() -> None:
