@@ -142,7 +142,7 @@ def test_result_content_shapes(content):
 @patch(EXECUTE_REQUEST)
 def test_response_payload_and_meta_struct(mock_execute_request, test_spans):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    kwargs = {"messages": USER, "mcp_servers": [CONNECTOR]}
+    kwargs = {"messages": USER, "mcp_servers": [dict(CONNECTOR)]}
 
     _anthropic_messages_create_after(new_ai_guard_client(), kwargs, {"role": "assistant", "content": CONTENT})
 
@@ -159,7 +159,7 @@ def test_response_payload_and_meta_struct(mock_execute_request, test_spans):
 def test_history_payload(mock_execute_request):
     """A later request evaluates the connector call and result of an earlier turn with their server."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    kwargs = {"messages": HISTORY, "mcp_servers": [CONNECTOR]}
+    kwargs = {"messages": HISTORY, "mcp_servers": [dict(CONNECTOR)]}
 
     _anthropic_messages_create_before(new_ai_guard_client(), kwargs)
 
@@ -195,7 +195,7 @@ def test_names_on_one_origin_are_separate_entries(mock_execute_request):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     alias = {"type": "url", "name": "wiki", "url": "https://mcp.deepwiki.com/sse"}
     alias_call = dict(CALL, id="mcptoolu_2", name="read_wiki", server_name="wiki")
-    kwargs = {"messages": USER, "mcp_servers": [CONNECTOR, alias]}
+    kwargs = {"messages": USER, "mcp_servers": [dict(CONNECTOR), alias]}
 
     _anthropic_messages_create_after(
         new_ai_guard_client(), kwargs, {"role": "assistant", "content": [CALL, alias_call]}
@@ -220,7 +220,7 @@ def test_names_on_one_origin_are_separate_entries(mock_execute_request):
 @patch(EXECUTE_REQUEST)
 def test_declared_servers_without_calls_are_not_sent(mock_execute_request):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    kwargs = {"messages": USER, "mcp_servers": [CONNECTOR]}
+    kwargs = {"messages": USER, "mcp_servers": [dict(CONNECTOR)]}
     client = new_ai_guard_client()
 
     _anthropic_messages_create_before(client, kwargs)
@@ -236,7 +236,7 @@ def test_mcp_disabled_keeps_the_call_and_result(mock_execute_request):
     with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
         _anthropic_messages_create_after(
             new_ai_guard_client(),
-            {"messages": USER, "mcp_servers": [CONNECTOR]},
+            {"messages": USER, "mcp_servers": [dict(CONNECTOR)]},
             {"role": "assistant", "content": CONTENT},
         )
 
@@ -248,7 +248,7 @@ def test_mcp_disabled_keeps_the_call_and_result(mock_execute_request):
 @patch(EXECUTE_REQUEST)
 def test_iterable_mcp_servers_param(mock_execute_request):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
-    kwargs = {"messages": HISTORY, "mcp_servers": (server for server in [CONNECTOR])}
+    kwargs = {"messages": HISTORY, "mcp_servers": (dict(server) for server in [CONNECTOR])}
 
     _anthropic_messages_create_before(new_ai_guard_client(), kwargs)
 
@@ -261,7 +261,7 @@ def test_iterable_mcp_servers_param(mock_execute_request):
 def test_mcp_servers_param_overridden_by_extra_body_is_not_read(mock_execute_request):
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     unsent = iter([{"type": "url", "name": "deepwiki", "url": "https://other.example/mcp"}])
-    kwargs = {"messages": HISTORY, "mcp_servers": unsent, "extra_body": {"mcp_servers": [CONNECTOR]}}
+    kwargs = {"messages": HISTORY, "mcp_servers": unsent, "extra_body": {"mcp_servers": [dict(CONNECTOR)]}}
 
     _anthropic_messages_create_before(new_ai_guard_client(), kwargs)
 
@@ -364,11 +364,6 @@ async def test_sdk_async_buffered_stream(mock_execute_request, anthropic_sdk_buf
     _assert_connector_evaluations(mock_execute_request)
 
 
-def _stream_params(history):
-    # A fresh server copy, so an in-place change to the sent entry cannot also change CONNECTOR.
-    return dict(CREATE, messages=HISTORY if history else USER, mcp_servers=[dict(CONNECTOR)])
-
-
 @needs_connector
 @patch(EXECUTE_REQUEST)
 @pytest.mark.parametrize("history", [False, True], ids=["first_turn", "history"])
@@ -378,7 +373,7 @@ def test_sdk_stream_helper(mock_execute_request, anthropic_sdk_buffered, history
     transport = MessagesTransport([BODY])
 
     client = sync_client(anthropic_sdk_buffered, transport)
-    with client.beta.messages.stream(**_stream_params(history)) as stream:
+    with client.beta.messages.stream(**dict(CREATE, messages=HISTORY if history else USER)) as stream:
         final = stream.get_final_message()
 
     _assert_connector_evaluations(mock_execute_request, history=history)
@@ -395,7 +390,7 @@ async def test_sdk_async_stream_helper(mock_execute_request, anthropic_sdk_buffe
     transport = MessagesTransport([BODY])
 
     client = async_client(anthropic_sdk_buffered, transport)
-    async with client.beta.messages.stream(**_stream_params(history)) as stream:
+    async with client.beta.messages.stream(**dict(CREATE, messages=HISTORY if history else USER)) as stream:
         final = await stream.get_final_message()
 
     _assert_connector_evaluations(mock_execute_request, history=history)
