@@ -177,7 +177,7 @@ suites:
       python: ['3.9', '3.10', '3.11', '3.12', '3.13']
       variants:
         - name: profile-uwsgi
-          dependencies: [gunicorn, jsonschema, zstandard, pytest-benchmark, 'py-cpuinfo~=8.0.0', 'pytest-asyncio==0.21.1', pytest-randomly, numpy, 'uwsgi<2.0.30', protobuf]
+          dependencies: ['uwsgi<2.0.30', zstandard, pytest-randomly, protobuf]
   profile-memalloc:
     venvs_per_job: 3
     env:
