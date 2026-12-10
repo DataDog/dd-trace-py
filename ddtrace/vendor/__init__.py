@@ -86,9 +86,11 @@ Notes:
   - Only HTTP/gRPC metrics and logs exporters are vendored; SDK and proto-common
     encoders remain external dependencies.
   - HTTP uses ddtrace's HTTPClient with stdlib SSL for custom certificates. gRPC
-    uses a scoped grpclib channel and event loop per batch for fork-safe cleanup.
-  - Custom-certificate HTTP requests reject redirects. gRPC uses calling-thread
-    DNS resolution, subject to OS resolver timeouts, and creates no helper workers.
+    uses grpclib with synchronous, fork-safe lifecycle handling.
+  - Custom-certificate HTTP requests reject redirects. gRPC bounds outstanding DNS
+    workers and resets capacity after fork; OS DNS calls cannot be cancelled or joined.
+  - DNS workers intentionally bypass ddtrace's join-before-fork thread lifecycle so
+    a stalled resolver cannot block fork; queued resolution work is never created.
   - Direct synchronous gRPC export inside an active asyncio loop returns failure;
     use the SDK's batch log processor or periodic metric reader in async apps.
   - Transport changes live in HTTP _common and grpc/exporter.py. Upstream owns

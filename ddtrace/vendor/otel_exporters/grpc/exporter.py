@@ -23,11 +23,14 @@ logic to handle transient collector outages.
 from __future__ import annotations
 
 import random
+from ddtrace.internal._unpatched import _threading as threading
 from abc import ABC, abstractmethod
 from collections.abc import Sequence  # noqa: F401
 from logging import getLogger
 from os import environ
+from os import getpid
 from time import time
+from time import monotonic
 from typing import (  # noqa: F401
     Any,
     Callable,
@@ -66,6 +69,8 @@ from grpclib.exceptions import GRPCError
 from grpclib.exceptions import StreamTerminatedError
 
 from ddtrace.internal import forksafe
+from ddtrace.internal.threads import Thread
+from ddtrace.internal.threads import original_Event
 
 from opentelemetry.exporter.otlp.proto.common._internal import (
     _get_resource_data,
@@ -159,6 +164,7 @@ class _GRPCClient:
         credentials: ChannelCredentials | None = None,
         compression: Compression | None = Compression.NoCompression,
         options: Any = None,
+        is_shutdown: Callable[[], bool] | None = None,
     ) -> None:
         if compression not in (None, Compression.NoCompression):
             raise NotImplementedError("grpclib does not implement gRPC compression")
@@ -177,7 +183,35 @@ class _GRPCClient:
         service = next(iter(response_type.DESCRIPTOR.file.services_by_name.values()))
         self._route = f"/{service.full_name}/Export"
         self._closed = False
+        self._is_shutdown = is_shutdown
         self._lock = forksafe.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._pid = getpid()
+
+    def _reset(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
+        self._connect = self._loop.create_connection
+        self._loop.create_connection = self._create_connection  # type: ignore[method-assign]
+        self._channel: _Channel | None = None
+        self._transport: asyncio.Transport | None = None
+        self._pid = getpid()
+
+    async def _create_channel(self) -> _Channel:
+        return _Channel(self._host, self._port, ssl=self._ssl, loop=self._loop)
+
+    async def _create_connection(self, *args: Any, **kwargs: Any) -> Any:
+        transport, protocol = await self._connect(*args, **kwargs)
+        if self._transport is not None:
+            self._transport.abort()
+        self._transport = transport
+        return transport, protocol
+
+    async def _export_request(self, request: Any, timeout: float | None, metadata: Any) -> Any:
+        if self._channel is None:
+            self._channel = await self._create_channel()
+        method = UnaryUnaryMethod(self._channel, self._route, type(request), self._response_type)
+        return await method(request, timeout=timeout, metadata=metadata)
 
     def export(self, request: Any, timeout: float | None = None, metadata: Any = None) -> Any:
         try:
@@ -192,37 +226,111 @@ class _GRPCClient:
             logger.warning(message)
             raise GRPCError(StatusCode.FAILED_PRECONDITION, message)
         with self._lock:
-            if self._closed:
+            if self._is_closed():
                 raise GRPCError(StatusCode.CANCELLED, "Channel is closed")
-            loop = asyncio.new_event_loop()
-            loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
             try:
-                return loop.run_until_complete(self._export(request, timeout, metadata))
+                if self._loop is None or self._pid != getpid():
+                    self._reset()
+                return self._loop.run_until_complete(self._export_request(request, timeout, metadata))
             except asyncio.TimeoutError as error:
                 raise GRPCError(StatusCode.DEADLINE_EXCEEDED, str(error)) from error
             except (OSError, StreamTerminatedError) as error:
                 raise GRPCError(StatusCode.UNAVAILABLE, str(error)) from error
             finally:
-                loop.close()
+                if self._is_closed():
+                    self._close_transport()
 
-    async def _export(self, request: Any, timeout: float | None, metadata: Any) -> Any:
-        channel = _Channel(self._host, self._port, ssl=self._ssl)
-        try:
-            method = UnaryUnaryMethod(channel, self._route, type(request), self._response_type)
-            return await method(request, timeout=timeout, metadata=metadata)
-        finally:
-            channel.close()
-            await asyncio.sleep(0)
+    def _is_closed(self) -> bool:
+        return self._closed or (self._is_shutdown is not None and self._is_shutdown())
 
     def close(self, timeout: float = 30.0) -> None:
+        if self._closed:
+            return
+        deadline = monotonic() + max(0, timeout)
         self._closed = True
         if self._lock.acquire(timeout=max(0, timeout)):
-            self._lock.release()
+            try:
+                if self._pid != getpid():
+                    self._reset()
+                if self._loop is None:
+                    return
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    self._close_transport()
+                else:
+                    done = original_Event()
+
+                    def close() -> None:
+                        try:
+                            self._close_transport()
+                        finally:
+                            done.set()
+
+                    Thread(target=close, name="ddtrace-otlp-grpc-close").start()
+                    done.wait(timeout=max(0, deadline - monotonic()))
+            finally:
+                self._lock.release()
+
+    def _close_transport(self) -> None:
+        if self._loop is not None and not self._loop.is_closed():
+            if self._channel is not None:
+                self._channel.close()
+            if self._transport is not None:
+                self._transport.abort()
+            self._loop.run_until_complete(asyncio.sleep(0))
+            self._loop.close()
 
 
-async def _getaddrinfo(host: str, port: int, **kwargs: int) -> list[tuple[Any, ...]]:
-    # Match synchronous exporters: OS DNS resolution stays on the calling thread.
-    return cast(list[tuple[Any, ...]], socket.getaddrinfo(host, port, **kwargs))
+# OS DNS calls cannot be cancelled or joined safely before fork. Bound the workers;
+# forksafe locks reset their capacity in the child without waiting for parent DNS.
+_DNS_SLOTS = tuple(forksafe.Lock() for _ in range(4))
+
+
+async def _getaddrinfo(
+    host: str,
+    port: int,
+    **kwargs: int,
+) -> list[tuple[Any, ...]]:
+    slot = next((slot for slot in _DNS_SLOTS if slot.acquire(False)), None)
+    if slot is None:
+        raise GRPCError(StatusCode.UNAVAILABLE, "OTLP DNS resolver capacity exhausted")
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[list[tuple[Any, ...]]] = loop.create_future()
+
+    def resolve() -> None:
+        result: list[tuple[Any, ...]] | None = None
+        error: Exception | None = None
+        try:
+            result = cast(list[tuple[Any, ...]], socket.getaddrinfo(host, port, **kwargs))
+        except Exception as exception:
+            error = exception
+        finally:
+            slot.release()
+        try:
+            loop.call_soon_threadsafe(_complete_resolution, future, result, error)
+        except RuntimeError:
+            pass
+
+    try:
+        threading.Thread(target=resolve, name="ddtrace-otel-dns", daemon=True).start()
+    except BaseException:
+        slot.release()
+        raise
+    return await future
+
+
+def _complete_resolution(
+    future: asyncio.Future[list[tuple[Any, ...]]],
+    result: list[tuple[Any, ...]] | None,
+    error: Exception | None,
+) -> None:
+    if future.done():
+        return
+    if error is not None:
+        future.set_exception(error)
+    else:
+        future.set_result(cast(list[tuple[Any, ...]], result))
 
 
 _RETRYABLE_ERROR_CODES = frozenset(
@@ -474,7 +582,7 @@ class OTLPExporterMixin(
         self._channel = None
         self._client = None
 
-        self._shutdown_in_progress = forksafe.Event()
+        self._shutdown_in_progress = threading.Event()
         self._shutdown = False
 
         if not self._insecure:
@@ -497,6 +605,7 @@ class OTLPExporterMixin(
             credentials=None if self._insecure else self._credentials,
             compression=self._compression,
             options=self._channel_options,
+            is_shutdown=lambda: self._shutdown,
         )
         self._client = self._channel
 
@@ -540,6 +649,25 @@ class OTLPExporterMixin(
                         retry_info.retry_delay.seconds
                         + retry_info.retry_delay.nanos / 1.0e9
                     )
+
+                # For UNAVAILABLE errors, reinitialize the channel to force reconnection
+                if error.status == StatusCode.UNAVAILABLE and retry_num == 0:  # type: ignore
+                    logger.debug(
+                        "Reinitializing gRPC channel for %s exporter due to UNAVAILABLE error",
+                        self._exporting,
+                    )
+                    try:
+                        if self._channel:
+                            self._channel.close()
+                    except Exception as e:
+                        logger.debug(
+                            "Error closing channel for %s exporter to %s: %s",
+                            self._exporting,
+                            self._endpoint,
+                            str(e),
+                        )
+                    # Enable channel reconnection for subsequent calls
+                    self._initialize_client()
 
                 if (
                     error.status not in _RETRYABLE_ERROR_CODES  # type: ignore [reportAttributeAccessIssue]

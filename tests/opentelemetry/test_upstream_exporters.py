@@ -370,6 +370,93 @@ def test_http_incomplete_response_returns_failure(tmp_path, monkeypatch, signal)
     assert received
 
 
+def test_grpc_dns_timeouts_bound_work_and_recover(monkeypatch):
+    from threading import Lock
+    from time import monotonic
+
+    from ddtrace.vendor.otel_exporters.grpc import exporter as transport
+
+    resolve = transport.socket.getaddrinfo
+    release = Event()
+    calls = []
+    lock = Lock()
+
+    def stalled_dns(host, port, **kwargs):
+        with lock:
+            calls.append(host)
+        release.wait(5)
+        return resolve("127.0.0.1", port, **kwargs)
+
+    with receiver("grpc", "logs") as (endpoint, received), export_payload("logs") as payload:
+        endpoint = endpoint.replace("127.0.0.1", "collector.invalid")
+        monkeypatch.setattr(transport.socket, "getaddrinfo", stalled_dns)
+        exporter = exporter_type("logs", "grpc")(endpoint=endpoint, timeout=0.02)
+        started = monotonic()
+        try:
+            for _ in range(12):
+                assert exporter.export(payload).name == "FAILURE"
+                assert monotonic() - started < 2
+            assert 0 < len(calls) < 12
+        finally:
+            release.set()
+            exporter.shutdown()
+        recovered = exporter_type("logs", "grpc")(endpoint=endpoint, timeout=3)
+        try:
+            assert recovered.export(payload).name == "SUCCESS"
+        finally:
+            recovered.shutdown()
+    assert len(received) == 1
+    assert_exported(received[0], "logs")
+
+
+def test_grpc_tls_shutdown_releases_sockets(tmp_path, monkeypatch):
+    import ssl
+
+    import trustme
+
+    ca = trustme.CA()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("127.0.0.1").configure_cert(context)
+    context.set_alpn_protocols(["h2"])
+    ca.cert_pem.write_to_path(tmp_path / "ca.pem")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(tmp_path / "ca.pem"))
+    with receiver("grpc", "logs", tls=context) as (endpoint, received):
+        code = dedent(f"""
+            import gc
+            import os
+            import stat
+            from tests.opentelemetry.test_upstream_exporters import exporter_type, export_payload
+
+            def sockets():
+                count = 0
+                for fd in os.listdir('/dev/fd'):
+                    try:
+                        count += stat.S_ISSOCK(os.fstat(int(fd)).st_mode)
+                    except OSError:
+                        pass
+                return count
+
+            with export_payload("logs") as payload:
+                def send():
+                    exporter = exporter_type("logs", "grpc")(endpoint={endpoint.replace("http:", "https:")!r})
+                    try:
+                        assert exporter.export(payload).name == "SUCCESS"
+                    finally:
+                        exporter.shutdown()
+
+                send()
+                gc.collect()
+                before = sockets()
+                gc.disable()
+                for _ in range(8):
+                    send()
+                assert sockets() <= before, (before, sockets())
+        """)
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stderr.decode()
+    assert len(received) == 9
+
+
 def test_exporters_do_not_require_external_transports():
     from importlib.metadata import PackageNotFoundError
     from importlib.util import find_spec
