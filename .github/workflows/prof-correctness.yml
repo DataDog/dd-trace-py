@@ -173,7 +173,24 @@ jobs:
           fi
 
           echo "Watching prof-correctness run ${RUN_ID}"
-          if ! gh run watch "${RUN_ID}" --repo DataDog/prof-correctness --exit-status; then
+          # gh run watch also exits non-zero when a GitHub API call fails (rate limit or
+          # GitHub incident), so take the result from the run's conclusion instead.
+          CONCLUSION=""
+          for attempt in $(seq 1 5); do
+            if [ "${attempt}" -gt 1 ]; then
+              echo "Lost track of prof-correctness run ${RUN_ID}, retrying in 60s (attempt ${attempt}/5)..."
+              sleep 60
+            fi
+            gh run watch "${RUN_ID}" --repo DataDog/prof-correctness || true
+            CONCLUSION="$(gh run view "${RUN_ID}" --repo DataDog/prof-correctness --json status,conclusion \
+              --jq 'select(.status == "completed") | .conclusion' || true)"
+            if [ -n "${CONCLUSION}" ]; then
+              break
+            fi
+          done
+
+          if [ "${CONCLUSION}" != "success" ]; then
+            echo "error: prof-correctness run ${RUN_ID} concluded '${CONCLUSION:-unknown}'" >&2
             echo "---- prof-correctness failed-step logs ----"
             gh run view "${RUN_ID}" --repo DataDog/prof-correctness --log-failed
             exit 1
