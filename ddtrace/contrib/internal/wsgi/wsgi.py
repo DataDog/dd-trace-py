@@ -299,8 +299,12 @@ class _DDWSGIMiddlewareBase:
 
                 if not_blocked:
                     core.dispatch("wsgi.request.prepare", (ctx, start_response))
+                    # The callback closes over this context; keeping it in the context would form a
+                    # reference cycle that holds the environ and spans until cyclic garbage collection.
+                    intercept_start_response = ctx.find_item("intercept_start_response")
+                    ctx.discard_local_item("intercept_start_response")
                     try:
-                        closing_iterable = self.app(environ, ctx.find_item("intercept_start_response"))
+                        closing_iterable = self.app(environ, intercept_start_response)
                     except BlockingException as e:
                         set_blocked(e.args[0])
                         content, status, headers = blocked_view()

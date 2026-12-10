@@ -1,10 +1,12 @@
 from collections.abc import Iterator
 from contextvars import ContextVar
+import gc
 import os
 from typing import Any
 from typing import Callable
 from typing import Optional
 from unittest import mock
+import weakref
 
 import pytest
 from webtest import TestApp
@@ -1705,6 +1707,34 @@ def test_wsgi_streaming_shutdown_signals_are_not_errors(
     assert spans["wsgi.response"].error == int(is_error)
     # Streaming failures belong to the response span only.
     assert spans["wsgi.request"].error == 0
+
+
+def test_completed_request_is_freed_without_cyclic_gc(tracer: Any, test_spans: Any) -> None:
+    class Environ(dict[str, Any]):
+        """A dict that supports weak references."""
+
+    def app(environ: dict[str, Any], start_response: Any) -> list[bytes]:
+        start_response("200 OK", [])
+        return [b"ok"]
+
+    middleware = DDWSGIMiddleware(app)
+    environ = Environ(
+        REQUEST_METHOD="GET", PATH_INFO="/", SERVER_NAME="localhost", SERVER_PORT="80", **{"wsgi.url_scheme": "http"}
+    )
+    environ_ref = weakref.ref(environ)
+    gc.collect()
+    gc.disable()
+    try:
+        response = middleware(environ, lambda *args: None)
+        assert list(response) == [b"ok"]
+        response.close()
+        del response, environ
+        test_spans.pop()
+        # Reference counting alone must free the request: no cycle through the request context.
+        leaked = environ_ref() is not None
+    finally:
+        gc.enable()
+    assert not leaked
 
 
 def test_failing_span_modifier_does_not_break_the_request(tracer: Any, test_spans: Any) -> None:
