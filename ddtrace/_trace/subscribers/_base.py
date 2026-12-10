@@ -44,7 +44,6 @@ def _finish_span(
     if not span:
         return
 
-    # Events whose spans outlive the code that resolved their service opt out of resolving it again.
     if getattr(ctx.event, "resolve_service_on_end", True):
         set_service_and_source(span, ctx.get_item("service", ctx.event.service), ctx.event.integration_config or dict())
 
