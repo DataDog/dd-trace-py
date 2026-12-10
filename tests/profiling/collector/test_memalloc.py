@@ -1441,20 +1441,46 @@ extern void PyMem_GetAllocator(int domain, allocator_t* allocator);
 extern void PyMem_SetAllocator(int domain, allocator_t* allocator);
 
 static allocator_t saved;
+static allocator_t bypassed;
 static long mallocs = 0;
+/* Whether to fail 1- and 2-byte requests without forwarding them. */
+static int reject_tiny = 0;
 
-static void* wrapper_malloc(void* ctx, size_t size) { ++mallocs; return saved.malloc(saved.ctx, size); }
-static void* wrapper_calloc(void* ctx, size_t nelem, size_t elsize) { return saved.calloc(saved.ctx, nelem, elsize); }
-static void* wrapper_realloc(void* ctx, void* ptr, size_t size) { return saved.realloc(saved.ctx, ptr, size); }
+static int rejects(size_t size) { return reject_tiny && size >= 1 && size <= 2; }
+static void* wrapper_malloc(void* ctx, size_t size)
+{
+    ++mallocs;
+    return rejects(size) ? NULL : saved.malloc(saved.ctx, size);
+}
+static void* wrapper_calloc(void* ctx, size_t nelem, size_t elsize)
+{
+    return rejects(nelem * elsize) ? NULL : saved.calloc(saved.ctx, nelem, elsize);
+}
+static void* wrapper_realloc(void* ctx, void* ptr, size_t size)
+{
+    return rejects(size) ? NULL : saved.realloc(saved.ctx, ptr, size);
+}
 static void wrapper_free(void* ctx, void* ptr) { saved.free(saved.ctx, ptr); }
+static void bypassed_free(void* ctx, void* ptr) { bypassed.free(bypassed.ctx, ptr); }
 
-void wrapper_start(void)
+void wrapper_start(int reject_tiny_requests)
 {
     allocator_t hooks = { NULL, wrapper_malloc, wrapper_calloc, wrapper_realloc, wrapper_free };
+    reject_tiny = reject_tiny_requests;
     PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &saved);
     PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
 }
 void wrapper_stop(void) { PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &saved); }
+/* Allocate through the allocator wrapper_start() saved, past the current one, and free through the current one,
+ * calling its free directly unless forward_free is set. */
+void wrapper_bypass_allocs(int forward_free)
+{
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &bypassed);
+    allocator_t hooks = {
+        bypassed.ctx, wrapper_malloc, wrapper_calloc, wrapper_realloc, forward_free ? bypassed_free : bypassed.free
+    };
+    PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
+}
 long wrapper_mallocs(void) { return mallocs; }
 """
 
@@ -1480,8 +1506,11 @@ steps = {
     "memalloc.stop": _memalloc.stop,
     "tracemalloc.start": tracemalloc.start,
     "tracemalloc.stop": tracemalloc.stop,
-    "wrapper.start": lambda: wrapper.wrapper_start(),
+    "wrapper.start": lambda: wrapper.wrapper_start(0),
+    "wrapper.start-rejecting-tiny": lambda: wrapper.wrapper_start(1),
     "wrapper.stop": lambda: wrapper.wrapper_stop(),
+    "wrapper.bypass-allocs": lambda: wrapper.wrapper_bypass_allocs(0),
+    "wrapper.bypass-allocs-forwarding-free": lambda: wrapper.wrapper_bypass_allocs(1),
 }
 for step in sys.argv[1:]:
     steps[step]()
@@ -1554,6 +1583,29 @@ print(traced, wrapper_mallocs)
             True,
             id="memalloc-restarted-under-two-wrappers",
         ),
+        # The restart must not find the memalloc hooks unreachable because the probe allocations fail or skip them.
+        pytest.param(
+            "memalloc.start wrapper.start-rejecting-tiny memalloc.stop memalloc.start",
+            False,
+            True,
+            True,
+            id="memalloc-restarted-under-wrapper-rejecting-probe",
+        ),
+        # Only the MEM-domain allocations reach memalloc past a wrapper bypassing its OBJ-domain hooks.
+        pytest.param(
+            "wrapper.start memalloc.start wrapper.bypass-allocs memalloc.stop memalloc.start",
+            False,
+            PY_312_OR_ABOVE,
+            True,
+            id="memalloc-restarted-under-allocs-bypassing-it",
+        ),
+        pytest.param(
+            "wrapper.start memalloc.start wrapper.bypass-allocs-forwarding-free memalloc.stop memalloc.start",
+            False,
+            PY_312_OR_ABOVE,
+            True,
+            id="memalloc-restarted-under-allocs-bypassing-it-forwarding-free",
+        ),
     ),
 )
 def test_allocator_chain_start_stop_orderings(
@@ -1571,8 +1623,12 @@ def test_allocator_chain_start_stop_orderings(
         source = tmp_path / "pymem_wrapper.c"
         source.write_text(_PYMEM_WRAPPER_SOURCE)
         env["PYMEM_WRAPPER"] = str(tmp_path / "pymem_wrapper.so")
+        # The Python symbols resolve when the process loads the wrapper.
+        linker_flags = ["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []
         subprocess.run(
-            ["gcc", "-shared", "-fPIC", "-O1", "-o", env["PYMEM_WRAPPER"], str(source)], check=True, timeout=120
+            ["gcc", "-shared", "-fPIC", "-O1", *linker_flags, "-o", env["PYMEM_WRAPPER"], str(source)],
+            check=True,
+            timeout=120,
         )
 
     result = python_process(_ALLOCATOR_CHAIN_SCENARIO, args=tuple(steps.split()), env=env, timeout=60)

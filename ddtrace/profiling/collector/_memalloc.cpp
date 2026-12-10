@@ -66,12 +66,12 @@ typedef struct
     PyMemAllocatorEx saved;
     /* Whether the hooks were ever installed, so saved is set. */
     bool installed;
-    /* Calls of the malloc, calloc and realloc hooks, counted whether tracking
-     * is enabled or not, so memalloc_hooks_reachable() can tell whether an
-     * allocation went through them.
+    /* Calls of the malloc, calloc and realloc hooks and of the free hook with
+     * a non-NULL block, counted whether tracking is enabled or not, so
+     * memalloc_hooks_reachable() can tell whether an operation went through
+     * them.
      * TODO: report the per-domain call counts in internal metadata, optionally
-     * split by operation and including frees, so that a hook a third party
-     * bypasses is visible. */
+     * split by operation, so that a hook a third party bypasses is visible. */
     uint64_t calls;
 } memalloc_domain_hooks_t;
 
@@ -86,12 +86,13 @@ static bool g_mem_tracking = false;
 #endif // PY312_AND_LATER
 
 /* Return whether the current allocator of domain reaches our installed hooks
- * through the wrappers installed on top of them: runs a malloc, a realloc and
- * a calloc through domain and checks whether the hooks counted any of them.
- * Any operation counts because a wrapper may route some operations past the
- * allocator it saved, and wrongly finding the hooks unreachable would make
- * memalloc_install_hooks() save an allocator that forwards back into them,
- * which recurses forever.
+ * through the wrappers installed on top of them: runs a malloc, a realloc, a
+ * calloc and their frees through domain and checks whether the hooks counted
+ * any of them.  Any operation counts because a wrapper may route some
+ * operations past the allocator it saved, and a failed allocation counts
+ * because a wrapper may fail it without forwarding it.  Wrongly finding the
+ * hooks unreachable would make memalloc_install_hooks() save an allocator
+ * that forwards back into them, which recurses forever.
  *
  * Must run while tracking is disabled, so the hooks record nothing.  The
  * allocations fail no worse than the next ones would, for example on a stale
@@ -101,32 +102,45 @@ static bool
 memalloc_hooks_reachable(PyMemAllocatorDomain domain, const memalloc_domain_hooks_t& hooks)
 {
     const uint64_t calls_before = hooks.calls;
+    bool failed;
     if (domain == PYMEM_DOMAIN_OBJ) {
         void* ptr = PyObject_Malloc(1);
         void* resized = PyObject_Realloc(ptr, 2);
         /* A failed realloc leaves ptr allocated. */
         PyObject_Free(resized ? resized : ptr);
-        PyObject_Free(PyObject_Calloc(1, 1));
+        void* zeroed = PyObject_Calloc(1, 1);
+        PyObject_Free(zeroed);
+        failed = !ptr || !resized || !zeroed;
     } else {
         void* ptr = PyMem_Malloc(1);
         void* resized = PyMem_Realloc(ptr, 2);
         PyMem_Free(resized ? resized : ptr);
-        PyMem_Free(PyMem_Calloc(1, 1));
+        void* zeroed = PyMem_Calloc(1, 1);
+        PyMem_Free(zeroed);
+        failed = !ptr || !resized || !zeroed;
     }
-    return hooks.calls != calls_before;
+    return failed || hooks.calls != calls_before;
+}
+
+/* Return whether allocator calls any of the hooks in alloc directly. */
+static bool
+memalloc_allocator_has_hooks(const PyMemAllocatorEx& allocator, const PyMemAllocatorEx& alloc)
+{
+    return allocator.malloc == alloc.malloc || allocator.calloc == alloc.calloc || allocator.realloc == alloc.realloc ||
+           allocator.free == alloc.free;
 }
 
 /* Make the allocator of domain go through alloc, our hooks.  The first call
  * saves the current allocator and installs the hooks.  Later calls install
- * them again only if an allocation through domain no longer reaches them,
- * which is also what makes saving the current allocator safe: it can't forward
- * back into our hooks. */
+ * them again only if the current allocator neither contains them nor reaches
+ * them, which is also what makes saving the current allocator safe: it can't
+ * call back into our hooks. */
 static void
 memalloc_install_hooks(PyMemAllocatorDomain domain, memalloc_domain_hooks_t& hooks, PyMemAllocatorEx& alloc)
 {
     PyMemAllocatorEx current;
     PyMem_GetAllocator(domain, &current);
-    if (hooks.installed && (current.malloc == alloc.malloc || memalloc_hooks_reachable(domain, hooks)))
+    if (hooks.installed && (memalloc_allocator_has_hooks(current, alloc) || memalloc_hooks_reachable(domain, hooks)))
         return;
     hooks.saved = current;
     hooks.installed = true;
@@ -138,6 +152,7 @@ memalloc_free(void* Py_UNUSED(ctx), void* ptr)
 {
     if (ptr == NULL)
         return;
+    g_obj_hooks.calls++;
 
 #ifdef MEMALLOC_ASSERT_ON_REENTRY
     /* Abort in test builds if we're re-entering from the malloc hook.
@@ -229,6 +244,7 @@ memalloc_free_mem(void* Py_UNUSED(ctx), void* ptr)
 {
     if (ptr == NULL)
         return;
+    g_mem_hooks.calls++;
 
 #ifdef MEMALLOC_ASSERT_ON_REENTRY
     if (MEMALLOC_ON_THREAD) {
