@@ -111,6 +111,7 @@ target_link_libraries(test_sample_lifecycle PRIVATE dd_wrapper)
 configure_stack_internal_test(test_sample_lifecycle)
 
 dd_wrapper_add_test(test_sampling_cycle_state test_sampling_cycle_state.cpp)
+target_link_libraries(test_sampling_cycle_state PRIVATE dd_wrapper)
 configure_stack_internal_test(test_sampling_cycle_state)
 
 dd_wrapper_add_test(test_asyncio_debug test_asyncio_debug.cpp)
@@ -138,6 +139,7 @@ endif()
 # vm.cc is compiled into the test binary: the fast-copy state lives in inline variables, so the copy in the test
 # executable is distinct from the one in the _stack library and only the constructor linked here initializes it.
 dd_wrapper_add_test(test_embedded_fast_copy test_embedded_fast_copy.cpp ../src/echion/vm.cc)
+target_link_libraries(test_embedded_fast_copy PRIVATE dd_wrapper)
 configure_stack_internal_test(test_embedded_fast_copy)
 # test_frame_state_315 validates the PyFrameState renumbering and related frame-internals changes introduced in Python
 # 3.15. All test bodies are gated on PY_VERSION_HEX >= 0x030f0000, so building on older versions would produce an empty
