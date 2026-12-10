@@ -55,7 +55,9 @@ from ddtrace.testing.internal.pytest.benchmark import BenchmarkData
 from ddtrace.testing.internal.pytest.benchmark import get_benchmark_tags_and_metrics
 from ddtrace.testing.internal.pytest.hookspecs import TestOptHooks
 from ddtrace.testing.internal.pytest.report_links import print_test_report_links
+from ddtrace.testing.internal.pytest.utils import ITR_UNSKIPPABLE_REASON
 from ddtrace.testing.internal.pytest.utils import _get_test_parameters_json
+from ddtrace.testing.internal.pytest.utils import _is_test_unskippable
 from ddtrace.testing.internal.pytest.utils import item_to_test_ref
 from ddtrace.testing.internal.pytest.xdist import XdistManifest
 from ddtrace.testing.internal.pytest.xdist import cleanup_xdist_manifest
@@ -121,7 +123,6 @@ if t.TYPE_CHECKING:
 
 DISABLED_BY_TEST_MANAGEMENT_REASON = "Flaky test is disabled by Datadog"
 SKIPPED_BY_ITR_REASON = "Skipped by Datadog Intelligent Test Runner"
-ITR_UNSKIPPABLE_REASON = "datadog_itr_unskippable"
 
 try:
     SESSION_MANAGER_STASH_KEY = pytest.StashKey[SessionManager]()
@@ -2090,18 +2091,6 @@ def _get_test_original_name(item: pytest.Item) -> t.Optional[str]:
     return getattr(item, "originalname", None)
 
 
-def _get_skipif_condition(marker: pytest.Mark) -> t.Any:
-    # DEV: pytest allows the condition to be a string to be evaluated. We currently don't support this.
-    if marker.args:
-        condition = marker.args[0]
-    elif marker.kwargs:
-        condition = marker.kwargs.get("condition")
-    else:
-        condition = True  # `skipif` with no condition is equivalent to plain `skip`.
-
-    return condition
-
-
 _UNKNOWN_AST_VALUE = object()
 
 
@@ -2213,13 +2202,6 @@ def _source_has_itr_unskippable_marker(source: str) -> bool:
             _ast_update_static_bindings(statement, constants, skipif_aliases)
 
     return False
-
-
-def _is_test_unskippable(item: pytest.Item) -> bool:
-    return any(
-        (_get_skipif_condition(marker) is False and marker.kwargs.get("reason") == ITR_UNSKIPPABLE_REASON)
-        for marker in item.iter_markers(name="skipif")
-    )
 
 
 def _get_test_custom_tags(item: pytest.Item) -> dict[str, str]:
