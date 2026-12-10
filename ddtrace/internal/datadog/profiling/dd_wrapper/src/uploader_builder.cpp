@@ -209,16 +209,6 @@ Datadog::UploaderBuilder::build()
         // Lock-free counts since the last snapshot belong to this profile. If serialize fails,
         // this object is destroyed and the counts go with it.
         stats.collect_pending();
-        state.last_upload_frame_stats = stats.get_frame_stats();
-
-        // Save the telemetry snapshot now, at the swap boundary, so it survives a
-        // serialization failure that returns before the Uploader is created.
-        // If allocation fails, proceed without telemetry rather than crashing.
-        try {
-            state.last_upload_stats_json = stats.get_internal_metadata_json();
-        } catch (const std::bad_alloc&) {
-            state.last_upload_stats_json.clear();
-        }
 
         // Save the telemetry snapshot now, at the swap boundary, so it survives a
         // serialization failure that returns before the Uploader is created.
