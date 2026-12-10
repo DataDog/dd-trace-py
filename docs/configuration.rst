@@ -967,10 +967,12 @@ AI Guard
        Per-integration kill switch for AI Guard auto-instrumentation of the LiteLLM SDK. When set to
        ``True`` (default) and AI Guard is enabled, the calls of ``litellm.completion``,
        ``litellm.acompletion``, ``litellm.text_completion`` and ``litellm.atext_completion`` are
-       evaluated for every model provider, also when a LiteLLM ``Router`` makes them: the prompt before
-       the provider request, then the prompt with the answer. Only the prompt of a streamed call is
-       evaluated, and ``litellm.responses`` is not evaluated. With the ``fallbacks`` argument, each
-       attempt is evaluated with its own request, so a prompt can be evaluated once per attempt. With
+       covered across model providers, including calls made by a LiteLLM ``Router``. Before the provider
+       request, the SDK hook evaluates a chat prompt only if its last converted message has the ``user``
+       or ``tool`` role. For text completions, it evaluates only string prompts. For non-streamed calls,
+       the hook evaluates the answer together with any prompt messages it can convert. The hook skips
+       streamed answers and ``litellm.responses``. With the ``fallbacks`` argument, each attempt is
+       evaluated with its own request, so a prompt can be evaluated once per attempt. With
        the global ``litellm.model_fallbacks`` instead, the attempts run under the evaluation of the
        first call, so the messages that a dict fallback replaces are not evaluated. A call with the
        ``model_list`` argument is still evaluated more than once per direction: LiteLLM makes its inner
