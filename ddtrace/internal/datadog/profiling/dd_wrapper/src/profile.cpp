@@ -157,7 +157,7 @@ Datadog::Profile::one_time_init_impl(SampleType type, unsigned int _max_nframes)
     // nframes
     max_nframes = _max_nframes;
 
-    // Set the type mask
+    // Clamp with Known, not All — All would clear an enabled GC bit.
     const unsigned int mask_as_int = type & SampleType::Known;
     if (mask_as_int == 0) {
         // This can't happen in contemporary dd-trace-py, but we need better handling around this case

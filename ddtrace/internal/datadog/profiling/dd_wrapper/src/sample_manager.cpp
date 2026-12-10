@@ -35,6 +35,7 @@ Datadog::SampleManager::add_type(unsigned int type)
     if (state.is_initialized()) {
         return;
     }
+    // Clamp with Known, not All — All would clear an enabled GC bit.
     state.type_mask = static_cast<SampleType>((state.type_mask | type) & SampleType::Known);
 }
 
