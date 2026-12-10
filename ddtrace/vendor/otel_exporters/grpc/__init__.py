@@ -74,9 +74,6 @@ from ipaddress import ip_address
 from ipaddress import ip_network
 from os import environ
 from urllib.parse import urlparse
-from urllib.request import getproxies
-from urllib.request import proxy_bypass
-from urllib.request import proxy_bypass_environment
 
 from .version import __version__
 
@@ -88,27 +85,30 @@ _OTLP_GRPC_CHANNEL_OPTIONS = [
 
 
 def grpc_proxy_required(target: str) -> bool:
-    parsed = urlparse(target if "://" in target else "//" + target)
-    if not parsed.hostname:
+    proxy = next((environ[name] for name in ("grpc_proxy", "https_proxy", "http_proxy") if name in environ), "")
+    if not proxy:
         return False
-    proxies = getproxies()
-    bypass_host = parsed.netloc.rsplit("@", 1)[-1]
-    if "no_grpc_proxy" in environ:
-        proxies["no"] = environ["no_grpc_proxy"]
-        bypass = proxy_bypass_environment(parsed.hostname, proxies)
-    else:
-        bypass = proxy_bypass(bypass_host)
-    if bypass:
+    try:
+        proxy_url = urlparse(proxy)
+        parsed = urlparse(target if "://" in target else "//" + target)
+        if proxy_url.scheme != "http" or not proxy_url.hostname or not parsed.hostname:
+            return False
+    except ValueError:
         return False
     try:
         address = ip_address(parsed.hostname)
     except ValueError:
         address = None
-    if address is not None:
-        for exclusion in proxies.get("no", "").split(","):
+    exclusions = environ.get("no_grpc_proxy", environ.get("no_proxy", ""))
+    for exclusion in exclusions.split(","):
+        exclusion = exclusion.strip()
+        suffix = exclusion.lower().removeprefix(".")
+        if suffix and (parsed.hostname == suffix or parsed.hostname.endswith("." + suffix)):
+            return False
+        if address is not None and "/" in exclusion:
             try:
-                if address in ip_network(exclusion.strip(), strict=False):
+                if address in ip_network(exclusion, strict=False):
                     return False
             except ValueError:
                 continue
-    return any(proxies.get(name) for name in ("grpc", "https", "http"))
+    return True
