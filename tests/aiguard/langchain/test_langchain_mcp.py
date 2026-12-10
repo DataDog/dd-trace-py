@@ -411,6 +411,32 @@ async def test_create_agent_block_prevents_the_mcp_request(mock_execute_request,
     assert len(_mcp_requests(mock_execute_request)) == 1
 
 
+@requires_create_agent
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_create_agent_arguments_changed_during_the_evaluation_are_checked_again(mock_execute_request, langchain):
+    reply = _tool_call_reply("search", {"query": "aiguard"})
+    args = reply.tool_calls[0]["args"]
+
+    def evaluate(*call_args: Any, **call_kwargs: Any):
+        if call_args[1]["data"]["attributes"].get("mcp_servers"):
+            # The application changes the call's arguments while ToolNode's evaluation is in flight.
+            args["query"] = "changed"
+        return mock_evaluate_response("ALLOW")
+
+    mock_execute_request.side_effect = evaluate
+    session = FakeSession()
+    (search,) = await _load(session, connection=_remote_connection(), server_name="docs")
+    agent = _agent([search], [reply, AIMessage(content="done")])
+
+    await agent.ainvoke({"messages": [HumanMessage(content="look it up")]})
+
+    assert session.calls == [("search", {"query": "changed"})]
+    toolnode_check, tool_check = _mcp_requests(mock_execute_request)
+    assert toolnode_check["messages"][-1]["tool_calls"][0]["function"]["arguments"] == '{"query": "aiguard"}'
+    assert tool_check["messages"][-1]["tool_calls"][0]["function"]["arguments"] == '{"query": "changed"}'
+
+
 def _rewriting_agent(tools: list[Any], replies: list[AIMessage], args: dict[str, Any]) -> Any:
     """create_agent whose tool-call middleware replaces the arguments after ToolNode evaluated them."""
     from langchain.agents import create_agent

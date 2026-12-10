@@ -208,15 +208,15 @@ async def _langchain_toolnode_arun_one(
 ) -> Any:
     """Async variant of :func:`_langchain_toolnode_run_one`."""
     mcp_coroutine = _toolnode_mcp_coroutine(instance, args, kwargs)
+    evaluated = None
     if mcp_coroutine is None:
         _evaluate_langchain_tool_call(client, instance, args, kwargs)
     else:
-        # Off the event loop: an MCP call is always evaluated here, a blocking HTTP call.
-        await asyncio.to_thread(_evaluate_langchain_tool_call, client, instance, args, kwargs)
-    evaluated = None
-    if mcp_coroutine is not None:
+        # Serialized once: the tool skips its check only for the exact arguments evaluated here.
         call = args[0] if args else kwargs.get("call")
         evaluated = (mcp_coroutine, try_format_json(call.get("args", {})))
+        # Off the event loop: an MCP call is always evaluated here, a blocking HTTP call.
+        await asyncio.to_thread(_evaluate_langchain_tool_call, client, instance, args, kwargs, evaluated[1])
     token = _TOOLNODE_MCP_TOOL.set(evaluated)
     try:
         return await func(*args, **kwargs)
@@ -633,13 +633,16 @@ def _get_tool_runtime_messages(tool_runtime: Any) -> tuple[list[Any], Optional[A
     return list(messages), None
 
 
-def _evaluate_langchain_tool_call(client: AIGuardClient, instance: Any, args: Any, kwargs: Any) -> None:
+def _evaluate_langchain_tool_call(
+    client: AIGuardClient, instance: Any, args: Any, kwargs: Any, arguments: Optional[str] = None
+) -> None:
     """Evaluate a single tool call decided by a langchain >= 1.0 agent.
 
     ``langgraph``'s ``ToolNode._run_one`` / ``_arun_one`` execute one tool call
     each (``call`` is the first positional argument, ``tool_runtime`` the
     third). Re-raises ``AIGuardAbortError`` on a block so the contrib's
     ``allow_raise`` dispatch propagates the abort out of the agent invocation.
+    arguments, when given, is the call's arguments already serialized by the caller.
     """
     try:
         call = get_argument_value(args, kwargs, 0, "call")
@@ -660,7 +663,9 @@ def _evaluate_langchain_tool_call(client: AIGuardClient, instance: Any, args: An
         messages = _convert_messages(history)
         tool_call = ToolCall(
             id=call.get("id", ""),
-            function=Function(name=tool_name, arguments=try_format_json(call.get("args", {}))),
+            function=Function(
+                name=tool_name, arguments=arguments if arguments is not None else try_format_json(call.get("args", {}))
+            ),
         )
         messages.append(Message(role="assistant", tool_calls=[tool_call]))
         # Earlier calls stay unreferenced: the current tools may not be the ones that made them.
