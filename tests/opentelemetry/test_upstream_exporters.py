@@ -422,6 +422,7 @@ def test_grpc_tls_shutdown_releases_sockets(tmp_path, monkeypatch):
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(tmp_path / "ca.pem"))
     with receiver("grpc", "logs", tls=context) as (endpoint, received):
         code = dedent(f"""
+            import asyncio
             import gc
             import os
             import stat
@@ -442,7 +443,10 @@ def test_grpc_tls_shutdown_releases_sockets(tmp_path, monkeypatch):
                     try:
                         assert exporter.export(payload).name == "SUCCESS"
                     finally:
-                        exporter.shutdown()
+                        async def close():
+                            exporter.shutdown(timeout_millis=1000)
+
+                        asyncio.run(close())
 
                 send()
                 gc.collect()
