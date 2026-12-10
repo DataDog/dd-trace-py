@@ -275,7 +275,7 @@ Sampler::adapt_sampling_interval()
 }
 
 size_t
-Sampler::capture_samples(const microsecond_t wall_time_us)
+Sampler::capture_samples(const microsecond_t wall_time_us, const uint64_t seq_num)
 {
     auto* const runtime = &_PyRuntime;
     size_t sampled_thread_count = 0;
@@ -300,6 +300,10 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
         for (auto& interp : interpreter_candidates) {
             PyObject* gc_frame = gc_tracking_enabled_ ? GCFrameTracker::get().capture(interp.interp) : nullptr;
             for_each_thread(*echion, interp, [&](PyThreadState* tstate, ThreadInfo& thread) {
+                // for_each_thread cannot stop early: skip the remaining threads instead.
+                if (stop_requested(seq_num)) {
+                    return;
+                }
                 auto gc_frame_scope = echion->use_gc_frame(gc_frame);
                 auto success = thread.sample(*echion, tstate, wall_time_us);
                 if (success) {
@@ -352,6 +356,10 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
 
         size_t fallback_idx = sample_count;
         for (size_t i = 0; i < sample_count; i++) {
+            if (stop_requested(seq_num)) {
+                break;
+            }
+
             // The lock is acquired per iteration rather than for the whole loop so that new
             // threads can register (which also needs this lock) between stack unwinds. Holding
             // it for the entire loop would block thread registration for the full sampling cycle.
@@ -509,7 +517,12 @@ Sampler::sampling_thread(const uint64_t seq_num)
         echion->reset_cycle_counts();
 
         try {
-            const size_t sampled_thread_count = capture_samples(wall_time_us);
+            const size_t sampled_thread_count = capture_samples(wall_time_us, seq_num);
+
+            // A stop during the cycle leaves it incomplete: don't record it in the stats of the profile.
+            if (stop_requested(seq_num)) {
+                break;
+            }
 
             // Collect greenlet count before acquiring the profile lock to avoid
             // holding two locks simultaneously (greenlet lock then profile lock).

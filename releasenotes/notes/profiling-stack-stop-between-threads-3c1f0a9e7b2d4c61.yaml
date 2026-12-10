@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Stopping the stack profiler no longer waits for the sampler to finish sampling every thread, which
+    could take up to 3 seconds and time out while a profile was being uploaded.
