@@ -1927,11 +1927,21 @@ if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
                 sources=["ddtrace/internal/_tagset.pyx"],
                 language="c",
             ),
+            # The msgpack headers live next to _msgpack, which moves to ddtrace-native with them.
+            # _encoding's trace encoders also compile against them.
             Extension(
                 "ddtrace.internal._encoding",
                 ["ddtrace/internal/_encoding.pyx"],
                 # cythonize() records pack.h but not the headers it #includes.
-                depends=["ddtrace/internal/pack_template.h", "ddtrace/internal/sysdep.h"],
+                depends=["ddtrace/internal/native/pack_template.h", "ddtrace/internal/native/sysdep.h"],
+                include_dirs=[".", "ddtrace/internal/native"],
+                libraries=encoding_libraries,
+                define_macros=[(f"__{sys.byteorder.upper()}_ENDIAN__", "1")],
+            ),
+            Extension(
+                "ddtrace.internal.native._msgpack",
+                ["ddtrace/internal/native/_msgpack.pyx"],
+                depends=["ddtrace/internal/native/pack_template.h", "ddtrace/internal/native/sysdep.h"],
                 include_dirs=["."],
                 libraries=encoding_libraries,
                 define_macros=[(f"__{sys.byteorder.upper()}_ENDIAN__", "1")],
@@ -1956,8 +1966,8 @@ if os.getenv("DD_CYTHONIZE", "1").lower() in ("1", "yes", "on", "true"):
                     language="c",
                 ),
                 CythonExtension(
-                    "ddtrace.profiling.collector._fast_poisson",
-                    sources=["ddtrace/profiling/collector/_fast_poisson.pyx"],
+                    "ddtrace.profiling.collector._fast_sampling",
+                    sources=["ddtrace/profiling/collector/_fast_sampling.pyx"],
                     language="c",
                 ),
                 CythonExtension(
