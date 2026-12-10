@@ -225,18 +225,21 @@ def needs_testrun(suite: str, pr_number: int, sha: t.Optional[str] = None) -> bo
 
 
 @cache
-def _get_open_pr() -> t.Optional[dict]:
+def _get_open_pr(target_branch: t.Optional[str]) -> t.Optional[dict]:
     # GitLab
     ref_name = os.environ.get("CI_COMMIT_REF_NAME")
     if ref_name is not None:
-        pulls = github_api("/pulls", {"head": f"datadog:{ref_name}"})
+        query = {"head": f"datadog:{ref_name}"}
+        if target_branch:
+            query["base"] = target_branch
+        pulls = github_api("/pulls", query)
         if pulls:
             return pulls[0]
     return None
 
 
 def _get_pr_number() -> t.Optional[int]:
-    pr = _get_open_pr()
+    pr = _get_open_pr(None)
     return int(pr["number"]) if pr is not None else None
 
 
@@ -258,14 +261,15 @@ def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], 
 _changed_files_override: t.Optional[set[str]] = None
 
 
-def get_pr_changed_files(*, branch_base: t.Optional[str] = None) -> set[str]:
+def get_pr_changed_files(*, branch_base: t.Optional[str] = None, target_branch: t.Optional[str] = None) -> set[str]:
     """Return changed paths, using a known base branch when the PR diff is unavailable."""
     if _changed_files_override is not None:
         return _changed_files_override
+    branch_base = target_branch or branch_base
     pr = None
     base_sha = None
     try:
-        pr = _get_open_pr()
+        pr = _get_open_pr(target_branch)
         if pr is not None:
             pr_number = int(pr["number"])
             if branch_base:
@@ -326,14 +330,17 @@ def _branch_merge_base(branch_base: str, *, base_sha: t.Optional[str] = None) ->
         return check_output([*merge_base, target], text=True).strip()
 
 
-def get_pr_base_file(path: str, *, branch_base: t.Optional[str] = None) -> t.Optional[str]:
+def get_pr_base_file(
+    path: str, *, branch_base: t.Optional[str] = None, target_branch: t.Optional[str] = None
+) -> t.Optional[str]:
     """Read a file at the PR merge base, or at HEAD for a local file override."""
     if _changed_files_override is not None:
         base = "HEAD"
     else:
+        branch_base = target_branch or branch_base
         pr_base = {}
         try:
-            pr = _get_open_pr()
+            pr = _get_open_pr(target_branch)
             if pr is not None:
                 pr_base = pr.get("base", {})
         except Exception:
