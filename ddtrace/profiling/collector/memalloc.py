@@ -67,13 +67,26 @@ class MemoryCollector:
             raise collector.CollectorUnavailable
 
         try:
-            _memalloc.start(self.max_nframe, self.heap_sample_size, self.mem_domain_enabled)
+            hooks_status = _memalloc.start(self.max_nframe, self.heap_sample_size, self.mem_domain_enabled)
         except RuntimeError:
             # This happens on fork because we don't call the shutdown hook since
             # the thread responsible for doing so is not running in the child
             # process. Therefore we stop and restart the collector instead.
             _memalloc.stop()
-            _memalloc.start(self.max_nframe, self.heap_sample_size, self.mem_domain_enabled)
+            hooks_status = _memalloc.start(self.max_nframe, self.heap_sample_size, self.mem_domain_enabled)
+        for domain, status in hooks_status.items():
+            if status == "partially_replaced":
+                LOG.debug(
+                    "[profiling] memalloc hooks for the %s allocator domain were partially replaced by another "
+                    "allocator; the memory profile may be incomplete",
+                    domain,
+                )
+            elif status == "unverified":
+                LOG.debug(
+                    "[profiling] memalloc could not check whether its hooks for the %s allocator domain are still "
+                    "installed; they were not reinstalled and the memory profile may be incomplete",
+                    domain,
+                )
 
     def __enter__(self) -> Self:
         self.start()
