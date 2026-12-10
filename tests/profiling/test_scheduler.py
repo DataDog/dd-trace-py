@@ -144,6 +144,21 @@ def test_flush_reports_frame_stats_to_telemetry() -> None:
     ]
 
 
+def test_flush_takes_frame_stats_without_reporting_when_telemetry_disabled() -> None:
+    """Signal-driven flushes still take (reset) frame stats but must not write telemetry."""
+    with (
+        mock.patch.object(ddup, "upload", return_value="{}"),
+        mock.patch.object(ddup, "take_frame_stats", return_value={"collectors": {}, "memalloc_walk_ns": 0}) as take,
+        mock.patch.object(scheduler, "_report_frame_stats") as report,
+        mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as emit,
+    ):
+        scheduler.Scheduler().flush(emit_telemetry=False)
+
+    take.assert_called_once()
+    report.assert_not_called()
+    emit.assert_not_called()
+
+
 @pytest.mark.parametrize("failing_target", ("take_frame_stats", "_report_frame_stats"))
 def test_flush_survives_frame_stats_failure(caplog: pytest.LogCaptureFixture, failing_target: str) -> None:
     with (
