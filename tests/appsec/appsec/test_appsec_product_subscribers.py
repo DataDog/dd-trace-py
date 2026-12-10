@@ -11,12 +11,12 @@ from ddtrace.appsec._contrib.httpx import subscribers as httpx_subscribers
 from ddtrace.appsec._contrib.httpx.subscribers import AppSecHttpxRequestContextSubscriber
 from ddtrace.appsec._contrib.httpx.subscribers import AppSecHttpxSingleRequestContextSubscriber
 from ddtrace.appsec._contrib.subprocess.subscribers import AppSecSubprocessCommandSubscriber
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib._events.http_client import HttpClientEvents
 from ddtrace.contrib._events.http_client import HttpClientRequestEvent
 from ddtrace.internal import core
 from ddtrace.internal.appsec import product
 from ddtrace.internal.appsec import product_subscribers
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.span_bus import span_from_context
 
@@ -130,7 +130,7 @@ def test_registration_is_idempotent_and_restores_reset_listeners(monkeypatch):
         try:
             product_subscribers.register()
             product_subscribers.register()
-            event = DbQueryEvent(query="SELECT 1", span_name_prefix="sqlite")
+            event = DbQueryEvent(query="SELECT 1", db_system="sqlite")
             core.dispatch_event(event)
             handler.assert_called_once_with(event)
 

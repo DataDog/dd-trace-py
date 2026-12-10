@@ -294,6 +294,10 @@ suites:
     paths:
       - '@bootstrap'
       - '@llmobs'
+      # The model A/B tests drive the real feature-flag provider and the real openai patch point,
+      # so a change to either must re-run this suite.
+      - '@openfeature'
+      - '@openai'
       - tests/llmobs/*
       - tests/cassettes/anthropic/*
       - tests/cassettes/azure_openai/*
@@ -547,7 +551,7 @@ suites:
           # pydantic-ai-slim 2.x requires Python 3.11+. Its openai 3.x client sends requests through
           # httpx2, which vcrpy 7.0.0 does not intercept, so this row takes the latest vcrpy.
           python: ['3.11', '3.12', '3.13', '3.14', '3.15']
-          dependencies: [pytest-asyncio, vcrpy, typing_extensions, 'pydantic-ai-slim[openai]==2.71.0']
+          dependencies: [pytest-asyncio, vcrpy, typing_extensions, 'pydantic-ai-slim[openai]']
   vllm:
     # TODO(py-315): torch has no cp315 wheels yet (2.14.1 ships cp310–cp314t
     # only), and the pinned 'vllm~=0.10.2' row also resolves an onnxruntime
