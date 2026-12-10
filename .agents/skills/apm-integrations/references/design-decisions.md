@@ -120,6 +120,11 @@ workflow; LLMObs lifecycle and extraction details belong in that skill.
 | `ddtrace/_trace/events.py` | TracingEvent base class |
 | `ddtrace/_trace/subscribers/_base.py` | TracingSubscriber base |
 | `ddtrace/internal/core/__init__.py` | Core API (context_with_data, context_with_event) |
-| `ddtrace/internal/core/events.py` | Event + event_field() primitives |
+| `ddtrace/internal/core/events/__init__.py` | Event + event_field() primitives |
+| `ddtrace/internal/core/events/database.py` | Shared database event contracts |
 | `tests/*/suitespec.yml` | Test environment matrix |
 | `scripts/run-tests` | Test execution interface |
+
+Event contracts shared across integrations and products, such as the database events, go in
+`ddtrace/internal/core/events/`. Integration-specific events go in `ddtrace/contrib/_events/`, and
+tracing subclasses that add span fields go in `ddtrace/_trace/`.
