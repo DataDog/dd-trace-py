@@ -10,6 +10,8 @@ from typing import Callable
 from typing import Optional
 from typing import Union
 
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import ProbeBudget
 from ddtrace.debugging._expressions import DDExpression
 from ddtrace.debugging._redaction import DDRedactedExpression
 from ddtrace.internal.compat import maybe_stringify
@@ -108,10 +110,11 @@ class Probe(abc.ABC):
         for attrib in (f.name for f in fields(self) if f.compare):
             setattr(self, attrib, getattr(other, attrib))
 
-        # A new version may fix the expression that tripped the error throttle.
+        # The runtime state was accrued by the previous version, so a new one
+        # starts afresh.
         probe: Probe = self
-        if isinstance(probe, ProbeConditionMixin):
-            probe._reset_error_throttle()
+        if isinstance(probe, AbstractProbeMixIn):
+            probe._reset_runtime_state()
 
     def is_sampled(self) -> bool:
         """Whether this probe takes part in coordinated sampling."""
@@ -123,6 +126,13 @@ class Probe(abc.ABC):
 
 class AbstractProbeMixIn(abc.ABC):
     def __post_init__(self) -> None: ...
+
+    def _reset_runtime_state(self) -> None:
+        """Reset the state accrued at runtime, when the probe is updated to a new version.
+
+        Mixins that hold such state extend this and call super(), so that every
+        mixin of a probe resets its own.
+        """
 
 
 @dataclass
@@ -142,6 +152,35 @@ class RateLimitMixin(AbstractProbeMixIn):
 
 
 @dataclass
+class BudgetMixin(AbstractProbeMixIn):
+    """Probe with an event budget.
+
+    If the budget spec is None, then the probe has no budget.
+    """
+
+    budget_spec: Optional[BudgetSpec]
+    budget: Optional[ProbeBudget] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        self.reset_budget()
+
+    def _reset_runtime_state(self) -> None:
+        super()._reset_runtime_state()
+        # A new version starts with a full budget.
+        self.reset_budget()
+
+    def reset_budget(self) -> None:
+        """Give the probe a full budget."""
+        self.budget = self.budget_spec.create() if self.budget_spec is not None else None
+
+
+def get_budget(probe: Probe) -> Optional[ProbeBudget]:
+    """The event budget of the probe, if it has one."""
+    return getattr(probe, "budget", None)
+
+
+@dataclass
 class ProbeConditionMixin(AbstractProbeMixIn):
     """Conditional probe.
 
@@ -157,6 +196,11 @@ class ProbeConditionMixin(AbstractProbeMixIn):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        self._reset_error_throttle()
+
+    def _reset_runtime_state(self) -> None:
+        super()._reset_runtime_state()
+        # A new version may fix the expression that tripped the error throttle.
         self._reset_error_throttle()
 
     def _reset_error_throttle(self) -> None:
@@ -296,18 +340,20 @@ class LogProbeMixin(AbstractProbeMixIn):
     limits: CaptureLimits = field(compare=False)
 
     @property
-    def __budget__(self) -> int:
+    def __session_budget__(self) -> int:
         return 10 if self.take_snapshot or self.capture_expressions else 100
 
 
 @dataclass(eq=False)
-class LogLineProbe(Probe, LineLocationMixin, LogProbeMixin, ProbeConditionMixin, RateLimitMixin):
+class LogLineProbe(Probe, LineLocationMixin, LogProbeMixin, ProbeConditionMixin, RateLimitMixin, BudgetMixin):
     def is_sampled(self) -> bool:
         return self.take_snapshot or bool(self.capture_expressions)
 
 
 @dataclass(eq=False)
-class LogFunctionProbe(Probe, FunctionLocationMixin, TimingMixin, LogProbeMixin, ProbeConditionMixin, RateLimitMixin):
+class LogFunctionProbe(
+    Probe, FunctionLocationMixin, TimingMixin, LogProbeMixin, ProbeConditionMixin, RateLimitMixin, BudgetMixin
+):
     def is_sampled(self) -> bool:
         return self.take_snapshot or bool(self.capture_expressions)
 
