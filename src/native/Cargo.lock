@@ -4990,7 +4990,7 @@ version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "304e9e995447808b8ba1f681ea74baca5e191bf0dfd9dbaea5b43c9a63f20331"
 dependencies = [
- "zrip-core 0.12.2",
+ "zrip-core",
  "zrip-decode",
  "zrip-encode",
 ]
@@ -5002,18 +5002,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f789c9240e5a64ff37eed92fa5c0e32082b20f99d10ea9cb5b29ab58be9184"
 
 [[package]]
-name = "zrip-core"
-version = "0.14.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e844454a6c680b855f29249030f9720e692571916eafdcf588fa8a50bc7354a0"
-
-[[package]]
 name = "zrip-decode"
-version = "0.8.25"
+version = "0.8.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a201ece37017d826bc04ea96fd049400a0feb37aae496af44f7ba1721d3828c9"
+checksum = "8df46ccb3081f507acd3a594f287a17ca64b1e0f39b5dcb34eb8620d1ed3c421"
 dependencies = [
- "zrip-core 0.14.7",
+ "zrip-core",
 ]
 
 [[package]]
@@ -5022,7 +5016,7 @@ version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9760a87786b6c32271cc3a21e4fe247649ed2217d1f6f1666c9f3003729ada5f"
 dependencies = [
- "zrip-core 0.12.2",
+ "zrip-core",
 ]
 
 [[package]]
