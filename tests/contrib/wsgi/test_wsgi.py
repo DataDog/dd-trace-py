@@ -1864,3 +1864,34 @@ def test_inferred_proxy_keeps_forwarded_client_ip():
         request = next(s for s in spans if s.name == "wsgi.request")
         assert request.get_tag("http.client_ip") == "203.0.113.50"
     assert asm_ips == ["203.0.113.50", "203.0.113.50"]
+
+
+@pytest.mark.subprocess(env={"DD_TRACE_PROPAGATION_HTTP_BAGGAGE_ENABLED": "true"}, err=None)
+def test_wsgi_legacy_baggage_keys_keep_their_names():
+    from ddtrace.contrib.internal.wsgi.wsgi import DDWSGIMiddleware
+    from ddtrace.trace import tracer
+    from tests.utils import DummyWriter
+
+    tracer._span_aggregator.writer = DummyWriter()
+    baggage = {}
+
+    def app(environ, start_response):
+        context = tracer.current_root_span().context
+        baggage["user_id"] = context.get_baggage_item("user_id")
+        baggage["user-id"] = context.get_baggage_item("user-id")
+        start_response("200 OK", [])
+        return [b"ok"]
+
+    environ = {
+        "REQUEST_METHOD": "GET",
+        "PATH_INFO": "/",
+        "SERVER_NAME": "localhost",
+        "SERVER_PORT": "80",
+        "wsgi.url_scheme": "http",
+        "HTTP_X_DATADOG_TRACE_ID": "1234",
+        "HTTP_X_DATADOG_PARENT_ID": "5678",
+        "HTTP_OT_BAGGAGE_USER_ID": "alice",
+    }
+    b"".join(DDWSGIMiddleware(app)(environ, lambda *args: None))
+    # Extraction reads the WSGI environ, where HTTP_OT_BAGGAGE_USER_ID yields user_id.
+    assert baggage == {"user_id": "alice", "user-id": None}, baggage

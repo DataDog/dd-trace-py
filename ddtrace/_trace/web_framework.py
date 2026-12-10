@@ -41,6 +41,11 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
     # Optional per-request override for distributed tracing header activation.
     distributed_headers_config_override: Optional[bool] = event_field(default=None)
 
+    # Headers to extract the distributed context from, when they differ from request_headers.
+    # WSGI passes its environ so legacy baggage keys keep their names (HTTP_OT_BAGGAGE_USER_ID
+    # extracts as user_id, while the normalized ot-baggage-user-id would extract as user-id).
+    distributed_request_headers: Optional[Mapping[str, str]] = event_field(default=None)
+
     # Allow fallback resource naming (for example "METHOD STATUS") when no route/resource is set.
     allow_default_resource: bool = event_field(default=False)
 

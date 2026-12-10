@@ -234,6 +234,7 @@ class _DDWSGIMiddlewareBase:
                 self._request_call_name if hasattr(self, "_request_call_name") else self._request_span_name
             ),
             request_headers=headers,
+            distributed_request_headers=environ,
             headers_case_sensitive=True,
             service=trace_utils.int_service(None, self._config),
             activate_distributed_headers=True,
