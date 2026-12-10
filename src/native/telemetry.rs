@@ -502,6 +502,8 @@ impl TelemetryWorkerPy {
         self.ensure_runtime_after_fork()?;
         // ``method`` and ``path`` are Option in libdatadog, but the backend always expects string.
         let endpoint = data::Endpoint {
+            // The optional endpoint type (e.g. "REST") is not reported by ddtrace yet.
+            r#type: None,
             method: Some(parse_method(&method)),
             path: Some(path),
             operation_name: operation_name.unwrap_or_default(),
