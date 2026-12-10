@@ -178,7 +178,7 @@ steps.append((
     "3 · The dependency tree is flat",
     "Inferred nodes attach to the <i>nearest service-entry node above them</i>, not to their span parent. All the nesting (auth → redis, cart → price → postgres, "
     "order → validate → redis) disappears: the tree is the root with seven children. Seven leaves, not six distinct ones, because #6 and #7 are identical.",
-    svg_nodes(T),
+    "",
     "<p>Depth of the span tree: <b>4</b>. Depth of the dependency tree: <b>1</b>.</p>"
     "<p>This is the single most important property for a one-process view: <b>the order and nesting of internal spans never reach the hash.</b></p>",
 ))
@@ -193,7 +193,7 @@ steps.append((
     "4 · Bottom-up: hash every leaf first",
     "Leaves have no children, so each hashes from its own fields: env, kind (inferred), the peer's display name, resource hash, span name, view name and its resolution keys. "
     "#6 and #7 have identical inputs, so they produce <b>the same hash</b>. The same redis server called with a different resource (<code>GET session</code> vs <code>GET stock</code>) gives different hashes.",
-    svg_nodes(T),
+    "",
     "<table class='f'><tr><th>leaf</th><th>peer</th><th>resource</th><th>name</th><th>hash</th></tr>" + leaf_rows + "</table>"
     "<h4>Example: inferred node #8 (postgres SELECT cart)</h4>" + fields_table(T.nodes[8]) + f"<p class='res'>xxhash64(fields) = <b>{H(T.nodes[8].hash)}</b></p>",
 ))
@@ -204,7 +204,7 @@ steps.append((
     f"The root has {len(allh)} child hashes in span-arrival order. They are put in a set (the duplicate #6/#7 collapses, leaving {len(uniq)}) and sorted as unsigned 64-bit integers. "
     "Each is written as 8 little-endian bytes after a count. This is why sibling order and repeated identical calls (an N+1 query loop, say) don't change the hash. "
     "<i>Note the cost:</i> 5 calls and 500 calls to the same query look identical.",
-    svg_nodes(T),
+    "",
     "<table class='f'><tr><th>as arrived</th><th>sorted, de-duplicated</th></tr><tr><td class='m'>"
     + "<br>".join(f"#{c}: {H(T.nodes[c].hash)}" for c in ROOT.children)
     + "</td><td class='m'>" + "<br>".join(f"{i+1}. {H(h)}" for i, h in enumerate(uniq))
@@ -214,7 +214,7 @@ steps.append((
     "6 · The root hash",
     "The root hashes its own fields (service entry, <code>shop</code>, <code>GET /checkout</code>, no resolution keys because nothing called it) followed by the sorted child list. "
     "Because the child hashes are inside it, a change to any leaf changes the root.",
-    svg_nodes(T),
+    "",
     fields_table(ROOT) + f"<p class='res'>xxhash64(fields + {len(uniq)} child hashes) = <b>{H(ROOT.hash)}</b></p>",
 ))
 buf = struct.pack("<Q", ROOT.hash)
@@ -222,7 +222,7 @@ steps.append((
     "7 · DiversityKey",
     "One root, so DiversityKey = xxhash64(root hash as 8 little-endian bytes). "
     "A broken trace with several roots would hash the sorted, de-duplicated list of them (<code>buildTraceSignature</code> → <code>computeDiversityKey</code>).",
-    svg_nodes(T),
+    "",
     f"<p class='res'>root = {H(ROOT.hash)}<br>bytes = {buf.hex()}<br>DiversityKey = <b>{KEY}</b> (0x{KEY:016x})</p>",
 ))
 
@@ -333,7 +333,7 @@ table.f{border-collapse:collapse;width:100%;font-size:12px;background:#fff}table
 .foot{padding:12px 24px;color:#666;font-size:12px;max-width:1150px}
 """
 N = len(steps)
-sel = "".join(f"#s{i}:checked~.panels #p{i}{{display:block}}#s{i}:checked~.nav label[for=s{i}]{{background:#1f2937;color:#fff}}" for i in range(N))
+sel = ".sh{display:none;padding:18px 24px 0;max-width:1150px}" + "".join(f"#s{i}:checked~.sh{{display:block}}" for i in range(2, 7)) + "".join(f"#s{i}:checked~.panels #p{i}{{display:block}}#s{i}:checked~.nav label[for=s{i}]{{background:#1f2937;color:#fff}}" for i in range(N))
 inputs = "".join(f'<input class="r" type="radio" name="s" id="s{i}"{" checked" if i==0 else ""}>' for i in range(N))
 nav = "".join(f'<label for="s{i}">{i+1}</label>' for i in range(N))
 panels = "".join(f'<div class="panel stack" id="p{i}"><h2>{e(s[0])}</h2><p>{s[1]}</p>{s[2]}<div>{s[3]}</div></div>' for i, s in enumerate(steps))
@@ -341,7 +341,7 @@ print(
     f"<!doctype html><html><head><meta charset=utf-8><title>Local trace signature walkthrough</title><style>{css}{sel}</style></head><body>"
     "<header><h1>One process, one trace: how the DiversityKey is built bottom-up</h1>"
     "<p>13 spans, 4 levels, 7 client leaves, no downstream services. Click a step number. Real xxhash64 values from the Python port of the dd-go algorithm; no scripts.</p></header>"
-    f"{inputs}<div class=nav>{nav}</div><div class=panels>{panels}</div>"
+    f"{inputs}<div class=nav>{nav}</div><div class=sh>{svg_nodes(T)}</div><div class=panels>{panels}</div>"
     "<div class=foot>Source: dd-go trace/apps/trace-router model/dependency_tree.go (markUsefulSpans, createSubtree, ComputeTreeHashes, writeNodeHash), model/tree.go (isServiceEntrySpan), "
     "processors/signature/processor.go (computeDiversityKey). Resource hash is the stand-in <code>rh-&lt;resource&gt;</code>; subservice nodes, IP normalisation and limits are not modelled.</div></body></html>"
 )
