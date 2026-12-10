@@ -24,18 +24,17 @@ from ddtrace.internal.symbol_db.symbols import get_fields
 
 
 @pytest.fixture(autouse=True, scope="function")
-def pid_file_teardown():
-    from ddtrace.internal.ipc import SharedStringFile
-    from ddtrace.internal.symbol_db.remoteconfig import shared_pid_file
+def symdb_slots(tmp_path):
+    """Keep the uploader slots of in-process tests private to the test.
 
-    yield
+    The real slot files are keyed by the parent PID, which pytest-xdist workers
+    share, and a slot stays taken for as long as its holder lives.
+    """
+    from ddtrace.internal.symbol_db import remoteconfig
 
-    shared_pid_file.clear()
-    # pytest.mark.subprocess tests run their body in a child process, where
-    # shared_pid_file is keyed by os.getppid() -- i.e. this worker's own pid, not
-    # its ppid used above. Clear that file too, or pids leak across subprocess
-    # tests scheduled on the same pytest-xdist worker.
-    SharedStringFile(f"{os.getpid()}-symdb-pids").clear()
+    with mock.patch.object(remoteconfig, "_SLOT_PREFIX", str(tmp_path / "symdb")):
+        yield str(tmp_path / "symdb")
+        remoteconfig._forget_inherited_slot()
 
 
 def test_symbol_from_code():
@@ -745,41 +744,26 @@ def test_symbols_fork_uploads():
 
 
 def test_symbols_rejected_fork_child_does_not_claim_uploader_slot():
-    from ddtrace.internal.ipc import SharedStringFile
     from ddtrace.internal.symbol_db import remoteconfig
 
-    # Sibling pytest-xdist workers share the controller-keyed pid file and clear
-    # it on teardown, so this test asserts on a file that no other worker touches.
-    pid_file = SharedStringFile(f"{os.getpid()}-symdb-pids-uploader-slot")
-    pid_file.clear()
-
     with (
-        mock.patch.object(remoteconfig, "shared_pid_file", pid_file),
         mock.patch.object(remoteconfig, "get_generation", return_value=1),
         mock.patch.object(remoteconfig, "get_ancestor_runtime_id", return_value="parent-runtime-id"),
         mock.patch.object(remoteconfig.SymbolDatabaseUploader, "is_installed", return_value=False),
         mock.patch.object(remoteconfig.remoteconfig_poller, "unregister_callback"),
         mock.patch.object(remoteconfig.remoteconfig_poller, "disable_product"),
     ):
-        with (
-            mock.patch.object(remoteconfig.os, "getpid", return_value=200),
-            mock.patch.object(remoteconfig.os, "getppid", return_value=100),
-            mock.patch.object(remoteconfig, "has_forked", return_value=True),
-        ):
+        # A child that has forked children of its own is rejected before it
+        # gets to the slot.
+        with mock.patch.object(remoteconfig, "has_forked", return_value=True):
             remoteconfig._rc_callback([])
 
-        assert pid_file.peekall() == []
+        assert remoteconfig._held_slot is None
 
-        with (
-            mock.patch.object(remoteconfig.os, "getpid", return_value=201),
-            mock.patch.object(remoteconfig.os, "getppid", return_value=100),
-            mock.patch.object(remoteconfig, "has_forked", return_value=False),
-        ):
+        with mock.patch.object(remoteconfig, "has_forked", return_value=False):
             remoteconfig._rc_callback([])
 
-        assert pid_file.peekall() == ["201"]
-
-    pid_file.clear()
+        assert remoteconfig._held_slot is not None
 
 
 @pytest.mark.subprocess(ddtrace_run=True, err=None)
@@ -1120,36 +1104,39 @@ def test_symbols_fork_child_does_not_upload_inherited_scopes():
     assert results == [[]] * NUM_WORKERS, f"fork children re-uploaded the parent's pending scopes: {results}"
 
 
-def test_symbols_stale_pid_file_does_not_disable_root_process():
-    """PIDs left in the shared file by a previous run must not disable Symbol DB
-    in a fresh root process. Nothing removes the file, and its name comes from
-    the parent PID, which is usually 1 in a container, so a restarted
-    application finds the PIDs of its previous incarnation.
+@pytest.mark.skipif(sys.platform == "win32", reason="the slot holder uses fcntl")
+def test_symbols_slot_is_free_once_its_holder_exits(symdb_slots):
+    """A slot is taken for as long as its holder lives, and free again once it
+    has exited, e.g. a previous run of the application or a recycled worker.
     """
-    from ddtrace.internal.ipc import SharedStringFile
     from ddtrace.internal.remoteconfig import ConfigMetadata
     from ddtrace.internal.remoteconfig import Payload
     from ddtrace.internal.symbol_db import remoteconfig
 
-    pid_file = SharedStringFile(f"{os.getpid()}-symdb-pids-stale")
-    pid_file.clear()
-    # Root process and first worker of the previous run. Use the PIDs of
-    # processes that have exited and been reaped.
-    for _ in range(2):
-        process = subprocess.Popen([sys.executable, "-c", "pass"])
-        process.wait()
-        pid_file.put(str(process.pid))
-
-    upload_payload = [Payload(ConfigMetadata("test", "symdb", "hash", 0, 0), "test", {"upload_symbols": True})]
-
+    # Another process holds the parent slot until told to exit.
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import fcntl, os, sys; "
+            "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT); "
+            "fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); "
+            "print('locked', flush=True); "
+            "sys.stdin.read()",
+            f"{symdb_slots}-parent-slot",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
     try:
+        assert holder.stdout is not None and holder.stdout.readline() == b"locked\n"
+
+        upload_payload = [Payload(ConfigMetadata("test", "symdb", "hash", 0, 0), "test", {"upload_symbols": True})]
+
         with (
-            mock.patch.object(remoteconfig, "shared_pid_file", pid_file),
             mock.patch.object(remoteconfig, "get_generation", return_value=0),
             mock.patch.object(remoteconfig, "get_ancestor_runtime_id", return_value=None),
             mock.patch.object(remoteconfig, "has_forked", return_value=False),
-            mock.patch.object(remoteconfig.os, "getpid", return_value=400),
-            mock.patch.object(remoteconfig.os, "getppid", return_value=1),
             mock.patch.object(remoteconfig.SymbolDatabaseUploader, "is_installed", return_value=False),
             mock.patch.object(remoteconfig.SymbolDatabaseUploader, "install") as mock_install,
             mock.patch.object(remoteconfig.remoteconfig_poller, "unregister_callback"),
@@ -1157,10 +1144,20 @@ def test_symbols_stale_pid_file_does_not_disable_root_process():
         ):
             remoteconfig._rc_callback(upload_payload)
 
-        mock_disable.assert_not_called()
-        mock_install.assert_called_once()
+            mock_disable.assert_called_once()
+            mock_install.assert_not_called()
+
+            holder.communicate(timeout=10)
+            mock_disable.reset_mock()
+
+            remoteconfig._rc_callback(upload_payload)
+
+            mock_disable.assert_not_called()
+            mock_install.assert_called_once()
     finally:
-        pid_file.clear()
+        if holder.poll() is None:
+            holder.kill()
+            holder.wait()
 
 
 @pytest.mark.subprocess(
@@ -1254,18 +1251,6 @@ def test_scope_context_close_drops_later_scopes():
     )
 
     assert context._scopes == []
-
-
-def test_symbols_is_alive():
-    from ddtrace.internal.symbol_db.remoteconfig import _is_alive
-
-    assert _is_alive(str(os.getpid()))
-
-    process = subprocess.Popen([sys.executable, "-c", "pass"])
-    process.wait()
-    assert not _is_alive(str(process.pid))
-
-    assert not _is_alive("not-a-pid")
 
 
 def test_scope_context_close_releases_fork_hook():

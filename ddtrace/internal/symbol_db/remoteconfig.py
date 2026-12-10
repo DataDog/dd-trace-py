@@ -2,10 +2,11 @@ import os
 import sys
 import typing as t
 
+from ddtrace.internal import forksafe
 from ddtrace.internal._runtime_id import get_ancestor_runtime_id
 from ddtrace.internal.forksafe import get_generation
 from ddtrace.internal.forksafe import has_forked
-from ddtrace.internal.ipc import SharedStringFile
+from ddtrace.internal.ipc import TMPDIR
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import RemoteConfigProduct
 from ddtrace.internal.remoteconfig import Payload
@@ -16,50 +17,77 @@ from ddtrace.internal.symbol_db.symbols import SymbolDatabaseUploader
 
 log = get_logger(__name__)
 
-# Use a shared file to keep track of which PIDs have Symbol DB enabled. This way
-# we can ensure that at most two processes are emitting symbols under a large
-# range of scenarios.
-shared_pid_file = SharedStringFile(f"{os.getppid()}-symdb-pids")
+# Each uploader holds an OS lock on a slot file for as long as it lives. The OS
+# releases the lock when the process exits, so the slot of a recycled worker, or
+# of a previous run of the application, is free again, whatever its PID has been
+# reused for. There is one slot for the parent and one for its fork children, so
+# at most two processes upload symbols under a large range of scenarios.
+_SLOT_PREFIX: t.Optional[str] = str(TMPDIR / f"{os.getppid()}-symdb") if TMPDIR is not None else None
 
-MAX_CHILD_UPLOADERS = 1  # max one child
+# The descriptor of the slot file this process holds the lock on. It must stay
+# open, and the file must not be opened again by this process: closing any
+# descriptor of the file releases a POSIX record lock.
+_held_slot: t.Optional[int] = None
+_held_slot_lock = forksafe.Lock()
 
 
 if sys.platform == "win32":
-    import _winapi
+    import msvcrt
 
-    _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-    _STILL_ACTIVE = 259
-
-    def _is_alive(pid: str) -> bool:
-        # os.kill is not a liveness probe on Windows: signal 0 is CTRL_C_EVENT
-        # and any other value terminates the process.
-        try:
-            handle = _winapi.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-        except PermissionError:
-            # The process exists but we are not allowed to query it.
-            return True
-        except (ValueError, OSError):
-            return False
-        try:
-            # An exited process can still be opened while something holds a
-            # handle to it, so check that it has not exited yet.
-            return _winapi.GetExitCodeProcess(handle) == _STILL_ACTIVE
-        finally:
-            _winapi.CloseHandle(handle)
+    def _try_lock(fd: int) -> None:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
 
 else:
+    import fcntl
 
-    def _is_alive(pid: str) -> bool:
-        try:
-            os.kill(int(pid), 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            # The process exists but belongs to another user.
+    def _try_lock(fd: int) -> None:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _claim_slot() -> bool:
+    """Return whether this process holds, or now takes, its uploader slot."""
+    global _held_slot
+
+    with _held_slot_lock:
+        if _held_slot is not None:
             return True
-        except (ValueError, OSError):
+
+        if _SLOT_PREFIX is None:
+            # No temp dir: nothing to coordinate with, as when the shared file
+            # was unavailable.
+            return True
+
+        path = f"{_SLOT_PREFIX}-{'parent' if get_generation() == 0 else 'child'}-slot"
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+        except OSError:
+            log.debug("Cannot open Symbol DB slot file %s", path, exc_info=True)
+            return True
+
+        try:
+            _try_lock(fd)
+        except OSError:
+            # Another live process holds the slot.
+            os.close(fd)
             return False
+
+        _held_slot = fd
         return True
+
+
+@forksafe.register
+def _forget_inherited_slot() -> None:
+    # Record locks are not inherited across fork, so the child does not hold the
+    # parent's slot. Closing the inherited descriptor does not release the
+    # parent's lock, since locks belong to the process.
+    global _held_slot
+
+    if _held_slot is not None:
+        try:
+            os.close(_held_slot)
+        except OSError:
+            pass
+        _held_slot = None
 
 
 class SymbolDatabaseCallback(RCCallback):
@@ -71,40 +99,25 @@ class SymbolDatabaseCallback(RCCallback):
         Args:
             payloads: Sequence of configuration payloads to process
         """
-        with shared_pid_file.lock_exclusive() as f:
-            pid = str(os.getpid())
-            # Nothing removes the PIDs of processes that have exited, such as
-            # recycled workers or the processes of a previous run of the
-            # application, so they would hold on to the uploader slots. Drop them.
-            recorded = shared_pid_file.peekall_unlocked(f)
-            pids = {p for p in recorded if _is_alive(p)}
-            if len(pids) < len(recorded):
-                shared_pid_file.clear_unlocked(f)
-                for p in pids:
-                    shared_pid_file.put_unlocked(f, p)
-            if (
-                get_generation() > 1
-                or (get_ancestor_runtime_id() is not None and has_forked())
-                # A process that already claimed a slot keeps it. Otherwise the
-                # parent would give up its own slot to its first child on the
-                # next delivery.
-                or (pid not in pids and len(pids - {pid, str(os.getppid())}) >= MAX_CHILD_UPLOADERS)
-            ):
-                log.debug("[PID %d] SymDB: Disabling Symbol DB in child process", os.getpid())
-                # We assume that forking is being used for spawning child worker
-                # processes. Therefore, we avoid uploading the same symbols from each
-                # child process. We restrict the enablement of Symbol DB to just the
-                # parent process and the first fork child.
-                remoteconfig_poller.unregister_callback(RemoteConfigProduct.LiveDebuggingSymbolDb)
-                remoteconfig_poller.disable_product(RemoteConfigProduct.LiveDebuggingSymbolDb)
+        if (
+            get_generation() > 1
+            or (get_ancestor_runtime_id() is not None and has_forked())
+            # Claimed last, so that a process rejected for another reason does
+            # not take a slot.
+            or not _claim_slot()
+        ):
+            log.debug("[PID %d] SymDB: Disabling Symbol DB in child process", os.getpid())
+            # We assume that forking is being used for spawning child worker
+            # processes. Therefore, we avoid uploading the same symbols from each
+            # child process. We restrict the enablement of Symbol DB to just the
+            # parent process and the first fork child.
+            remoteconfig_poller.unregister_callback(RemoteConfigProduct.LiveDebuggingSymbolDb)
+            remoteconfig_poller.disable_product(RemoteConfigProduct.LiveDebuggingSymbolDb)
 
-                if SymbolDatabaseUploader.is_installed():
-                    SymbolDatabaseUploader.uninstall()
+            if SymbolDatabaseUploader.is_installed():
+                SymbolDatabaseUploader.uninstall()
 
-                return
-
-            if pid not in pids:
-                shared_pid_file.put_unlocked(f, pid)
+            return
 
         for payload in payloads:
             config = payload.content
