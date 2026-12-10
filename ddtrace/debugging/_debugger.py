@@ -66,16 +66,10 @@ log = get_logger(__name__)
 
 def _report_status(registry: ProbeRegistry, signal: Signal, emitted: bool) -> None:
     """Report what the firing of a probe says about its status."""
-    probe = signal.probe
-    if probe.version != signal.probe_version:
-        # The probe was updated since it fired, so the firing says nothing about
-        # the current version.
-        return
-
     if emitted or signal.state is SignalState.DONE:
-        registry.set_emitting(probe)
+        registry.set_emitting(signal.probe, signal.probe_version)
     elif signal.state is SignalState.SKIP_PROBE_BUDGET:
-        registry.set_budget_exceeded(probe)
+        registry.set_budget_exceeded(signal.probe, signal.probe_version)
 
 
 class TracerProtocol(Protocol):

@@ -55,7 +55,7 @@ def test_registry_reset_pending():
         registry.set_installed(probe)
     # Installing a probe more than once must not track it more than once
     registry.set_installed(installed_probes[0])
-    registry.set_emitting(installed_probes[0])
+    registry.set_emitting(installed_probes[0], installed_probes[0].version)
 
     # An unregistered installed probe must not come back as pending
     registry.unregister(installed_probes[2])
@@ -143,13 +143,13 @@ def test_registry_budget_status():
 
     registry.register(probe)
     registry.set_installed(probe)
-    registry.set_emitting(probe)
+    registry.set_emitting(probe, probe.version)
     assert _statuses(status_logger) == ["RECEIVED", "INSTALLED", "EMITTING"]
 
     # Reported once, not for every dropped event.
     _spend(probe)
-    registry.set_budget_exceeded(probe)
-    registry.set_budget_exceeded(probe)
+    registry.set_budget_exceeded(probe, probe.version)
+    registry.set_budget_exceeded(probe, probe.version)
     (entry,) = status_logger.queue
     assert entry["message"] == "Probe budget-probe has exceeded its budget of 500 events (DAY)."
     assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
@@ -159,8 +159,8 @@ def test_registry_budget_status():
     assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
 
     # The next emission reports that the probe has capacity again.
-    registry.set_emitting(probe)
-    registry.set_emitting(probe)
+    registry.set_emitting(probe, probe.version)
+    registry.set_emitting(probe, probe.version)
     assert _statuses(status_logger) == ["EMITTING"]
 
     registry.log_probes_status()
@@ -174,9 +174,9 @@ def test_registry_budget_status_reset_on_update():
 
     registry.register(probe)
     registry.set_installed(probe)
-    registry.set_emitting(probe)
+    registry.set_emitting(probe, probe.version)
     _spend(probe)
-    registry.set_budget_exceeded(probe)
+    registry.set_budget_exceeded(probe, probe.version)
     _statuses(status_logger)
 
     registry.update(_budget_probe(version=1))
@@ -186,11 +186,11 @@ def test_registry_budget_status_reset_on_update():
 
     # A firing that the previous version's budget turned away, reported after
     # the update, says nothing about the new one.
-    registry.set_budget_exceeded(probe)
+    registry.set_budget_exceeded(probe, probe.version)
     assert _statuses(status_logger) == []
 
     _spend(probe)
-    registry.set_budget_exceeded(probe)
+    registry.set_budget_exceeded(probe, probe.version)
     assert _statuses(status_logger) == ["BUDGET_EXCEEDED"]
 
 
@@ -204,7 +204,7 @@ def test_registry_budget_status_of_removed_probe():
     _statuses(status_logger)
 
     _spend(probe)
-    registry.set_budget_exceeded(probe)
+    registry.set_budget_exceeded(probe, probe.version)
     assert _statuses(status_logger) == []
 
 
@@ -217,7 +217,7 @@ def test_registry_budget_status_of_probe_without_budget():
     registry.register(probe)
     _statuses(status_logger)
 
-    registry.set_budget_exceeded(probe)
+    registry.set_budget_exceeded(probe, probe.version)
     assert _statuses(status_logger) == []
 
 
@@ -233,10 +233,10 @@ def test_registry_reset_after_fork():
 
     registry.register(probe)
     registry.set_installed(probe)
-    registry.set_emitting(probe)
+    registry.set_emitting(probe, probe.version)
     assert probe.budget.try_acquire()
     assert not probe.budget.try_acquire()
-    registry.set_budget_exceeded(probe)
+    registry.set_budget_exceeded(probe, probe.version)
     _statuses(status_logger)
 
     registry.reset_after_fork()
@@ -245,3 +245,32 @@ def test_registry_reset_after_fork():
     assert probe.budget.try_acquire()
     registry.log_probes_status()
     assert _statuses(status_logger) == ["EMITTING"]
+
+
+def test_registry_ignores_firings_of_a_replaced_probe():
+    status_logger = DummyProbeStatusLogger("test")
+    registry = ProbeRegistry(status_logger)
+    probe = _budget_probe()
+
+    registry.register(probe)
+    registry.set_installed(probe)
+    registry.set_emitting(probe, probe.version)
+    _spend(probe)
+    registry.set_budget_exceeded(probe, probe.version)
+    _statuses(status_logger)
+
+    # A firing at a version that has been replaced since.
+    registry.update(_budget_probe(version=1))
+    _statuses(status_logger)
+    _spend(probe)
+    registry.set_budget_exceeded(probe, 0)
+    assert _statuses(status_logger) == []
+
+    # The same probe ID registered again, with a different probe object.
+    registry.unregister(probe)
+    other = _budget_probe(version=1)
+    registry.register(other)
+    registry.set_installed(other)
+    _statuses(status_logger)
+    registry.set_emitting(probe, probe.version)
+    assert _statuses(status_logger) == []

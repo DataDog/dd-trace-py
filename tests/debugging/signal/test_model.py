@@ -8,6 +8,7 @@ from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._expressions import DDExpression
 from ddtrace.debugging._expressions import DDExpressionEvaluationError
 from ddtrace.debugging._expressions import dd_compile
+from ddtrace.debugging._probe.model import ProbeEvalTiming
 from ddtrace.debugging._session import Session
 from ddtrace.debugging._signal.model import Signal
 from ddtrace.debugging._signal.model import SignalState
@@ -277,3 +278,23 @@ def test_condition_errors_in_a_session_are_capped_by_the_session_budget():
     # probe budget.
     assert signal.state is SignalState.SKIP_SESSION_BUDGET
     assert all(probe.budget.try_acquire() for _ in range(1000))
+
+
+def test_exit_probe_records_the_version_it_fires_at():
+    probe = create_log_function_probe(
+        probe_id="test",
+        module="tests.submod.stuff",
+        func_qname="foo",
+        evaluate_at=ProbeEvalTiming.EXIT,
+        template="",
+        segments=[],
+        rate=float("inf"),
+    )
+    signal = _make_signal(probe)
+    assert signal.probe_version == 0
+
+    # Updated in place while the function runs.
+    probe.version = 1
+    signal.do_exit(None, (None, None, None), 0)
+
+    assert signal.probe_version == 1

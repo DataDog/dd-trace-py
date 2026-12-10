@@ -2536,19 +2536,14 @@ def test_on_run_module_via_m_flag():
         (SignalState.SKIP_PROBE_BUDGET, False, "set_budget_exceeded"),
     ],
 )
-def test_report_status_ignores_firings_of_a_previous_version(state, emitted, status):
+def test_report_status_passes_the_firing_version(state, emitted, status):
     probe = create_log_line_probe(
-        probe_id="report-status", version=1, source_file="tests/submod/stuff.py", line=36, template="", segments=[]
+        probe_id="report-status", version=2, source_file="tests/submod/stuff.py", line=36, template="", segments=[]
     )
+    # The probe fired at version 1, and was updated in place since.
     signal = SimpleNamespace(probe=probe, probe_version=1, state=state)
     registry = mock.Mock()
 
     _report_status(registry, signal, emitted)
-    getattr(registry, status).assert_called_once_with(probe)
 
-    # The probe was updated in place since it fired.
-    registry.reset_mock()
-    probe.version = 2
-    _report_status(registry, signal, emitted)
-    registry.set_emitting.assert_not_called()
-    registry.set_budget_exceeded.assert_not_called()
+    getattr(registry, status).assert_called_once_with(probe, 1)

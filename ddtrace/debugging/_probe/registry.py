@@ -126,16 +126,24 @@ class ProbeRegistry(dict):  # type: ignore[type-arg]
 
             self.logger.installed(probe)
 
-    def set_emitting(self, probe: Probe) -> None:
-        """Set the emitting flag for a probe."""
+    def _fired_entry(self, probe: Probe, version: int) -> Optional[ProbeRegistryEntry]:
+        """The entry of the probe that fired at version, if it is still that. Must hold the lock.
+
+        Probes are updated in place, so a probe may be at a newer version than
+        the one it fired at, or removed and registered again, by the time its
+        firing is reported. That firing says nothing about the current one.
+        """
+        entry = cast(Optional[ProbeRegistryEntry], self.get(probe.probe_id))
+        if entry is None or entry.probe is not probe or probe.version != version:
+            return None
+        return entry
+
+    def set_emitting(self, probe: Probe, version: int) -> None:
+        """Set the emitting flag for a probe that emitted at version."""
         with self._lock:
-            try:
-                entry = cast(ProbeRegistryEntry, self[probe.probe_id])
-            except KeyError:
-                # The probe has likely been removed by remote config but the
-                # instrumentation has raced that thread from another thread.
-                # Since we can't get an entry from the registry for it we don't
-                # log the emitting state.
+            if (entry := self._fired_entry(probe, version)) is None:
+                # The probe has likely been removed or updated by remote config
+                # while it fired on another thread.
                 logger.debug("Probe %s no longer registered emitted data", probe.probe_id)
                 return
 
@@ -145,8 +153,8 @@ class ProbeRegistry(dict):  # type: ignore[type-arg]
                 entry.budget_exceeded = False
                 self.logger.emitting(probe)
 
-    def set_budget_exceeded(self, probe: Probe) -> None:
-        """Set the budget exceeded flag for a probe that its budget turned a firing away for."""
+    def set_budget_exceeded(self, probe: Probe, version: int) -> None:
+        """Set the budget exceeded flag for a probe that its budget turned a firing away for at version."""
         # Every firing of a probe that has spent its budget ends up here, so the
         # common case of the flag already set takes no lock.
         entry = cast(Optional[ProbeRegistryEntry], self.get(probe.probe_id))
@@ -154,13 +162,11 @@ class ProbeRegistry(dict):  # type: ignore[type-arg]
             return
 
         with self._lock:
-            entry = cast(Optional[ProbeRegistryEntry], self.get(probe.probe_id))
-            if entry is None or entry.budget_exceeded:
+            if (entry := self._fired_entry(probe, version)) is None or entry.budget_exceeded:
                 return
 
-            # The firing may have been turned away by the budget of a version
-            # of the probe that has been replaced since, so it is the current
-            # budget that tells whether the probe has spent it.
+            # A rolling window may have given capacity back since the firing was
+            # turned away, so it is the budget now that tells.
             if (budget := get_budget(entry.probe)) is None or budget.has_capacity():
                 return
 

@@ -279,7 +279,7 @@ def test_budget_fork():
     registry.register(probe)
     assert probe.budget.try_acquire()
     assert not probe.budget.try_acquire()
-    registry.set_budget_exceeded(probe)
+    registry.set_budget_exceeded(probe, probe.version)
 
     pid = os.fork()
     if pid == 0:

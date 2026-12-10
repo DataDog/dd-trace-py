@@ -129,7 +129,8 @@ class Signal(abc.ABC):
     uuid: str = field(default_factory=uuid4, init=False)
     _eval_duration_ms: Optional[float] = field(default=None, init=False, repr=False)
     # The version of the probe when it fired. Probes are updated in place, so
-    # the probe may be at a newer version by the time the signal is reported.
+    # the probe may be at a newer version by the time the signal is reported,
+    # or even by the time a probe evaluated on exit fires.
     probe_version: int = field(init=False, repr=False)
 
     def __init_subclass__(cls, probes: tuple[type[Probe], ...] = (), **kwargs: Any) -> None:
@@ -321,8 +322,11 @@ class Signal(abc.ABC):
             # The signal has already been handled and move to a final state
             return
 
-        if self._timing is ProbeEvalTiming.EXIT and self._gated_out():
-            return
+        if self._timing is ProbeEvalTiming.EXIT:
+            # The probe fires now, at the version it is at now.
+            self.probe_version = self.probe.version
+            if self._gated_out():
+                return
 
         frame = self.frame
         extra: dict[str, Any] = {"@duration": duration / 1e6}  # milliseconds
