@@ -2,10 +2,38 @@ from concurrent import futures
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
+import os
 import socket
 import socketserver
 from threading import Event
 from threading import Thread
+
+
+class _AllocatedPort(int):
+    """A port the operating system assigned, which worker_port leaves unchanged."""
+
+
+# Base ports at or above this value belong to the second family, which gets its own slot within each worker's stride.
+_SECOND_PORT_FAMILY_START = 10000
+_SECOND_PORT_FAMILY_SLOT = 50
+
+
+def worker_port(base):
+    """
+    Return base shifted by the pytest-xdist worker number, so that concurrent workers never bind the same port.
+
+    The shift is 100 * (worker number + 1), so that even the first worker stays off the base ports, where the test
+    agent service listens for OTLP (4317 and 4318). Base ports from 10000 up get 50 more, so that no two base ports
+    meet on the same port across workers. There is no shift without xdist. A base of 0 (any free port) and a port the
+    operating system assigned, which captured requests report, are left alone, so a port read back from a server can
+    be passed in again. It reads the environment, which subprocess tests inherit, so a test and the subprocess it
+    spawns agree on the port. Tests pass the base port to the capture helpers below, which shift it.
+    """
+    digits = "".join(c for c in os.environ.get("PYTEST_XDIST_WORKER", "") if c.isdigit())
+    if not base or isinstance(base, _AllocatedPort) or not digits:
+        return base
+    slot = _SECOND_PORT_FAMILY_SLOT if base >= _SECOND_PORT_FAMILY_START else 0
+    return base + 100 * (int(digits) + 1) + slot
 
 
 def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port=4317):
@@ -14,6 +42,8 @@ def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port
     server_factory = grpc.server if instrumented else getattr(grpc.server, "__wrapped__", grpc.server)
     server = server_factory(futures.ThreadPoolExecutor(max_workers=1))
     add_servicer_to_server(servicer, server)
+    if isinstance(port, int):
+        port = worker_port(port)
     address = port if isinstance(port, str) else "[::]:%d" % port
     bound_port = server.add_insecure_port(address)
     assert bound_port > 0
@@ -153,9 +183,9 @@ def _capture_http_requests(port, request_type=None, include_headers=False):
     if isinstance(port, str):
         server = socketserver.UnixStreamServer(port, RequestHandler)
     else:
-        server = ThreadingHTTPServer(("127.0.0.1", port), RequestHandler)
+        server = ThreadingHTTPServer(("127.0.0.1", worker_port(port)), RequestHandler)
         server.daemon_threads = False
-        requests.port = server.server_port
+        requests.port = _AllocatedPort(server.server_port)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -208,7 +238,7 @@ def capture_dogstatsd_packets(port):
     """Capture the DogStatsD packets sent to the UDP port of localhost while the context is open."""
     packets = []
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("127.0.0.1", port))
+    sock.bind(("127.0.0.1", worker_port(port)))
     sock.settimeout(0.05)
     stopped = Event()
 
