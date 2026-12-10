@@ -19,10 +19,13 @@ from ddtrace.contrib.internal.botocore.utils import MAX_EVENTBRIDGEV2_REQUEST_SI
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import aws
+from ddtrace.internal import core
+from ddtrace.internal import datastreams
 from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.datastreams.botocore import eventbridgev2_edge_tags
 from ddtrace.internal.datastreams.botocore import handle_eventbridgev2_produce
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
+from ddtrace.internal.datastreams.product import apm_tracing_rc
 from ddtrace.internal.peer_service.processor import PeerServiceProcessor
 from ddtrace.internal.settings.peer_service import PeerServiceConfig
 from tests.datastreams.utils import pathway_stats_merged
@@ -1325,3 +1328,129 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
                     ),
                 ],
             )
+
+    @TracerTestCase.run_in_subprocess(env_overrides=dict(DD_DATA_STREAMS_ENABLED="false"))
+    def test_dsm_remote_config_toggle_lifecycle(self):
+        client = self._client()
+
+        def _call_both(pe_topic: str, pe_body: dict, raw_topic: str, raw_bin: bytes):
+            detail = json.dumps(pe_body)
+            pe_params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Source": "app", "DetailType": pe_topic, "Detail": detail}],
+            }
+            client._make_api_call("PutEvents", pe_params)
+
+            ce_bytes = json.dumps({"specversion": "1.0", "type": raw_topic, "id": "1"}).encode("utf-8")
+            raw_params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [
+                    {"Data": ce_bytes, "SystemMetadata": {"ContentType": "application/json"}},
+                    {"Data": raw_bin, "SystemMetadata": {"ContentType": "application/octet-stream"}},
+                ],
+            }
+            client._make_api_call("PutRawEvents", raw_params)
+
+            pe_carrier = json.loads(json.loads(pe_params["Entries"][0]["Detail"])["datadog"])
+            ce_carrier = json.loads(json.loads(raw_params["Entries"][0]["Data"].decode("utf-8"))["datadog"])
+            bin_carrier = json.loads(raw_params["Entries"][1]["Metadata"]["datadog"])
+            return (
+                (pe_carrier, ce_carrier, bin_carrier),
+                (len(detail.encode("utf-8")), len(ce_bytes), len(raw_bin)),
+            )
+
+        def _assert_trace_injected(carriers, expect_dsm: bool) -> None:
+            for carrier in carriers:
+                assert "x-datadog-trace-id" in carrier
+                assert carrier["x-datadog-eventbus-arn"] == _BUS_ARN
+                assert (PROPAGATION_KEY_BASE_64 in carrier) is expect_dsm
+
+        processor = None
+        try:
+            with mock.patch("time.time", return_value=1700000000):
+                # 1. Initially disabled via DD_DATA_STREAMS_ENABLED=false.
+                assert data_streams_processor() is None
+                carriers, _ = _call_both("rc.init.off", {"phase": 0}, "rc.raw.init.off", b"\x00\x01")
+                _assert_trace_injected(carriers, expect_dsm=False)
+
+                bare_carrier = {}
+                core.dispatch(
+                    "botocore.eventbridgev2.dsm_produce",
+                    (
+                        None,
+                        "PutEvents",
+                        {"EventBusArn": _BUS_ARN},
+                        {"DetailType": "bare.init.off", "Detail": "{}"},
+                        bare_carrier,
+                        2,
+                        "bare.init.off",
+                    ),
+                )
+                assert bare_carrier == {}
+                assert data_streams_processor() is None
+
+                # 2. Enable DSM via apm_tracing remote config.
+                apm_tracing_rc({"data_streams_enabled": True}, config)
+                processor = data_streams_processor()
+                assert processor is not None
+
+                with mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy:
+                    carriers, sizes = _call_both("rc.on.1", {"phase": 1}, "rc.raw.on.1", b"\x01\x02\x03")
+                    _assert_trace_injected(carriers, expect_dsm=True)
+                    self._assert_checkpoint_calls(
+                        spy,
+                        [
+                            (["direction:out", "exchange:my-bus", "topic:rc.on.1", "type:eventbridge"], sizes[0]),
+                            (["direction:out", "exchange:my-bus", "topic:rc.raw.on.1", "type:eventbridge"], sizes[1]),
+                            (["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"], sizes[2]),
+                        ],
+                    )
+
+                # 3. Disable DSM via apm_tracing remote config.
+                with processor._lock:
+                    processor._buckets.clear()
+                apm_tracing_rc({"data_streams_enabled": False}, config)
+                assert data_streams_processor() is None
+                assert datastreams._processor is processor
+
+                with mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy:
+                    carriers, _ = _call_both("rc.off", {"phase": 2}, "rc.raw.off", b"\x04\x05")
+                    _assert_trace_injected(carriers, expect_dsm=False)
+                    assert spy.call_count == 0
+
+                    bare_carrier_after = {}
+                    core.dispatch(
+                        "botocore.eventbridgev2.dsm_produce",
+                        (
+                            None,
+                            "PutEvents",
+                            {"EventBusArn": _BUS_ARN},
+                            {"DetailType": "bare.off", "Detail": "{}"},
+                            bare_carrier_after,
+                            2,
+                            "bare.off",
+                        ),
+                    )
+                    assert bare_carrier_after == {}
+                    assert spy.call_count == 0
+
+                # 4. Re-enable DSM via apm_tracing remote config (no duplicate checkpoints).
+                apm_tracing_rc({"data_streams_enabled": True}, config)
+                assert data_streams_processor() is processor
+
+                with mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy:
+                    carriers, sizes = _call_both("rc.on.2", {"phase": 3}, "rc.raw.on.2", b"\x06\x07\x08\x09")
+                    _assert_trace_injected(carriers, expect_dsm=True)
+                    self._assert_checkpoint_calls(
+                        spy,
+                        [
+                            (["direction:out", "exchange:my-bus", "topic:rc.on.2", "type:eventbridge"], sizes[0]),
+                            (["direction:out", "exchange:my-bus", "topic:rc.raw.on.2", "type:eventbridge"], sizes[1]),
+                            (["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"], sizes[2]),
+                        ],
+                    )
+        finally:
+            if processor is not None:
+                with processor._lock:
+                    processor._buckets.clear()
+            apm_tracing_rc({"data_streams_enabled": False}, config)
