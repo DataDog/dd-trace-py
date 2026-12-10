@@ -517,6 +517,22 @@ Traces
          mode is enabled (``DD_LLMOBS_AGENTLESS_ENABLED=true``). In agent mode, this value should not
          exceed the EVP proxy max event size configured in the Datadog Agent.
 
+   DD_LLMOBS_MODEL_AB_ENABLED:
+     type: Boolean
+     default: True
+
+     description: |
+         Enables model A/B Online Experiments for OpenAI chat completion, completion and responses
+         calls. When an experiment runs on an ML app's model, eligible calls are sent with the
+         assigned model, falling back to the original model if the call with the assigned one fails.
+         Requires ``DD_ENV`` and the ``openfeature-sdk`` package (``pip install "ddtrace[openfeature]"``),
+         and is not available in agentless mode (``DD_LLMOBS_AGENTLESS_ENABLED=true``). Set to
+         ``False`` to turn it off.
+
+         Model flags share the process's Feature Flags ``flag_selection``: model flags outside it
+         are not loaded, and if model evaluation starts first, which it does under ``ddtrace-run``,
+         the application's selection is not sent.
+
    DD_LLMOBS_SAMPLE_RATE:
      type: Float
      default: 1.0

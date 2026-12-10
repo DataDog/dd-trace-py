@@ -1,11 +1,14 @@
 #include <echion/interp.h>
 
+#include "dd_wrapper/include/profiler_stats.hpp"
+
 #include <limits>
 
 bool
 for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterInfo& interp)>& callback)
 {
-    // TODO: Collect per-reason metrics for interpreter capture failures (field reads and detected cycles).
+    // TODO: Failed field reads are only counted in the shared copy_memory_error_count; per-field read failure
+    // metrics would tell which interpreter field could not be read.
     bool all_interpreter_data_captured = true;
 
     // Limit interpreter iteration to prevent infinite loops from cycles or corrupted memory.
@@ -47,12 +50,15 @@ for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterIn
         // Only the main interpreter, always last, really has id 0; any other node with id 0 is still being
         // initialised. Skip it without changing prev_id so the older interpreters after it are still sampled.
         if (interpreter_info.id == 0 && interpreter_info.next != nullptr) {
+            Datadog::ProfilerStats::add_lock_free(
+              Datadog::ProfilerStats::Counter::interpreter_walk_uninitialised_count);
             all_interpreter_data_captured = false;
             interp_addr = reinterpret_cast<char*>(interpreter_info.next);
             continue;
         }
 
         if (interpreter_info.id >= prev_id) {
+            Datadog::ProfilerStats::add_lock_free(Datadog::ProfilerStats::Counter::interpreter_walk_cycle_count);
             return false; // Cycle or corrupted list detected
         }
         prev_id = interpreter_info.id;
@@ -72,6 +78,12 @@ for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterIn
 
         // Move to next interpreter
         interp_addr = reinterpret_cast<char*>(interpreter_info.next);
+    }
+
+    // Every path through the loop advances interp_addr, so a non-NULL address here means the limit was hit. The
+    // interpreters that were captured are still valid, so this does not change the result.
+    if (interp_addr != NULL) {
+        Datadog::ProfilerStats::add_lock_free(Datadog::ProfilerStats::Counter::interpreter_walk_limit_count);
     }
 
     return all_interpreter_data_captured;
