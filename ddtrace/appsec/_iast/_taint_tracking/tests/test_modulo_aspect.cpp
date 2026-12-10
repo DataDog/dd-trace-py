@@ -237,6 +237,7 @@ TEST_F(AspectModuloCheck, check_api_convert_escaped_text_to_taint_text_fallback_
 
 TEST_F(AspectModuloCheck, check_api_modulo_aspect_subclass_custom_remainder)
 {
+    ASSERT_TRUE(this->context_id.has_value());
     auto tx_map = safe_get_tainted_object_map_by_ctx_id(this->context_id.value());
     py::dict ns;
     ns["__builtins__"] = py::module_::import("builtins");

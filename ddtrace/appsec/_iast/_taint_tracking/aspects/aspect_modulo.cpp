@@ -1,41 +1,63 @@
 #include "aspect_modulo.h"
 
 static bool
-uses_builtin_dunder(PyTypeObject* type, PyTypeObject* builtin_type, const char* dunder_name)
+uses_builtin_dunder(PyTypeObject* type,
+                    PyTypeObject* builtin_type,
+                    const char* dunder_name,
+                    PyTypeObject* inherited_type = nullptr)
 {
-    py::str name(dunder_name);
+    py::object name = py::reinterpret_steal<py::object>(PyUnicode_InternFromString(dunder_name));
+    if (!name) {
+        PyErr_Clear();
+        return false;
+    }
     PyObject* found = _PyType_Lookup(type, name.ptr());
-    PyObject* builtin_found = _PyType_Lookup(builtin_type, name.ptr());
-    return found != nullptr && found == builtin_found;
+    if (found == nullptr) {
+        return false;
+    }
+    if (found == _PyType_Lookup(builtin_type, name.ptr())) {
+        return true;
+    }
+    return inherited_type != nullptr && found == _PyType_Lookup(inherited_type, name.ptr());
 }
 
 static bool
 uses_builtin_text_remainder(PyObject* left, PyObject* right, const PyTextType py_str_type)
 {
-    PyTypeObject* builtin_type = py_str_type == PyTextType::UNICODE     ? &PyUnicode_Type
-                                 : py_str_type == PyTextType::BYTES     ? &PyBytes_Type
-                                 : py_str_type == PyTextType::BYTEARRAY ? &PyByteArray_Type
-                                                                        : nullptr;
-    if (builtin_type == nullptr || builtin_type->tp_as_number == nullptr) {
-        return false;
+    PyTypeObject* builtin_type = nullptr;
+    switch (py_str_type) {
+        case PyTextType::UNICODE:
+            builtin_type = &PyUnicode_Type;
+            break;
+        case PyTextType::BYTES:
+            builtin_type = &PyBytes_Type;
+            break;
+        case PyTextType::BYTEARRAY:
+            builtin_type = &PyByteArray_Type;
+            break;
+        default:
+            return false;
     }
     const binaryfunc builtin_slot = builtin_type->tp_as_number->nb_remainder;
-    if (builtin_slot == nullptr) {
-        return false;
-    }
 
     // nb_remainder is shared between __mod__ and __rmod__ on subclasses; only bail out when
     // the method relevant to each operand position is actually overridden.
     PyTypeObject* left_type = Py_TYPE(left);
-    if (left_type->tp_as_number == nullptr || (left_type->tp_as_number->nb_remainder != builtin_slot &&
-                                               !uses_builtin_dunder(left_type, builtin_type, "__mod__"))) {
+    const binaryfunc left_slot = left_type->tp_as_number != nullptr ? left_type->tp_as_number->nb_remainder : nullptr;
+    if (left_slot == nullptr ||
+        (left_slot != builtin_slot && !uses_builtin_dunder(left_type, builtin_type, "__mod__"))) {
         return false;
     }
 
     PyTypeObject* right_type = Py_TYPE(right);
     if (right_type != left_type && PyType_IsSubtype(right_type, left_type)) {
-        if (right_type->tp_as_number == nullptr || (right_type->tp_as_number->nb_remainder != builtin_slot &&
-                                                    !uses_builtin_dunder(right_type, builtin_type, "__rmod__"))) {
+        const binaryfunc right_slot =
+          right_type->tp_as_number != nullptr ? right_type->tp_as_number->nb_remainder : nullptr;
+        // Mirrors CPython's method_is_overloaded: when both share the same slot, a subtype
+        // inheriting left_type's __rmod__ unchanged is not dispatched reflected-first.
+        PyTypeObject* inherited_type = right_slot == left_slot ? left_type : nullptr;
+        if (right_slot == nullptr || (right_slot != builtin_slot &&
+                                      !uses_builtin_dunder(right_type, builtin_type, "__rmod__", inherited_type))) {
             return false;
         }
     }

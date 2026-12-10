@@ -446,6 +446,9 @@ class TestModuloAspectEdgeCases:
             def __rmod__(self, left: Any) -> "RightMod":
                 return RightMod(f"rmod:{left}:{self}")
 
+        class RightModChild(RightMod):
+            pass
+
         class PlainSub(str):
             pass
 
@@ -455,12 +458,56 @@ class TestModuloAspectEdgeCases:
         res_rmod = mod.do_modulo(tainted, RightMod("y"))
         assert type(res_rmod) is RightMod and res_rmod == "rmod:<x>:y"
         tpl = _to_tainted_string_with_origin(":+-<q><x><q>-+: %s")
+        tainted_child = taint_pyobject(
+            RightModChild("y"), source_name="q", source_value="y", source_origin=OriginType.PARAMETER
+        )
         for res, exp in (
             (mod.do_modulo(PlainSub("hi %s"), tainted), "hi :+-<q><x><q>-+:"),
             (mod.do_modulo(tpl, MarkupLike("y")), ":+-<q><x><q>-+: y"),
             (mod.do_modulo(RightMod("hi %s"), tainted), "hi :+-<q><x><q>-+:"),
+            (mod.do_modulo(RightMod("hi %s"), tainted_child), "hi :+-<q>y<q>-+:"),
         ):
             assert as_formatted_evidence(res, tag_mapping_function=None) == exp
+
+        class CustomBytes(bytes):
+            def __mod__(self, arg: Any) -> "CustomBytes":
+                return CustomBytes(b"mod:" + super().__mod__(arg))
+
+        class RightModBytes(bytes):
+            def __rmod__(self, left: Any) -> "RightModBytes":
+                return RightModBytes(b"rmod:" + left + b":" + self)
+
+        class PlainBytes(bytes):
+            pass
+
+        tainted_bytes = taint_pyobject(b"<x>", source_name="q", source_value=b"<x>", source_origin=OriginType.PARAMETER)
+        res_bmod = mod.do_modulo(CustomBytes(b"hi %b"), tainted_bytes)
+        assert type(res_bmod) is CustomBytes and res_bmod == b"mod:hi <x>"
+        res_brmod = mod.do_modulo(tainted_bytes, RightModBytes(b"y"))
+        assert type(res_brmod) is RightModBytes and res_brmod == b"rmod:<x>:y"
+        res_bplain = mod.do_modulo(PlainBytes(b"hi %b"), tainted_bytes)
+        assert res_bplain == b"hi <x>" and len(get_ranges(res_bplain)) == 1
+
+        class CustomByteArray(bytearray):
+            def __mod__(self, arg: Any) -> "CustomByteArray":
+                return CustomByteArray(b"mod:" + super().__mod__(arg))
+
+        class RightModByteArray(bytearray):
+            def __rmod__(self, left: Any) -> "RightModByteArray":
+                return RightModByteArray(b"rmod:" + bytes(left) + b":" + bytes(self))
+
+        class PlainByteArray(bytearray):
+            pass
+
+        tainted_ba = taint_pyobject(
+            bytearray(b"<x>"), source_name="q", source_value=bytearray(b"<x>"), source_origin=OriginType.PARAMETER
+        )
+        res_bamod = mod.do_modulo(CustomByteArray(b"hi %b"), tainted_ba)
+        assert type(res_bamod) is CustomByteArray and res_bamod == bytearray(b"mod:hi <x>")
+        res_barmod = mod.do_modulo(tainted_ba, RightModByteArray(b"y"))
+        assert type(res_barmod) is RightModByteArray and res_barmod == bytearray(b"rmod:<x>:y")
+        res_baplain = mod.do_modulo(PlainByteArray(b"hi %b"), tainted_ba)
+        assert res_baplain == bytearray(b"hi <x>") and len(get_ranges(res_baplain)) == 1
 
 
 @pytest.mark.parametrize("is_tainted", [True, False])
