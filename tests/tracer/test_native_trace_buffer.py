@@ -1930,8 +1930,8 @@ def test_meta_struct_wire_matches_the_cython_encoder():
 def test_meta_struct_ships_the_live_dict_for_a_key_set_both_ways():
     # Same rule as the Cython encoder: a product-encoded tag ships, and the live dict wins its key.
     span = Span(name="op", trace_id=1, span_id=1)
-    span._set_encoded_struct_tag("encoded", msgpack.packb({"v": 1}))
-    span._set_encoded_struct_tag("k", msgpack.packb({"from": "encoded"}))
+    span._set_meta_struct("encoded", msgpack.packb({"v": 1}))
+    span._set_meta_struct("k", msgpack.packb({"from": "encoded"}))
     span._set_struct_tag("k", {"from": "live"})
     span.finish()
 
