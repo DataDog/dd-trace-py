@@ -2,6 +2,8 @@ ids_only: &defaults
   sampling_priority: ""
   dd_origin: ""
   meta: ""
+  baggage_items: 0
+  baggage_unsafe_values: 0
 
 with_sampling_priority:
   <<: *defaults
@@ -38,3 +40,25 @@ with_tags_max_size:
   <<: *defaults
   meta: |
     {"_dd.p.dm": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+
+with_baggage_5_safe:
+  <<: *defaults
+  sampling_priority: "1"
+  baggage_items: 5
+
+with_baggage_20_safe:
+  <<: *defaults
+  sampling_priority: "1"
+  baggage_items: 20
+
+with_baggage_20_half_unsafe_values:
+  <<: *defaults
+  sampling_priority: "1"
+  baggage_items: 20
+  baggage_unsafe_values: 10
+
+with_baggage_20_all_unsafe_values:
+  <<: *defaults
+  sampling_priority: "1"
+  baggage_items: 20
+  baggage_unsafe_values: 20

@@ -86,6 +86,17 @@ def test_parallelism_defaults_to_one_job(gen_gitlab_config_mod):
     assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(12) == 1
 
 
+def test_parallelism_gives_each_venv_its_own_job_up_to_the_limit(gen_gitlab_config_mod):
+    # profiling::profile has 26 venvs at one per job.
+    assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(26, 1) == 26
+    assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(30, 1) == 30
+
+
+def test_parallelism_over_the_limit_fails(gen_gitlab_config_mod):
+    with pytest.raises(ValueError, match="need 31 jobs"):
+        gen_gitlab_config_mod.calculate_parallelism_from_venvs(31, 1)
+
+
 @pytest.mark.parametrize(
     "path, ref, nightly, selected, run_gpu",
     [
@@ -103,23 +114,116 @@ def test_parallelism_defaults_to_one_job(gen_gitlab_config_mod):
         ("README.md", "feature", "false", {"llmobs::vllm"}, True),
     ],
 )
-def test_vllm_pr_paths(gen_gitlab_config_mod, monkeypatch, path, ref, nightly, selected, run_gpu):
-    # Use the real suitespec and simulate the result of PR file detection.
-    with (_SCRIPT_PATH.parents[1] / "tests/llmobs/suitespec.yml").open() as f:
-        suitespec = yaml.safe_load(f)["suites"]
-    suites = {f"llmobs::{name}": suitespec[name] for name in ("vllm", "vllm_mocked")}
+def test_vllm_pr_paths(gen_gitlab_config_mod, monkeypatch, vllm_suites, path, ref, nightly, selected, run_gpu):
     needs_testrun = types.ModuleType("needs_testrun")
-    needs_testrun.pr_matches_patterns = lambda patterns: any(fnmatch.fnmatchcase(path, p) for p in patterns)
+    needs_testrun.pr_matches_patterns = lambda patterns, *, merge_queue_suite: any(
+        fnmatch.fnmatchcase(path, p) for p in patterns
+    )
     monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
-    spec_module = types.ModuleType("tests.suitespec")
-    vllm_env = types.SimpleNamespace(lockfile=pathlib.Path("tests/requirements_locks/vllm-lock.txt"))
-    spec_module.get_test_environments = mock.Mock(return_value={"llmobs::vllm": [vllm_env]})
-    monkeypatch.setitem(sys.modules, "tests.suitespec", spec_module)
     monkeypatch.setenv("CI_COMMIT_REF_NAME", ref)
     monkeypatch.setenv("NIGHTLY_BUILD", nightly)
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
     # A broad dependency or CI visibility change would have selected the GPU suite.
-    jobs = gen_gitlab_config_mod._apply_pr_paths(suites, ["llmobs::vllm"], selected, "")
+    jobs = gen_gitlab_config_mod._apply_pr_paths(vllm_suites, ["llmobs::vllm"], selected, "")
+    assert "llmobs::vllm_mocked" in jobs
+    assert ("llmobs::vllm" in jobs) is run_gpu
+
+
+@pytest.fixture
+def vllm_suites(monkeypatch):
+    with (_SCRIPT_PATH.parents[1] / "tests/llmobs/suitespec.yml").open() as f:
+        suitespec = yaml.safe_load(f)["suites"]
+    spec_module = types.ModuleType("tests.suitespec")
+    spec_module.get_patterns = mock.Mock(return_value=[])
+    vllm_env = types.SimpleNamespace(lockfile=pathlib.Path("tests/requirements_locks/vllm-lock.txt"))
+    spec_module.get_test_environments = mock.Mock(return_value={"llmobs::vllm": [vllm_env]})
+    monkeypatch.setitem(sys.modules, "tests.suitespec", spec_module)
+    return {f"llmobs::{name}": suitespec[name] for name in ("vllm", "vllm_mocked")}
+
+
+@pytest.mark.parametrize(
+    "path, message, metadata, run_gpu",
+    [
+        ("tests/contrib/grpc/test_grpc.py", "test grpc", "valid", False),
+        ("tests/contrib/vllm/test_api_app.py", "test vllm", "valid", True),
+        ("tests/requirements_locks/vllm-lock.txt", "update lock", "valid", True),
+        ("README.md", "doc update\n\nci:llmobs::vllm", "valid", True),
+        ("README.md", "doc update\n\nci:all", "valid", True),
+        ("README.md", "doc update\n\nitr:noskip", "valid", True),
+        ("README.md", "doc update", "missing base", True),
+        ("README.md", "doc update", "wrong head", True),
+        ("README.md", "doc update", "unknown base", True),
+        ("README.md", "doc update", "source parent", True),
+        ("README.md", "doc update\n\nci:llmobs::vllm", "shallow incomplete", True),
+        ("README.md", "doc update\n\nci:llmobs::vllm", "shallow complete", True),
+        ("README.md", "doc update", "shallow complete", False),
+    ],
+)
+@pytest.mark.parametrize("ref", ["mq-working-branch-main-abcdef0", "gh-readonly-queue/main/pr-1"])
+def test_vllm_merge_queue_paths(
+    gen_gitlab_config_mod, monkeypatch, tmp_path, vllm_suites, path, message, metadata, run_gpu, ref
+):
+    # Exercise the selector against the real checkout with a synthetic merge commit.
+    def git(*args):
+        return subprocess.check_output(
+            [
+                "git",
+                "-c",
+                "user.name=CI test",
+                "-c",
+                "user.email=ci@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
+
+    git("init", "-q")
+    for _ in range(4):
+        git("commit", "--allow-empty", "-qm", "base history")
+    base = git("rev-parse", "HEAD")
+    git("checkout", "-qb", "source")
+    changed = tmp_path / path
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.touch()
+    git("add", "--", path)
+    git("commit", "-qm", message)
+    git("commit", "--allow-empty", "-qm", "source tip")
+    source = git("rev-parse", "HEAD")
+    git("checkout", "-qb", "queue", base)
+    git("merge", "--no-ff", "-qm", "merge queue candidate", "source")
+    head = git("rev-parse", "HEAD")
+
+    checkout = tmp_path
+    clone_depth = {"shallow incomplete": "2", "shallow complete": "4"}.get(metadata)
+    if clone_depth:
+        checkout = tmp_path / "checkout"
+        git("clone", "-q", "--depth", clone_depth, "--branch", "queue", tmp_path.as_uri(), str(checkout))
+        assert git("-C", str(checkout), "rev-parse", "--is-shallow-repository") == "true"
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("CI_COMMIT_REF_NAME", ref)
+    monkeypatch.setenv("NIGHTLY_BUILD", "false")
+    monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
+    monkeypatch.setenv("DDCI_PULL_REQUEST_SOURCE_SHA", "e" * 40 if metadata == "wrong head" else head)
+    target_shas = {"missing base": "", "unknown base": "f" * 40, "source parent": source}
+    monkeypatch.setenv("DDCI_PULL_REQUEST_TARGET_SHA", target_shas.get(metadata, base))
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    # The GitHub-backed code path uses lxml, which the local checkout path does not need.
+    monkeypatch.setitem(sys.modules, "lxml", types.SimpleNamespace(html=None))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    spec = importlib.util.spec_from_file_location("needs_testrun", _SCRIPT_PATH.with_name("needs_testrun.py"))
+    assert spec is not None and spec.loader is not None
+    needs_testrun = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(needs_testrun)
+    api = mock.Mock(side_effect=AssertionError("Merge queue selection must not query GitHub"))
+    monkeypatch.setattr(needs_testrun, "github_api", api)
+    monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
+
+    jobs = gen_gitlab_config_mod._apply_pr_paths(vllm_suites, ["llmobs::vllm"], set(), "merge queue candidate")
+
+    api.assert_not_called()
     assert "llmobs::vllm_mocked" in jobs
     assert ("llmobs::vllm" in jobs) is run_gpu
 

@@ -21,6 +21,7 @@ import pluggy
 import pytest
 
 from ddtrace.internal.coverage.util import is_file_level_coverage_enabled
+from ddtrace.internal.logger import logger_name
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.settings._telemetry import config as telemetry_config
@@ -44,6 +45,8 @@ from ddtrace.testing.internal.logging import setup_logging
 from ddtrace.testing.internal.offline_mode import get_offline_mode
 from ddtrace.testing.internal.pytest._discovery import is_discovery_mode_enabled
 from ddtrace.testing.internal.pytest._protocols import TestOptPluginProtocol
+from ddtrace.testing.internal.pytest._test_filter import TEST_FILTER_OPTION_DEST
+from ddtrace.testing.internal.pytest._test_filter import TestFilterPlugin
 from ddtrace.testing.internal.pytest._xdist import _CRASH_RETRY_READY_WORKER_INPUT
 from ddtrace.testing.internal.pytest._xdist import _CRASH_RETRY_STATE_WORKER_INPUT
 from ddtrace.testing.internal.pytest._xdist import XdistTestOptPlugin
@@ -170,7 +173,7 @@ _OSR_MAX_TESTS = 5
 OUT_OF_SESSION_RETRY_REASON = "out_of_session"
 OUT_OF_SESSION_RETRY_PRETTY_NAME = "Out-of-Session Retry"
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 # The tuple pytest expects as the output of the `pytest_report_teststatus` hook.
@@ -1768,6 +1771,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Enable all integrations with ddtrace",
     )
 
+    group.addoption(
+        "--ddtrace-test-filter",
+        dest=TEST_FILTER_OPTION_DEST,
+        default=None,
+        metavar="PATH",
+        help="Run only the tests of some test files that the JSON file at PATH keeps, or all but those it drops",
+    )
+
     parser.addini("ddtrace", "Enable Datadog Test Optimization", type="bool")
     parser.addini("no-ddtrace", "Disable Datadog Test Optimization (overrides 'ddtrace')", type="bool")
     parser.addini("ddtrace-patch-all", "Enable all integrations with ddtrace", type="bool")
@@ -1937,6 +1948,11 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "dd_prevent_failure_suppression: override Datadog quarantine and disabling for this test"
     )
+
+    # Which tests a session runs doesn't depend on Test Optimization, so the filter applies even when the kill switch is
+    # on or setup fails. Discovery lists every test, so it applies none.
+    if config.getoption(TEST_FILTER_OPTION_DEST, None) is not None and not is_discovery_mode_enabled():
+        config.pluginmanager.register(TestFilterPlugin(), "ddtrace-test-filter")
 
     if _is_test_optimization_disabled_by_kill_switch():
         return

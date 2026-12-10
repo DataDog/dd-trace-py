@@ -94,11 +94,17 @@ typesafe = "ddtrace.llmobs._contrib.typesafe"
 mlflow = "ddtrace.llmobs._contrib.mlflow"
 vertexai = "ddtrace.llmobs._contrib.vertexai"
 vllm = "ddtrace.llmobs._contrib.vllm"
+httplib = "ddtrace.internal.appsec.integration_hooks.httplib"
+requests = "ddtrace.internal.appsec.integration_hooks.requests"
+
+[project.entry-points.'ddtrace.feature_flag_providers']
+openfeature = "ddtrace.internal.openfeature._feature_flags"
 
 [project.entry-points.'ddtrace.products']
 "apm-tracing-rc" = "ddtrace.internal.remoteconfig.products.apm_tracing"
 "llmobs" = "ddtrace.llmobs._product"
 "code-origin-for-spans" = "ddtrace.debugging._products.code_origin.span"
+"data-streams" = "ddtrace.internal.datastreams.product"
 "dynamic-instrumentation" = "ddtrace.debugging._products.dynamic_instrumentation"
 "exception-replay" = "ddtrace.debugging._products.exception_replay"
 "profiler" = "ddtrace.internal.profiling.product"
