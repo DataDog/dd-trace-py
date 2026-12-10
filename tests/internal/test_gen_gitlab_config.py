@@ -116,7 +116,24 @@ def test_release_baseline_smoke_skips_when_changed_files_are_unavailable(gen_git
     suites = {"benchmarks::span": {}, "benchmarks::trace_buffer": {}}
 
     assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == []
-    needs_testrun.get_pr_changed_files.assert_called_once_with(branch_base=mock.ANY)
+    needs_testrun.get_pr_changed_files.assert_called_once_with(branch_base=mock.ANY, target_branch=mock.ANY)
+
+
+def test_release_baseline_smoke_trigger_only_needs_generator(gen_gitlab_config_mod):
+    class GitLabLoader(yaml.SafeLoader):
+        pass
+
+    GitLabLoader.add_constructor("!reference", lambda loader, node: loader.construct_sequence(node))
+    module = gen_gitlab_config_mod
+    with (module.ROOT / ".gitlab-ci.yml").open() as f:
+        pipeline = yaml.load(f, Loader=GitLabLoader)
+    artifact = module.RELEASE_BASELINE_SMOKE_GEN.relative_to(module.ROOT).as_posix()
+    bridge = pipeline["release-baseline-smoke-trigger"]
+
+    assert bridge["needs"] == [{"job": "tests-gen"}]
+    assert bridge["trigger"]["include"] == [{"artifact": artifact, "job": "tests-gen"}]
+    assert artifact in pipeline["tests-gen"]["artifacts"]["paths"]
+    assert any(need["job"] == "build linux" for need in pipeline["microbenchmarks"]["needs"])
 
 
 @pytest.mark.parametrize(
@@ -141,17 +158,22 @@ def test_release_baseline_smoke_selection(
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
     monkeypatch.delenv("NIGHTLY_BUILD", raising=False)
     output = tmp_path / "microbenchmarks-gen.yml"
+    smoke_output = tmp_path / "release-baseline-smoke-gen.yml"
     monkeypatch.setattr(module, "MICROBENCHMARKS_GEN", output)
+    monkeypatch.setattr(module, "RELEASE_BASELINE_SMOKE_GEN", smoke_output)
     monkeypatch.setattr(module, "MICROBENCHMARKS_SLOS", tmp_path / "slos.yml")
 
     module._gen_benchmarks(suites, performance_suites)
     config = yaml.safe_load(output.read_text())
+    smoke_config = yaml.safe_load(smoke_output.read_text())
     assert ("microbenchmarks" in config) == bool(performance_suites)
+    assert "release-baseline-smoke" not in config
     if smoke_scenario is None:
-        assert "release-baseline-smoke" not in config
+        assert set(smoke_config) == {"release-baseline-smoke-noop"}
+        assert smoke_config["release-baseline-smoke-noop"]["variables"]["GIT_STRATEGY"] == "none"
     else:
-        assert config["release-baseline-smoke"]["variables"]["SCENARIOS"] == smoke_scenario
-        assert {"local": ".gitlab/benchmarks/release-baseline-smoke.yml"} in config["include"]
+        assert smoke_config["release-baseline-smoke"]["variables"]["SCENARIOS"] == smoke_scenario
+        assert {"local": ".gitlab/benchmarks/release-baseline-smoke.yml"} in smoke_config["include"]
 
 
 @pytest.mark.parametrize(
@@ -218,7 +240,17 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
         git("add", "--", "benchmarks/span/scenario.py")
         git("commit", "-qm", "add unrelated scenario")
         checkout = tmp_path / "checkout"
-        git("clone", "-q", "--depth", clone_depth, "--single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
+        git(
+            "clone",
+            "-q",
+            "--depth",
+            clone_depth,
+            "--single-branch",
+            "--branch",
+            "feature",
+            repo.as_uri(),
+            str(checkout),
+        )
         if lookup == "pr-files-error":
             _git(checkout, "branch", "main", "HEAD~2")
         monkeypatch.chdir(checkout)
@@ -228,7 +260,7 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
     assert needs_testrun.get_pr_changed_files(branch_base="main") == {old_path, new_path}
 
 
-@pytest.mark.parametrize("lookup", ["github-sha", "missing-mirror-sha", "github-branch", "pre-pr"])
+@pytest.mark.parametrize("lookup", ["github-sha", "missing-mirror-sha", "github-branch", "pre-pr", "explicit-target"])
 @pytest.mark.parametrize("depth", [None, "3"])
 def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup, depth):
     module = gen_gitlab_config_mod
@@ -279,17 +311,33 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
         api = mock.Mock(return_value=[])
     else:
         pr_base = {"ref": "target"}
-        if lookup == "github-sha":
+        if lookup in ("github-sha", "explicit-target"):
             pr_base["sha"] = target_sha
         elif lookup == "missing-mirror-sha":
             pr_base["sha"] = "f" * 40
-        api = mock.Mock(side_effect=[[{"number": 123, "base": pr_base}], [{"filename": path}], []])
+        target_pr = {"number": 123, "base": pr_base}
+        if lookup == "explicit-target":
+            monkeypatch.setenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "target")
+            stale_sha = subprocess.check_output(["git", "rev-parse", "HEAD~2"], cwd=checkout, text=True).strip()
+            release_pr = {"number": 122, "base": {"ref": "release", "sha": stale_sha}}
+
+            def api(endpoint, query):
+                if endpoint == "/pulls":
+                    return [target_pr] if query.get("base") == "target" else [release_pr, target_pr]
+                if endpoint == "/pulls/123/files" and query["page"] == 1:
+                    return [{"filename": path}]
+                return []
+
+        else:
+            api = mock.Mock(side_effect=[[target_pr], [{"filename": path}], []])
     monkeypatch.setattr(needs_testrun, "github_api", api)
     safe_yaml = mock.MagicMock()
     safe_yaml.__enter__.return_value.load.side_effect = yaml.safe_load
     monkeypatch.setattr(sys.modules["ruamel.yaml"], "YAML", lambda **_: safe_yaml)
     output = tmp_path / "microbenchmarks-gen.yml"
+    smoke_output = tmp_path / "release-baseline-smoke-gen.yml"
     monkeypatch.setattr(module, "MICROBENCHMARKS_GEN", output)
+    monkeypatch.setattr(module, "RELEASE_BASELINE_SMOKE_GEN", smoke_output)
     monkeypatch.setattr(module, "MICROBENCHMARKS_SLOS", tmp_path / "slos.yml")
     suites = {f"benchmarks::{name}": config for name, config in new_suites.items()}
 
@@ -297,7 +345,9 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
 
     config = yaml.safe_load(output.read_text())
     assert "microbenchmarks" in config
-    assert config["release-baseline-smoke"]["variables"]["SCENARIOS"] == "code_provenance flask_streaming"
+    assert "release-baseline-smoke" not in config
+    smoke_config = yaml.safe_load(smoke_output.read_text())
+    assert smoke_config["release-baseline-smoke"]["variables"]["SCENARIOS"] == "code_provenance flask_streaming"
 
 
 def test_parallelism_gives_each_venv_its_own_job_up_to_the_limit(gen_gitlab_config_mod):

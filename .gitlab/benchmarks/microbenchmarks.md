@@ -44,11 +44,12 @@ Execution, once per pipeline:
    enables a scenario in `benchmarks/suitespec.yml`, `release-baseline-smoke` loads that
    scenario against the latest published ddtrace wheel.
    This catches import and argument registration failures before the scenario reaches
-   `main`, where the performance run uses a release baseline. The smoke check can run
-   independently of the performance jobs.
+   `main`, where the performance run uses a release baseline. The smoke child pipeline
+   starts after `tests-gen` and uses the published wheel without waiting for the candidate build.
    The smoke job uses the scenario's own dependencies and does not collect timing data.
-   Before a PR opens or if the GitHub diff is unavailable, CI tries the Git diff from the
-   target branch's merge base, using the repository default when CI has no explicit target.
+   When CI specifies a target branch, it uses the GitHub PR for that target. Before a PR opens
+   or if the GitHub diff is unavailable, CI tries the Git diff from the target branch's merge
+   base, using the repository default when no target is available.
    If CI cannot determine the changed files, it skips the smoke job.
 3. Each `microbenchmarks` matrix job runs its scenarios against both wheels and uploads results.
 4. `check-slo-breaches` scores the results against the filtered SLO file;

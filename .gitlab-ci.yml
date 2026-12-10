@@ -173,6 +173,7 @@ tests-gen:
     paths:
       - .gitlab/tests-gen.yml
       - .gitlab/benchmarks/microbenchmarks-gen.yml
+      - .gitlab/benchmarks/release-baseline-smoke-gen.yml
       - .gitlab/benchmarks/bp-runner.microbenchmarks.fail-on-breach.yml
     expire_in: 1 week
 
@@ -237,6 +238,29 @@ serverless lambda tests:
       echo -e "\e[0Ksection_start:`date +%s`:sg_scan[collapsed=true]\r\e[0Kast-grep scan"
       scripts/lint sg
       echo -e "\e[0Ksection_end:`date +%s`:sg_scan\r\e[0K"
+
+release-baseline-smoke-trigger:
+  stage: benchmarks
+  needs:
+    - job: tests-gen
+  rules:
+    # Keep these exclusions aligned with _release_baseline_smoke_scenarios.
+    - if: >-
+        $CI_COMMIT_REF_NAME == "main" ||
+        $CI_COMMIT_REF_NAME == "staging" ||
+        $CI_COMMIT_TAG ||
+        $NIGHTLY_BUILD =~ /^true$/i ||
+        $CI_COMMIT_REF_NAME =~ /^[0-9]+\.[0-9]+$/ ||
+        $CI_COMMIT_REF_NAME =~ /^(mq-working-branch-|gh-readonly-queue\/)/
+      when: never
+    - if: $RELEASE_ALLOW_BENCHMARK_FAILURES == "true"
+      allow_failure: true
+    - allow_failure: false
+  trigger:
+    include:
+      - artifact: .gitlab/benchmarks/release-baseline-smoke-gen.yml
+        job: tests-gen
+    strategy: depend
 
 microbenchmarks:
   stage: benchmarks
