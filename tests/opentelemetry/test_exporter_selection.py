@@ -93,12 +93,16 @@ def test_optional_upstream_fallback(monkeypatch, selection, reason):
 
 def test_missing_exporters_return_none(monkeypatch, selection):
     _, protocol, select = selection
+    warnings = []
 
     def unavailable(_):
         raise ImportError("Exporter not installed")
 
     monkeypatch.setattr(exporters, "import_module", unavailable)
+    monkeypatch.setattr(exporters.log, "warning", lambda message, *args: warnings.append(message % args))
     assert select(protocol) is None
+    transport = "grpc" if protocol == "grpc" else "http"
+    assert f"opentelemetry-exporter-otlp-proto-{transport}" in warnings[-1]
 
 
 @pytest.mark.parametrize("reject", [False, True])

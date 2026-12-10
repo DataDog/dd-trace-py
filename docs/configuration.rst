@@ -676,6 +676,7 @@ computation to the OpenTelemetry Collector or Datadog intake by default.
         gRPC and HTTP/protobuf exporters without requiring ``grpcio`` or ``requests``.
         gRPC compression and proxy support require installing
         ``opentelemetry-exporter-otlp-proto-grpc`` separately.
+        Custom credential-provider plug-ins require the upstream exporter for their protocol.
 
      version_added:
        v3.11.0:
@@ -1478,6 +1479,7 @@ Logs
          gRPC and HTTP/protobuf exporters without requiring ``grpcio`` or ``requests``.
          gRPC compression and proxy support require installing
          ``opentelemetry-exporter-otlp-proto-grpc`` separately.
+         Custom credential-provider plug-ins require the upstream exporter for their protocol.
 
      version_added:
        v3.12.0: Adds support for submitting logs via an OTLP Exporter.

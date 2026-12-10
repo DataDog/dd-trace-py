@@ -63,10 +63,13 @@ def _get_exporter(signal: str, protocol: str, compression: Any) -> type[Any] | N
     except ImportError as error:
         log.warning(
             "OpenTelemetry %s exporter for %s is not available. "
-            "Install ddtrace[opentelemetry] before enabling OpenTelemetry %s support: %s",
+            "Install ddtrace[opentelemetry] before enabling OpenTelemetry %s support. "
+            "Custom credential providers and gRPC compression/proxies also require "
+            "opentelemetry-exporter-otlp-proto-%s: %s",
             name,
             protocol,
             name,
+            transport,
             str(error),
         )
         return None
