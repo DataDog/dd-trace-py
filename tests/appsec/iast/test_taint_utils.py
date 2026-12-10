@@ -14,6 +14,7 @@ from ddtrace.appsec._iast._taint_tracking import Source
 from ddtrace.appsec._iast._taint_tracking import TaintRange
 from ddtrace.appsec._iast._taint_tracking import VulnerabilityType
 from ddtrace.appsec._iast._taint_tracking import _taint_objects
+from ddtrace.appsec._iast._taint_tracking import origin_to_str
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject_with_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
@@ -262,6 +263,34 @@ def test_lazy_taint_dict_pop_sources(iast_context_defaults):
     (value_range,) = get_tainted_ranges(value)
     assert value_range.source.name == "second"
     assert value_range.source.origin == OriginType.PARAMETER
+
+
+@pytest.mark.parametrize(
+    ("key", "expected_name"),
+    [
+        ("café", "café"),
+        (b"raw", "raw"),
+        (OriginType.HEADER, origin_to_str(OriginType.HEADER)),
+        (1, "1"),
+        ("", origin_to_str(OriginType.PARAMETER)),
+        ("\x00k", origin_to_str(OriginType.PARAMETER)),
+        ("\ud800", origin_to_str(OriginType.PARAMETER)),
+        (None, origin_to_str(OriginType.PARAMETER)),
+    ],
+)
+def test_lazy_taint_dict_key_source_names(iast_context_defaults, key, expected_name):
+    origins = (OriginType.PARAMETER_NAME, OriginType.PARAMETER)
+    tainted_dict = LazyTaintDict({key: "".join(("value", ""))}, origins=origins)
+
+    for value in (tainted_dict.get(key), tainted_dict.pop(key)):
+        (value_range,) = get_tainted_ranges(value)
+        assert value_range.source.name == expected_name
+        assert value_range.source.origin == OriginType.PARAMETER
+
+    nested = LazyTaintDict({key: ["".join(("item", ""))]}, origins=origins)
+    (nested_range,) = get_tainted_ranges(nested[key][0])
+    assert nested_range.source.name == expected_name
+    assert nested_range.source.origin == OriginType.PARAMETER
 
 
 def test_lazy_taint_reflected_operators(iast_context_defaults):

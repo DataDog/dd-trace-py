@@ -192,6 +192,33 @@ def _is_tainted_struct(obj):
     return hasattr(obj, "_origins")
 
 
+def _source_name_for_key(key: object, origin: OriginType) -> str:
+    """Return a non-empty UTF-8 source name for key, falling back to origin."""
+    # Native PyObjectToString reads a NUL-terminated UTF-8 C string and rejects
+    # empty results; fast-path common ASCII str keys without encoding.
+    if type(key) is str and key and key[0] != "\x00" and key.isascii():
+        return key
+    if isinstance(key, OriginType):
+        return origin_to_str(key)
+    if isinstance(key, str):
+        try:
+            key.encode("utf-8")
+        except UnicodeEncodeError:
+            name = ""
+        else:
+            name = key
+    elif isinstance(key, (bytes, bytearray)):
+        name = key.decode("utf-8", errors="ignore")
+    elif isinstance(key, int):
+        try:
+            name = str(key)
+        except ValueError:  # exceeds sys.int_max_str_digits
+            name = ""
+    else:
+        name = ""
+    return name if name and name[0] != "\x00" else origin_to_str(origin)
+
+
 class LazyTaintList:
     """
     Encapsulate a list to lazily taint all content on any depth
@@ -402,12 +429,13 @@ class LazyTaintDict:
             origin = self._origin_value
         if value:
             if isinstance(value, IAST.TEXT_TYPES):
-                if _should_taint(value, key, origin, self._override_pyobject_tainted):
+                source_name = _source_name_for_key(key, origin)
+                if _should_taint(value, source_name, origin, self._override_pyobject_tainted):
                     try:
                         # TODO: migrate this part to shift ranges instead of creating a new one
                         value = taint_pyobject(
                             pyobject=value,
-                            source_name=key,
+                            source_name=source_name,
                             source_value=value,
                             source_origin=origin,
                         )
@@ -422,7 +450,7 @@ class LazyTaintDict:
                     value,
                     origins=self._origins,
                     override_pyobject_tainted=self._override_pyobject_tainted,
-                    source_name=key,
+                    source_name=_source_name_for_key(key, origin),
                 )
         return value
 
