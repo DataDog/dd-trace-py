@@ -328,6 +328,28 @@ class TestProviderInitializationAsync:
             for m in caplog.messages
         ), caplog.messages
 
+    @pytest.mark.parametrize("timeout,expected_level", [(0, logging.DEBUG), (0.01, logging.WARNING)])
+    def test_initialize_timeout_warns_only_when_the_caller_waited(self, caplog, timeout, expected_level):
+        """A zero timeout means the caller chose not to wait, so no configuration yet is not worth a warning.
+
+        A provider registered at product start (e.g. LLM Observability's) always finds no configuration
+        yet; warning there would put this message in every application's startup logs.
+        """
+        provider = DataDogProvider(initialization_timeout=timeout)
+        try:
+            with caplog.at_level(logging.DEBUG, logger="ddtrace.internal.openfeature._provider"):
+                with pytest.raises(ProviderNotReadyError):
+                    provider.initialize(EvaluationContext())
+        finally:
+            provider.shutdown()
+
+        levels = {
+            record.levelno
+            for record in caplog.records
+            if record.getMessage().startswith("Feature Flags: provider failed to initialize")
+        }
+        assert levels == {expected_level}, caplog.records
+
     def test_debug_logs_recovery_after_initialization_timeout(self, caplog):
         provider = DataDogProvider(initialization_timeout=0)
         try:

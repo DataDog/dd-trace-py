@@ -1840,3 +1840,41 @@ class TestXdistCoverageReportUpload:
 
         assert result.returncode == 0, result.stdout + result.stderr
         assert mock_server.recorded_coverage_uploads == []
+
+
+class TestXdistTestFilter:
+    def test_workers_apply_the_test_filter(self, mock_server: MockCIVisibilityServer, test_project: Path) -> None:
+        """Each worker collects for itself and drops the same tests, so the workers' collections agree."""
+        (test_project / "test_long.py").write_text(
+            textwrap.dedent("""\
+                import pytest
+
+                def test_a():
+                    assert True
+
+                def test_ab():
+                    assert True
+
+                @pytest.mark.parametrize("n", [1, 2])
+                def test_p(n):
+                    assert True
+            """)
+        )
+        _git_commit(test_project)
+        filter_path = test_project / "filter.json"
+        filter_path.write_text(
+            json.dumps(
+                {
+                    "dir": str(test_project),
+                    "files": {"test_long.py": {"keep": ["test_long.py::test_a", "test_long.py::test_p"]}},
+                }
+            )
+        )
+
+        env = _make_env(mock_server.url)
+        result = _run_pytest_subprocess(test_project, "-n", "2", f"--ddtrace-test-filter={filter_path}", env=env)
+
+        assert result.returncode == 0, f"pytest failed:\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        test_names = sorted(e["content"]["meta"]["test.name"] for e in mock_server.get_test_events())
+        assert test_names == ["test_a", "test_p[1]", "test_p[2]"]
+        assert Path(str(filter_path) + ".applied").exists()
