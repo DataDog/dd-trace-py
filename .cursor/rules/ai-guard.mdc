@@ -230,11 +230,13 @@ half-imported and the converter stays unwrapped (no MCP checks). Supported: `lan
 The beta `langchain.mcp` namespace (`MCPAdapter`, `as_langchain_tool`; langchain 1.4.0 or later with fastmcp
 4.x) is guarded in `_langchain.py` by the same `_guard_mcp_tool`, called with `runtime_arg` None (its tools
 take no langgraph runtime). Keep these rules:
-- `langchain.patch` only registers a `ModuleWatchdog` hook on `langchain.mcp.tools` and imports nothing:
-  importing `langchain.mcp` loads fastmcp and warns that the namespace is beta. The hook wraps the coroutine
-  function `as_langchain_tool` in place with `ddtrace.internal.wrapping.wrap`, so the `langchain.mcp`,
-  `langchain.mcp.tools` and `langchain.mcp.adapter` bindings and every import order are covered. The hook
-  never raises: on a half-imported module it finds no function, and its call at the end of the import wraps it.
+- `install_langchain_fastmcp`, called once from `_langchain_listen` at AI Guard start, registers a
+  `ModuleWatchdog` hook on `langchain.mcp.tools` and imports nothing: importing `langchain.mcp` loads fastmcp
+  and warns that the namespace is beta. The hook is never unregistered (unlike langchain-mcp-adapters, the
+  LangChain unpatch leaves this converter wrapped) and keeps no global state: the client is bound with
+  `partial`. It wraps the coroutine function `as_langchain_tool` in place with `ddtrace.internal.wrapping.wrap`,
+  so the `langchain.mcp`, `langchain.mcp.tools` and `langchain.mcp.adapter` bindings are covered even when the
+  app imported `langchain.mcp` before AI Guard started. The hook never raises.
 - The server comes from the fastmcp client transport: `StreamableHttpTransport` and `SSETransport` give
   the URL, `StdioTransport` and its launcher subclasses the command and `safe_stdio_args`, `FastMCPTransport`
   `in_process`, any other transport `unknown`. A one-server `MCPConfigTransport` connects through the

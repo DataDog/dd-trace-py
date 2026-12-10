@@ -1026,7 +1026,7 @@ AI Guard
        in-process proxy, so it reports the proxy's tool names and URL or command policies do not match it.
        The client name and the name and version that the server reports are never sent. Tools of a single
        in-process client, of a client built from an MCP configuration with several servers, and tools
-       converted before the LangChain integration was patched carry no MCP server details: agents evaluate
+       converted before AI Guard started carry no MCP server details: agents evaluate
        their calls as ordinary tool calls, and calls made outside an agent are not checked.
 
        MCP checks are not applied to stdio servers that run neither a package with ``npx`` or ``uvx``

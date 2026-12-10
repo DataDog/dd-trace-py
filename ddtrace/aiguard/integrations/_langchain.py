@@ -73,11 +73,8 @@ _MCP_ATTR = "_dd_ai_guard_mcp"
 
 _MCP_ADAPTER_MODULE = "langchain_mcp_adapters.tools"
 
-# The beta langchain.mcp namespace (langchain 1.4.0 or later, on fastmcp): its converter is wrapped in place
-# when the module is imported, see _install_fastmcp_converter.
+# The beta langchain.mcp namespace (langchain 1.4.0 or later, on fastmcp), see install_langchain_fastmcp.
 _LANGCHAIN_MCP_TOOLS_MODULE = "langchain.mcp.tools"
-_guard_client: Optional[AIGuardClient] = None
-_wrapped_fastmcp_converters: list[Any] = []
 
 # langchain-mcp-adapters connection transports; others (websocket) report the unknown transport.
 _MCP_TRANSPORTS: dict[str, MCPTransport] = {
@@ -124,11 +121,6 @@ def _langchain_patch(client: AIGuardClient) -> None:
         wrap(_MCP_ADAPTER_MODULE, "convert_mcp_tool_to_langchain_tool", partial(_langchain_mcp_convert_tool, client))
     except Exception:
         logger.debug("Failed to instrument langchain-mcp-adapters", exc_info=True)
-
-    try:
-        _install_fastmcp_converter(client)
-    except Exception:
-        logger.debug("Failed to instrument langchain.mcp", exc_info=True)
 
     # With stream analysis on, a LangChain stream is read in full and its response evaluated before the caller
     # gets a chunk, and the run manager's callbacks are held until then, inside generate too (see _CallScope).
@@ -177,11 +169,6 @@ def _langchain_unpatch() -> None:
             unwrap(module, "convert_mcp_tool_to_langchain_tool")
     except Exception:
         logger.debug("Failed to unpatch langchain-mcp-adapters", exc_info=True)
-
-    try:
-        _uninstall_fastmcp_converter()
-    except Exception:
-        logger.debug("Failed to unpatch langchain.mcp", exc_info=True)
 
     try:
         from langchain_core.callbacks.manager import AsyncCallbackManagerForLLMRun
@@ -809,57 +796,36 @@ async def _evaluate_direct_mcp_call(
         logger.debug("AI Guard langchain: failed to evaluate the MCP tool call", exc_info=True)
 
 
-def _install_fastmcp_converter(client: AIGuardClient) -> None:
-    """Guard the tools that langchain.mcp converts, once the application imports langchain.mcp.tools.
+def install_langchain_fastmcp(client: AIGuardClient) -> None:
+    """Wrap the langchain.mcp converter when langchain.mcp.tools is imported, or now if it already is.
 
-    The patch imports nothing: importing langchain.mcp loads fastmcp and prints a beta warning.
+    Nothing is imported here: importing langchain.mcp loads fastmcp and prints a beta warning.
     """
-    global _guard_client
-    if not aiguard_config._ai_guard_mcp_enabled or _guard_client is not None:
-        return
-    _guard_client = client
-    ModuleWatchdog.register_module_hook(_LANGCHAIN_MCP_TOOLS_MODULE, _wrap_fastmcp_converter)
+    ModuleWatchdog.register_module_hook(_LANGCHAIN_MCP_TOOLS_MODULE, partial(_wrap_fastmcp_converter, client))
 
 
-def _uninstall_fastmcp_converter() -> None:
-    global _guard_client
-    if _guard_client is None:
-        return
-    _guard_client = None
-    ModuleWatchdog.unregister_module_hook(_LANGCHAIN_MCP_TOOLS_MODULE, _wrap_fastmcp_converter)
-    while _wrapped_fastmcp_converters:
-        function = _wrapped_fastmcp_converters.pop()
-        try:
-            wrapping.unwrap(function, _langchain_fastmcp_convert_tool)
-        except Exception:
-            logger.debug("AI Guard langchain: failed to unwrap %r", function, exc_info=True)
-
-
-def _wrap_fastmcp_converter(module: ModuleType) -> None:
-    """Wrap as_langchain_tool in place, which also covers the names langchain.mcp and its adapter import.
-
-    A module hook must never raise. A patch that ran while the module was half-imported wraps it after the import.
-    """
+def _wrap_fastmcp_converter(client: AIGuardClient, module: ModuleType) -> None:
+    """Wrap as_langchain_tool in place, which also covers the names langchain.mcp and its adapter import."""
     try:
         function = getattr(module, "as_langchain_tool", None)
         # wrapping.wrap replaces the code of the function object, so it needs a plain coroutine function.
         if not (inspect.iscoroutinefunction(function) and isinstance(function, FunctionType)):
             logger.debug("AI Guard langchain: no coroutine function %s.as_langchain_tool", _LANGCHAIN_MCP_TOOLS_MODULE)
             return
-        if not wrapping.is_wrapped_with(function, _langchain_fastmcp_convert_tool):
-            wrapping.wrap(function, _langchain_fastmcp_convert_tool)
-            _wrapped_fastmcp_converters.append(function)
+        if not wrapping.is_wrapped(function):
+            wrapping.wrap(function, partial(_langchain_fastmcp_convert_tool, client))
     except Exception:
         logger.debug(
             "AI Guard langchain: failed to wrap %s.as_langchain_tool", _LANGCHAIN_MCP_TOOLS_MODULE, exc_info=True
         )
 
 
-async def _langchain_fastmcp_convert_tool(f: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+async def _langchain_fastmcp_convert_tool(
+    client: AIGuardClient, f: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
     """as_langchain_tool wrapper: guard the converted tool with the MCP server of its fastmcp client."""
     tool = await f(*args, **kwargs)
-    client = _guard_client
-    if client is None or not aiguard_config._ai_guard_mcp_enabled:
+    if not aiguard_config._ai_guard_mcp_enabled:
         return tool
     try:
         mcp = await _fastmcp_tool_mcp(

@@ -737,24 +737,12 @@ async def test_connect_list_and_convert_make_no_request(
 @pytest.mark.asyncio
 @patch(EXECUTE_REQUEST)
 async def test_mcp_disabled_leaves_tools_untouched(mock_execute_request, langchain):
-    from ddtrace.contrib.internal.langchain.patch import patch as langchain_patch
-    from ddtrace.contrib.internal.langchain.patch import unpatch as langchain_unpatch
-    from ddtrace.internal import wrapping
-
     runs: list[Any] = []
     with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
         tools = await convert_tools("adapter", _group(runs))
         assert not any(hasattr(mcp_tool.coroutine, "_dd_ai_guard_mcp") for mcp_tool in tools)
         for mcp_tool in tools:
             await mcp_tool.ainvoke({"query": "q"})
-        # A patch made with MCP disabled does not wrap the converter at all.
-        langchain_unpatch()
-        try:
-            langchain_patch()
-            assert not wrapping.is_wrapped(sys.modules["langchain.mcp.tools"].as_langchain_tool)
-        finally:
-            langchain_unpatch()
-    langchain_patch()
 
     assert mock_execute_request.call_count == 0
     assert runs == [("alpha", "q"), ("beta", "q")]
@@ -778,8 +766,8 @@ async def test_create_agent_mcp_disabled(mock_execute_request, langchain):
 
 
 @pytest.mark.asyncio
-async def test_unpatch_restores_as_langchain_tool(langchain):
-    from ddtrace.aiguard.integrations._langchain import _langchain_fastmcp_convert_tool
+async def test_converter_is_wrapped_once_in_place(langchain):
+    """Wrapped once at AI Guard start; unlike langchain-mcp-adapters, the LangChain unpatch leaves it wrapped."""
     from ddtrace.contrib.internal.langchain.patch import patch as langchain_patch
     from ddtrace.contrib.internal.langchain.patch import unpatch as langchain_unpatch
     from ddtrace.internal import wrapping
@@ -788,18 +776,15 @@ async def test_unpatch_restores_as_langchain_tool(langchain):
     # One function object behind every binding, wrapped in place.
     assert sys.modules["langchain.mcp"].as_langchain_tool is function
     assert sys.modules["langchain.mcp.adapter"].as_langchain_tool is function
-    assert wrapping.is_wrapped_with(function, _langchain_fastmcp_convert_tool)
+    assert wrapping.is_wrapped(function)
 
     langchain_unpatch()
     try:
-        assert not wrapping.is_wrapped(function)
+        assert wrapping.is_wrapped(function)
         (search,) = await convert_tools("adapter", _http_client("alpha", []))
-        assert not hasattr(search.coroutine, "_dd_ai_guard_mcp")
     finally:
         langchain_patch()
 
-    assert wrapping.is_wrapped_with(function, _langchain_fastmcp_convert_tool)
-    (search,) = await convert_tools("adapter", _http_client("alpha", []))
     assert search.coroutine._dd_ai_guard_mcp[1] == "search"
 
 
@@ -851,7 +836,8 @@ def test_patch_without_langchain_mcp_imports_nothing():
     from ddtrace.internal.module import ModuleWatchdog
 
     assert getattr(langchain_core, "_datadog_patch", False)
-    assert _langchain._wrap_fastmcp_converter in ModuleWatchdog._instance._hook_map.get("langchain.mcp.tools", ())
+    hooks = ModuleWatchdog._instance._hook_map.get("langchain.mcp.tools", ())
+    assert any(getattr(hook, "func", None) is _langchain._wrap_fastmcp_converter for hook in hooks)
     loaded = sorted(name for name in sys.modules if name.startswith(("langchain.mcp", "fastmcp")))
     assert loaded == [], loaded
     beta_warnings = [str(w.message) for w in caught if w.category.__name__ == "LangChainBetaWarning"]
@@ -860,7 +846,7 @@ def test_patch_without_langchain_mcp_imports_nothing():
     # Control: the application's own import of langchain.mcp gets the converter wrapped.
     import langchain.mcp.tools
 
-    assert wrapping.is_wrapped_with(langchain.mcp.tools.as_langchain_tool, _langchain._langchain_fastmcp_convert_tool)
+    assert wrapping.is_wrapped(langchain.mcp.tools.as_langchain_tool)
 
 
 MEMBER_TRANSPORTS = {
