@@ -701,8 +701,8 @@ class ProfilingConfigException(DDConfig):
         help_type="Integer",
         validator=_validate_positive_int,
         help=(
-            "Average number of exceptions between samples (uses Poisson distribution). "
-            "Lower values sample more frequently but add more overhead."
+            "Average number of exceptions between samples (each exception is sampled with probability 1/value). "
+            "Lower values sample more frequently but add more overhead. "
             "This value must be >= 1."
         ),
     )

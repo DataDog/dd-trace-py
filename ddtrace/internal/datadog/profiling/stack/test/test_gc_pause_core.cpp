@@ -502,6 +502,73 @@ TEST(GCPauseCoreTest, ResetAfterForkClearsStateAndKeepsTheInstall)
     EXPECT_FALSE(state.drain_busy);
 }
 
+// A Drain that outlives reset_after_fork() must not clear a later window or unlock a
+// newer drain's lock.
+TEST(GCPauseCoreTest, StaleDrainDestructorAfterResetIsInert)
+{
+    auto tracker = installed_tracker(0);
+    auto outer = std::make_unique<Tracker::Drain>(*tracker);
+    ASSERT_TRUE(outer->acquired());
+
+    tracker->reset_after_fork();
+
+    Tracker::Drain newer(*tracker);
+    ASSERT_TRUE(newer.acquired());
+    collect(*tracker, 0, 5);
+    EXPECT_EQ(state_of(*tracker).event_count, 1U);
+    EXPECT_TRUE(state_of(*tracker).drain_busy);
+
+    outer.reset();
+
+    EXPECT_EQ(state_of(*tracker).event_count, 1U);
+    EXPECT_TRUE(state_of(*tracker).drain_busy);
+}
+
+// Holds in the stop clock after the start was taken, so begin() can restart first.
+struct HoldUntilReleasedClock
+{
+    std::atomic<bool>* holding;
+    std::atomic<bool>* may_continue;
+    std::int64_t now_ns = 1'000;
+
+    std::int64_t operator()() noexcept
+    {
+        holding->store(true, std::memory_order_release);
+        while (!may_continue->load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+        }
+        return now_ns;
+    }
+};
+
+// A stop that already took its start must not record into a window opened by a later begin().
+TEST(GCPauseCoreTest, StaleStopAcrossRestartIsSkipped)
+{
+    auto tracker = installed_tracker(0);
+    std::atomic<bool> holding{ false };
+    std::atomic<bool> may_continue{ false };
+
+    FakeClock start_clock;
+    tracker->on_start(0, start_clock);
+
+    HoldUntilReleasedClock stop_clock{ &holding, &may_continue, start_clock.now_ns + 5 };
+    FakeContext context;
+    std::thread stopper([&] { tracker->on_stop(0, stop_clock, context); });
+
+    while (!holding.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+
+    ASSERT_TRUE(tracker->begin(0));
+    may_continue.store(true, std::memory_order_release);
+    stopper.join();
+
+    const Tracker::State state = state_of(*tracker);
+    EXPECT_EQ(state.event_count, 0U);
+    EXPECT_EQ(state.pause_count[0], 0U);
+    EXPECT_EQ(state.skipped, 1U);
+}
+
 // Holds the buffer lock inside a stop until the test releases it.
 struct BlockingContext
 {

@@ -19,6 +19,7 @@ from ddtrace.internal import process_tags
 from ddtrace.internal.atexit import register_on_exit_signal
 from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
 from ddtrace.internal.native import DDSketch
+from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.settings._config import config
@@ -28,10 +29,10 @@ from ddtrace.internal.utils.fnv import fnv1_64
 from ddtrace.internal.utils.retry import fibonacci_backoff_with_jitter
 from ddtrace.version import __version__
 
-from .._encoding import packb
 from ..agent import get_connection
 from ..hostname import get_hostname
 from ..logger import get_logger
+from ..native._msgpack import packb
 from ..periodic import PeriodicService
 from .encoding import decode_var_int_64
 from .encoding import encode_var_int_64
@@ -541,6 +542,9 @@ def _atexit(obj=None) -> None:
         # the application for example.
         if obj is not None:
             obj.shutdown(SHUTDOWN_TIMEOUT)
+    except ServiceStatusError:
+        # Already shut down, e.g. a processor that data_streams_processor(reset=True) replaced.
+        pass
     except Exception as e:
         if config._data_streams_enabled:
             log.warning("Failed to shutdown data streams processor: %s", repr(e))

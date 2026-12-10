@@ -21,10 +21,36 @@ namespace gc_pause = Datadog::gc_pause;
 // One per process, never destroyed: a collection during exit can still run the callback.
 constinit gc_pause::Tracker pause_tracker;
 
+// start() and stop() share this so two threads never append or remove the callback at once.
+// On free-threaded 3.13, append_once()'s list critical section is not enough by itself.
+gc_pause::TryLock install_lock;
+
 // Built once in the main interpreter and never freed, so that the callback keeps one
 // identity in gc.callbacks however often this module is imported.
 PyObject* generation_key = nullptr;
 PyObject* gc_callback = nullptr;
+
+struct HoldingInstallLock
+{
+    gc_pause::TryLock& lock;
+    bool held;
+
+    explicit HoldingInstallLock(gc_pause::TryLock& lock_) noexcept
+      : lock(lock_)
+      , held(lock_.lock_with_spin())
+    {
+    }
+
+    ~HoldingInstallLock()
+    {
+        if (held) {
+            lock.unlock();
+        }
+    }
+
+    HoldingInstallLock(const HoldingInstallLock&) = delete;
+    HoldingInstallLock& operator=(const HoldingInstallLock&) = delete;
+};
 
 struct Decref
 {
@@ -209,17 +235,28 @@ set_field(PyObject* window, WindowField field, PyObject* item) noexcept
 PyObject*
 build_window(PyTypeObject* window_type, const gc_pause::Window& window, std::uint64_t skipped) noexcept
 {
+    // Snapshot on the heap before any Python allocation that can run GC. A fork during
+    // those allocations can reset and clear the drained window in the child. A stack copy
+    // is about 41 KiB and can blow a 32 KiB worker stack.
+    static_assert(std::is_trivially_destructible_v<gc_pause::Window>);
+    std::unique_ptr<gc_pause::Window, decltype(&PyMem_Free)> snapshot(
+      static_cast<gc_pause::Window*>(PyMem_Malloc(sizeof(gc_pause::Window))), PyMem_Free);
+    if (!snapshot) {
+        return PyErr_NoMemory();
+    }
+    const gc_pause::Window& local = *std::construct_at(snapshot.get(), window);
+
     Owned result(PyStructSequence_New(window_type));
     if (!result) {
         return nullptr;
     }
 
-    Owned events(PyTuple_New(static_cast<Py_ssize_t>(window.event_count)));
+    Owned events(PyTuple_New(static_cast<Py_ssize_t>(local.event_count)));
     if (!events) {
         return nullptr;
     }
-    for (std::size_t i = 0; i < window.event_count; ++i) {
-        const gc_pause::Event& event = window.events[i];
+    for (std::size_t i = 0; i < local.event_count; ++i) {
+        const gc_pause::Event& event = local.events[i];
         PyObject* item = int_tuple(event.generation,
                                    event.pause_ns,
                                    event.context.end_monotonic_ns,
@@ -232,11 +269,11 @@ build_window(PyTypeObject* window_type, const gc_pause::Window& window, std::uin
     }
 
     PyObject* const out = result.get();
-    if (!set_field(out, pause_count_field, per_generation_tuple(window.pause_count)) ||
-        !set_field(out, pause_total_ns_field, per_generation_tuple(window.pause_total_ns)) ||
+    if (!set_field(out, pause_count_field, per_generation_tuple(local.pause_count)) ||
+        !set_field(out, pause_total_ns_field, per_generation_tuple(local.pause_total_ns)) ||
         !set_field(out, events_field, events.release()) ||
-        !set_field(out, dropped_pauses_field, new_int(window.dropped_pauses)) ||
-        !set_field(out, dropped_pause_ns_field, new_int(window.dropped_pause_ns)) ||
+        !set_field(out, dropped_pauses_field, new_int(local.dropped_pauses)) ||
+        !set_field(out, dropped_pause_ns_field, new_int(local.dropped_pause_ns)) ||
         !set_field(out, skipped_field, new_int(skipped))) {
         return nullptr;
     }
@@ -300,6 +337,12 @@ gc_pause_start(PyObject* /* module */, PyObject* threshold) noexcept
         return nullptr;
     }
 
+    HoldingInstallLock guard(install_lock);
+    if (!guard.held) {
+        PyErr_SetString(PyExc_RuntimeError, "the GC pause tracker stayed busy");
+        return nullptr;
+    }
+
     pause_tracker.end();
     PyObject* callbacks = gc_callbacks::get_list();
     if (callbacks == nullptr) {
@@ -325,6 +368,12 @@ PyObject*
 gc_pause_stop(PyObject* /* module */, PyObject* /* unused */) noexcept
 {
     if (!require_main_interpreter("stop")) {
+        return nullptr;
+    }
+
+    HoldingInstallLock guard(install_lock);
+    if (!guard.held) {
+        PyErr_SetString(PyExc_RuntimeError, "the GC pause tracker stayed busy");
         return nullptr;
     }
     if (!pause_tracker.installed()) {
@@ -365,6 +414,8 @@ gc_pause_drain(PyObject* module, PyObject* /* unused */) noexcept
 PyObject*
 gc_pause_reset_after_fork(PyObject* /* module */, PyObject* /* unused */) noexcept
 {
+    // Plain store: the forking thread is the only one in the child, so no holder survives.
+    install_lock.reset();
     pause_tracker.reset_after_fork();
     Py_RETURN_NONE;
 }

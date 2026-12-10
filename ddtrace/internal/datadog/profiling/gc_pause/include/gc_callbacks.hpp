@@ -139,35 +139,13 @@ append_once(PyObject* callbacks, PyObject* callback) noexcept
 
 // Removes every entry that is callback itself. Identity comparisons only, so no entry's
 // __eq__ runs. The caller must hold its own reference to callback, so that no removal
-// deallocates it. Returns the number of entries removed, or -1 with an exception set.
+// deallocates it. Returns the number of entries removed.
 //
-// On 3.13 free-threaded builds this is not atomic either: PySequence_DelItem enters the
-// same critical section, which suspends the outer one. Another thread that inserts or
-// deletes entries in that window shifts the indexes, so the delete can remove a different
-// entry or fail with IndexError. Serializing callers does not prevent that.
-inline Py_ssize_t
-remove_all(PyObject* callbacks, PyObject* callback) noexcept
-{
-    Py_ssize_t removed = 0;
-#if PY_VERSION_HEX >= 0x030d0000
-    Py_BEGIN_CRITICAL_SECTION(callbacks);
-#endif
-
-    for (Py_ssize_t i = PyList_GET_SIZE(callbacks); i-- > 0;) {
-        if (PyList_GET_ITEM(callbacks, i) != callback) {
-            continue;
-        }
-        if (PySequence_DelItem(callbacks, i) < 0) {
-            removed = -1;
-            break;
-        }
-        ++removed;
-    }
-
-#if PY_VERSION_HEX >= 0x030d0000
-    Py_END_CRITICAL_SECTION();
-#endif
-    return removed;
-}
+// Defined in gc_callbacks.cpp: free-threaded builds need Py_BUILD_CORE and FT-safe
+// stores, which this shared header must not pull in. Compacts under one list critical
+// section instead of calling PySequence_DelItem, which on 3.13 free-threaded would
+// suspend that section and let another thread shift indexes under us.
+Py_ssize_t
+remove_all(PyObject* callbacks, PyObject* callback) noexcept;
 
 } // namespace Datadog::gc_callbacks
