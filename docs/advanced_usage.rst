@@ -78,8 +78,7 @@ threads::
     from ddtrace.trace import tracer
 
     def _target(trace_ctx):
-        tracer.context_provider.activate(trace_ctx)
-        with tracer.trace("second_thread"):
+        with tracer.start_span("second_thread", child_of=trace_ctx, activate=True):
             # `second_thread`s parent will be the `main_thread` span
             time.sleep(1)
 
@@ -121,8 +120,7 @@ span has to be propagated as a context::
     from ddtrace.trace import tracer
 
     def _target(ctx):
-        tracer.context_provider.activate(ctx)
-        with tracer.trace("proc"):
+        with tracer.start_span("proc", child_of=ctx, activate=True):
             time.sleep(1)
         tracer.shutdown()
 
@@ -173,11 +171,12 @@ Here's an example of tracing some work done in a child process::
 Tracing Across Asyncio Tasks
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-By default the active context will by propagated across tasks on creation as
+By default the active context is propagated across tasks on creation as
 the :mod:`contextvars` context is copied between tasks. If this is not
-desirable then ``None`` can be activated in the new task::
+desirable, start an independent trace explicitly in the new task::
 
-    tracer.context_provider.activate(None)
+    with tracer.start_span("independent_task", child_of=None, activate=True):
+        await do_work()
 
 
 Manual Management
@@ -191,17 +190,23 @@ for :meth:`ddtrace.trace.Tracer.start_span`.
 Context Providers
 ^^^^^^^^^^^^^^^^^
 
-The default context provider used in the tracer uses :mod:`contextvars`
+The tracer uses :mod:`contextvars`
 to store the active context per execution. This means that any asynchronous
 library that uses :mod:`contextvars` will have support for automatic
 context management.
 
-If there is a case where the default is insufficient then a custom context
-provider can be used. It must implement the
-:class:`ddtrace.trace.BaseContextProvider` interface and can be configured
-with::
+.. warning::
 
-    tracer.configure(context_provider=MyContextProvider())
+    ``Tracer.context_provider``, ``Tracer.configure(context_provider=...)``, and
+    ``BaseContextProvider`` imports from ``ddtrace.trace`` or
+    ``ddtrace._trace.provider`` are deprecated. They remain available
+    for compatibility and will be removed in a future version. Custom context
+    providers will no longer be supported.
+
+Use ``tracer.current_span()`` or ``tracer.current_trace_context()`` to read the
+active trace. Use ``tracer.start_span(child_of=..., activate=True)`` to continue
+a trace with an explicit parent. This creates a span; it does not replace
+standalone context activation or clearing.
 
 
 .. _disttracing:
@@ -295,9 +300,8 @@ propagate a `rpc_metadata` dictionary over the wire::
     def child_rpc_call(method, rpc_metadata):
         propagator = MyRPCPropagator()
         context = propagator.extract(rpc_metadata)
-        tracer.context_provider.activate(context)
 
-        with tracer.trace("child_span") as span:
+        with tracer.start_span("child_span", child_of=context, activate=True) as span:
             span.set_tag('my_rpc_method', method)
 
 

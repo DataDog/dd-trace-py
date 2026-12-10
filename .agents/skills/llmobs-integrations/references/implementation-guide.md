@@ -1,5 +1,9 @@
 # LLMObs Integration Guide
 
+APM context activation uses tracer._context_provider internally; the public
+tracer.context_provider alias is deprecated. Use Core get/set/reset only for
+silent storage scopes, and the LLMObs helpers for LLMObs activation policy.
+
 Follow the **apm-integrations** skill's [Implementation Guide](../../apm-integrations/references/implementation-guide.md) for patch registration, configuration, and tests. This guide covers LLM-specific behavior. Paths are repository-relative; integration filenames in the table below are under `ddtrace/llmobs/_integrations/`.
 
 ## Integration class
