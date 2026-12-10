@@ -362,6 +362,9 @@ if __name__ == "__main__":
         env["DD_TRACE_SPAN_ATTRIBUTE_SCHEMA"] = schema
     env["DD_TRACE_REQUESTS_ENABLED"] = "false"
     env["DD_TRACE_BOTOCORE_ENABLED"] = "false"
+    # snowflake-connector-python 5.x on Python 3.14 can crash at interpreter exit when its platform-detection
+    # probe logs during shutdown (https://github.com/snowflakedb/drivers/issues/1390). Remove once fixed upstream.
+    env["SNOWFLAKE_DISABLE_PLATFORM_DETECTION"] = "1"
     out, err, status, _ = ddtrace_run_python_code_in_subprocess(code, env=env)
     assert status == 0, (err.decode(), out.decode())
     assert err == b"", err.decode()
