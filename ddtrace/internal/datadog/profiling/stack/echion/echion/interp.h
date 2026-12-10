@@ -33,5 +33,7 @@ class InterpreterInfo
 #endif
 };
 
+// Records this walk's early stops and skips in the interpreter_walk_* ProfilerStats counters. Failed field reads are
+// counted by copy_memory instead.
 [[nodiscard]] bool
 for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterInfo& interp)>& callback);
