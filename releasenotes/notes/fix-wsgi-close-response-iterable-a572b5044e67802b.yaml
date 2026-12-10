@@ -1,0 +1,5 @@
+fixes:
+  - |
+    wsgi: Fixes an issue where ``DDWSGIMiddleware`` did not call ``close()`` on a response
+    object whose ``__iter__`` returns a separate iterator, which could leave resources such
+    as files open.

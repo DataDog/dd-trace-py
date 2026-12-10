@@ -1,0 +1,4 @@
+fixes:
+  - |
+    wsgi: Fixes an issue where ``DDWSGIMiddleware`` did not report the request span when
+    building the response iterator failed. The request span is now reported as an error.

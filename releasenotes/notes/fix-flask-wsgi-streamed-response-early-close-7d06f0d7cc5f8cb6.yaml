@@ -1,0 +1,7 @@
+fixes:
+  - |
+    flask: Fixes an issue where a request trace was not sent when a streamed response was
+    closed before it finished and its ``close()`` raised an exception.
+  - |
+    wsgi: Fixes an issue where a ``DDWSGIMiddleware`` request trace was not sent when a
+    streamed response was closed before it finished and its ``close()`` raised an exception.
