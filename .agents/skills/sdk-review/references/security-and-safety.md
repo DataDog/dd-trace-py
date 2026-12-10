@@ -9,7 +9,7 @@ Secrets and sensitive configuration, CI and supply chain, PII, and safety inside
 ## 1. Public repository hygiene
 
 ### SEC-1.1: Keep internal context out of commits, PR text, and release notes
-- Flag: internal discussions, other teams' tickets, backend or data-pipeline names, internal URLs, or open internal questions in a commit message, PR description, release note, or comment. The PR's own Jira ticket is fine. See [AGENTS.md](../../../../AGENTS.md#pull-requests).
+- Flag: internal discussions, other teams' tickets, backend or data-pipeline names, internal URLs, or open internal questions in a commit message, PR description, release note, or comment. The PR's own Jira ticket is fine. See "Pull Request Requirements" in [docs/contributing.rst](../../../../docs/contributing.rst).
 
 ### SEC-1.2: Never commit secrets
 - Flag: an API key, token, `DD-API-KEY`/`Authorization` header value, or credentialed URL in code, tests, fixtures, CI config, or a committed `.env` file.
@@ -17,7 +17,7 @@ Secrets and sensitive configuration, CI and supply chain, PII, and safety inside
 ## 2. CI and supply chain
 
 ### SEC-2.1: Make CI downloads fail loudly and retry, and never pipe them into a shell
-- Flag: `curl` without `--fail` and transient retries, or a download piped into `sh`/`tar`. See [AGENTS.md](../../../../AGENTS.md#ci-scripts).
+- Flag: `curl` without `--fail` and transient retries, or a download piped into `sh`/`tar`. See "CI Scripts" in [docs/contributing.rst](../../../../docs/contributing.rst).
 - ❌ `curl -sL https://example.com/install.sh | sh`
 - ✅ `curl --fail --retry 5 --retry-delay 2 --retry-connrefused -sSL -o install.sh https://example.com/install.sh && sh install.sh`
 
