@@ -540,8 +540,15 @@ class LazyTaintDict:
         for k in self._obj.keys():
             yield self._taint(k, k, self._origin_key)
 
-    def pop(self, key, *args):
-        return self._taint(self._obj.pop(key, *args), key)
+    def pop(self, key, /, *args):
+        if len(args) == 1:
+            observer = object()
+            value = self._obj.pop(key, observer)
+            if value is observer:
+                return args[0]
+        else:
+            value = self._obj.pop(key, *args)
+        return self._taint(value, key)
 
     def popitem(self):
         k, v = self._obj.popitem()

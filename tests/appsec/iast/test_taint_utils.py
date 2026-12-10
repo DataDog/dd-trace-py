@@ -232,7 +232,7 @@ def test_lazy_taint_dict_reversed(iast_context_defaults):
 
 def test_lazy_taint_dict_pop_sources(iast_context_defaults):
     tainted_dict = LazyTaintDict(
-        {"first": "".join(("value", "")), "second": "".join(("other", ""))},
+        {"first": "".join(("value", "")), "second": "".join(("other", "")), "third": "".join(("present", ""))},
         origins=(OriginType.PARAMETER_NAME, OriginType.PARAMETER),
     )
 
@@ -241,6 +241,18 @@ def test_lazy_taint_dict_pop_sources(iast_context_defaults):
     (value_range,) = get_tainted_ranges(value)
     assert value_range.source.name == "first"
     assert value_range.source.origin == OriginType.PARAMETER
+
+    # A present key with a default still returns a value tainted with the key source.
+    present_value = tainted_dict.pop("third", "".join(("unused", "")))
+    (present_range,) = get_tainted_ranges(present_value)
+    assert present_range.source.name == "third"
+    assert present_range.source.origin == OriginType.PARAMETER
+
+    # Caller-supplied defaults on miss are returned unchanged and untainted, as with get().
+    default = "".join(("fallback", ""))
+    missed = tainted_dict.pop("missing", default)
+    assert missed is default
+    assert not is_pyobject_tainted(missed)
 
     # The popped key carries the key origin, as with keys().
     key, value = tainted_dict.popitem()
