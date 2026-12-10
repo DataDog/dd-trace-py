@@ -86,6 +86,19 @@ def test_parallelism_defaults_to_one_job(gen_gitlab_config_mod):
     assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(12) == 1
 
 
+def _load_needs_testrun(monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    # The GitHub HTML lookup uses lxml. These tests use git or mock the REST API.
+    monkeypatch.setitem(sys.modules, "lxml", types.SimpleNamespace(html=None))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    spec = importlib.util.spec_from_file_location("needs_testrun", _SCRIPT_PATH.with_name("needs_testrun.py"))
+    assert spec is not None and spec.loader is not None
+    needs_testrun = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(needs_testrun)
+    monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
+    return needs_testrun
+
+
 def test_release_baseline_smoke_skips_when_changed_files_are_unavailable(gen_gitlab_config_mod, monkeypatch):
     needs_testrun = types.ModuleType("needs_testrun")
     needs_testrun.get_pr_changed_files = mock.Mock(side_effect=OSError("PR diff unavailable"))
@@ -96,7 +109,7 @@ def test_release_baseline_smoke_skips_when_changed_files_are_unavailable(gen_git
     suites = {"benchmarks::span": {}, "benchmarks::trace_buffer": {}}
 
     assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == []
-    needs_testrun.get_pr_changed_files.assert_called_once_with()
+    needs_testrun.get_pr_changed_files.assert_called_once_with(branch_base=mock.ANY)
 
 
 @pytest.mark.parametrize(
@@ -115,7 +128,7 @@ def test_release_baseline_smoke_selection(
     with (module.BENCHMARKS / "suitespec.yml").open() as f:
         suites = {f"benchmarks::{name}": config for name, config in yaml.safe_load(f)["suites"].items()}
     needs_testrun = types.ModuleType("needs_testrun")
-    needs_testrun.get_pr_changed_files = lambda: {path}
+    needs_testrun.get_pr_changed_files = lambda **_: {path}
     monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
@@ -132,6 +145,67 @@ def test_release_baseline_smoke_selection(
     else:
         assert config["release-baseline-smoke"]["variables"]["SCENARIOS"] == smoke_scenario
         assert {"local": ".gitlab/benchmarks/release-baseline-smoke.yml"} in config["include"]
+
+
+@pytest.mark.parametrize("lookup", ["github", "shallow-branch"])
+def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup):
+    old_path = "benchmarks/bm/flask_utils.py"
+    new_path = "benchmarks/bm/renamed_flask_utils.py"
+    suites = {
+        "benchmarks::flask_streaming": {"paths": [old_path]},
+        "benchmarks::span": {},
+    }
+    monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
+    monkeypatch.setenv("CI_DEFAULT_BRANCH", "main")
+    for name in ("CI_COMMIT_TAG", "NIGHTLY_BUILD", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "GITHUB_BASE_REF"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(sys.modules, "tests.suitespec", types.SimpleNamespace(get_patterns=lambda _: set()))
+    needs_testrun = _load_needs_testrun(monkeypatch)
+
+    if lookup == "github":
+        api = mock.Mock(side_effect=[[{"number": 123}], [{"filename": new_path, "previous_filename": old_path}], []])
+    else:
+        api = mock.Mock(return_value=[])
+        repo = tmp_path / "source"
+        repo.mkdir()
+
+        def git(*args):
+            subprocess.check_call(
+                [
+                    "git",
+                    "-c",
+                    "user.name=CI",
+                    "-c",
+                    "user.email=ci@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                    *args,
+                ],
+                cwd=repo,
+            )
+
+        git("init", "-qb", "main")
+        helper = repo / old_path
+        helper.parent.mkdir(parents=True)
+        helper.write_text("HELPER_VALUE = 1\n")
+        git("add", "--", old_path)
+        git("commit", "-qm", "base")
+        git("checkout", "-qb", "feature")
+        git("mv", old_path, new_path)
+        git("commit", "-qm", "rename helper")
+        git("checkout", "-q", "main")
+        unrelated = repo / "benchmarks/span/scenario.py"
+        unrelated.parent.mkdir(parents=True)
+        unrelated.touch()
+        git("add", "--", "benchmarks/span/scenario.py")
+        git("commit", "-qm", "add unrelated scenario")
+        checkout = tmp_path / "checkout"
+        git("clone", "-q", "--depth", "1", "--single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
+        monkeypatch.chdir(checkout)
+
+    monkeypatch.setattr(needs_testrun, "github_api", api)
+    assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == ["flask_streaming"]
+    assert needs_testrun.get_pr_changed_files(branch_base="main") == {old_path, new_path}
 
 
 def test_parallelism_gives_each_venv_its_own_job_up_to_the_limit(gen_gitlab_config_mod):
@@ -257,17 +331,9 @@ def test_vllm_merge_queue_paths(
     monkeypatch.setenv("DDCI_PULL_REQUEST_SOURCE_SHA", "e" * 40 if metadata == "wrong head" else head)
     target_shas = {"missing base": "", "unknown base": "f" * 40, "source parent": source}
     monkeypatch.setenv("DDCI_PULL_REQUEST_TARGET_SHA", target_shas.get(metadata, base))
-    monkeypatch.setenv("GH_TOKEN", "test-token")
-    # The GitHub-backed code path uses lxml, which the local checkout path does not need.
-    monkeypatch.setitem(sys.modules, "lxml", types.SimpleNamespace(html=None))
-    monkeypatch.setattr(sys, "path", sys.path.copy())
-    spec = importlib.util.spec_from_file_location("needs_testrun", _SCRIPT_PATH.with_name("needs_testrun.py"))
-    assert spec is not None and spec.loader is not None
-    needs_testrun = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(needs_testrun)
+    needs_testrun = _load_needs_testrun(monkeypatch)
     api = mock.Mock(side_effect=AssertionError("Merge queue selection must not query GitHub"))
     monkeypatch.setattr(needs_testrun, "github_api", api)
-    monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
 
     jobs = gen_gitlab_config_mod._apply_pr_paths(vllm_suites, ["llmobs::vllm"], set(), "merge queue candidate")
 

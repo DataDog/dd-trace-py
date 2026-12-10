@@ -18,7 +18,9 @@ import logging
 import os
 from pathlib import Path
 import re
+from subprocess import CalledProcessError
 from subprocess import check_output
+from subprocess import DEVNULL
 import sys
 import typing as t
 from urllib.parse import urlencode
@@ -115,6 +117,12 @@ def github_api(path: str, query: t.Optional[dict] = None) -> t.Any:
     return json.load(urlopen(Request(url, headers=headers)))
 
 
+def _git_changed_paths(base: str, head: str) -> set[str]:
+    # Show renames as a deletion and an addition so both paths can select tests.
+    changed = check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"])
+    return set(changed.decode("utf-8", "surrogateescape").split("\0")) - {""}
+
+
 @cache
 def get_changed_files(pr_number: int, sha: t.Optional[str] = None) -> set[str]:
     """Get the files changed in a PR
@@ -137,16 +145,19 @@ def get_changed_files(pr_number: int, sha: t.Optional[str] = None) -> set[str]:
         files = set()
         try:
             for page in count(1):
-                result = {_["filename"] for _ in github_api(f"/pulls/{pr_number}/files", {"page": page})}
+                result = github_api(f"/pulls/{pr_number}/files", {"page": page})
                 if not result:
                     return files
-                files |= result
+                for entry in result:
+                    files.add(entry["filename"])
+                    if previous := entry.get("previous_filename"):
+                        files.add(previous)
         except Exception:
             LOGGER.warning("Failed to get changed files from GitHub API", exc_info=True)
 
     diff_base = sha or get_merge_base(pr_number)
     LOGGER.info("Checking changed files against commit %s", diff_base)
-    return set(check_output(["git", "diff", "--name-only", "HEAD", diff_base]).decode("utf-8").strip().splitlines())
+    return _git_changed_paths(diff_base, "HEAD")
 
 
 @cache
@@ -209,13 +220,14 @@ def needs_testrun(suite: str, pr_number: int, sha: t.Optional[str] = None) -> bo
 
 
 @cache
-def _get_pr_number() -> int:
+def _get_pr_number() -> t.Optional[int]:
     # GitLab
     ref_name = os.environ.get("CI_COMMIT_REF_NAME")
     if ref_name is not None:
-        return int(github_api("/pulls", {"head": f"datadog:{ref_name}"})[0]["number"])
-
-    raise RuntimeError("Could not determine PR number")
+        pulls = github_api("/pulls", {"head": f"datadog:{ref_name}"})
+        if pulls:
+            return int(pulls[0]["number"])
+    return None
 
 
 def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], git_selections: set[str]):
@@ -236,11 +248,30 @@ def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], 
 _changed_files_override: t.Optional[set[str]] = None
 
 
-def get_pr_changed_files() -> set[str]:
-    """Return the PR's changed paths, including the local override when provided."""
+def get_pr_changed_files(*, branch_base: t.Optional[str] = None) -> set[str]:
+    """Return changed paths, using a known base branch before a PR is open."""
     if _changed_files_override is not None:
         return _changed_files_override
-    return get_changed_files(_get_pr_number())
+    pr_number = _get_pr_number()
+    if pr_number is not None:
+        return get_changed_files(pr_number)
+    if not branch_base:
+        raise RuntimeError("Could not determine PR number")
+
+    remote_base = f"refs/remotes/origin/{branch_base}"
+    merge_base = ["git", "merge-base", "HEAD", remote_base]
+    try:
+        base = check_output(merge_base, text=True, stderr=DEVNULL).strip()
+    except CalledProcessError:
+        # A branch pipeline can start with a shallow checkout of just its own ref.
+        options = ["--no-tags"]
+        refs = [f"+refs/heads/{branch_base}:{remote_base}"]
+        if check_output(["git", "rev-parse", "--is-shallow-repository"], text=True).strip() == "true":
+            options.append("--deepen=50")
+            refs.append(check_output(["git", "rev-parse", "HEAD"], text=True).strip())
+        check_output(["git", "fetch", *options, "origin", *refs], timeout=30)
+        base = check_output(merge_base, text=True).strip()
+    return _git_changed_paths(base, "HEAD")
 
 
 @cache
@@ -263,10 +294,8 @@ def _merge_queue_changes() -> tuple[set[str], str]:
     if is_shallow and check_output(["git", "rev-list", "--max-parents=0", commit_range]).strip():
         raise ValueError("Merge queue commit history may be incomplete")
 
-    # Include both sides of renames so a file moved out of a suite still selects it.
-    changed = check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"])
     messages = check_output(["git", "log", "--format=%B", commit_range])
-    return set(changed.decode("utf-8", "surrogateescape").split("\0")) - {""}, messages.decode("utf-8", "replace")
+    return _git_changed_paths(base, head), messages.decode("utf-8", "replace")
 
 
 def pr_matches_patterns(patterns: set[str], *, merge_queue_suite: t.Optional[str] = None) -> bool:
