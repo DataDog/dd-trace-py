@@ -9,8 +9,13 @@ from threading import Event
 from threading import Thread
 
 
-# The Linux ephemeral port range starts here; every base port used by the tests is below it.
-EPHEMERAL_PORT_START = 32768
+class _AllocatedPort(int):
+    """A port the operating system assigned, which worker_port leaves unchanged."""
+
+
+# Base ports at or above this value belong to the second family, which gets its own slot within each worker's stride.
+_SECOND_PORT_FAMILY_START = 10000
+_SECOND_PORT_FAMILY_SLOT = 50
 
 
 def worker_port(base):
@@ -18,15 +23,17 @@ def worker_port(base):
     Return base shifted by the pytest-xdist worker number, so that concurrent workers never bind the same port.
 
     The shift is 100 * (worker number + 1), so that even the first worker stays off the base ports, where the test
-    agent service listens for OTLP (4317 and 4318). There is no shift without xdist. A base of 0 (any free port) and
-    ports from the ephemeral range, such as the one a server bound to port 0 reports, are left alone, so a port read
-    back from a server can be passed in again. It reads the environment, which subprocess tests inherit, so a test and
-    the subprocess it spawns agree on the port. Tests pass the base port to the capture helpers below, which shift it.
+    agent service listens for OTLP (4317 and 4318). Base ports from 10000 up get 50 more, so that no two base ports
+    meet on the same port across workers. There is no shift without xdist. A base of 0 (any free port) and a port the
+    operating system assigned, which captured requests report, are left alone, so a port read back from a server can
+    be passed in again. It reads the environment, which subprocess tests inherit, so a test and the subprocess it
+    spawns agree on the port. Tests pass the base port to the capture helpers below, which shift it.
     """
     digits = "".join(c for c in os.environ.get("PYTEST_XDIST_WORKER", "") if c.isdigit())
-    if not base or base >= EPHEMERAL_PORT_START or not digits:
+    if not base or isinstance(base, _AllocatedPort) or not digits:
         return base
-    return base + 100 * (int(digits) + 1)
+    slot = _SECOND_PORT_FAMILY_SLOT if base >= _SECOND_PORT_FAMILY_START else 0
+    return base + 100 * (int(digits) + 1) + slot
 
 
 def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port=4317):
@@ -178,7 +185,7 @@ def _capture_http_requests(port, request_type=None, include_headers=False):
     else:
         server = ThreadingHTTPServer(("127.0.0.1", worker_port(port)), RequestHandler)
         server.daemon_threads = False
-        requests.port = server.server_port
+        requests.port = _AllocatedPort(server.server_port)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
