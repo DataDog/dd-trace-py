@@ -30,13 +30,13 @@ requires_grpc_test_server = pytest.mark.skipif(
     reason="The gRPC test receiver is not available in this environment",
 )
 
-# The endpoint is fixed because ddtrace reads it when it is first imported, which a test does before it
-# can know the port of a receiver bound to a free one. A gRPC test uses the default endpoint instead.
-_HTTP_PORT = 14320
+# The exporter reads OTEL_EXPORTER_OTLP_TRACES_ENDPOINT when ddtrace is first imported, so
+# export_spans points it at the receiver's port before that import. Each receiver binds an ephemeral
+# port: parallel subprocess cases never compete for one, and an inherited endpoint or agent hostname
+# cannot redirect the spans away from the local receiver.
 _OTLP_ENV = {
     "OTEL_TRACES_EXPORTER": "otlp",
     "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
-    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"http://127.0.0.1:{_HTTP_PORT}/v1/traces",
     "DD_TRACE_SAMPLE_RATE": "1",
 }
 # NativeWriter is the default writer; the native trace buffer is opt in.
@@ -55,90 +55,119 @@ def _logs_one_drop(stderr):
     )
 
 
-def export_spans(build, protocol="http/protobuf", processors=()):
+def export_spans(build, protocol="http/protobuf", processors=None):
     """Run ``build(tracer)`` against a tracer that exports OTLP and return what a collector received.
 
-    The result maps the name of each exported span to its bytes attributes, the ones libdatadog writes
-    for meta_struct entries. The writer that handled the spans is checked against the environment, so a
-    test cannot pass on the wrong implementation.
+    Returns the bytes attributes of each exported span, keyed by span name, paired with whatever
+    ``build`` returned, which is where a test keeps the values it expects to find in the payload.
+    ``processors`` is an optional zero-argument callable returning the trace processors to install;
+    like ``build``, it only runs once ddtrace has been imported, so both may import from it.
+
+    No test code may import ddtrace before this helper is entered: the OTLP endpoint is read at first
+    import, so the receiver's port can only be configured ahead of it. The writer that handled the
+    spans is checked against the environment parameter the subprocess was spawned with, so a test
+    cannot pass on the wrong implementation, and the tracer is shut down while the receiver is still
+    up so the writer's in-flight sends are awaited.
     """
+    import os
+    import sys
+
+    if "ddtrace" in sys.modules:
+        raise AssertionError("ddtrace is already imported: export_spans must pin the OTLP endpoint first")
+
     from tests.opentelemetry.utils import capture_otlp_traces
 
-    with capture_otlp_traces(protocol, port=_HTTP_PORT if protocol == "http/protobuf" else None) as requests:
-        from ddtrace.internal.settings._config import config
+    with capture_otlp_traces(protocol, port=0) as requests:
+        # The signal-specific endpoint wins over any inherited OTLP setting, and the path is only
+        # appended for the HTTP protocols: a gRPC endpoint is used verbatim.
+        path = "" if protocol == "grpc" else "/v1/traces"
+        os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = f"http://127.0.0.1:{requests.port}{path}"
+
         from ddtrace.trace import tracer
 
         if processors:
-            tracer.configure(trace_processors=list(processors))
-        expected_writer = "NativeTraceBuffer" if config._trace_native_buffer_enabled else "NativeWriter"
+            tracer.configure(trace_processors=list(processors()))
+        native_buffer_requested = os.environ["_DD_TRACE_NATIVE_BUFFER_ENABLED"] == "true"
+        expected_writer = "NativeTraceBuffer" if native_buffer_requested else "NativeWriter"
         assert type(tracer._span_aggregator.writer).__name__ == expected_writer
-        build(tracer)
+        expected = build(tracer)
         tracer.flush()
+        # flush() can return while NativeWriter's periodic worker is still sending; shutdown waits for
+        # the writer before the receiver closes.
+        tracer.shutdown()
 
-    return {
-        span.name: {
-            attribute.key: attribute.value.bytes_value
-            for attribute in span.attributes
-            if attribute.value.WhichOneof("value") == "bytes_value"
-        }
+    spans = (
+        span
         for request in requests
         for resource_spans in request.resource_spans
         for scope_spans in resource_spans.scope_spans
         for span in scope_spans.spans
-    }
+    )
+    attributes_by_span = {}
+    for span in spans:
+        attributes = {}
+        for attribute in span.attributes:
+            value_type = attribute.value.WhichOneof("value")
+            if attribute.key.startswith("ms."):
+                # A meta_struct entry must ship as a single bytes attribute: collapsing them without
+                # checking hides a duplicate key and a removed one re-exported as another type.
+                assert value_type == "bytes_value", (span.name, attribute.key, value_type)
+                assert attribute.key not in attributes, (span.name, attribute.key)
+            if value_type == "bytes_value":
+                attributes[attribute.key] = attribute.value.bytes_value
+        attributes_by_span[span.name] = attributes
+    return attributes_by_span, expected
 
 
 @requires_otlp_protobuf
 @pytest.mark.subprocess(env=_OTLP_ENV, parametrize=_WRITERS)
 def test_pre_encoded_meta_struct_is_exported_byte_identical():
-    from ddtrace.internal.native._msgpack import packb
     from tests.opentelemetry.test_otlp_meta_struct import export_spans
 
-    packed = packb({"nested": {"list": [1, 2.5, "three", None], "flag": True}})
-    # Bytes that are not msgpack and hold NUL and non-UTF-8 values show that the value stays opaque.
-    opaque = bytes(range(256)) + b"\x00\xff"
-
     def build(tracer):
+        from ddtrace.internal.native._msgpack import packb
+
+        packed = packb({"nested": {"list": [1, 2.5, "three", None], "flag": True}})
+        # Bytes that are not msgpack and hold NUL and non-UTF-8 values show that the value stays opaque.
+        opaque = bytes(range(256)) + b"\x00\xff"
         with tracer.trace("pre-encoded") as span:
             span._set_meta_struct("ms.packed", packed)
             span._set_meta_struct("ms.opaque", opaque)
+        return {"ms.packed": packed, "ms.opaque": opaque}
 
-    attributes = export_spans(build)
-    assert attributes == {"pre-encoded": {"ms.packed": packed, "ms.opaque": opaque}}, attributes
+    attributes, expected = export_spans(build)
+    assert attributes == {"pre-encoded": expected}, attributes
 
 
 @requires_otlp_protobuf
 @requires_grpc_test_server
-@pytest.mark.subprocess(
-    env={**_OTLP_ENV, "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": None},
-    parametrize=_WRITERS,
-)
+@pytest.mark.subprocess(env={**_OTLP_ENV, "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc"}, parametrize=_WRITERS)
 def test_meta_struct_is_exported_over_grpc():
-    from ddtrace.internal.native._msgpack import packb
     from tests.opentelemetry.test_otlp_meta_struct import export_spans
 
-    packed = packb({"over": "grpc"})
-
     def build(tracer):
+        from ddtrace.internal.native._msgpack import packb
+
+        packed = packb({"over": "grpc"})
         with tracer.trace("grpc-span") as span:
             span._set_meta_struct("ms.packed", packed)
             span._set_struct_tag("ms.live", {"edited": False})
             span._get_struct_tag("ms.live")["edited"] = True
+        return {"ms.packed": packed, "ms.live": packb({"edited": True})}
 
-    attributes = export_spans(build, protocol="grpc")
-    assert set(attributes) == {"grpc-span"}
-    assert attributes["grpc-span"].keys() == {"ms.packed", "ms.live"}
-    assert attributes["grpc-span"]["ms.packed"] == packed
-    assert attributes["grpc-span"]["ms.live"] == packb({"edited": True})
+    attributes, expected = export_spans(build, protocol="grpc")
+    assert attributes.keys() == {"grpc-span"}
+    assert attributes["grpc-span"] == expected, attributes
 
 
 @requires_otlp_protobuf
 @pytest.mark.subprocess(env=_OTLP_ENV, parametrize=_WRITERS)
 def test_struct_tag_edited_before_finish_exports_final_value():
-    from ddtrace.internal.native._msgpack import packb
     from tests.opentelemetry.test_otlp_meta_struct import export_spans
 
     def build(tracer):
+        from ddtrace.internal.native._msgpack import packb
+
         with tracer.trace("edited") as span:
             span._set_struct_tag("ms.mutated", {"stage": "first"})
             # The dict is live: an edit after the set must reach the payload.
@@ -146,54 +175,65 @@ def test_struct_tag_edited_before_finish_exports_final_value():
             span._get_struct_tag("ms.mutated")["added"] = [1, 2]
             span._set_struct_tag("ms.replaced", {"stage": "first"})
             span._set_struct_tag("ms.replaced", {"stage": "replaced"})
+        return {
+            "ms.mutated": packb({"stage": "second", "added": [1, 2]}),
+            "ms.replaced": packb({"stage": "replaced"}),
+        }
 
-    attributes = export_spans(build)
+    attributes, expected = export_spans(build)
     assert attributes.keys() == {"edited"}
-    assert attributes["edited"].keys() == {"ms.mutated", "ms.replaced"}
-    assert attributes["edited"]["ms.mutated"] == packb({"stage": "second", "added": [1, 2]})
-    assert attributes["edited"]["ms.replaced"] == packb({"stage": "replaced"})
+    assert attributes["edited"] == expected, attributes
 
 
 @requires_otlp_protobuf
 @pytest.mark.subprocess(env=_OTLP_ENV, parametrize=_WRITERS)
 def test_struct_tag_edited_in_trace_processor_exports_final_value():
-    from ddtrace.internal.native._msgpack import packb
-    from ddtrace.trace import TraceFilter
     from tests.opentelemetry.test_otlp_meta_struct import export_spans
 
-    class EditStructs(TraceFilter):
-        def process_trace(self, trace):
-            for span in trace:
-                span._get_struct_tag("ms.edited")["edited_by"] = "processor"
-                span._set_struct_tag("ms.replaced", {"stage": "processor"})
-                span._set_struct_tag("ms.added", {"stage": "processor"})
-                span._set_meta_struct("ms.pre_replaced", packb({"stage": "processor"}))
-            return trace
+    def processors():
+        from ddtrace.trace import TraceFilter
+
+        class EditStructs(TraceFilter):
+            def process_trace(self, trace):
+                from ddtrace.internal.native._msgpack import packb
+
+                for span in trace:
+                    span._get_struct_tag("ms.edited")["edited_by"] = "processor"
+                    span._set_struct_tag("ms.replaced", {"stage": "processor"})
+                    span._set_struct_tag("ms.added", {"stage": "processor"})
+                    span._set_meta_struct("ms.pre_replaced", packb({"stage": "processor"}))
+                return trace
+
+        return [EditStructs()]
 
     def build(tracer):
+        from ddtrace.internal.native._msgpack import packb
+
         with tracer.trace("processed") as span:
             span._set_struct_tag("ms.edited", {"edited_by": "span"})
             span._set_struct_tag("ms.replaced", {"stage": "span"})
             span._set_meta_struct("ms.pre_replaced", packb({"stage": "span"}))
+        return {
+            "ms.edited": packb({"edited_by": "processor"}),
+            "ms.replaced": packb({"stage": "processor"}),
+            "ms.added": packb({"stage": "processor"}),
+            "ms.pre_replaced": packb({"stage": "processor"}),
+        }
 
-    attributes = export_spans(build, processors=[EditStructs()])
+    attributes, expected = export_spans(build, processors=processors)
     assert attributes.keys() == {"processed"}
-    assert attributes["processed"].keys() == {"ms.edited", "ms.replaced", "ms.added", "ms.pre_replaced"}
-    assert attributes["processed"]["ms.edited"] == packb({"edited_by": "processor"})
-    assert attributes["processed"]["ms.replaced"] == packb({"stage": "processor"})
-    assert attributes["processed"]["ms.added"] == packb({"stage": "processor"})
-    assert attributes["processed"]["ms.pre_replaced"] == packb({"stage": "processor"})
+    assert attributes["processed"] == expected, attributes
 
 
 @requires_otlp_protobuf
 @pytest.mark.subprocess(env=_OTLP_ENV, parametrize=_WRITERS)
 def test_removed_meta_struct_before_finish_is_not_exported():
-    from ddtrace.internal.native._msgpack import packb
     from tests.opentelemetry.test_otlp_meta_struct import export_spans
 
-    kept = packb({"kept": "pre-encoded"})
-
     def build(tracer):
+        from ddtrace.internal.native._msgpack import packb
+
+        kept = packb({"kept": "pre-encoded"})
         with tracer.trace("removed") as span:
             span._set_struct_tag("ms.removed_live", {"gone": True})
             span._set_struct_tag("ms.kept_live", {"kept": "live"})
@@ -201,59 +241,66 @@ def test_removed_meta_struct_before_finish_is_not_exported():
             span._set_meta_struct("ms.kept_pre", kept)
             assert span._remove_struct_tag("ms.removed_live") == {"gone": True}
             assert span._remove_meta_struct("ms.removed_pre") == packb({"gone": True})
+        return {"ms.kept_live": packb({"kept": "live"}), "ms.kept_pre": kept}
 
-    attributes = export_spans(build)
+    attributes, expected = export_spans(build)
     assert attributes.keys() == {"removed"}
-    assert attributes["removed"].keys() == {"ms.kept_live", "ms.kept_pre"}
-    assert attributes["removed"]["ms.kept_live"] == packb({"kept": "live"})
-    assert attributes["removed"]["ms.kept_pre"] == kept
+    assert attributes["removed"] == expected, attributes
 
 
 @requires_otlp_protobuf
 @pytest.mark.subprocess(env=_OTLP_ENV, parametrize=_WRITERS)
 def test_removed_meta_struct_in_trace_processor_is_not_exported():
-    from ddtrace.internal.native._msgpack import packb
-    from ddtrace.trace import TraceFilter
     from tests.opentelemetry.test_otlp_meta_struct import export_spans
 
-    kept = packb({"kept": "pre-encoded"})
+    def processors():
+        from ddtrace.trace import TraceFilter
 
-    class RemoveStructs(TraceFilter):
-        def process_trace(self, trace):
-            for span in trace:
-                span._remove_struct_tag("ms.removed_live")
-                span._remove_meta_struct("ms.removed_pre")
-            return trace
+        class RemoveStructs(TraceFilter):
+            def process_trace(self, trace):
+                for span in trace:
+                    span._remove_struct_tag("ms.removed_live")
+                    span._remove_meta_struct("ms.removed_pre")
+                return trace
+
+        return [RemoveStructs()]
 
     def build(tracer):
+        from ddtrace.internal.native._msgpack import packb
+
+        kept = packb({"kept": "pre-encoded"})
         with tracer.trace("removed") as span:
             span._set_struct_tag("ms.removed_live", {"gone": True})
             span._set_struct_tag("ms.kept_live", {"kept": "live"})
             span._set_meta_struct("ms.removed_pre", packb({"gone": True}))
             span._set_meta_struct("ms.kept_pre", kept)
+        return {"ms.kept_live": packb({"kept": "live"}), "ms.kept_pre": kept}
 
-    attributes = export_spans(build, processors=[RemoveStructs()])
+    attributes, expected = export_spans(build, processors=processors)
     assert attributes.keys() == {"removed"}
-    assert attributes["removed"].keys() == {"ms.kept_live", "ms.kept_pre"}
-    assert attributes["removed"]["ms.kept_live"] == packb({"kept": "live"})
-    assert attributes["removed"]["ms.kept_pre"] == kept
+    assert attributes["removed"] == expected, attributes
 
 
 @requires_otlp_protobuf
 @pytest.mark.subprocess(env=_OTLP_ENV, parametrize=_WRITERS)
 def test_live_struct_tag_wins_over_pre_encoded_value_with_the_same_key():
-    from ddtrace.internal.native._msgpack import packb
-    from ddtrace.trace import TraceFilter
     from tests.opentelemetry.test_otlp_meta_struct import export_spans
 
-    class RemoveLive(TraceFilter):
-        def process_trace(self, trace):
-            for span in trace:
-                if span.name == "live-removed":
-                    span._remove_struct_tag("ms.same")
-            return trace
+    def processors():
+        from ddtrace.trace import TraceFilter
+
+        class RemoveLive(TraceFilter):
+            def process_trace(self, trace):
+                for span in trace:
+                    if span.name == "live-removed":
+                        span._remove_struct_tag("ms.same")
+                return trace
+
+        return [RemoveLive()]
 
     def build(tracer):
+        from ddtrace.internal.native._msgpack import packb
+
         with tracer.trace("live-first") as span:
             span._set_struct_tag("ms.same", {"from": "live"})
             span._set_meta_struct("ms.same", packb({"from": "pre-encoded"}))
@@ -263,27 +310,28 @@ def test_live_struct_tag_wins_over_pre_encoded_value_with_the_same_key():
         with tracer.trace("live-removed") as span:
             span._set_meta_struct("ms.same", packb({"from": "pre-encoded"}))
             span._set_struct_tag("ms.same", {"from": "live"})
+        return {
+            "live-first": packb({"from": "live"}),
+            "pre-first": packb({"from": "live"}),
+            # Once the live tag is gone, nothing hides the pre-encoded value any more.
+            "live-removed": packb({"from": "pre-encoded"}),
+        }
 
-    attributes = export_spans(build, processors=[RemoveLive()])
-    assert attributes.keys() == {"live-first", "pre-first", "live-removed"}
-    assert {name: value["ms.same"] for name, value in attributes.items()} == {
-        "live-first": packb({"from": "live"}),
-        "pre-first": packb({"from": "live"}),
-        # Once the live tag is gone, nothing hides the pre-encoded value any more.
-        "live-removed": packb({"from": "pre-encoded"}),
-    }
+    attributes, expected = export_spans(build, processors=processors)
+    assert attributes.keys() == expected.keys()
     assert all(value.keys() == {"ms.same"} for value in attributes.values())
+    assert {name: value["ms.same"] for name, value in attributes.items()} == expected
 
 
 @requires_otlp_protobuf
 @pytest.mark.subprocess(env=_OTLP_ENV, parametrize=_WRITERS, err=_logs_one_drop)
 def test_unencodable_struct_tag_is_dropped_and_span_is_still_exported():
-    from ddtrace.internal.native._msgpack import packb
     from tests.opentelemetry.test_otlp_meta_struct import export_spans
 
-    pre_encoded = packb({"survives": True})
-
     def build(tracer):
+        from ddtrace.internal.native._msgpack import packb
+
+        pre_encoded = packb({"survives": True})
         for name in ("first", "second"):
             with tracer.trace(name) as span:
                 # The packer rejects a string that is not valid UTF-8, as a value and as a key.
@@ -291,10 +339,8 @@ def test_unencodable_struct_tag_is_dropped_and_span_is_still_exported():
                 span._set_struct_tag("ms.bad\ud800key", {"value": 1})
                 span._set_struct_tag("ms.live", {"survives": name})
                 span._set_meta_struct("ms.pre", pre_encoded)
+        return {name: {"ms.live": packb({"survives": name}), "ms.pre": pre_encoded} for name in ("first", "second")}
 
-    attributes = export_spans(build)
+    attributes, expected = export_spans(build)
     assert attributes.keys() == {"first", "second"}
-    for name in ("first", "second"):
-        assert attributes[name].keys() == {"ms.live", "ms.pre"}
-        assert attributes[name]["ms.live"] == packb({"survives": name})
-        assert attributes[name]["ms.pre"] == pre_encoded
+    assert attributes == expected, attributes

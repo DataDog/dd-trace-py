@@ -53,7 +53,7 @@ def create_mock_grpc_server():
             return ExportLogsServiceResponse()
 
     mock_service = MockLogsService()
-    server = create_grpc_server(mock_service, add_LogsServiceServicer_to_server)
+    server, _ = create_grpc_server(mock_service, add_LogsServiceServicer_to_server)
     return mock_service, server
 
 
@@ -76,7 +76,7 @@ def find_log_record_by_message(captured_logs, log_message: str):
     return None, None
 
 
-def extract_resource_attributes(log_record, resource) -> dict:
+def extract_resource_attributes(log_record, resource) -> dict[str, str]:
     """Extract resource attributes from log record and resource."""
     attributes = {}
 
@@ -97,7 +97,7 @@ def extract_resource_attributes(log_record, resource) -> dict:
     return attributes
 
 
-def extract_log_correlation_attributes(captured_logs, log_message: str) -> dict:
+def extract_log_correlation_attributes(captured_logs, log_message: str) -> dict[str, str]:
     """Extract log correlation attributes and trace/span IDs from captured logs."""
     log_record, resource = find_log_record_by_message(captured_logs, log_message)
     return extract_resource_attributes(log_record, resource)
