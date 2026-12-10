@@ -13,6 +13,10 @@ tests/internal                      @DataDog/apm-core-python
 ddtrace/ext/                        @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/contrib/                    @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/contrib/_events/            @DataDog/apm-python-guild @DataDog/apm-idm-python
+# Event contracts (the 'contracts' zone in scripts/import-analysis/layers.json): new fields are API changes.
+ddtrace/internal/core/events/              @DataDog/apm-python-guild @DataDog/apm-idm-python
+# The Event primitives stay with core.
+ddtrace/internal/core/events/__init__.py   @DataDog/apm-core-python
 /templates/integration/             @DataDog/apm-idm-python
 ddtrace/internal/schema/            @DataDog/apm-python-guild @DataDog/apm-idm-python
 ddtrace/_monkey.py                  @DataDog/apm-python-guild @DataDog/apm-idm-python

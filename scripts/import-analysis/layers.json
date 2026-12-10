@@ -1,14 +1,16 @@
 {
   "//": [
     "Module-prefix to architectural zone mapping used by layers.py.",
-    "Zone ids: 'internal-core', 'contrib', or 'product:<name>'.",
+    "Zone ids: 'internal-core', 'contrib', 'contracts', or 'product:<name>'.",
     "Longest matching prefix wins, so a product's ddtrace.internal.<x>",
     "subpackage can be carved out of the ddtrace.internal catch-all below.",
     "Modules with no matching prefix are unclassified ('foundation') and",
-    "are exempt from every rule, both as importer and as imported module."
+    "are exempt from every rule, both as importer and as imported module.",
+    "'module_zones' classifies single modules exactly and wins over prefixes."
   ],
   "zones": {
     "ddtrace.internal": "internal-core",
+    "ddtrace.internal.core.events": "contracts",
     "ddtrace.contrib": "contrib",
 
     "ddtrace._trace": "product:tracing",
@@ -52,6 +54,10 @@
     "ddtrace.runtime": "product:runtime",
     "ddtrace.internal.runtime": "product:runtime"
   },
+  "module_zones": {
+    "//": "The Event primitives (Event, event_field) belong to core; only the event contracts beneath them form the 'contracts' zone.",
+    "ddtrace.internal.core.events": "internal-core"
+  },
   "foundation": {
     "//": [
       "Direct children of the ddtrace package root that are deliberately left",
@@ -84,7 +90,11 @@
       "Same-zone edges, and edges into/out of unclassified (foundation) modules, are never flagged.",
       "'exceptions' lists zone-pairs that are exempt from the above -- e.g. if we later decide a",
       "product may import a security product directly, add {\"from_zone\": \"product:x\", \"to_zone\":",
-      "\"product:aap\"} here rather than changing the detection logic."
+      "\"product:aap\"} here rather than changing the detection logic.",
+      "'contract_zones' adds two rules per listed zone, checked before the ones above:",
+      "  - an edge from the zone to any classified module other than those in 'may_import' is a violation, and",
+      "  - an edge into the zone from a zone in 'forbidden_importers' is a violation.",
+      "Imports of unclassified (foundation) modules stay allowed."
     ],
     "forbid_from_zones_into_products": ["internal-core", "contrib"],
     "exceptions": [
@@ -94,6 +104,13 @@
         "to_zone": "product:tracing",
         "//": "contrib/* are tracer integrations; they attach to the Tracer/Pin/Span API by design"
       }
-    ]
+    ],
+    "contract_zones": {
+      "contracts": {
+        "//": "Event contracts between integrations and products, kept as narrow as an API module: they build only on the Event primitives and foundation code, and core machinery never depends on a specific contract. New fields are API changes; see .github/CODEOWNERS.",
+        "may_import": ["ddtrace.internal.core.events"],
+        "forbidden_importers": ["internal-core"]
+      }
+    }
   }
 }
