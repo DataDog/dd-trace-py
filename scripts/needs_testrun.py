@@ -266,11 +266,18 @@ def get_pr_changed_files(*, branch_base: t.Optional[str] = None) -> set[str]:
         # A branch pipeline can start with a shallow checkout of just its own ref.
         options = ["--no-tags"]
         refs = [f"+refs/heads/{branch_base}:{remote_base}"]
-        if check_output(["git", "rev-parse", "--is-shallow-repository"], text=True).strip() == "true":
+        is_shallow = ["git", "rev-parse", "--is-shallow-repository"]
+        if check_output(is_shallow, text=True).strip() == "true":
             options.append("--deepen=50")
             refs.append(check_output(["git", "rev-parse", "HEAD"], text=True).strip())
         check_output(["git", "fetch", *options, "origin", *refs], timeout=30)
-        base = check_output(merge_base, text=True).strip()
+        try:
+            base = check_output(merge_base, text=True, stderr=DEVNULL).strip()
+        except CalledProcessError:
+            if check_output(is_shallow, text=True).strip() != "true":
+                raise
+            check_output(["git", "fetch", "--no-tags", "--unshallow", "origin", *refs], timeout=30)
+            base = check_output(merge_base, text=True).strip()
     return _git_changed_paths(base, "HEAD")
 
 
