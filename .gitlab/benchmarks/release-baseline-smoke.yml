@@ -1,0 +1,23 @@
+include:
+  - local: ".gitlab/retry-policies.yml"
+
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+
+variables:
+  PACKAGE_IMAGE: registry.ddbuild.io/images/mirror/pypa/manylinux2014_x86_64:2025-04-12-5990e2d
+
+.release-baseline-smoke:
+  stage: test
+  extends: .retry_on_infrastructure_failure
+  image: $PACKAGE_IMAGE
+  tags: [ "arch:amd64" ]
+  needs: []
+  interruptible: true
+  timeout: 10m
+  variables:
+    PIP_DEFAULT_TIMEOUT: "120"
+    PIP_RETRIES: "10"
+  script:
+    - .gitlab/benchmarks/steps/smoke-release-baseline.sh

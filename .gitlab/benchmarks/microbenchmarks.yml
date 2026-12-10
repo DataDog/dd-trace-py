@@ -3,14 +3,10 @@ include:
   file: 'images/templates/gitlab/check-slo-breaches.template.yml'
 - project: 'DataDog/benchmarking-platform-tools'
   file: 'images/templates/gitlab/build-ci-images.template.yml'
-- local: ".gitlab/retry-policies.yml"
+- local: ".gitlab/benchmarks/release-baseline-smoke.yml"
 - local: ".gitlab/retry-policies-main.yml"
   rules:
     - if: $CI_COMMIT_REF_NAME == "main"
-
-workflow:
-  auto_cancel:
-    on_new_commit: interruptible
 
 stages:
   - build
@@ -21,7 +17,6 @@ stages:
 
 variables:
   MICROBENCHMARKS_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-152974475
-  PACKAGE_IMAGE: registry.ddbuild.io/images/mirror/pypa/manylinux2014_x86_64:2025-04-12-5990e2d
   # Known flaky benchmarks
   # See https://datadoghq.atlassian.net/wiki/spaces/APMINT/pages/7223313012/Flaky+Benchmarks+Monitoring for more details.
   FLAKY_BENCHMARKS_REGEX: "^packagespackageforrootmodulemapping-cache_off$"

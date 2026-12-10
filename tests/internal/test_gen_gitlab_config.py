@@ -86,6 +86,54 @@ def test_parallelism_defaults_to_one_job(gen_gitlab_config_mod):
     assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(12) == 1
 
 
+def test_release_baseline_smoke_skips_when_changed_files_are_unavailable(gen_gitlab_config_mod, monkeypatch):
+    needs_testrun = types.ModuleType("needs_testrun")
+    needs_testrun.get_pr_changed_files = mock.Mock(side_effect=OSError("PR diff unavailable"))
+    monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
+    monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
+    monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
+    monkeypatch.delenv("NIGHTLY_BUILD", raising=False)
+    suites = {"benchmarks::span": {}, "benchmarks::trace_buffer": {}}
+
+    assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == []
+    needs_testrun.get_pr_changed_files.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    "path, performance_suites, smoke_scenario",
+    [
+        ("benchmarks/code_provenance/scenario.py", [], "code_provenance"),
+        ("benchmarks/code_provenance/scenario.py", ["benchmarks::span"], "code_provenance"),
+        ("benchmarks/bm/flask_utils.py", ["benchmarks::flask_streaming"], "flask_streaming"),
+        ("ddtrace/_trace/span.py", ["benchmarks::span"], None),
+    ],
+)
+def test_release_baseline_smoke_selection(
+    gen_gitlab_config_mod, monkeypatch, tmp_path, path, performance_suites, smoke_scenario
+):
+    module = gen_gitlab_config_mod
+    with (module.BENCHMARKS / "suitespec.yml").open() as f:
+        suites = {f"benchmarks::{name}": config for name, config in yaml.safe_load(f)["suites"].items()}
+    needs_testrun = types.ModuleType("needs_testrun")
+    needs_testrun.get_pr_changed_files = lambda: {path}
+    monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
+    monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
+    monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
+    monkeypatch.delenv("NIGHTLY_BUILD", raising=False)
+    output = tmp_path / "microbenchmarks-gen.yml"
+    monkeypatch.setattr(module, "MICROBENCHMARKS_GEN", output)
+    monkeypatch.setattr(module, "MICROBENCHMARKS_SLOS", tmp_path / "slos.yml")
+
+    module._gen_benchmarks(suites, performance_suites)
+    config = yaml.safe_load(output.read_text())
+    assert ("microbenchmarks" in config) == bool(performance_suites)
+    if smoke_scenario is None:
+        assert "release-baseline-smoke" not in config
+    else:
+        assert config["release-baseline-smoke"]["variables"]["SCENARIOS"] == smoke_scenario
+        assert {"local": ".gitlab/benchmarks/release-baseline-smoke.yml"} in config["include"]
+
+
 def test_parallelism_gives_each_venv_its_own_job_up_to_the_limit(gen_gitlab_config_mod):
     # A suite with 26 venvs at one per job.
     assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(26, 1) == 26

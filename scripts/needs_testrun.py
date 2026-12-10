@@ -236,6 +236,13 @@ def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], 
 _changed_files_override: t.Optional[set[str]] = None
 
 
+def get_pr_changed_files() -> set[str]:
+    """Return the PR's changed paths, including the local override when provided."""
+    if _changed_files_override is not None:
+        return _changed_files_override
+    return get_changed_files(_get_pr_number())
+
+
 @cache
 def _merge_queue_changes() -> tuple[set[str], str]:
     """Return changed paths and commit messages for the queued candidate."""
@@ -263,17 +270,19 @@ def _merge_queue_changes() -> tuple[set[str], str]:
 
 
 def pr_matches_patterns(patterns: set[str], *, merge_queue_suite: t.Optional[str] = None) -> bool:
-    if _changed_files_override is not None:
-        return bool([_ for p in patterns for _ in fnmatch.filter(_changed_files_override, p)])
     try:
         ref = os.environ.get("CI_COMMIT_REF_NAME", "")
-        if merge_queue_suite and ref.startswith(("mq-working-branch-", "gh-readonly-queue/")):
+        if (
+            _changed_files_override is None
+            and merge_queue_suite
+            and ref.startswith(("mq-working-branch-", "gh-readonly-queue/"))
+        ):
             changed_files, messages = _merge_queue_changes()
             # The synthetic commit's message may omit the source PR's CI selections.
             if "itr:noskip" in messages.lower() or extract_git_commit_selections(messages) & {"all", merge_queue_suite}:
                 return True
         else:
-            changed_files = get_changed_files(_get_pr_number())
+            changed_files = get_pr_changed_files()
     except Exception:
         LOGGER.error("Failed to get changed files. Assuming the PR matches for precaution.")
         return True

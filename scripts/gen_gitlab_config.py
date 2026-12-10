@@ -18,6 +18,7 @@ file. The function will be called automatically when this script is run.
 
 from collections import defaultdict
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 import importlib
 import json
 import os
@@ -389,10 +390,19 @@ def _apply_pr_paths(
 
 
 def _gen_benchmarks(suites: dict, required_suites: list[str]) -> None:
-    suites = {k: v for k, v in suites.items() if "benchmark" in v.get("type", "test")}
-    required_suites = [a for a in required_suites if a in list(suites.keys())]
+    suites = {
+        name: config
+        for name, config in suites.items()
+        if "benchmark" in config.get("type", "test") and not config.get("skip")
+    }
+    required_suites = [suite for suite in required_suites if suite in suites]
+    smoke_scenarios = _release_baseline_smoke_scenarios(suites)
 
-    if not required_suites:
+    if required_suites:
+        _gen_benchmark_matrix(suites, required_suites)
+    elif smoke_scenarios:
+        MICROBENCHMARKS_GEN.write_text('include:\n  - local: ".gitlab/benchmarks/release-baseline-smoke.yml"\n')
+    else:
         MICROBENCHMARKS_GEN.write_text(
             """
 microbenchmark-noop:
@@ -401,28 +411,27 @@ microbenchmark-noop:
     echo "noop"
 """
         )
-        return
 
+    if smoke_scenarios:
+        with MICROBENCHMARKS_GEN.open("a") as f:
+            print("\nrelease-baseline-smoke:", file=f)
+            print("  extends: .release-baseline-smoke", file=f)
+            print("  variables:", file=f)
+            print(f"    SCENARIOS: {json.dumps(' '.join(smoke_scenarios))}", file=f)
+
+
+def _gen_benchmark_matrix(suites: dict, required_suites: list[str]) -> None:
     MICROBENCHMARKS_GEN.write_text((GITLAB / "benchmarks/microbenchmarks.yml").read_text())
-
-    for suite_name, suite_config in suites.items():
-        clean_name = suite_name.split("::")[-1]
-        suite_config["_clean_name"] = clean_name
 
     groups = defaultdict(list)
 
     benchmark_classnames = []
 
     for suite in required_suites:
-        suite_config = suites[suite].copy()
-        clean_name = suite_config.pop("_clean_name", suite)
+        clean_name = suite.split("::")[-1]
         benchmark_classnames.append(_get_benchmark_class_name(clean_name))
 
-        jobspec = BenchmarkSpec(clean_name, **suite_config)
-        if jobspec.skip:
-            LOGGER.debug("Skipping suite %s", suite)
-            continue
-
+        jobspec = BenchmarkSpec(clean_name, **suites[suite])
         groups[jobspec.cpus_per_run].append(jobspec)
 
     with MICROBENCHMARKS_GEN.open("a") as f:
@@ -439,6 +448,39 @@ microbenchmark-noop:
                 print(group_spec, file=f)
 
     _filter_benchmarks_slos_file(benchmark_classnames)
+
+
+def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
+    from needs_testrun import get_pr_changed_files
+
+    ref = os.getenv("CI_COMMIT_REF_NAME", "")
+    if args.suites or (
+        not args.files
+        and (
+            ref in ("", "main")
+            or os.getenv("CI_COMMIT_TAG")
+            or _get_bool_env("NIGHTLY_BUILD") == "true"
+            or re.fullmatch(r"[0-9]+\.[0-9]+", ref)
+            or ref.startswith(("mq-working-branch-", "gh-readonly-queue/"))
+        )
+    ):
+        return []
+
+    try:
+        changed_files = get_pr_changed_files()
+    except Exception:
+        LOGGER.warning("Skipping release-baseline-smoke because the PR's changed files are unavailable.")
+        return []
+
+    changed_helpers = {path for path in changed_files if path.startswith("benchmarks/bm/")}
+    scenarios = []
+    for suite, config in suites.items():
+        name = suite.split("::")[-1]
+        if any(path.startswith(f"benchmarks/{name}/") for path in changed_files) or any(
+            fnmatchcase(path, pattern) for path in changed_helpers for pattern in config.get("paths", ())
+        ):
+            scenarios.append(name)
+    return sorted(scenarios)
 
 
 def _filter_benchmarks_slos_file(classnames: list) -> None:
