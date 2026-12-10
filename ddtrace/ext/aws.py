@@ -125,6 +125,27 @@ def parse_eventbridgev2_bus_name(event_bus_arn: Optional[str]) -> Optional[str]:
     return bus_name
 
 
+_CLOUDEVENT_CONTEXT_ATTRIBUTES = ("specversion", "id", "source")
+
+
+def extract_cloudevent_type(payload: Any) -> Optional[str]:
+    """Return the CloudEvent type when payload is a valid structured CloudEvent object.
+
+    A JSON object is treated as a structured CloudEvent only when specversion,
+    id, source, and type are all non-empty strings. Returns None otherwise.
+    """
+    if not isinstance(payload, dict):
+        return None
+    for attr in _CLOUDEVENT_CONTEXT_ATTRIBUTES:
+        value = payload.get(attr)
+        if not isinstance(value, str) or not value:
+            return None
+    ce_type = payload.get("type")
+    if not isinstance(ce_type, str) or not ce_type:
+        return None
+    return ce_type
+
+
 def get_aws_partition(region_name: str) -> str:
     """Determine AWS partition from region name."""
     if region_name.startswith("cn-"):

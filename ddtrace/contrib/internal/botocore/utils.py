@@ -10,6 +10,7 @@ from typing import Any
 from typing import Optional
 
 from ddtrace import config
+from ddtrace.ext import aws
 from ddtrace.internal import core
 from ddtrace.internal.core import ExecutionContext
 from ddtrace.internal.logger import get_logger
@@ -113,15 +114,19 @@ def _utf8_str_size(value: Any) -> Optional[int]:
     return None
 
 
-def _read_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[bytes]]:
-    """Read a PutRawEvents Data value and measure its raw byte length without consuming streams.
+def _read_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[bytes], Optional[Any]]:
+    """Read a PutRawEvents Data value and measure its raw byte length without losing streams.
 
-    Returns (kind, pre_injection_size, size_known, raw_bytes).
+    Returns (kind, pre_injection_size, size_known, raw_bytes, rewind_fallback_data).
+    When a seekable stream is read and seeking back to its original position fails,
+    rewind_fallback_data holds the read bytes or str so the caller can replace the
+    consumed stream in entry["Data"].
     """
     raw_bytes: Optional[bytes] = None
     kind = "unknown"
     pre_size = 0
     size_known = False
+    rewind_fallback_data: Optional[Any] = None
 
     if data is None:
         kind = "missing"
@@ -157,22 +162,34 @@ def _read_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[bytes]]:
                 is_seekable = False
         if is_seekable:
             pos = data.tell()
+            content = data.read()
+            rewind_failed = False
             try:
-                content = data.read()
-            finally:
                 data.seek(pos)
+            except Exception:
+                rewind_failed = True
+                log.debug(
+                    "Unable to rewind EventBridgeV2 PutRawEvents Data stream; replacing with read data",
+                    exc_info=True,
+                )
             if isinstance(content, bytes):
-                kind = "bytes_stream"
+                kind = "bytes" if rewind_failed else "bytes_stream"
                 raw_bytes = content
                 pre_size = len(content)
                 size_known = True
+                if rewind_failed:
+                    rewind_fallback_data = content
             elif isinstance(content, bytearray):
-                kind = "bytes_stream"
                 raw_bytes = bytes(content)
+                kind = "bytes" if rewind_failed else "bytes_stream"
                 pre_size = len(raw_bytes)
                 size_known = True
+                if rewind_failed:
+                    rewind_fallback_data = raw_bytes
             elif isinstance(content, str):
-                kind = "str_stream"
+                kind = "str" if rewind_failed else "str_stream"
+                if rewind_failed:
+                    rewind_fallback_data = content
                 try:
                     raw_bytes = content.encode("utf-8")
                     pre_size = len(raw_bytes)
@@ -185,7 +202,7 @@ def _read_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[bytes]]:
             pre_size = 0
             size_known = False
 
-    return kind, pre_size, size_known, raw_bytes
+    return kind, pre_size, size_known, raw_bytes, rewind_fallback_data
 
 
 _JSON_DECODER = json.JSONDecoder()
@@ -269,7 +286,7 @@ def _splice_datadog_into_json_object(raw_json: str, parsed_obj: dict[str, Any], 
 def _parse_raw_event_json_and_topic(
     raw_bytes: Optional[bytes],
 ) -> tuple[Optional[str], Optional[dict[str, Any]], str]:
-    """Best-effort UTF-8 JSON object and CloudEvent type extraction from raw bytes."""
+    """Best-effort UTF-8 JSON object and structured CloudEvent type extraction from raw bytes."""
     raw_text: Optional[str] = None
     parsed_obj: Optional[dict[str, Any]] = None
     if raw_bytes is not None:
@@ -283,25 +300,25 @@ def _parse_raw_event_json_and_topic(
             raw_text = None
             parsed_obj = None
 
-    raw_topic = "unknown"
-    if parsed_obj is not None:
-        ce_type = parsed_obj.get("type")
-        if isinstance(ce_type, str) and ce_type:
-            raw_topic = ce_type
-
+    ce_type = aws.extract_cloudevent_type(parsed_obj)
+    raw_topic = ce_type if ce_type is not None else "unknown"
     return raw_text, parsed_obj, raw_topic
 
 
 def _inspect_raw_event_data(
-    data: Any, *, parse_json: bool = True
+    entry: dict[str, Any], *, parse_json: bool = True
 ) -> tuple[str, int, bool, Optional[str], Optional[dict[str, Any]], str]:
-    """Inspect a PutRawEvents Data value without consuming streams.
+    """Inspect a PutRawEvents entry's Data value without losing stream payloads.
 
     Byte measurement runs independently of JSON/topic parsing so parser failures
     (such as RecursionError on deeply nested payloads) preserve the exact byte count.
+    If a seekable stream cannot be rewound after reading, entry["Data"] is replaced
+    immediately with the read bytes or str so the original payload is preserved.
     Returns (kind, pre_injection_size, size_known, raw_text, parsed_json_obj, raw_topic).
     """
-    kind, pre_size, size_known, raw_bytes = _read_raw_event_data(data)
+    kind, pre_size, size_known, raw_bytes, rewind_fallback_data = _read_raw_event_data(entry.get("Data"))
+    if rewind_fallback_data is not None:
+        entry["Data"] = rewind_fallback_data
     if not parse_json:
         return kind, pre_size, size_known, None, None, "unknown"
     raw_text, parsed_obj, raw_topic = _parse_raw_event_json_and_topic(raw_bytes)
@@ -486,7 +503,7 @@ def _update_eventbridgev2_put_raw_events(ctx: ExecutionContext, params: dict[str
 
         try:
             kind, pre_size, data_size_known, raw_text, parsed_obj, raw_topic = _inspect_raw_event_data(
-                entry.get("Data"), parse_json=need_json
+                entry, parse_json=need_json
             )
         except Exception:
             log.debug("Unable to inspect EventBridgeV2 PutRawEvents Data", exc_info=True)
@@ -573,7 +590,7 @@ def update_eventbridgev2_entries(ctx: ExecutionContext) -> None:
 
 
 def record_eventbridgev2_dsm_checkpoints(ctx: ExecutionContext) -> None:
-    """Record DSM produce checkpoints for EventBridgeV2 entries without mutating params."""
+    """Record DSM produce checkpoints for EventBridgeV2 entries without injecting trace context."""
     try:
         params = ctx["params"]
         operation = ctx["operation"]
@@ -592,7 +609,7 @@ def record_eventbridgev2_dsm_checkpoints(ctx: ExecutionContext) -> None:
                     detail_type = entry.get("DetailType")
                     topic = detail_type if isinstance(detail_type, str) else ""
                 elif operation == "PutRawEvents":
-                    _, pre_size, _, _, _, topic = _inspect_raw_event_data(entry.get("Data"))
+                    _, pre_size, _, _, _, topic = _inspect_raw_event_data(entry)
                 else:
                     continue
                 core.dispatch(

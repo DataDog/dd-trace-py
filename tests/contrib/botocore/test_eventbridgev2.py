@@ -60,6 +60,40 @@ class _NonSeekableStream:
         return self._payload
 
 
+class _UnrewindableStream:
+    """File-like object whose seekable() returns True but seek() raises after read()."""
+
+    def __init__(self, payload) -> None:
+        self._payload = payload
+        self._consumed = False
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return len(self._payload) if self._consumed else 0
+
+    def read(self, size: int = -1):
+        if self._consumed:
+            return b"" if isinstance(self._payload, (bytes, bytearray)) else ""
+        self._consumed = True
+        return self._payload
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        raise OSError("cannot seek")
+
+
+def _cloudevent_bytes(event_type: str, **extra) -> bytes:
+    payload = {
+        "specversion": "1.0",
+        "id": "1",
+        "source": "com.example.app",
+        "type": event_type,
+        **extra,
+    }
+    return json.dumps(payload).encode("utf-8")
+
+
 class _FakeBotocoreClient(botocore.client.BaseClient):
     """Lightweight BaseClient stand-in for services absent from pinned botocore."""
 
@@ -1011,6 +1045,114 @@ class EventBridgeV2InjectionTest(_EventBridgeV2TestBase):
             assert "datadog" not in json.loads(params2["Entries"][0]["Data"].decode("utf-8"))
             assert len(self.get_spans()) == 2
 
+    def test_extract_cloudevent_type(self):
+        valid = {
+            "specversion": "1.0",
+            "id": "evt-1",
+            "source": "com.example.app",
+            "type": "com.example.order.created",
+        }
+        assert aws.extract_cloudevent_type(valid) == "com.example.order.created"
+
+        for required_key in ("specversion", "id", "source", "type"):
+            missing = dict(valid)
+            missing.pop(required_key)
+            assert aws.extract_cloudevent_type(missing) is None
+
+            empty = dict(valid)
+            empty[required_key] = ""
+            assert aws.extract_cloudevent_type(empty) is None
+
+            wrong_type = dict(valid)
+            wrong_type[required_key] = 123
+            assert aws.extract_cloudevent_type(wrong_type) is None
+
+        assert aws.extract_cloudevent_type({"type": "internal-value"}) is None
+        assert aws.extract_cloudevent_type(None) is None
+        assert aws.extract_cloudevent_type(["not", "a", "dict"]) is None
+
+    def test_put_raw_events_stream_rewind_failure_preserves_payload(self):
+        client = self._client()
+
+        # 1. Binary stream whose seek() raises after read() -> replaced with read bytes.
+        bin_payload = b"\x01\x02\x03binary"
+        bin_stream = _UnrewindableStream(bin_payload)
+        bin_params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Data": bin_stream, "SystemMetadata": {"ContentType": "application/octet-stream"}}],
+        }
+        client._make_api_call("PutRawEvents", bin_params)
+        _, sent_bin = self.captured_calls[-1]
+        assert sent_bin["Entries"][0]["Data"] == bin_payload
+        assert isinstance(sent_bin["Entries"][0]["Data"], bytes)
+        assert "x-datadog-trace-id" in json.loads(sent_bin["Entries"][0]["Metadata"]["datadog"])
+
+        # 2. Text stream with non-JSON payload -> replaced with read str (preserves str kind).
+        str_stream = _UnrewindableStream("not-json-text")
+        str_params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Data": str_stream, "SystemMetadata": {"ContentType": "application/json"}}],
+        }
+        client._make_api_call("PutRawEvents", str_params)
+        _, sent_str = self.captured_calls[-1]
+        assert sent_str["Entries"][0]["Data"] == "not-json-text"
+        assert isinstance(sent_str["Entries"][0]["Data"], str)
+        assert "x-datadog-trace-id" in json.loads(sent_str["Entries"][0]["Metadata"]["datadog"])
+
+        # 3. Valid JSON bytes stream whose seek() raises -> injects into bytes (not consumed stream).
+        json_stream = _UnrewindableStream(b'{"k": 1}')
+        json_params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Data": json_stream, "SystemMetadata": {"ContentType": "application/json"}}],
+        }
+        client._make_api_call("PutRawEvents", json_params)
+        _, sent_json = self.captured_calls[-1]
+        assert isinstance(sent_json["Entries"][0]["Data"], bytes)
+        parsed = json.loads(sent_json["Entries"][0]["Data"].decode("utf-8"))
+        assert parsed["k"] == 1
+        assert "x-datadog-trace-id" in json.loads(parsed["datadog"])
+
+        # 4. Over 1 MiB JSON bytes stream whose seek() raises -> injection aborted, original bytes preserved.
+        big_payload = json.dumps({"blob": "x" * (MAX_EVENTBRIDGEV2_REQUEST_SIZE - 50)}).encode("utf-8")
+        big_stream = _UnrewindableStream(big_payload)
+        big_params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Data": big_stream, "SystemMetadata": {"ContentType": "application/json"}}],
+        }
+        client._make_api_call("PutRawEvents", big_params)
+        _, sent_big = self.captured_calls[-1]
+        assert sent_big["Entries"][0]["Data"] == big_payload
+        assert isinstance(sent_big["Entries"][0]["Data"], bytes)
+        assert "Metadata" not in sent_big["Entries"][0]
+
+        # 5. Stream whose tell() or read() fails before consuming -> never raises, stream untouched.
+        class _FailBeforeReadStream:
+            def __init__(self, fail_in: str) -> None:
+                self._fail_in = fail_in
+
+            def seekable(self) -> bool:
+                return True
+
+            def tell(self) -> int:
+                if self._fail_in == "tell":
+                    raise OSError("tell failed")
+                return 0
+
+            def read(self, size: int = -1) -> bytes:
+                raise OSError("read failed")
+
+            def seek(self, offset: int, whence: int = 0) -> int:
+                return 0
+
+        for fail_in in ("tell", "read"):
+            broken = _FailBeforeReadStream(fail_in)
+            params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [{"Data": broken, "SystemMetadata": {"ContentType": "application/octet-stream"}}],
+            }
+            client._make_api_call("PutRawEvents", params)
+            assert params["Entries"][0]["Data"] is broken
+
     def test_never_raises_on_malformed_inputs_and_non_seekable_stream(self):
         client = self._client()
         non_seekable = _NonSeekableStream(b'{"a": 1}')
@@ -1089,14 +1231,17 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
             }
             client._make_api_call("PutEvents", put_events_params)
 
-            ce_bytes = json.dumps({"specversion": "1.0", "type": "com.example.order", "id": "1"}).encode("utf-8")
+            ce_bytes = _cloudevent_bytes("com.example.order")
             plain_json_bytes = json.dumps({"id": "2"}).encode("utf-8")
+            non_ce_type_json_bytes = b'{"type":"internal-value"}'
             binary_bytes = b"\x00\x01\x02\x03\x04"
             put_raw_params = {
                 "EventBusArn": _BUS_ARN,
                 "Entries": [
                     {"Data": ce_bytes, "SystemMetadata": {"ContentType": "application/json"}},
                     {"Data": plain_json_bytes, "SystemMetadata": {"ContentType": "application/json"}},
+                    {"Data": non_ce_type_json_bytes, "SystemMetadata": {"ContentType": "application/json"}},
+                    {"Data": non_ce_type_json_bytes, "SystemMetadata": {"ContentType": "application/octet-stream"}},
                     {"Data": binary_bytes, "SystemMetadata": {"ContentType": "application/octet-stream"}},
                 ],
             }
@@ -1112,7 +1257,15 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
             plain_carrier = json.loads(json.loads(put_raw_params["Entries"][1]["Data"].decode("utf-8"))["datadog"])
             assert PROPAGATION_KEY_BASE_64 in plain_carrier
 
-            bin_carrier = json.loads(put_raw_params["Entries"][2]["Metadata"]["datadog"])
+            non_ce_json_carrier = json.loads(
+                json.loads(put_raw_params["Entries"][2]["Data"].decode("utf-8"))["datadog"]
+            )
+            assert PROPAGATION_KEY_BASE_64 in non_ce_json_carrier
+
+            non_ce_octet_carrier = json.loads(put_raw_params["Entries"][3]["Metadata"]["datadog"])
+            assert PROPAGATION_KEY_BASE_64 in non_ce_octet_carrier
+
+            bin_carrier = json.loads(put_raw_params["Entries"][4]["Metadata"]["datadog"])
             assert PROPAGATION_KEY_BASE_64 in bin_carrier
 
             self._assert_checkpoint_calls(
@@ -1129,6 +1282,14 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
                     (
                         ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
                         len(plain_json_bytes),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(non_ce_type_json_bytes),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(non_ce_type_json_bytes),
                     ),
                     (
                         ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
@@ -1154,7 +1315,7 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
             _, _, unk_stats = self._entry_for_tags(
                 stats, "direction:out,exchange:my-bus,topic:unknown,type:eventbridge"
             )
-            assert unk_stats.payload_size.count == 2
+            assert unk_stats.payload_size.count == 4
 
     @TracerTestCase.run_in_subprocess(
         env_overrides=dict(
@@ -1177,7 +1338,7 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
             }
             client._make_api_call("PutEvents", params)
 
-            ce_bytes = json.dumps({"type": "raw.flag.off"}).encode("utf-8")
+            ce_bytes = _cloudevent_bytes("raw.flag.off")
             raw_params = {
                 "EventBusArn": _BUS_ARN,
                 "Entries": [{"Data": ce_bytes, "SystemMetadata": {"ContentType": "application/json"}}],
@@ -1325,21 +1486,37 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
             mock.patch("time.time", return_value=1700000000),
             mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy,
         ):
+            ce_bytes = _cloudevent_bytes("direct.ce")
+            non_ce_bytes = b'{"type":"internal-value"}'
             carrier = {}
             handle_eventbridgev2_produce(
                 None,
                 "PutRawEvents",
                 {"EventBusArn": _BUS_ARN},
-                {"Data": b'{"type": "direct.ce"}'},
+                {"Data": ce_bytes},
                 carrier,
             )
             assert PROPAGATION_KEY_BASE_64 in carrier
+
+            non_ce_carrier = {}
+            handle_eventbridgev2_produce(
+                None,
+                "PutRawEvents",
+                {"EventBusArn": _BUS_ARN},
+                {"Data": non_ce_bytes},
+                non_ce_carrier,
+            )
+            assert PROPAGATION_KEY_BASE_64 in non_ce_carrier
             self._assert_checkpoint_calls(
                 spy,
                 [
                     (
                         ["direction:out", "exchange:my-bus", "topic:direct.ce", "type:eventbridge"],
-                        len(b'{"type": "direct.ce"}'),
+                        len(ce_bytes),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(non_ce_bytes),
                     ),
                 ],
             )
@@ -1354,7 +1531,7 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
         ):
             client = self._client()
             deep_payload = b"[" * 2000 + b"0" + b"]" * 2000
-            sibling_payload = json.dumps({"type": "sibling.event", "id": "1"}).encode("utf-8")
+            sibling_payload = _cloudevent_bytes("sibling.event")
             params = {
                 "EventBusArn": _BUS_ARN,
                 "Entries": [
@@ -1402,7 +1579,7 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
         ):
             client = self._client()
             deep_payload = b"[" * 2000 + b"0" + b"]" * 2000
-            sibling_payload = json.dumps({"type": "sibling.disabled", "id": "2"}).encode("utf-8")
+            sibling_payload = _cloudevent_bytes("sibling.disabled", id="2")
             params = {
                 "EventBusArn": _BUS_ARN,
                 "Entries": [
@@ -1446,7 +1623,7 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
             }
             client._make_api_call("PutEvents", pe_params)
 
-            ce_bytes = json.dumps({"specversion": "1.0", "type": raw_topic, "id": "1"}).encode("utf-8")
+            ce_bytes = _cloudevent_bytes(raw_topic)
             raw_params = {
                 "EventBusArn": _BUS_ARN,
                 "Entries": [
@@ -1559,3 +1736,67 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
                 with processor._lock:
                     processor._buckets.clear()
             apm_tracing_rc({"data_streams_enabled": False}, config)
+
+    @TracerTestCase.run_in_subprocess(
+        env_overrides=dict(
+            DD_DATA_STREAMS_ENABLED="True",
+            DD_TRACE_EVENTBRIDGEV2_INJECT_DATADOG_ATTRIBUTE_ENABLED="false",
+        )
+    )
+    def test_dsm_only_stream_rewind_failure_preserves_payload(self):
+        processor = data_streams_processor()
+        assert processor is not None
+        with (
+            mock.patch("time.time", return_value=1700000000),
+            mock.patch.object(processor, "set_checkpoint", wraps=processor.set_checkpoint) as spy,
+        ):
+            client = self._client()
+            ce_bytes = _cloudevent_bytes("com.example.stream")
+            non_ce_bytes = b'{"type":"internal-value"}'
+            plain_str = "plain-stream-text"
+            params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [
+                    {
+                        "Data": _UnrewindableStream(ce_bytes),
+                        "SystemMetadata": {"ContentType": "application/json"},
+                    },
+                    {
+                        "Data": _UnrewindableStream(non_ce_bytes),
+                        "SystemMetadata": {"ContentType": "application/octet-stream"},
+                    },
+                    {
+                        "Data": _UnrewindableStream(plain_str),
+                        "SystemMetadata": {"ContentType": "application/json"},
+                    },
+                ],
+            }
+            client._make_api_call("PutRawEvents", params)
+
+            _, sent_params = self.captured_calls[-1]
+            assert sent_params["Entries"][0]["Data"] == ce_bytes
+            assert isinstance(sent_params["Entries"][0]["Data"], bytes)
+            assert sent_params["Entries"][1]["Data"] == non_ce_bytes
+            assert isinstance(sent_params["Entries"][1]["Data"], bytes)
+            assert sent_params["Entries"][2]["Data"] == plain_str
+            assert isinstance(sent_params["Entries"][2]["Data"], str)
+            for entry in sent_params["Entries"]:
+                assert "Metadata" not in entry
+
+            self._assert_checkpoint_calls(
+                spy,
+                [
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:com.example.stream", "type:eventbridge"],
+                        len(ce_bytes),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(non_ce_bytes),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(plain_str.encode("utf-8")),
+                    ),
+                ],
+            )

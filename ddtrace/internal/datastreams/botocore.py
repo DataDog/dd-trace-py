@@ -200,10 +200,9 @@ def _eventbridgev2_fallback_payload_size_and_topic(operation: str, event_entry: 
     if raw_bytes is not None:
         try:
             loaded = json.loads(raw_bytes.decode("utf-8"))
-            if isinstance(loaded, dict):
-                ce_type = loaded.get("type")
-                if isinstance(ce_type, str) and ce_type:
-                    topic = ce_type
+            ce_type = aws.extract_cloudevent_type(loaded)
+            if ce_type is not None:
+                topic = ce_type
         except Exception:
             topic = "unknown"
     return payload_size, topic
