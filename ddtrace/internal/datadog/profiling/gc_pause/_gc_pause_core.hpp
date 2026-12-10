@@ -206,14 +206,18 @@ class Tracker
             return;
         }
         const std::uint64_t start_session = start_session_[gen].load(std::memory_order_relaxed);
-        // pause_clock may block in tests so a restart can run between taking the start and
-        // the buffer lock; the session check below drops that stale pause.
+        // pause_clock may block in tests so a restart or stop can run between taking the
+        // start and the buffer lock; the checks below drop that stale pause.
         const std::int64_t pause_ns = pause_clock() - start_ns;
         if (pause_ns < 0 || !buffer_lock_.try_lock()) {
             count_skipped();
             return;
         }
-        if (start_session != session_epoch_.load(std::memory_order_relaxed)) {
+        // Session catches begin()/restart. installed_ catches end()/stop without a
+        // restart: end() does not bump session_epoch_, and a final drain may already
+        // have swapped the window before we take this lock.
+        if (start_session != session_epoch_.load(std::memory_order_relaxed) ||
+            !installed_.load(std::memory_order_acquire)) {
             count_skipped();
             buffer_lock_.unlock();
             return;
