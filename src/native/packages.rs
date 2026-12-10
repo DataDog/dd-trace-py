@@ -557,24 +557,6 @@ fn panic_error(payload: Box<dyn std::any::Any + Send>, what: &str) -> PyErr {
     PyRuntimeError::new_err(format!("{what} failed: {reason}"))
 }
 
-/// Whether the interpreter is finalizing. Reads an atomic flag, so it is safe
-/// to call without the GIL.
-#[cfg(Py_3_13)]
-fn is_finalizing() -> bool {
-    // SAFETY: no arguments, no GIL needed.
-    unsafe { pyo3::ffi::Py_IsFinalizing() != 0 }
-}
-
-#[cfg(not(Py_3_13))]
-fn is_finalizing() -> bool {
-    extern "C" {
-        // Exported by CPython up to 3.12; Py_IsFinalizing replaced it in 3.13.
-        fn _Py_IsFinalizing() -> std::os::raw::c_int;
-    }
-    // SAFETY: no arguments, no GIL needed.
-    unsafe { _Py_IsFinalizing() != 0 }
-}
-
 /// Scan one sys.path entry, a directory or a zip archive.
 ///
 /// Returns `(dists, errors)`: dists are `(name, version, keys, top_level)`,
@@ -598,7 +580,7 @@ fn scan_distributions(
     let result = if release_gil {
         py.detach(move || {
             let result = panic::catch_unwind(AssertUnwindSafe(|| scan(&entry, &module_suffixes)));
-            if is_finalizing() {
+            if crate::gil::is_finalizing() {
                 // Re-acquiring the GIL now would kill (CPython <= 3.13.7) or
                 // hang the thread: stay off it.
                 loop {

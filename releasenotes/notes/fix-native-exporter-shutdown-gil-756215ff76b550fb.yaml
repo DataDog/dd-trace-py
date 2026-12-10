@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where shutting down or reconfiguring the tracer could block other
+    Python threads for up to 3 seconds by holding the GIL while the native trace exporter or
+    runtime waited for in-flight requests to finish.

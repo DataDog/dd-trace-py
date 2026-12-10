@@ -382,12 +382,18 @@ impl TraceExporterPy {
         Ok(())
     }
 
-    fn shutdown(&mut self, timeout_ns: u64) -> PyResult<()> {
-        if let Some(exporter) = self.inner.take() {
-            exporter
-                .shutdown(Some(Duration::from_nanos(timeout_ns)))
-                .map_err(TraceExporterErrorPy::from)?;
-        }
+    fn shutdown(mut slf: PyRefMut<'_, Self>, timeout_ns: u64) -> PyResult<()> {
+        let py = slf.py();
+        let Some(exporter) = slf.inner.take() else {
+            return Ok(());
+        };
+        // Release the PyO3 mutable borrow before detaching so concurrent Python calls on
+        // this exporter observe it as already consumed instead of raising AlreadyBorrowed.
+        drop(slf);
+        crate::gil::detach_unless_finalizing(py, move || {
+            exporter.shutdown(Some(Duration::from_nanos(timeout_ns)))
+        })
+        .map_err(TraceExporterErrorPy::from)?;
         Ok(())
     }
 

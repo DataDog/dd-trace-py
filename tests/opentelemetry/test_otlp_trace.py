@@ -129,6 +129,43 @@ def test_otlp_traces_and_trace_metrics_sent_via_http_unix_socket():
 @pytest.mark.subprocess(
     env={
         "OTEL_TRACES_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
+        "DD_TRACE_SAMPLE_RATE": "1",
+        "OTEL_TRACES_SPAN_METRICS_ENABLED": "true",
+        "_DD_TRACE_METRICS_OTEL_FLUSH_INTERVAL": "60000",
+    }
+)
+def test_otlp_trace_metrics_flushed_on_shutdown_releases_gil():
+    """Shutting down the native exporter releases the GIL so an in-process receiver can serve the final flush."""
+    import json
+    import os
+
+    from tests.opentelemetry.utils import _capture_http_requests
+
+    with _capture_http_requests(0, include_headers=True) as requests:
+        os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = f"http://127.0.0.1:{requests.port}/v1/traces"
+        os.environ["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = f"http://127.0.0.1:{requests.port}/v1/metrics"
+
+        from ddtrace.trace import tracer
+
+        with tracer.trace("shutdown-flush-span", service="test-svc"):
+            pass
+        tracer.flush()
+        # With a 60s flush interval, /v1/metrics is exported only during tracer.shutdown().
+        # If native exporter shutdown held the GIL, the in-process HTTP server would starve
+        # and shutdown would time out after 3s.
+        tracer.shutdown()
+
+    metrics = [json.loads(body) for path, _, body in requests if path == "/v1/metrics"]
+    assert metrics, requests
+    assert (
+        metrics[0]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["name"] == "traces.span.sdk.metrics.duration"
+    )
+
+
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json",
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:14318/v1/traces",
         "DD_TRACE_SAMPLE_RATE": "1",

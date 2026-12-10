@@ -16,6 +16,7 @@ mod debugger;
 mod event_hub;
 #[cfg(feature = "ffe")]
 mod ffe;
+mod gil;
 mod http_client;
 mod library_config;
 mod log;

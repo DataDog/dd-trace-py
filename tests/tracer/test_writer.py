@@ -2973,3 +2973,211 @@ def test_sync_writer_stop_does_not_wait_for_a_send_in_flight():
         release.set()
         sender.join()
         writer.shutdown_exporter()
+
+
+@pytest.mark.subprocess(timeout=30)
+def test_native_exporter_shutdown_releases_gil_and_handles_concurrent_calls():
+    """TraceExporter.shutdown() releases the GIL and drops its PyO3 borrow before blocking."""
+    from http.server import BaseHTTPRequestHandler
+    from http.server import ThreadingHTTPServer
+    import threading
+
+    import msgpack
+    import pytest
+
+    from ddtrace.internal.native import TraceExporterBuilder
+    from ddtrace.internal.native_runtime import get_native_runtime
+
+    metrics_arrived = threading.Event()
+    release_metrics = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            if self.path == "/v1/metrics":
+                metrics_arrived.set()
+                release_metrics.wait(timeout=10)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = False
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    try:
+        port = server.server_port
+        builder = TraceExporterBuilder()
+        builder.set_url(f"http://127.0.0.1:{port}")
+        builder.set_otlp_endpoint(f"http://127.0.0.1:{port}/v1/traces")
+        builder.set_otlp_protocol("http/json")
+        builder.set_otlp_metrics_endpoint(f"http://127.0.0.1:{port}/v1/metrics")
+        builder.enable_stats(60_000_000_000)
+        builder.set_input_format("v0.4").set_output_format("v0.4")
+        exporter = builder.build(get_native_runtime())
+
+        payload = msgpack.packb(
+            [
+                [
+                    {
+                        "name": "op",
+                        "service": "svc",
+                        "resource": "res",
+                        "trace_id": 1,
+                        "span_id": 1,
+                        "parent_id": 0,
+                        "start": 1_000_000_000,
+                        "duration": 1_000_000,
+                        "error": 0,
+                        "meta": {},
+                        "metrics": {"_sampling_priority_v1": 1.0},
+                    }
+                ]
+            ]
+        )
+        exporter.send(payload)
+
+        shutdown_errors: list[BaseException] = []
+
+        def run_shutdown():
+            try:
+                exporter.shutdown(3_000_000_000)
+            except BaseException as exc:
+                shutdown_errors.append(exc)
+
+        stopper = threading.Thread(target=run_shutdown)
+        stopper.start()
+        try:
+            assert metrics_arrived.wait(timeout=5), "shutdown did not release the GIL for the in-process server"
+            # While shutdown() is blocked in Rust, concurrent Python calls on the same
+            # TraceExporter must see it as already consumed rather than raising AlreadyBorrowed.
+            with pytest.raises(ValueError, match="already been consumed"):
+                exporter.send(payload)
+            with pytest.raises(ValueError, match="already been consumed"):
+                exporter.set_otlp_resource_attributes({"k": "v"})
+            with pytest.raises(ValueError, match="already been consumed"):
+                exporter.set_telemetry_handle(None)
+            exporter.shutdown(0)
+            exporter.drop()
+            assert exporter.debug() == "None"
+        finally:
+            release_metrics.set()
+            stopper.join(timeout=5)
+        assert not stopper.is_alive(), "exporter.shutdown() did not finish"
+        assert not shutdown_errors, shutdown_errors
+    finally:
+        server.shutdown()
+        server_thread.join(timeout=5)
+        server.server_close()
+
+
+@pytest.mark.subprocess(
+    timeout=30,
+    parametrize={"_TEST_RUNTIME_SHUTDOWN_METHOD": ["shutdown", "shutdown_in_thread"]},
+)
+def test_shared_runtime_shutdown_releases_gil():
+    """SharedRuntime.shutdown() and shutdown_in_thread() release the GIL while stopping workers."""
+    from http.server import BaseHTTPRequestHandler
+    from http.server import ThreadingHTTPServer
+    import os
+    import threading
+
+    import msgpack
+
+    from ddtrace.internal.native import SharedRuntime
+    from ddtrace.internal.native import TraceExporterBuilder
+    from ddtrace.internal.native_runtime import get_native_runtime
+
+    metrics_arrived = threading.Event()
+    release_metrics = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(length)
+            if self.path == "/v1/metrics":
+                metrics_arrived.set()
+                release_metrics.wait(timeout=10)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.wfile.flush()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = False
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    try:
+        port = server.server_port
+        runtime = get_native_runtime()
+        builder = TraceExporterBuilder()
+        builder.set_url(f"http://127.0.0.1:{port}")
+        builder.set_otlp_endpoint(f"http://127.0.0.1:{port}/v1/traces")
+        builder.set_otlp_protocol("http/json")
+        builder.set_otlp_metrics_endpoint(f"http://127.0.0.1:{port}/v1/metrics")
+        builder.enable_stats(60_000_000_000)
+        builder.set_input_format("v0.4").set_output_format("v0.4")
+        exporter = builder.build(runtime)
+        payload = msgpack.packb(
+            [
+                [
+                    {
+                        "name": "op",
+                        "service": "svc",
+                        "resource": "res",
+                        "trace_id": 1,
+                        "span_id": 1,
+                        "parent_id": 0,
+                        "start": 1_000_000_000,
+                        "duration": 1_000_000,
+                        "error": 0,
+                        "meta": {},
+                        "metrics": {"_sampling_priority_v1": 1.0},
+                    }
+                ]
+            ]
+        )
+        exporter.send(payload)
+        # Drop the exporter wrapper without stopping its stats worker so SharedRuntime shutdown drains it.
+        exporter.drop()
+
+        method_name = os.environ["_TEST_RUNTIME_SHUTDOWN_METHOD"]
+        shutdown_errors: list[BaseException] = []
+
+        def run_shutdown():
+            try:
+                getattr(SharedRuntime, method_name)(runtime, timeout_ms=3000)
+            except BaseException as exc:
+                shutdown_errors.append(exc)
+
+        stopper = threading.Thread(target=run_shutdown)
+        stopper.start()
+        try:
+            assert metrics_arrived.wait(timeout=5), f"SharedRuntime.{method_name}() did not release the GIL"
+        finally:
+            release_metrics.set()
+            stopper.join(timeout=5)
+        assert not stopper.is_alive(), f"SharedRuntime.{method_name}() did not finish"
+        assert not shutdown_errors, shutdown_errors
+    finally:
+        server.shutdown()
+        server_thread.join(timeout=5)
+        server.server_close()
+
+
+@pytest.mark.subprocess(timeout=30)
+def test_native_writer_finalizer_completes_during_interpreter_shutdown():
+    """NativeWriter.__del__ running during Py_FinalizeEx completes without hanging the finalizing thread."""
+    from ddtrace.internal.writer import NativeWriter
+
+    # Keep a module-global reference to an unstopped sync NativeWriter so its __del__
+    # runs during interpreter finalization (when Py_IsFinalizing() is true).
+    globals()["_leaked_writer"] = NativeWriter("http://127.0.0.1:1", sync_mode=True)
