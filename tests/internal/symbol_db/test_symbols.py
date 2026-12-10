@@ -1123,7 +1123,7 @@ def test_symbols_slot_is_free_once_its_holder_exits(symdb_slots):
             "fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); "
             "print('locked', flush=True); "
             "sys.stdin.read()",
-            f"{symdb_slots}-parent-slot",
+            remoteconfig._slot_path(symdb_slots, "parent"),
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -1158,6 +1158,61 @@ def test_symbols_slot_is_free_once_its_holder_exits(symdb_slots):
         if holder.poll() is None:
             holder.kill()
             holder.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the slot holder uses fcntl")
+def test_symbols_sibling_services_get_their_own_uploader_slots():
+    """Processes that share a parent but run different services must not
+    compete for the same slot, e.g. the Python agents and workers that Ray's
+    native raylet spawns. Each service still gets a single uploader.
+    """
+    import uuid
+
+    child = (
+        "import sys\n"
+        "from unittest import mock\n"
+        "from ddtrace.internal.remoteconfig import ConfigMetadata\n"
+        "from ddtrace.internal.remoteconfig import Payload\n"
+        "from ddtrace.internal.symbol_db import remoteconfig\n"
+        "installed = []\n"
+        "with mock.patch.object(remoteconfig.SymbolDatabaseUploader, 'is_installed', return_value=False), "
+        "mock.patch.object(remoteconfig.SymbolDatabaseUploader, 'install', side_effect=lambda: installed.append(1)), "
+        "mock.patch.object(remoteconfig.SymbolDatabaseUploader, 'uninstall'):\n"
+        "    remoteconfig._rc_callback("
+        "[Payload(ConfigMetadata('test', 'symdb', 'hash', 0, 0), 'test', {'upload_symbols': True})])\n"
+        "print(int(bool(installed)), flush=True)\n"
+        # The slot of a process that has exited is free again, so stay alive
+        # until every process has decided.
+        "sys.stdin.read()\n"
+    )
+
+    # Unique names, since the real slot files are keyed by this process's PID.
+    services = [f"agent-{uuid.uuid4().hex}", f"worker-{uuid.uuid4().hex}"]
+    procs: dict[str, list[subprocess.Popen]] = {service: [] for service in services}
+    try:
+        for _ in range(3):
+            for service in services:
+                procs[service].append(
+                    subprocess.Popen(
+                        [sys.executable, "-c", child],
+                        env=dict(os.environ, DD_SERVICE=service),
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                    )
+                )
+
+        decisions = {
+            service: [int(t.cast(t.IO[bytes], p.stdout).readline() or b"-1") for p in ps]
+            for service, ps in procs.items()
+        }
+    finally:
+        for ps in procs.values():
+            for p in ps:
+                p.communicate(timeout=30)
+
+    # One uploader per service: before slots were per service, only one of all
+    # six siblings would upload.
+    assert all(sorted(d) == [0, 0, 1] for d in decisions.values()), decisions
 
 
 @pytest.mark.subprocess(

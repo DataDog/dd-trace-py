@@ -1,9 +1,12 @@
+import hashlib
 import os
 import sys
 import typing as t
 
+from ddtrace import config
 from ddtrace.internal import forksafe
 from ddtrace.internal._runtime_id import get_ancestor_runtime_id
+from ddtrace.internal.constants import DEFAULT_SERVICE_NAME
 from ddtrace.internal.forksafe import get_generation
 from ddtrace.internal.forksafe import has_forked
 from ddtrace.internal.ipc import TMPDIR
@@ -22,6 +25,11 @@ log = get_logger(__name__)
 # of a previous run of the application, is free again, whatever its PID has been
 # reused for. There is one slot for the parent and one for its fork children, so
 # at most two processes upload symbols under a large range of scenarios.
+#
+# Slots are per service, env and version, since those identify the symbols that
+# are uploaded. Processes that share a parent but run different applications,
+# like the Python agents and workers that a native parent such as Ray's raylet
+# spawns, would otherwise compete for the same slots.
 _SLOT_PREFIX: t.Optional[str] = str(TMPDIR / f"{os.getppid()}-symdb") if TMPDIR is not None else None
 
 # The descriptor of the slot file this process holds the lock on. It must stay
@@ -44,6 +52,14 @@ else:
         fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def _slot_path(prefix: str, role: str) -> str:
+    # Hashed because service names need not be valid file names.
+    key = hashlib.sha256(
+        "\x00".join((config.service or DEFAULT_SERVICE_NAME, config.env or "", config.version or "")).encode()
+    ).hexdigest()[:16]
+    return f"{prefix}-{key}-{role}-slot"
+
+
 def _claim_slot() -> bool:
     """Return whether this process holds, or now takes, its uploader slot."""
     global _held_slot
@@ -57,7 +73,7 @@ def _claim_slot() -> bool:
             # was unavailable.
             return True
 
-        path = f"{_SLOT_PREFIX}-{'parent' if get_generation() == 0 else 'child'}-slot"
+        path = _slot_path(_SLOT_PREFIX, "parent" if get_generation() == 0 else "child")
         try:
             fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
         except OSError:
