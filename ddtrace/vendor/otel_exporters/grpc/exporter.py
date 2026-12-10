@@ -56,6 +56,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 import socket
+import selectors
 import ssl
 from tempfile import TemporaryDirectory
 from typing import cast
@@ -184,17 +185,36 @@ class _GRPCClient:
         self._closed = False
         self._is_shutdown = is_shutdown
         self._lock = forksafe.Lock()
-        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop: asyncio.SelectorEventLoop | None = None
         self._pid = getpid()
 
     def _reset(self) -> None:
-        self._loop = asyncio.new_event_loop()
+        if self._loop is not None and self._pid != getpid():
+            self._discard_inherited_transport()
+        self._loop = asyncio.SelectorEventLoop()
         self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
         self._connect = self._loop.create_connection
         self._loop.create_connection = self._create_connection  # type: ignore[method-assign]
         self._channel: _Channel | None = None
         self._transport: asyncio.Transport | None = None
         self._pid = getpid()
+
+    def _discard_inherited_transport(self) -> None:
+        loop = self._loop
+        assert loop is not None
+        # Never unregister the parent's selector watches or replay inherited callbacks.
+        # Close only the child's descriptors, without writing to the shared connection.
+        loop._selector.close()
+        loop._selector = selectors.SelectSelector()
+        loop._thread_id = None
+        if self._transport is not None:
+            inherited_socket = self._transport.get_extra_info("socket")
+            self._transport.abort()
+            if inherited_socket is not None:
+                getattr(inherited_socket, "_sock", inherited_socket).close()
+        if self._channel is not None:
+            self._channel.close()
+        loop.close()
 
     async def _create_channel(self) -> _Channel:
         return _Channel(self._host, self._port, ssl=self._ssl, loop=self._loop)

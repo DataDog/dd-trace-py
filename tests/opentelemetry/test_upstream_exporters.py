@@ -539,3 +539,79 @@ def test_grpc_proxy_exclusions(monkeypatch, grpc_exclusion, http_exclusion, dire
             exporter.shutdown()
     assert len(received) == 1
     assert_exported(received[0], "logs")
+
+
+@pytest.mark.parametrize("export_in_child", [False, True])
+@pytest.mark.parametrize("tls", [False, True])
+def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_in_child, tls):
+    import ssl
+
+    import trustme
+
+    context = None
+    if tls:
+        ca = trustme.CA()
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ca.issue_cert("127.0.0.1").configure_cert(context)
+        context.set_alpn_protocols(["h2"])
+        ca.cert_pem.write_to_path(tmp_path / "ca.pem")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(tmp_path / "ca.pem"))
+    with receiver("grpc", "logs", tls=context) as (endpoint, received):
+        if tls:
+            endpoint = endpoint.replace("http:", "https:")
+        code = dedent(f"""
+            import gc
+            import os
+            import socket
+            import stat
+            from urllib.parse import urlparse
+            from tests.opentelemetry.test_upstream_exporters import exporter_type, export_payload
+
+            endpoint = {endpoint!r}
+            port = urlparse(endpoint).port
+
+            def connections():
+                count = 0
+                for fd in os.listdir('/dev/fd'):
+                    try:
+                        if not stat.S_ISSOCK(os.fstat(int(fd)).st_mode):
+                            continue
+                        connection = socket.socket(fileno=int(fd))
+                    except OSError:
+                        continue
+                    try:
+                        peer = connection.getpeername()
+                        count += isinstance(peer, tuple) and peer[1] == port
+                    except OSError:
+                        pass
+                    finally:
+                        connection.detach()
+                return count
+
+            with export_payload("logs") as payload:
+                exporter = exporter_type("logs", "grpc")(endpoint=endpoint, timeout=2)
+                assert exporter.export(payload).name == "SUCCESS"
+                gc.disable()
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        assert connections() == 1
+                        if {export_in_child!r}:
+                            assert exporter.export(payload).name == "SUCCESS"
+                        exporter.shutdown()
+                        assert connections() == 0
+                    except BaseException:
+                        import traceback
+                        traceback.print_exc()
+                        os._exit(1)
+                    os._exit(0)
+                _, status = os.waitpid(pid, 0)
+                assert os.waitstatus_to_exitcode(status) == 0
+                assert exporter.export(payload).name == "SUCCESS"
+                exporter.shutdown()
+        """)
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stderr.decode()
+    assert len(received) == (3 if export_in_child else 2)
+    for request in received:
+        assert_exported(request, "logs")
