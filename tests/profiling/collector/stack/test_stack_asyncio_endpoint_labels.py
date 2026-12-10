@@ -426,3 +426,72 @@ def test_stack_labels_eager_task_with_its_own_span() -> None:
     )
     assert all(pprof_utils.get_num_label(profile, sample, "span id") == span_id for sample in samples)
     assert all(pprof_utils.get_num_label(profile, sample, "local root span id") == span_id for sample in samples)
+
+
+@pytest.mark.subprocess(
+    env={
+        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_stack_task_samples_share_span_labels",
+        "_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0",
+        # Timestamps let the test group samples by sampling tick.
+        "DD_PROFILING_TIMELINE_ENABLED": "1",
+    },
+    err=None,
+)
+def test_stack_task_samples_of_one_tick_share_span_labels() -> None:
+    """Label every task sample of one sampling tick with the thread's span read once for that tick."""
+    import asyncio
+    from collections import defaultdict
+    import os
+    import time
+    from typing import Optional
+
+    from ddtrace.profiling import profiler
+    from ddtrace.trace import tracer
+    from tests.profiling.collector import pprof_utils
+
+    span_a = tracer.start_span("toggle.a")
+    span_b = tracer.start_span("toggle.b")
+    span_ids = {pprof_utils.reinterpret_int_as_int64(span.span_id) for span in (span_a, span_b)}
+
+    # The running task keeps switching the thread's span while the other tasks wait, so every tick has several task
+    # samples and the span changes while the sampler renders them.
+    def toggle_spans() -> None:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            tracer.context_provider.activate(span_a)
+            tracer.context_provider.activate(span_b)
+
+    async def waiter(release: asyncio.Event) -> None:
+        await release.wait()
+
+    async def main() -> None:
+        release = asyncio.Event()
+        waiters = [asyncio.create_task(waiter(release), name=f"waiter-{i}") for i in range(5)]
+        await asyncio.sleep(0)
+        toggle_spans()
+        release.set()
+        await asyncio.gather(*waiters)
+
+    p = profiler.Profiler(tracer=tracer)
+    p.start()
+    asyncio.run(main())
+    p.stop()
+    span_a.finish()
+    span_b.finish()
+
+    profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))
+    wall_samples = pprof_utils.get_samples_with_value_type(profile, "wall-time")
+    toggle_samples = pprof_utils.get_samples_with_function(profile, wall_samples, "toggle_spans")
+    toggle_ticks = {pprof_utils.get_num_label(profile, sample, "end_timestamp_ns") for sample in toggle_samples}
+    tick_span_ids: dict[Optional[int], set[Optional[int]]] = defaultdict(set)
+    for sample in pprof_utils.get_samples_with_label_key(profile, "task id"):
+        tick = pprof_utils.get_num_label(profile, sample, "end_timestamp_ns")
+        if tick in toggle_ticks:
+            tick_span_ids[tick].add(pprof_utils.get_num_label(profile, sample, "span id"))
+
+    assert tick_span_ids
+    # Both spans label some ticks, so the toggling was visible to the sampler.
+    assert span_ids <= set().union(*tick_span_ids.values())
+    assert all(len(ids) == 1 for ids in tick_span_ids.values()), {
+        tick: ids for tick, ids in tick_span_ids.items() if len(ids) > 1
+    }
