@@ -174,14 +174,15 @@ jobs:
 
           echo "Watching prof-correctness run ${RUN_ID}"
           # gh run watch also exits non-zero when a GitHub API call fails (rate limit or
-          # GitHub incident), so take the result from the run's conclusion instead.
+          # GitHub incident), so take the result from the run's conclusion instead. Poll
+          # every 30s instead of the default 3s: the token's API quota is shared org-wide.
           CONCLUSION=""
           for attempt in $(seq 1 5); do
             if [ "${attempt}" -gt 1 ]; then
               echo "Lost track of prof-correctness run ${RUN_ID}, retrying in 60s (attempt ${attempt}/5)..."
               sleep 60
             fi
-            gh run watch "${RUN_ID}" --repo DataDog/prof-correctness || true
+            gh run watch "${RUN_ID}" --repo DataDog/prof-correctness --interval 30 || true
             CONCLUSION="$(gh run view "${RUN_ID}" --repo DataDog/prof-correctness --json status,conclusion \
               --jq 'select(.status == "completed") | .conclusion' || true)"
             if [ -n "${CONCLUSION}" ]; then
