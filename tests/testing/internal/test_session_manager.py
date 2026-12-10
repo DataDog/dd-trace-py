@@ -2193,8 +2193,12 @@ class TestGitCoordination:
         from ddtrace.testing.internal.git import Git
 
         sm = self._manager(tmp_path)
-        options = {"side_effect": failure} if isinstance(failure, OSError) else {"return_value": failure}
-        with patch.object(Git, "_git_output", **options):
+        mock_git_output = (
+            patch.object(Git, "_git_output", side_effect=failure)
+            if isinstance(failure, OSError)
+            else patch.object(Git, "_git_output", return_value=failure)
+        )
+        with mock_git_output:
             assert sm._upload_sentinel_path() is None
             assert sm._upload_lock_path() is None
             with sm._upload_lock() as acquired:
@@ -2237,6 +2241,7 @@ class TestGitCoordination:
             [sys.executable, "-c", code, str(lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         ) as peer:
             try:
+                assert peer.stdout is not None
                 assert peer.stdout.readline() == "locked\n"
                 with patch("ddtrace.testing.internal.session_manager.time.monotonic", side_effect=[0, 9999]):
                     with sm._upload_lock() as acquired:
