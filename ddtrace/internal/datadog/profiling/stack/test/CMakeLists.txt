@@ -89,6 +89,7 @@ endfunction()
 # Add the tests
 dd_wrapper_add_test(test_span_links test_span_links.cpp)
 dd_wrapper_add_test(test_origin_task_links test_origin_task_links.cpp)
+dd_wrapper_add_test(test_lru_cache test_lru_cache.cpp)
 
 function(configure_stack_internal_test name)
     target_include_directories(${name} PRIVATE ../..)
@@ -110,6 +111,7 @@ target_link_libraries(test_sample_lifecycle PRIVATE dd_wrapper)
 configure_stack_internal_test(test_sample_lifecycle)
 
 dd_wrapper_add_test(test_sampling_cycle_state test_sampling_cycle_state.cpp)
+target_link_libraries(test_sampling_cycle_state PRIVATE dd_wrapper)
 configure_stack_internal_test(test_sampling_cycle_state)
 
 dd_wrapper_add_test(test_asyncio_debug test_asyncio_debug.cpp)
@@ -137,6 +139,7 @@ endif()
 # vm.cc is compiled into the test binary: the fast-copy state lives in inline variables, so the copy in the test
 # executable is distinct from the one in the _stack library and only the constructor linked here initializes it.
 dd_wrapper_add_test(test_embedded_fast_copy test_embedded_fast_copy.cpp ../src/echion/vm.cc)
+target_link_libraries(test_embedded_fast_copy PRIVATE dd_wrapper)
 configure_stack_internal_test(test_embedded_fast_copy)
 # test_frame_state_315 validates the PyFrameState renumbering and related frame-internals changes introduced in Python
 # 3.15. All test bodies are gated on PY_VERSION_HEX >= 0x030f0000, so building on older versions would produce an empty
@@ -147,4 +150,13 @@ if(Python3_VERSION VERSION_GREATER_EQUAL "3.15")
     # image (fuzz/fuzz_memory_image.h) and observe how far PyGen_yf got.
     target_compile_definitions(test_frame_state_315 PRIVATE ECHION_FUZZING)
     target_include_directories(test_frame_state_315 PRIVATE ../fuzz)
+endif()
+# test_pygen_yf covers the PyGen_yf variants for Python 3.9 to 3.13, which read the stack depth from the frame. All test
+# bodies are gated on PY_VERSION_HEX < 0x030e0000.
+if(Python3_VERSION VERSION_LESS "3.14")
+    dd_wrapper_add_test(test_pygen_yf test_pygen_yf.cpp)
+    # Route copy_memory through echion_fuzz_copy_memory so the tests can drive it with a buffer-backed fake process
+    # image (fuzz/fuzz_memory_image.h) and record how much PyGen_yf reads.
+    target_compile_definitions(test_pygen_yf PRIVATE ECHION_FUZZING)
+    target_include_directories(test_pygen_yf PRIVATE ../fuzz)
 endif()
