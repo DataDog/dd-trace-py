@@ -23,13 +23,16 @@ from ddtrace.aiguard._context import reset_aiguard_context_active
 from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard._types import MCPServer
 from ddtrace.aiguard._types import MCPTransport
+from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._mcp import client_mcp_server
+from ddtrace.aiguard.integrations._mcp import client_session_server
 from ddtrace.aiguard.integrations._mcp import local_tool_call_id
 from ddtrace.aiguard.integrations._mcp import mcp_reference
 from ddtrace.aiguard.messages import try_format_json
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
 import ddtrace.internal.logger as ddlogger
+from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.utils import get_argument_value
@@ -109,12 +112,6 @@ def _langchain_patch(client: AIGuardClient) -> None:
     except Exception:
         logger.debug("Failed to instrument langgraph ToolNode", exc_info=True)
 
-    # Client-managed MCP tools; skipped when langchain-mcp-adapters is not installed.
-    try:
-        wrap(_MCP_ADAPTER_MODULE, "convert_mcp_tool_to_langchain_tool", partial(_langchain_mcp_convert_tool, client))
-    except Exception:
-        logger.debug("Failed to instrument langchain-mcp-adapters", exc_info=True)
-
     # With stream analysis on, a LangChain stream is read in full and its response evaluated before the caller
     # gets a chunk, and the run manager's callbacks are held until then, inside generate too (see _CallScope).
     chat_models = "langchain_core.language_models.chat_models"
@@ -155,13 +152,6 @@ def _langchain_unpatch() -> None:
         unwrap(ToolNode, "_arun_one")
     except Exception:
         logger.debug("Failed to unpatch langgraph ToolNode", exc_info=True)
-
-    try:
-        module = sys.modules.get(_MCP_ADAPTER_MODULE)
-        if module is not None:
-            unwrap(module, "convert_mcp_tool_to_langchain_tool")
-    except Exception:
-        logger.debug("Failed to unpatch langchain-mcp-adapters", exc_info=True)
 
     try:
         from langchain_core.callbacks.manager import AsyncCallbackManagerForLLMRun
@@ -683,10 +673,13 @@ def _evaluate_langchain_tool_call(client: AIGuardClient, instance: Any, args: An
         logger.debug("Failed to evaluate tool call", exc_info=True)
 
 
-def _mcp_client_server(connection: Any, server_name: Any) -> Optional[MCPServer]:
-    """The mcp_servers entry of a langchain-mcp-adapters connection; never headers, auth, env or unsafe args."""
+def _mcp_client_server(connection: Any, server_name: Any, session: Any) -> Optional[MCPServer]:
+    """The mcp_servers entry of a langchain-mcp-adapters connection, or of the transport of a session without one.
+
+    Never headers, auth, env or unsafe args.
+    """
     if not isinstance(connection, dict):
-        return client_mcp_server(AI_GUARD.MCP_TRANSPORT_UNKNOWN, name=server_name)
+        return _session_server(session, server_name)
     transport = _MCP_TRANSPORTS.get(str(connection.get("transport")), AI_GUARD.MCP_TRANSPORT_UNKNOWN)
     return client_mcp_server(
         transport,
@@ -695,6 +688,37 @@ def _mcp_client_server(connection: Any, server_name: Any) -> Optional[MCPServer]
         command=connection.get("command"),
         args=connection.get("args"),
     )
+
+
+def _session_server(session: Any, server_name: Any) -> Optional[MCPServer]:
+    """The entry of the MCP SDK transport that opened session, named server_name; by that name alone if unknown."""
+    server = client_session_server(session)
+    if server is None:
+        return client_mcp_server(AI_GUARD.MCP_TRANSPORT_UNKNOWN, name=server_name)
+    # Every session of the transport shares the recorded entry, so the name goes on a copy.
+    server = server.copy()
+    if isinstance(server_name, str) and server_name:
+        server["name"] = server_name
+    return server
+
+
+def install_langchain_mcp(client: AIGuardClient) -> None:
+    """Wrap the langchain-mcp-adapters converter once imported, and the MCP SDK transports; runs at AI Guard start.
+
+    Registered before the app imports anything, so the module is complete when the hook runs, even when the app
+    imports langchain_mcp_adapters.tools before LangChain.
+    """
+    if aiguard_config._ai_guard_mcp_enabled:
+        # Names the server of a session that the converter gets without a connection.
+        capture_mcp_transports()
+    ModuleWatchdog.register_module_hook(_MCP_ADAPTER_MODULE, partial(_wrap_mcp_adapter, client))
+
+
+def _wrap_mcp_adapter(client: AIGuardClient, module: ModuleType) -> None:
+    try:
+        wrap(module, "convert_mcp_tool_to_langchain_tool", partial(_langchain_mcp_convert_tool, client))
+    except Exception:
+        logger.debug("Failed to instrument langchain-mcp-adapters", exc_info=True)
 
 
 def _mcp_tool_metadata(tool: Any) -> Optional[tuple[MCPServer, str]]:
@@ -721,20 +745,23 @@ def _langchain_mcp_convert_tool(
     """
     tool = func(*args, **kwargs)
     try:
-        if aiguard_config._ai_guard_mcp_enabled:
-            _guard_mcp_tool(client, tool, get_argument_value(args, kwargs, 1, "tool"), kwargs)
+        # The wrapper stays after a LangChain unpatch and then passes conversions through.
+        patched = getattr(sys.modules.get("langchain_core"), "_datadog_patch", False)
+        if patched and aiguard_config._ai_guard_mcp_enabled:
+            mcp_tool = get_argument_value(args, kwargs, 1, "tool")
+            _guard_mcp_tool(client, tool, mcp_tool, get_argument_value(args, kwargs, 0, "session"), kwargs)
     except Exception:
         logger.debug("AI Guard langchain: failed to read the MCP tool metadata", exc_info=True)
     return tool
 
 
-def _guard_mcp_tool(client: AIGuardClient, tool: Any, mcp_tool: Any, kwargs: Any) -> None:
+def _guard_mcp_tool(client: AIGuardClient, tool: Any, mcp_tool: Any, session: Any, kwargs: Any) -> None:
     original_name = getattr(mcp_tool, "name", None)
     name = getattr(tool, "name", None)
     coroutine = getattr(tool, "coroutine", None)
     if not (isinstance(original_name, str) and original_name and isinstance(name, str) and name and coroutine):
         return
-    server = _mcp_client_server(kwargs.get("connection"), kwargs.get("server_name"))
+    server = _mcp_client_server(kwargs.get("connection"), kwargs.get("server_name"), session)
     if server is None:
         return
     mcp = (server, original_name)

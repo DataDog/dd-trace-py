@@ -13,7 +13,6 @@ from typing import NamedTuple
 from typing import Optional
 import unicodedata
 from urllib import parse
-from weakref import WeakKeyDictionary
 
 from ddtrace.aiguard._types import MCP
 from ddtrace.aiguard._types import Action
@@ -27,7 +26,6 @@ from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.utils.http import url_origin
 from ddtrace.internal.wrapping import is_wrapped_with
-from ddtrace.internal.wrapping import unwrap
 from ddtrace.internal.wrapping import wrap
 
 
@@ -356,13 +354,12 @@ _TRANSPORTS = {
 }
 
 
-# Server of the read stream a transport yielded, which the ClientSession built on it keeps.
-_servers_by_stream: "WeakKeyDictionary[Any, MCPServer]" = WeakKeyDictionary()
-_wrapped_transports: list[tuple[Any, Any]] = []
+# Attribute that carries the server on the read stream a transport yielded, which the ClientSession built on it keeps.
+_SERVER_ATTR = "_dd_ai_guard_mcp_server"
 
 
-def _stream_key(stream: Any) -> Any:
-    # mcp>=2 HTTP transports yield slotted wrappers that cannot be weakly referenced; key on their inner stream.
+def _tagged_stream(stream: Any) -> Any:
+    # mcp>=2 HTTP transports yield slotted wrappers that take no attribute; use their inner stream.
     return getattr(stream, "_inner", stream)
 
 
@@ -403,7 +400,7 @@ class _StreamsRecorder:
     async def __anext__(self) -> Any:
         streams = await self._agen.__anext__()
         try:
-            _servers_by_stream[_stream_key(streams[0])] = self._server
+            setattr(_tagged_stream(streams[0]), _SERVER_ATTR, self._server)
         except Exception:
             logger.debug("AI Guard MCP: failed to record the transport streams", exc_info=True)
         return streams
@@ -444,26 +441,17 @@ def _wrap_transports(module: ModuleType) -> None:
             function, capture = getattr(module, attr), _CAPTURES[attr]
             if not is_wrapped_with(function, capture):
                 wrap(function, capture)
-                _wrapped_transports.append((function, capture))
         except Exception:
             logger.debug("AI Guard MCP: failed to wrap %s.%s", module.__name__, attr, exc_info=True)
 
 
 def capture_mcp_transports() -> None:
-    """Record the server reached by the MCP SDK client transports when their modules are imported."""
+    """Record the server reached by the MCP SDK client transports when their modules are imported.
+
+    Called once when AI Guard starts. The wrappers stay: they only tag the streams they yield.
+    """
     for module in _TRANSPORTS:
         ModuleWatchdog.register_module_hook(module, _wrap_transports)
-
-
-def release_mcp_transports() -> None:
-    for module in _TRANSPORTS:
-        ModuleWatchdog.unregister_module_hook(module, _wrap_transports)
-    while _wrapped_transports:
-        function, capture = _wrapped_transports.pop()
-        try:
-            unwrap(function, capture)
-        except Exception:
-            logger.debug("AI Guard MCP: failed to unwrap %r", function, exc_info=True)
 
 
 def client_session_server(session: Any) -> Optional[MCPServer]:
@@ -474,7 +462,4 @@ def client_session_server(session: Any) -> Optional[MCPServer]:
         stream = getattr(getattr(session, "_dispatcher", None), "_read_stream", None)
     if stream is None:
         return None
-    try:
-        return _servers_by_stream.get(_stream_key(stream))
-    except TypeError:
-        return None
+    return getattr(_tagged_stream(stream), _SERVER_ATTR, None)

@@ -1009,9 +1009,10 @@ AI Guard
 
        LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` (0.2.0 or later) are
        evaluated with their MCP server: its configured name, transport, its URL or, for stdio servers,
-       the command and package or module name, and the tools called through it. Calls made outside an
-       agent are evaluated before the MCP request is sent. Headers, environment variables and other
-       command arguments are never sent.
+       the command and package or module name, and the tools called through it. Tools loaded from a
+       session take these details from the MCP SDK client transport of that session, as for Anthropic.
+       Calls made outside an agent are evaluated before the MCP request is sent. Headers, environment
+       variables and other command arguments are never sent.
 
 Code Security
 -------------

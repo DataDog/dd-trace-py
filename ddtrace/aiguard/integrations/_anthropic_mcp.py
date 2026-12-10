@@ -23,7 +23,6 @@ from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._mcp import client_session_server
 from ddtrace.aiguard.integrations._mcp import local_tool_call_id
 from ddtrace.aiguard.integrations._mcp import mcp_reference
-from ddtrace.aiguard.integrations._mcp import release_mcp_transports
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings.aiguard import aiguard_config
@@ -155,7 +154,6 @@ def uninstall_anthropic_mcp() -> None:
         return
     _client = None
     ModuleWatchdog.unregister_module_hook(_HELPERS_MODULE, _wrap_helpers)
-    release_mcp_transports()
     while _wrapped_helpers:
         function = _wrapped_helpers.pop()
         try:

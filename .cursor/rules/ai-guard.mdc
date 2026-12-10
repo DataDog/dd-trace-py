@@ -161,9 +161,12 @@ converted in `_anthropic.py`:
 Client-managed MCP (Anthropic `anthropic.lib.tools.mcp`) is wired in `_anthropic_mcp.py`, installed on
 `anthropic.patch`:
 - `_mcp.py` wraps the MCP SDK transports (`stdio_client`, `sse_client`, `streamable_http_client`)
-  read-only and in place, so imports made before patching are covered. The wrapper only swaps the
-  generator `asynccontextmanager` drives for a proxy that records the server per read stream; a
-  `ClientSession` resolves it from its own read stream. Never read headers, `env` or `cwd`; stdio
+  read-only and in place, so imports made before patching are covered. `capture_mcp_transports()` runs
+  from `install_anthropic_mcp` and `install_langchain_mcp` (with `DD_AI_GUARD_MCP_ENABLED`); a second
+  call wraps nothing again, and it is never undone: the wrapper only
+  sets the server as the `_dd_ai_guard_mcp_server` attribute of the read stream it yields (the inner
+  stream of mcp>=2 slotted wrappers). A `ClientSession` keeps that stream, so `client_session_server`
+  reads the server from `session._read_stream`. No map, lock or reference count. Never read headers, `env` or `cwd`; stdio
   `args` only keep the package or module of `npx`/`uvx`/`python -m`-style launchers (`safe_stdio_args`).
 - `mcp_tool` / `async_mcp_tool` are wrapped in place. Every call of a converted tool is evaluated where it is
   sent, before `tools/call`: a lone assistant tool call with a local ID (the tool runner does not pass the
@@ -202,10 +205,13 @@ openai-agents client-managed MCP (`MCPServerStdio`, `MCPServerSse`, `MCPServerSt
   calls of streamed runs get the lone check.
 
 LangChain client-managed MCP (`managed_by: client`) is captured in `_langchain.py` by wrapping
-`langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool` with a plain `wrap()` on
-`langchain.patch` (skipped when the package is missing). Known gap: when an app imports
-`langchain_mcp_adapters.tools` before any other LangChain module, the patch fires while that module is
-half-imported and the converter stays unwrapped (no MCP checks). Supported: `langchain-mcp-adapters`
+`langchain_mcp_adapters.tools.convert_mcp_tool_to_langchain_tool` with a plain `wrap()` from a module
+hook that `_langchain_listen` registers once, when AI Guard starts (`install_langchain_mcp`). The hook
+is registered before the app imports anything, so it runs on the complete module even when the app
+imports `langchain_mcp_adapters.tools` before LangChain (that import starts the LangChain patch while
+the module is half-imported, so a wrap from `langchain.patch` would miss the converter). The wrapper is
+never removed: it tags tools only while LangChain is patched (`langchain_core._datadog_patch`) and
+MCP is enabled. Supported: `langchain-mcp-adapters`
 >= 0.2.0 (first release with `connection`, `server_name` and `tool_name_prefix`; `load_mcp_tools` and
 `MultiServerMCPClient.get_tools` reach the converter through the module global). Not supported yet:
 `langchain.mcp.MCPAdapter` (FastMCP). Keep these rules:
@@ -213,7 +219,11 @@ half-imported and the converter stays unwrapped (no MCP checks). Supported: `lan
   `functools.wraps` so runtime injection is unchanged); never on `metadata` or in a name-keyed map.
 - Server fields: url (sse, streamable HTTP, websocket), stdio `command` plus `safe_stdio_args` (the
   package or module of `npx`/`uvx`/`python -m`-style launchers, never other `args`, `env`, `headers` or
-  `auth`), and `server_name`. A session-only tool with no server name stays ordinary. Use the same
+  `auth`), and `server_name`. A tool converted from a session without a connection
+  (`load_mcp_tools(session)`, `MultiServerMCPClient.session()`) takes the server of the MCP SDK
+  transport that opened the session (`client_session_server`, shared with Anthropic), named by
+  `server_name` when one is given; without a recorded transport it has its server name alone, and
+  with neither it stays ordinary. Use the same
   `_mcp.py` helpers as Anthropic so both report the same fields.
 - In a `create_agent` run the model-response evaluation runs as before, without MCP metadata (it
   cannot tell MCP tools apart). The `ToolNode._arun_one` check is the MCP-aware tool-permission

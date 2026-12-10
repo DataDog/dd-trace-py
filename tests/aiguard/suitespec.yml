@@ -24,6 +24,7 @@ suites:
       - '@bootstrap'
       - '@ai_guard'
       - tests/aiguard/langchain/*
+      - tests/aiguard/anthropic/mcp_echo_server.py
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     retry: 2

@@ -1438,9 +1438,13 @@ def test_langchain_kill_switch_enabled_registers_listeners():
     from ddtrace.aiguard import _listener
 
     with override_ai_guard_config(dict(_ai_guard_langchain_enabled=True)):
-        with patch.object(_listener.core, "on") as mock_on:
+        with (
+            patch.object(_listener.core, "on") as mock_on,
+            patch.object(_listener, "install_langchain_mcp") as mock_mcp,
+        ):
             _listener._langchain_listen(Mock())
             assert mock_on.call_count > 0
+            mock_mcp.assert_called_once()
 
 
 def test_langchain_kill_switch_disabled_skips_listeners():
@@ -1450,9 +1454,13 @@ def test_langchain_kill_switch_disabled_skips_listeners():
     from ddtrace.aiguard import _listener
 
     with override_ai_guard_config(dict(_ai_guard_langchain_enabled=False)):
-        with patch.object(_listener.core, "on") as mock_on:
+        with (
+            patch.object(_listener.core, "on") as mock_on,
+            patch.object(_listener, "install_langchain_mcp") as mock_mcp,
+        ):
             _listener._langchain_listen(Mock())
             mock_on.assert_not_called()
+            mock_mcp.assert_not_called()
 
 
 def _langchain_span(test_spans):
