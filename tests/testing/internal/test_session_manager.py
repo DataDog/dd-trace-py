@@ -501,17 +501,32 @@ class TestSessionManagerEnvVarOverrides:
             session_manager = SessionManager(self.session)
             assert session_manager.settings.itr_enabled is expected_setting
             assert session_manager.settings.skipping_enabled is expected_setting
-            assert session_manager.settings.coverage_enabled is expected_setting
+            assert session_manager.settings.coverage_enabled is True
             assert session_manager.settings.known_tests_enabled is True
 
-    def test_session_manager_itr_kill_switch_overrides_force_coverage(self, monkeypatch):
-        monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", "0")
-        monkeypatch.setenv("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "true")
+    @pytest.mark.parametrize(
+        "override, backend_coverage, force_coverage, expected",
+        [
+            (None, False, False, False),
+            (None, True, False, True),
+            (None, False, True, True),
+            ("true", False, False, True),
+            ("0", True, False, False),
+            ("false", True, True, False),
+            ("invalid", True, False, True),
+        ],
+    )
+    def test_session_manager_coverage_override(self, monkeypatch, override, backend_coverage, force_coverage, expected):
+        if override is not None:
+            monkeypatch.setenv("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED", override)
+        if force_coverage:
+            monkeypatch.setenv("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "true")
 
-        with self.mock_settings():
+        with self.mock_settings(coverage_enabled=backend_coverage, skipping_enabled=True):
             session_manager = SessionManager(self.session)
 
-        assert session_manager.settings.coverage_enabled is False
+        assert session_manager.settings.coverage_enabled is expected
+        assert session_manager.settings.skipping_enabled is True
 
     @pytest.mark.parametrize("env_var_value, expected_setting", [(None, True), ("true", True), ("false", False)])
     def test_session_manager_test_management_kill_switch(self, monkeypatch, env_var_value, expected_setting):
@@ -554,7 +569,7 @@ class TestSessionManagerEnvVarOverrides:
             ("DD_CIVISIBILITY_EARLY_FLAKE_DETECTION_ENABLED", "false", "early_flake_detection.enabled", False),
             ("DD_CIVISIBILITY_FLAKY_RETRY_ENABLED", "false", "auto_test_retries.enabled", False),
             ("DD_CIVISIBILITY_ITR_ENABLED", "false", "itr_enabled", False),
-            ("DD_CIVISIBILITY_ITR_ENABLED", "false", "coverage_enabled", False),
+            ("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED", "false", "coverage_enabled", False),
             ("DD_CIVISIBILITY_ITR_ENABLED", "false", "skipping_enabled", False),
             ("DD_TEST_MANAGEMENT_ENABLED", "false", "test_management.enabled", False),
         ],

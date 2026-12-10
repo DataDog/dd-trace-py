@@ -517,10 +517,23 @@ class TestITR:
         coverage_events = [args[0] for args, kwargs in put_event_mock.call_args_list]
         assert coverage_events == []
 
-    def test_itr_opt_out_keeps_test_visibility(self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        "coverage_override, backend_coverage, expected_coverage",
+        [(None, True, True), ("true", False, True), ("false", True, False)],
+    )
+    def test_pytest_coverage_override_with_itr_disabled(
+        self,
+        pytester: Pytester,
+        monkeypatch: pytest.MonkeyPatch,
+        coverage_override: t.Optional[str],
+        backend_coverage: bool,
+        expected_coverage: bool,
+    ) -> None:
         pytester.makepyfile(test_placeholder="def test_ok(): pass")
         monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", "false")
-        mock_client = mock_api_client_settings(coverage_enabled=True, skipping_enabled=True)
+        if coverage_override is not None:
+            monkeypatch.setenv("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED", coverage_override)
+        mock_client = mock_api_client_settings(coverage_enabled=backend_coverage, skipping_enabled=True)
 
         with (
             patch("ddtrace.testing.internal.session_manager.APIClient", return_value=mock_client),
@@ -531,7 +544,7 @@ class TestITR:
             result = pytester.inline_run("--ddtrace")
 
         result.assertoutcome(passed=1)
-        setup_coverage.assert_not_called()
+        assert setup_coverage.call_count == int(expected_coverage)
         mock_client.get_skippable_tests.assert_not_called()
         assert event_capture.event_by_test_name("test_ok")["content"]["meta"]["test.status"] == "pass"
 
