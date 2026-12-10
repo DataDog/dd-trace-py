@@ -144,6 +144,7 @@ def _collect_otel(tracer_info: TracerDebugInfo) -> dict[str, Any]:
     sampler, sampler_arg = _otel_traces_sampler(tracer_info.sampling_rules)
 
     info: dict[str, Any] = {
+        "DD_SDK_MODE": config._sdk_mode,
         # Traces
         "DD_TRACE_OTEL_ENABLED": config._otel_trace_enabled,
         "DD_TRACE_OTEL_SEMANTICS_ENABLED": config._otel_trace_semantics_enabled,
