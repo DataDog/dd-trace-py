@@ -96,13 +96,12 @@ class _WSGIResponseIterable:
         # PEP 3333 requires calling close() on the iterable the application returned,
         # which differs from the iterator when its __iter__ returns a new object.
         # A generator iterator is also closed so it exits promptly; closing it twice is a
-        # no-op. Other iterators are left to the iterable, whose close() may already close them.
-        _set(self, "_close", getattr(wrapped, "close", None))
-        _set(
-            self,
-            "_iterator_close",
-            iterator.close if iterator is not wrapped and isinstance(iterator, GeneratorType) else None,
-        )
+        # no-op. Other iterators are closed only when the iterable has no close(), since the
+        # iterable's close() may already close them.
+        close = getattr(wrapped, "close", None)
+        _set(self, "_close", close)
+        close_iterator = iterator is not wrapped and (close is None or isinstance(iterator, GeneratorType))
+        _set(self, "_iterator_close", getattr(iterator, "close", None) if close_iterator else None)
 
     def __iter__(self) -> _WSGIResponseIterable:
         return self

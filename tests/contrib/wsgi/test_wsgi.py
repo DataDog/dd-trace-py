@@ -1027,6 +1027,36 @@ def test_wsgi_response_iterable_closes_delegated_iterator_once() -> None:
     assert completions == [(None, None, None)]
 
 
+def test_wsgi_response_iterable_closes_iterator_when_iterable_has_no_close() -> None:
+    class Iterator_:
+        def __init__(self) -> None:
+            self.closes = 0
+            self.items = iter([b"one", b"two"])
+
+        def __iter__(self) -> "Iterator_":
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self.items)
+
+        def close(self) -> None:
+            self.closes += 1
+
+    class Response:
+        def __init__(self) -> None:
+            self.iterator = Iterator_()
+
+        def __iter__(self) -> Iterator_:
+            return self.iterator
+
+    response = Response()
+    iterable = _WSGIResponseIterable(response, lambda exc_info: None)
+    assert next(iterable) == b"one"
+    # An early close is the iterator's only cleanup hook when the iterable has no close().
+    iterable.close()
+    assert response.iterator.closes == 1
+
+
 def test_wsgi_response_iterable_reports_error_once() -> None:
     error = RuntimeError("test error")
 
