@@ -1031,10 +1031,24 @@ system_tests:
   needs: ["configure_system_tests", "oci-internal-test-publish", "kubernetes-injection-test-ecr-publish"]
 
 # The reliability environment installs commit-scoped wheels from the CI index.
+# One-pipeline only runs this trigger by itself on schedule pipelines. Our nightlies
+# reach main through the API (nightly-jobs/trigger-pipeline.sh sets
+# NIGHTLY_BUILD=true), so without the NIGHTLY_BUILD rule the trigger stays manual.
+# Deploy once a night: the pinned main run only.
+# These rules replace the included macos-wheel-smoke.yml rules, so repeat its opt-out.
 deploy_to_reliability_env:
   needs:
     - job: "upload all"
       artifacts: false
+  rules:
+    - if: $MACOS_WHEEL_SMOKE == "true"
+      when: never
+    - if: $NIGHTLY_BUILD == "true" && $CI_COMMIT_REF_NAME == "main" && $UNPIN_DEPENDENCIES != "true"
+      when: on_success
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: on_success
+    - when: manual
+      allow_failure: true
 
 # Clear the one-pipeline publishing-gate's `needs: []` so it falls back to
 # stage-based ordering and waits for all prior stages before publishing.
