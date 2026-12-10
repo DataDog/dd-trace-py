@@ -864,6 +864,221 @@ def test_periodic_service_no_immediate_run_after_fork():
         service.join()
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30)
+def test_periodic_service_stopped_before_restart_after_fork_stays_stopped():
+    """A service stopped before its thread restarts after a fork must not resume periodic().
+
+    An exit handler can stop a service right after a fork, before ThreadRestartTimer restarts its thread. The
+    restarted thread used to run periodic() at once and keep running, so the profiler scheduler could flush
+    alongside the final flush at exit and hang under gevent.
+    """
+    import os
+    from threading import Event
+
+    from ddtrace.internal import periodic
+    from ddtrace.internal import threads
+    from ddtrace.internal._threads import periodic_threads
+
+    # Widen the window between the fork and the restart so that stop() always lands in it.
+    threads.ThreadRestartTimer.__timeout__ = int(1e9)
+
+    periodic_ran = Event()
+    shutdown_ran = Event()
+
+    class Service(periodic.PeriodicService):
+        def periodic(self):
+            periodic_ran.set()
+
+        def on_shutdown(self):
+            shutdown_ran.set()
+
+    # A long interval, so that periodic() only runs if the thread resumes after stop().
+    svc = Service(60)
+    svc.start()
+    worker = svc._worker
+
+    def stop_and_check():
+        svc.stop()
+        svc.join()
+        # The restart only runs on_shutdown(), as a regular stop() would, and the thread exits.
+        assert shutdown_ran.wait(timeout=5), "on_shutdown() did not run"
+        assert not periodic_ran.wait(timeout=0.5), "periodic() ran after stop()"
+        assert worker not in periodic_threads.values(), "the thread is still running"
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            stop_and_check()
+        except AssertionError as e:
+            print(e)
+            os._exit(1)
+        os._exit(0)
+
+    stop_and_check()
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0, "check failed in the child"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30)
+def test_periodic_service_fork_during_on_shutdown_does_not_restart():
+    """A fork while on_shutdown() runs must not restart the thread, nor run on_shutdown() again.
+
+    stop() during periodic() leaves the stop request pending while the thread runs on_shutdown(). A fork then joins
+    the thread, and the restart must treat it as finished rather than as stopped while paused for the fork.
+    """
+    import os
+    from threading import Event
+    from time import sleep
+
+    from ddtrace.internal import periodic
+    from ddtrace.internal._threads import periodic_threads
+
+    in_periodic = Event()
+    release_periodic = Event()
+    in_shutdown = Event()
+    release_shutdown = Event()
+    counts = {"periodic": 0, "shutdown": 0}
+
+    class Service(periodic.PeriodicService):
+        def periodic(self):
+            counts["periodic"] += 1
+            in_periodic.set()
+            release_periodic.wait()
+
+        def on_shutdown(self):
+            counts["shutdown"] += 1
+            in_shutdown.set()
+            # Stay in on_shutdown() until the fork stops the thread.
+            release_shutdown.wait(timeout=5)
+
+    svc = Service(0.05)
+    svc.start()
+    worker = svc._worker
+    assert in_periodic.wait(timeout=5)
+    svc.stop()
+    release_periodic.set()
+    assert in_shutdown.wait(timeout=5)
+
+    before_fork = worker._before_fork
+
+    def _before_fork():
+        before_fork()
+        release_shutdown.set()
+
+    worker._before_fork = _before_fork
+
+    def check():
+        assert release_shutdown.is_set(), "the fork did not stop the thread"
+        # Wait past ThreadRestartTimer so that a restart, if any, has run.
+        sleep(1)
+        assert counts == {"periodic": 1, "shutdown": 1}, counts
+        assert worker not in periodic_threads.values(), "the thread is still running"
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            check()
+        except AssertionError as e:
+            print(e)
+            os._exit(1)
+        os._exit(0)
+
+    check()
+    _, status = os.waitpid(pid, 0)
+    assert os.waitstatus_to_exitcode(status) == 0, "check failed in the child"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30)
+def test_periodic_service_fork_during_restart_for_shutdown_stays_stopped():
+    """A second fork while the restarted thread runs on_shutdown() must not resume periodic()."""
+    import os
+    from threading import Event
+    from time import sleep
+
+    from ddtrace.internal import periodic
+    from ddtrace.internal import threads
+    from ddtrace.internal._threads import periodic_threads
+
+    # Widen the window between the fork and the restart so that stop() always lands in it.
+    threads.ThreadRestartTimer.__timeout__ = int(1e9)
+
+    in_shutdown = Event()
+    release_shutdown = Event()
+    counts = {"periodic": 0, "shutdown": 0}
+
+    class Service(periodic.PeriodicService):
+        def periodic(self):
+            counts["periodic"] += 1
+
+        def on_shutdown(self):
+            counts["shutdown"] += 1
+            in_shutdown.set()
+            # Stay in on_shutdown() until the second fork stops the thread.
+            release_shutdown.wait(timeout=5)
+
+    svc = Service(0.05)
+    svc.start()
+    worker = svc._worker
+
+    def fork_and_exit_child():
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        os.waitpid(pid, 0)
+
+    fork_and_exit_child()
+    svc.stop()
+
+    before_fork = worker._before_fork
+
+    def _before_fork():
+        before_fork()
+        release_shutdown.set()
+
+    worker._before_fork = _before_fork
+
+    # The restart after the first fork only runs on_shutdown(). Fork again while it does.
+    assert in_shutdown.wait(timeout=5)
+    ran = counts["periodic"]
+    fork_and_exit_child()
+    assert release_shutdown.is_set(), "the second fork did not stop the thread"
+
+    # Wait past ThreadRestartTimer so that a restart, if any, has run.
+    sleep(1.5)
+    assert counts == {"periodic": ran, "shutdown": 1}, counts
+    assert worker not in periodic_threads.values(), "the thread is still running"
+
+
+def test_periodic_thread_restarts_after_fork_if_target_raised():
+    """A thread whose target raised is still restarted after a fork, as ThreadRestartTimer relies on."""
+    calls = []
+    raised = Event()
+    restarted = Event()
+
+    def _run_periodic():
+        calls.append(None)
+        if len(calls) == 1:
+            raised.set()
+            raise RuntimeError("boom")
+        restarted.set()
+
+    t = periodic.PeriodicThread(60, _run_periodic)
+    t.start()
+    t.awake()
+    assert raised.wait(timeout=1)
+    t.join()
+
+    t._after_fork(force=True)
+    t.awake()
+    assert restarted.wait(timeout=1), "the thread was not restarted"
+
+    t.stop()
+    t.join()
+
+
 def test_periodic_thread_preserves_awake_during_restart_window():
     """Ensure awake() isn't lost while a periodic thread is paused for fork.
 
@@ -1438,3 +1653,180 @@ def test_concurrent_stop_join():
         th.join()
 
     assert not errors, f"errors in concurrent stop/join: {errors}"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30)
+def test_timer_usable_in_child_when_forked_while_lock_held():
+    """A fork while another thread holds the Timer's worker lock must not leave the child unable to use the timer."""
+    import os
+    from threading import Event
+    from threading import Thread
+
+    from ddtrace.internal import periodic
+
+    fired = Event()
+
+    class T(periodic.Timer):
+        def timeout(self):
+            fired.set()
+
+    timer = T(0.1)
+
+    held = Event()
+    release = Event()
+
+    def hold():
+        with timer._worker_lock:
+            held.set()
+            release.wait(timeout=10)
+
+    holder = Thread(target=hold)
+    holder.start()
+    assert held.wait(timeout=5)
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            # The holding thread does not exist in the child: the lock must
+            # have been replaced rather than inherited locked.
+            assert timer._worker_lock.acquire(timeout=2), "worker lock inherited locked"
+            timer._worker_lock.release()
+
+            timer.start()
+            assert fired.wait(timeout=5), "timer did not fire in the child"
+            fired.clear()
+            timer.reset()
+            assert fired.wait(timeout=5), "timer did not fire after reset in the child"
+            timer.stop()
+        except BaseException:
+            import traceback
+
+            traceback.print_exc()
+            os._exit(1)
+        os._exit(0)
+
+    release.set()
+    holder.join()
+
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"child exited with status {status}"
+
+
+def test_debouncer_calls_target_once_after_the_last_touch():
+    calls = []
+    debouncer = periodic.Debouncer(1.0, target=lambda: calls.append(monotonic()))
+    debouncer.start()
+    try:
+        # Touches closer together than the delay postpone the call.
+        for _ in range(3):
+            debouncer.touch()
+            last_touch = monotonic()
+            sleep(0.05)
+        assert calls == []
+
+        deadline = monotonic() + 10
+        while not calls:
+            assert monotonic() < deadline
+            sleep(0.02)
+        # The deadline was set just before last_touch was taken.
+        assert calls[0] - last_touch >= 0.9
+
+        # One call per quiet period.
+        sleep(1.5)
+        assert len(calls) == 1
+    finally:
+        debouncer.stop()
+        debouncer.join()
+
+
+def test_debouncer_without_target_is_dormant():
+    calls = []
+    debouncer = periodic.Debouncer(0.1)
+    debouncer.start()
+    try:
+        debouncer.touch()
+        sleep(0.3)
+        assert debouncer.status is service.ServiceStatus.RUNNING
+
+        # A target set later gets the pending call.
+        debouncer.target = lambda: calls.append(True)
+        deadline = monotonic() + 5
+        while not calls:
+            assert monotonic() < deadline
+            sleep(0.02)
+    finally:
+        debouncer.stop()
+        debouncer.join()
+
+
+def test_debouncer_touch_while_target_runs_schedules_another_call():
+    running = Event()
+    release = Event()
+    calls = []
+
+    def target():
+        calls.append(True)
+        if len(calls) == 1:
+            running.set()
+            assert release.wait(timeout=5)
+
+    debouncer = periodic.Debouncer(0.1, target=target)
+    debouncer.start()
+    try:
+        debouncer.touch()
+        assert running.wait(timeout=5)
+        # The deadline was cleared before the call, so this touch is not lost.
+        debouncer.touch()
+        release.set()
+
+        deadline = monotonic() + 5
+        while len(calls) < 2:
+            assert monotonic() < deadline
+            sleep(0.02)
+    finally:
+        release.set()
+        debouncer.stop()
+        debouncer.join()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="requires fork")
+@pytest.mark.subprocess(timeout=30)
+def test_periodic_service_stopped_before_its_restart_after_fork_shuts_down_promptly():
+    """Stopping a service right after a fork runs its shutdown callback without waiting for ThreadRestartTimer.
+
+    For example, a process that forks and exits within the restart delay must still flush at exit.
+    """
+    import os
+
+    from ddtrace.internal import periodic
+    from ddtrace.internal import threads
+    from ddtrace.internal._threads import periodic_threads
+
+    # Make the timer too slow to be the one that runs the shutdown callback.
+    threads.ThreadRestartTimer.__timeout__ = int(60e9)
+
+    shutdowns = []
+
+    class Service(periodic.PeriodicService):
+        def periodic(self):
+            pass
+
+        def on_shutdown(self):
+            shutdowns.append(True)
+
+    service = Service(60.0)
+    service.start()
+    worker = service._worker
+
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+    assert worker in threads._threads_to_restart_after_fork
+
+    service.stop()
+    service.join(timeout=5)
+    assert shutdowns == [True]
+    assert worker not in threads._threads_to_restart_after_fork
+    assert worker not in periodic_threads.values()
