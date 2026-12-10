@@ -7,11 +7,12 @@ from typing import Optional
 
 from libc.stdint cimport uint64_t
 
+from ddtrace.profiling.collector._fast_sampling cimport GeometricSampler
+
 from ddtrace.internal import uwsgi as _uwsgi
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
 from ddtrace.profiling import collector
-from ddtrace.profiling.collector._fast_sampling import GeometricSampler
 
 
 LOG = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ cdef class _SamplerState:
     cdef bint collect_message
     cdef uint64_t counter
     cdef uint64_t next_sample
-    cdef object sampler  # GeometricSampler
+    cdef GeometricSampler sampler
 
     def __init__(self, int sampling_interval, bint collect_message) -> None:
         self.sampling_interval = sampling_interval
