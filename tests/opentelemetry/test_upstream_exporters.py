@@ -34,7 +34,9 @@ def clean_export_environment(monkeypatch):
 
 
 @contextmanager
-def receiver(protocol, signal, retry=False, tls=None, reject=False):
+def receiver(
+    protocol, signal, retry=False, tls=None, reject=False, status=200, redirect=None, incomplete=False, disconnect=False
+):
     module = import_module(f"opentelemetry.proto.collector.{signal}.v1.{signal}_service_pb2")
     title = signal.title()
     request_type = getattr(module, f"Export{title}ServiceRequest")
@@ -56,8 +58,12 @@ def receiver(protocol, signal, retry=False, tls=None, reject=False):
                         "path": self.path,
                     }
                 )
-                self.send_response(400 if reject else 503 if retry and len(received) == 1 else 200)
-                self.send_header("Content-Length", "0")
+                self.send_response(400 if reject else 503 if retry and len(received) == 1 else status)
+                self.send_header("Content-Length", "1" if incomplete else "0")
+                if redirect:
+                    self.send_header("Location", redirect)
+                if incomplete:
+                    self.send_header("Connection", "close")
                 self.end_headers()
 
             def log_message(self, *args):
@@ -87,6 +93,9 @@ def receiver(protocol, signal, retry=False, tls=None, reject=False):
     class Service:
         async def export(self, stream):
             received.append({"payload": await stream.recv_message(), "headers": dict(stream.metadata), "path": route})
+            if disconnect and len(received) == 1:
+                stream._stream.connection.close()
+                return
             if reject:
                 raise GRPCError(Status.INVALID_ARGUMENT, "rejected")
             if retry and len(received) == 1:
@@ -164,9 +173,15 @@ def assert_exported(request, signal):
 
 @pytest.mark.parametrize("protocol", ["http", "grpc"])
 @pytest.mark.parametrize("signal", ["metrics", "logs"])
-@pytest.mark.parametrize("outcome", ["success", "retry", "reject"])
+@pytest.mark.parametrize("outcome", ["success", "retry", "reject", "disconnect"])
 def test_export_payload_and_result(monkeypatch, protocol, signal, outcome):
-    with receiver(protocol, signal, retry=outcome == "retry", reject=outcome == "reject") as (endpoint, received):
+    if outcome == "disconnect" and protocol != "grpc":
+        pytest.skip("gRPC reconnects after a collector closes the connection")
+    with receiver(
+        protocol, signal, retry=outcome == "retry", reject=outcome == "reject", disconnect=outcome == "disconnect"
+    ) as (endpoint, received):
+        if protocol == "grpc":
+            endpoint = endpoint.replace("127.0.0.1", "localhost")
         monkeypatch.setenv(f"OTEL_EXPORTER_OTLP_{signal.upper()}_ENDPOINT", endpoint)
         monkeypatch.setenv(f"OTEL_EXPORTER_OTLP_{signal.upper()}_HEADERS", "x-exporter-test=configured")
         with export_payload(signal) as payload:
@@ -176,7 +191,7 @@ def test_export_payload_and_result(monkeypatch, protocol, signal, outcome):
             finally:
                 exporter.shutdown()
             assert exporter.export(payload).name == "FAILURE"
-    assert len(received) == (2 if outcome == "retry" else 1)
+    assert len(received) == (2 if outcome in ("retry", "disconnect") else 1)
     assert_exported(received[-1], signal)
     assert received[-1]["headers"]["x-exporter-test"] == "configured"
     if protocol == "http":
@@ -239,11 +254,16 @@ def test_export_with_and_without_a_running_event_loop(protocol):
                 exporter.shutdown()
 
         async def send_async():
-            send()
+            exporter = exporter_type("logs", protocol)(endpoint=endpoint)
+            try:
+                assert exporter.export(payload).name == ("FAILURE" if protocol == "grpc" else "SUCCESS")
+            finally:
+                exporter.shutdown()
+            await asyncio.to_thread(send)
 
         asyncio.run(send_async())
         send()
-    assert len(received) == 2
+    assert len(received) == (2 if protocol == "grpc" else 3)
     for request in received:
         assert_exported(request, "logs")
 
@@ -276,7 +296,8 @@ def test_export_after_fork(protocol):
 
 @pytest.mark.parametrize("protocol", ["http", "grpc"])
 @pytest.mark.parametrize("mutual_tls", [False, True])
-def test_tls_export(tmp_path, monkeypatch, protocol, mutual_tls):
+@pytest.mark.parametrize("pem_prefix", [b"", b"\n", b"# Trusted roots\n\n"])
+def test_tls_export(tmp_path, monkeypatch, protocol, mutual_tls, pem_prefix):
     import ssl
 
     import trustme
@@ -289,6 +310,7 @@ def test_tls_export(tmp_path, monkeypatch, protocol, mutual_tls):
     if protocol == "grpc":
         context.set_alpn_protocols(["h2"])
     ca.cert_pem.write_to_path(tmp_path / "ca.pem")
+    (tmp_path / "ca.pem").write_bytes(pem_prefix + (tmp_path / "ca.pem").read_bytes())
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(tmp_path / "ca.pem"))
     if mutual_tls:
         ca.configure_trust(context)
@@ -305,6 +327,47 @@ def test_tls_export(tmp_path, monkeypatch, protocol, mutual_tls):
             exporter.shutdown()
     assert len(received) == 1
     assert_exported(received[0], "logs")
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_http_tls_redirects_fail_without_forwarding_credentials(tmp_path, monkeypatch, signal, status):
+    import ssl
+
+    import trustme
+
+    ca = trustme.CA()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ca.issue_cert("127.0.0.1").configure_cert(context)
+    ca.cert_pem.write_to_path(tmp_path / "ca.pem")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(tmp_path / "ca.pem"))
+    with receiver("http", signal) as (destination, forwarded):
+        with receiver("http", signal, tls=context, status=status, redirect=destination) as (endpoint, received):
+            with export_payload(signal) as payload:
+                exporter = exporter_type(signal, "http")(
+                    endpoint=endpoint.replace("http:", "https:"), headers={"Authorization": "secret"}, timeout=1
+                )
+                try:
+                    assert exporter.export(payload).name == "FAILURE"
+                finally:
+                    exporter.shutdown()
+    assert len(received) == 1
+    assert not forwarded
+
+
+@pytest.mark.parametrize("signal", ["metrics", "logs"])
+def test_http_incomplete_response_returns_failure(tmp_path, monkeypatch, signal):
+    import trustme
+
+    trustme.CA().cert_pem.write_to_path(tmp_path / "ca.pem")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(tmp_path / "ca.pem"))
+    with receiver("http", signal, incomplete=True) as (endpoint, received), export_payload(signal) as payload:
+        exporter = exporter_type(signal, "http")(endpoint=endpoint, timeout=0.01)
+        try:
+            assert exporter.export(payload).name == "FAILURE"
+        finally:
+            exporter.shutdown()
+    assert received
 
 
 def test_exporters_do_not_require_external_transports():
