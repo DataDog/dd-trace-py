@@ -15,7 +15,7 @@ from __future__ import annotations
 import gzip
 import logging
 import random
-from ddtrace.internal import forksafe
+from ddtrace.internal._unpatched import _threading as threading
 import zlib
 from io import BytesIO
 from os import environ
@@ -145,7 +145,7 @@ class OTLPMetricExporter(MetricExporter, OTLPMetricExporterMixin):
                 If not set there is no limit to the number of data points in a request.
                 If it is set and the number of data points exceeds the max, the request will be split.
         """
-        self._shutdown_in_progress = forksafe.Event()
+        self._shutdown_in_progress = threading.Event()
         self._endpoint = endpoint or environ.get(
             OTEL_EXPORTER_OTLP_METRICS_ENDPOINT,
             _append_metrics_path(

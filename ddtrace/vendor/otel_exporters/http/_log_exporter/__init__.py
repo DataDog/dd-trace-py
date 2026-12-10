@@ -15,7 +15,7 @@
 import gzip
 import logging
 import random
-from ddtrace.internal import forksafe
+from ddtrace.internal._unpatched import _threading as threading
 import zlib
 from io import BytesIO
 from os import environ
@@ -84,7 +84,7 @@ class OTLPLogExporter(LogRecordExporter):
         compression: Optional[Compression] = None,
         session: Optional[HTTPTransport] = None,
     ):
-        self._shutdown_is_occuring = forksafe.Event()
+        self._shutdown_is_occuring = threading.Event()
         self._endpoint = endpoint or environ.get(
             OTEL_EXPORTER_OTLP_LOGS_ENDPOINT,
             _append_logs_path(
