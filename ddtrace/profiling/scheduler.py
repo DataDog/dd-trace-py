@@ -118,8 +118,13 @@ class Scheduler(periodic.PeriodicService):
             except Exception:
                 LOG.error("[profiling] Failed to emit profiler telemetry", exc_info=True)
 
+        # Always take so the next period does not include this window's counts.
+        # Only report when emit_telemetry is on — same signal-flush lock rule as
+        # emit_profiler_telemetry above.
         try:
-            _report_frame_stats(ddup.take_frame_stats())
+            frame_stats: dict[str, Any] = ddup.take_frame_stats()
+            if emit_telemetry:
+                _report_frame_stats(frame_stats)
         except Exception:
             LOG.debug("[profiling] Failed to report frame stats", exc_info=True)
 
