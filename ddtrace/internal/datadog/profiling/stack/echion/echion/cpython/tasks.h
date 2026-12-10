@@ -31,8 +31,9 @@
 #include <opcode.h>
 #endif
 
-#include <memory>
+#include <cstdint>
 
+#include <echion/strings.h>
 #include <echion/vm.h>
 
 constexpr ssize_t MAX_STACK_SIZE = 1 << 20; // 1 MiB
@@ -250,6 +251,45 @@ extern "C"
 #define RESUME_QUICK INSTRUMENTED_RESUME
 #endif
 
+#if PY_VERSION_HEX < 0x030e0000
+    // Copies only array_addr[index] from a remote PyObject* array. Reading the
+    // top of a value stack this way costs one pointer, however deep the stack
+    // read from remote memory claims to be. Returns zero on success.
+    inline int copy_pyobject_array_element(uintptr_t array_addr, ssize_t index, PyObject** element)
+    {
+        if (index < 0 || index >= MAX_STACK_SIZE) {
+            return -1;
+        }
+
+        uintptr_t offset = static_cast<uintptr_t>(index) * sizeof(PyObject*);
+        if (array_addr > UINTPTR_MAX - offset) {
+            return -1;
+        }
+
+        return copy_type_p(reinterpret_cast<void*>(array_addr + offset), element);
+    }
+#endif
+
+#if PY_VERSION_HEX < 0x030b0000
+    // Copies only the byte at index idx of a remote bytes object, after checking
+    // idx against the object's size. Returns zero on success.
+    inline int copy_pybytes_byte(PyObject* bytes_addr, Py_ssize_t idx, unsigned char* byte)
+    {
+        PyBytesObject bytes;
+        if (copy_type(bytes_addr, bytes)) {
+            return -1;
+        }
+
+        Py_ssize_t size = bytes.ob_base.ob_size;
+        if (size < 0 || size > MAX_STRING_SIZE || idx < 0 || idx >= size) {
+            return -1;
+        }
+
+        auto byte_addr = reinterpret_cast<uintptr_t>(bytes_addr) + offsetof(PyBytesObject, ob_sval) + idx;
+        return copy_type_p(reinterpret_cast<void*>(byte_addr), byte);
+    }
+#endif
+
 #if PY_VERSION_HEX >= 0x030f0000
     // Python 3.15+: FRAME_SUSPENDED_YIELD_FROM_LOCKED is a new frame state
     // (value 3). The enumerator exists on GIL and free-threaded builds; GIL
@@ -391,16 +431,14 @@ extern "C"
             return nullptr;
         }
 
-        auto localsplus = std::make_unique<PyObject*[]>(frame.stacktop);
-
-        // Calculate the remote address of the localsplus array
-        auto remote_localsplus = reinterpret_cast<PyObject**>(reinterpret_cast<uintptr_t>(frame_addr) +
-                                                              offsetof(_PyInterpreterFrame, localsplus));
-        if (copy_generic(remote_localsplus, localsplus.get(), frame.stacktop * sizeof(PyObject*))) {
+        // The top of the stack is localsplus[frame.stacktop - 1].
+        auto localsplus_addr = reinterpret_cast<uintptr_t>(frame_addr) + offsetof(_PyInterpreterFrame, localsplus);
+        PyObject* top = nullptr;
+        if (copy_pyobject_array_element(localsplus_addr, frame.stacktop - 1, &top)) {
             return nullptr;
         }
 
-        return localsplus[frame.stacktop - 1];
+        return top;
     }
 
 #elif PY_VERSION_HEX >= 0x030b0000
@@ -430,15 +468,11 @@ extern "C"
             if (frame.stacktop < 1 || frame.stacktop > MAX_STACK_SIZE)
                 return NULL;
 
-            auto localsplus = std::make_unique<PyObject*[]>(frame.stacktop);
-            // Calculate the remote address of the localsplus array
+            // The top of the stack is localsplus[frame.stacktop - 1].
             auto localsplus_addr = reinterpret_cast<uintptr_t>(frame_addr) + offsetof(_PyInterpreterFrame, localsplus);
-            auto remote_localsplus = reinterpret_cast<PyObject**>(localsplus_addr);
-            if (copy_generic(remote_localsplus, localsplus.get(), frame.stacktop * sizeof(PyObject*))) {
+            if (copy_pyobject_array_element(localsplus_addr, frame.stacktop - 1, &yf)) {
                 return NULL;
             }
-
-            yf = localsplus[frame.stacktop - 1];
         }
 
         return yf;
@@ -462,28 +496,21 @@ extern "C"
             if (copy_type(frame.f_code, code))
                 return NULL;
 
-            Py_ssize_t s = 0;
-            auto c = pybytes_to_bytes_and_size(code.co_code, &s);
-            if (c == nullptr)
-                return NULL;
-
             Py_ssize_t idx = (frame.f_lasti + 1) * sizeof(_Py_CODEUNIT);
-            if (idx < 0 || idx >= s)
+            unsigned char next_opcode = 0;
+            if (copy_pybytes_byte(code.co_code, idx, &next_opcode))
                 return NULL;
 
-            if (c[idx] != YIELD_FROM)
+            if (next_opcode != YIELD_FROM)
                 return NULL;
 
             ssize_t nvalues = frame.f_stackdepth;
             if (nvalues < 1 || nvalues > MAX_STACK_SIZE)
                 return NULL;
 
-            auto stack = std::make_unique<PyObject*[]>(nvalues);
-
-            if (copy_generic(frame.f_valuestack, stack.get(), nvalues * sizeof(PyObject*)))
+            // The top of the stack is f_valuestack[nvalues - 1].
+            if (copy_pyobject_array_element(reinterpret_cast<uintptr_t>(frame.f_valuestack), nvalues - 1, &yf))
                 return NULL;
-
-            yf = stack[nvalues - 1];
         }
 
         return yf;
@@ -510,23 +537,16 @@ extern "C"
             if (copy_type(frame.f_code, code))
                 return NULL;
 
-            Py_ssize_t s = 0;
-            auto c = pybytes_to_bytes_and_size(code.co_code, &s);
-            if (c == nullptr)
-                return NULL;
-
             Py_ssize_t idx = frame.f_lasti + sizeof(_Py_CODEUNIT);
-            if (idx < 0 || idx >= s)
+            unsigned char next_opcode = 0;
+            if (copy_pybytes_byte(code.co_code, idx, &next_opcode))
                 return NULL;
 
-            if (c[idx] != YIELD_FROM)
+            if (next_opcode != YIELD_FROM)
                 return NULL;
 
-            auto stacktop = std::make_unique<PyObject*>();
-            if (copy_generic(frame.f_stacktop - 1, stacktop.get(), sizeof(PyObject*)))
+            if (copy_type(frame.f_stacktop - 1, yf))
                 return NULL;
-
-            yf = *stacktop;
         }
 
         return yf;
