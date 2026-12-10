@@ -38,7 +38,16 @@ def clean_export_environment(monkeypatch):
 
 @contextmanager
 def receiver(
-    protocol, signal, retry=False, tls=None, reject=False, status=200, redirect=None, incomplete=False, disconnect=False
+    protocol,
+    signal,
+    retry=False,
+    tls=None,
+    reject=False,
+    status=200,
+    redirect=None,
+    incomplete=False,
+    disconnect=False,
+    on_request=None,
 ):
     module = import_module(f"opentelemetry.proto.collector.{signal}.v1.{signal}_service_pb2")
     title = signal.title()
@@ -96,6 +105,8 @@ def receiver(
     class Service:
         async def export(self, stream):
             received.append({"payload": await stream.recv_message(), "headers": dict(stream.metadata), "path": route})
+            if on_request is not None:
+                on_request()
             if disconnect and len(received) == 1:
                 stream._stream.connection.close()
                 return
@@ -615,3 +626,37 @@ def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_i
     assert len(received) == (3 if export_in_child else 2)
     for request in received:
         assert_exported(request, "logs")
+
+
+def test_grpc_metric_reader_shutdown_honors_budget():
+    from time import monotonic
+
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+
+    entered = Event()
+    release = Event()
+
+    def hold_response():
+        entered.set()
+        release.wait(5)
+
+    with receiver("grpc", "metrics", on_request=hold_response) as (endpoint, received):
+        exporter = exporter_type("metrics", "grpc")(endpoint=endpoint, timeout=5)
+        reader = PeriodicExportingMetricReader(exporter, export_interval_millis=float("inf"))
+        provider = MeterProvider(metric_readers=[reader])
+        provider.get_meter("exporter-test").create_counter("requests").add(2)
+        thread = Thread(target=reader.collect)
+        thread.start()
+        try:
+            assert entered.wait(5)
+            started = monotonic()
+            reader.shutdown(timeout_millis=50)
+            assert monotonic() - started < 1
+        finally:
+            release.set()
+            thread.join(5)
+            provider.shutdown()
+        assert not thread.is_alive()
+    assert len(received) == 1
+    assert received[0]["payload"].resource_metrics[0].scope_metrics[0].metrics[0].sum.data_points[0].as_int == 2
