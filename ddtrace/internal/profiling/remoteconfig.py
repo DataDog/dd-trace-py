@@ -15,6 +15,10 @@ from ddtrace.internal.settings.profiling import exception_is_available
 from ddtrace.internal.settings.profiling import stack_is_available
 
 
+if t.TYPE_CHECKING:
+    from ddtrace.profiling.profiler import Profiler
+
+
 log = get_logger(__name__)
 
 # All the profiling configurations delivered to the current tracer through Remote Config that target it.
@@ -414,7 +418,7 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
 def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
     """True when at least one payload sets a profiler on or off."""
     for config in configs:
-        profilers = config.get("profilers")
+        profilers: t.Any = config.get("profilers")
         if isinstance(profilers, dict) and any(isinstance(enabled, bool) for enabled in profilers.values()):
             return True
     return False
@@ -422,7 +426,7 @@ def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
 
 def _bootstrap_profiler_running() -> bool:
     """True when remote config owns a running bootstrap profiler."""
-    current = lifecycle.current_profiler()
+    current: t.Optional[Profiler] = lifecycle.current_profiler()
     return current is not None and current._profiler.status == ServiceStatus.RUNNING
 
 
