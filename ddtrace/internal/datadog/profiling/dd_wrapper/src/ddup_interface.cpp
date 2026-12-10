@@ -75,15 +75,9 @@ ddup_upload() // cppcheck-suppress unusedFunction
 
     // last_upload_stats_json was captured at the swap boundary inside build(),
     // so it survives serialization failures and is available even when build
-    // returns an error after the swap.
+    // returns an error after the swap. std::string move is noexcept.
     auto& state = Datadog::ProfilerState::get();
-    std::string stats_json;
-    try {
-        stats_json = std::move(state.last_upload_stats_json);
-    } catch (const std::bad_alloc&) {
-        // If copying/moving the string fails, proceed without telemetry stats
-        // rather than crashing the application.
-    }
+    std::string stats_json = std::move(state.last_upload_stats_json);
     state.last_upload_stats_json.clear();
 
     if (std::holds_alternative<std::string>(uploader_or_err)) {
