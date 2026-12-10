@@ -170,10 +170,11 @@ memalloc's hooks run inside CPython's allocator, where Python code could release
 So the hooks read frames through direct struct field reads and thread IDs through C APIs.
 A thread-local guard skips nested calls, and on Python 3.10 and 3.11 the GC is disabled while a traceback is collected.
 
-**Allocator hooks are installed once and never uninstalled.**
+**Allocator hooks are uninstalled only while they are on top.**
 PEP 445 hooks form a chain in which each wrapper forwards to the allocator it saved, so restoring an allocator out of order drops the wrappers installed after it, such as tracemalloc.
-`_memalloc.stop()` only disables tracking, and the hooks keep forwarding to the allocator saved by the first `start()`.
-A later `start()` allocates one byte, checks with a per-domain call counter whether the allocation went through the hooks, and installs them again only if a third party removed them from the chain.
+`_memalloc.stop()` disables tracking and restores the saved allocator only if the hooks are still the current allocator.
+Otherwise the hooks stay installed and keep forwarding to the saved allocator.
+A later `start()` on hooks left installed runs small probe allocations, and a large one only if they all succeed without reaching the hooks, checks with a per-domain call counter whether any went through the hooks, and installs them again only if a third party removed them from the chain.
 
 ## CPython internals
 

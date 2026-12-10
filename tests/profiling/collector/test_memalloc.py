@@ -1152,7 +1152,7 @@ def test_m_free_disables_tracking_deterministic() -> None:
     # module deallocation during interpreter shutdown).
     _memalloc._test_invoke_module_free()
 
-    # Post-condition: memalloc_enabled must be false. The hooks stay installed and forward to the saved allocator.
+    # Post-condition: memalloc_enabled must be false. The hooks were on top, so they are uninstalled.
     with pytest.raises(RuntimeError, match="not started"):
         _memalloc.heap()
 
@@ -1572,6 +1572,7 @@ steps = {
     "wrapper.bypass-allocs": lambda: wrapper.wrapper_bypass_allocs(0),
     "wrapper.bypass-allocs-forwarding-free": lambda: wrapper.wrapper_bypass_allocs(1),
     "wrapper.pool-small-allocs": lambda: wrapper.wrapper_pool_small_allocs(),
+    "pymem.setup-debug-hooks": ctypes.pythonapi.PyMem_SetupDebugHooks,
 }
 for step in sys.argv[1:]:
     steps[step]()
@@ -1670,11 +1671,19 @@ print(traced, wrapper_mallocs)
         ),
         # The restart must not find the memalloc hooks unreachable because the small probe allocations skip them.
         pytest.param(
-            "wrapper.start memalloc.start memalloc.stop wrapper.pool-small-allocs memalloc.start",
+            "wrapper.start memalloc.start wrapper.pool-small-allocs memalloc.stop memalloc.start",
             False,
             True,
             True,
             id="memalloc-restarted-under-wrapper-pooling-small-allocs",
+        ),
+        # PyMem_SetupDebugHooks() wraps the current allocator unless the debug hooks of PYTHONMALLOC=debug are on top.
+        pytest.param(
+            "memalloc.start memalloc.stop pymem.setup-debug-hooks",
+            False,
+            False,
+            False,
+            id="debug-hooks-set-up-after-memalloc-stopped",
         ),
     ),
 )
@@ -1689,6 +1698,8 @@ def test_allocator_chain_start_stop_orderings(
     env = {**os.environ, "PPROF_PREFIX": str(tmp_path / "profile")}
     if "wrapper." in steps:
         env["PYMEM_WRAPPER"] = _compile_pymem_wrapper(tmp_path)
+    if "pymem.setup-debug-hooks" in steps:
+        env["PYTHONMALLOC"] = "debug"
 
     result = python_process(_ALLOCATOR_CHAIN_SCENARIO, args=tuple(steps.split()), env=env, timeout=60)
 
@@ -2405,6 +2416,7 @@ def test_allocator_domain_label_obj_when_mem_domain_disabled() -> None:
 def test_mem_domain_not_tracked_after_restart_without_it() -> None:
     from pathlib import Path
     import tempfile
+    import tracemalloc
 
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import _memalloc
@@ -2418,7 +2430,8 @@ def test_mem_domain_not_tracked_after_restart_without_it() -> None:
 
     output_filename = _setup_profiling_prelude(Path(tempfile.mkdtemp()), "test_mem_domain_not_tracked_after_restart")
 
-    _memalloc.start(32, 1024, True)  # installs the MEM hooks, which stay installed after stop()
+    _memalloc.start(32, 1024, True)  # installs the MEM hooks
+    tracemalloc.start()  # on top of the MEM hooks, so they stay installed after stop()
     _memalloc.stop()
     mc = memalloc.MemoryCollector(heap_sample_size=1024, mem_domain_enabled=False)
     with mc:
@@ -2615,8 +2628,8 @@ def test_memalloc_does_not_accumulate_after_stop() -> None:
         assert json.load(fp)["heap_tracker_count"] > 0
 
     # Stop disables tracking, destroys the heap tracker and clears the enabled flag in one go,
-    # and heap() is the flag's only Python-visible probe. Its refusal to run means the hooks,
-    # which stay installed, have no tracker to write into.
+    # and heap() is the flag's only Python-visible probe. Its refusal to run means any hooks
+    # left installed have no tracker to write into.
     with pytest.raises(RuntimeError, match="the memalloc module was not started"):
         _memalloc.heap()
 
