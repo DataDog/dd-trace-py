@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    CI visibility: Adds the ``--ddtrace-test-filter`` pytest option, which runs only some of the tests of the
+    given test files, as named in a JSON file. Test runners that split a long test file across parallel jobs by
+    test, such as ``ddtest``, use it to run their share of the file's tests.
