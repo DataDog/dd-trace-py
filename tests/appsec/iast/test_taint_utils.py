@@ -230,6 +230,28 @@ def test_lazy_taint_dict_reversed(iast_context_defaults):
     assert all(is_pyobject_tainted(k) for k in keys)
 
 
+def test_lazy_taint_dict_pop_sources(iast_context_defaults):
+    tainted_dict = LazyTaintDict(
+        {"first": "".join(("value", "")), "second": "".join(("other", ""))},
+        origins=(OriginType.PARAMETER_NAME, OriginType.PARAMETER),
+    )
+
+    # The popped value is attributed to its key, as with get().
+    value = tainted_dict.pop("first")
+    (value_range,) = get_tainted_ranges(value)
+    assert value_range.source.name == "first"
+    assert value_range.source.origin == OriginType.PARAMETER
+
+    # The popped key carries the key origin, as with keys().
+    key, value = tainted_dict.popitem()
+    (key_range,) = get_tainted_ranges(key)
+    assert key_range.source.name == "second"
+    assert key_range.source.origin == OriginType.PARAMETER_NAME
+    (value_range,) = get_tainted_ranges(value)
+    assert value_range.source.name == "second"
+    assert value_range.source.origin == OriginType.PARAMETER
+
+
 def test_lazy_taint_reflected_operators(iast_context_defaults):
     origins = (OriginType.PARAMETER, OriginType.PARAMETER)
 
