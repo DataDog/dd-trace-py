@@ -1008,6 +1008,84 @@ def test_remote_config_profiling_off_stops_gc_collector() -> None:
     assert _gc_pause._state()["installed"] == 0
 
 
+def test_handle_profiling_configs_all_off_restarts_gc_only_profiler(
+    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
+) -> None:
+    # GC is not in _COLLECTOR_ARGUMENTS, so a GC-only profiler looks like all-false
+    # collectors. An explicit all-off payload must still call _restart_profiler.
+    monkeypatch.setattr(remoteconfig, "debug_configs", {})
+    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
+
+    calls: list[dict[str, bool]] = []
+
+    def capture(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
+        calls.append(dict(wanted))
+
+    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
+    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
+    monkeypatch.setattr(remoteconfig, "_bootstrap_profiler_running", lambda: True)
+
+    profilers_off: dict[str, bool] = dict.fromkeys(
+        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
+    )
+    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
+    with lifecycle.lock:
+        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
+
+    assert calls == [_collectors()]
+
+
+@pytest.mark.subprocess(
+    env={
+        "DD_PROFILING_ENABLED": "true",
+        "DD_PROFILING_STACK_ENABLED": "false",
+        "DD_PROFILING_MEMORY_ENABLED": "false",
+        "DD_PROFILING_LOCK_ENABLED": "false",
+        "DD_PROFILING_EXCEPTION_ENABLED": "false",
+        "DD_PROFILING_PYTORCH_ENABLED": "false",
+        "DD_PROFILING_GC_TIME_ENABLED": "true",
+        "DD_PROFILING_OUTPUT_PPROF": "/tmp/test_remote_config_all_off_stops_gc_only_profiler",
+    },
+    err=None,
+)
+def test_remote_config_all_off_stops_gc_only_profiler() -> None:
+    # A GC-only profiler reports all False from _running_collectors. An explicit
+    # all-off payload must still stop it, not skip as "already configured."
+    from typing import Optional
+
+    from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
+    from ddtrace.internal.profiling import lifecycle
+    from ddtrace.internal.profiling import remoteconfig
+    from ddtrace.internal.remoteconfig import ConfigMetadata
+    from ddtrace.internal.remoteconfig import Payload
+    from ddtrace.internal.service import ServiceStatus
+    import ddtrace.profiling.auto  # noqa: F401
+    from ddtrace.profiling.collector.gc import GCCollector
+    from ddtrace.profiling.profiler import Profiler
+
+    started: Optional[Profiler] = lifecycle.current_profiler()
+    assert started is not None
+    assert remoteconfig._running_collectors() == dict.fromkeys(remoteconfig._COLLECTOR_ARGUMENTS, False)
+    gc_collectors: list[GCCollector] = [c for c in started._profiler._collectors if isinstance(c, GCCollector)]
+    assert len(gc_collectors) == 1
+    assert _gc_pause._state()["installed"] == 1
+
+    profilers_off: dict[str, bool] = dict.fromkeys(
+        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
+    )
+    payload: Payload = Payload(
+        metadata=ConfigMetadata(id="off", product_name="DEBUG", sha256_hash=None, length=None, tuf_version=1),
+        path="datadog/2/DEBUG/off/config",
+        content={"profilers": profilers_off},
+    )
+    remoteconfig.ProfilingRCCallback()([payload])
+
+    assert lifecycle.current_profiler() is None
+    assert gc_collectors[0].status is ServiceStatus.STOPPED
+    assert _gc_pause._state()["installed"] == 0
+
+
 @pytest.mark.subprocess(
     env={
         "DD_PROFILING_ENABLED": "false",
