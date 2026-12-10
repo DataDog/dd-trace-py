@@ -52,6 +52,7 @@ Key points:
 - The event/subscriber path owns span creation and finishing; patch wrappers should not call `tracer.trace()`, `integration.trace()`, or create spans directly for standard request spans
 - Use `with core.context_with_event(event, dispatch_end_event=False) as ctx:` when streaming or when the wrapper needs to dispatch the ended event manually
 - For non-streaming success, set `event.response = resp` and call `ctx.dispatch_ended_event()`
+- When the call can return a response wrapper whose model output sits behind `parse()` (Anthropic's `with_raw_response` and `with_streaming_response`), put the parsed object on `event.response` and on the after-hook, and return the original wrapper to the caller. A body that is still unread must be read before the ended event and closed if that read fails, because the caller's context manager never exits. See `_parse_wrapped_response()` in `ddtrace/contrib/internal/anthropic/patch.py`
 - For errors, call `ctx.dispatch_ended_event(*sys.exc_info())` and re-raise; with `dispatch_end_event=False`, catch `BaseException` there, so a block (`DDBlockException`) or a cancellation also ends the span; do not call `span.set_exc_info()` or `span.finish()` directly in the patch wrapper
 - LLMObs tag setting is handled by product subscribers, not directly in the patch wrapper
 - The async variant is identical but uses `async def` / `await`
@@ -74,6 +75,13 @@ For LLMObs work outside a traced span, such as CrewAI's task links or MCP's inte
 handling, the patch dispatches a `core` event. Define the event names in the contrib's
 `_constants.py`; the hook module subscribes in `listen()` and looks the integration up with
 `get_integration()` (`ddtrace/llmobs/_contrib/crewai/`, `ddtrace/llmobs/_contrib/mcp/`).
+
+OpenAI reports request and stream errors through the synchronous
+`ContextExceptionEvent` from `ddtrace.internal.core.exception`. The tracing subscriber records
+the exception before endpoint processing and LLMObs finishing. Manual tracing activation
+includes this exception subscriber, including deferred initialization and listener restoration.
+The adapter supplies its request
+context and the exception's own traceback; it does not record the span error itself.
 
 LLMObs tagging runs in the finishing phase, before the span records an exception passed to
 `dispatch_ended_event()`. When extraction reads `span.error`, record it first with

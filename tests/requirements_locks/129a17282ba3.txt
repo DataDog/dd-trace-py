@@ -24,13 +24,13 @@ langchain==1.4.10
 langchain-core==1.7.7
 langchain-openai==1.7.4
 langchain-protocol==0.0.22
-langgraph==1.2.24
+langgraph==1.2.25
 langgraph-checkpoint==4.3.2
 langgraph-prebuilt==1.1.3
 langgraph-sdk==0.4.14
 langsmith==0.14.17
 mock==5.2.0
-openai==3.60.0
+openai==3.62.0
 orjson==3.13.0
 ormsgpack==1.12.2
 packaging==26.4

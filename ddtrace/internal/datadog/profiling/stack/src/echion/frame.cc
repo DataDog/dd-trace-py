@@ -277,9 +277,7 @@ Frame::get(EchionSampler& echion, PyCodeObject* code_addr, int lasti)
     new_frame->code_object = reinterpret_cast<uintptr_t>(code_addr);
     new_frame->lasti = lasti;
     new_frame->first_lineno = firstlineno;
-    auto& f = *new_frame;
-    echion.frame_cache().store(frame_key, std::move(new_frame));
-    return std::ref(f);
+    return std::ref(echion.frame_cache().get_or_insert(frame_key, std::move(new_frame)));
 }
 
 // ----------------------------------------------------------------------------
@@ -295,7 +293,5 @@ Frame::get(EchionSampler& echion, StringTable::Key name)
 
     auto frame = std::make_unique<Frame>(name);
     frame->cache_key = frame_key;
-    auto& f = *frame;
-    echion.frame_cache().store(frame_key, std::move(frame));
-    return f;
+    return echion.frame_cache().get_or_insert(frame_key, std::move(frame));
 }

@@ -273,6 +273,8 @@ class TestLLMIOProcessing:
         env["DD_LLMOBS_AGENTLESS_ENABLED"] = "0"
         env["DD_TRACE_ENABLED"] = "0"
         env["DD_TRACE_AGENT_URL"] = llmobs_backend.url()
+        # With a fake key, model A/B's Feature Flags provider would get a real HTTP 401 and warn on stderr.
+        env["DD_FEATURE_FLAGS_ENABLED"] = "false"
         out, err, status, _ = ddtrace_run_python_code_in_subprocess(
             dedent(
                 """

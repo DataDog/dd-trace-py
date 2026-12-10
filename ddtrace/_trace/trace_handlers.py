@@ -961,14 +961,13 @@ def _on_redis_command_post(ctx: core.ExecutionContext, rowcount):
 
 def _on_redis_execute_pipeline(ctx: core.ExecutionContext, config_integration, args, instance, query):
     span = span_from_context(ctx)
-    if args is not None:
-        # PERF: avoid extra overhead from checks in Span.set_metric
+    if isinstance(args, int):
+        # Pipeline path: args is the pre-computed command count
+        if args:
+            span._set_attribute(redisx.PIPELINE_LEN, args)
+    elif args is not None:
+        # Single-command path: args is the command args tuple
         span._set_attribute(redisx.ARGS_LEN, len(args))
-    else:
-        for attr in ("command_stack", "_command_stack"):
-            if hasattr(instance, attr):
-                # PERF: avoid extra overhead from checks in Span.set_metric
-                span._set_attribute(redisx.PIPELINE_LEN, len(getattr(instance, attr)))
 
 
 def _on_valkey_command_post(ctx: core.ExecutionContext, rowcount):

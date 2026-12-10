@@ -373,6 +373,31 @@ def test_evaluate_custom_tags_ignore_reserved_ai_guard_keys(mock_execute_request
     assert span.get_tag("customer.tenant") == "acme"
 
 
+@pytest.mark.parametrize(
+    "history,expected_tool_name",
+    [
+        # The linked call is older than a message without tool calls.
+        (TOOL_CALL + [{"role": "assistant", "content": "Let me check", "tool_calls": None}], "calc"),
+        # The linked call is not in the conversation at all.
+        ([{"role": "user", "content": "What is 2 + 2"}, {"role": "assistant", "tool_calls": None}], None),
+    ],
+    ids=["linked-call", "missing-call"],
+)
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_evaluate_tool_output_with_null_tool_calls_in_history(
+    mock_execute_request, ai_guard_client, test_spans, history, expected_tool_name
+):
+    """A null tool_calls, as serialized OpenAI messages carry, must not fail the tool name lookup."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+
+    result = ai_guard_client.evaluate(history + [Message(role="tool", tool_call_id="call_1", content="5")])
+
+    assert result["action"] == "ALLOW"
+    span = find_ai_guard_span(test_spans)
+    assert span.get_tag(AI_GUARD.TARGET_TAG) == "tool"
+    assert span.get_tag(AI_GUARD.TOOL_NAME_TAG) == expected_tool_name
+
+
 @pytest.mark.parametrize("max_messages", [0, 1, 16])
 @patch("ddtrace.internal.telemetry.telemetry_writer.add_count_metric")
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")

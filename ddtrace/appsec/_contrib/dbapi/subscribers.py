@@ -4,16 +4,16 @@ from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._ddwaf import DDWafSqlTokenizer
 from ddtrace.appsec._rasp import _must_block
 from ddtrace.appsec._rasp import get_rasp_capability
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.core.subscriber import Subscriber
 
 
-_SPAN_NAME_PREFIX_TO_SQL_TOKENIZER: dict[str, DDWafSqlTokenizer] = {
+_DB_SYSTEM_TO_SQL_TOKENIZER: dict[str, DDWafSqlTokenizer] = {
+    "mariadb": DDWafSqlTokenizer.MYSQL,
     "mysql": DDWafSqlTokenizer.MYSQL,
     "oracle": DDWafSqlTokenizer.ORACLE,
-    "postgres": DDWafSqlTokenizer.POSTGRESQL,
-    "pymysql": DDWafSqlTokenizer.MYSQL,
+    "postgresql": DDWafSqlTokenizer.POSTGRESQL,
     "sqlite": DDWafSqlTokenizer.SQLITE,
 }
 
@@ -43,8 +43,8 @@ class AppSecDbApiSubscriber(Subscriber):
         result = call_waf_callback(
             {
                 EXPLOIT_PREVENTION.ADDRESS.SQLI: query,
-                EXPLOIT_PREVENTION.ADDRESS.SQLI_TYPE: _SPAN_NAME_PREFIX_TO_SQL_TOKENIZER.get(
-                    event.span_name_prefix, DDWafSqlTokenizer.GENERIC
+                EXPLOIT_PREVENTION.ADDRESS.SQLI_TYPE: _DB_SYSTEM_TO_SQL_TOKENIZER.get(
+                    event.db_system, DDWafSqlTokenizer.GENERIC
                 ).value,
             },
             crop_trace="on_event",

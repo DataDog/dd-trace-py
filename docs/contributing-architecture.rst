@@ -156,8 +156,8 @@ FS-8 Start threads in the product lifecycle, not on first use (target)
 Threads start from the product's ``start()`` / ``enable()`` path, not lazily from an
 application thread on its first call (for example, on the first span written). A lazy start on
 an application thread can race with a fork in progress on another application thread; the fork
-barrier in ``ddtrace/internal/threads.py`` exists only to cover that case. Known exception:
-writers that start their worker on the first write. Do not add new ones.
+barrier in ``ddtrace/internal/threads.py`` exists only to cover that case. Writers, for example,
+start their worker when they are created for use, never on their first write.
 
 .. _FS-9:
 
@@ -347,3 +347,17 @@ LA-8 Public contracts keep their owner
 Do not move public types such as ``Tracer`` or ``Span`` into shared code to satisfy the
 detector. Preserve the public import paths (``ddtrace/trace/__init__.py``) and give other
 products a narrower interface or an event instead.
+
+.. _LA-9:
+
+LA-9 Products use each other's public surface
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A product reaches another product only through that product's public package or the
+``Protocol`` interface it registers in shared code, for example ``ddtrace.internal.feature_flags``
+for Feature Flags. It does not import the other product's underscore modules or read its private
+data structures and attributes: the owning team changes them without notice. When the public surface lacks
+something, the owning team adds it in its own code and reviews the change; a consumer does not
+widen the owner's internals for its own use, or add a ``layers.json`` exception to reach them.
+Tests may use another product's internals only to set up or reset its state, such as delivering a
+flag configuration.

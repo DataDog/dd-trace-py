@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from importlib.metadata import version
 import os
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -8,6 +9,12 @@ import pytest
 
 from ddtrace.internal.opentelemetry.logs import API_VERSION
 from ddtrace.internal.opentelemetry.logs import MINIMUM_SUPPORTED_VERSION
+from tests.opentelemetry.utils import worker_port
+
+
+# The mock gRPC server binds a per-xdist-worker port, so the exporter is pointed at it explicitly. The global
+# endpoint is used because older gRPC log exporters (1.15) do not read OTEL_EXPORTER_OTLP_LOGS_ENDPOINT.
+GRPC_ENDPOINT = f"http://127.0.0.1:{worker_port(4317)}"
 
 
 try:
@@ -54,6 +61,21 @@ def create_mock_grpc_server():
 
     mock_service = MockLogsService()
     server = create_grpc_server(mock_service, add_LogsServiceServicer_to_server)
+
+    # The exporter retries against a closed port when the mock is stopped before the logger provider, which
+    # delays the process exit by tens of seconds. The mock used to share its port with the test agent, which
+    # absorbed whatever was left to export. Shut the provider down first, while the mock still listens.
+    stop_server = server.stop
+
+    def stop(grace=None):
+        from opentelemetry._logs import get_logger_provider
+
+        shutdown = getattr(get_logger_provider(), "shutdown", None)
+        if shutdown is not None:
+            shutdown()
+        return stop_server(grace)
+
+    server.stop = stop
     return mock_service, server
 
 
@@ -338,7 +360,11 @@ def test_otel_logs_exporter_otlp_protocol_unsupported():
 )
 @pytest.mark.subprocess(
     ddtrace_run=True,
-    env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc"},
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
     err=None,
 )
 def test_otel_logs_exporter_auto_configured_grpc():
@@ -384,6 +410,7 @@ def test_otel_logs_exporter_auto_configured_grpc():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
         "DD_ENV": "test_env",
@@ -444,6 +471,7 @@ def test_ddtrace_log_injection_otlp_enabled():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_TRACE_OTEL_ENABLED": None,
         "DD_SERVICE": "test_service",
         "DD_VERSION": "1.0",
@@ -515,6 +543,7 @@ def test_ddtrace_log_correlation():
     env={
         "DD_LOGS_OTEL_ENABLED": "true",
         "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
         "DD_TRACE_OTEL_ENABLED": "true",
         "OTEL_RESOURCE_ATTRIBUTES": "service.name=test_service,service.version=1.0,"
         "deployment.environment=test_env,host.name=test_host",
@@ -581,7 +610,13 @@ def test_otel_trace_log_correlation():
     reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
 )
 @pytest.mark.subprocess(
-    ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc"}, err=None
+    ddtrace_run=True,
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
+    err=None,
 )
 def test_otel_logs_exporter_excludes_self_telemetry():
     """Test that the OTLP logs handler does not capture the tracer's own telemetry.
@@ -636,7 +671,12 @@ def test_otel_logs_exporter_excludes_self_telemetry():
 )
 @pytest.mark.snapshot()
 @pytest.mark.subprocess(
-    ddtrace_run=True, env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc"}
+    ddtrace_run=True,
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+    },
 )
 def test_otel_logs_does_not_generate_client_grpc_spans():
     """
@@ -688,3 +728,8 @@ def test_otel_logs_does_not_generate_client_http_spans():
             for method, url, _ in (get_otlp_http_request(call) for call in mock_request.call_args_list)
         )
         assert log_request_found, f"Expected HTTP log export request but found none: {mock_request.call_args_list}"
+
+
+@pytest.mark.skipif(EXPORTER_VERSION == (0, 0, 0), reason="Requires OTLP exporters")
+def test_otel_exporter_sdk_api_versions_match():
+    assert version("opentelemetry-exporter-otlp") == version("opentelemetry-sdk") == version("opentelemetry-api")

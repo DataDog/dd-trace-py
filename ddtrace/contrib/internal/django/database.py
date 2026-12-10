@@ -107,6 +107,7 @@ def cursor(func: FunctionType, args: tuple[Any], kwargs: dict[str, Any]) -> Any:
             "django.db.vendor": vendor,
             "django.db.alias": alias,
         },
+        _db_system=vendor,
     )
 
     return traced_cursor

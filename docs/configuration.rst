@@ -91,6 +91,25 @@ Traces
       version_added:
          v4.13.0:
 
+   DD_OPENAI_REALTIME_ENABLED:
+      type: Boolean
+      default: True
+
+      description: |
+         Enables Realtime instrumentation for OpenAI SDK and OpenAI Agents SDK connections.
+         LLM Observability must also be enabled to capture conversation turns.
+
+   DD_OPENAI_REALTIME_SIDEBAND_AUDIO_RETRIEVAL_ENABLED:
+      type: Boolean
+      default: True
+
+      description: |
+         Allows the OpenAI Agents integration to request stored audio for SIP and WebRTC call
+         attachments when the SDK or application has not already requested it and a known byte
+         bound fits the connection and inline audio limits. Otherwise, transcripts and timing
+         are retained without the additional request. Set to ``False`` to prevent additional
+         requests. Existing retrieval replies remain observable and can retain audio in SDK history.
+
    DD_BOTOCORE_EMPTY_POLL_ENABLED:
       type: Boolean
       default: True
@@ -488,6 +507,22 @@ Traces
          This controls the size of individual LLMObs events sent directly to Datadog when agentless
          mode is enabled (``DD_LLMOBS_AGENTLESS_ENABLED=true``). In agent mode, this value should not
          exceed the EVP proxy max event size configured in the Datadog Agent.
+
+   DD_LLMOBS_MODEL_AB_ENABLED:
+     type: Boolean
+     default: True
+
+     description: |
+         Enables model A/B Online Experiments for OpenAI chat completion, completion and responses
+         calls. When an experiment runs on an ML app's model, eligible calls are sent with the
+         assigned model, falling back to the original model if the call with the assigned one fails.
+         Requires ``DD_ENV`` and the ``openfeature-sdk`` package (``pip install "ddtrace[openfeature]"``),
+         and is not available in agentless mode (``DD_LLMOBS_AGENTLESS_ENABLED=true``). Set to
+         ``False`` to turn it off.
+
+         Model flags share the process's Feature Flags ``flag_selection``: model flags outside it
+         are not loaded, and if model evaluation starts first, which it does under ``ddtrace-run``,
+         the application's selection is not sent.
 
    DD_LLMOBS_SAMPLE_RATE:
      type: Float

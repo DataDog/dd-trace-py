@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .claude/hooks/detect-native-build-error.py"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/detect-native-build-error.py"
           }
         ]
       }
@@ -57,7 +57,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 .claude/hooks/detect-native-build-error.py"
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/detect-native-build-error.py"
           }
         ]
       }

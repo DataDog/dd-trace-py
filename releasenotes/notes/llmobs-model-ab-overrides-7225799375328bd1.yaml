@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    LLM Observability: Adds model A/B Online Experiments for OpenAI chat completion, completion and
+    responses calls. When an experiment runs on an ML app's model, eligible calls are sent with the
+    assigned model, falling back to the original model if the call with the assigned one fails. Requires
+    ``DD_ENV``, the ``openfeature-sdk`` package, a Datadog agent (not
+    agentless mode), and a Feature Flags configuration source that can load. Enabled by default;
+    set ``DD_LLMOBS_MODEL_AB_ENABLED=false`` to turn it off. Model evaluation shares the Feature
+    Flags ``flag_selection`` of the process: model flags outside it are not loaded, and if model
+    evaluation starts first, the application's selection is not sent.
