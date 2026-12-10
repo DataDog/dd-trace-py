@@ -1,3 +1,4 @@
+import math
 import os.path
 from platform import machine
 from platform import system
@@ -15,15 +16,30 @@ from ddtrace.ext import SpanTypes
 from ddtrace.internal import _libddwaf_platform
 from ddtrace.internal.compat import is_at_least_py
 from ddtrace.internal.compat import is_at_most_py
+from ddtrace.internal.logger import get_logger
 from ddtrace.internal.serverless import in_aws_lambda
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._config import config as tracer_config
 from ddtrace.internal.settings._core import DDConfig
 
 
+log = get_logger(__name__)
+
+
 def _validate_non_negative_int(r: int) -> None:
     if r < 0:
         raise ValueError("value must be non negative")
+
+
+def _parse_rasp_timeout(raw: str) -> float:
+    try:
+        value = float(raw)
+        if math.isfinite(value) and value >= 0.0:
+            return value
+    except (TypeError, ValueError):
+        pass
+    log.warning("Invalid value for _DD_APPSEC_RASP_TIMEOUT: %r; using default %s ms", raw, DEFAULT.RASP_TIMEOUT)
+    return DEFAULT.RASP_TIMEOUT
 
 
 def _validate_percentage(r: float) -> None:
@@ -110,6 +126,14 @@ class ASMConfig(DDConfig):
         help_type="float",
         help="Timeout in milliseconds for WAF computations",
     )
+    _rasp_timeout = DDConfig.var(
+        float,
+        "_DD_APPSEC_RASP_TIMEOUT",
+        default=DEFAULT.RASP_TIMEOUT,
+        parser=_parse_rasp_timeout,
+        help_type="float",
+        help="Cumulative timeout in milliseconds shared across all RASP evaluations in a request (0 for unlimited)",
+    )
     _asm_deduplication_enabled = DDConfig.var(bool, "_DD_APPSEC_DEDUPLICATION_ENABLED", default=True)
     _asm_obfuscation_parameter_key_regexp = DDConfig.var(
         str, APPSEC.OBFUSCATION_PARAMETER_KEY_REGEXP, default=DEFAULT.APPSEC_OBFUSCATION_PARAMETER_KEY_REGEXP
@@ -131,7 +155,7 @@ class ASMConfig(DDConfig):
         str,
         "DD_IAST_REDACTION_VALUE_PATTERN",
         default=r"(?i)bearer\s+[a-z0-9\._\-]+|token:[a-z0-9]{13}|password|gh[opsu]_[0-9a-zA-Z]{36}|"
-        + r"ey[I-L][\w=-]+\.ey[I-L][\w=-]+(\.[\w.+\/=-]+)?|[\-]{5}BEGIN[a-z\s]+PRIVATE\sKEY"
+        + r"ey[I-L](?:(?!ey[I-L][\w=-])[\w=-])+\.ey[I-L][\w=-]+(\.[\w.+\/=-]+)?|[\-]{5}BEGIN[a-z\s]+PRIVATE\sKEY"
         + r"[\-]{5}[^\-]+[\-]{5}END[a-z\s]+PRIVATE\sKEY|ssh-rsa\s*[a-z0-9\/\.+]{100,}",
     )
     # We never use `asm_config._iast_max_concurrent_requests` directly,
@@ -221,6 +245,7 @@ class ASMConfig(DDConfig):
         "_dr_sample_rate",
         "_dr_body_limit_per_request",
         "_waf_timeout",
+        "_rasp_timeout",
         "_iast_redaction_enabled",
         "_iast_redaction_name_pattern",
         "_iast_redaction_value_pattern",
