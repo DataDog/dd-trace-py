@@ -16,5 +16,5 @@ pytest-randomly==5.0.0
 sortedcontainers==2.4.0
 tomli==2.5.0
 typing-extensions==4.16.0
-uvloop==0.23.0
+uvloop==0.22.1
 zstandard==0.25.0
