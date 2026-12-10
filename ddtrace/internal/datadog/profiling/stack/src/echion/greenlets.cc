@@ -108,6 +108,9 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
         ++n_off_cpu_leaves;
     }
     snapshots.n_leaves = n_off_cpu_leaves + (on_cpu_leaf != nullptr ? 1 : 0);
+    if (snapshots.n_leaves == 0) {
+        return snapshots;
+    }
 
     // The on-CPU leaf takes one of the max_tasks slots. Dropping a uniformly chosen entry keeps the others a uniform
     // sample.
@@ -117,11 +120,11 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
         off_cpu_leaves.pop_back();
     }
 
+    // Each parent adds at least one frame to the stack, which rendering cuts at max_frames keeping the leaf side, so
+    // deeper parents would not be shown.
+    const size_t max_parent_depth = echion.stack_max_frames();
     // Reuse visited set for cycle detection across all leaf greenlets to minimize allocations
-    // The limit here is arbitrary, but it should be more than enough for most use cases.
-    const size_t MAX_GREENLET_DEPTH = 512;
     std::unordered_set<GreenletInfo::ID> visited;
-    visited.reserve(MAX_GREENLET_DEPTH);
 
     auto snapshot_leaf = [&](const GreenletInfo& greenlet) {
         GreenletSnapshot snap{ greenlet.greenlet_id, greenlet.name, greenlet.frame, {} };
@@ -131,7 +134,7 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
         visited.clear();
 
         // Safety: prevent infinite loops from cycles or corrupted parent maps
-        for (size_t iteration_count = 0; iteration_count < MAX_GREENLET_DEPTH; ++iteration_count) {
+        for (size_t iteration_count = 0; iteration_count < max_parent_depth; ++iteration_count) {
             // Check for cycles
             if (visited.contains(current_id))
                 break;

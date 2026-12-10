@@ -159,6 +159,37 @@ TEST(GreenletSnapshot, UncappedSnapshotKeepsEveryLeafAndStopsChainsAtUnwindableP
     EXPECT_TRUE(other_thread_snapshots.selected.empty()) << "thread without greenlets";
 }
 
+TEST(GreenletSnapshot, ParentChainStopsAtMaxFrames)
+{
+    constexpr size_t max_frames = 4;
+    EchionSampler echion;
+    echion.set_max_frames(max_frames);
+    track_leaves_with_shared_chain(echion, 1, max_frames + 3);
+
+    auto snapshots = snapshot_greenlets(echion, NATIVE_ID);
+
+    ASSERT_EQ(snapshots.selected.size(), 1);
+    const auto& chain = snapshots.selected[0].parent_chain;
+    ASSERT_EQ(chain.size(), max_frames);
+    for (size_t i = 0; i < max_frames; i++) {
+        EXPECT_EQ(name_of(chain[i].first), literal_name(i + 1));
+    }
+    EXPECT_EQ(snapshots.copied_names, max_frames + 1);
+}
+
+TEST(GreenletSnapshot, ThreadWithoutStartedLeavesIsEmpty)
+{
+    EchionSampler echion;
+    echion.greenlet_thread_map()[NATIVE_ID] = 1;
+    track(echion, 1, FRAME_NOT_SET);
+
+    auto snapshots = snapshot_greenlets(echion, NATIVE_ID);
+
+    EXPECT_EQ(snapshots.n_leaves, 0);
+    EXPECT_TRUE(snapshots.selected.empty());
+    EXPECT_EQ(snapshots.copied_names, 0);
+}
+
 TEST(GreenletSnapshot, ReservoirSelectsOffCpuLeavesUniformly)
 {
     constexpr size_t n_off_cpu_leaves = 10;
