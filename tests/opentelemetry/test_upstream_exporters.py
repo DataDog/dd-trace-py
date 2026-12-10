@@ -708,3 +708,21 @@ def test_grpc_proxy_settings_ignored_by_upstream(monkeypatch, settings):
             exporter.shutdown()
     assert len(received) == 1
     assert_exported(received[0], "logs")
+
+
+@pytest.mark.parametrize(
+    "target, exclusion, required",
+    [
+        ("http://collector.example.com:4317", "collector.example.com", False),
+        ("collector.example.com:4317", "example.com", False),
+        ("collector.EXAMPLE.com:4317", " .EXAMPLE.COM ", False),
+        ("notexample.com:4317", "example.com", True),
+        ("other.invalid:4317", "example.com", True),
+    ],
+)
+def test_grpc_proxy_hostname_exclusions(monkeypatch, target, exclusion, required):
+    from ddtrace.vendor.otel_exporters.grpc import grpc_proxy_required
+
+    monkeypatch.setenv("grpc_proxy", "http://proxy.example:8080")
+    monkeypatch.setenv("no_grpc_proxy", exclusion)
+    assert grpc_proxy_required(target) is required
