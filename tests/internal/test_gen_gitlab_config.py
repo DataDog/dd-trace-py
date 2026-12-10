@@ -87,7 +87,7 @@ def test_parallelism_defaults_to_one_job(gen_gitlab_config_mod):
 
 
 def test_parallelism_gives_each_venv_its_own_job_up_to_the_limit(gen_gitlab_config_mod):
-    # profiling::profile has 26 venvs at one per job.
+    # A suite with 26 venvs at one per job.
     assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(26, 1) == 26
     assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(30, 1) == 30
 
