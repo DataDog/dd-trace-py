@@ -80,8 +80,11 @@ suites:
           dependencies: [zstandard, pytest-randomly, numpy, gevent, protobuf]
           env:
             DD_PROFILE_TEST_GEVENT: '1'
+        # TODO: lift the pin once uvloop stops passing eager_start to the task factory on
+        # Python 3.13. uvloop 0.23.0 does, and asyncio.eager_task_factory there rejects it,
+        # which breaks test_asyncio_gather_eager_children.
         - name: profile-stack
-          dependencies: [zstandard, pytest-randomly, numpy, uvloop, protobuf]
+          dependencies: [zstandard, pytest-randomly, numpy, 'uvloop<0.23', protobuf]
           env:
             USE_UVLOOP: '1'
   profile-lock:
