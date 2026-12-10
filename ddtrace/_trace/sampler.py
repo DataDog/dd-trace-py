@@ -118,7 +118,7 @@ class DatadogSampler:
         """Sets the trace sampling rules from a JSON string"""
         sampling_rules = []
         try:
-            json_rules = json.loads(rules)
+            json_rules = json.loads(rules) if rules else []
             for rule in json_rules:
                 if "sample_rate" not in rule:
                     log.error(

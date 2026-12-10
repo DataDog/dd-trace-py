@@ -1,5 +1,6 @@
 import importlib
 import os
+import sys
 from unittest import mock
 
 import pytest
@@ -10,6 +11,18 @@ from ddtrace.internal.utils.version import parse_version
 from ddtrace.llmobs import LLMObs
 from tests.utils import override_env
 from tests.utils import override_global_config
+
+
+@pytest.fixture(autouse=True)
+def _clear_langchain_openai_http_client_cache():
+    # langchain-openai caches HTTP clients by base URL. With httpx2 (openai>=3), a client reused in the next
+    # test's event loop fails with "Event loop is closed".
+    yield
+    # Never import langchain_openai here: it must first be imported after the langchain_core fixture patches it.
+    client_utils = sys.modules.get("langchain_openai.chat_models._client_utils")
+    for name in ("_cached_sync_httpx_client", "_cached_async_httpx_client"):
+        if hasattr(client_utils, name):
+            getattr(client_utils, name).cache_clear()
 
 
 @pytest.fixture
@@ -56,14 +69,30 @@ def langchain_core():
         langchain_core_unpatch()
 
 
+def _clear_cached_async_httpx_client():
+    # Some langchain-openai versions (1.7.x) share one cached async HTTP client across every model.
+    # Each async test runs on its own event loop, so a client kept from an earlier test holds
+    # connections bound to a closed loop and fails with "Event loop is closed".
+    try:
+        client_utils = importlib.import_module("langchain_openai.chat_models._client_utils")
+    except ImportError:
+        return
+    cached = getattr(client_utils, "_cached_async_httpx_client", None)
+    if cached is not None:
+        cached.cache_clear()
+
+
 @pytest.fixture
 def langchain_openai(langchain_core):
     try:
         import langchain_openai
-
-        yield langchain_openai
     except ImportError:
         yield
+        return
+
+    _clear_cached_async_httpx_client()
+    yield langchain_openai
+    _clear_cached_async_httpx_client()
 
 
 @pytest.fixture

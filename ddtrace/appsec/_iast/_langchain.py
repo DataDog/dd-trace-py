@@ -10,7 +10,7 @@ from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.wrappers import iswrapped
 
 
-def langchain_listen():
+def langchain_listen() -> None:
     if not asm_config._iast_enabled:
         return
     core.on("langchain.llm.generate.after", _langchain_llm_generate_after)

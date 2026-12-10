@@ -163,6 +163,35 @@ def _pick_alias_pair() -> tuple[str, str]:
     return canonical, aliases[0]
 
 
+def test_get_aliases_returns_the_registered_aliases():
+    canonical, aliases = next(iter(CONFIGURATION_ALIASES.items()))
+    assert env_module.get_aliases(canonical) == tuple(aliases)
+    assert env_module.get_aliases("DD_NOT_A_CONFIGURATION") == ()
+
+
+def test_is_sensitive_follows_the_registered_sensitive_set():
+    from ddtrace.internal.settings._supported_configurations import SENSITIVE_CONFIGURATIONS
+
+    assert SENSITIVE_CONFIGURATIONS, "the registry should list sensitive configurations"
+    assert all(env_module.is_sensitive(name) for name in SENSITIVE_CONFIGURATIONS)
+    assert not env_module.is_sensitive("DD_SERVICE")
+
+
+def test_is_reportable_excludes_the_sensitive_configurations():
+    from ddtrace.internal.settings._supported_configurations import SENSITIVE_CONFIGURATIONS
+
+    assert not any(env_module.is_reportable(name) for name in SENSITIVE_CONFIGURATIONS)
+    assert env_module.is_reportable("DD_SERVICE")
+
+
+def test_is_reportable_fails_closed_without_a_registry(monkeypatch):
+    monkeypatch.setattr(env_module, "_registry", {})
+
+    assert not env_module.is_sensitive("OTEL_EXPORTER_OTLP_HEADERS")
+    assert not env_module.is_reportable("OTEL_EXPORTER_OTLP_HEADERS")
+    assert not env_module.is_reportable("DD_SERVICE")
+
+
 def test_getitem_falls_back_to_alias_when_canonical_missing(monkeypatch):
     canonical, legacy = _pick_alias_pair()
     monkeypatch.delenv(canonical, raising=False)

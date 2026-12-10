@@ -51,3 +51,39 @@ TEST(ProfilerStatsTest, SnapshotKeepsInternFailedCount)
     EXPECT_EQ(snapshot.get_intern_failed_count(), 3u);
     EXPECT_EQ(next_profile.get_intern_failed_count(), 2u);
 }
+
+TEST(ProfilerStatsTest, InterpreterWalkCountsAccumulateAndReset)
+{
+    Datadog::ProfilerStats stats;
+    // Distinct values so a swapped key or counter shows in the JSON.
+    stats.add_interpreter_walk_cycle_count(1);
+    stats.add_interpreter_walk_cycle_count(2);
+    stats.add_interpreter_walk_uninitialised_count(4);
+    stats.add_interpreter_walk_limit_count(5);
+    const std::string metadata = stats.get_internal_metadata_json();
+    EXPECT_NE(metadata.find("\"interpreter_walk_cycle_count\": 3,"), std::string::npos) << metadata;
+    EXPECT_NE(metadata.find("\"interpreter_walk_uninitialised_count\": 4,"), std::string::npos) << metadata;
+    EXPECT_NE(metadata.find("\"interpreter_walk_limit_count\": 5,"), std::string::npos) << metadata;
+
+    stats.reset_state();
+    EXPECT_EQ(stats.get_interpreter_walk_cycle_count(), 0u);
+    EXPECT_EQ(stats.get_interpreter_walk_uninitialised_count(), 0u);
+    EXPECT_EQ(stats.get_interpreter_walk_limit_count(), 0u);
+}
+
+// UploaderBuilder::build counts a failed serialize in the stats of the next profile. Discarding that
+// profile (reset_state) must keep the count, so that the next profile that serializes reports it.
+TEST(ProfilerStatsTest, SerializeFailedCountSurvivesResetUntilReported)
+{
+    Datadog::ProfilerStats stats;
+    EXPECT_NE(stats.get_internal_metadata_json().find("\"serialize_failed_count\": 0,"), std::string::npos);
+
+    stats.add_serialize_failed_count(2);
+    stats.reset_state();
+    EXPECT_EQ(stats.get_serialize_failed_count(), 2u);
+    const std::string metadata = stats.get_internal_metadata_json();
+    EXPECT_NE(metadata.find("\"serialize_failed_count\": 2,"), std::string::npos) << metadata;
+
+    stats.clear_serialize_failed_count();
+    EXPECT_EQ(stats.get_serialize_failed_count(), 0u);
+}

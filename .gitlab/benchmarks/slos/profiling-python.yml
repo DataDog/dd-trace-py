@@ -57,3 +57,22 @@ experiments:
           - name: exceptionprofilermonitoring-bare-reraise-interval-1
             thresholds:
               - execution_time < 0.016 ms
+          # gcpausecallback
+          - name: gcpausecallback-off-gen0
+            thresholds:
+              - execution_time < 0.0033 ms
+          - name: gcpausecallback-aggregate-gen0
+            thresholds:
+              - execution_time < 0.0042 ms
+          - name: gcpausecallback-events-gen0
+            thresholds:
+              - execution_time < 0.0044 ms
+          - name: gcpausecallback-off-gen2
+            thresholds:
+              - execution_time < 0.0033 ms
+          - name: gcpausecallback-aggregate-gen2
+            thresholds:
+              - execution_time < 0.0043 ms
+          - name: gcpausecallback-events-gen2
+            thresholds:
+              - execution_time < 0.0050 ms

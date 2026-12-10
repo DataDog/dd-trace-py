@@ -3,6 +3,7 @@ import sys
 import time
 import traceback
 from unittest import mock
+import weakref
 
 import pytest
 
@@ -923,3 +924,122 @@ def test_child_context_id_capture_is_lazy_root_is_eager():
     r.span_id = 555
     assert r.context.span_id == orig
     assert r.context.span_id != 555
+
+
+def test_meta_struct_initially_empty():
+    """A new span has no meta_struct entries."""
+    span = Span("test")
+    assert not span._has_meta_structs()
+    assert span._get_meta_structs() == {}
+
+
+def test_set_and_get_struct_tag():
+    """_set_struct_tag stores a value retrievable by _get_struct_tag."""
+    span = Span("test")
+    value = {"a": 1, "b": "hello"}
+    span._set_struct_tag("mykey", value)
+    assert span._get_struct_tag("mykey") == value
+
+
+def test_get_struct_tag_missing_key_returns_none():
+    """_get_struct_tag returns None for a key that was never set."""
+    span = Span("test")
+    assert span._get_struct_tag("nosuchkey") is None
+
+
+def test_has_meta_structs_true_after_set():
+    """_has_meta_structs returns True once a value is set."""
+    span = Span("test")
+    assert not span._has_meta_structs()
+    span._set_struct_tag("k", {"x": 1})
+    assert span._has_meta_structs()
+
+
+def test_get_meta_structs_returns_all_entries():
+    """_get_meta_structs returns a dict of all set entries."""
+    span = Span("test")
+    span._set_struct_tag("k1", {"a": 1})
+    span._set_struct_tag("k2", {"b": 2})
+    result = span._get_meta_structs()
+    assert result == {"k1": {"a": 1}, "k2": {"b": 2}}
+
+
+def test_set_struct_tag_overwrites_existing_key():
+    """Setting a key twice keeps the latest value."""
+    span = Span("test")
+    span._set_struct_tag("k", {"v": 1})
+    span._set_struct_tag("k", {"v": 2})
+    assert span._get_struct_tag("k") == {"v": 2}
+    assert len(span._get_meta_structs()) == 1
+
+
+def test_remove_struct_tag_returns_value_and_deletes():
+    """_remove_struct_tag returns the stored value and removes the key."""
+    span = Span("test")
+    span._set_struct_tag("k", {"data": 42})
+    removed = span._remove_struct_tag("k")
+    assert removed == {"data": 42}
+    assert span._get_struct_tag("k") is None
+    assert not span._has_meta_structs()
+
+
+def test_remove_struct_tag_missing_key_returns_none():
+    """_remove_struct_tag returns None when the key does not exist."""
+    span = Span("test")
+    assert span._remove_struct_tag("nosuchkey") is None
+
+
+def test_meta_struct_lazy_init():
+    """meta_struct storage is not allocated until first write."""
+    span = Span("test")
+    assert span._meta_struct is None
+    # Reads on an uninitialised meta_struct should not raise
+    assert span._get_struct_tag("k") is None
+    assert not span._has_meta_structs()
+    assert span._get_meta_structs() == {}
+    assert span._remove_struct_tag("k") is None
+    # First write triggers allocation
+    span._set_struct_tag("k", {"v": 1})
+    assert span._get_struct_tag("k") == {"v": 1}
+
+
+def test_get_struct_tag_returns_the_live_dict():
+    """Callers edit the nested dict in place, and the edit is what the aggregator later encodes."""
+    span = Span("test")
+    span._set_struct_tag("k", {"v": 1})
+    span._get_struct_tag("k")["v"] = 2
+    span._get_meta_structs()["k"]["w"] = 3
+    assert span._get_struct_tag("k") == {"v": 2, "w": 3}
+
+
+def test_span_repr_metastruct():
+    """Span __repr__ includes meta_struct key names."""
+    span = Span("span_test")
+    assert "metastruct={}" in repr(span)
+    span._set_struct_tag("key1", {"a": 1, "b": 2})
+    assert "metastruct={'key1': dict_keys(['a', 'b'])}" in repr(span)
+
+
+def test_meta_struct_cycle_is_collectable():
+    """A cycle through the live struct-tag dict must be reclaimed by `gc.collect()`.
+
+    The dict lives in a `Span` slot, which CPython traverses. Before the native span
+    stored only encoded bytes, this cycle went through a Rust field and leaked.
+    """
+    import gc
+
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        span = Span("cycle.via.meta_struct")
+        holder = []
+        span._set_struct_tag("self_ref", {"holder": holder})
+        holder.append(span)
+        ref = weakref.ref(span)
+        del span, holder
+        assert ref() is not None
+        gc.collect()
+        assert ref() is None
+    finally:
+        if gc_was_enabled:
+            gc.enable()

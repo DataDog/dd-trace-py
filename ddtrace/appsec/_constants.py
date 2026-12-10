@@ -3,7 +3,6 @@
 import os
 from typing import Literal  # noqa:F401
 
-from ddtrace.internal.constants import HTTP_REQUEST_BLOCKED
 from ddtrace.internal.constants import REQUEST_PATH_PARAMS
 from ddtrace.internal.constants import RESPONSE_HEADERS
 from ddtrace.internal.constants import STATUS_403_TYPE_AUTO
@@ -197,14 +196,6 @@ class API_SECURITY(metaclass=Constant_Class):
     ENDPOINT_COLLECTION_LIMIT: Literal["DD_API_SECURITY_ENDPOINT_COLLECTION_MESSAGE_LIMIT"] = (
         "DD_API_SECURITY_ENDPOINT_COLLECTION_MESSAGE_LIMIT"
     )
-
-
-class WAF_CONTEXT_NAMES(metaclass=Constant_Class):
-    """string names used by the library for tagging data from requests in context"""
-
-    RESULTS: Literal["http.request.waf.results"] = "http.request.waf.results"
-    BLOCKED = HTTP_REQUEST_BLOCKED
-    CALLBACK: Literal["http.request.waf.callback"] = "http.request.waf.callback"
 
 
 class WAF_ACTIONS(metaclass=Constant_Class):

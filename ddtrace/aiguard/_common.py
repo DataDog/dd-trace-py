@@ -86,15 +86,17 @@ def evaluate_auto(
     messages: list[Message],
     integration: str,
     mcp_servers: Optional[list[MCPServer]] = None,
+    block: Optional[bool] = None,
 ) -> Evaluation:
     """Evaluate messages on behalf of an auto-instrumented AI package.
 
     Every provider listener shares one policy -- block per DD_AI_GUARD_BLOCK, report the call
     path as auto -- so binding it here keeps a listener from forgetting or mismatching a tag.
+    A block value that is not None replaces DD_AI_GUARD_BLOCK for this evaluation.
     """
     return client.evaluate(
         messages,
-        Options(block=aiguard_config._ai_guard_block),
+        Options(block=aiguard_config._ai_guard_block if block is None else block),
         source=AI_GUARD.SOURCE_AUTO,
         integration=integration,
         mcp_servers=mcp_servers,

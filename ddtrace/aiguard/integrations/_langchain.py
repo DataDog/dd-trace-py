@@ -11,7 +11,6 @@ from typing import Callable
 from typing import Iterator
 from typing import Optional
 from typing import Sequence
-import uuid
 
 from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import AIGuardClient
@@ -30,6 +29,7 @@ from ddtrace.aiguard.messages import try_format_json
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
 import ddtrace.internal.logger as ddlogger
+from ddtrace.internal.native import uuid4
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.utils import get_argument_value
 
@@ -582,7 +582,7 @@ def _handle_agent_action_result(client: AIGuardClient, result: Any, args: Any, k
                 if intermediate_steps:
                     for intermediate_step, output in intermediate_steps:
                         if isinstance(intermediate_step, AgentActionMessageLog):
-                            tool_call_id = str(uuid.uuid4())
+                            tool_call_id = uuid4()
                             tool_call = ToolCall(
                                 id=tool_call_id,
                                 function=Function(
@@ -760,7 +760,7 @@ async def _evaluate_direct_mcp_call(
     try:
         if not aiguard_config._ai_guard_mcp_enabled:
             return
-        call_id = getattr(runtime, "tool_call_id", None) or f"call_{uuid.uuid4().hex}"
+        call_id = getattr(runtime, "tool_call_id", None) or f"call_{uuid4().replace('-', '')}"
         tool_call = ToolCall(id=str(call_id), function=Function(name=name, arguments=arguments))
         mcp_servers = _add_mcp_reference(tool_call, mcp)
         messages = [Message(role="assistant", tool_calls=[tool_call])]

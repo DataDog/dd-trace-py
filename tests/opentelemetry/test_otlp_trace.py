@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 
 import pytest
 
@@ -7,6 +8,122 @@ requires_grpc_test_server = pytest.mark.skipif(
     importlib.util.find_spec("grpc") is None,
     reason="The gRPC test receiver is not available in this environment",
 )
+
+requires_unix_socket = pytest.mark.skipif(sys.platform == "win32", reason="Unix domain sockets require Unix")
+
+
+@requires_unix_socket
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "unix:///dev/otel-grpc.sock",
+    }
+)
+def test_otlp_grpc_unix_endpoint_does_not_prevent_import():
+    import ddtrace
+
+    assert ddtrace.__version__
+
+
+@requires_unix_socket
+@requires_grpc_test_server
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "DD_TRACE_SAMPLE_RATE": "1",
+        "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": None,
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": None,
+    },
+    parametrize={"_TEST_OTLP_CONFIGURATION": ["global", "signal-overrides-global"]},
+)
+def test_otlp_traces_sent_via_grpc_unix_socket():
+    import os
+    import tempfile
+
+    from tests.opentelemetry.utils import capture_otlp_traces
+
+    with tempfile.TemporaryDirectory() as directory:
+        socket_path = directory + "/otel.sock"
+        endpoint_name = (
+            "OTEL_EXPORTER_OTLP_ENDPOINT"
+            if os.environ["_TEST_OTLP_CONFIGURATION"] == "global"
+            else "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+        )
+        os.environ[endpoint_name] = "unix://" + socket_path
+
+        with capture_otlp_traces("grpc", port="unix:" + socket_path) as requests:
+            from ddtrace.trace import tracer
+
+            with tracer.trace("unix-grpc-span", service="test-svc"):
+                pass
+            tracer.flush()
+
+        spans = [
+            span
+            for request in requests
+            for resource_spans in request.resource_spans
+            for scope_spans in resource_spans.scope_spans
+            for span in scope_spans.spans
+        ]
+        assert {span.name for span in spans} == {"unix-grpc-span"}
+
+
+@requires_unix_socket
+@pytest.mark.subprocess(
+    env={
+        "OTEL_TRACES_EXPORTER": "otlp",
+        "DD_TRACE_SAMPLE_RATE": "1",
+        "OTEL_TRACES_SPAN_METRICS_ENABLED": "true",
+        "_DD_TRACE_METRICS_OTEL_FLUSH_INTERVAL": "1000",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:1",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": None,
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": None,
+    },
+    parametrize={
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": ["http/json", "http/protobuf"],
+        "_TEST_OTLP_CONFIGURATION": ["global", "signal-overrides-global"],
+    },
+)
+def test_otlp_traces_and_trace_metrics_sent_via_http_unix_socket():
+    import json
+    import os
+    import tempfile
+    import time
+
+    from tests.opentelemetry.utils import _capture_http_requests
+
+    with tempfile.TemporaryDirectory() as directory:
+        socket_path = directory + "/otel.sock"
+        endpoint = "unix://" + socket_path
+        if os.environ["_TEST_OTLP_CONFIGURATION"] == "global":
+            os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint
+        else:
+            os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = endpoint
+            os.environ["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = endpoint
+
+        with _capture_http_requests(socket_path, include_headers=True) as requests:
+            from ddtrace.trace import tracer
+
+            with tracer.trace("unix-http-span"):
+                pass
+            tracer.flush()
+            deadline = time.monotonic() + 15
+            while not any(path == "/v1/metrics" for path, _, _ in requests) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            tracer.shutdown()
+
+        trace_bodies = [body for path, _, body in requests if path == "/v1/traces"]
+        assert trace_bodies, requests
+        assert b"unix-http-span" in trace_bodies[0]
+        metrics = [json.loads(body) for path, _, body in requests if path == "/v1/metrics"]
+        assert metrics, requests
+        assert (
+            metrics[0]["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["name"]
+            == "traces.span.sdk.metrics.duration"
+        )
 
 
 @pytest.mark.subprocess(
@@ -132,34 +249,13 @@ def test_otlp_traces_sent_via_grpc_with_global_protocol():
 )
 def test_otlp_traces_sent_via_http():
     """With OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/json, traces are exported as OTLP JSON."""
-    from http.server import BaseHTTPRequestHandler
     import json
     import os
-    import queue
-    import socketserver
-    import threading
 
-    received = queue.Queue()
+    from tests.opentelemetry.utils import _capture_http_requests
 
-    class OtlpHandler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(length)
-            received.put((self.path, self.headers.get("Content-Type", ""), body))
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-
-    with socketserver.TCPServer(("127.0.0.1", 0), OtlpHandler) as server:
-        port = server.server_address[1]
-        # Set the endpoint before importing ddtrace so the NativeWriter picks it up at init time.
-        os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = f"http://127.0.0.1:{port}/v1/traces"
-
-        t = threading.Thread(target=server.serve_forever)
-        t.daemon = True
-        t.start()
+    with _capture_http_requests(0, include_headers=True) as received:
+        os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = f"http://127.0.0.1:{received.port}/v1/traces"
 
         from ddtrace.trace import tracer
 
@@ -179,10 +275,10 @@ def test_otlp_traces_sent_via_http():
             pass
 
         tracer.flush()
-        server.shutdown()
 
-    assert not received.empty(), "No OTLP payload received by mock server"
-    path, content_type, body = received.get_nowait()
+    assert received, "No OTLP payload received by mock server"
+    path, headers, body = received[0]
+    content_type = headers.get("Content-Type", headers.get("content-type", ""))
     assert path == "/v1/traces", f"Unexpected path: {path}"
     assert "json" in content_type, f"Expected JSON content type, got: {content_type}"
     payload = json.loads(body)
@@ -232,41 +328,16 @@ def test_otlp_trace_metrics_exported_via_http():
     Service identity is reported as resource attributes; a span whose service differs from the
     configured default additionally carries service.name on its data point.
     """
-    from http.server import BaseHTTPRequestHandler
-    from http.server import ThreadingHTTPServer
     import json
     import os
-    import queue
-    import threading
     import time
 
-    received = queue.Queue()
+    from tests.opentelemetry.utils import _capture_http_requests
 
-    class OtlpHandler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
-            request = (self.path, self.headers.get("Content-Type", ""), self.rfile.read(length))
-            self.send_response(200)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-            self.wfile.flush()
-            received.put(request)
-
-        def log_message(self, *args):
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), OtlpHandler) as server:
-        port = server.server_address[1]
-        # OTEL_EXPORTER_OTLP_METRICS_ENDPOINT is used as-is (full path) by libdatadog.
-        os.environ["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = f"http://127.0.0.1:{port}/v1/metrics"
-        # Route traces to the mock server too so the native writer doesn't log send failures.
-        os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = f"http://127.0.0.1:{port}/v1/traces"
-        # The flush cadence is fixed at 10s; shorten it for the test so the bucket exports quickly.
+    with _capture_http_requests(0, include_headers=True) as received:
+        os.environ["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"] = f"http://127.0.0.1:{received.port}/v1/metrics"
+        os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = f"http://127.0.0.1:{received.port}/v1/traces"
         os.environ["_DD_TRACE_METRICS_OTEL_FLUSH_INTERVAL"] = "1000"
-
-        t = threading.Thread(target=server.serve_forever)
-        t.daemon = True
-        t.start()
 
         from ddtrace.trace import tracer
 
@@ -278,22 +349,19 @@ def test_otlp_trace_metrics_exported_via_http():
         tracer.flush()
 
         metrics_payload = None
-        deadline = time.time() + 15
-        while time.time() < deadline:
-            try:
-                path, content_type, body = received.get(timeout=1)
-            except queue.Empty:
-                continue
-            if path == "/v1/metrics":
-                metrics_payload = (content_type, body)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            metrics_payload = next((request for request in received if request[0] == "/v1/metrics"), None)
+            if metrics_payload is not None:
                 break
+            time.sleep(0.01)
 
         # Drain and stop the native exporter while its local endpoint is still available.
         tracer.shutdown()
-        server.shutdown()
 
     assert metrics_payload is not None, "No OTLP metrics payload received by mock server"
-    content_type, body = metrics_payload
+    _, headers, body = metrics_payload
+    content_type = headers.get("Content-Type", headers.get("content-type", ""))
     assert "json" in content_type, f"Expected JSON content type, got: {content_type}"
     payload = json.loads(body)
     resource_metrics = payload["resourceMetrics"][0]
@@ -317,33 +385,12 @@ def test_otlp_trace_metrics_exported_via_http():
 )
 def test_otlp_traces_sent_via_http_protobuf_default():
     """With no protocol configured, OTLP traces default to http/protobuf on the HTTP endpoint."""
-    from http.server import BaseHTTPRequestHandler
     import os
-    import queue
-    import socketserver
-    import threading
 
-    received = queue.Queue()
+    from tests.opentelemetry.utils import _capture_http_requests
 
-    class OtlpHandler(BaseHTTPRequestHandler):
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(length)
-            received.put((self.path, self.headers.get("Content-Type", ""), body))
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-
-    with socketserver.TCPServer(("127.0.0.1", 0), OtlpHandler) as server:
-        port = server.server_address[1]
-        # Set the endpoint before importing ddtrace so the NativeWriter picks it up at init time.
-        os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = f"http://127.0.0.1:{port}/v1/traces"
-
-        t = threading.Thread(target=server.serve_forever)
-        t.daemon = True
-        t.start()
+    with _capture_http_requests(0, include_headers=True) as received:
+        os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = f"http://127.0.0.1:{received.port}/v1/traces"
 
         from ddtrace.trace import tracer
 
@@ -351,10 +398,10 @@ def test_otlp_traces_sent_via_http_protobuf_default():
             pass
 
         tracer.flush()
-        server.shutdown()
 
-    assert not received.empty(), "No OTLP payload received by mock server"
-    path, content_type, body = received.get_nowait()
+    assert received, "No OTLP payload received by mock server"
+    path, headers, body = received[0]
+    content_type = headers.get("Content-Type", headers.get("content-type", ""))
     assert path == "/v1/traces", f"Unexpected path: {path}"
     assert "protobuf" in content_type, f"Expected protobuf content type, got: {content_type}"
     # Decode-free protobuf checks (opentelemetry-proto isn't a dependency of this venv): an OTLP

@@ -318,8 +318,13 @@ class ProfilingRCCallback(RCCallback):
         wanted = _wanted_collectors(merged_config["profilers"])
         settings: dict[str, t.Any] = merged_config["settings"]
         if wanted == _running_collectors() and settings == _applied_settings():
-            log.debug("[profiling-remote-config] The running Profiler already has the wanted configuration, skipping.")
-            return
+            # GC is not in _COLLECTOR_ARGUMENTS. An all-false match still leaves a
+            # GC-only profiler running; fall through so _restart_profiler stops it.
+            if any(wanted.values()) or not _bootstrap_profiler_running():
+                log.debug(
+                    "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
+                )
+                return
 
         log.debug("[profiling-remote-config] Restarting the Profiler with the new settings: %s", merged_config)
         _restart_profiler(wanted, settings)
@@ -402,6 +407,12 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
         "_lock_collector_enabled": bool(profilers.get("locks")),
         "_exception_profiling_enabled": exception_is_available and bool(profilers.get("exceptions")),
     }
+
+
+def _bootstrap_profiler_running() -> bool:
+    """True when remote config owns a running bootstrap profiler."""
+    current = lifecycle.current_profiler()
+    return current is not None and current._profiler.status == ServiceStatus.RUNNING
 
 
 def _running_collectors() -> dict[str, bool]:

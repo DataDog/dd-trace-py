@@ -84,6 +84,36 @@ def test_start_skipped_in_uwsgi_worker_without_fork_hooks(caplog: pytest.LogCapt
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="Native C frame tracking requires Python 3.12+")
 @pytest.mark.subprocess()
+def test_stop_native_monitoring_during_call_handler() -> None:
+    """Stopping native call monitoring while the CALL handler runs must not crash.
+
+    The handler looks up __qualname__ on the callable, which can run Python code. Here that code
+    stops monitoring, as a stop on another thread or from a signal handler could.
+    """
+    from ddtrace.internal.datadog.profiling.stack import _stack
+
+    stopped = []
+
+    class StopsMonitoringOnLookup:
+        def __call__(self) -> int:
+            return 1
+
+        def __getattr__(self, name: str) -> None:
+            if name == "__qualname__" and not stopped:
+                _stack.stop_native_monitoring()
+                stopped.append(True)
+            raise AttributeError(name)
+
+    _stack.start_native_monitoring()
+    try:
+        assert StopsMonitoringOnLookup()() == 1
+        assert stopped
+    finally:
+        _stack.stop_native_monitoring()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Native C frame tracking requires Python 3.12+")
+@pytest.mark.subprocess()
 def test_native_call_registry_is_bounded_for_dynamic_code() -> None:
     import json
 

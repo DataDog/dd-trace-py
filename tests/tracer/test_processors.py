@@ -11,7 +11,7 @@ from ddtrace._trace.processor import TraceSamplingProcessor
 from ddtrace._trace.processor import TraceTagsProcessor
 from ddtrace._trace.processor.endpoint_call_counter import EndpointCallCounterProcessor
 from ddtrace._trace.sampler import DatadogSampler
-from ddtrace._trace.sampler import SamplingRule as TraceSamplingRule
+from ddtrace._trace.sampling_rule import SamplingRule as TraceSamplingRule
 from ddtrace.constants import _SAMPLING_PRIORITY_KEY
 from ddtrace.constants import _SINGLE_SPAN_SAMPLING_MAX_PER_SEC
 from ddtrace.constants import _SINGLE_SPAN_SAMPLING_MECHANISM
@@ -104,6 +104,35 @@ def test_aggregator_user_processors():
     assert span.get_tag("dd_processor")
     assert span.get_tag("user_processor")
     assert span.get_tag("final_processor") == "user"
+
+
+def test_aggregator_hands_the_writer_the_struct_tags_after_the_trace_processors():
+    """The writer sees the state after the last processor, and the aggregator encodes nothing.
+
+    Encoding belongs to the writer that reads the bytes. A writer that never reads them, like the CI
+    Visibility one, must not pay for a copy.
+    """
+
+    class Proc(TraceProcessor):
+        def process_trace(self, trace):
+            trace[0]._get_struct_tag("edited")["late"] = True
+            trace[0]._set_struct_tag("added", {"v": 1})
+            trace[0]._remove_struct_tag("removed")
+            return trace
+
+    writer = DummyWriter()
+    aggr = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=0, user_processors=[Proc()])
+    aggr.writer = writer
+
+    span = Span("span", on_finish=[aggr.on_span_finish])
+    aggr.on_span_start(span)
+    span._set_struct_tag("edited", {"early": True})
+    span._set_struct_tag("removed", {"v": 0})
+    span.finish()
+
+    [written] = writer.pop()
+    assert written._get_meta_structs() == {"edited": {"early": True, "late": True}, "added": {"v": 1}}
+    assert not written._has_encoded_struct_tags()
 
 
 def _dropped_points(mock_add):
@@ -1109,14 +1138,18 @@ def test_register_unregister_span_processor(tracer):
 def test_configure_agentless_writer_releases_an_unstarted_exporter(agentless):
     """Swapping away from a writer that never started must still release its native exporter.
 
-    NativeWriter builds the exporter in __init__ rather than on first write, so stop() raises
-    ServiceStatusError and the periodic-thread teardown is a no-op -- without an explicit release,
-    every enable/disable cycle would leak an exporter and its telemetry subscription.
+    A writer that never started, e.g. in sync mode, has its exporter built in __init__, so stop()
+    raises ServiceStatusError and the periodic-thread teardown is a no-op -- without an explicit
+    release, every enable/disable cycle would leak an exporter and its telemetry subscription.
     """
     from ddtrace._trace.processor import SpanAggregator
 
     tags = {"team": "core", "region": "us1", "workers": 7, 1: "invalid-key"}
-    with override_global_config(dict(_trace_agentless_enabled=agentless, _dd_api_key="an-api-key")):
+    with (
+        override_global_config(dict(_trace_agentless_enabled=agentless, _dd_api_key="an-api-key")),
+        # Keep the writers from starting, as in sync mode.
+        mock.patch("ddtrace.internal.writer.writer.start_writer"),
+    ):
         aggregator = SpanAggregator(partial_flush_enabled=False, partial_flush_min_spans=1, tracer_tags=tags)
         old_writer = aggregator.writer
         assert old_writer.agentless is agentless

@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    AI Guard: Fixes an issue where evaluating a tool result raises ``TypeError`` when an earlier
+    message in the conversation has ``tool_calls`` set to ``None``, as serialized OpenAI messages do.

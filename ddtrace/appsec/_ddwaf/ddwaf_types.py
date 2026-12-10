@@ -120,15 +120,6 @@ class DDWAF_RET_CODE(IntEnum):
     DDWAF_MATCH = 1
 
 
-class DDWAF_LOG_LEVEL(IntEnum):
-    DDWAF_LOG_TRACE = 0
-    DDWAF_LOG_DEBUG = 1
-    DDWAF_LOG_INFO = 2
-    DDWAF_LOG_WARN = 3
-    DDWAF_LOG_ERROR = 4
-    DDWAF_LOG_OFF = 5
-
-
 # An allocator is an opaque pointer (`typedef struct _ddwaf_allocator *ddwaf_allocator;`)
 ddwaf_allocator = ctypes.c_void_p
 ddwaf_handle = ctypes.c_void_p  # mainly an abstract type in the interface
@@ -444,13 +435,6 @@ def _build_ddwaf_object(
         ddwaf_object_set_string(self, encoded, len(encoded), DEFAULT_ALLOCATOR)
 
 
-ddwaf_log_cb = ctypes.POINTER(
-    ctypes.CFUNCTYPE(
-        None, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint, ctypes.c_char_p, ctypes.c_uint64
-    )
-)
-
-
 #
 # Allocators
 #
@@ -764,12 +748,3 @@ if not asm_config._ddwaf_version.startswith("%d." % _libddwaf_platform.ABI_MAJOR
         "libddwaf %s loaded from %s is not supported, ddtrace requires %d.x"
         % (asm_config._ddwaf_version, asm_config._asm_libddwaf, _libddwaf_platform.ABI_MAJOR)
     )
-
-
-ddwaf_set_log_cb: Callable[[Any, int], bool] = ctypes.CFUNCTYPE(ctypes.c_bool, ddwaf_log_cb, ctypes.c_int)(
-    ("ddwaf_set_log_cb", ddwaf),
-    (
-        (1, "cb"),
-        (1, "min_level"),
-    ),
-)

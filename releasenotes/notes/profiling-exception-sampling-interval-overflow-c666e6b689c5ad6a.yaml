@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where setting ``DD_PROFILING_EXCEPTION_SAMPLING_INTERVAL`` to a very
+    large value (close to 2147483647) could cause the exception profiler to sample every exception
+    instead of very few.

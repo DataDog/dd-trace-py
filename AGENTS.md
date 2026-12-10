@@ -115,7 +115,7 @@ current signatures and defaults.
 | Task | Skill or reference |
 |------|--------------------|
 | Test selection, execution, environment rebuilds | `run-tests`; `docs/contributing-testing.rst` |
-| Formatting, typing, quality checks | `lint`; `scripts/lint --help` |
+| Formatting, typing, quality checks; authoring or proposing lint/static-analysis rules | `lint`; `scripts/lint --help`; `.agents/skills/lint/references/authoring-rules.md` |
 | PR release-note decision | `releasenote`; `docs/releasenotes.rst` |
 | New or renamed configuration | `add-new-configuration` |
 | Contrib integration changes | `apm-integrations`; `.cursor/rules/isolated-responsibility.mdc` |
@@ -161,7 +161,8 @@ questions out of public text. Linking the PR's own Jira ticket is fine.
 
 Before mirroring a fork PR into credentialed CI, review its exact head SHA and be willing to merge
 it pending final checks. Follow **Merging Pull Requests from Forks** in `docs/contributing.rst`
-for the shadow PR, SHA verification, and cleanup. Never mirror partially reviewed code just to run CI.
+and use `scripts/mirror-fork-pr` to verify the SHA and open the replacement PR.
+Never mirror partially reviewed code just to run CI.
 
 ## CI scripts
 

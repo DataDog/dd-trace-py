@@ -116,6 +116,52 @@ def test_start_installs_once_and_stop_removes(tracker: ModuleType) -> None:
     assert _pause_callbacks() == [callback]
 
 
+def test_stop_leaves_other_gc_callbacks(tracker: ModuleType) -> None:
+    # remove_all matches by identity under one list critical section, so neighbors stay.
+    def app_callback(phase: str, info: dict[str, Any]) -> None:
+        return None
+
+    gc.callbacks.append(app_callback)
+    try:
+        tracker.start(None)
+        pause_callback: Callable[..., Any] = _pause_callback()
+        assert gc.callbacks.count(app_callback) == 1
+        assert pause_callback in gc.callbacks
+
+        tracker.stop()
+        assert _pause_callbacks() == []
+        assert app_callback in gc.callbacks
+        assert pause_callback not in gc.callbacks
+    finally:
+        while app_callback in gc.callbacks:
+            gc.callbacks.remove(app_callback)
+
+
+def test_concurrent_start_installs_the_callback_once(tracker: ModuleType) -> None:
+    # Free-threaded 3.13 can race two start() calls through append_once(); the install lock
+    # keeps a single callback even when many threads start at once.
+    barrier: threading.Barrier = threading.Barrier(8)
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            barrier.wait(timeout=5)
+            tracker.start(None)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads: list[threading.Thread] = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+
+    assert errors == []
+    assert _pause_callbacks() == [_pause_callback()]
+    assert tracker._state()["installed"] == 1
+
+
 def test_drain_counts_collections_per_generation(tracker: ModuleType) -> None:
     tracker.start(None)
     for generation in (0, 0, 0, 1, 2):

@@ -11,6 +11,8 @@ import tempfile
 import time
 import typing as t
 
+from ddtrace.internal.logger import logger_name
+
 
 try:
     import fcntl
@@ -24,7 +26,7 @@ from ddtrace.testing.internal.telemetry import TelemetryAPI
 from ddtrace.testing.internal.tracer_api import StopWatch
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 def _contains_in_order(text: str, *parts: str) -> bool:

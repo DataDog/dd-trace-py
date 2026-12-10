@@ -125,6 +125,7 @@ components:
     - ddtrace/internal/settings/symbol_db.py
   telemetry:
     - ddtrace/internal/telemetry/*
+    - ddtrace/_error_attribution.py
   tracing:
     - ddtrace/internal/logger/setup.py
     - ddtrace/_monkey.py
@@ -136,14 +137,15 @@ components:
     - ddtrace/internal/settings/http.py
     - ddtrace/internal/settings/integration.py
     - ddtrace/internal/_encoding.py*
+    - ddtrace/internal/native/_msgpack.py*
     - ddtrace/internal/_tagset.py*
     - ddtrace/internal/_utils.*
     - ddtrace/internal/constants.py
     - ddtrace/internal/container.py
     - ddtrace/internal/encoding.py
     - ddtrace/internal/flare/*
-    - ddtrace/internal/pack.h
-    - ddtrace/internal/pack_template.h
+    - ddtrace/internal/native/pack.h
+    - ddtrace/internal/native/pack_template.h
     - ddtrace/internal/peer_service/*
     - ddtrace/internal/settings/peer_service.py
     - ddtrace/internal/runtime/*
@@ -152,7 +154,7 @@ components:
     - ddtrace/internal/sma.py
     - ddtrace/internal/span_processor.py
     - ddtrace/internal/tracemethods.py
-    - ddtrace/internal/sysdep.h
+    - ddtrace/internal/native/sysdep.h
     - ddtrace/internal/writer/*
   vendor:
     - ddtrace/vendor/*
@@ -323,6 +325,7 @@ suites:
       - ddtrace/internal/*
       - .gitlab/retry-policies*.yml
       - scripts/check_no_new_aidev_anchors.py
+      - scripts/check_regex_linearity.py
       - scripts/ddtest_jobs.py
       - scripts/gen_gitlab_config.py
       - scripts/run-tests

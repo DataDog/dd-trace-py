@@ -15,7 +15,7 @@ if(NOT Python3_INCLUDE_DIRS)
     message(FATAL_ERROR "Python3_INCLUDE_DIRS not found")
 endif()
 
-add_library(${EXTENSION_NAME} SHARED _gc_pause.cpp)
+add_library(${EXTENSION_NAME} SHARED _gc_pause.cpp gc_callbacks.cpp)
 add_ddup_config(${EXTENSION_NAME})
 
 # setup.py expects the exact file name, and only PyInit__gc_pause needs to be exported.
@@ -26,8 +26,8 @@ set_target_properties(
                CXX_VISIBILITY_PRESET hidden
                VISIBILITY_INLINES_HIDDEN ON)
 
-# include/ holds only gc_callbacks.hpp, so that other extensions can add that directory alone. The profiling root
-# provides dd_wrapper/include/clock.hpp, which is header-only: nothing links dd_wrapper.
+# include/ holds gc_callbacks.hpp for other extensions; remove_all lives in gc_callbacks.cpp (Py_BUILD_CORE / FT
+# atomics). The profiling root provides dd_wrapper/include/clock.hpp, which is header-only: nothing links dd_wrapper.
 target_include_directories(${EXTENSION_NAME} PRIVATE . include ..)
 target_include_directories(${EXTENSION_NAME} SYSTEM PRIVATE ${Python3_INCLUDE_DIRS})
 

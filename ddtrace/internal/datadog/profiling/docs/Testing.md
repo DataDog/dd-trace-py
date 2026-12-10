@@ -171,7 +171,7 @@ scripts/run-benchmarks --scenario <scenario> --artifacts ./benchmark-artifacts/
 ```
 
 The `run-benchmarks` skill (`.agents/skills/run-benchmarks/`) explains baselines and analysis.
-Only two microbenchmarks target profiler code: `exception_profiler_monitoring` (the exception collector) and `code_provenance`.
+Three microbenchmarks target profiler code: `exception_profiler_monitoring` (the exception collector), `code_provenance`, and `gc_pause_callback` (native GC pause tracker off / aggregate / events).
 Four other scenarios have one config with the profiler enabled: `django_simple` (`profiler`), `flask_simple` (`profiler`), `recursive_computation` (`deep-profiled`), and `startup` (`ddtrace_run_profiling`).
 No microbenchmark isolates the stack sampler, the memory collector, or the lock collector.
 Datadog maintainers also run internal benchmark suites.

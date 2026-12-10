@@ -50,7 +50,7 @@ class PsycopgCore(TracerTestCase):
         for encoding, codec in (("UTF8", "utf-8"), ("WIN1252", "cp1252")):
             with closing(self._get_conn()) as connection:
                 connection.set_client_encoding(encoding)
-                shared_tests._test_byte_query_event(connection.cursor(), codec, "postgres")
+                shared_tests._test_byte_query_event(connection.cursor(), codec, "postgresql")
 
     def test_patch_unpatch(self):
         # Test patch idempotence
