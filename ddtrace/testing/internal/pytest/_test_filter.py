@@ -64,12 +64,18 @@ def _relative(root: str, path: str) -> str:
 
 
 def _absolute(root: str, path: str) -> str:
-    return os.path.normpath(os.path.join(root, path))
+    # normcase: on Windows, drive letters and paths match whatever their case.
+    return os.path.normcase(os.path.normpath(os.path.join(root, path)))
 
 
 def _within(path: str, argument: str) -> bool:
     """Whether path is argument or lies under it; both absolute and normalized."""
     return path == argument or path.startswith(argument.rstrip(os.sep) + os.sep)
+
+
+def _is_absolute(path: str) -> bool:
+    # On Windows, a path such as \plans\filter.json has a root but no drive, so it depends on the current drive.
+    return os.path.isabs(path) and (os.name != "nt" or bool(os.path.splitdrive(path)[0]))
 
 
 def _is_string_list(value: t.Any) -> bool:
@@ -80,6 +86,9 @@ def _parse(data: t.Any) -> tuple[str, dict[str, tuple[bool, list[str]]]]:
     """The filter's directory and its rules by file, or ValueError for a file of another shape."""
     if not isinstance(data, dict) or not isinstance(data.get("dir"), str) or not isinstance(data.get("files"), dict):
         raise ValueError('expected an object with a "dir" string and a "files" object')
+    # A relative directory would match whichever directory each pytest process starts in.
+    if not _is_absolute(data["dir"]):
+        raise ValueError(f'"dir" must be an absolute path, not {data["dir"]!r}')
     rules = {}
     for file, rule in data["files"].items():
         if not isinstance(rule, dict) or len(rule) != 1 or not ({"keep", "drop"} & rule.keys()):
@@ -110,7 +119,7 @@ class TestFilter:
         if path is None:
             return None
         # A relative path would resolve elsewhere in a pytest session that a test starts in another directory.
-        if not os.path.isabs(path):
+        if not _is_absolute(path):
             raise pytest.UsageError(f"The test filter path must be absolute, not {path!r}")
         try:
             # Binary, so that the JSON decoder detects the encoding instead of using the locale's.

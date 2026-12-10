@@ -180,6 +180,7 @@ class TestTestFilter:
             "not json",
             "{}",
             '{"dir": null, "files": {}}',
+            '{"dir": "relative", "files": {}}',
             '{"dir": ".", "files": []}',
             '{"dir": ".", "files": {"test_long.py": null}}',
             '{"dir": ".", "files": {"test_long.py": ["test_long.py::test_a"]}}',
@@ -285,3 +286,25 @@ class TestTestFilter:
 
         assert result.ret == 0
         assert _passed(result) == ["pkg/test_long.py::test_a"]
+
+    @pytest.mark.skipif(os.name != "nt", reason="drive letters exist only on Windows")
+    def test_drive_letters_match_whatever_their_case(self, pytester: Pytester) -> None:
+        pytester.makepyfile(test_long=LONG_FILE)
+        filter_path = _write_filter(pytester, {"test_long.py": {"keep": ["test_long.py::test_a"]}})
+        argument = str(pytester.path / "test_long.py")
+        argument = argument[0].swapcase() + argument[1:]
+
+        result = _run(pytester, filter_path, argument)
+
+        assert result.ret == 0
+        assert _passed(result) == ["test_long.py::test_a"]
+
+    @pytest.mark.skipif(os.name != "nt", reason="drive letters exist only on Windows")
+    def test_refuses_a_filter_path_without_a_drive(self, pytester: Pytester) -> None:
+        pytester.makepyfile(test_long=LONG_FILE)
+        filter_path = _write_filter(pytester, {"test_long.py": {"keep": ["test_long.py::test_a"]}})
+        _drive, driveless = os.path.splitdrive(str(filter_path))
+
+        result = _run(pytester, Path(driveless), "test_long.py")
+
+        assert result.ret == pytest.ExitCode.USAGE_ERROR
