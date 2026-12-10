@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from collections.abc import MutableMapping
 from dataclasses import dataclass
 from http import HTTPStatus
+from http.client import HTTPException
 import ssl
 from typing import Any
 from urllib.error import HTTPError
@@ -85,7 +86,7 @@ class Response:
 
     @property
     def ok(self) -> bool:
-        return self.status_code < 400
+        return 200 <= self.status_code < 300
 
     @property
     def text(self) -> str:
@@ -94,10 +95,7 @@ class Response:
 
 class _RedirectHandler(HTTPRedirectHandler):
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if redirected is not None and urlsplit(req.full_url).netloc != urlsplit(newurl).netloc:
-            redirected.remove_header("Authorization")
-        return redirected
+        return None
 
 
 class HTTPTransport:
@@ -175,7 +173,7 @@ class HTTPTransport:
                 )
         except (TimeoutError, TimedOutError) as error:
             raise RequestTimeout(str(error)) from error
-        except (URLError, OSError, HttpClientError) as error:
+        except (URLError, OSError, HttpClientError, HTTPException) as error:
             raise TransportError(str(error)) from error
 
     def close(self) -> None:

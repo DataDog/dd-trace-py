@@ -693,3 +693,12 @@ def test_otel_logs_does_not_generate_client_http_spans():
             for method, url, _ in (get_otlp_http_request(call) for call in mock_request.call_args_list)
         )
         assert log_request_found, f"Expected HTTP log export request but found none: {mock_request.call_args_list}"
+
+
+@pytest.mark.skipif(EXPORTER_VERSION == (0, 0, 0), reason="Requires OTLP exporters")
+def test_otel_exporter_sdk_api_versions_match():
+    assert (
+        package_version("opentelemetry-exporter-otlp-proto-common")
+        == package_version("opentelemetry-sdk")
+        == package_version("opentelemetry-api")
+    )

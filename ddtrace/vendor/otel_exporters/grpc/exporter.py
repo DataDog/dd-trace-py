@@ -23,7 +23,6 @@ logic to handle transient collector outages.
 from __future__ import annotations
 
 import random
-from ddtrace.internal._unpatched import _threading as threading
 from abc import ABC, abstractmethod
 from collections.abc import Sequence  # noqa: F401
 from logging import getLogger
@@ -67,8 +66,6 @@ from grpclib.exceptions import GRPCError
 from grpclib.exceptions import StreamTerminatedError
 
 from ddtrace.internal import forksafe
-from ddtrace.internal.threads import Lock
-from ddtrace.internal.threads import Thread
 
 from opentelemetry.exporter.otlp.proto.common._internal import (
     _get_resource_data,
@@ -135,7 +132,7 @@ def ssl_channel_credentials(
 
 def _ssl_context(credentials: ChannelCredentials) -> ssl.SSLContext:
     certificate: bytes | str | None = credentials.root_certificates
-    if certificate and isinstance(certificate, bytes) and certificate.startswith(b"-----BEGIN"):
+    if certificate and isinstance(certificate, bytes) and b"-----BEGIN CERTIFICATE-----" in certificate:
         certificate = certificate.decode("ascii")
     context = ssl.create_default_context(cadata=certificate)
     context.set_alpn_protocols(["h2"])
@@ -180,113 +177,52 @@ class _GRPCClient:
         service = next(iter(response_type.DESCRIPTOR.file.services_by_name.values()))
         self._route = f"/{service.full_name}/Export"
         self._closed = False
-        self._reset()
-        forksafe.register(self._reset)
-
-    def _reset(self) -> None:
-        self._lock = Lock()
-        self._loop = asyncio.new_event_loop()
-        self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
-        self._channel = _run_sync(self._loop, self._create_channel())
-
-    async def _create_channel(self) -> _Channel:
-        return _Channel(self._host, self._port, ssl=self._ssl, loop=self._loop)
+        self._lock = forksafe.Lock()
 
     def export(self, request: Any, timeout: float | None = None, metadata: Any = None) -> Any:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            message = (
+                "Synchronous gRPC export cannot run inside an active asyncio loop; "
+                "use the SDK's BatchLogRecordProcessor or PeriodicExportingMetricReader."
+            )
+            logger.warning(message)
+            raise GRPCError(StatusCode.FAILED_PRECONDITION, message)
         with self._lock:
-            if self._is_closed():
+            if self._closed:
                 raise GRPCError(StatusCode.CANCELLED, "Channel is closed")
-            method = UnaryUnaryMethod(self._channel, self._route, type(request), self._response_type)
-            coroutine = method(request, timeout=timeout, metadata=metadata)
+            loop = asyncio.new_event_loop()
+            loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
             try:
-                return _run_sync(self._loop, coroutine)
+                return loop.run_until_complete(self._export(request, timeout, metadata))
             except asyncio.TimeoutError as error:
                 raise GRPCError(StatusCode.DEADLINE_EXCEEDED, str(error)) from error
             except (OSError, StreamTerminatedError) as error:
                 raise GRPCError(StatusCode.UNAVAILABLE, str(error)) from error
             finally:
-                if self._is_closed():
-                    self._close_transport()
+                loop.close()
 
-    def _is_closed(self) -> bool:
-        return self._closed
+    async def _export(self, request: Any, timeout: float | None, metadata: Any) -> Any:
+        channel = _Channel(self._host, self._port, ssl=self._ssl)
+        try:
+            method = UnaryUnaryMethod(channel, self._route, type(request), self._response_type)
+            return await method(request, timeout=timeout, metadata=metadata)
+        finally:
+            channel.close()
+            await asyncio.sleep(0)
 
     def close(self, timeout: float = 30.0) -> None:
-        if self._is_closed():
-            return
         self._closed = True
-        forksafe.unregister(self._reset)
         if self._lock.acquire(timeout=max(0, timeout)):
-            try:
-                self._close_transport()
-            finally:
-                self._lock.release()
-
-    def _close_transport(self) -> None:
-        if not self._loop.is_closed():
-            self._channel.close()
-            _run_sync(self._loop, asyncio.sleep(0))
-            self._loop.close()
+            self._lock.release()
 
 
-async def _getaddrinfo(
-    host: str,
-    port: int,
-    **kwargs: int,
-) -> list[tuple[Any, ...]]:
-    loop = asyncio.get_running_loop()
-    future: asyncio.Future[list[tuple[Any, ...]]] = loop.create_future()
-
-    def resolve() -> None:
-        result: list[tuple[Any, ...]] | None = None
-        error: Exception | None = None
-        try:
-            result = cast(list[tuple[Any, ...]], socket.getaddrinfo(host, port, **kwargs))
-        except Exception as exception:
-            error = exception
-        try:
-            loop.call_soon_threadsafe(_complete_resolution, future, result, error)
-        except RuntimeError:
-            pass
-
-    threading.Thread(target=resolve, name="ddtrace-otel-dns", daemon=True).start()
-    return await future
-
-
-def _complete_resolution(
-    future: asyncio.Future[list[tuple[Any, ...]]],
-    result: list[tuple[Any, ...]] | None,
-    error: Exception | None,
-) -> None:
-    if future.done():
-        return
-    if error is not None:
-        future.set_exception(error)
-    else:
-        future.set_result(cast(list[tuple[Any, ...]], result))
-
-
-def _run_sync(loop: asyncio.AbstractEventLoop, coroutine: Any) -> Any:
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return loop.run_until_complete(coroutine)
-    result: list[Any] = []
-    errors: list[BaseException] = []
-
-    def run() -> None:
-        try:
-            result.append(loop.run_until_complete(coroutine))
-        except BaseException as error:
-            errors.append(error)
-
-    thread = Thread(target=run, name="ddtrace-otlp-grpclib")
-    thread.start()
-    thread.join()
-    if errors:
-        raise errors[0]
-    return result[0]
-
+async def _getaddrinfo(host: str, port: int, **kwargs: int) -> list[tuple[Any, ...]]:
+    # Match synchronous exporters: OS DNS resolution stays on the calling thread.
+    return cast(list[tuple[Any, ...]], socket.getaddrinfo(host, port, **kwargs))
 
 
 _RETRYABLE_ERROR_CODES = frozenset(
@@ -538,7 +474,7 @@ class OTLPExporterMixin(
         self._channel = None
         self._client = None
 
-        self._shutdown_in_progress = threading.Event()
+        self._shutdown_in_progress = forksafe.Event()
         self._shutdown = False
 
         if not self._insecure:
@@ -604,25 +540,6 @@ class OTLPExporterMixin(
                         retry_info.retry_delay.seconds
                         + retry_info.retry_delay.nanos / 1.0e9
                     )
-
-                # For UNAVAILABLE errors, reinitialize the channel to force reconnection
-                if error.status == StatusCode.UNAVAILABLE and retry_num == 0:  # type: ignore
-                    logger.debug(
-                        "Reinitializing gRPC channel for %s exporter due to UNAVAILABLE error",
-                        self._exporting,
-                    )
-                    try:
-                        if self._channel:
-                            self._channel.close()
-                    except Exception as e:
-                        logger.debug(
-                            "Error closing channel for %s exporter to %s: %s",
-                            self._exporting,
-                            self._endpoint,
-                            str(e),
-                        )
-                    # Enable channel reconnection for subsequent calls
-                    self._initialize_client()
 
                 if (
                     error.status not in _RETRYABLE_ERROR_CODES  # type: ignore [reportAttributeAccessIssue]

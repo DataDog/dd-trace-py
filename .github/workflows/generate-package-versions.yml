@@ -4,10 +4,13 @@ name: Update test locks
 #   1. Every night, lock all outdated packages (except those with their own open bump PR) into one batch PR,
 #      branch `upgrade-latest-all-versions`.
 #   2. GitLab CI runs on the batch PR and mirrors each job to a `dd-gitlab/*` commit status.
-#   3. When the last suite job finishes, the status event starts this workflow in "drop" mode. It reverts the locks of
-#      packages whose suites failed, updates the batch PR, and dispatches update-package-version.yml for each of
-#      them, so every failing package gets its own PR. If nothing is left in the batch PR, it is closed.
+#   3. Every 15 minutes, the workflow runs in "drop" mode. While a suite job is still running, it does nothing. When every
+#      suite job finished, it reverts the locks of packages whose suites failed, updates the batch PR, and dispatches
+#      update-package-version.yml for each of them, so every failing package gets its own PR. If nothing is left in
+#      the batch PR, it is closed.
 #   `workflow_dispatch` runs the nightly lock step, or the drop step with `drop_failed`.
+#   DEV: Do not use the `status` trigger. It starts a run for every commit status in the repository (hundreds of
+#        thousands each day), even when the job condition skips it.
 on:
   workflow_dispatch:
     inputs:
@@ -16,29 +19,17 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: "0 0 * * *" # daily at midnight
-  status: # fires for every commit status in the repository; the conditions below keep only the batch PR's
+    - cron: "0 0 * * *" # daily at midnight: lock
+    - cron: "*/15 * * * *" # every 15 minutes: drop failed packages
 
 concurrency:
-  # Runs never overlap. Statuses that are not a finished GitLab check of the batch PR get a group of their own, so
-  # that they cannot replace the queued run of one that is. (Keep this condition equal to the job condition below.)
-  group: >-
-    ${{ (github.event_name != 'status' || (
-          startsWith(github.event.context, 'dd-gitlab/') &&
-          github.event.state != 'pending' &&
-          contains(github.event.branches.*.name, 'upgrade-latest-all-versions')))
-        && 'generate-package-versions' || format('generate-package-versions-{0}', github.run_id) }}
+  group: generate-package-versions
   cancel-in-progress: false
 
 jobs:
   update-test-locks:
     name: Lock outdated packages or drop failed ones
-    if: >-
-      (github.event_name != 'schedule' || github.event.repository.fork == false) &&
-      (github.event_name != 'status' || (
-        startsWith(github.event.context, 'dd-gitlab/') &&
-        github.event.state != 'pending' &&
-        contains(github.event.branches.*.name, 'upgrade-latest-all-versions')))
+    if: github.event_name != 'schedule' || github.event.repository.fork == false
     runs-on: ubuntu-22.04
     outputs:
       changed: ${{ steps.patch.outputs.changed }}
@@ -53,7 +44,7 @@ jobs:
     steps:
       - name: Decide mode
         id: mode
-        run: echo "mode=${{ (github.event_name == 'status' || inputs.drop_failed) && 'drop' || 'lock' }}" >> "$GITHUB_OUTPUT"
+        run: echo "mode=${{ (github.event.schedule == '*/15 * * * *' || inputs.drop_failed) && 'drop' || 'lock' }}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -106,8 +97,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_SHA: ${{ github.event.sha }}
         run: scripts/update_package_locks.sh ${{ steps.mode.outputs.mode }}
 
       - name: Run integration registry update

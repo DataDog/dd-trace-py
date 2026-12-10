@@ -86,11 +86,17 @@ Notes:
   - Only HTTP/gRPC metrics and logs exporters are vendored; SDK and proto-common
     encoders remain external dependencies.
   - HTTP uses ddtrace's HTTPClient with stdlib SSL for custom certificates. gRPC
-    uses grpclib with synchronous, fork-safe lifecycle handling.
+    uses a scoped grpclib channel and event loop per batch for fork-safe cleanup.
+  - Custom-certificate HTTP requests reject redirects. gRPC uses calling-thread
+    DNS resolution, subject to OS resolver timeouts, and creates no helper workers.
+  - Direct synchronous gRPC export inside an active asyncio loop returns failure;
+    use the SDK's batch log processor or periodic metric reader in async apps.
   - Transport changes live in HTTP _common and grpc/exporter.py. Upstream owns
     encoding, batching, compression, and retry policy; keep upgrades close to it.
   - Exporter selection and Datadog telemetry stay outside the vendored package.
     Do not introduce mandatory requests or grpcio dependencies.
+  - Preserve upstream credential-provider contracts through the optional installed
+    upstream exporters; their Session/ChannelCredentials objects are transport-specific.
   - When upgrading, copy both protocols from the same release and retain the
     license, version modules, and upstream formatting. Review Python support,
     SDK/proto-common requirements, and optional transport fallbacks together.

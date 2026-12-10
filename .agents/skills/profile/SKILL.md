@@ -1,15 +1,11 @@
 ---
 name: profile
 description: >
-  Profile dd-trace-py code with Austin (>= 4.1) to find where time or memory
-  goes and spot optimization opportunities. A workload script that exercises
-  the code is run under Austin in the testrunner container, and the profile is
-  analyzed on the host with the Austin VS Code MCP tools, the austin-query CLI,
-  or a Python script over the austin.query API. Use when the user asks to
-  profile, or offer it when a change warrants a thorough performance analysis:
-  hot paths (span creation and finishing, context propagation, integration
-  wrappers, encoders, writers), startup/bootstrap, periodic threads, locks,
-  memory growth, or when a benchmark regression needs explaining.
+  Profile dd-trace-py code with Austin to find where time or memory goes,
+  and produce shareable HTML reports and before/after diffs. Use when the user
+  asks to profile or a benchmark regression needs explaining; offer it for
+  changes to hot paths (spans, context propagation, integration wrappers,
+  encoders, writers), startup, periodic threads, locks or memory growth.
 allowed-tools:
   - Bash
   - Read
@@ -184,18 +180,22 @@ The MCP tools cannot filter by phase or thread, so use them to present
 findings and do the narrowing with the query API. If the tools are missing,
 the user can enable them with **Austin: Generate .mcp.json** in VS Code.
 
-**austin.query** from `austin-python>=2.5`. Always install it in a throwaway
-venv, never a global Python:
+**austin.query** from `austin-python>=2.8`, which also provides the
+`mojo2html` report used below. It needs Python 3.11 or newer, so check
+`python3 --version` and name a newer interpreter if needed. Always install it
+in a throwaway venv, never a global Python. `python -m venv` keeps the
+interpreter of an existing venv, so recreate the venv if it was made with an
+older Python:
 
 ```bash
-python3 -m venv /tmp/austin-query-venv
-/tmp/austin-query-venv/bin/pip install -q 'austin-python>=2.5'
+python3.13 -m venv /tmp/austin-python-venv   # any Python >= 3.11
+/tmp/austin-python-venv/bin/pip install -q 'austin-python>=2.8'
 ```
 
 The `austin-query` CLI is fine for a quick single question:
 
 ```bash
-Q="/tmp/austin-query-venv/bin/austin-query profile-artifacts/<name>.mojo"
+Q="/tmp/austin-python-venv/bin/austin-query profile-artifacts/<name>.mojo"
 $Q summary
 $Q top -n 20 --thread MainThread --no-idle --contains 'workload.py:workload'
 $Q callers Span.set_tag
@@ -206,7 +206,7 @@ For an investigation, prefer a script over the Python API: the profile loads
 once, filtered views can be reused and composed, `where=` takes any predicate
 over samples, results are typed objects you can aggregate (e.g. by ddtrace
 subpackage), and the output can be joined with other data such as
-`git diff --name-only`. Run it with `/tmp/austin-query-venv/bin/python -I`.
+`git diff --name-only`. Run it with `/tmp/austin-python-venv/bin/python -I`.
 
 ```python
 from austin.query import ProfileQuery
@@ -248,9 +248,36 @@ the prefix. This drops MOJO-only details such as column positions, so keep the
 `.mojo` for analysis:
 
 ```bash
-/tmp/austin-query-venv/bin/mojo2austin profile-artifacts/<name>.mojo /dev/stdout \
+/tmp/austin-python-venv/bin/mojo2austin profile-artifacts/<name>.mojo /dev/stdout \
   | sed "s|/home/bits/project/|$PWD/|g" > profile-artifacts/<name>.austin
 ```
+
+## Share an HTML report
+
+`mojo2html` turns a profile into one self-contained HTML file: a flame graph,
+a top view, a timeline with thread and time-range selection, the GC share
+(with `-g`), and the task trace for asyncio on Python 3.14+. It loads nothing
+from the network, so reviewers can open it from a PR or a CI artifact without
+installing Austin. Offer one when the findings go on a PR or to another team.
+
+```bash
+/tmp/austin-python-venv/bin/mojo2html profile-artifacts/<name>.mojo \
+  profile-artifacts/<name>.html -t "<what was profiled, and the knobs>"
+```
+
+- The report covers the whole process. Viewers can select threads and a time
+  range, not a frame, so say in the accompanying text which thread and phase
+  hold the workload, and quote the numbers from your filtered analysis.
+- `-p` folds stacks seen in fewer than this percentage of samples (default
+  0.01) and `-b` sets the timeline resolution (default 400). Raise `-p` or
+  lower `-b` if the file is too large to share. `-` reads the profile from
+  standard input.
+- The report contains every file path and function name in the profile.
+  Container profiles carry `/home/bits/project/...` paths; a profile taken on
+  the host carries host paths, including the home directory. Check before
+  sharing outside the team, and never profile a workload that handles secrets.
+- GitHub does not accept `.html` attachments in comments. Zip the file, or
+  publish it as a CI job artifact.
 
 ## Optional: compare before and after
 
@@ -265,8 +292,8 @@ Hotelling T^2 test from [pyrometry](https://github.com/P403n1x87/pyrometry):
 .agents/skills/profile/austin-docker --venv <hash> --name base --runs 8 -i 1ms -- python profile-artifacts/workload.py
 # apply the change (or flip a workload knob with --env)
 .agents/skills/profile/austin-docker --venv <hash> --name cand --runs 8 -i 1ms -- python profile-artifacts/workload.py
-/tmp/austin-query-venv/bin/pip install -q 'pyrometry>=0.0.3'
-/tmp/austin-query-venv/bin/python -I .agents/skills/profile/compare.py \
+/tmp/austin-python-venv/bin/pip install -q 'pyrometry>=0.0.3'
+/tmp/austin-python-venv/bin/python -I .agents/skills/profile/compare.py \
   --baseline profile-artifacts/base-*.mojo --candidate profile-artifacts/cand-*.mojo \
   --focus "workload.py:workload" --thread MainThread
 ```
@@ -281,10 +308,39 @@ changed. Collect more runs, or narrow `--focus`, before dismissing it.
 Values are absolute, so both sides must run the same script doing the same
 amount of work. Use `run-benchmarks` to put a number on the end-to-end effect.
 
+### Diff report
+
+`mojo2html --base` adds a diff view to the candidate's report: the difference
+of the two flame graphs, split into the stacks that appeared, grew, disappeared
+and shrank. Frames are matched by file and function name, so code that only
+moved still matches, and threads are merged. Both sides must use the same
+mode (the same `-c`, `-m` or `-f` flags).
+
+The diff shows *where* the profiles differ, not *whether* the difference is
+real: it has no significance test. Sum the runs of each side to average out
+sampling noise, with the same number of runs on both sides, and diff the sums:
+
+```bash
+A=/tmp/austin-python-venv/bin
+for side in base cand; do
+  for f in profile-artifacts/$side-*.mojo; do $A/mojo2austin "$f" /dev/stdout; done \
+    > profile-artifacts/$side-all.austin
+done
+$A/mojo2html profile-artifacts/cand-all.austin profile-artifacts/diff.html \
+  --base profile-artifacts/base-all.austin -t "<change>: candidate vs baseline"
+```
+
+The diff covers the whole process, so noisy phases outside the workload (the
+shutdown flush to the missing agent, for example) show up as grown or shrunk
+stacks unrelated to the change. Read the stacks under the workload frame, and
+let `compare.py` decide which differences are significant: the report is
+evidence for where a significant change sits, not a substitute for the test.
+
 ## Reporting
 
 State the environment hash, Python version, Austin options, workload and its
-knobs, and the sample count of the phase analyzed. Report costs as a share of
+knobs, and the sample count of the phase analyzed. When the results go on a PR,
+attach the HTML report, and the diff report for a comparison. Report costs as a share of
 that phase with the call path that leads to them, name the opportunities with
 an estimate of what each could save, and flag numbers that come from `-O0`
 native code.
