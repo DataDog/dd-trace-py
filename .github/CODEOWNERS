@@ -30,7 +30,7 @@ tests/integration/                  @DataDog/apm-core-python
 ddtrace/constants.py                @DataDog/apm-python
 releasenotes/                       @DataDog/apm-python
 tests/snapshots/                    @DataDog/apm-core-python @DataDog/apm-python
-tests/requirements_locks/           @DataDog/apm-python
+tests/requirements_locks/           @DataDog/apm-python-guild
 .uv/                                @DataDog/apm-python-guild
 CHANGELOG.md                        @DataDog/apm-python
 ddtrace/internal/telemetry/         @DataDog/apm-python
@@ -56,6 +56,7 @@ tests/vendor/                       @DataDog/apm-python-guild
 # Benchmark tooling defaults. Product-specific benchmark rules below take precedence.
 benchmarks/                         @DataDog/apm-core-python
 benchmarks/openfeature_flagevaluation/ @DataDog/feature-flagging-and-experimentation-sdk
+benchmarks/datastreams_hooks/       @DataDog/data-streams-monitoring
 benchmarks/openfeature_resolution/ @DataDog/feature-flagging-and-experimentation-sdk
 scripts/perf-*                      @DataDog/apm-core-python
 scripts/perf_*                      @DataDog/apm-core-python
@@ -456,9 +457,10 @@ docs/contributing-fuzzing.rst     @DataDog/chaos-engineering @DataDog/profiling-
 docker/Dockerfile.fuzz            @DataDog/chaos-engineering @DataDog/profiling-python
 
 # Supported versions
-supported_versions.json                         @DataDog/apm-python-guild @DataDog/apm-idm-python @DataDog/ml-observability
+# Version bumps touch these files, so any apm-python-guild member can approve them.
+supported_versions.json                         @DataDog/apm-python-guild @DataDog/apm-idm-python
 scripts/integration_registry/                   @DataDog/apm-idm-python
-scripts/integration_registry/registry.yaml      @DataDog/apm-idm-python @DataDog/ml-observability
+scripts/integration_registry/registry.yaml      @DataDog/apm-python-guild @DataDog/apm-idm-python
 
 # Benchmarks CI setup
 /.gitlab/benchmarks             @DataDog/apm-ecosystems-performance @DataDog/apm-core-python
@@ -476,3 +478,4 @@ scripts/integration_registry/registry.yaml      @DataDog/apm-idm-python @DataDog
 .gitlab/benchmarks/slos/debugger-python.yml              @DataDog/debugger-python
 .gitlab/benchmarks/slos/feature-flagging-and-experimentation-sdk.yml @DataDog/feature-flagging-and-experimentation-sdk
 .gitlab/benchmarks/slos/ci-app-libraries.yml             @DataDog/ci-app-libraries
+.gitlab/benchmarks/slos/data-streams-monitoring.yml      @DataDog/data-streams-monitoring

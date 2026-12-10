@@ -3,7 +3,6 @@ import asyncio
 import mock
 import pytest
 
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.dbapi_async import FetchTracedAsyncCursor
 from ddtrace.contrib.dbapi_async import TracedAsyncConnection
 from ddtrace.contrib.dbapi_async import TracedAsyncCursor
@@ -12,6 +11,7 @@ from ddtrace.ext import db
 from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.propagation._database_monitoring import _DBM_Propagator

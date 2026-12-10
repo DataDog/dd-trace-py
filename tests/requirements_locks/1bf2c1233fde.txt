@@ -41,7 +41,7 @@ jsonpointer==3.12
 langchain-anthropic==1.7.13
 langchain-aws==1.10.0
 langchain-cohere==0.6.0
-langchain-core==1.8.5
+langchain-core==1.9.1
 langchain-google-genai==4.5.3
 langchain-openai==1.8.5
 langchain-protocol==0.0.22

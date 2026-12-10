@@ -6,7 +6,7 @@
 #   lock  Lock every outdated package, except packages that already have their own open bump PR.
 #   drop  Revert the locks of packages whose CI suites failed on the batch PR (see drop_failed_bumps.py).
 #
-# Environment: GH_TOKEN, GH_REPO, and for "drop" also EVENT_NAME and EVENT_SHA (the triggering workflow event).
+# Environment: GH_TOKEN, GH_REPO.
 # Writes to $GITHUB_OUTPUT:
 #   run=true   lock files changed, so the registry files need regenerating and the batch PR needs updating
 #   dropped=   (drop only) space-separated integration names removed from the batch PR
@@ -35,8 +35,6 @@ drop_failed_bumps() {
     pr=$(gh pr view "$BATCH_BRANCH" --json number,state,headRefOid,statusCheckRollup) || return 0
     [[ "$(jq -r .state <<<"$pr")" == "OPEN" ]] || return 0
     head=$(jq -r .headRefOid <<<"$pr")
-    # A status event of a superseded push must not drop packages from the newer head.
-    [[ "$EVENT_NAME" != "status" || "$head" == "$EVENT_SHA" ]] || return 0
 
     # One "STATE<TAB>name" line per GitLab check; drop_failed_bumps.py decides which ones matter.
     local checks
@@ -62,7 +60,7 @@ drop_failed_bumps() {
             fi
         done
 
-    # Exit status 75 means a suite job is still running: wait for the next status event.
+    # Exit status 75 means a suite job is still running: wait for the next scheduled run.
     local rc=0 dropped
     dropped=$(scripts/drop_failed_bumps.py --base HEAD <<<"$checks") || rc=$?
     [[ "$rc" -ne 75 ]] || return 0
