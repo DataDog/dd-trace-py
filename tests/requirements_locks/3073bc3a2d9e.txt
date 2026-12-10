@@ -1,5 +1,5 @@
 annotated-types==0.8.0
-anthropic==2.17.0
+anthropic==2.18.0
 anyio==4.16.0
 attrs==26.1.0
 backports-asyncio-runner==1.2.0
@@ -10,11 +10,11 @@ h11==0.16.0
 httpcore2==2.14.0
 httpx2==2.14.0
 hypothesis==6.45.0
-idna==3.20
+idna==3.21
 iniconfig==2.3.1
 jiter==0.18.0
 mock==5.2.0
-opentelemetry-api==1.45.3
+opentelemetry-api==1.46.1
 packaging==26.4
 pluggy==1.7.0
 pydantic==2.14.4
