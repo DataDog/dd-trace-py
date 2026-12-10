@@ -76,7 +76,7 @@ def test_collect_truncate() -> None:
     from ddtrace.internal.datadog.profiling.stack import _stack
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_stack import func1
+    from tests.profiling.collector.stack.test_stack import func1
 
     pprof_prefix = os.environ["DD_PROFILING_OUTPUT_PPROF"]
     output_filename = pprof_prefix + "." + str(os.getpid())
@@ -210,7 +210,7 @@ def test_set_max_frames_after_fork_restart() -> None:
     from ddtrace.internal.datadog.profiling import stack
     from ddtrace.internal.datadog.profiling.stack import _stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_stack import func1
+    from tests.profiling.collector.stack.test_stack import func1
 
     pprof_prefix = "/tmp/test_set_max_frames_after_fork_restart"
     ddup.config(env="test", service="test", version="0.0.0", max_nframes=64, output_filename=pprof_prefix)
@@ -1121,8 +1121,8 @@ def test_collect_gevent_thread_task() -> None:
     from ddtrace.internal.datadog.profiling.stack import _stack
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_stack import _fib
-    from tests.profiling.collector.test_stack import _main_thread_has_native_id
+    from tests.profiling.collector.stack.test_stack import _fib
+    from tests.profiling.collector.stack.test_stack import _main_thread_has_native_id
 
     test_name = "test_collect_gevent_thread_task"
     pprof_prefix = "/tmp/" + test_name
@@ -1212,8 +1212,8 @@ def test_gevent_greenlets_emit_task_labels() -> None:
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_stack import _fib
-    from tests.profiling.collector.test_stack import _main_thread_has_native_id
+    from tests.profiling.collector.stack.test_stack import _fib
+    from tests.profiling.collector.stack.test_stack import _main_thread_has_native_id
 
     test_name = "test_gevent_greenlets_emit_task_labels"
     pprof_prefix = "/tmp/" + test_name
@@ -1315,7 +1315,7 @@ def test_collect_gevent_task_started_before_profiler() -> None:
     # Import profiler modules after gevent patching and greenlet creation
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_stack import _main_thread_has_native_id
+    from tests.profiling.collector.stack.test_stack import _main_thread_has_native_id
 
     p = profiler.Profiler()
     p.start()
@@ -1465,7 +1465,7 @@ def test_repr() -> None:
     )
 
 
-# Tests from tests/profiling/collector/test_stack.py
+# Tests from tests/profiling/collector/stack/test_stack.py
 # Function to use for stress-test of polling
 MAX_FN_NUM = 30
 FN_TEMPLATE = """def _f{num}():

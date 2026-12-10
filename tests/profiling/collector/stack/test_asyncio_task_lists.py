@@ -16,8 +16,8 @@ pytestmark = pytest.mark.skipif(sys.version_info < (3, 14), reason="Native async
 def test_asyncio_task_lists_found_when_neither_module_was_imported() -> None:
     import sys
 
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
 
     assert "asyncio" not in sys.modules and "_asyncio" not in sys.modules
     messages = capture_asyncio_log()
@@ -45,8 +45,8 @@ def test_asyncio_task_lists_found_when_asyncio_c_was_imported_first() -> None:
     import _asyncio  # noqa: F401, I001
     import sys
 
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
 
     assert "_asyncio" in sys.modules and "asyncio" in sys.modules
     messages = capture_asyncio_log()
@@ -69,10 +69,10 @@ def test_asyncio_task_lists_found_when_asyncio_c_is_imported_after_the_hooks() -
     # runs too early and the _asyncio hook must initialize again once _asyncio has finished.
     import sys
 
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
-    from tests.profiling.collector.asyncio_task_lists_utils import purge_asyncio
-    from tests.profiling.collector.asyncio_task_lists_utils import record_init_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import purge_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import record_init_asyncio
 
     # Keep the offsets unpublished until _asyncio is imported below.
     sys.modules["_asyncio"] = None  # type: ignore[assignment]
@@ -111,8 +111,8 @@ def test_asyncio_task_lists_missing_when_asyncio_c_is_blocked() -> None:
     import threading
     import time
 
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
 
     sys.modules["_asyncio"] = None  # type: ignore[assignment]
     messages = capture_asyncio_log()
@@ -154,8 +154,8 @@ def test_asyncio_task_lists_missing_when_asyncio_c_cannot_be_imported() -> None:
     # Unlike a None entry in sys.modules, a failing import never calls the _asyncio hook.
     import sys
 
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
 
     class BlockAsyncioC:
         def find_spec(self, name: str, path: object = None, target: object = None) -> None:
@@ -186,8 +186,8 @@ def test_asyncio_task_lists_missing_when_asyncio_c_cannot_be_imported() -> None:
 def test_asyncio_c_hook_does_not_initialize_when_stack_is_disabled() -> None:
     import sys
 
-    from tests.profiling.collector.asyncio_task_lists_utils import purge_asyncio
-    from tests.profiling.collector.asyncio_task_lists_utils import record_init_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import purge_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import record_init_asyncio
 
     sys.modules["_asyncio"] = None  # type: ignore[assignment]
     calls = record_init_asyncio()
@@ -343,10 +343,10 @@ def test_asyncio_task_lists_failure_with_a_module_is_logged() -> None:
     import sys
     from types import ModuleType
 
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
-    from tests.profiling.collector.asyncio_task_lists_utils import purge_asyncio
-    from tests.profiling.collector.asyncio_task_lists_utils import record_init_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import purge_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import record_init_asyncio
 
     sys.modules["_asyncio"] = None  # type: ignore[assignment]
     messages = capture_asyncio_log()
@@ -387,9 +387,9 @@ def test_asyncio_task_lists_found_when_profiler_starts_inside_asyncio_c_hook() -
     import sys
 
     from ddtrace.internal.module import ModuleWatchdog
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
-    from tests.profiling.collector.asyncio_task_lists_utils import purge_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import purge_asyncio
 
     assert "ddtrace.profiling" not in sys.modules
     messages = capture_asyncio_log()
@@ -427,9 +427,9 @@ def test_asyncio_task_lists_found_when_profiling_is_imported_inside_asyncio_c_ho
     import sys
 
     from ddtrace.internal.module import ModuleWatchdog
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
-    from tests.profiling.collector.asyncio_task_lists_utils import purge_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import purge_asyncio
 
     assert "ddtrace.profiling" not in sys.modules
     messages = capture_asyncio_log()
@@ -465,9 +465,9 @@ def test_asyncio_task_lists_found_when_profiler_starts_inside_a_later_watchdog_a
     import sys
 
     from ddtrace.internal.module import ModuleWatchdog
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
-    from tests.profiling.collector.asyncio_task_lists_utils import purge_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import purge_asyncio
 
     assert "ddtrace.profiling" not in sys.modules
     messages = capture_asyncio_log()
@@ -511,9 +511,9 @@ def test_asyncio_task_lists_found_when_profiling_is_imported_in_another_thread_i
     import threading
 
     from ddtrace.internal.module import ModuleWatchdog
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
-    from tests.profiling.collector.asyncio_task_lists_utils import purge_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import purge_asyncio
 
     assert "ddtrace.profiling" not in sys.modules
     messages = capture_asyncio_log()
@@ -564,8 +564,8 @@ def test_asyncio_task_lists_found_when_profiler_starts_while_another_thread_exec
     import threading
     import weakref
 
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
 
     assert "asyncio" not in sys.modules and "_asyncio" not in sys.modules and "ddtrace" not in sys.modules
     messages = capture_asyncio_log()
@@ -633,10 +633,10 @@ def test_asyncio_task_lists_failure_when_profiler_starts_inside_asyncio_c_hook_i
     import sys
 
     from ddtrace.internal.module import ModuleWatchdog
-    from tests.profiling.collector.asyncio_task_lists_utils import capture_asyncio_log
-    from tests.profiling.collector.asyncio_task_lists_utils import no_task_lists_logs
-    from tests.profiling.collector.asyncio_task_lists_utils import purge_asyncio
-    from tests.profiling.collector.asyncio_task_lists_utils import record_init_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import capture_asyncio_log
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import no_task_lists_logs
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import purge_asyncio
+    from tests.profiling.collector.stack.asyncio_task_lists_utils import record_init_asyncio
 
     assert "ddtrace.profiling" not in sys.modules
     messages = capture_asyncio_log()

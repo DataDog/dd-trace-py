@@ -13,7 +13,7 @@ def test_gc_callback_lifecycle_is_idempotent_and_preserves_user_callbacks() -> N
 
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
-    from tests.profiling.collector.gc_utils import ddtrace_gc_callbacks
+    from tests.profiling.collector.stack.gc_utils import ddtrace_gc_callbacks
 
     pprof_prefix = str(pathlib.Path(tempfile.mkdtemp()) / "test_gc_callback_lifecycle")
     ddup.config(env="test", service="test_gc_callback_lifecycle", version="1.0", output_filename=pprof_prefix)
@@ -49,7 +49,7 @@ def test_gc_callback_is_not_installed_when_disabled() -> None:
 
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
-    from tests.profiling.collector.gc_utils import ddtrace_gc_callbacks
+    from tests.profiling.collector.stack.gc_utils import ddtrace_gc_callbacks
 
     pprof_prefix = str(pathlib.Path(tempfile.mkdtemp()) / "test_gc_callback_disabled")
     ddup.config(env="test", service="test_gc_callback_disabled", version="1.0", output_filename=pprof_prefix)
@@ -70,7 +70,7 @@ def test_gc_callback_is_removed_when_native_sampler_start_fails() -> None:
 
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.internal.datadog.profiling import stack
-    from tests.profiling.collector.gc_utils import ddtrace_gc_callbacks
+    from tests.profiling.collector.stack.gc_utils import ddtrace_gc_callbacks
 
     pprof_prefix = str(pathlib.Path(tempfile.mkdtemp()) / "test_gc_callback_failed_start")
     ddup.config(env="test", service="test_gc_callback_failed_start", version="1.0", output_filename=pprof_prefix)
@@ -110,8 +110,8 @@ def test_gc_frame_precedes_triggering_frame_and_is_limited_to_collecting_thread(
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.gc_utils import gc_samples
-    from tests.profiling.collector.gc_utils import slow_cyclic_collection
+    from tests.profiling.collector.stack.gc_utils import gc_samples
+    from tests.profiling.collector.stack.gc_utils import slow_cyclic_collection
 
     # Only the worker's explicit collection should produce GC samples, including
     # while the collector starts and imports modules on the main thread.
@@ -192,8 +192,8 @@ def test_disabled_profile_has_no_gc_frame() -> None:
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.gc_utils import gc_samples
-    from tests.profiling.collector.gc_utils import slow_cyclic_collection
+    from tests.profiling.collector.stack.gc_utils import gc_samples
+    from tests.profiling.collector.stack.gc_utils import slow_cyclic_collection
 
     test_name = "test_disabled_profile_has_no_gc_frame"
     pprof_prefix = str(pathlib.Path(tempfile.mkdtemp()) / test_name)
@@ -226,8 +226,8 @@ def test_gc_frame_survives_thread_reservoir_sampling() -> None:
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.gc_utils import gc_samples
-    from tests.profiling.collector.gc_utils import slow_cyclic_collection
+    from tests.profiling.collector.stack.gc_utils import gc_samples
+    from tests.profiling.collector.stack.gc_utils import slow_cyclic_collection
 
     test_name = "test_gc_frame_survives_thread_reservoir_sampling"
     pprof_prefix = str(pathlib.Path(tempfile.mkdtemp()) / test_name)
@@ -263,8 +263,8 @@ def test_gc_frame_is_limited_to_on_cpu_asyncio_task() -> None:
     from ddtrace.internal.service import ServiceStatus
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.gc_utils import gc_samples
-    from tests.profiling.collector.gc_utils import slow_cyclic_collection
+    from tests.profiling.collector.stack.gc_utils import gc_samples
+    from tests.profiling.collector.stack.gc_utils import slow_cyclic_collection
 
     # Prevent automatic generational collections from producing GC samples outside the
     # collecting task; those samples would render via the thread-stack fallback and
@@ -334,9 +334,9 @@ def test_gc_frame_survives_collection_started_by_a_coroutine() -> None:
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.gc_utils import gc_sample_task_names
-    from tests.profiling.collector.gc_utils import gc_samples
-    from tests.profiling.collector.gc_utils import slow_cyclic_collection_coroutine
+    from tests.profiling.collector.stack.gc_utils import gc_sample_task_names
+    from tests.profiling.collector.stack.gc_utils import gc_samples
+    from tests.profiling.collector.stack.gc_utils import slow_cyclic_collection_coroutine
 
     # Disable automatic GC so only the explicit collecting task can generate these samples.
     gc.disable()
@@ -384,8 +384,8 @@ def test_gc_frame_is_dropped_from_linked_parent_task() -> None:
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.gc_utils import gc_samples
-    from tests.profiling.collector.gc_utils import slow_cyclic_collection_coroutine
+    from tests.profiling.collector.stack.gc_utils import gc_samples
+    from tests.profiling.collector.stack.gc_utils import slow_cyclic_collection_coroutine
 
     test_name = "test_gc_frame_is_dropped_from_linked_parent_task"
     pprof_prefix = str(pathlib.Path(tempfile.mkdtemp()) / test_name)
@@ -437,8 +437,8 @@ def test_gc_frame_is_dropped_when_no_leaf_task_is_on_cpu() -> None:
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.gc_utils import busy_cyclic_collection
-    from tests.profiling.collector.gc_utils import gc_samples
+    from tests.profiling.collector.stack.gc_utils import busy_cyclic_collection
+    from tests.profiling.collector.stack.gc_utils import gc_samples
 
     test_name = "test_gc_frame_is_dropped_without_on_cpu_leaf"
     pprof_prefix = str(pathlib.Path(tempfile.mkdtemp()) / test_name)
@@ -493,8 +493,8 @@ def test_gc_fallback_clears_stale_frame_after_fork_without_duplicate_callback() 
     from ddtrace.internal.datadog.profiling import ddup
     from ddtrace.profiling.collector import stack
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.gc_utils import ddtrace_gc_callbacks
-    from tests.profiling.collector.gc_utils import gc_samples
+    from tests.profiling.collector.stack.gc_utils import ddtrace_gc_callbacks
+    from tests.profiling.collector.stack.gc_utils import gc_samples
 
     test_name = "test_gc_fallback_clears_stale_frame_after_fork"
     tmp_path = pathlib.Path(tempfile.mkdtemp())
@@ -553,7 +553,7 @@ def test_gc_fallback_clears_stale_frame_after_fork_without_duplicate_callback() 
 )
 def test_gc_sample_task_names_preserves_named_tasks(task_names: list[Optional[str]], expected: set[str]) -> None:
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.gc_utils import gc_sample_task_names
+    from tests.profiling.collector.stack.gc_utils import gc_sample_task_names
 
     profile = pprof_utils.pprof_pb2.Profile()
     string_table = ("", "task name", "collecting-task", "suspended-task")

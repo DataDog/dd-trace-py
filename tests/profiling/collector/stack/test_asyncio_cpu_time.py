@@ -99,9 +99,9 @@ def test_asyncio_cpu_time_gather() -> None:
 
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_asyncio_cpu_time import assert_cpu_time_matches
-    from tests.profiling.collector.test_asyncio_cpu_time import burn
-    from tests.profiling.collector.test_asyncio_cpu_time import cpu_time
+    from tests.profiling.collector.stack.test_asyncio_cpu_time import assert_cpu_time_matches
+    from tests.profiling.collector.stack.test_asyncio_cpu_time import burn
+    from tests.profiling.collector.stack.test_asyncio_cpu_time import cpu_time
     from tests.profiling.collector.test_utils import async_run
 
     ground_truth: Counter[str] = Counter()
@@ -147,9 +147,9 @@ def test_asyncio_cpu_time_taskgroup() -> None:
 
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_asyncio_cpu_time import assert_cpu_time_matches
-    from tests.profiling.collector.test_asyncio_cpu_time import burn
-    from tests.profiling.collector.test_asyncio_cpu_time import cpu_time
+    from tests.profiling.collector.stack.test_asyncio_cpu_time import assert_cpu_time_matches
+    from tests.profiling.collector.stack.test_asyncio_cpu_time import burn
+    from tests.profiling.collector.stack.test_asyncio_cpu_time import cpu_time
     from tests.profiling.collector.test_utils import async_run
 
     ground_truth: Counter[str] = Counter()
@@ -202,8 +202,8 @@ def test_asyncio_cpu_time_idle_loop_goes_to_no_task() -> None:
 
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_asyncio_cpu_time import burn
-    from tests.profiling.collector.test_asyncio_cpu_time import cpu_time
+    from tests.profiling.collector.stack.test_asyncio_cpu_time import burn
+    from tests.profiling.collector.stack.test_asyncio_cpu_time import cpu_time
     from tests.profiling.collector.test_utils import async_run
 
     ground_truth: Counter[str] = Counter()
@@ -263,7 +263,7 @@ def test_asyncio_cpu_time_eager_step_counted_once() -> None:
 
     from ddtrace.profiling import profiler
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_asyncio_cpu_time import burn
+    from tests.profiling.collector.stack.test_asyncio_cpu_time import burn
 
     ground_truth: Counter[str] = Counter()
     eager_task_ids = set()
