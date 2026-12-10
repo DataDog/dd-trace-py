@@ -753,6 +753,8 @@ def _guard_mcp_tool(client: AIGuardClient, tool: Any, mcp_tool: Any, session: An
     coroutine = getattr(tool, "coroutine", None)
     if not (isinstance(original_name, str) and original_name and isinstance(name, str) and name and coroutine):
         return
+    if getattr(coroutine, _MCP_ATTR, None) is not None:
+        return
     server = _mcp_client_server(kwargs.get("connection"), kwargs.get("server_name"), session)
     if server is None:
         return
