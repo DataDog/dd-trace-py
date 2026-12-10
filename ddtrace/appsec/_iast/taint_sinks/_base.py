@@ -29,12 +29,12 @@ log = get_logger(__name__)
 TEXT_TYPES = Union[str, bytes, bytearray]
 
 
-class taint_sink_deduplication(deduplication):
-    def _check_deduplication(self):
-        return asm_config._iast_deduplication_enabled
+class taint_sink_deduplication(deduplication[bool]):
+    def _check_deduplication(self) -> bool:
+        return bool(asm_config._iast_deduplication_enabled)
 
-    def _extract(self, args):
-        # We skip positions 0 and 1 because they represent the 'cls' and 'span' respectively
+    def _extract(self, args: tuple[object, ...]) -> tuple[object, ...]:
+        # Skip the class and vulnerability type to preserve the existing deduplication key.
         return args[2:]
 
 
@@ -56,11 +56,11 @@ class VulnerabilityBase:
         vulnerability_type: str,
         evidence: Evidence,
         file_name: Optional[str],
-        line_number: int,
+        line_number: Optional[int],
         function_name: Optional[str] = None,
         class_name: Optional[str] = None,
-        *args,
-        **kwargs,
+        *args: object,
+        **kwargs: object,
     ) -> bool:
         if line_number is not None and (line_number == 0 or line_number < -1):
             line_number = -1
@@ -98,15 +98,16 @@ class VulnerabilityBase:
     def _create_evidence_and_report(
         cls,
         vulnerability_type: str,
-        evidence_value: Optional[TEXT_TYPES] = None,
+        evidence_value: object = None,
         dialect: Optional[str] = None,
         file_name: Optional[str] = None,
         line_number: Optional[int] = None,
         function_name: Optional[str] = None,
         class_name: Optional[str] = None,
-        *args,
-        **kwargs,
-    ):
+        *args: object,
+        **kwargs: object,
+    ) -> bool:
+        # Some instrumented callers can still provide unexpected runtime values.
         if isinstance(evidence_value, IAST.TEXT_TYPES):
             if isinstance(evidence_value, (bytes, bytearray)):
                 evidence_value = evidence_value.decode("utf-8", "ignore")
