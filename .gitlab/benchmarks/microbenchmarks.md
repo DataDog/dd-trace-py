@@ -40,15 +40,16 @@ Execution, once per pipeline:
    then S3 — waiting for the upload if the merge-base is fresh on main — and only as a last
    resort a biased from-source build, whose wheel is never cached), and `candidate` takes the
    `cp312` wheel from the parent pipeline.
-   When a PR changes a scenario or one of its declared helpers under `benchmarks/bm/`,
-   `release-baseline-smoke` loads that scenario against the latest published ddtrace wheel.
+   When a PR changes a scenario or one of its declared helpers under `benchmarks/bm/`, or
+   enables a scenario in `benchmarks/suitespec.yml`, `release-baseline-smoke` loads that
+   scenario against the latest published ddtrace wheel.
    This catches import and argument registration failures before the scenario reaches
    `main`, where the performance run uses a release baseline. The smoke check can run
    independently of the performance jobs.
    The smoke job uses the scenario's own dependencies and does not collect timing data.
-   For branch builds before a PR opens, CI checks the diff from the merge base with the target
-   branch, using the repository default when CI has no explicit target. If CI cannot determine
-   the changed files, it skips the smoke job.
+   Before a PR opens or if the GitHub diff is unavailable, CI tries the Git diff from the
+   target branch's merge base, using the repository default when CI has no explicit target.
+   If CI cannot determine the changed files, it skips the smoke job.
 3. Each `microbenchmarks` matrix job runs its scenarios against both wheels and uploads results.
 4. `check-slo-breaches` scores the results against the filtered SLO file;
    `benchmarks-upload` sends them to the Benchmarking API and `benchmarks-pr-comment` posts the

@@ -99,6 +99,13 @@ def _load_needs_testrun(monkeypatch):
     return needs_testrun
 
 
+def _git(repo, *args):
+    subprocess.check_call(
+        ["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false", *args],
+        cwd=repo,
+    )
+
+
 def test_release_baseline_smoke_skips_when_changed_files_are_unavailable(gen_gitlab_config_mod, monkeypatch):
     needs_testrun = types.ModuleType("needs_testrun")
     needs_testrun.get_pr_changed_files = mock.Mock(side_effect=OSError("PR diff unavailable"))
@@ -147,7 +154,9 @@ def test_release_baseline_smoke_selection(
         assert {"local": ".gitlab/benchmarks/release-baseline-smoke.yml"} in config["include"]
 
 
-@pytest.mark.parametrize("lookup", ["github", "shallow-branch", "long-shallow-branch"])
+@pytest.mark.parametrize(
+    "lookup", ["github", "shallow-branch", "long-shallow-branch", "pr-lookup-error", "pr-files-error"]
+)
 def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup):
     old_path = "benchmarks/bm/flask_utils.py"
     new_path = "benchmarks/bm/renamed_flask_utils.py"
@@ -165,26 +174,29 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
     if lookup == "github":
         api = mock.Mock(side_effect=[[{"number": 123}], [{"filename": new_path, "previous_filename": old_path}], []])
     else:
-        api = mock.Mock(return_value=[])
+        if lookup == "pr-lookup-error":
+            api = mock.Mock(side_effect=OSError("GitHub PR lookup unavailable"))
+        elif lookup == "pr-files-error":
+            api = mock.Mock(
+                side_effect=[
+                    [{"number": 123, "base": {"ref": "main"}}],
+                    OSError("GitHub files unavailable"),
+                    OSError("GitHub files unavailable"),
+                ]
+            )
+            monkeypatch.setattr(needs_testrun, "get_base_branch", lambda _: "main")
+            monkeypatch.setenv("CI_DEFAULT_BRANCH", "unavailable-default")
+        else:
+            api = mock.Mock(return_value=[])
         repo = tmp_path / "source"
         repo.mkdir()
 
         def git(*args):
-            subprocess.check_call(
-                [
-                    "git",
-                    "-c",
-                    "user.name=CI",
-                    "-c",
-                    "user.email=ci@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                    *args,
-                ],
-                cwd=repo,
-            )
+            _git(repo, *args)
 
         git("init", "-qb", "main")
+        if lookup == "pr-files-error":
+            git("commit", "--allow-empty", "-qm", "old target")
         helper = repo / old_path
         helper.parent.mkdir(parents=True)
         helper.write_text("HELPER_VALUE = 1\n")
@@ -193,7 +205,7 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
         git("checkout", "-qb", "feature")
         git("mv", old_path, new_path)
         git("commit", "-qm", "rename helper")
-        clone_depth = "1"
+        clone_depth = "3" if lookup == "pr-files-error" else "1"
         if lookup == "long-shallow-branch":
             # The merge base is older than the depth-20 checkout plus the first 50 commits fetched.
             clone_depth = "20"
@@ -207,11 +219,76 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
         git("commit", "-qm", "add unrelated scenario")
         checkout = tmp_path / "checkout"
         git("clone", "-q", "--depth", clone_depth, "--single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
+        if lookup == "pr-files-error":
+            _git(checkout, "branch", "main", "HEAD~2")
         monkeypatch.chdir(checkout)
 
     monkeypatch.setattr(needs_testrun, "github_api", api)
     assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == ["flask_streaming"]
     assert needs_testrun.get_pr_changed_files(branch_base="main") == {old_path, new_path}
+
+
+def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, monkeypatch, tmp_path):
+    module = gen_gitlab_config_mod
+    path = "benchmarks/suitespec.yml"
+    enabled = {"type": "microbenchmark", "paths": []}
+    old_suites = {
+        "span": enabled,
+        "flask_streaming": {**enabled, "skip": True},
+        "otel_span": enabled,
+    }
+    new_suites = {
+        "span": {**enabled, "paths": ["benchmarks/span/*"]},
+        "flask_streaming": enabled,
+        "code_provenance": enabled,
+        "trace_buffer": {**enabled, "skip": True},
+    }
+    repo = tmp_path / "source"
+    repo.mkdir()
+    spec = repo / path
+    spec.parent.mkdir()
+    _git(repo, "init", "-qb", "target")
+    spec.write_text(yaml.safe_dump({"suites": {**old_suites, "flask_streaming": enabled}}))
+    _git(repo, "add", "--", path)
+    _git(repo, "commit", "-qm", "old target")
+    spec.write_text(yaml.safe_dump({"suites": old_suites}))
+    _git(repo, "commit", "-qam", "disable Flask streaming")
+    _git(repo, "checkout", "-qb", "feature")
+    spec.write_text(yaml.safe_dump({"suites": new_suites}))
+    _git(repo, "commit", "-qam", "enable benchmarks")
+    _git(repo, "checkout", "-q", "target")
+    spec.write_text(yaml.safe_dump({"suites": {**old_suites, "code_provenance": enabled}}))
+    _git(repo, "commit", "-qam", "advance target suite spec")
+    target_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    checkout = tmp_path / "checkout"
+    _git(repo, "clone", "-q", "--depth", "3", "--single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
+    # A cached target ref can predate the change that disabled Flask streaming.
+    _git(checkout, "update-ref", "refs/remotes/origin/target", "HEAD~2")
+
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
+    monkeypatch.setenv("CI_DEFAULT_BRANCH", "unavailable-default")
+    for name in ("CI_COMMIT_TAG", "NIGHTLY_BUILD", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "GITHUB_BASE_REF"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(sys.modules, "tests.suitespec", types.SimpleNamespace(get_patterns=lambda _: set()))
+    needs_testrun = _load_needs_testrun(monkeypatch)
+    api = mock.Mock(
+        side_effect=[[{"number": 123, "base": {"ref": "target", "sha": target_sha}}], [{"filename": path}], []]
+    )
+    monkeypatch.setattr(needs_testrun, "github_api", api)
+    safe_yaml = mock.MagicMock()
+    safe_yaml.__enter__.return_value.load.side_effect = yaml.safe_load
+    monkeypatch.setattr(sys.modules["ruamel.yaml"], "YAML", lambda **_: safe_yaml)
+    output = tmp_path / "microbenchmarks-gen.yml"
+    monkeypatch.setattr(module, "MICROBENCHMARKS_GEN", output)
+    monkeypatch.setattr(module, "MICROBENCHMARKS_SLOS", tmp_path / "slos.yml")
+    suites = {f"benchmarks::{name}": config for name, config in new_suites.items()}
+
+    module._gen_benchmarks(suites, ["benchmarks::span"])
+
+    config = yaml.safe_load(output.read_text())
+    assert "microbenchmarks" in config
+    assert config["release-baseline-smoke"]["variables"]["SCENARIOS"] == "code_provenance flask_streaming"
 
 
 def test_parallelism_gives_each_venv_its_own_job_up_to_the_limit(gen_gitlab_config_mod):

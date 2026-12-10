@@ -124,6 +124,19 @@ def _git_changed_paths(base: str, head: str) -> set[str]:
 
 
 @cache
+def _get_github_changed_files(pr_number: int) -> set[str]:
+    files = set()
+    for page in count(1):
+        result = github_api(f"/pulls/{pr_number}/files", {"page": page})
+        if not result:
+            return files
+        for entry in result:
+            files.add(entry["filename"])
+            if previous := entry.get("previous_filename"):
+                files.add(previous)
+
+
+@cache
 def get_changed_files(pr_number: int, sha: t.Optional[str] = None) -> set[str]:
     """Get the files changed in a PR
 
@@ -142,16 +155,8 @@ def get_changed_files(pr_number: int, sha: t.Optional[str] = None) -> set[str]:
     'tests/debugging/test_expressions.py']
     """
     if sha is None:
-        files = set()
         try:
-            for page in count(1):
-                result = github_api(f"/pulls/{pr_number}/files", {"page": page})
-                if not result:
-                    return files
-                for entry in result:
-                    files.add(entry["filename"])
-                    if previous := entry.get("previous_filename"):
-                        files.add(previous)
+            return _get_github_changed_files(pr_number)
         except Exception:
             LOGGER.warning("Failed to get changed files from GitHub API", exc_info=True)
 
@@ -220,14 +225,19 @@ def needs_testrun(suite: str, pr_number: int, sha: t.Optional[str] = None) -> bo
 
 
 @cache
-def _get_pr_number() -> t.Optional[int]:
+def _get_open_pr() -> t.Optional[dict]:
     # GitLab
     ref_name = os.environ.get("CI_COMMIT_REF_NAME")
     if ref_name is not None:
         pulls = github_api("/pulls", {"head": f"datadog:{ref_name}"})
         if pulls:
-            return int(pulls[0]["number"])
+            return pulls[0]
     return None
+
+
+def _get_pr_number() -> t.Optional[int]:
+    pr = _get_open_pr()
+    return int(pr["number"]) if pr is not None else None
 
 
 def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], git_selections: set[str]):
@@ -249,23 +259,44 @@ _changed_files_override: t.Optional[set[str]] = None
 
 
 def get_pr_changed_files(*, branch_base: t.Optional[str] = None) -> set[str]:
-    """Return changed paths, using a known base branch before a PR is open."""
+    """Return changed paths, using a known base branch when the PR diff is unavailable."""
     if _changed_files_override is not None:
         return _changed_files_override
-    pr_number = _get_pr_number()
-    if pr_number is not None:
-        return get_changed_files(pr_number)
+    pr = None
+    base_sha = None
+    try:
+        pr = _get_open_pr()
+        if pr is not None:
+            pr_number = int(pr["number"])
+            if branch_base:
+                # The PR's target metadata can be newer than the local branch used by get_changed_files.
+                return _get_github_changed_files(pr_number)
+            return get_changed_files(pr_number)
+    except Exception:
+        if not branch_base:
+            raise
+        if pr is not None:
+            pr_base = pr.get("base", {})
+            branch_base = pr_base.get("ref") or branch_base
+            base_sha = pr_base.get("sha")
+        LOGGER.warning("PR diff unavailable. Trying the Git diff against %s.", branch_base)
     if not branch_base:
         raise RuntimeError("Could not determine PR number")
+    return _git_changed_paths(_branch_merge_base(branch_base, base_sha=base_sha), "HEAD")
 
+
+def _branch_merge_base(branch_base: str, *, base_sha: t.Optional[str] = None) -> str:
     remote_base = f"refs/remotes/origin/{branch_base}"
-    merge_base = ["git", "merge-base", "HEAD", remote_base]
+    target = base_sha if base_sha and re.fullmatch(r"[0-9a-f]{40}", base_sha) else remote_base
+    merge_base = ["git", "merge-base", "HEAD", target]
     try:
         base = check_output(merge_base, text=True, stderr=DEVNULL).strip()
     except CalledProcessError:
         # A branch pipeline can start with a shallow checkout of just its own ref.
         options = ["--no-tags"]
         refs = [f"+refs/heads/{branch_base}:{remote_base}"]
+        if target != remote_base:
+            refs.append(target)
         is_shallow = ["git", "rev-parse", "--is-shallow-repository"]
         if check_output(is_shallow, text=True).strip() == "true":
             options.append("--deepen=50")
@@ -278,7 +309,30 @@ def get_pr_changed_files(*, branch_base: t.Optional[str] = None) -> set[str]:
                 raise
             check_output(["git", "fetch", "--no-tags", "--unshallow", "origin", *refs], timeout=30)
             base = check_output(merge_base, text=True).strip()
-    return _git_changed_paths(base, "HEAD")
+    return base
+
+
+def get_pr_base_file(path: str, *, branch_base: t.Optional[str] = None) -> t.Optional[str]:
+    """Read a file at the PR merge base, or at HEAD for a local file override."""
+    if _changed_files_override is not None:
+        base = "HEAD"
+    else:
+        pr_base = {}
+        try:
+            pr = _get_open_pr()
+            if pr is not None:
+                pr_base = pr.get("base", {})
+        except Exception:
+            if not branch_base:
+                raise
+        branch_base = pr_base.get("ref") or branch_base
+        if not branch_base:
+            raise RuntimeError("Could not determine the base branch")
+        base = _branch_merge_base(branch_base, base_sha=pr_base.get("sha"))
+
+    if not check_output(["git", "ls-tree", "--full-tree", "--name-only", base, "--", path]).strip():
+        return None
+    return check_output(["git", "show", f"{base}:{path}"], text=True)
 
 
 @cache
