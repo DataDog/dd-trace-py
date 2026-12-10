@@ -85,14 +85,20 @@ static memalloc_domain_hooks_t g_mem_hooks;
 static bool g_mem_tracking = false;
 #endif // PY312_AND_LATER
 
+/* Size of the large probe allocation of memalloc_hooks_reachable(). */
+static const size_t MEMALLOC_LARGE_PROBE_SIZE = 1 << 20;
+
 /* Return whether the current allocator of domain reaches our installed hooks
  * through the wrappers installed on top of them: runs a malloc, a realloc, a
- * calloc and their frees through domain and checks whether the hooks counted
- * any of them.  Any operation counts because a wrapper may route some
- * operations past the allocator it saved, and a failed allocation counts
- * because a wrapper may fail it without forwarding it.  Wrongly finding the
- * hooks unreachable would make memalloc_install_hooks() save an allocator
- * that forwards back into them, which recurses forever.
+ * calloc, a large malloc and their frees through domain and checks whether
+ * the hooks counted any of them.  Any operation counts because a wrapper may
+ * route some operations past the allocator it saved, and a failed allocation
+ * counts because a wrapper may fail it without forwarding it.  The large
+ * malloc is there because a pooling wrapper may serve small requests itself
+ * and forward only large ones.  Wrongly finding the hooks unreachable would
+ * make memalloc_install_hooks() save an allocator that forwards back into
+ * them, which recurses forever.  A wrapper that forwards none of these
+ * operations but forwards other allocations still goes undetected.
  *
  * Must run while tracking is disabled, so the hooks record nothing.  The
  * allocations fail no worse than the next ones would, for example on a stale
@@ -110,14 +116,18 @@ memalloc_hooks_reachable(PyMemAllocatorDomain domain, const memalloc_domain_hook
         PyObject_Free(resized ? resized : ptr);
         void* zeroed = PyObject_Calloc(1, 1);
         PyObject_Free(zeroed);
-        failed = !ptr || !resized || !zeroed;
+        void* large = PyObject_Malloc(MEMALLOC_LARGE_PROBE_SIZE);
+        PyObject_Free(large);
+        failed = !ptr || !resized || !zeroed || !large;
     } else {
         void* ptr = PyMem_Malloc(1);
         void* resized = PyMem_Realloc(ptr, 2);
         PyMem_Free(resized ? resized : ptr);
         void* zeroed = PyMem_Calloc(1, 1);
         PyMem_Free(zeroed);
-        failed = !ptr || !resized || !zeroed;
+        void* large = PyMem_Malloc(MEMALLOC_LARGE_PROBE_SIZE);
+        PyMem_Free(large);
+        failed = !ptr || !resized || !zeroed || !large;
     }
     return failed || hooks.calls != calls_before;
 }

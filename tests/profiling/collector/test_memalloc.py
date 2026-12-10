@@ -1481,6 +1481,30 @@ void wrapper_bypass_allocs(int forward_free)
     };
     PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
 }
+/* Like a pooling allocator: serve requests below 64 KiB from the allocator wrapper_start() saved, past the current
+ * one, and forward larger ones to the current one.  Every block is freed through the allocator wrapper_start()
+ * saved. */
+static int pools(size_t size) { return size < 64 * 1024; }
+static void* pooling_malloc(void* ctx, size_t size)
+{
+    ++mallocs;
+    return pools(size) ? saved.malloc(saved.ctx, size) : bypassed.malloc(bypassed.ctx, size);
+}
+static void* pooling_calloc(void* ctx, size_t nelem, size_t elsize)
+{
+    return pools(nelem * elsize) ? saved.calloc(saved.ctx, nelem, elsize)
+                                 : bypassed.calloc(bypassed.ctx, nelem, elsize);
+}
+static void* pooling_realloc(void* ctx, void* ptr, size_t size)
+{
+    return pools(size) ? saved.realloc(saved.ctx, ptr, size) : bypassed.realloc(bypassed.ctx, ptr, size);
+}
+void wrapper_pool_small_allocs(void)
+{
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &bypassed);
+    allocator_t hooks = { NULL, pooling_malloc, pooling_calloc, pooling_realloc, wrapper_free };
+    PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
+}
 long wrapper_mallocs(void) { return mallocs; }
 """
 
@@ -1511,14 +1535,16 @@ steps = {
     "wrapper.stop": lambda: wrapper.wrapper_stop(),
     "wrapper.bypass-allocs": lambda: wrapper.wrapper_bypass_allocs(0),
     "wrapper.bypass-allocs-forwarding-free": lambda: wrapper.wrapper_bypass_allocs(1),
+    "wrapper.pool-small-allocs": lambda: wrapper.wrapper_pool_small_allocs(),
 }
 for step in sys.argv[1:]:
     steps[step]()
 
 
 def allocate_after_scenario():
-    # bytearray and list item arrays also exercise the MEM domain on 3.12+.
-    return [(bytes(200), bytearray(100), [None] * 10) for _ in range(10_000)]
+    # bytearray and list item arrays also exercise the MEM domain on 3.12+.  The large bytes object is an OBJ-domain
+    # allocation that pooling allocators forward.
+    return [(bytes(200), bytearray(100), [None] * 10) for _ in range(10_000)], bytes(1 << 20)
 
 
 wrapper_mallocs = wrapper.wrapper_mallocs() if wrapper else 0
@@ -1605,6 +1631,14 @@ print(traced, wrapper_mallocs)
             PY_312_OR_ABOVE,
             True,
             id="memalloc-restarted-under-allocs-bypassing-it-forwarding-free",
+        ),
+        # The restart must not find the memalloc hooks unreachable because the small probe allocations skip them.
+        pytest.param(
+            "wrapper.start memalloc.start memalloc.stop wrapper.pool-small-allocs memalloc.start",
+            False,
+            True,
+            True,
+            id="memalloc-restarted-under-wrapper-pooling-small-allocs",
         ),
     ),
 )
