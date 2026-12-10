@@ -110,13 +110,13 @@ suites:
         _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE: 'false'
       variants:
         - name: profile-lock
-          dependencies: [zstandard, 'pytest-asyncio==0.21.1', pytest-randomly, protobuf]
+          dependencies: [zstandard, pytest-asyncio, pytest-randomly, protobuf]
         - name: profile-lock
-          dependencies: [zstandard, 'pytest-asyncio==0.21.1', pytest-randomly, gevent, protobuf]
+          dependencies: [zstandard, pytest-asyncio, pytest-randomly, gevent, protobuf]
           env:
             DD_PROFILE_TEST_GEVENT: '1'
         - name: profile-lock
-          dependencies: [zstandard, 'pytest-asyncio==0.21.1', pytest-randomly, uvloop, protobuf]
+          dependencies: [zstandard, pytest-asyncio, pytest-randomly, uvloop, protobuf]
           env:
             USE_UVLOOP: '1'
   profile-uwsgi:
