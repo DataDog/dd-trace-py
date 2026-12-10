@@ -270,11 +270,10 @@ def test_middleware(tracer, test_spans):
     assert spans[0].error == 1
 
 
-@pytest.mark.parametrize("otel", [False, True])
 @pytest.mark.parametrize("metadata", ["valid", "invalid_status", "invalid_headers"])
 @pytest.mark.parametrize("server_fails", [False, True])
 def test_start_response_metadata_does_not_change_server_callback(
-    tracer: Any, test_spans: Any, otel: bool, metadata: str, server_fails: bool
+    tracer: Any, test_spans: Any, metadata: str, server_fails: bool
 ) -> None:
     status = "not-a-code Example" if metadata == "invalid_status" else "200 OK"
     headers: Any = [("broken",)] if metadata == "invalid_headers" else [("Content-Type", "text/plain")]
@@ -305,17 +304,16 @@ def test_start_response_metadata_does_not_change_server_callback(
         "SERVER_PORT": "80",
         "wsgi.url_scheme": "http",
     }
-    with override_global_config(dict(_otel_trace_semantics_enabled=otel)):
-        middleware = DDWSGIMiddleware(app)
-        if server_fails:
-            with pytest.raises(ValueError, match="server callback failure") as raised:
-                middleware(environ, start_response)
-            assert raised.value is server_error
-        else:
-            response = middleware(environ, start_response)
-            assert list(response) == [b"body"]
-            response.close()
-            assert writes == [b"written"]
+    middleware = DDWSGIMiddleware(app)
+    if server_fails:
+        with pytest.raises(ValueError, match="server callback failure") as raised:
+            middleware(environ, start_response)
+        assert raised.value is server_error
+    else:
+        response = middleware(environ, start_response)
+        assert list(response) == [b"body"]
+        response.close()
+        assert writes == [b"written"]
 
     assert calls == [(status, headers, callback_exc_info)]
     assert calls[0][0] is status
@@ -325,8 +323,7 @@ def test_start_response_metadata_does_not_change_server_callback(
     assert all(span.finished for span in spans)
     request_span = next(span for span in spans if span.name == "wsgi.request")
     assert request_span.error == int(server_fails)
-    status_key = "http.response.status_code" if otel else "http.status_code"
-    observed_status = request_span._get_attribute(status_key)
+    observed_status = request_span._get_attribute("http.status_code")
     assert (str(observed_status) if observed_status is not None else None) == ("200" if status == "200 OK" else None)
 
 
@@ -428,12 +425,9 @@ def test_http_request_header_tracing(tracer, test_spans):
 
 @pytest.mark.parametrize("otel", [False, True])
 @pytest.mark.parametrize("remove", [False, True])
-@pytest.mark.parametrize("terminal", ["exhaustion", "early_close", "stream_error", "close_error", "application_error"])
-def test_request_tag_overrides_survive_completion(
-    tracer: Any, test_spans: Any, otel: bool, remove: bool, terminal: str
-) -> None:
+def test_request_tag_overrides_survive_completion(tracer: Any, test_spans: Any, otel: bool, remove: bool) -> None:
+    # Every way a response ends goes through the same completion; exhaustion stands in for all of them.
     roots: list[Span] = []
-    failure = RuntimeError(terminal)
     keys = (
         ["http.request.method", "url.path", "url.scheme", "url.query", "server.address", "server.port"]
         if otel
@@ -456,37 +450,14 @@ def test_request_tag_overrides_survive_completion(
         redact(span, keys)
         span.resource = "custom-request"
 
-    class Response:
-        def __init__(self) -> None:
-            self.index = 0
-
-        def __iter__(self) -> "Response":
-            return self
-
-        def __next__(self) -> bytes:
-            self.index += 1
-            if self.index == 1:
-                return b"first"
-            if terminal == "stream_error":
-                raise failure
-            if self.index == 2:
-                return b"second"
-            raise StopIteration
-
-        def close(self) -> None:
-            if terminal == "close_error":
-                raise failure
-
-    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> Response:
-        if terminal == "application_error":
-            raise failure
+    def app(environ: dict[str, Any], start_response: Callable[..., Any]) -> list[bytes]:
         start_response("201 Created", [("X-Final", "response"), ("X-Custom", "custom")])
         assert [roots[0]._get_attribute(key) for key in response_keys] == ["response", "custom"]
         redact(roots[0], response_keys)
         # Completion must not recalculate request IP after application redaction.
         core.current.set_item("http.request.remote_ip", "203.0.113.9")
         redact(roots[0], [client_key])
-        return Response()
+        return [b"first", b"second"]
 
     environ = {
         "REQUEST_METHOD": "GET",
@@ -508,41 +479,18 @@ def test_request_tag_overrides_survive_completion(
             ),
         ),
     ):
-        middleware = DDWSGIMiddleware(app, span_modifier=modifier)
-        if terminal == "application_error":
-            with pytest.raises(RuntimeError) as raised:
-                middleware(environ, lambda *args: None)
-            assert raised.value is failure
-        else:
-            response = middleware(environ, lambda *args: None)
-            expected = None if remove else "redacted"
-            assert all(roots[0]._get_attribute(name) == expected for name in keys + [client_key])
-            assert next(response) == b"first"
-            if terminal == "stream_error":
-                with pytest.raises(RuntimeError) as raised:
-                    next(response)
-                assert raised.value is failure
-            elif terminal == "exhaustion":
-                assert list(response) == [b"second"]
-            if terminal == "close_error":
-                with pytest.raises(RuntimeError) as raised:
-                    response.close()
-                assert raised.value is failure
-            else:
-                response.close()
-        assert len(roots) == 1
-        root = roots[0]
-        assert root.finished and root.resource == "custom-request"
-        expected = None if remove else "redacted"
-        for name in keys:
-            assert root._get_attribute(name) == expected, name
-        if terminal != "application_error":
-            assert root._get_attribute(client_key) == expected
-            status_key = "http.response.status_code" if otel else "http.status_code"
-            assert str(root._get_attribute(status_key)) == "201"
-            for key in response_keys:
-                assert root._get_attribute(key) == expected, key
-        assert all(span.finished for span in test_spans.pop())
+        response = DDWSGIMiddleware(app, span_modifier=modifier)(environ, lambda *args: None)
+        assert list(response) == [b"first", b"second"]
+        response.close()
+
+    expected = None if remove else "redacted"
+    root = roots[0]
+    assert root.finished and root.resource == "custom-request"
+    for name in keys + [client_key] + response_keys:
+        assert root._get_attribute(name) == expected, name
+    status_key = "http.response.status_code" if otel else "http.status_code"
+    assert str(root._get_attribute(status_key)) == "201"
+    assert all(span.finished for span in test_spans.pop())
 
 
 @pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"})

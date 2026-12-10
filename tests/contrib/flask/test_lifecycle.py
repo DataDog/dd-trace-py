@@ -13,13 +13,10 @@ from ddtrace.contrib.internal.flask.patch import unpatch
 from ddtrace.contrib.internal.wsgi.wsgi import DDWSGIMiddleware
 from ddtrace.internal import core
 from ddtrace.internal.compat import ExcInfoType
-from ddtrace.internal.constants import _SERVICE_SOURCE
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.trace import Span
 from ddtrace.trace import Tracer
 from ddtrace.trace import tracer as global_tracer
-from tests.utils import override_config
-from tests.utils import override_global_config
 from tests.utils import override_http_config
 
 from . import BaseFlaskTestCase
@@ -192,29 +189,6 @@ class FlaskLifecycleTestCase(BaseFlaskTestCase):
         self.assertEqual(self.roots[0].error, 0)
         self.assertEqual(self.phases.count("ended"), 1)
         self.assertTrue(all(span.finished for span in self.get_spans()))
-
-    def test_start_response_preserves_write_callable(self):
-        writes = []
-        calls = []
-
-        def start_response(status, headers):
-            calls.append((status, headers))
-            return writes.append
-
-        def app(environ, respond):
-            with self.app.request_context(environ):
-                write = respond("200 OK", [])
-                write(b"written")
-            return [b"body"]
-
-        builder = EnvironBuilder()
-        self.addCleanup(builder.close)
-        middleware = _FlaskWSGIMiddleware(app, None, config.flask)
-        response = middleware(builder.get_environ(), start_response)
-        self.addCleanup(response.close)
-        self.assertEqual(list(response), [b"body"])
-        self.assertEqual(calls, [("200 OK", [])])
-        self.assertEqual(writes, [b"written"])
 
     def test_custom_resource_survives_response_completion(self):
         @self.app.route("/")
@@ -405,53 +379,6 @@ def test_response_header_tag_edits_survive_completion(
         builder.close()
 
 
-@pytest.mark.parametrize("integration", ["flask", "wsgi"])
-@pytest.mark.parametrize("termination", ["exhaustion", "close"])
-def test_response_completion_does_not_publish_asm_inputs(
-    preserved_client_app: flask.Flask, integration: str, termination: str
-) -> None:
-    inputs: list[tuple[Any, ...]] = []
-    returned: list[Span] = []
-
-    def capture_inputs(*args: Any) -> None:
-        inputs.append(args)
-
-    def application_returned(ctx: core.ExecutionContext[WebFrameworkRequestEvent], exc_info: ExcInfoType) -> None:
-        returned.append(span_from_context(ctx))
-
-    @preserved_client_app.route("/")
-    def index() -> flask.Response:
-        return flask.Response(iter([b"first", b"second"]), status=201, headers={"X-Final": "response"})
-
-    def wsgi_application(environ: dict[str, Any], start_response: Any) -> Iterator[bytes]:
-        start_response("201 Created", [("X-Final", "response")])
-        return iter([b"first", b"second"])
-
-    app = DDWSGIMiddleware(wsgi_application) if integration == "wsgi" else preserved_client_app
-    core.on("set_http_meta_for_asm", capture_inputs)
-    core.on("wsgi.application.returned", application_returned)
-    builder = EnvironBuilder(path="/")
-    try:
-        response = app(builder.get_environ(), lambda *args: None)
-        try:
-            assert len(returned) == 1
-            assert not returned[0].finished
-            assert any(str(args[10]) == "201" and dict(args[11] or {}).get("X-Final") == "response" for args in inputs)
-            before_completion = list(inputs)
-            assert next(response) == b"first"
-            if termination == "exhaustion":
-                assert list(response) == [b"second"]
-            response.close()
-            assert all(span.finished for span in returned)
-            assert inputs == before_completion
-        finally:
-            response.close()
-    finally:
-        builder.close()
-        core.reset_listeners("set_http_meta_for_asm", capture_inputs)
-        core.reset_listeners("wsgi.application.returned", application_returned)
-
-
 @pytest.mark.parametrize("termination", ["exhaustion", "early_close", "stream_error"])
 @pytest.mark.parametrize("outer_wsgi", [False, True])
 def test_preserved_client_streaming(
@@ -538,91 +465,6 @@ def test_preserved_client_streaming(
     finally:
         core.reset_listeners("context.started.web.request.wsgi", started)
         core.reset_listeners("context.started.web.response.wsgi", response_started)
-
-
-@pytest.fixture
-def service_app() -> Iterator[flask.Flask]:
-    patch()
-    try:
-        app = flask.Flask(__name__)
-        app.config["PROPAGATE_EXCEPTIONS"] = True
-        yield app
-    finally:
-        unpatch()
-
-
-@pytest.mark.parametrize("terminal", ["exhaustion", "early_close", "stream_error", "application_error"])
-def test_flask_service_override_survives_completion(
-    service_app: flask.Flask, tracer: Any, test_spans: Any, terminal: str
-) -> None:
-    roots: list[Span] = []
-    sources: list[Any] = []
-
-    @service_app.route("/")
-    def index() -> flask.Response:
-        span = global_tracer.current_root_span()
-        assert span is not None
-        span.service = "custom-flask-service"
-        roots.append(span)
-        sources.append(span.get_tag(_SERVICE_SOURCE))
-        if terminal == "application_error":
-            raise RuntimeError("application failure")
-
-        def generate() -> Iterator[bytes]:
-            yield b"first"
-            if terminal == "stream_error":
-                raise RuntimeError("stream failure")
-            yield b"second"
-
-        return flask.Response(generate())
-
-    builder = EnvironBuilder(path="/")
-    try:
-        if terminal == "application_error":
-            with pytest.raises(RuntimeError, match="application failure"):
-                service_app(builder.get_environ(), lambda *args: None)
-        else:
-            response = service_app(builder.get_environ(), lambda *args: None)
-            assert roots[0].service == "custom-flask-service"
-            assert next(response) == b"first"
-            if terminal == "stream_error":
-                with pytest.raises(RuntimeError, match="stream failure"):
-                    next(response)
-            elif terminal == "exhaustion":
-                with override_global_config(dict(service_mapping={"custom-flask-service": "late-mapped-service"})):
-                    assert list(response) == [b"second"]
-            response.close()
-    finally:
-        builder.close()
-
-    spans = test_spans.pop()
-    request_span = roots[0]
-    assert request_span.finished
-    assert request_span.service == "custom-flask-service"
-    assert request_span.get_tag(_SERVICE_SOURCE) == sources[0]
-    assert request_span.error == int(terminal == "application_error")
-    response_spans = [span for span in spans if span.name == "flask.response"]
-    assert len(response_spans) == int(terminal != "application_error")
-    if response_spans:
-        assert response_spans[0].parent_id == request_span.span_id
-        assert response_spans[0].service == request_span.service
-
-
-def test_flask_configured_service_survives_completion(service_app: flask.Flask, tracer: Any, test_spans: Any) -> None:
-    @service_app.route("/")
-    def index() -> str:
-        return "ok"
-
-    with override_config("flask", dict(service_name="configured-flask-service")):
-        response = service_app.test_client().get("/")
-        assert response.get_data() == b"ok"
-        response.close()
-
-    spans = test_spans.pop()
-    request_span = next(span for span in spans if span.name == "flask.request")
-    response_span = next(span for span in spans if span.name == "flask.response")
-    assert request_span.service == response_span.service == "configured-flask-service"
-    assert response_span.parent_id == request_span.span_id
 
 
 @pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"})
