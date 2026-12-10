@@ -22,7 +22,7 @@ from ddtrace.aiguard._constants import AI_GUARD
 from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._mcp import client_session_server
 from ddtrace.aiguard.integrations._mcp import local_tool_call_id
-from ddtrace.aiguard.integrations._mcp import mcp_reference
+from ddtrace.aiguard.integrations._mcp import mcp_servers_for_tool_call
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.module import ModuleWatchdog
 from ddtrace.internal.settings.aiguard import aiguard_config
@@ -50,12 +50,7 @@ def _evaluate_tool_call(server: Optional[MCPServer], name: str, original_name: s
             id=local_tool_call_id(),
             function=Function(name=name, arguments=json.dumps(tool_input, default=str)),
         )
-        servers: Optional[list[MCPServer]] = None
-        if server is not None:
-            entry = server.copy()
-            entry["tools"] = {}
-            tool_call["mcp"] = mcp_reference(entry, name, original_name)
-            servers = [entry]
+        servers = mcp_servers_for_tool_call(tool_call, server, original_name) if server is not None else None
         evaluate_auto(
             client, [Message(role="assistant", tool_calls=[tool_call])], AI_GUARD.INTEGRATION_ANTHROPIC, servers
         )

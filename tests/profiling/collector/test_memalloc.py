@@ -3,12 +3,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 import gc
 import inspect
+import itertools
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import struct
 import subprocess
 import sys
@@ -16,6 +17,7 @@ import threading
 from tracemalloc import Statistic
 from types import CodeType
 from types import FrameType
+from types import FunctionType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Callable
@@ -917,20 +919,159 @@ def test_heap_live_samples_aggregate_accuracy(tmp_path: Path) -> None:
         print(f"Reported heap-live-samples: {total_heap_live_count}")
         print(f"Count ratio: {total_heap_live_count / num_objects:.2f}")
 
-        # The aggregate should be close to the actual count.
-        # With the Horvitz-Thompson estimator w = 1/(1-exp(-S/R)), the weight
-        # is deterministic for a given allocation size. For our allocations
-        # (size much greater than R), w ~= 1, so the sum should be very close to num_objects.
-        # We allow some slack (not all 500 may be sampled if
-        # an allocation lands exactly on a boundary, and bytearray allocations skew the count higher)
+        # The aggregate should be close to the actual count of live allocations: the Horvitz-Thompson
+        # weight w = 1/(1-(1-1/R)^S), rounded stochastically, makes it unbiased. The tuple is one
+        # allocation, while bytearray(size) allocates the object and its buffer; the object is smaller
+        # than R, so its weight (about 1.7) adds the most noise, a standard deviation of about 2%.
         assert total_heap_live_count > 0, "heap-live-samples aggregate should be > 0"
-        ratio = total_heap_live_count / num_objects
-        assert 1 <= ratio <= 2, (
-            f"heap-live-samples aggregate ({total_heap_live_count}) should be within 2x of "
-            f"actual count ({num_objects}), got ratio={ratio:.2f}"
+        live_allocations = num_objects if PY_313_OR_ABOVE else 2 * num_objects
+        ratio = total_heap_live_count / live_allocations
+        assert 0.8 <= ratio <= 1.2, (
+            f"heap-live-samples aggregate ({total_heap_live_count}) should be within 20% of "
+            f"actual count ({live_allocations}), got ratio={ratio:.2f}"
         )
 
         del live_objects
+
+
+# The sampling-sequence tests below allocate once from each of _PROBE_SITE_COUNT functions and
+# compare which of them got sampled. Each allocation is about R * ln(2) bytes, so it is sampled with
+# probability about 1/2, and two independent samplers pick the same set of sites with probability
+# about 2**-64. The sample size is large relative to the bytes the test harness allocates around
+# the probe (e.g. in fork hooks), so a sampler that replays another one's sequence picks the same set.
+_PROBE_SITE_COUNT = 64
+_PROBE_HEAP_SAMPLE_SIZE = 256 * 1024
+_PROBE_ALLOC_SIZE = int(_PROBE_HEAP_SAMPLE_SIZE * math.log(2))
+
+
+def _probe_alloc(size: int) -> bytes:
+    return bytes(size)
+
+
+def _make_probe_sites() -> list[Callable[[int], bytes]]:
+    """Return copies of _probe_alloc named _probe_alloc_<index>, so a profile tells which ones were sampled."""
+    sites: list[Callable[[int], bytes]] = []
+    for index in range(_PROBE_SITE_COUNT):
+        name = f"_probe_alloc_{index}"
+        if PY_311_OR_ABOVE:
+            code = _probe_alloc.__code__.replace(co_name=name, co_qualname=name)
+        else:
+            code = _probe_alloc.__code__.replace(co_name=name)
+        sites.append(cast(Callable[[int], bytes], FunctionType(code, _probe_alloc.__globals__, name)))
+    return sites
+
+
+def _sampled_probe_sites(
+    mc: memalloc.MemoryCollector, sites: Sequence[Callable[[int], bytes]], output_filename: str
+) -> list[int]:
+    """Allocate once from every probe site and return the indices of the sites that were sampled."""
+    held = [site(_PROBE_ALLOC_SIZE) for site in sites]
+    profile = mc.snapshot_and_parse_pprof(output_filename, assert_samples=False)
+    del held
+    function_names = {
+        pprof_utils.get_location_from_id(profile, location_id).function_name
+        for sample in profile.sample
+        for location_id in sample.location_id
+    }
+    return [index for index in range(len(sites)) if f"_probe_alloc_{index}" in function_names]
+
+
+def test_memalloc_collectors_sample_independently(tmp_path: Path) -> None:
+    """Two collectors started with the same heap sample size must not sample the same allocations."""
+    output_filename = _setup_profiling_prelude(tmp_path, "test_memalloc_collectors_sample_independently")
+    sites = _make_probe_sites()
+    runs: list[list[int]] = []
+    for _ in range(2):
+        with memalloc.MemoryCollector(heap_sample_size=_PROBE_HEAP_SAMPLE_SIZE) as mc:
+            runs.append(_sampled_probe_sites(mc, sites, output_filename))
+
+    first, other = runs
+    assert first, "The first collector sampled no probe allocation"
+    assert first != other, f"Both collectors sampled the same probe allocations: {first}"
+
+
+@pytest.mark.subprocess(err=None)
+def test_memalloc_forked_processes_sample_independently() -> None:
+    """Forked children must not replay each other's allocation-sampling sequence."""
+    import json
+    import os
+    import tempfile
+    import traceback
+    import warnings
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import memalloc
+    from tests.profiling.collector.test_memalloc import _PROBE_HEAP_SAMPLE_SIZE
+    from tests.profiling.collector.test_memalloc import _make_probe_sites
+    from tests.profiling.collector.test_memalloc import _sampled_probe_sites
+
+    pprof_prefix = os.path.join(tempfile.mkdtemp(), "test_memalloc_forked_processes_sample_independently")
+    ddup.config(service="test_memalloc_forked_processes_sample_independently", output_filename=pprof_prefix)
+    ddup.start()
+    sites = _make_probe_sites()
+
+    # On Python 3.12+ the parent warns about forking while multi-threaded. Formatting the warning
+    # allocates enough between the two forks to make the parent take a sample, which would start the
+    # children at different points of a shared sequence and hide the replay this test checks.
+    warnings.simplefilter("ignore", DeprecationWarning)
+    children: list[tuple[int, int]] = []
+    with memalloc.MemoryCollector(heap_sample_size=_PROBE_HEAP_SAMPLE_SIZE) as mc:
+        for _ in range(2):
+            read_fd, write_fd = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                exit_code = 1
+                try:
+                    os.close(read_fd)
+                    sampled = _sampled_probe_sites(mc, sites, pprof_prefix + "." + str(os.getpid()))
+                    os.write(write_fd, json.dumps(sampled).encode())
+                    exit_code = 0
+                except BaseException:
+                    traceback.print_exc()
+                finally:
+                    os._exit(exit_code)
+            os.close(write_fd)
+            children.append((pid, read_fd))
+
+    children_sampled: list[list[int]] = []
+    for pid, read_fd in children:
+        with os.fdopen(read_fd, "rb") as pipe:
+            output = pipe.read()
+        _, status = os.waitpid(pid, 0)
+        assert os.waitstatus_to_exitcode(status) == 0, "A forked child failed, see its traceback above"
+        children_sampled.append(json.loads(output))
+
+    first_child, second_child = children_sampled
+    assert first_child, "The first child sampled no probe allocation"
+    assert first_child != second_child, f"Both forked children sampled the same probe allocations: {first_child}"
+
+
+def test_memalloc_sampling_rate_matches_heap_sample_size(tmp_path: Path) -> None:
+    """Each allocated byte is sampled with probability 1 / heap_sample_size."""
+    output_filename = _setup_profiling_prelude(tmp_path, "test_memalloc_sampling_rate_matches_heap_sample_size")
+
+    heap_sample_size = 4096
+    alloc_size = heap_sample_size
+    alloc_count = 2000
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size) as mc:
+        held = [_probe_alloc(alloc_size) for _ in range(alloc_count)]
+        profile = mc.snapshot_and_parse_pprof(output_filename)
+    del held
+
+    # Samples with the same stack are merged, so count them through heap-live-samples: each sample's
+    # weight is 1/p, with p the sampling probability for its size, so the sum estimates alloc_count.
+    # If allocations were sampled at a different rate than p, the sum would be off by that ratio.
+    heap_live_idx = pprof_utils.get_sample_type_index(profile, "heap-live-samples")
+    heap_samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
+    estimated = sum(
+        sample.value[heap_live_idx]
+        for sample in pprof_utils.get_samples_with_function(profile, heap_samples, "_probe_alloc")
+    )
+    # An allocation of about heap_sample_size bytes is sampled with p ~= 1 - 1/e and weighted 1 or 2, so the
+    # standard deviation is about 38, and this is a margin of about 8 deviations.
+    assert 0.85 * alloc_count <= estimated <= 1.15 * alloc_count, (
+        f"Expected about {alloc_count} allocations, got {estimated}"
+    )
 
 
 def test_memory_collector_exception_handling(tmp_path: Path) -> None:
@@ -1356,28 +1497,55 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
         _memalloc.stop()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(),
-    reason="memalloc_stop() nulls g_saved_alloc_pub, so the hooks tracemalloc.stop() reinstalls fail every allocation",
-)
-@pytest.mark.subprocess(err=None)
-def test_allocations_work_after_tracemalloc_reinstalls_stopped_hooks() -> None:
+@pytest.mark.subprocess(err=None, timeout=30)
+def test_memalloc_survives_tracemalloc_reinstalling_stopped_hooks() -> None:
     import os
+    import resource
     import tracemalloc
 
     from ddtrace.profiling.collector import _memalloc
 
-    _memalloc.start(32, 512, False)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the child crashes
+    _memalloc.start(32, 512, True)
     tracemalloc.start()
     _memalloc.stop()
-    tracemalloc.stop()
+    tracemalloc.stop()  # reinstalls the memalloc hooks it saved
     try:
         bytes(1000)
+        bytearray(1000)  # MEM domain on 3.13 and 3.14
+        [None] * 1000  # MEM domain on 3.12 and 3.15+
     except MemoryError:
-        # Nothing can allocate now, so write a constant and exit 78, which the subprocess marker reports as xfail.
-        os.write(1, b"bytes(1000) raised MemoryError\n")
-        os._exit(78)
+        # If nothing can allocate, write a constant and fail without running more Python.
+        os.write(1, b"allocating after tracemalloc.stop() raised MemoryError\n")
+        os._exit(1)
+
+    # Restarting must not save the reinstalled hooks as the allocator to forward to.
+    _memalloc.start(32, 512, True)
+    objects = [bytes(100) for _ in range(1000)]
+    del objects
+    _memalloc.stop()
+
+
+@pytest.mark.skipif(not PY_312_OR_ABOVE, reason="the MEM domain hooks require Python 3.12+")
+def test_obj_only_stop_keeps_third_party_mem_allocator() -> None:
+    import tracemalloc
+
+    from ddtrace.profiling.collector import _memalloc
+
+    _memalloc.start(32, 512, True)
+    _memalloc.stop()
+    tracemalloc.start()
+    try:
+        # This cycle does not install the MEM hooks, so its stop() must not restore MEM over tracemalloc's hook.
+        _memalloc.start(32, 512, False)
+        _memalloc.stop()
+        before = tracemalloc.get_traced_memory()[0]
+        obj = _make_mem_domain_object(1 << 20)
+        traced = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+    del obj
+    assert traced >= 1 << 20, f"tracemalloc traced only {traced} bytes for a 1 MiB MEM-domain allocation"
 
 
 @pytest.mark.xfail(
@@ -1401,34 +1569,6 @@ def test_stop_keeps_tracemalloc_tracing() -> None:
     traced = tracemalloc.get_traced_memory()[0] - before
     print(f"tracemalloc traced {traced} bytes for {len(objects)} new bytes(200) objects", flush=True)
     os._exit(0 if traced >= 200 * len(objects) else 78)  # skip finalization, which would reinstall memalloc's hooks
-
-
-@pytest.mark.xfail(strict=True, raises=(), reason="_memalloc.start() saves its own hooks and recurses")
-def test_restart_after_tracemalloc_reinstalls_stopped_hooks_exits_cleanly(python_process: PythonProcess) -> None:
-    code = (
-        "import resource\n"
-        "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # crashing on purpose, no core dump\n"
-        "import tracemalloc\n"
-        "from ddtrace.profiling.collector import _memalloc\n"
-        "_memalloc.start(32, 512, False)\n"
-        "tracemalloc.start()\n"
-        "_memalloc.stop()\n"
-        "tracemalloc.stop()\n"
-        "_memalloc.start(32, 512, False)\n"
-        "objects = [bytes(100) for _ in range(1000)]\n"
-        "del objects\n"
-        "_memalloc.stop()\n"
-    )
-    try:
-        # A healthy child exits in well under a second.
-        result = python_process(code, timeout=5)
-    except subprocess.TimeoutExpired:
-        pytest.xfail("the process hung for 5 s after memalloc restarted, and was killed")
-    if result.returncode == -signal.SIGSEGV:
-        pytest.xfail("the process crashed with SIGSEGV after memalloc restarted")
-    assert result.returncode == 0, (
-        f"the process exited with {result.returncode} after memalloc restarted: {result.stderr[-2000:]!r}"
-    )
 
 
 def test_heap_stress() -> None:
@@ -1492,14 +1632,12 @@ def test_memalloc_sample_size(
         assert predicate(_derive_default_heap_sample_size(config.heap, default))
 
 
-@pytest.mark.parametrize("heap_sample_size", (0, 2**32 - 1), ids=("zero-disables", "uint32-max"))
-def test_heap_sample_size_samples_nothing(tmp_path: Path, heap_sample_size: int) -> None:
-    # The workload allocates a few hundred KB, so with UINT32_MAX a correct sampler samples with probability below 1e-4.
-    output_filename = _setup_profiling_prelude(tmp_path, "test_heap_sample_size_samples_nothing")
+def test_heap_sample_size_zero_samples_nothing(tmp_path: Path) -> None:
+    output_filename = _setup_profiling_prelude(tmp_path, "test_heap_sample_size_zero_samples_nothing")
     # The ddup profile is process-wide, so flush samples that earlier tests exported without uploading.
     ddup.upload()
 
-    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size) as mc:
+    with memalloc.MemoryCollector(heap_sample_size=0) as mc:
         live_objects = [_allocate_1k() for _ in range(10)]  # noqa: F841
         mc.snapshot()
     ddup.upload()
@@ -1507,6 +1645,37 @@ def test_heap_sample_size_samples_nothing(tmp_path: Path, heap_sample_size: int)
     profile = pprof_utils.parse_newest_profile(output_filename, assert_samples=False)
     alloc_samples_idx = pprof_utils.get_sample_type_index(profile, "alloc-samples")
     assert sum(sample.value[alloc_samples_idx] for sample in profile.sample) == 0
+
+
+def test_heap_sample_size_max_draws_full_range_targets() -> None:
+    """With heap_sample_size=UINT32_MAX, sampling targets have that mean and are not truncated to 32 bits."""
+    from ddtrace.profiling.collector import _memalloc
+
+    heap_sample_size = 2**32 - 1
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size):
+        # Fixed seeds make the draws deterministic. About 37% of geometric gaps exceed their mean.
+        targets = [_memalloc._test_heap_next_sample_size(seed) for seed in range(1000)]
+
+    assert min(targets) >= 1
+    assert max(targets) > heap_sample_size
+    assert 0.5 * heap_sample_size <= sum(targets) / len(targets) <= 1.5 * heap_sample_size
+
+
+@pytest.mark.parametrize("size", [100, 2839, 4500])
+def test_heap_live_count_is_unbiased(size: int) -> None:
+    """Summed heap-live-samples of sampled allocations estimate their count divided by the sampling probability."""
+    from ddtrace.profiling.collector import _memalloc
+
+    heap_sample_size = 4096
+    draws = 1_000_000
+    with memalloc.MemoryCollector(heap_sample_size=heap_sample_size):
+        # A fixed seed makes the draws deterministic.
+        total = _memalloc._test_heap_live_count_sum(size, 0, draws)
+
+    expected = draws / (1.0 - (1.0 - 1.0 / heap_sample_size) ** size)
+    # Rounding has a standard deviation of at most 0.5 * sqrt(draws), under 0.04% of expected. Truncating
+    # the weights would undercount by about 1% for size 100, 33% for 4500 and 50% for 2839.
+    assert abs(total - expected) <= 0.002 * expected, f"Expected about {expected:.0f}, got {total}"
 
 
 def test_no_duplicate_dropped_frames_indicator(tmp_path: Path) -> None:
@@ -1912,17 +2081,27 @@ def test_mem_domain_free_untracks(tmp_path: Path) -> None:
 def test_mem_domain_realloc_retracks(tmp_path: Path) -> None:
     """Growing a list (reallocs ob_item via PyMem_Realloc) must not corrupt the heap tracker."""
     output_filename: str = _setup_profiling_prelude(tmp_path, "test_mem_domain_realloc")
-    mc: memalloc.MemoryCollector = memalloc.MemoryCollector(heap_sample_size=256 * 1024, mem_domain_enabled=True)
+    # heap_sample_size=1 samples every allocation, so the result does not depend on the sampling draws.
+    mc: memalloc.MemoryCollector = memalloc.MemoryCollector(heap_sample_size=1, mem_domain_enabled=True)
     lst: list[None]
     with mc:
         lst = []
-        for _ in range(200_000):  # repeated appends trigger ob_item reallocs
+        # repeated appends trigger ob_item reallocs; repeat() yields no new objects to sample
+        for _ in itertools.repeat(None, 200_000):
             lst.append(None)
         mc.snapshot()
     ddup.upload()
     profile = pprof_utils.parse_newest_profile(output_filename)
     samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
-    assert len(samples) > 0, "heap tracker must not be corrupted by repeated MEM reallocs"
+    heap_space_idx = pprof_utils.get_sample_type_index(profile, "heap-space")
+    domains = pprof_utils.get_label_str_values(profile, samples, ALLOCATOR_DOMAIN_KEY)
+    live_mem_bytes = sum(
+        sample.value[heap_space_idx] for sample, domain in zip(samples, domains) if domain == ALLOCATOR_DOMAIN_MEM
+    )
+    # The final ob_item buffer holds 200,000 pointers and is tracked only if the realloc hook re-tracks it.
+    assert live_mem_bytes >= 200_000 * 8, (
+        f"Expected the final list buffer in the live MEM heap, got {live_mem_bytes} bytes"
+    )
     del lst
 
 
@@ -1930,11 +2109,12 @@ def test_mem_domain_realloc_retracks(tmp_path: Path) -> None:
 def test_obj_and_mem_domain_coexist(tmp_path: Path) -> None:
     """OBJ and MEM allocations in the same session must not corrupt heap tracker state."""
     output_filename: str = _setup_profiling_prelude(tmp_path, "test_obj_mem_coexist")
-    mc: memalloc.MemoryCollector = memalloc.MemoryCollector(heap_sample_size=256 * 1024, mem_domain_enabled=True)
+    # heap_sample_size=1 samples every allocation, so the result does not depend on the sampling draws.
+    mc: memalloc.MemoryCollector = memalloc.MemoryCollector(heap_sample_size=1, mem_domain_enabled=True)
     d: dict[int, int]
     lst: list[None]
     with mc:
-        d = {i: i for i in range(50_000)}  # OBJ domain
+        d = {i: i for i in range(5_000)}  # OBJ domain
         lst = [None] * 200_000  # MEM domain (ob_item)
         mc.snapshot()
     ddup.upload()

@@ -27,7 +27,7 @@ from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._mcp import client_mcp_server
 from ddtrace.aiguard.integrations._mcp import client_session_server
 from ddtrace.aiguard.integrations._mcp import local_tool_call_id
-from ddtrace.aiguard.integrations._mcp import mcp_reference
+from ddtrace.aiguard.integrations._mcp import mcp_servers_for_tool_call
 from ddtrace.aiguard.messages import try_format_json
 from ddtrace.contrib.internal.trace_utils import unwrap
 from ddtrace.contrib.internal.trace_utils import wrap
@@ -665,7 +665,7 @@ def _evaluate_langchain_tool_call(client: AIGuardClient, instance: Any, args: An
         )
         messages.append(Message(role="assistant", tool_calls=[tool_call]))
         # Earlier calls stay unreferenced: the current tools may not be the ones that made them.
-        mcp_servers = _add_mcp_reference(tool_call, mcp) if mcp is not None else None
+        mcp_servers = mcp_servers_for_tool_call(tool_call, *mcp) if mcp is not None else None
         evaluate_auto(client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, mcp_servers)
     except AIGuardAbortError:
         raise
@@ -728,14 +728,6 @@ def _mcp_tool_metadata(tool: Any) -> Optional[tuple[MCPServer, str]]:
     return getattr(getattr(tool, "coroutine", None), _MCP_ATTR, None)
 
 
-def _add_mcp_reference(tool_call: ToolCall, mcp: tuple[MCPServer, str]) -> list[MCPServer]:
-    """Reference the tool call's MCP server and return the mcp_servers of its request."""
-    server = mcp[0].copy()
-    server["tools"] = {}
-    tool_call["mcp"] = mcp_reference(server, tool_call["function"]["name"], mcp[1])
-    return [server]
-
-
 def _langchain_mcp_convert_tool(
     client: AIGuardClient, func: Callable[..., Any], instance: Any, args: Any, kwargs: Any
 ) -> Any:
@@ -791,7 +783,7 @@ async def _evaluate_direct_mcp_call(
             return
         call_id = getattr(runtime, "tool_call_id", None) or local_tool_call_id()
         tool_call = ToolCall(id=str(call_id), function=Function(name=name, arguments=arguments))
-        mcp_servers = _add_mcp_reference(tool_call, mcp)
+        mcp_servers = mcp_servers_for_tool_call(tool_call, *mcp)
         messages = [Message(role="assistant", tool_calls=[tool_call])]
         # Off the event loop: the evaluation is a blocking HTTP call.
         await asyncio.to_thread(evaluate_auto, client, messages, AI_GUARD.INTEGRATION_LANGCHAIN, mcp_servers)

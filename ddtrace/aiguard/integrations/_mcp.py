@@ -20,6 +20,7 @@ from ddtrace.aiguard._types import MCPManagedBy
 from ddtrace.aiguard._types import MCPServer
 from ddtrace.aiguard._types import MCPTransport
 from ddtrace.aiguard._types import Message
+from ddtrace.aiguard._types import ToolCall
 from ddtrace.internal import forksafe
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.module import ModuleWatchdog
@@ -282,6 +283,14 @@ def mcp_reference(server: MCPServer, tool_name: str, original_name: str) -> MCP:
     """Record tool_name as a tool of server and return the mcp object of its tool call."""
     server["tools"][tool_name] = original_name
     return MCP(server_id=server["id"])
+
+
+def mcp_servers_for_tool_call(tool_call: ToolCall, server: MCPServer, original_name: str) -> list[MCPServer]:
+    """Link a single call to a request-local server entry containing only its tool."""
+    entry = server.copy()
+    entry["tools"] = {}
+    tool_call["mcp"] = mcp_reference(entry, tool_call["function"]["name"], original_name)
+    return [entry]
 
 
 def referenced_mcp_servers(messages: list[Message], servers: Iterable[MCPServer]) -> Optional[list[MCPServer]]:
