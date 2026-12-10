@@ -69,6 +69,9 @@ _SKIPPED_KEYS: frozenset[str] = frozenset(
         "asyncio_thread_tasks_head_offset",
         # Backend-only diagnostic
         "serialize_failed_count",
+        # Emitted separately by scheduler._report_frame_stats.
+        "frame_truncation",
+        "memalloc_walk_ns",
     }
 )
 
