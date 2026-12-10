@@ -400,8 +400,8 @@ def test_file_level_false_guarded_import_not_tracked():
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
 @pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true"], "_DD_COVERAGE_ACCURATE_IMPORTS": [None]})
-def test_file_level_accurate_imports_disabled_by_default():
-    """The accurate import hook is disabled by default to keep conservative static import dependencies."""
+def test_file_level_default_ignores_type_checking_imports():
+    """A TYPE_CHECKING import does not cover its target even when it was loaded elsewhere."""
     import os
     from pathlib import Path
 
@@ -414,7 +414,8 @@ def test_file_level_accurate_imports_disabled_by_default():
 
     install(include_paths=[include_path], collect_import_time_coverage=True)
 
-    # Pre-import the false-guarded target after installing coverage so static import tracking can resolve it.
+    # Load both targets first: a dependency must be attributed to the guarded module only if it imported it.
+    from tests.coverage.included_path import import_time_lib  # noqa:F401
     from tests.coverage.included_path import imported_in_function_lib  # noqa:F401
     from tests.coverage.included_path.false_guarded_import import called_after_import
 
@@ -422,9 +423,13 @@ def test_file_level_accurate_imports_disabled_by_default():
         called_after_import()
         covered_with_imports = _get_relpath_dict(cwd_path, context.get_covered_lines())
 
-    assert "tests/coverage/included_path/imported_in_function_lib.py" in covered_with_imports, (
-        "Disabled accurate import tracking should keep conservative static import dependencies"
-    )
+        covered_paths = {Path(path).relative_to(cwd_path).as_posix() for path in context.get_covered_file_paths()}
+
+    for covered in (covered_paths, covered_with_imports):
+        assert "tests/coverage/included_path/false_guarded_import.py" in covered
+        assert "tests/coverage/included_path/import_time_lib.py" in covered
+        assert "tests/coverage/included_path/nested_import_time_lib.py" in covered
+        assert "tests/coverage/included_path/imported_in_function_lib.py" not in covered
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")

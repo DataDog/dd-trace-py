@@ -121,7 +121,7 @@ def test_event_handler_returns_disable_for_missing_code():
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="Python 3.12+ monitoring API only")
-def test_event_handler_uses_specialized_file_and_import_hooks():
+def test_file_and_import_events_use_separate_hooks():
     import ddtrace.internal.coverage.instrumentation_py3_12 as m
 
     code_obj = compile("x = 1", "<test_file_hooks>", "exec")
@@ -137,7 +137,7 @@ def test_event_handler_uses_specialized_file_and_import_hooks():
     m._CODE_HOOKS[code_obj] = (
         lambda info: generic_calls.append(info),
         "/test/path.py",
-        {10: import_name},
+        {0: ("tests", ("",)), 10: import_name},
         lambda path, line: None,
         lambda path: file_calls.append(path),
         lambda path, name: import_calls.append((path, name)),
@@ -145,6 +145,9 @@ def test_event_handler_uses_specialized_file_and_import_hooks():
 
     try:
         assert m._event_handler(code_obj, 0) is None
+        assert import_calls == [("/test/path.py", ("tests", ("",)))]
+        assert m._import_line_handler(code_obj, 9) is None
+        assert m._import_line_handler(code_obj, 10) is None
     finally:
         m._CODE_HOOKS.pop(code_obj, None)
         m._USE_FILE_LEVEL_COVERAGE = old_file_level
@@ -152,7 +155,7 @@ def test_event_handler_uses_specialized_file_and_import_hooks():
 
     assert generic_calls == []
     assert file_calls == ["/test/path.py"]
-    assert import_calls == [("/test/path.py", import_name)]
+    assert import_calls == [("/test/path.py", ("tests", ("",))), ("/test/path.py", import_name)]
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="Python 3.12+ monitoring API only")
