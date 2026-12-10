@@ -35,6 +35,7 @@ from ddtrace.aiguard.integrations._langchain import _langchain_stream_started
 from ddtrace.aiguard.integrations._langchain import _langchain_unpatch
 from ddtrace.aiguard.integrations._langchain import install_langchain_mcp
 from ddtrace.aiguard.integrations._litellm import LiteLLMCallSubscriber
+from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_call_tool_before
 from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_invoke_tool_before
 from ddtrace.aiguard.integrations._openai_agents import _openai_agents_mcp_to_function_tool_after
@@ -69,6 +70,11 @@ _openai_wrapped_targets: list[tuple[Any, str]] = []
 
 def ai_guard_listen() -> None:
     client = new_ai_guard_client()
+    if aiguard_config._ai_guard_mcp_enabled and (
+        aiguard_config._ai_guard_anthropic_enabled or aiguard_config._ai_guard_langchain_enabled
+    ):
+        # Once per process: names the server of an MCP session for the integrations that only get the session.
+        capture_mcp_transports()
     _langchain_listen(client)
     _litellm_listen(client)
     _openai_listen(client)

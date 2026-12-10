@@ -23,7 +23,6 @@ from ddtrace.aiguard._context import reset_aiguard_context_active
 from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard._types import MCPServer
 from ddtrace.aiguard._types import MCPTransport
-from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._mcp import client_mcp_server
 from ddtrace.aiguard.integrations._mcp import client_session_server
 from ddtrace.aiguard.integrations._mcp import local_tool_call_id
@@ -703,14 +702,11 @@ def _session_server(session: Any, server_name: Any) -> Optional[MCPServer]:
 
 
 def install_langchain_mcp(client: AIGuardClient) -> None:
-    """Wrap the langchain-mcp-adapters converter once imported, and the MCP SDK transports; runs at AI Guard start.
+    """Wrap the langchain-mcp-adapters converter once its module is imported; runs at AI Guard start.
 
     Registered before the app imports anything, so the module is complete when the hook runs, even when the app
     imports langchain_mcp_adapters.tools before LangChain.
     """
-    if aiguard_config._ai_guard_mcp_enabled:
-        # Names the server of a session that the converter gets without a connection.
-        capture_mcp_transports()
     ModuleWatchdog.register_module_hook(_MCP_ADAPTER_MODULE, partial(_wrap_mcp_adapter, client))
 
 

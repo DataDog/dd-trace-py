@@ -19,7 +19,6 @@ from ddtrace.aiguard._api_client import Message
 from ddtrace.aiguard._api_client import ToolCall
 from ddtrace.aiguard._common import evaluate_auto
 from ddtrace.aiguard._constants import AI_GUARD
-from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._mcp import client_session_server
 from ddtrace.aiguard.integrations._mcp import local_tool_call_id
 from ddtrace.aiguard.integrations._mcp import mcp_servers_for_tool_call
@@ -134,12 +133,11 @@ def _wrap_helpers(module: ModuleType) -> None:
 
 
 def install_anthropic_mcp(client: AIGuardClient) -> None:
-    """Wrap the Anthropic MCP helpers and the MCP SDK transports when imported (DD_AI_GUARD_MCP_ENABLED)."""
+    """Wrap the Anthropic MCP helpers when imported (DD_AI_GUARD_MCP_ENABLED)."""
     global _client
     if not aiguard_config._ai_guard_mcp_enabled or _client is not None:
         return
     _client = client
-    capture_mcp_transports()
     ModuleWatchdog.register_module_hook(_HELPERS_MODULE, _wrap_helpers)
 
 

@@ -650,6 +650,26 @@ async def test_agent_executor_mcp_call_gets_the_in_tool_check(
     assert message["tool_calls"][0]["mcp"] == {"server_id": SERVER_ID}
 
 
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_converter_wrapped_twice_checks_each_call_once(mock_execute_request, langchain):
+    """A second AI Guard converter wrapper, as a hook run twice would add, adds no second check."""
+    from langchain_mcp_adapters import tools as adapter_tools
+    import wrapt
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    guarded = adapter_tools.convert_mcp_tool_to_langchain_tool
+    # The same AI Guard wrapper (partial of _langchain_mcp_convert_tool) applied a second time.
+    wrapt.wrap_function_wrapper(adapter_tools, "convert_mcp_tool_to_langchain_tool", guarded._self_wrapper)
+    try:
+        (search,) = await _load(FakeSession(), server_name="docs")
+        await search.ainvoke({"query": "aiguard"})
+    finally:
+        adapter_tools.convert_mcp_tool_to_langchain_tool = guarded
+
+    assert len(_requests(mock_execute_request)) == 1
+
+
 def test_unpatched_converter_passes_conversions_through(langchain):
     """The converter stays wrapped from AI Guard's start; while LangChain is unpatched it tags nothing."""
     from langchain_mcp_adapters import tools as adapter_tools
