@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Optional
 
 import pytest
 
@@ -314,6 +315,25 @@ class TestNativeHeapConfig:
 
         monkeypatch.delenv("DD_PROFILING_NATIVE_HEAP_ENABLED", raising=False)
         assert "nativeheap" not in config_str(ProfilingConfig())
+
+
+class TestMemoryConfigStr:
+    @pytest.mark.parametrize(
+        "heap_sample_size,mem_expected", ((None, True), ("0", False)), ids=("default-includes-mem", "zero-omits-mem")
+    )
+    def test_mem_tag(
+        self, monkeypatch: pytest.MonkeyPatch, heap_sample_size: Optional[str], mem_expected: bool
+    ) -> None:
+        from ddtrace.internal.settings.profiling import config_str
+
+        for name in ("DD_PROFILING_MEMORY_ENABLED", "DD_PROFILING_HEAP_ENABLED", "DD_PROFILING_HEAP_SAMPLE_SIZE"):
+            monkeypatch.delenv(name, raising=False)
+        if heap_sample_size is not None:
+            monkeypatch.setenv("DD_PROFILING_HEAP_SAMPLE_SIZE", heap_sample_size)
+        config: ProfilingConfig = ProfilingConfig()
+        # Remote config can enable memory profiling again after the heap sample size disabled it.
+        assert config.memory.enabled is True
+        assert ("mem" in config_str(config).split("_")) is mem_expected
 
 
 class TestNativeHeapActivator:
