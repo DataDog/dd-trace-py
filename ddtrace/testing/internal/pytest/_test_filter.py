@@ -13,7 +13,8 @@ Unlike ``--deselect``, which compares node ID prefixes, "test_a" does not match 
 ignored.
 
 Only a session started in "dir" applies the filter, and so do its xdist workers; any other session that gets the
-option, such as through PYTEST_ADDOPTS, ignores it. After filtering, the filter's path + ".applied" is written.
+option, such as through PYTEST_ADDOPTS, ignores it. The option's path must be absolute. After filtering, the
+filter's path + ".applied" is written.
 """
 
 from __future__ import annotations
@@ -62,8 +63,13 @@ def _relative(root: str, path: str) -> str:
     return os.path.normpath(os.path.relpath(os.path.join(root, path), root))
 
 
+def _absolute(root: str, path: str) -> str:
+    return os.path.normpath(os.path.join(root, path))
+
+
 def _within(path: str, argument: str) -> bool:
-    return argument == "." or path == argument or path.startswith(argument + os.sep)
+    """Whether path is argument or lies under it; both absolute and normalized."""
+    return path == argument or path.startswith(argument.rstrip(os.sep) + os.sep)
 
 
 def _is_string_list(value: t.Any) -> bool:
@@ -101,10 +107,14 @@ class TestFilter:
     def load(cls, config: pytest.Config) -> t.Optional[TestFilter]:
         """The session's filter, or None without one or when the session did not start in the filter's directory."""
         path = config.getoption(TEST_FILTER_OPTION_DEST, None)
-        if not path:
+        if path is None:
             return None
+        # A relative path would resolve elsewhere in a pytest session that a test starts in another directory.
+        if not os.path.isabs(path):
+            raise pytest.UsageError(f"The test filter path must be absolute, not {path!r}")
         try:
-            with open(path) as f:
+            # Binary, so that the JSON decoder detects the encoding instead of using the locale's.
+            with open(path, "rb") as f:
                 directory, rules = _parse(json.load(f))
         except (OSError, ValueError) as e:
             raise pytest.UsageError(f"Cannot read the test filter {path}: {e}") from e
@@ -122,8 +132,10 @@ class TestFilter:
 
     def check_arguments(self, args: t.Sequence[str]) -> None:
         """Refuse a run in which a filtered file is not among pytest's arguments, so its tests would run nowhere."""
-        given = [_relative(self.root, arg.split("::", 1)[0]) for arg in args]
-        missing = sorted(file for file in self.files if not any(_within(file, argument) for argument in given))
+        given = [_absolute(self.root, arg.split("::", 1)[0]) for arg in args]
+        missing = sorted(
+            file for file in self.files if not any(_within(_absolute(self.root, file), argument) for argument in given)
+        )
         if missing:
             raise pytest.UsageError(
                 f"The test filter {self.path} names files that are not among pytest's arguments: {', '.join(missing)}"
@@ -165,7 +177,8 @@ class TestFilterPlugin:
     @_tryfirst
     def pytest_sessionstart(self, session: pytest.Session) -> None:
         self.test_filter = TestFilter.load(session.config)
-        if self.test_filter is not None:
+        # Module names given with --pyargs aren't paths, so their files can't be checked here.
+        if self.test_filter is not None and not session.config.getoption("pyargs", False):
             self.test_filter.check_arguments(session.config.args)
 
     # tryfirst: deselect before other plugins, such as Test Optimization, select among the items.

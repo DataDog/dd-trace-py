@@ -1951,7 +1951,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
     # Which tests a session runs doesn't depend on Test Optimization, so the filter applies even when the kill switch is
     # on or setup fails. Discovery lists every test, so it applies none.
-    if config.getoption(TEST_FILTER_OPTION_DEST, None) and not is_discovery_mode_enabled():
+    if config.getoption(TEST_FILTER_OPTION_DEST, None) is not None and not is_discovery_mode_enabled():
         config.pluginmanager.register(TestFilterPlugin(), "ddtrace-test-filter")
 
     if _is_test_optimization_disabled_by_kill_switch():

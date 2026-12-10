@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 from pathlib import Path
+import sys
 import typing as t
 from unittest.mock import patch
 
@@ -218,3 +220,68 @@ class TestTestFilter:
         assert result.ret == 0
         assert _passed(result) == ["test_long.py::test_a"]
         assert _applied(filter_path)
+
+    def test_reads_the_filter_whatever_its_unicode_encoding(self, pytester: Pytester) -> None:
+        # The JSON decoder detects UTF-8, UTF-16 and UTF-32, so the locale's encoding doesn't matter.
+        pytester.makepyfile(**{"test_\u00fcml": LONG_FILE})
+        filter_path = Path(pytester.path) / "filter.json"
+        rules = {"dir": str(pytester.path), "files": {"test_\u00fcml.py": {"keep": ["test_\u00fcml.py::test_a"]}}}
+        filter_path.write_bytes(json.dumps(rules, ensure_ascii=False).encode("utf-16"))
+
+        result = _run(pytester, filter_path, "test_\u00fcml.py")
+
+        assert result.ret == 0
+        assert _passed(result) == ["test_\u00fcml.py::test_a"]
+
+    @pytest.mark.parametrize("value", ["", "filter.json"])
+    def test_refuses_an_empty_or_relative_filter_path(self, pytester: Pytester, value: str) -> None:
+        # A relative path would resolve elsewhere in a pytest run that a test starts in another directory.
+        pytester.makepyfile(test_long=LONG_FILE)
+        _write_filter(pytester, {"test_long.py": {"keep": ["test_long.py::test_a"]}})
+
+        with (
+            patch(
+                "ddtrace.testing.internal.session_manager.APIClient",
+                return_value=mock_api_client_settings(),
+            ),
+            setup_standard_mocks(),
+        ):
+            result = pytester.inline_run(
+                "--ddtrace", "-p", "no:randomly", f"--ddtrace-test-filter={value}", "test_long.py"
+            )
+
+        assert result.ret == pytest.ExitCode.USAGE_ERROR
+
+    def test_a_parent_directory_argument_covers_filtered_files(
+        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # pytest starts in start/ and collects its parent, which holds start/test_long.py.
+        start = Path(pytester.path) / "start"
+        start.mkdir()
+        (start / "test_long.py").write_text(LONG_FILE)
+        monkeypatch.chdir(start)
+        filter_path = start / "filter.json"
+        filter_path.write_text(
+            json.dumps({"dir": str(start), "files": {"test_long.py": {"keep": ["test_long.py::test_a"]}}})
+        )
+
+        result = _run(pytester, filter_path, "..")
+
+        assert result.ret == 0
+        assert _passed(result) == ["start/test_long.py::test_a"]
+
+    def test_pyargs_module_names_skip_the_argument_check(
+        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Module names aren't paths: the plugin can't tell which files they cover, so it doesn't refuse them.
+        pytester.mkpydir("pkg")
+        (Path(pytester.path) / "pkg" / "test_long.py").write_text(LONG_FILE)
+        # Not pytester.syspathinsert(): on pytest 6 it imports pkg_resources, which setuptools may not provide.
+        monkeypatch.setattr(sys, "path", [str(pytester.path), *sys.path])
+        importlib.invalidate_caches()
+        filter_path = _write_filter(pytester, {"pkg/test_long.py": {"keep": ["pkg/test_long.py::test_a"]}})
+
+        result = _run(pytester, filter_path, "--pyargs", "pkg.test_long")
+
+        assert result.ret == 0
+        assert _passed(result) == ["pkg/test_long.py::test_a"]
