@@ -88,6 +88,7 @@ def test_is_anchor_line_ignores_triple_quoted_strings(line: str) -> None:
     "path",
     [
         "AGENTS.md",
+        "docs/contributing.rst",
         "scripts/check_no_new_aidev_anchors.py",
         "tests/internal/test_check_no_new_aidev_anchors.py",
         ".cursor/rules/ai-guard.mdc",

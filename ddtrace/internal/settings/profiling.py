@@ -686,8 +686,8 @@ class ProfilingConfigException(DDConfig):
         help_type="Integer",
         validator=_validate_positive_int,
         help=(
-            "Average number of exceptions between samples (uses Poisson distribution). "
-            "Lower values sample more frequently but add more overhead."
+            "Average number of exceptions between samples (each exception is sampled with probability 1/value). "
+            "Lower values sample more frequently but add more overhead. "
             "This value must be >= 1."
         ),
     )
@@ -775,6 +775,12 @@ exception_failure_msg, exception_is_available = _check_for_exception_available()
 if not exception_is_available and config.exception.enabled:
     config.exception.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
 
+# The memory collector samples nothing with a heap sample size of 0, for the allocation profile too, so it would only
+# slow down allocations. Disable the config so that config_str() / profiler_config tags reflect the effective state.
+if config.memory.enabled and config.heap.sample_size == 0:
+    logger.debug("Heap sample size is 0, disabling memory profiling")
+    config.memory.enabled = False  # pyright: ignore[reportAttributeAccessIssue]
+
 # Native heap profiling only arms USDT probes via the gotter cdylib.
 # Check availability lazily (only when requested) so the common disabled path
 # never dlopen's the gotter library. Disable the feature if it can't be loaded.
@@ -822,7 +828,7 @@ def config_str(config: ProfilingConfig) -> str:
         configured_features.append("stack_v2")
     if config.lock.enabled:
         configured_features.append("lock")
-    if config.memory.enabled:
+    if config.memory.enabled and config.heap.sample_size > 0:
         configured_features.append("mem")
     if config.heap.sample_size > 0:
         configured_features.append("heap")

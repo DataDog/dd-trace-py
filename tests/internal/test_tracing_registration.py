@@ -133,9 +133,9 @@ def test_deferred_global_initialization_preserves_manual_tracing() -> None:
     for event_name in ("http.client.request", "llm.request", "messaging.produce", "messaging.consume"):
         assert core.has_listeners("context.started." + event_name), event_name
         assert core.has_listeners("context.ended." + event_name), event_name
-    # Web and exception activation still require product startup in this deferred mode.
+    # Error recording is available with manual tracing; web activation still requires product startup.
     assert not core.has_listeners("context.started.web.request")
-    assert not core.has_listeners("context.exception")
+    assert core.has_listeners("context.exception")
     assert tracer is not None
 
 
@@ -160,3 +160,87 @@ def test_ray_registration_waits_for_patch_import(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(ray_patch.__spec__, "_initializing", False)
     _registration.register_subscribers(())
     ray_bundle.register.assert_called_once_with()
+
+
+@pytest.mark.subprocess(
+    env={"_DD_GLOBAL_TRACER_INIT": "false"},
+    parametrize={"DD_TRACE_ENABLED": ["true", "false"]},
+)
+def test_manual_tracing_restores_exception_recording_without_product_startup() -> None:
+    import sys
+    from unittest import mock
+
+    from ddtrace import config
+    from ddtrace._trace._registration import MANUAL_SUBSCRIBER_BUNDLES
+    from ddtrace._trace._registration import register_subscribers
+    from ddtrace._trace.events import TracingEvent
+    import ddtrace.contrib  # noqa: F401
+    from ddtrace.internal import core
+    from ddtrace.internal.core import event_hub
+    from ddtrace.internal.core.exception import ContextExceptionEvent
+    from ddtrace.internal.settings.integration import IntegrationConfig
+    from ddtrace.internal.span_bus import span_from_context
+    from ddtrace.trace import tracer
+
+    assert core.has_listeners("context.exception")
+    event_hub.reset()
+    assert not core.has_listeners("context.exception")
+    assert not core.has_listeners("context.started.span.lifecycle")
+    register_subscribers(MANUAL_SUBSCRIBER_BUNDLES)
+    register_subscribers(MANUAL_SUBSCRIBER_BUNDLES)
+    assert core.has_listeners("context.exception")
+    assert not core.has_listeners("context.started.web.request")
+    assert "openai" not in sys.modules
+
+    event = TracingEvent.create(
+        component="registration-test",
+        integration_config=IntegrationConfig(config, "registration-test"),
+        operation_name="manual.request",
+        span_type="custom",
+        span_kind="internal",
+    )
+    with core.context_with_event(event) as ctx:
+        span = span_from_context(ctx)
+        assert span is not None
+        with mock.patch.object(
+            type(span), "set_exc_info", autospec=True, side_effect=type(span).set_exc_info
+        ) as record:
+            try:
+                raise ValueError("manual operation failed")
+            except ValueError:
+                core.dispatch_event(ContextExceptionEvent(context=ctx, exc_info=sys.exc_info()))
+            assert record.call_count == 1
+        assert span.error == 1
+        assert span.get_tag("error.message") == "manual operation failed"
+        assert span.get_tag("error.type") == "builtins.ValueError"
+        assert not span.finished
+    assert span.finished
+    assert tracer.current_span() is None
+
+
+@pytest.mark.subprocess()
+def test_subscriber_package_activation_registers_without_import_hooks() -> None:
+    import sys
+
+    import ddtrace
+    from ddtrace._trace import subscribers  # noqa: F401
+    from ddtrace.internal import core
+
+    # Manual instrumentation does not run the product manager, so loading this package activates every tracing family.
+    assert core.has_listeners("context.started.web.request")
+    for event_name in ("http.client.request", "llm.request", "messaging.produce", "messaging.consume"):
+        assert core.has_listeners("context.started." + event_name), event_name
+    assert not [finder for finder in sys.meta_path if type(finder).__module__.startswith("wrapt")]
+    assert ddtrace.tracer is not None
+
+
+@pytest.mark.subprocess(env=dict(_DD_GLOBAL_TRACER_INIT="false"))
+def test_subscriber_package_activation_defers_web_bundles_under_deferred_init() -> None:
+    import sys
+
+    from ddtrace._trace import subscribers  # noqa: F401
+    from ddtrace.internal import core
+
+    # In deferred mode only the manual families load with this package; web bundles await product startup.
+    assert not core.has_listeners("context.started.web.request")
+    assert not [finder for finder in sys.meta_path if type(finder).__module__.startswith("wrapt")]

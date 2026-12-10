@@ -12,16 +12,12 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_string_positional)
     PyObject* candidate_text = this->StringToPyObjectStr("hello %s");
     PyObject* param = this->StringToPyObjectStr("world");
 
-    // Precompute native result (borrow to API, but keep reference mgmt here)
-    PyObject* candidate_result = PyNumber_Remainder(candidate_text, param);
-    ASSERT_TRUE(candidate_result != nullptr);
-
-    PyObject* args_array[3];
+    PyObject* args_array[2];
     args_array[0] = candidate_text;
-    args_array[1] = param;            // non-tuple; API will pack when needed
-    args_array[2] = candidate_result; // borrowed by API; it will INCREF before returning
+    args_array[1] = param; // non-tuple; API will pack when needed
 
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 3);
+    PyObject* result = api_modulo_aspect(nullptr, args_array, 2);
+    ASSERT_NE(result, nullptr);
     EXPECT_FALSE(has_pyerr());
 
     std::string result_string = this->PyObjectStrToString(result);
@@ -29,7 +25,6 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_string_positional)
 
     Py_DecRef(candidate_text);
     Py_DecRef(param);
-    Py_DecRef(candidate_result);
     Py_DecRef(result);
 }
 
@@ -39,15 +34,12 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_float_parameter)
     PyObject* candidate_text = this->StringToPyObjectStr("%0.2f");
     PyObject* param = PyFloat_FromDouble(3.14159);
 
-    PyObject* candidate_result = PyNumber_Remainder(candidate_text, param);
-    ASSERT_TRUE(candidate_result != nullptr);
-
-    PyObject* args_array[3];
+    PyObject* args_array[2];
     args_array[0] = candidate_text;
-    args_array[1] = param;            // non-tuple
-    args_array[2] = candidate_result; // borrowed
+    args_array[1] = param; // non-tuple
 
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 3);
+    PyObject* result = api_modulo_aspect(nullptr, args_array, 2);
+    ASSERT_NE(result, nullptr);
     EXPECT_FALSE(has_pyerr());
 
     std::string result_string = this->PyObjectStrToString(result);
@@ -55,7 +47,6 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_float_parameter)
 
     Py_DecRef(candidate_text);
     Py_DecRef(param);
-    Py_DecRef(candidate_result);
     Py_DecRef(result);
 }
 
@@ -75,15 +66,12 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_float_parameter_with_tainted_t
     TaintRangeRefs ranges{ range };
     ASSERT_EQ(set_ranges(candidate_text, ranges, tx_map), SetRangesResult::Stored);
 
-    PyObject* candidate_result = PyNumber_Remainder(candidate_text, param);
-    ASSERT_TRUE(candidate_result != nullptr);
-
-    PyObject* args_array[3];
+    PyObject* args_array[2];
     args_array[0] = candidate_text;
     args_array[1] = param;
-    args_array[2] = candidate_result;
 
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 3);
+    PyObject* result = api_modulo_aspect(nullptr, args_array, 2);
+    ASSERT_NE(result, nullptr);
     EXPECT_FALSE(has_pyerr());
 
     std::string result_string = this->PyObjectStrToString(result);
@@ -91,7 +79,6 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_float_parameter_with_tainted_t
 
     Py_DecRef(candidate_text);
     Py_DecRef(param);
-    Py_DecRef(candidate_result);
     Py_DecRef(result);
 }
 
@@ -105,15 +92,12 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_string_tuple)
     PyObject* tuple = PyTuple_Pack(2, a, b);
     ASSERT_TRUE(tuple != nullptr);
 
-    PyObject* candidate_result = PyNumber_Remainder(candidate_text, tuple);
-    ASSERT_TRUE(candidate_result != nullptr);
-
-    PyObject* args_array[3];
+    PyObject* args_array[2];
     args_array[0] = candidate_text;
-    args_array[1] = tuple;            // tuple as-is
-    args_array[2] = candidate_result; // borrowed
+    args_array[1] = tuple; // tuple as-is
 
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 3);
+    PyObject* result = api_modulo_aspect(nullptr, args_array, 2);
+    ASSERT_NE(result, nullptr);
     EXPECT_FALSE(has_pyerr());
 
     std::string result_string = this->PyObjectStrToString(result);
@@ -123,7 +107,6 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_string_tuple)
     Py_DecRef(a);
     Py_DecRef(b);
     Py_DecRef(tuple);
-    Py_DecRef(candidate_result);
     Py_DecRef(result);
 }
 
@@ -138,15 +121,12 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_string_mapping)
     ASSERT_TRUE(dict != nullptr);
     ASSERT_EQ(PyDict_SetItem(dict, key, value), 0);
 
-    PyObject* candidate_result = PyNumber_Remainder(candidate_text, dict);
-    ASSERT_TRUE(candidate_result != nullptr);
-
-    PyObject* args_array[3];
+    PyObject* args_array[2];
     args_array[0] = candidate_text;
-    args_array[1] = dict;             // mapping as-is
-    args_array[2] = candidate_result; // borrowed
+    args_array[1] = dict; // mapping as-is
 
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 3);
+    PyObject* result = api_modulo_aspect(nullptr, args_array, 2);
+    ASSERT_NE(result, nullptr);
     EXPECT_FALSE(has_pyerr());
 
     std::string result_string = this->PyObjectStrToString(result);
@@ -156,7 +136,6 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_string_mapping)
     Py_DecRef(key);
     Py_DecRef(value);
     Py_DecRef(dict);
-    Py_DecRef(candidate_result);
     Py_DecRef(result);
 }
 
@@ -166,15 +145,12 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_bytes_positional)
     PyObject* candidate_text = this->StringToPyObjectBytes("%s");
     PyObject* param = this->StringToPyObjectBytes("abc");
 
-    PyObject* candidate_result = PyNumber_Remainder(candidate_text, param);
-    ASSERT_TRUE(candidate_result != nullptr);
-
-    PyObject* args_array[3];
+    PyObject* args_array[2];
     args_array[0] = candidate_text;
     args_array[1] = param;
-    args_array[2] = candidate_result;
 
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 3);
+    PyObject* result = api_modulo_aspect(nullptr, args_array, 2);
+    ASSERT_NE(result, nullptr);
     EXPECT_FALSE(has_pyerr());
 
     std::string result_string = this->PyObjectBytesToString(result);
@@ -182,7 +158,6 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_bytes_positional)
 
     Py_DecRef(candidate_text);
     Py_DecRef(param);
-    Py_DecRef(candidate_result);
     Py_DecRef(result);
 }
 
@@ -192,15 +167,12 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_numeric_passthrough)
     PyObject* lhs = PyLong_FromLong(7);
     PyObject* rhs = PyLong_FromLong(3);
 
-    PyObject* candidate_result = PyNumber_Remainder(lhs, rhs);
-    ASSERT_TRUE(candidate_result != nullptr);
-
-    PyObject* args_array[3];
+    PyObject* args_array[2];
     args_array[0] = lhs;
     args_array[1] = rhs;
-    args_array[2] = candidate_result;
 
-    PyObject* result = api_modulo_aspect(nullptr, args_array, 3);
+    PyObject* result = api_modulo_aspect(nullptr, args_array, 2);
+    ASSERT_NE(result, nullptr);
     EXPECT_FALSE(has_pyerr());
 
     long value = PyLong_AsLong(result);
@@ -208,6 +180,57 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_numeric_passthrough)
 
     Py_DecRef(lhs);
     Py_DecRef(rhs);
-    Py_DecRef(candidate_result);
     Py_DecRef(result);
+}
+
+TEST_F(AspectModuloCheck, check_api_modulo_aspect_invalid_format_propagates_error)
+{
+    py::str candidate_text("%s %s");
+    py::tuple tuple = py::make_tuple("only_one");
+    PyObject* args_array[2] = { candidate_text.ptr(), tuple.ptr() };
+
+    EXPECT_EQ(api_modulo_aspect(nullptr, args_array, 2), nullptr);
+    EXPECT_TRUE(PyErr_ExceptionMatches(PyExc_TypeError));
+    PyErr_Clear();
+}
+
+TEST_F(AspectModuloCheck, check_api_modulo_aspect_tainted_template_with_mapping_falls_back_cleanly)
+{
+    ASSERT_TRUE(this->context_id.has_value());
+    auto tx_map = safe_get_tainted_object_map_by_ctx_id(this->context_id.value());
+
+    py::str candidate_text("Hello %(name)s");
+    auto range = safe_allocate_taint_range(0, 5, Source("input1", "Hello", OriginType::PARAMETER), {});
+    ASSERT_EQ(set_ranges(candidate_text.ptr(), TaintRangeRefs{ range }, tx_map), SetRangesResult::Stored);
+
+    py::dict dict;
+    dict["name"] = "Alice";
+    PyObject* args_array[2] = { candidate_text.ptr(), dict.ptr() };
+
+    py::object result = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args_array, 2));
+    ASSERT_TRUE(static_cast<bool>(result));
+    EXPECT_EQ(PyErr_Occurred(), nullptr);
+    EXPECT_EQ(this->PyObjectStrToString(result.ptr()), "Hello Alice");
+}
+
+TEST_F(AspectModuloCheck, check_api_modulo_aspect_wrong_arity_sets_value_error)
+{
+    py::str candidate_text("%s");
+    PyObject* args_array[1] = { candidate_text.ptr() };
+
+    EXPECT_EQ(api_modulo_aspect(nullptr, args_array, 1), nullptr);
+    EXPECT_TRUE(PyErr_ExceptionMatches(PyExc_ValueError));
+    PyErr_Clear();
+}
+
+TEST_F(AspectModuloCheck, check_api_convert_escaped_text_to_taint_text_fallback_preserves_refcount)
+{
+    py::str input("hello_modulo_refcount");
+    const Py_ssize_t refcnt_before = Py_REFCNT(input.ptr());
+    {
+        py::object res = api_convert_escaped_text_to_taint_text(input, TaintRangeRefs{}, PyTextType::UNICODE);
+        EXPECT_TRUE(res.is(input));
+        EXPECT_EQ(Py_REFCNT(input.ptr()), refcnt_before + 1);
+    }
+    EXPECT_EQ(Py_REFCNT(input.ptr()), refcnt_before);
 }

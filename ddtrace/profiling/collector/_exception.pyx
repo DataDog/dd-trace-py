@@ -5,11 +5,13 @@ import threading
 import time
 from typing import Optional
 
+from libc.stdint cimport uint64_t
+
 from ddtrace.internal import uwsgi as _uwsgi
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
 from ddtrace.profiling import collector
-from ddtrace.profiling.collector._fast_poisson import PoissonSampler
+from ddtrace.profiling.collector._fast_sampling import GeometricSampler
 
 
 LOG = logging.getLogger(__name__)
@@ -47,16 +49,23 @@ cdef class _SamplerState:
     """
     cdef int sampling_interval
     cdef bint collect_message
-    cdef int counter
-    cdef int next_sample
-    cdef object sampler  # PoissonSampler
+    cdef uint64_t counter
+    cdef uint64_t next_sample
+    cdef object sampler  # GeometricSampler
 
     def __init__(self, int sampling_interval, bint collect_message) -> None:
         self.sampling_interval = sampling_interval
         self.collect_message = collect_message
         self.counter = 0
-        self.next_sample = sampling_interval
-        self.sampler = PoissonSampler()
+        self.sampler = GeometricSampler()
+        # Draw the first gap like every later one so a fresh collector does not always skip its first
+        # sampling_interval - 1 exceptions.
+        self.next_sample = self.draw_gap()
+
+    cdef uint64_t draw_gap(self):
+        # At least 1: the collector never stops sampling. The shared draw returns 0 only for an invalid
+        # mean, which config validation rules out, and returns 1 when every exception is sampled.
+        return max(self.sampler.sample(self.sampling_interval), 1)
 
 
 # Single module-level global: None when inactive, set by ExceptionCollector. This
@@ -139,12 +148,7 @@ cpdef void _on_exception(object code, int instruction_offset, object exception):
         if state.counter < state.next_sample:
             return
 
-        # sampling_interval=1 means sample every exception. Skip Poisson so
-        # variance cannot insert gaps of 2+.
-        if state.sampling_interval == 1:
-            state.next_sample = 1
-        else:
-            state.next_sample = max(state.sampler.sample(state.sampling_interval), 1)
+        state.next_sample = state.draw_gap()
         state.counter = 0
 
         # Each sampled exception is weighted by sampling_interval (R) so the
