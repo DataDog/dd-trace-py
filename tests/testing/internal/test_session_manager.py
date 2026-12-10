@@ -495,11 +495,23 @@ class TestSessionManagerEnvVarOverrides:
 
     @pytest.mark.parametrize("env_var_value, expected_setting", [(None, True), ("true", True), ("false", False)])
     def test_session_manager_itr_kill_switch(self, monkeypatch, env_var_value, expected_setting):
-        with self.mock_settings(skipping_enabled=True):
+        with self.mock_settings(skipping_enabled=True, coverage_enabled=True, known_tests_enabled=True):
             if env_var_value is not None:
                 monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", env_var_value)
             session_manager = SessionManager(self.session)
             assert session_manager.settings.itr_enabled is expected_setting
+            assert session_manager.settings.skipping_enabled is expected_setting
+            assert session_manager.settings.coverage_enabled is expected_setting
+            assert session_manager.settings.known_tests_enabled is True
+
+    def test_session_manager_itr_kill_switch_overrides_force_coverage(self, monkeypatch):
+        monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", "0")
+        monkeypatch.setenv("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "true")
+
+        with self.mock_settings():
+            session_manager = SessionManager(self.session)
+
+        assert session_manager.settings.coverage_enabled is False
 
     @pytest.mark.parametrize("env_var_value, expected_setting", [(None, True), ("true", True), ("false", False)])
     def test_session_manager_test_management_kill_switch(self, monkeypatch, env_var_value, expected_setting):
@@ -542,6 +554,8 @@ class TestSessionManagerEnvVarOverrides:
             ("DD_CIVISIBILITY_EARLY_FLAKE_DETECTION_ENABLED", "false", "early_flake_detection.enabled", False),
             ("DD_CIVISIBILITY_FLAKY_RETRY_ENABLED", "false", "auto_test_retries.enabled", False),
             ("DD_CIVISIBILITY_ITR_ENABLED", "false", "itr_enabled", False),
+            ("DD_CIVISIBILITY_ITR_ENABLED", "false", "coverage_enabled", False),
+            ("DD_CIVISIBILITY_ITR_ENABLED", "false", "skipping_enabled", False),
             ("DD_TEST_MANAGEMENT_ENABLED", "false", "test_management.enabled", False),
         ],
     )
@@ -554,7 +568,9 @@ class TestSessionManagerEnvVarOverrides:
         """
         backend_settings = Settings(
             coverage_report_upload_enabled=True,
+            coverage_enabled=True,
             itr_enabled=True,
+            skipping_enabled=True,
             require_git=True,
             early_flake_detection=EarlyFlakeDetectionSettings(enabled=True),
             auto_test_retries=AutoTestRetriesSettings(enabled=True),
@@ -564,7 +580,9 @@ class TestSessionManagerEnvVarOverrides:
         # without require_git, simulating the normal post-git-upload response.
         backend_settings_after_git = Settings(
             coverage_report_upload_enabled=True,
+            coverage_enabled=True,
             itr_enabled=True,
+            skipping_enabled=True,
             require_git=False,
             early_flake_detection=EarlyFlakeDetectionSettings(enabled=True),
             auto_test_retries=AutoTestRetriesSettings(enabled=True),

@@ -1150,10 +1150,11 @@ Test Visibility
      default: True
 
      description: |
-        Configures the ``CIVisibility`` service to query the Datadog API to decide whether to enable the Datadog `Test
-        Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_ (formerly Intelligent Test
-        Runner). Setting the variable to ``false`` will skip querying the API and disable code coverage collection and
-        test skipping.
+        Controls Datadog `Test Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_
+        (formerly Intelligent Test Runner). For pytest, setting this to ``false`` disables Test Impact Analysis
+        coverage collection and test skipping for the run, even if enabled in the repository settings. It does
+        not disable Test Visibility or change how the plugin uploads separate coverage reports. The plugin still
+        fetches settings for other Test Optimization features.
 
      version_added:
         v1.13.0:
