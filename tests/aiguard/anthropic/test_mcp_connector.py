@@ -364,6 +364,11 @@ async def test_sdk_async_buffered_stream(mock_execute_request, anthropic_sdk_buf
     _assert_connector_evaluations(mock_execute_request)
 
 
+def _stream_params(history):
+    # A fresh server copy, so an in-place change to the sent entry cannot also change CONNECTOR.
+    return dict(CREATE, messages=HISTORY if history else USER, mcp_servers=[dict(CONNECTOR)])
+
+
 @needs_connector
 @patch(EXECUTE_REQUEST)
 @pytest.mark.parametrize("history", [False, True], ids=["first_turn", "history"])
@@ -373,7 +378,7 @@ def test_sdk_stream_helper(mock_execute_request, anthropic_sdk_buffered, history
     transport = MessagesTransport([BODY])
 
     client = sync_client(anthropic_sdk_buffered, transport)
-    with client.beta.messages.stream(**dict(CREATE, messages=HISTORY if history else USER)) as stream:
+    with client.beta.messages.stream(**_stream_params(history)) as stream:
         final = stream.get_final_message()
 
     _assert_connector_evaluations(mock_execute_request, history=history)
@@ -390,7 +395,7 @@ async def test_sdk_async_stream_helper(mock_execute_request, anthropic_sdk_buffe
     transport = MessagesTransport([BODY])
 
     client = async_client(anthropic_sdk_buffered, transport)
-    async with client.beta.messages.stream(**dict(CREATE, messages=HISTORY if history else USER)) as stream:
+    async with client.beta.messages.stream(**_stream_params(history)) as stream:
         final = await stream.get_final_message()
 
     _assert_connector_evaluations(mock_execute_request, history=history)
