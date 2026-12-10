@@ -8,6 +8,7 @@ from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._expressions import DDExpression
 from ddtrace.debugging._expressions import DDExpressionEvaluationError
 from ddtrace.debugging._expressions import dd_compile
+from ddtrace.debugging._session import Session
 from ddtrace.debugging._signal.model import Signal
 from ddtrace.debugging._signal.model import SignalState
 from tests.debugging.utils import create_log_function_probe
@@ -246,3 +247,33 @@ def test_condition_errors_are_charged_to_the_budget():
     signal = _make_signal(probe)
     signal.do_line()
     assert signal.state is SignalState.SKIP_PROBE_BUDGET
+
+
+def test_condition_errors_in_a_session_are_capped_by_the_session_budget():
+    def condition(scope):
+        raise DDExpressionEvaluationError("x", ValueError("boom"))
+
+    probe = create_log_line_probe(
+        probe_id="test",
+        source_file="test.py",
+        line=1,
+        template="",
+        segments=[],
+        condition=DDExpression(dsl="x", callable=condition),
+        condition_error_rate=float("inf"),
+        budget_spec=BudgetSpec(1000, BudgetUnit.TOTAL),
+        rate=float("inf"),
+        tags={"session_id": "session"},
+    )
+    session = Session("session", 1)
+    for _ in range(probe.__session_budget__):
+        session.count_probe(probe.probe_id)
+
+    signal = _make_signal(probe)
+    with mock.patch.object(Session, "lookup", return_value=session):
+        signal._eval_condition({})
+
+    # Over the session budget, the error is not emitted, nor charged to the
+    # probe budget.
+    assert signal.state is SignalState.SKIP_SESSION_BUDGET
+    assert all(probe.budget.try_acquire() for _ in range(1000))

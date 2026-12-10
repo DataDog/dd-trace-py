@@ -412,3 +412,18 @@ def test_push_emits_template_eval_duration_when_measured():
         2.1,
         tags={"probe_type": "LogLineProbe", "evaluation_kind": "template"},
     )
+
+
+@pytest.mark.parametrize(
+    "state,emitted",
+    [
+        (SignalState.DONE, True),
+        (SignalState.COND_ERROR, True),
+        (SignalState.EVAL_ERROR, True),
+        (SignalState.SKIP_COND, False),
+        (SignalState.SKIP_PROBE_BUDGET, False),
+    ],
+)
+def test_push_tells_whether_an_event_was_emitted(state, emitted):
+    collector, _ = _make_collector()
+    assert collector.push(_snapshot(state=state)) is emitted

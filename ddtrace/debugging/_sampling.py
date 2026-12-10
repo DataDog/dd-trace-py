@@ -380,6 +380,10 @@ class DebuggerSampler:
                         # budget ran out since it was checked. The context is
                         # left for another probe to decide.
                         decision = Decision.DROP_BUDGET
+                elif _out_of_budget(probe):
+                    # The budget was spent meanwhile, e.g. by a firing outside of
+                    # any context, which does not take the lock.
+                    decision = Decision.DROP_BUDGET
                 else:
                     context.reject()
 

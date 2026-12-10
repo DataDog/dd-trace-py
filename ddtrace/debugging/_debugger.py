@@ -174,8 +174,8 @@ class DebuggerWrappingContext(WrappingContext):
                 telemetry_writer.add_error_log("Failed to exit signal", e)
                 continue
 
-            self._collector.push(signal)
-            if signal.state is SignalState.DONE:
+            emitted = self._collector.push(signal)
+            if emitted or signal.state is SignalState.DONE:
                 self._probe_registry.set_emitting(signal.probe)
             elif signal.state is SignalState.SKIP_PROBE_BUDGET:
                 self._probe_registry.set_budget_exceeded(signal.probe)
@@ -376,16 +376,16 @@ class Debugger(Service):
 
             signal.do_line()
 
-            if signal.state is SignalState.DONE:
-                self._probe_registry.set_emitting(probe)
-            elif signal.state is SignalState.SKIP_PROBE_BUDGET:
-                self._probe_registry.set_budget_exceeded(probe)
-
             log.debug("[%s][P: %s] Debugger. Report signal %s", os.getpid(), os.getppid(), signal)
             if (collector := self.__uploader__.get_collector()) is None:
                 log.error("No collector available to push signal %s", signal)
                 return
-            collector.push(signal)
+            emitted = collector.push(signal)
+
+            if emitted or signal.state is SignalState.DONE:
+                self._probe_registry.set_emitting(probe)
+            elif signal.state is SignalState.SKIP_PROBE_BUDGET:
+                self._probe_registry.set_budget_exceeded(probe)
 
         except Exception:
             log.error("Failed to execute probe hook", exc_info=True)

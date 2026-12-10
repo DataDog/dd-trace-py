@@ -23,6 +23,7 @@ from ddtrace.debugging._safety import get_args
 from ddtrace.debugging._sampling import DebuggerSampler
 from ddtrace.debugging._sampling import Decision
 from ddtrace.debugging._session import Session
+from ddtrace.internal import forksafe
 from ddtrace.internal.compat import ExcInfoType
 from ddtrace.internal.metrics import Metrics
 from ddtrace.internal.native import uuid4
@@ -68,6 +69,12 @@ class SignalState(str, Enum):
 
 # How a firing the sampler turned away, at the gate or at admission, is recorded
 # on its signal, so that the collector reports why it was skipped.
+# Makes charging a firing in a debug session to its session budget, then to its
+# probe's event budget, and counting it, one step, so that concurrent firings in
+# a session see each other's outcome. Taken on application threads, so it is
+# fork-safe, and reentrant, like the budget's own lock.
+_session_lock = forksafe.RLock()
+
 _SAMPLING_SKIP_STATES = {
     Decision.DROP_SAMPLED: SignalState.SKIP_RATE_GLOBAL,
     Decision.DROP_CAPPED: SignalState.SKIP_CAPPED,
@@ -192,9 +199,12 @@ class Signal(abc.ABC):
         else:
             self.state = state
             # A condition error is emitted as an event of the probe, and so is
-            # charged to its budget.
+            # charged to its budgets.
             if state is SignalState.COND_ERROR:
-                self._charge_budget()
+                if self.session is None:
+                    self._charge_budget()
+                else:
+                    self._over_budget()
 
     def _charge_budget(self) -> bool:
         """Charge the firing to its probe's event budget, and tell whether it had room."""
@@ -228,16 +238,16 @@ class Signal(abc.ABC):
 
         probe = self.probe
         probe_id = probe.probe_id
-        # Counted first, so that concurrent firings cannot all take the last
-        # slot of the session budget.
-        session.count_probe(probe_id)
-        if session.get_probe_count(probe_id) > getattr(probe, "__session_budget__", float("inf")):
-            self.state = SignalState.SKIP_SESSION_BUDGET
-            return True
+        with _session_lock:
+            if session.get_probe_count(probe_id) >= getattr(probe, "__session_budget__", float("inf")):
+                session.count_probe(probe_id)
+                self.state = SignalState.SKIP_SESSION_BUDGET
+                return True
 
-        if not self._charge_budget():
-            session.uncount_probe(probe_id)
-            return True
+            if not self._charge_budget():
+                return True
+
+            session.count_probe(probe_id)
 
         return False
 

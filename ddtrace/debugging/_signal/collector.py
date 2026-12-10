@@ -64,7 +64,8 @@ class SignalCollector:
         except KeyError:
             log.error("No encoder for signal track %s", log_signal.__track__)
 
-    def push(self, signal: Signal) -> None:
+    def push(self, signal: Signal) -> bool:
+        """Collect the signal, and tell whether it emitted an event."""
         if signal.state is SignalState.SKIP_COND:
             # Condition evaluated to False — not a guardrail event, no metric
             pass
@@ -142,7 +143,9 @@ class SignalCollector:
             log.debug("Enqueueing signal %s", signal)
             # This signal emits a log message
             self._enqueue(signal)
-        else:
-            log.debug(
-                "Skipping signal %s (has message: %s)", signal, isinstance(signal, LogSignal) and signal.has_message()
-            )
+            return True
+
+        log.debug(
+            "Skipping signal %s (has message: %s)", signal, isinstance(signal, LogSignal) and signal.has_message()
+        )
+        return False

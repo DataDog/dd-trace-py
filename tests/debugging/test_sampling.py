@@ -897,3 +897,19 @@ def test_spent_budget_over_rate_leaves_the_trace_undecided(roomy):
         # another probe to decide, rather than the rate rejecting it.
         assert roomy.admit(_Probe("probe-a", allow=False, budget=_spent_budget())) is Decision.DROP_BUDGET
         assert not TraceContext(tracer.current_root_span()).decided
+
+
+def test_budget_spent_during_a_rate_refusal_leaves_the_trace_undecided(roomy, monkeypatch):
+    budget = TotalBudget(1)
+    probe = _Probe("probe-a", budget=budget)
+
+    def limit(probe, limiter, peek):
+        # A firing outside of any context spends the last event meanwhile.
+        assert budget.try_acquire()
+        return Decision.DROP_RATE
+
+    monkeypatch.setattr(DebuggerSampler, "_limit", staticmethod(limit))
+
+    with tracer.trace("chain"):
+        assert roomy.admit(probe) is Decision.DROP_BUDGET
+        assert not TraceContext(tracer.current_root_span()).decided
