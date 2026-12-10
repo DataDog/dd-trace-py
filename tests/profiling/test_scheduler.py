@@ -8,7 +8,6 @@ import pytest
 from ddtrace.internal import service
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config as profiling_config
-from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 from ddtrace.profiling import scheduler
 
 
@@ -86,7 +85,7 @@ def test_before_flush_failure(caplog: pytest.LogCaptureFixture) -> None:
     s = scheduler.Scheduler(before_flush=call_me)
     s.flush()
     assert caplog.record_tuples == [
-        (("ddtrace.profiling.scheduler", logging.ERROR, "[profiling] Scheduler before_flush hook failed"))
+        ("ddtrace.profiling.scheduler", logging.ERROR, "[profiling] Scheduler before_flush hook failed")
     ]
 
 
@@ -111,87 +110,16 @@ def test_serverless_periodic(mock_time_ns: mock.MagicMock, mock_periodic: mock.M
     mock_periodic.assert_called_once_with()
 
 
-def test_flush_reports_frame_stats_to_telemetry() -> None:
-    frame_stats: dict[str, t.Any] = {
-        "collectors": {
-            "alloc": {
-                "max_frames": 64,
-                "samples": 10,
-                "samples_truncated": 4,
-                "frames_dropped": 144,
-                "max_depth": 100,
-                "depth_buckets": {"le_64": 6, "le_128": 4, "le_256": 0, "le_599": 0, "gt_599": 0},
-            },
-        },
-        "memalloc_walk_ns": 5000,
-    }
-
-    with mock.patch.object(ddup, "upload"), mock.patch.object(ddup, "take_frame_stats", return_value=frame_stats):
-        with mock.patch.object(scheduler, "telemetry_writer") as writer:
-            scheduler.Scheduler().flush()
-
-    namespace: TELEMETRY_NAMESPACE = TELEMETRY_NAMESPACE.PROFILER
-    tags: tuple[tuple[str, str], ...] = (("collector", "alloc"), ("max_frames", "64"))
-    assert writer.add_count_metric.call_args_list == [
-        mock.call(namespace, "frames.samples", 10, tags),
-        mock.call(namespace, "frames.samples_truncated", 4, tags),
-        mock.call(namespace, "frames.stack_depth", 6, tags + (("depth", "le_64"),)),
-        mock.call(namespace, "frames.stack_depth", 4, tags + (("depth", "le_128"),)),
-    ]
-    assert writer.add_distribution_metric.call_args_list == [
-        mock.call(namespace, "frames.max_depth", 100, tags),
-        mock.call(namespace, "memalloc.walk_ns", 5000, (("max_frames", "64"),)),
-    ]
-
-
-def test_flush_takes_frame_stats_without_reporting_when_telemetry_disabled() -> None:
-    """Signal-driven flushes still take (reset) frame stats but must not write telemetry."""
+def test_flush_skips_telemetry_when_disabled() -> None:
+    """Signal-driven flushes must not write telemetry (upload still runs)."""
     with (
-        mock.patch.object(ddup, "upload", return_value="{}"),
-        mock.patch.object(ddup, "take_frame_stats", return_value={"collectors": {}, "memalloc_walk_ns": 0}) as take,
-        mock.patch.object(scheduler, "_report_frame_stats") as report,
+        mock.patch.object(ddup, "upload", return_value="{}") as upload,
         mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as emit,
     ):
         scheduler.Scheduler().flush(emit_telemetry=False)
 
-    take.assert_called_once()
-    report.assert_not_called()
+    upload.assert_called_once()
     emit.assert_not_called()
-
-
-@pytest.mark.parametrize("failing_target", ("take_frame_stats", "_report_frame_stats"))
-def test_flush_survives_frame_stats_failure(caplog: pytest.LogCaptureFixture, failing_target: str) -> None:
-    with (
-        caplog.at_level(logging.DEBUG, logger="ddtrace.profiling.scheduler"),
-        mock.patch.object(ddup, "upload") as upload,
-    ):
-        s: scheduler.Scheduler = scheduler.Scheduler()
-        if failing_target == "take_frame_stats":
-            with mock.patch.object(ddup, "take_frame_stats", side_effect=RuntimeError("boom")):
-                s.flush()
-                s.flush()
-        else:
-            with (
-                mock.patch.object(ddup, "take_frame_stats", return_value={"collectors": {}, "memalloc_walk_ns": 0}),
-                mock.patch.object(scheduler, "_report_frame_stats", side_effect=RuntimeError("boom")),
-            ):
-                s.flush()
-                s.flush()
-
-        with (
-            mock.patch.object(ddup, "take_frame_stats", return_value={"collectors": {}, "memalloc_walk_ns": 0}),
-            mock.patch.object(scheduler, "_report_frame_stats") as report,
-        ):
-            s.flush()
-
-    assert upload.call_count == 3
-    assert report.call_count == 1
-    debug_records: list[tuple[str, int, str]] = [
-        record
-        for record in caplog.record_tuples
-        if record == ("ddtrace.profiling.scheduler", logging.DEBUG, "[profiling] Failed to report frame stats")
-    ]
-    assert len(debug_records) == 2
 
 
 def test_rollback_start_stops_started_worker() -> None:

@@ -131,8 +131,8 @@ def test_aggregator_hands_the_writer_the_struct_tags_after_the_trace_processors(
     span.finish()
 
     [written] = writer.pop()
-    assert written._get_meta_structs() == {"edited": {"early": True, "late": True}, "added": {"v": 1}}
-    assert not written._has_encoded_struct_tags()
+    assert written._get_struct_tags() == {"edited": {"early": True, "late": True}, "added": {"v": 1}}
+    assert not written._has_meta_structs()
 
 
 def _dropped_points(mock_add):

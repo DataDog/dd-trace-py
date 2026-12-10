@@ -81,6 +81,10 @@ records_truncation_for_memory_samples()
         ok &= check(json.find(R"("frame_truncation": {"alloc": {)") != std::string::npos, "json has alloc entry");
         ok &= check(json.find(R"("heap": {)") != std::string::npos, "json has heap entry");
         ok &= check(json.find(R"("memalloc_walk_ns": 1234)") != std::string::npos, "json has memalloc_walk_ns");
+        // Named depth tags match frames.stack_depth depth= telemetry.
+        ok &= check(json.find(R"("depth_buckets": {"le_64": 0,"le_128": 1,"le_256": 0,"le_599": 0,"gt_599": 0})") !=
+                      std::string::npos,
+                    "json has named depth_buckets");
     }
 
     for (auto collector : { Datadog::FrameCollector::alloc, Datadog::FrameCollector::heap }) {
@@ -95,17 +99,11 @@ records_truncation_for_memory_samples()
     // Walk time is reported once, with the allocation export, not again for the heap export.
     ok &= check(before_upload.memalloc_walk_ns == 1234, "memalloc_walk_ns");
 
-    // Upload fails (no agent), but the stats are still handed off and reset.
-    ddup_upload();
-
-    Datadog::FrameStats taken;
-    ddup_take_frame_stats(&taken);
-    ok &= check(collector_stats(taken, Datadog::FrameCollector::heap).max_depth == kDeepStack, "taken heap");
-    ok &= check(taken.memalloc_walk_ns == 1234, "taken memalloc_walk_ns");
-
-    Datadog::FrameStats taken_again;
-    ddup_take_frame_stats(&taken_again);
-    ok &= check(collector_stats(taken_again, Datadog::FrameCollector::heap).samples == 0, "second take is empty");
+    // Upload fails (no agent), but the stats JSON is still returned and the live stats reset.
+    const std::string uploaded = ddup_upload();
+    ok &= check(uploaded.find(R"("frame_truncation": {"alloc": {)") != std::string::npos, "upload json has alloc");
+    ok &= check(uploaded.find(R"("memalloc_walk_ns": 1234)") != std::string::npos, "upload json has walk_ns");
+    ok &= check(uploaded.find(R"("le_128": 1)") != std::string::npos, "upload json has named bucket");
 
     {
         auto borrowed = Datadog::Sample::profile_borrow();
@@ -178,6 +176,16 @@ TEST(FrameTruncationStats, DepthBuckets)
     EXPECT_EQ(stats.depth_buckets[2], 1u); // 256
     EXPECT_EQ(stats.depth_buckets[3], 1u); // 599
     EXPECT_EQ(stats.depth_buckets[4], 1u); // 600
+}
+
+TEST(FrameTruncationStats, DepthBucketNamesMatchEdges)
+{
+    EXPECT_EQ(Datadog::frame_depth_bucket_name(0), "le_64");
+    EXPECT_EQ(Datadog::frame_depth_bucket_name(1), "le_128");
+    EXPECT_EQ(Datadog::frame_depth_bucket_name(2), "le_256");
+    EXPECT_EQ(Datadog::frame_depth_bucket_name(3), "le_599");
+    EXPECT_EQ(Datadog::frame_depth_bucket_name(4), "gt_599");
+    EXPECT_EQ(Datadog::frame_depth_bucket_name(99), "unknown");
 }
 
 TEST(FrameTruncationDeathTest, RecordsTruncationForMemorySamples)

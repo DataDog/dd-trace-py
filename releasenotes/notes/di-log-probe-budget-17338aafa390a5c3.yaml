@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    dynamic instrumentation: Log probes now support a budget that caps how many events a probe
+    emits per rolling hour, per rolling day, or in total, and default to 10,000 events per hour
+    when no budget is set. A probe that uses up its budget stops emitting and reports that its
+    budget is exceeded, then reports that it is emitting again when it next emits an event.
