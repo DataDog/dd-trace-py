@@ -54,9 +54,23 @@ frame_collector_name(FrameCollector collector);
 // Upper edges (inclusive) of the stack depth buckets. A last bucket holds
 // everything deeper than the final edge. 599 is the deepest stack the
 // backend accepts, so the buckets show what share each candidate limit covers.
+// JSON / telemetry tags are le_<edge> for each edge, then gt_<last edge>.
 inline constexpr std::size_t kFrameDepthBucketEdges[] = { 64, 128, 256, 599 };
 inline constexpr std::size_t kFrameDepthBucketCount =
   sizeof(kFrameDepthBucketEdges) / sizeof(kFrameDepthBucketEdges[0]) + 1;
+
+// Builds the telemetry depth tag for bucket index from kFrameDepthBucketEdges.
+inline std::string
+frame_depth_bucket_name(std::size_t bucket)
+{
+    if (bucket >= kFrameDepthBucketCount) {
+        return "unknown";
+    }
+    if (bucket == kFrameDepthBucketCount - 1) {
+        return "gt_" + std::to_string(kFrameDepthBucketEdges[kFrameDepthBucketCount - 2]);
+    }
+    return "le_" + std::to_string(kFrameDepthBucketEdges[bucket]);
+}
 
 // Per-collector stack truncation counters for one profile.
 // "Depth" is kept frames plus omitted frames.
@@ -72,7 +86,9 @@ struct FrameTruncationStats
     void record(std::size_t kept_frames, std::size_t dropped_frames, unsigned int sample_max_frames);
 };
 
-// What Python reads after each upload to emit telemetry.
+// Frame truncation + memalloc walk time for one profile. Serialized into
+// ProfilerStats JSON (frame_truncation / memalloc_walk_ns) for metadata and
+// Python telemetry; there is no separate take API.
 struct FrameStats
 {
     FrameTruncationStats collectors[kFrameCollectorCount] = {};

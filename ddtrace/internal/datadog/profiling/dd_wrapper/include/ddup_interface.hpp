@@ -1,7 +1,5 @@
 #pragma once
 
-#include "profiler_stats.hpp"
-
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -32,10 +30,6 @@ extern "C"
 
     // Discards the samples and stats collected so far and restarts the profile window at the current time.
     bool ddup_reset();
-
-    // Copies the frame stats of the last uploaded profile into `out`, then
-    // clears them so each upload is reported once.
-    void ddup_take_frame_stats(Datadog::FrameStats* out);
 #ifdef __cplusplus
 } // extern "C"
 #endif

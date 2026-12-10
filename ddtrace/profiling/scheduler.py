@@ -64,7 +64,7 @@ class Scheduler(periodic.PeriodicService):
 
         upload_start_ns = time.monotonic_ns()
         # upload() returns the ProfilerStats JSON captured at the swap boundary,
-        # bundled with the upload that produced it. No separate read step needed.
+        # including frame truncation. No separate take step.
         stats_json: str = ""
         try:
             stats_json = ddup.upload(self._tracer, self._enable_code_provenance)
@@ -73,15 +73,6 @@ class Scheduler(periodic.PeriodicService):
         finally:
             self._last_export = time.time_ns()
         upload_end_ns = time.monotonic_ns()
-
-        # Always take so the next period does not include this window's counts.
-        # Only pass into telemetry when emit_telemetry is on — same signal-flush
-        # lock rule as emit_profiler_telemetry below.
-        frame_stats: dict[str, Any] | None = None
-        try:
-            frame_stats = ddup.take_frame_stats()
-        except Exception:
-            LOG.debug("[profiling] Failed to take frame stats", exc_info=True)
 
         if emit_telemetry:
             try:
@@ -92,7 +83,6 @@ class Scheduler(periodic.PeriodicService):
                     snapshot_wall_time_ns=snapshot_end_ns - flush_start_ns,
                     upload_wall_time_ns=upload_end_ns - upload_start_ns,
                     stats_json=stats_json,
-                    frame_stats=frame_stats,
                 )
             except Exception:
                 LOG.error("[profiling] Failed to emit profiler telemetry", exc_info=True)

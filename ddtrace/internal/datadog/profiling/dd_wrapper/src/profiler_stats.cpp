@@ -77,14 +77,18 @@ append_frame_truncation_json(std::string& s, const Datadog::FrameStats& frame_st
         append_nested_size_field(s, "frames_dropped", stats.frames_dropped);
         s += ',';
         append_nested_size_field(s, "max_depth", stats.max_depth);
-        s += R"(,"depth_buckets": [)";
+        // Named keys (le_64, …, gt_599) match the frames.stack_depth depth= tags.
+        s += R"(,"depth_buckets": {)";
         for (size_t b = 0; b < Datadog::kFrameDepthBucketCount; ++b) {
             if (b > 0) {
                 s += ',';
             }
+            s += '"';
+            s += Datadog::frame_depth_bucket_name(b);
+            s += "\": ";
             s += std::to_string(stats.depth_buckets[b]);
         }
-        s += "]}";
+        s += "}}";
     }
     s += '}';
 }

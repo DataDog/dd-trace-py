@@ -110,72 +110,16 @@ def test_serverless_periodic(mock_time_ns: mock.MagicMock, mock_periodic: mock.M
     mock_periodic.assert_called_once_with()
 
 
-def test_flush_passes_frame_stats_to_telemetry() -> None:
-    """Flush hands take_frame_stats() into the single emit_profiler_telemetry call."""
-    frame_stats: dict[str, t.Any] = {
-        "collectors": {
-            "alloc": {
-                "max_frames": 64,
-                "samples": 10,
-                "samples_truncated": 4,
-                "frames_dropped": 144,
-                "max_depth": 100,
-                "depth_buckets": {"le_64": 6, "le_128": 4, "le_256": 0, "le_599": 0, "gt_599": 0},
-            },
-        },
-        "memalloc_walk_ns": 5000,
-    }
-
+def test_flush_skips_telemetry_when_disabled() -> None:
+    """Signal-driven flushes must not write telemetry (upload still runs)."""
     with (
-        mock.patch.object(ddup, "upload", return_value="{}"),
-        mock.patch.object(ddup, "take_frame_stats", return_value=frame_stats),
-        mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as emit,
-    ):
-        scheduler.Scheduler().flush()
-
-    emit.assert_called_once()
-    assert emit.call_args.kwargs["frame_stats"] is frame_stats
-
-
-def test_flush_takes_frame_stats_without_reporting_when_telemetry_disabled() -> None:
-    """Signal-driven flushes still take (reset) frame stats but must not write telemetry."""
-    with (
-        mock.patch.object(ddup, "upload", return_value="{}"),
-        mock.patch.object(ddup, "take_frame_stats", return_value={"collectors": {}, "memalloc_walk_ns": 0}) as take,
+        mock.patch.object(ddup, "upload", return_value="{}") as upload,
         mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as emit,
     ):
         scheduler.Scheduler().flush(emit_telemetry=False)
 
-    take.assert_called_once()
+    upload.assert_called_once()
     emit.assert_not_called()
-
-
-def test_flush_survives_take_frame_stats_failure(caplog: pytest.LogCaptureFixture) -> None:
-    with (
-        caplog.at_level(logging.DEBUG, logger="ddtrace.profiling.scheduler"),
-        mock.patch.object(ddup, "upload") as upload,
-        mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as emit,
-    ):
-        s: scheduler.Scheduler = scheduler.Scheduler()
-        with mock.patch.object(ddup, "take_frame_stats", side_effect=RuntimeError("boom")):
-            s.flush()
-            s.flush()
-
-        with mock.patch.object(ddup, "take_frame_stats", return_value={"collectors": {}, "memalloc_walk_ns": 0}):
-            s.flush()
-
-    assert upload.call_count == 3
-    assert emit.call_count == 3
-    # Failed takes pass frame_stats=None; the successful take passes the dict.
-    assert emit.call_args_list[0].kwargs["frame_stats"] is None
-    assert emit.call_args_list[1].kwargs["frame_stats"] is None
-    assert emit.call_args_list[2].kwargs["frame_stats"] == {"collectors": {}, "memalloc_walk_ns": 0}
-    debug_records: list[tuple[str, int, str]] = [
-        record
-        for record in caplog.record_tuples
-        if record == ("ddtrace.profiling.scheduler", logging.DEBUG, "[profiling] Failed to take frame stats")
-    ]
-    assert len(debug_records) == 2
 
 
 def test_rollback_start_stops_started_worker() -> None:
