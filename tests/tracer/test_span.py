@@ -929,8 +929,8 @@ def test_child_context_id_capture_is_lazy_root_is_eager():
 def test_meta_struct_initially_empty():
     """A new span has no meta_struct entries."""
     span = Span("test")
-    assert not span._has_meta_structs()
-    assert span._get_meta_structs() == {}
+    assert not span._has_struct_tags()
+    assert span._get_struct_tags() == {}
 
 
 def test_set_and_get_struct_tag():
@@ -947,20 +947,20 @@ def test_get_struct_tag_missing_key_returns_none():
     assert span._get_struct_tag("nosuchkey") is None
 
 
-def test_has_meta_structs_true_after_set():
-    """_has_meta_structs returns True once a value is set."""
+def test_has_struct_tags_true_after_set():
+    """_has_struct_tags returns True once a value is set."""
     span = Span("test")
-    assert not span._has_meta_structs()
+    assert not span._has_struct_tags()
     span._set_struct_tag("k", {"x": 1})
-    assert span._has_meta_structs()
+    assert span._has_struct_tags()
 
 
-def test_get_meta_structs_returns_all_entries():
-    """_get_meta_structs returns a dict of all set entries."""
+def test_get_struct_tags_returns_all_entries():
+    """_get_struct_tags returns a dict of all set entries."""
     span = Span("test")
     span._set_struct_tag("k1", {"a": 1})
     span._set_struct_tag("k2", {"b": 2})
-    result = span._get_meta_structs()
+    result = span._get_struct_tags()
     assert result == {"k1": {"a": 1}, "k2": {"b": 2}}
 
 
@@ -970,7 +970,7 @@ def test_set_struct_tag_overwrites_existing_key():
     span._set_struct_tag("k", {"v": 1})
     span._set_struct_tag("k", {"v": 2})
     assert span._get_struct_tag("k") == {"v": 2}
-    assert len(span._get_meta_structs()) == 1
+    assert len(span._get_struct_tags()) == 1
 
 
 def test_remove_struct_tag_returns_value_and_deletes():
@@ -980,7 +980,7 @@ def test_remove_struct_tag_returns_value_and_deletes():
     removed = span._remove_struct_tag("k")
     assert removed == {"data": 42}
     assert span._get_struct_tag("k") is None
-    assert not span._has_meta_structs()
+    assert not span._has_struct_tags()
 
 
 def test_remove_struct_tag_missing_key_returns_none():
@@ -992,11 +992,11 @@ def test_remove_struct_tag_missing_key_returns_none():
 def test_meta_struct_lazy_init():
     """meta_struct storage is not allocated until first write."""
     span = Span("test")
-    assert span._meta_struct is None
+    assert span._struct_tags is None
     # Reads on an uninitialised meta_struct should not raise
     assert span._get_struct_tag("k") is None
-    assert not span._has_meta_structs()
-    assert span._get_meta_structs() == {}
+    assert not span._has_struct_tags()
+    assert span._get_struct_tags() == {}
     assert span._remove_struct_tag("k") is None
     # First write triggers allocation
     span._set_struct_tag("k", {"v": 1})
@@ -1008,7 +1008,7 @@ def test_get_struct_tag_returns_the_live_dict():
     span = Span("test")
     span._set_struct_tag("k", {"v": 1})
     span._get_struct_tag("k")["v"] = 2
-    span._get_meta_structs()["k"]["w"] = 3
+    span._get_struct_tags()["k"]["w"] = 3
     assert span._get_struct_tag("k") == {"v": 2, "w": 3}
 
 

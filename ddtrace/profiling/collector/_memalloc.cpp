@@ -686,6 +686,47 @@ memalloc_test_m_free_registered(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED
     return PyBool_FromLong(g_module_def_m_free == memalloc_module_free);
 }
 
+/* Reseed the running heap tracker's PRNG with the given seed and return the next sampling target it
+ * draws, so tests can check the draw for a heap sample size deterministically. */
+static PyObject*
+memalloc_test_heap_next_sample_size(PyObject* Py_UNUSED(module), PyObject* seed_obj)
+{
+    const unsigned long long seed = PyLong_AsUnsignedLongLong(seed_obj);
+    if (seed == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
+        return nullptr;
+    }
+    uint64_t sample_size = 0;
+    if (!memalloc_heap_test_next_sample_size_no_cpython(seed, &sample_size)) {
+        PyErr_SetString(PyExc_RuntimeError, "the memalloc module was not started");
+        return nullptr;
+    }
+    return PyLong_FromUnsignedLongLong(sample_size);
+}
+
+/* Reseed the running heap tracker's PRNG with the given seed and return the total heap-live-samples
+ * count of n sampled allocations of the given size, so tests can check the weights deterministically. */
+static PyObject*
+memalloc_test_heap_live_count_sum(PyObject* Py_UNUSED(module), PyObject* args)
+{
+    Py_ssize_t size = 0;
+    unsigned long long seed = 0;
+    Py_ssize_t n = 0;
+    if (!PyArg_ParseTuple(args, "nKn", &size, &seed, &n)) {
+        return nullptr;
+    }
+    if (size < 0 || n < 0) {
+        PyErr_SetString(PyExc_ValueError, "size and n must be non-negative");
+        return nullptr;
+    }
+    uint64_t sum = 0;
+    if (!memalloc_heap_test_live_count_sum_no_cpython(
+          static_cast<size_t>(size), seed, static_cast<uint64_t>(n), &sum)) {
+        PyErr_SetString(PyExc_RuntimeError, "the memalloc module was not started");
+        return nullptr;
+    }
+    return PyLong_FromUnsignedLongLong(sum);
+}
+
 static PyMethodDef module_methods_all[] = {
     { "start", (PyCFunction)memalloc_start, METH_VARARGS, memalloc_start_doc },
     { "stop", (PyCFunction)memalloc_stop, METH_NOARGS, memalloc_stop_doc },
@@ -699,6 +740,14 @@ static PyMethodDef module_methods_all[] = {
       (PyCFunction)memalloc_test_m_free_registered,
       METH_NOARGS,
       "Test helper: True iff module_def.m_free == memalloc_module_free." },
+    { "_test_heap_next_sample_size",
+      (PyCFunction)memalloc_test_heap_next_sample_size,
+      METH_O,
+      "Test helper: reseed the heap tracker's PRNG and return its next sampling target." },
+    { "_test_heap_live_count_sum",
+      (PyCFunction)memalloc_test_heap_live_count_sum,
+      METH_VARARGS,
+      "Test helper: reseed the heap tracker's PRNG and return the summed heap-live-samples of n samples." },
     /* sentinel */
     { NULL, NULL, 0, NULL }
 };
