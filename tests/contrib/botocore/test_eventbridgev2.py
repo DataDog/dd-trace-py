@@ -15,6 +15,7 @@ from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib.internal.botocore.patch import patch
 from ddtrace.contrib.internal.botocore.patch import patch_submodules
 from ddtrace.contrib.internal.botocore.patch import unpatch
+from ddtrace.contrib.internal.botocore.utils import MAX_EVENTBRIDGEV2_METADATA_ENTRIES
 from ddtrace.contrib.internal.botocore.utils import MAX_EVENTBRIDGEV2_REQUEST_SIZE
 from ddtrace.ext import SpanKind
 from ddtrace.ext import SpanTypes
@@ -578,6 +579,89 @@ class EventBridgeV2InjectionTest(_EventBridgeV2TestBase):
             client._make_api_call("PutRawEvents", {"EventBusArn": _BUS_ARN, "Entries": [entry]})
 
             assert entry == original
+
+    def test_put_raw_events_metadata_entry_limit(self):
+        client = self._client()
+        full_metadata = {f"k{i}": f"v{i}" for i in range(MAX_EVENTBRIDGEV2_METADATA_ENTRIES)}
+        full_with_datadog = {
+            "datadog": "stale-carrier",
+            **{f"k{i}": f"v{i}" for i in range(MAX_EVENTBRIDGEV2_METADATA_ENTRIES - 1)},
+        }
+        almost_full_metadata = {f"k{i}": f"v{i}" for i in range(MAX_EVENTBRIDGEV2_METADATA_ENTRIES - 1)}
+
+        # 1. Full 100-key map without "datadog" (binary and JSON fallback) -> skipped, unchanged.
+        for content_type, data in (
+            ("application/octet-stream", b"\x01\x02\x03"),
+            ("application/json", b"not-json"),
+        ):
+            entry = {
+                "Data": data,
+                "SystemMetadata": {"ContentType": content_type},
+                "Metadata": dict(full_metadata),
+            }
+            original = copy.deepcopy(entry)
+            client._make_api_call("PutRawEvents", {"EventBusArn": _BUS_ARN, "Entries": [entry]})
+            assert entry == original
+            assert "datadog" not in entry["Metadata"]
+            assert len(entry["Metadata"]) == MAX_EVENTBRIDGEV2_METADATA_ENTRIES
+
+        # 2. Full 100-key map with existing "datadog" -> overwritten without adding a key.
+        overwrite_entry = {
+            "Data": b"\x04\x05",
+            "SystemMetadata": {"ContentType": "application/octet-stream"},
+            "Metadata": dict(full_with_datadog),
+        }
+        client._make_api_call("PutRawEvents", {"EventBusArn": _BUS_ARN, "Entries": [overwrite_entry]})
+        assert overwrite_entry["Data"] == b"\x04\x05"
+        assert len(overwrite_entry["Metadata"]) == MAX_EVENTBRIDGEV2_METADATA_ENTRIES
+        carrier = json.loads(overwrite_entry["Metadata"]["datadog"])
+        assert "x-datadog-trace-id" in carrier
+        assert carrier["x-datadog-eventbus-arn"] == _BUS_ARN
+        for i in range(MAX_EVENTBRIDGEV2_METADATA_ENTRIES - 1):
+            assert overwrite_entry["Metadata"][f"k{i}"] == f"v{i}"
+
+        # 3. 99-key map without "datadog" -> injected (reaches 100 keys).
+        almost_entry = {
+            "Data": b"\x06\x07",
+            "SystemMetadata": {"ContentType": "application/octet-stream"},
+            "Metadata": dict(almost_full_metadata),
+        }
+        client._make_api_call("PutRawEvents", {"EventBusArn": _BUS_ARN, "Entries": [almost_entry]})
+        assert almost_entry["Data"] == b"\x06\x07"
+        assert len(almost_entry["Metadata"]) == MAX_EVENTBRIDGEV2_METADATA_ENTRIES
+        assert "x-datadog-trace-id" in json.loads(almost_entry["Metadata"]["datadog"])
+
+        # 4. Mixed batch -> only the full entry without "datadog" is skipped.
+        mixed_full = {
+            "Data": b"\x08",
+            "SystemMetadata": {"ContentType": "application/octet-stream"},
+            "Metadata": dict(full_metadata),
+        }
+        mixed_full_original = copy.deepcopy(mixed_full)
+        mixed_almost = {
+            "Data": b"\x09",
+            "SystemMetadata": {"ContentType": "application/octet-stream"},
+            "Metadata": dict(almost_full_metadata),
+        }
+        mixed_overwrite = {
+            "Data": b"not-json",
+            "SystemMetadata": {"ContentType": "application/json"},
+            "Metadata": dict(full_with_datadog),
+        }
+        mixed_json = {
+            "Data": b'{"ok": true}',
+            "SystemMetadata": {"ContentType": "application/json"},
+        }
+        client._make_api_call(
+            "PutRawEvents",
+            {"EventBusArn": _BUS_ARN, "Entries": [mixed_full, mixed_almost, mixed_overwrite, mixed_json]},
+        )
+        assert mixed_full == mixed_full_original
+        assert "x-datadog-trace-id" in json.loads(mixed_almost["Metadata"]["datadog"])
+        assert len(mixed_almost["Metadata"]) == MAX_EVENTBRIDGEV2_METADATA_ENTRIES
+        assert "x-datadog-trace-id" in json.loads(mixed_overwrite["Metadata"]["datadog"])
+        assert len(mixed_overwrite["Metadata"]) == MAX_EVENTBRIDGEV2_METADATA_ENTRIES
+        assert "x-datadog-trace-id" in json.loads(json.loads(mixed_json["Data"].decode("utf-8"))["datadog"])
 
     def test_put_events_1mib_guard_aborts_atomically(self):
         client = self._client()
@@ -1194,6 +1278,23 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
             client._make_api_call("PutEvents", big_params)
             assert big_params["Entries"][0]["Detail"] == big_detail
 
+            # 3. Full 100-key PutRawEvents Metadata map without "datadog"
+            full_meta = {f"k{i}": f"v{i}" for i in range(MAX_EVENTBRIDGEV2_METADATA_ENTRIES)}
+            raw_bin = b"\x01\x02\x03\x04"
+            raw_full_params = {
+                "EventBusArn": _BUS_ARN,
+                "Entries": [
+                    {
+                        "Data": raw_bin,
+                        "SystemMetadata": {"ContentType": "application/octet-stream"},
+                        "Metadata": dict(full_meta),
+                    }
+                ],
+            }
+            client._make_api_call("PutRawEvents", raw_full_params)
+            assert raw_full_params["Entries"][0]["Data"] == raw_bin
+            assert raw_full_params["Entries"][0]["Metadata"] == full_meta
+
             self._assert_checkpoint_calls(
                 spy,
                 [
@@ -1208,6 +1309,10 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
                     (
                         ["direction:out", "exchange:my-bus", "topic:over.limit", "type:eventbridge"],
                         len(big_detail.encode("utf-8")),
+                    ),
+                    (
+                        ["direction:out", "exchange:my-bus", "topic:unknown", "type:eventbridge"],
+                        len(raw_bin),
                     ),
                 ],
             )

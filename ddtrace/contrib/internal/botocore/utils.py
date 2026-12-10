@@ -20,6 +20,7 @@ log = get_logger(__name__)
 TWOFIFTYSIX_KB = 1 << 18
 MAX_EVENTBRIDGE_DETAIL_SIZE = TWOFIFTYSIX_KB
 MAX_EVENTBRIDGEV2_REQUEST_SIZE = 1 << 20
+MAX_EVENTBRIDGEV2_METADATA_ENTRIES = 100
 _PUT_RAW_EVENTS_METADATA_CONTENT_TYPES = (
     "application/avro",
     "application/protobuf",
@@ -338,6 +339,14 @@ def _prepare_eventbridgev2_metadata_with_datadog(entry: dict[str, Any], carrier_
     if existing_metadata is None:
         return {"datadog": carrier_json}
     if isinstance(existing_metadata, dict):
+        if "datadog" not in existing_metadata and len(existing_metadata) >= MAX_EVENTBRIDGEV2_METADATA_ENTRIES:
+            log.debug(
+                "EventBridgeV2 PutRawEvents Metadata already has %d entries (limit %d); "
+                "skipping trace context injection for entry",
+                len(existing_metadata),
+                MAX_EVENTBRIDGEV2_METADATA_ENTRIES,
+            )
+            return None
         updated_metadata = dict(existing_metadata)
         updated_metadata["datadog"] = carrier_json
         return updated_metadata
