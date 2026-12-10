@@ -13,6 +13,9 @@ from typing import Optional
 from typing import Union
 import weakref
 
+from ddtrace.internal import atexit
+from ddtrace.internal import excepthook
+from ddtrace.internal import forksafe
 from ddtrace.internal.endpoints import HttpEndPoint
 from ddtrace.internal.endpoints import endpoint_collection
 from ddtrace.internal.logger import get_logger
@@ -27,9 +30,6 @@ from ddtrace.internal.telemetry.inputs import get_library
 from ddtrace.internal.telemetry.inputs import is_library_code
 from ddtrace.internal.telemetry.inputs import load_attribution
 
-from ...internal import atexit
-from ...internal import excepthook
-from ...internal import forksafe
 from .._runtime_id import get_ancestor_runtime_id
 from .._runtime_id import get_parent_runtime_id
 from .._runtime_id import get_runtime_id

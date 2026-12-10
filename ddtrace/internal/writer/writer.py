@@ -16,6 +16,8 @@ from typing import TextIO
 from typing import cast
 from urllib.parse import urlparse as _urlparse
 
+from ddtrace.constants import _KEEP_SPANS_RATE_KEY
+from ddtrace.constants import _SAMPLING_PRIORITY_KEY
 from ddtrace.internal._runtime_id import get_runtime_id
 from ddtrace.internal.dist_computing.utils import in_ray_job
 from ddtrace.internal.hostname import get_hostname
@@ -39,8 +41,6 @@ from ddtrace.internal.utils import _human_size
 from ddtrace.internal.utils.retry import fibonacci_backoff_with_jitter
 from ddtrace.version import __version__
 
-from ...constants import _KEEP_SPANS_RATE_KEY
-from ...constants import _SAMPLING_PRIORITY_KEY
 from .. import compat
 from .. import forksafe
 from .. import periodic
