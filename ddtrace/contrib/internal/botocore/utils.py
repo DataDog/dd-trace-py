@@ -162,7 +162,17 @@ def _read_raw_event_data(data: Any) -> tuple[str, int, bool, Optional[bytes], Op
                 is_seekable = False
         if is_seekable:
             pos = data.tell()
-            content = data.read()
+            try:
+                content = data.read()
+            except Exception:
+                try:
+                    data.seek(pos)
+                except Exception:
+                    log.debug(
+                        "Unable to rewind EventBridgeV2 PutRawEvents Data stream after read error",
+                        exc_info=True,
+                    )
+                raise
             rewind_failed = False
             try:
                 data.seek(pos)

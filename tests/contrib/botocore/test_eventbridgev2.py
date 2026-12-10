@@ -60,6 +60,34 @@ class _NonSeekableStream:
         return self._payload
 
 
+class _AdvanceThenRaiseStream:
+    """Seekable stream whose first read() advances the cursor and then raises OSError."""
+
+    def __init__(self, payload: bytes, advance: int = 3, fail_seek: bool = False) -> None:
+        self._inner = io.BytesIO(payload)
+        self._advance = advance
+        self._fail_seek = fail_seek
+        self._failed_once = False
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._inner.tell()
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if self._fail_seek:
+            raise OSError("seek failed after read error")
+        return self._inner.seek(offset, whence)
+
+    def read(self, size: int = -1) -> bytes:
+        if not self._failed_once:
+            self._failed_once = True
+            self._inner.read(self._advance)
+            raise OSError("transient read error")
+        return self._inner.read(size)
+
+
 class _UnrewindableStream:
     """File-like object whose seekable() returns True but seek() raises after read()."""
 
@@ -1153,6 +1181,40 @@ class EventBridgeV2InjectionTest(_EventBridgeV2TestBase):
             client._make_api_call("PutRawEvents", params)
             assert params["Entries"][0]["Data"] is broken
 
+        # 6. Seekable stream whose read() advances and then raises -> rewound to saved position.
+        advancing = _AdvanceThenRaiseStream(b"abcdef", advance=3)
+        adv_params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Data": advancing, "SystemMetadata": {"ContentType": "application/octet-stream"}}],
+        }
+        client._make_api_call("PutRawEvents", adv_params)
+        _, sent_adv = self.captured_calls[-1]
+        assert sent_adv["Entries"][0]["Data"] is advancing
+        assert advancing.tell() == 0
+        assert sent_adv["Entries"][0]["Data"].read() == b"abcdef"
+
+        # Non-zero starting offset is also restored when read() advances and raises.
+        offset_stream = _AdvanceThenRaiseStream(b"abcdef", advance=2)
+        offset_stream.seek(1)
+        offset_params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Data": offset_stream, "SystemMetadata": {"ContentType": "application/json"}}],
+        }
+        client._make_api_call("PutRawEvents", offset_params)
+        _, sent_offset = self.captured_calls[-1]
+        assert sent_offset["Entries"][0]["Data"] is offset_stream
+        assert offset_stream.tell() == 1
+        assert sent_offset["Entries"][0]["Data"].read() == b"bcdef"
+
+        # Secondary seek() failure after a read() error still never raises.
+        double_fail = _AdvanceThenRaiseStream(b"abcdef", advance=3, fail_seek=True)
+        df_params = {
+            "EventBusArn": _BUS_ARN,
+            "Entries": [{"Data": double_fail, "SystemMetadata": {"ContentType": "application/octet-stream"}}],
+        }
+        client._make_api_call("PutRawEvents", df_params)
+        assert df_params["Entries"][0]["Data"] is double_fail
+
     def test_never_raises_on_malformed_inputs_and_non_seekable_stream(self):
         client = self._client()
         non_seekable = _NonSeekableStream(b'{"a": 1}')
@@ -1754,6 +1816,7 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
             ce_bytes = _cloudevent_bytes("com.example.stream")
             non_ce_bytes = b'{"type":"internal-value"}'
             plain_str = "plain-stream-text"
+            advancing = _AdvanceThenRaiseStream(b"abcdef", advance=3)
             params = {
                 "EventBusArn": _BUS_ARN,
                 "Entries": [
@@ -1769,6 +1832,10 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
                         "Data": _UnrewindableStream(plain_str),
                         "SystemMetadata": {"ContentType": "application/json"},
                     },
+                    {
+                        "Data": advancing,
+                        "SystemMetadata": {"ContentType": "application/octet-stream"},
+                    },
                 ],
             }
             client._make_api_call("PutRawEvents", params)
@@ -1780,6 +1847,9 @@ class EventBridgeV2DSMTest(_EventBridgeV2TestBase):
             assert isinstance(sent_params["Entries"][1]["Data"], bytes)
             assert sent_params["Entries"][2]["Data"] == plain_str
             assert isinstance(sent_params["Entries"][2]["Data"], str)
+            assert sent_params["Entries"][3]["Data"] is advancing
+            assert advancing.tell() == 0
+            assert sent_params["Entries"][3]["Data"].read() == b"abcdef"
             for entry in sent_params["Entries"]:
                 assert "Metadata" not in entry
 
