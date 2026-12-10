@@ -243,7 +243,6 @@ class ProfilerStats
     void set_asyncio_loop_tracked(bool tracked);
 
     void set_asyncio_task_count(size_t count);
-    std::optional<size_t> get_asyncio_task_count() const;
 
     // Returns a JSON string containing relevant Profiler Stats to be included
     // in the libdatadog payload.

@@ -172,12 +172,6 @@ Datadog::ProfilerStats::set_asyncio_task_count(size_t count)
     }
 }
 
-std::optional<size_t>
-Datadog::ProfilerStats::get_asyncio_task_count() const
-{
-    return asyncio_task_count;
-}
-
 std::string
 Datadog::ProfilerStats::get_internal_metadata_json() const
 {
