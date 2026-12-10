@@ -532,6 +532,8 @@ def test_imports_without_optional_sdk(code):
         ("", "127.0.0.1", False),
         ("other.example", "127.0.0.1", False),
         ("{authority}", "", False),
+        ("*", "", False),
+        (None, "*", False),
     ],
 )
 def test_grpc_proxy_exclusions(monkeypatch, grpc_exclusion, http_exclusion, direct):
@@ -684,3 +686,25 @@ def test_grpc_metric_force_flush_offloaded_from_asyncio(monkeypatch):
         asyncio.run(flush())
     assert len(received) == 1
     assert_exported(received[0], "metrics")
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"grpc_proxy": "", "https_proxy": "http://127.0.0.1:9"},
+        {"HTTP_PROXY": "http://127.0.0.1:9"},
+        {"all_proxy": "http://127.0.0.1:9"},
+        {"grpc_proxy": "https://127.0.0.1:9"},
+    ],
+)
+def test_grpc_proxy_settings_ignored_by_upstream(monkeypatch, settings):
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    with receiver("grpc", "logs") as (endpoint, received), export_payload("logs") as payload:
+        exporter = exporter_type("logs", "grpc")(endpoint=endpoint)
+        try:
+            assert exporter.export(payload).name == "SUCCESS"
+        finally:
+            exporter.shutdown()
+    assert len(received) == 1
+    assert_exported(received[0], "logs")
