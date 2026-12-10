@@ -16,7 +16,7 @@ def test_event_loop_unpatch(tracer):
     patch()
     # ensures that the event loop can be unpatched
     unpatch()
-    assert isinstance(tracer.context_provider, DefaultContextProvider)
+    assert isinstance(tracer._context_provider, DefaultContextProvider)
     assert asyncio.BaseEventLoop.create_task == _orig_create_task
 
 
@@ -103,7 +103,7 @@ async def test_propagation_with_new_context(tracer, test_spans):
     # ensures that if a new Context is activated, a trace
     # with the Context arguments is created
     ctx = Context(trace_id=100, span_id=101)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
 
     with tracer.trace("async_task"):
         await asyncio.sleep(0.01)

@@ -467,7 +467,7 @@ def test_submit_does_not_mutate_thread_local_context(tracer):
     def worker():
         pass
 
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     try:
         assert tracer.current_trace_context() is ctx
         meta_before = dict(ctx._meta)
@@ -477,7 +477,7 @@ def test_submit_does_not_mutate_thread_local_context(tracer):
 
         assert ctx._meta == meta_before
     finally:
-        tracer.context_provider.activate(None)
+        tracer._context_provider.activate(None)
 
 
 def test_submit_propagates_context_copy_with_profiler_meta(tracer):
@@ -513,10 +513,10 @@ def test_submit_propagates_empty_context(tracer):
     try:
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=1,
-            initializer=tracer.context_provider.activate,
+            initializer=tracer._context_provider.activate,
             initargs=(ambient_worker,),
         ) as executor:
-            assert executor.submit(tracer.context_provider.active).result() is None
+            assert executor.submit(tracer._context_provider.active).result() is None
     finally:
         ambient_worker.finish()
 

@@ -73,7 +73,7 @@ def activate_distributed_headers(
 
         # We have parsed a trace id from headers, and we do not already
         # have a context with the same trace id active
-        tracer.context_provider.activate(context)
+        tracer._context_provider.activate(context)
         core.dispatch("http.activate_distributed_headers", (request_headers, context))
 
         dispatch("distributed_context.activated", (context,))

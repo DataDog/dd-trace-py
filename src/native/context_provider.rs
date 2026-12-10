@@ -1,7 +1,7 @@
 //! Native port of `ddtrace._trace.provider`.
 //!
-//! `BaseContextProvider`/`DefaultContextProvider` are the hot path for every
-//! `tracer.context_provider.active()`/`.activate()` call. `_update_active` in
+//! `_BaseContextProvider`/`DefaultContextProvider` are the hot path for every
+//! `tracer._context_provider.active()`/`.activate()` call. `_update_active` in
 //! particular runs on every `active()` call while a span is active, so it
 //! downcasts straight to `SpanData` and reads `duration`, `_parent`,
 //! `_parent_context`, and (via `Context`) `_reactivate` as native fields
@@ -96,11 +96,11 @@ fn call_activate<'py>(
 // provider -- native pyclasses have no instance dict by default, which would
 // otherwise make method attributes read-only.
 #[pyo3::pyclass(subclass, dict, module = "ddtrace.internal.native._native")]
-pub struct BaseContextProvider;
+pub struct _BaseContextProvider;
 
 #[pyo3::pymethods]
-impl BaseContextProvider {
-    /// Takes `cls` so only a *direct* instantiation of `BaseContextProvider`
+impl _BaseContextProvider {
+    /// Takes `cls` so only a *direct* instantiation of `_BaseContextProvider`
     /// is rejected -- a concrete subclass (e.g. one passed to
     /// `Tracer.configure(context_provider=...)`) must still be constructible,
     /// mirroring the old `abc.ABCMeta` behavior where only the base type
@@ -110,7 +110,7 @@ impl BaseContextProvider {
     fn new(cls: &Bound<'_, PyType>) -> PyResult<Self> {
         if cls.is(cls.py().get_type::<Self>()) {
             Err(PyTypeError::new_err(
-                "Can't instantiate abstract class BaseContextProvider without an implementation \
+                "Can't instantiate abstract class _BaseContextProvider without an implementation \
                  for abstract methods '_has_active_context', 'active'",
             ))
         } else {
@@ -154,7 +154,7 @@ impl BaseContextProvider {
 ///
 /// It is suitable for synchronous programming and for asynchronous executors
 /// that support contextvars.
-#[pyo3::pyclass(extends = BaseContextProvider, subclass, module = "ddtrace.internal.native._native")]
+#[pyo3::pyclass(extends = _BaseContextProvider, subclass, module = "ddtrace.internal.native._native")]
 pub struct DefaultContextProvider {
     key: Product,
 }
@@ -164,7 +164,7 @@ impl DefaultContextProvider {
     #[new]
     #[pyo3(signature = (*, product=Product::Apm))]
     fn new(product: Product) -> PyClassInitializer<Self> {
-        PyClassInitializer::from(BaseContextProvider).add_subclass(Self { key: product })
+        PyClassInitializer::from(_BaseContextProvider).add_subclass(Self { key: product })
     }
 
     /// Returns whether there is an active context in the current execution.
@@ -233,7 +233,7 @@ fn set_active_context(
 }
 
 pub fn register_context_provider(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<BaseContextProvider>()?;
+    m.add_class::<_BaseContextProvider>()?;
     m.add_class::<DefaultContextProvider>()?;
     Ok(())
 }

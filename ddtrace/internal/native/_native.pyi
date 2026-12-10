@@ -1965,7 +1965,7 @@ def _get_execution_value(key: Product, default: Any = None) -> Any: ...
 def _set_execution_value(key: Product, value: Any) -> contextvars.Token[Any]: ...
 def _reset_execution_value(key: Product, token: contextvars.Token[Any]) -> None: ...
 
-class BaseContextProvider(abc.ABC):
+class _BaseContextProvider(abc.ABC):
     """A ``ContextProvider`` is an interface that provides the blueprint
     for a callable class, capable to retrieve the current active
     ``Context`` instance. Context providers must inherit this class
@@ -1988,7 +1988,7 @@ class BaseContextProvider(abc.ABC):
     def active(self) -> Optional[ActiveTrace]: ...
     def __call__(self, *args: Any, **kwargs: Any) -> Optional[ActiveTrace]: ...
 
-class DefaultContextProvider(BaseContextProvider):
+class DefaultContextProvider(_BaseContextProvider):
     """Context provider that retrieves contexts from a context variable.
 
     It is suitable for synchronous programming and for asynchronous executors

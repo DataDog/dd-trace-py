@@ -115,7 +115,7 @@ def traced_task_execute(func: Callable[..., Any], instance: Any, args: Any, kwar
     if _ddtrace_ctx:
         # Async tasks run in a separate thread, so restore the contexts captured when they were queued.
         tracer_ctx, llmobs_ctx = _ddtrace_ctx
-        tracer.context_provider.activate(tracer_ctx)
+        tracer._context_provider.activate(tracer_ctx)
         if llmobs_ctx:
             core.dispatch("threading.execution", (llmobs_ctx,))
         delattr(instance, "_ddtrace_ctx")

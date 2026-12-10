@@ -89,7 +89,7 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
         # re-get span_kwargs in case an inferred span was created and we have a new span_kwargs.child_of field
         span_kwargs = ctx.get_item("span_kwargs", span_kwargs)
 
-    default_child_of = tracer.context_provider.active() if event.use_active_context else event.distributed_context
+    default_child_of = tracer._context_provider.active() if event.use_active_context else event.distributed_context
     if default_child_of is not None:
         span_kwargs.setdefault("child_of", default_child_of)
 

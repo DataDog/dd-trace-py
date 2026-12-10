@@ -2256,7 +2256,7 @@ class LLMObs(Service):
                 current_ctx = Context(is_remote=False)
                 current_ctx.set_baggage_item(ANNOTATIONS_CONTEXT_ID, ctx_id)
                 current_ctx._reactivate = True
-                cls._instance.tracer.context_provider.activate(current_ctx)
+                cls._instance.tracer._context_provider.activate(current_ctx)
                 state["created_context"] = current_ctx
             elif not current_ctx.get_baggage_item(ANNOTATIONS_CONTEXT_ID):
                 current_ctx.set_baggage_item(ANNOTATIONS_CONTEXT_ID, ctx_id)
@@ -2299,9 +2299,9 @@ class LLMObs(Service):
                 # DEV: Deactivate the context we created so subsequent annotation_contexts
                 # don't see the stale context with the old ANNOTATIONS_CONTEXT_ID.
                 # Only deactivate if this context is still the active one (not a Span).
-                current_active = cls._instance.tracer.context_provider.active()
+                current_active = cls._instance.tracer._context_provider.active()
                 if current_active is created_context:
-                    cls._instance.tracer.context_provider.activate(None)
+                    cls._instance.tracer._context_provider.activate(None)
 
         return AnnotationContext(register_annotation, deregister_annotation)
 
@@ -4125,7 +4125,7 @@ class LLMObs(Service):
             return
         # HTTPPropagator.extract is untyped; ddtrace.propagation.http is still exempt in mypy.ini.
         context = HTTPPropagator.extract(request_headers)  # type: ignore[no-untyped-call]
-        cls._instance.tracer.context_provider.activate(context)
+        cls._instance.tracer._context_provider.activate(context)
         cls._instance._activate_llmobs_distributed_context(request_headers, context)
 
 

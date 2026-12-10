@@ -36,7 +36,7 @@ def test_asm_standalone_minimum_trace_per_minute_has_no_downstream_propagation(
 
             context = HTTPPropagator.extract(headers)
 
-            tracer.context_provider.activate(context)
+            tracer._context_provider.activate(context)
 
             with tracer.trace("local_root_span0") as span:
                 # First span should be kept, as we keep 1 per min
@@ -91,7 +91,7 @@ def test_asm_standalone_missing_propagation_tags_no_appsec_event_trace_dropped(
 
             context = HTTPPropagator.extract(headers)
 
-            tracer.context_provider.activate(context)
+            tracer._context_provider.activate(context)
 
             with tracer.trace("local_root_span") as span:
                 assert "_dd.p.ts" not in span.context._meta
@@ -124,7 +124,7 @@ def test_asm_standalone_missing_propagation_tags_appsec_event_present_trace_kept
 
         context = HTTPPropagator.extract(headers)
 
-        tracer.context_provider.activate(context)
+        tracer._context_provider.activate(context)
 
         with tracer.trace("local_root_span") as span:
             _asm_manual_keep(span)
@@ -177,7 +177,7 @@ def test_asm_standalone_missing_appsec_tag_no_appsec_event_propagation_resets(
 
             context = HTTPPropagator.extract(headers)
 
-            tracer.context_provider.activate(context)
+            tracer._context_provider.activate(context)
 
             with tracer.trace("local_root_span") as span:
                 assert span.trace_id == 1234
@@ -227,7 +227,7 @@ def test_asm_standalone_missing_appsec_tag_appsec_event_present_trace_kept(
 
         context = HTTPPropagator.extract(headers)
 
-        tracer.context_provider.activate(context)
+        tracer._context_provider.activate(context)
 
         with tracer.trace("local_root_span") as span:
             _asm_manual_keep(span)
@@ -287,7 +287,7 @@ def test_asm_standalone_present_appsec_tag_no_appsec_event_propagation_set_to_us
 
             context = HTTPPropagator.extract(headers)
 
-            tracer.context_provider.activate(context)
+            tracer._context_provider.activate(context)
 
             with tracer.trace("local_root_span") as span:
                 assert span.trace_id == 1234
@@ -357,7 +357,7 @@ def test_asm_standalone_present_appsec_tag_appsec_event_present_propagation_forc
 
             context = HTTPPropagator.extract(headers)
 
-            tracer.context_provider.activate(context)
+            tracer._context_provider.activate(context)
 
             with tracer.trace("local_root_span") as span:
                 _asm_manual_keep(span)

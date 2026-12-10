@@ -71,7 +71,7 @@ class RecordingIntegration(AwsSdkBedrockRuntimeIntegration):
 
 def state():
     integration = RecordingIntegration()
-    return SonicState(integration, MODEL, tracer.context_provider.active() or Context()), integration
+    return SonicState(integration, MODEL, tracer._context_provider.active() or Context()), integration
 
 
 def event(name, data):

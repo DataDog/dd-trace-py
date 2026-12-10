@@ -96,7 +96,7 @@ class TracedThreadPoolExecutor(ThreadPoolExecutor):
         self._init_ctx = contextvars.copy_context()
 
     def submit(self, fn, /, *args, **kwargs):
-        active = tracer.context_provider.active()
+        active = tracer._context_provider.active()
         if active is not None:
             ctx = contextvars.copy_context()
         else:

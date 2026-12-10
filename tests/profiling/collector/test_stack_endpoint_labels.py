@@ -166,12 +166,12 @@ def test_stack_clears_span_finished_on_another_thread() -> None:
         time.sleep(0.3)
 
     def worker(span: Span) -> None:
-        tracer.context_provider.activate(span)
+        tracer._context_provider.activate(span)
         worker_before_finish()
         worker_ready.set()
         assert span_finished.wait(5)
         worker_after_finish()
-        tracer.context_provider.activate(None)
+        tracer._context_provider.activate(None)
 
     tracer._endpoint_call_counter_span_processor.enable()
     p = profiler.Profiler(tracer=tracer)
@@ -224,11 +224,11 @@ def test_stack_preserves_active_child_when_local_root_finishes_first() -> None:
         time.sleep(0.3)
 
     def worker(child: Span) -> None:
-        tracer.context_provider.activate(child)
+        tracer._context_provider.activate(child)
         worker_ready.set()
         assert root_finished.wait(5)
         worker_after_root_finish()
-        tracer.context_provider.activate(None)
+        tracer._context_provider.activate(None)
 
     tracer._endpoint_call_counter_span_processor.enable()
     p = profiler.Profiler(tracer=tracer)

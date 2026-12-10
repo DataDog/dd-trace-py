@@ -205,7 +205,7 @@ def test_disabled_tracing_keeps_active_parent_with_incoming_headers(app, tracer,
     @app.route("/hello")
     def hello():
         assert tracer.current_span() is parent
-        assert tracer.context_provider.active() is parent
+        assert tracer._context_provider.active() is parent
         return "hello"
 
     with tracer.trace("parent") as parent:
@@ -215,7 +215,7 @@ def test_disabled_tracing_keeps_active_parent_with_incoming_headers(app, tracer,
         result = webtest.TestApp(app).get("/hello", headers={"x-datadog-trace-id": "123", "x-datadog-parent-id": "456"})
         assert result.text == "hello"
         start_span.assert_not_called()
-        assert tracer.context_provider.active() is parent
+        assert tracer._context_provider.active() is parent
         assert not parent.finished
     assert tracer.current_span() is None
 

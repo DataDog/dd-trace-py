@@ -108,7 +108,7 @@ def test_multithread_trace():
     state = []
 
     def _target(ctx):
-        tracer.context_provider.activate(ctx)
+        tracer._context_provider.activate(ctx)
         with trace(wd, tracer, "thread"):
             assert len(wd) == 2
         state.append(1)

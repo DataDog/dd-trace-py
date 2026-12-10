@@ -127,3 +127,6 @@ workflow; LLMObs lifecycle and extraction details belong in that skill.
 
 Tracing contexts use core current-value functions and Product members, with
 separate ContextVars per product. See docs/contributing-architecture.rst.
+Core storage operations are silent. Existing tracing code that needs finished-span
+selection or activation notifications uses tracer._context_provider; the public
+context_provider alias is deprecated. Prefer the event lifecycle for new integrations.

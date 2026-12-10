@@ -78,7 +78,7 @@ def _wrap_task_execution(wrapped, *args, **kwargs):
             service=_get_ray_service_name(),
             component=config.ray.integration_name,
             distributed_context=_TraceContext._extract(kwargs[DD_RAY_TRACE_CTX]),
-            use_active_context=tracer.context_provider.active() is not None,
+            use_active_context=tracer._context_provider.active() is not None,
             integration_config=config.ray,
             activate=True,
             method_args=args,

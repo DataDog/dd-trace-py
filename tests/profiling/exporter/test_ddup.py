@@ -295,7 +295,7 @@ def test_each_upload_failure_is_reported() -> None:
         """The tracer attributes ddup.upload() reads. The real tracer rejects a malformed agent URL itself."""
 
         def __init__(self, agent_trace_url: str) -> None:
-            self.context_provider = None
+            self._context_provider = None
             self.agent_trace_url = agent_trace_url
             self._endpoint_call_counter_span_processor = _Processor()
 

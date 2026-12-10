@@ -1,0 +1,7 @@
+deprecations:
+  - |
+    tracing: ``Tracer.context_provider``, ``Tracer.configure(context_provider=...)``, and
+    ``ddtrace.trace.BaseContextProvider`` are deprecated and will be removed in a future
+    version; existing calls and custom providers continue to work with deprecation warnings.
+    Use ``current_span()`` or ``current_trace_context()`` to read the active trace and
+    ``start_span(child_of=..., activate=True)`` when creating a span with an explicit parent.

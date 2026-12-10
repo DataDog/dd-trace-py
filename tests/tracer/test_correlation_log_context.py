@@ -42,7 +42,7 @@ def test_get_log_correlation_trace_context():
     from ddtrace.trace import Context
     from ddtrace.trace import tracer
 
-    tracer.context_provider.activate(
+    tracer._context_provider.activate(
         Context(
             span_id=234,
             trace_id=4321,

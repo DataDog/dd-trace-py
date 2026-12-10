@@ -248,7 +248,7 @@ class TestVisibilityItemBase(abc.ABC):
 
         parent_span = self.get_parent_span()
         if parent_span:
-            self._tracer.context_provider.activate(parent_span)
+            self._tracer._context_provider.activate(parent_span)
 
     def _set_default_tags(self) -> None:
         """Applies the tags that should be on every span regardless of the item type

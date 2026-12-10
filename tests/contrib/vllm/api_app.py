@@ -98,7 +98,7 @@ async def rag(req: RagRequest, request: Request):
     headers = dict(request.headers)
     ctx = HTTPPropagator.extract(headers)
     if ctx:
-        ddtracer.context_provider.activate(ctx)
+        ddtracer._context_provider.activate(ctx)
 
     # Create V1 embedding engine
     embed_engine = create_async_engine(**EMBED_PARAMS)

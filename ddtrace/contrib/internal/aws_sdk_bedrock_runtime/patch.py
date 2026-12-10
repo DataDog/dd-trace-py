@@ -37,7 +37,7 @@ async def traced_invoke(func: Callable[..., Any], instance: Any, args: tuple[Any
         event = BedrockBidirectionalStreamEvent(
             integration_config=config.aws_sdk_bedrock_runtime,
             model=model,
-            parent=tracer.context_provider.active() or Context(),
+            parent=tracer._context_provider.active() or Context(),
         )
         core.dispatch_event(event)
         state = event.observer

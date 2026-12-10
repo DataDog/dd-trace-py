@@ -51,9 +51,9 @@ def test_stack_preserves_propagated_local_root_in_gevent_greenlet() -> None:
 
     p = profiler.Profiler(tracer=tracer)
     p.start()
-    tracer.context_provider.activate(propagated)
+    tracer._context_provider.activate(propagated)
     child_span_id = gevent.spawn(greenlet_main).get(timeout=5)
-    tracer.context_provider.activate(None)
+    tracer._context_provider.activate(None)
     p.stop()
 
     profile = pprof_utils.parse_newest_profile(os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid()))

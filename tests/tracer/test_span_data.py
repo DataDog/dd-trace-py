@@ -1476,7 +1476,7 @@ def test_tracer_trace_meta_struct_cycle_is_collectable():
         # The context provider's contextvar still holds the last finished
         # span; clear it so the only remaining strong references are the
         # cycles we deliberately built.
-        tracer.context_provider.activate(None)
+        tracer._context_provider.activate(None)
         alive = sum(1 for r in refs if r() is not None)
         assert alive == N, f"expected {N} live spans before gc, got {alive}"
         gc.collect()

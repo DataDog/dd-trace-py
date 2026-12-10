@@ -126,7 +126,7 @@ def _ddtrace_context() -> t.Generator[DDTraceTestContext, None, None]:
     # TODO: check if this breaks async tests.
     # This seems to be necessary because buggy ddtrace integrations can leave spans
     # unfinished, and spans for subsequent tests will have the wrong parent.
-    ddtrace.tracer.context_provider.activate(None)
+    ddtrace.tracer._context_provider.activate(None)
 
     with ddtrace.tracer.trace(DDTESTOPT_ROOT_SPAN_RESOURCE) as root_span:
         root_span.set_tag("type", "test")  # Selenium integration checks the span type.

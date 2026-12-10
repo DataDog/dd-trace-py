@@ -117,7 +117,7 @@ class StackCollector(collector.Collector):
         provider: object,
         span: typing.Optional[typing.Union[Context, SpanData]],
     ) -> None:
-        if self.tracer is None or provider is not self.tracer.context_provider:
+        if self.tracer is None or provider is not self.tracer._context_provider:
             return
         if isinstance(span, SpanData):
             span_id = span.span_id

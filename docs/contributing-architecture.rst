@@ -361,6 +361,14 @@ Integration-local state such as routing, suppression, and request guards retains
 its typed ContextVars in the owning module. The tracing storage API does not
 capture or restore a complete OpenTelemetry Context.
 
+Tracing keeps ``tracer._context_provider`` as a private policy adapter over this
+storage, with ``_BaseContextProvider`` as its private base class. Its ``active()``
+method resolves finished spans; ``activate()`` emits
+activation notifications. Internal tracing callers use this private adapter
+when they need those behaviors. Raw Core get/set/reset operations do neither.
+Do not use the deprecated public ``tracer.context_provider`` alias internally
+or replace policy-bearing calls with silent storage operations.
+
 LLMObs callers use ``get_llmobs_context()`` and ``activate_llmobs_context(value)``
 from ``ddtrace.llmobs._utils``. Both select LLMObs storage internally. The getter
 resolves finished spans; the activator sends activation notifications. Silent initialization

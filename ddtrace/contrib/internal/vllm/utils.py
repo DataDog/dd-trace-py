@@ -39,7 +39,7 @@ def inject_trace_context(tracer, trace_headers: Optional[dict[str, str]]) -> dic
     """Inject current trace context into headers for propagation."""
     headers = dict(trace_headers) if trace_headers else {}
 
-    active = tracer.context_provider.active()
+    active = tracer._context_provider.active()
     if active:
         if isinstance(active, Span):
             HTTPPropagator.inject(active.context, headers)

@@ -68,12 +68,12 @@ class TracingMixin:
         # This is necessary to ensure tracing context is passed to greenlets.
         # Avoids setting Greenlet.gr_context, setting field could introduce
         # unintended side-effects in third party libraries.
-        self.trace_context = tracer.context_provider.active()
+        self.trace_context = tracer._context_provider.active()
         super().__init__(*args, **kwargs)
 
     def run(self):
         # Propagates Datadog context to spawned greenlets
-        tracer.context_provider.activate(self.trace_context)
+        tracer._context_provider.activate(self.trace_context)
         super().run()
 
 

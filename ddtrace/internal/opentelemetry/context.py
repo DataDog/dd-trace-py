@@ -105,4 +105,4 @@ class DDRuntimeContext:
         Get the ddtrace context provider from the global Datadog tracer.
         This can reterive a default, gevent, or asyncio context provider.
         """
-        return core.root.get_item("tracer").context_provider
+        return core.root.get_item("tracer")._context_provider

@@ -13,6 +13,7 @@ Tracing
 
 .. autoclass:: ddtrace.trace.Tracer
     :members:
+    :exclude-members: context_provider
 
 .. autoclass:: ddtrace.trace.Span
     :members:

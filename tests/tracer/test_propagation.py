@@ -57,7 +57,7 @@ NOT_SET = object()
 def test_inject(tracer):  # noqa: F811
     meta = {"_dd.p.test": "value", "_dd.p.other": "value", "something": "value"}
     ctx = Context(trace_id=1234, sampling_priority=2, dd_origin="synthetics", meta=meta)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     with tracer.trace("global_root_span") as span:
         headers = {}
         HTTPPropagator.inject(span.context, headers)
@@ -78,7 +78,7 @@ def test_inject_deep_child_propagates_trace_level_tags(tracer):  # noqa: F811
     """
     meta = {"_dd.p.test": "value", "_dd.p.other": "value", "something": "value"}
     ctx = Context(trace_id=1234, sampling_priority=2, dd_origin="synthetics", meta=meta)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     with tracer.trace("root"):
         with tracer.trace("child"):
             with tracer.trace("grandchild") as grandchild:
@@ -108,7 +108,7 @@ def test_inject_tracestate_dd_member_within_256_chars(tracer):  # noqa: F811
         "_dd.p.llmobs_pagent_name": "datasciencetiger-orchestrator",
     }
     ctx = Context(trace_id=1234, sampling_priority=1, dd_origin="rum", meta=meta)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     with tracer.trace("global_root_span") as span:
         headers = {}
         HTTPPropagator.inject(span.context, headers)
@@ -129,7 +129,7 @@ def test_inject_with_baggage_http_propagation(tracer):  # noqa: F811
     with override_global_config(dict(_propagation_http_baggage_enabled=True)):
         ctx = Context(trace_id=1234, sampling_priority=2, dd_origin="synthetics")
         ctx.set_baggage_item("key1", "val1")
-        tracer.context_provider.activate(ctx)
+        tracer._context_provider.activate(ctx)
         with tracer.trace("global_root_span") as span:
             headers = {}
             HTTPPropagator.inject(span.context, headers)
@@ -150,7 +150,7 @@ def test_inject_128bit_trace_id_datadog():
         # Get the hex representation of the 64 most signicant bits
         trace_id_hob_hex = f"{trace_id:032x}"[:16]
         ctx = Context(trace_id=trace_id, meta={"_dd.t.tid": trace_id_hob_hex})
-        tracer.context_provider.activate(ctx)
+        tracer._context_provider.activate(ctx)
         with tracer.trace("global_root_span") as span:
             assert span.trace_id == trace_id
             headers = {}
@@ -174,7 +174,7 @@ def test_inject_128bit_trace_id_b3multi():
 
     for trace_id in [2**128 - 1, 2**127 + 1, 2**65 - 1, 2**64 + 1, 2**127 + 2**63]:
         ctx = Context(trace_id=trace_id)
-        tracer.context_provider.activate(ctx)
+        tracer._context_provider.activate(ctx)
         with tracer.trace("global_root_span") as span:
             assert span.trace_id == trace_id
             headers = {}
@@ -194,7 +194,7 @@ def test_inject_128bit_trace_id_b3_single_header():
 
     for trace_id in [2**128 - 1, 2**127 + 1, 2**65 - 1, 2**64 + 1, 2**127 + 2**63]:
         ctx = Context(trace_id=trace_id)
-        tracer.context_provider.activate(ctx)
+        tracer._context_provider.activate(ctx)
         with tracer.trace("global_root_span") as span:
             assert span.trace_id == trace_id
             headers = {}
@@ -214,7 +214,7 @@ def test_inject_128bit_trace_id_tracecontext():
 
     for trace_id in [2**128 - 1, 2**127 + 1, 2**65 - 1, 2**64 + 1, 2**127 + 2**63]:
         ctx = Context(trace_id=trace_id)
-        tracer.context_provider.activate(ctx)
+        tracer._context_provider.activate(ctx)
         with tracer.trace("global_root_span") as span:
             assert span.trace_id == trace_id
             headers = {}
@@ -229,7 +229,7 @@ def test_inject_tags_unicode(tracer):  # noqa: F811
     # Context._meta allows str and bytes for keys
     meta = {"_dd.p.test": "unicode"}
     ctx = Context(trace_id=1234, sampling_priority=2, dd_origin="synthetics", meta=meta)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     with tracer.trace("global_root_span") as span:
         headers = {}
         HTTPPropagator.inject(span.context, headers)
@@ -243,7 +243,7 @@ def test_inject_tags_unicode_error(tracer):  # noqa: F811
     """Unicode characters are not allowed"""
     meta = {"_dd.p.test": "unicode value ☺️"}
     ctx = Context(trace_id=1234, sampling_priority=2, dd_origin="synthetics", meta=meta)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     with tracer.trace("global_root_span") as span:
         headers = {}
         HTTPPropagator.inject(span.context, headers)
@@ -257,7 +257,7 @@ def test_inject_tags_large(tracer):  # noqa: F811
     # DEV: Limit is 512 for x-datadog-tags
     meta = {"_dd.p.dm": ("x" * 512)[len("_dd.p.dm") - 1 :]}
     ctx = Context(trace_id=1234, sampling_priority=2, dd_origin="synthetics", meta=meta)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     with tracer.trace("global_root_span") as span:
         headers = {}
         HTTPPropagator.inject(span.context, headers)
@@ -270,7 +270,7 @@ def test_inject_tags_invalid(tracer):  # noqa: F811
     # DEV: "=" and "," are not allowed in keys or values
     meta = {"_dd.p.test": ",value="}
     ctx = Context(trace_id=1234, sampling_priority=2, dd_origin="synthetics", meta=meta)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     with tracer.trace("global_root_span") as span:
         headers = {}
         HTTPPropagator.inject(span.context, headers)
@@ -283,7 +283,7 @@ def test_inject_tags_disabled(tracer):  # noqa: F811
     with override_global_config(dict(_x_datadog_tags_enabled=False)):
         meta = {"_dd.p.test": "value"}
         ctx = Context(trace_id=1234, sampling_priority=2, dd_origin="synthetics", meta=meta)
-        tracer.context_provider.activate(ctx)
+        tracer._context_provider.activate(ctx)
         with tracer.trace("global_root_span") as span:
             headers = {}
             HTTPPropagator.inject(span.context, headers)
@@ -297,7 +297,7 @@ def test_inject_tags_previous_error(tracer):  # noqa: F811
     # This value is valid
     meta = {"_dd.p.test": "value", "_dd.propagation_error": "some fake test value"}
     ctx = Context(trace_id=1234, sampling_priority=2, dd_origin="synthetics", meta=meta)
-    tracer.context_provider.activate(ctx)
+    tracer._context_provider.activate(ctx)
     with tracer.trace("global_root_span") as span:
         headers = {}
         HTTPPropagator.inject(span.context, headers)
@@ -318,7 +318,7 @@ def test_extract(tracer):  # noqa: F811
 
     context = HTTPPropagator.extract(headers)
 
-    tracer.context_provider.activate(context)
+    tracer._context_provider.activate(context)
 
     with tracer.trace("local_root_span") as span:
         assert span.trace_id == 1234
@@ -354,7 +354,7 @@ def test_extract_with_baggage_http_propagation(tracer):  # noqa: F811
 
         context = HTTPPropagator.extract(headers)
 
-        tracer.context_provider.activate(context)
+        tracer._context_provider.activate(context)
 
         with tracer.trace("local_root_span") as span:
             assert span.context.get_baggage_item("key1") == "value1"
@@ -382,7 +382,7 @@ def test_extract_128bit_trace_ids_datadog():
             "x-datadog-tags": "=".join([HIGHER_ORDER_TRACE_ID_BITS, trace_id_hex[:16]]),
         }
         context = HTTPPropagator.extract(headers)
-        tracer.context_provider.activate(context)
+        tracer._context_provider.activate(context)
         with tracer.trace("local_root_span") as span:
             # for venv tracer-128-bit-traceid-disabled
             # check 64-bit configuration functions correctly with 128-bit headers
@@ -413,7 +413,7 @@ def test_extract_128bit_trace_id_uppercase_tid_is_rejected():
         "x-datadog-tags": "=".join([HIGHER_ORDER_TRACE_ID_BITS, uppercase_tid]),
     }
     context = HTTPPropagator.extract(headers)
-    tracer.context_provider.activate(context)
+    tracer._context_provider.activate(context)
     with tracer.trace("local_root_span") as span:
         assert span.trace_id == low_64_bits
         assert span.context._meta.get("_dd.propagation_error") == f"malformed_tid {uppercase_tid}"
@@ -437,7 +437,7 @@ def test_extract_128bit_trace_ids_b3multi():
         }
 
         context = HTTPPropagator.extract(headers)
-        tracer.context_provider.activate(context)
+        tracer._context_provider.activate(context)
         with tracer.trace("local_root_span") as span:
             assert span.trace_id == trace_id
             assert span.parent_id == span_id
@@ -461,7 +461,7 @@ def test_extract_128bit_trace_ids_b3_single_header():
         }
 
         context = HTTPPropagator.extract(headers)
-        tracer.context_provider.activate(context)
+        tracer._context_provider.activate(context)
         with tracer.trace("local_root_span") as span:
             assert span.trace_id == trace_id
             assert span.parent_id == span_id
@@ -485,7 +485,7 @@ def test_extract_128bit_trace_ids_tracecontext():
         }
 
         context = HTTPPropagator.extract(headers)
-        tracer.context_provider.activate(context)
+        tracer._context_provider.activate(context)
         with tracer.trace("local_root_span") as span:
             assert span.trace_id == trace_id
             assert span.parent_id == span_id
@@ -548,7 +548,7 @@ def test_extract_unicode(tracer):  # noqa: F811
 
     context = HTTPPropagator.extract(headers)
 
-    tracer.context_provider.activate(context)
+    tracer._context_provider.activate(context)
 
     with tracer.trace("local_root_span") as span:
         assert span.trace_id == 1234
@@ -616,7 +616,7 @@ def test_WSGI_extract(tracer):  # noqa: F811
     }
 
     context = HTTPPropagator.extract(headers)
-    tracer.context_provider.activate(context)
+    tracer._context_provider.activate(context)
 
     with tracer.trace("local_root_span") as span:
         assert span.trace_id == 1234
@@ -640,7 +640,7 @@ def test_extract_invalid_tags(tracer):  # noqa: F811
     }
 
     context = HTTPPropagator.extract(headers)
-    tracer.context_provider.activate(context)
+    tracer._context_provider.activate(context)
 
     with tracer.trace("local_root_span") as span:
         assert span.trace_id == 1234
@@ -664,7 +664,7 @@ def test_extract_tags_large(tracer):  # noqa: F811
         "x-datadog-tags": "key=" + ("x" * (512 - len("key=") + 1)),
     }
     context = HTTPPropagator.extract(headers)
-    tracer.context_provider.activate(context)
+    tracer._context_provider.activate(context)
 
     with tracer.trace("local_root_span") as span:
         assert span.trace_id == 1234
