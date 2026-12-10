@@ -147,7 +147,7 @@ def test_release_baseline_smoke_selection(
         assert {"local": ".gitlab/benchmarks/release-baseline-smoke.yml"} in config["include"]
 
 
-@pytest.mark.parametrize("lookup", ["github", "shallow-branch"])
+@pytest.mark.parametrize("lookup", ["github", "shallow-branch", "long-shallow-branch"])
 def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup):
     old_path = "benchmarks/bm/flask_utils.py"
     new_path = "benchmarks/bm/renamed_flask_utils.py"
@@ -193,6 +193,12 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
         git("checkout", "-qb", "feature")
         git("mv", old_path, new_path)
         git("commit", "-qm", "rename helper")
+        clone_depth = "1"
+        if lookup == "long-shallow-branch":
+            # The merge base is older than the depth-20 checkout plus the first 50 commits fetched.
+            clone_depth = "20"
+            for _ in range(75):
+                git("commit", "--allow-empty", "-qm", "advance branch")
         git("checkout", "-q", "main")
         unrelated = repo / "benchmarks/span/scenario.py"
         unrelated.parent.mkdir(parents=True)
@@ -200,7 +206,7 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
         git("add", "--", "benchmarks/span/scenario.py")
         git("commit", "-qm", "add unrelated scenario")
         checkout = tmp_path / "checkout"
-        git("clone", "-q", "--depth", "1", "--single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
+        git("clone", "-q", "--depth", clone_depth, "--single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
         monkeypatch.chdir(checkout)
 
     monkeypatch.setattr(needs_testrun, "github_api", api)
