@@ -1596,7 +1596,7 @@ def test_heap_stress() -> None:
 )
 def test_memalloc_ignores_other_interpreters() -> None:
     """Subinterpreters with their own GIL allocate in parallel with the profiled interpreter."""
-    from concurrent import interpreters
+    from concurrent import interpreters  # type: ignore[attr-defined]
     import os
     import resource
     import threading
@@ -1622,7 +1622,9 @@ held = _allocate_in_subinterpreter()
 
     pprof_prefix = os.environ["DD_PROFILING_OUTPUT_PPROF"]
     output_filename = pprof_prefix + "." + str(os.getpid())
-    ddup.config(service="test_memalloc_ignores_other_interpreters", version="test", env="test", output_filename=pprof_prefix)
+    ddup.config(
+        service="test_memalloc_ignores_other_interpreters", version="test", env="test", output_filename=pprof_prefix
+    )
     ddup.start()
 
     subinterpreters = [interpreters.create() for _ in range(4)]
