@@ -319,8 +319,10 @@ class ProfilingRCCallback(RCCallback):
         settings: dict[str, t.Any] = merged_config["settings"]
         if wanted == _running_collectors() and settings == _applied_settings():
             # GC is not in _COLLECTOR_ARGUMENTS. An all-false match still leaves a
-            # GC-only profiler running; fall through so _restart_profiler stops it.
-            if any(wanted.values()) or not _bootstrap_profiler_running():
+            # GC-only profiler running. Fall through only when a payload explicitly
+            # sets profilers (all-off) so _restart_profiler can stop it. Unchanged
+            # settings-only updates must not disable GC profiling.
+            if any(wanted.values()) or not _bootstrap_profiler_running() or not _configs_set_profilers(configs):
                 log.debug(
                     "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
                 )
@@ -407,6 +409,15 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
         "_lock_collector_enabled": bool(profilers.get("locks")),
         "_exception_profiling_enabled": exception_is_available and bool(profilers.get("exceptions")),
     }
+
+
+def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
+    """True when at least one payload sets a profiler on or off."""
+    for config in configs:
+        profilers = config.get("profilers")
+        if isinstance(profilers, dict) and any(isinstance(enabled, bool) for enabled in profilers.values()):
+            return True
+    return False
 
 
 def _bootstrap_profiler_running() -> bool:
