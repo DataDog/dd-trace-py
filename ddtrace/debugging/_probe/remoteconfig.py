@@ -8,6 +8,7 @@ from typing import Callable
 from typing import Optional
 
 from ddtrace import config as tracer_config
+from ddtrace.debugging._budget import BudgetSpec
 from ddtrace.debugging._probe.model import DEFAULT_CAPTURE_LIMITS
 from ddtrace.debugging._probe.model import DEFAULT_PROBE_CONDITION_ERROR_RATE
 from ddtrace.debugging._probe.model import DEFAULT_PROBE_RATE
@@ -130,6 +131,7 @@ class LogProbeFactory(ProbeFactory):
             capture_expressions=[CaptureExpression.parse(_) for _ in capture_expressions],
             template=attribs.get("template"),
             segments=[_compile_segment(segment) for segment in attribs.get("segments", [])],
+            budget_spec=BudgetSpec.parse(attribs.get("budget")),
         )
 
 
