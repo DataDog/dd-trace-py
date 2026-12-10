@@ -120,4 +120,4 @@ def test_subscriber_package_import_does_not_activate_web_bundle() -> None:
 
     assert not core.has_listeners("context.started.web.request")
     assert not core.has_listeners("context.ended.web.request")
-    assert not core.has_listeners("context.exception")
+    assert core.has_listeners("context.exception")

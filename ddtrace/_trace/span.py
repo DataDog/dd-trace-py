@@ -98,7 +98,7 @@ class Span(SpanData):
         # Public span attributes
         "_store",
         # Internal attributes
-        "_meta_struct",
+        "_struct_tags",
         "_ignored_exceptions",
         "_on_finish_callbacks",
         "__weakref__",
@@ -149,7 +149,7 @@ class Span(SpanData):
         self._parent: Optional[Span] = None
         self._ignored_exceptions: Optional[list[type[BaseException]]] = None
         self._store: Optional[dict[str, Any]] = None
-        self._meta_struct: Optional[dict[str, dict[str, Any]]] = None
+        self._struct_tags: Optional[dict[str, dict[str, Any]]] = None
 
     def _update_tags_from_context(self) -> None:
         ctx = self.context
@@ -179,52 +179,53 @@ class Span(SpanData):
             return None
         return self._store.get(key)
 
-    # meta_struct holds live, mutable dicts that products read and edit in place until the trace
-    # processors have run. The writers encode them when they take the span: the Python encoders pack
-    # _packed_struct_tags() straight into the payload, and the native trace buffer stores it in the
-    # native span through _encode_struct_tags(), because that span is all the Rust encoder reads.
-    # A product can instead encode its value itself with _set_encoded_struct_tag(); both writers ship
-    # it as it is. A key set both ways ships the live dict on both writers.
+    # Struct tags are the transitional form of meta_struct: live, mutable dicts that products read
+    # and edit in place until the trace processors have run. The writers encode them when they take
+    # the span: the Python encoders pack _packed_struct_tags() straight into the payload, and the
+    # native trace buffer stores it in the native span through _encode_struct_tags(), because that
+    # span is all the Rust encoder reads. A product should instead encode its value itself with
+    # _set_meta_struct(); both writers ship it as it is. A key set both ways ships the live dict on
+    # both writers.
     def _set_struct_tag(self, key: str, value: dict[str, Any]) -> None:
-        if self._meta_struct is None:
-            self._meta_struct = {}
-        self._meta_struct[key] = value
+        if self._struct_tags is None:
+            self._struct_tags = {}
+        self._struct_tags[key] = value
 
     def _get_struct_tag(self, key: str) -> Optional[dict[str, Any]]:
-        if self._meta_struct is None:
+        if self._struct_tags is None:
             return None
-        return self._meta_struct.get(key)
+        return self._struct_tags.get(key)
 
     def _remove_struct_tag(self, key: str) -> Optional[dict[str, Any]]:
-        if self._meta_struct is None:
+        if self._struct_tags is None:
             return None
-        return self._meta_struct.pop(key, None)
+        return self._struct_tags.pop(key, None)
 
-    def _has_meta_structs(self) -> bool:
-        return bool(self._meta_struct)
+    def _has_struct_tags(self) -> bool:
+        return bool(self._struct_tags)
 
-    def _get_meta_structs(self) -> dict[str, dict[str, Any]]:
-        return self._meta_struct if self._meta_struct is not None else {}
+    def _get_struct_tags(self) -> dict[str, dict[str, Any]]:
+        return self._struct_tags if self._struct_tags is not None else {}
 
     def _packed_struct_tags(self) -> dict[str, bytes]:
         """Return the msgpack encoding of every struct tag, for the Python encoders.
 
-        Tags set through _set_encoded_struct_tag() are returned as they are. The live dict wins over
+        Tags set through _set_meta_struct() are returned as they are. The live dict wins over
         an encoded tag with the same key, as it does on the native trace buffer, where
         _encode_struct_tags() replaces the encoded value.
         """
-        packed: dict[str, bytes] = self._get_encoded_struct_tags() if self._has_encoded_struct_tags() else {}
-        if self._meta_struct:
-            _pack_struct_tags(self._meta_struct, packed)
+        packed: dict[str, bytes] = self._get_meta_structs() if self._has_meta_structs() else {}
+        if self._struct_tags:
+            _pack_struct_tags(self._struct_tags, packed)
         return packed
 
     def _encode_struct_tags(self) -> None:
         """Store the msgpack encoding of every live struct tag in the native span."""
         # The writer calls this for every span, and most spans have no struct tags.
-        if not self._meta_struct:
+        if not self._struct_tags:
             return
-        for key, value in _pack_struct_tags(self._meta_struct, {}).items():
-            self._set_encoded_struct_tag(key, value)
+        for key, value in _pack_struct_tags(self._struct_tags, {}).items():
+            self._set_meta_struct(key, value)
 
     def finish(self, finish_time: Optional[float] = None) -> None:
         """Mark the end time of the span and submit it to the tracer.
@@ -616,7 +617,7 @@ class Span(SpanData):
         """Return a detailed string representation of a span."""
         meta = {
             k: v.keys() if isinstance(v, dict) else f"wrong type [{type(v).__name__}]"
-            for k, v in self._get_meta_structs().items()
+            for k, v in self._get_struct_tags().items()
         }
         return (
             f"Span(name='{self.name}', "
