@@ -1,15 +1,20 @@
 fixes:
   - |
-    flask: Fixes unfinished request and response spans when closing a streamed
-    response raises an exception. The same fix applies to WSGI middleware.
-    WSGI response setup failures also mark the request span as errored.
+    flask: Fixes an issue where request and response spans were not finished when closing
+    a streamed response raised an exception.
   - |
-    flask: Ensures requests blocked before application execution include the
-    component and server span kind tags.
+    flask: Fixes an issue where requests blocked by App and API Protection before reaching
+    the application were missing the ``component`` and ``span.kind`` tags.
   - |
-    flask: Fixes incorrect trace and span identifiers in native crash reports
-    after handling streamed responses on Linux with Python 3.9–3.13. The same
-    fix applies to WSGI middleware.
+    flask: Fixes incorrect trace and span IDs in native crash reports after streamed
+    responses on Linux with Python 3.9–3.13.
   - |
-    wsgi: Fixes an issue where request spans from ``DDWSGIMiddleware`` were missing
-    the ``http.useragent`` tag.
+    wsgi: Fixes an issue where ``DDWSGIMiddleware`` request and response spans were not
+    finished when closing a streamed response raised an exception. Request spans are now
+    also marked as errors when building the response fails.
+  - |
+    wsgi: Fixes incorrect trace and span IDs in native crash reports after
+    ``DDWSGIMiddleware`` streamed responses on Linux with Python 3.9–3.13.
+  - |
+    wsgi: Fixes an issue where ``DDWSGIMiddleware`` request spans were missing the
+    ``http.useragent`` tag.
