@@ -238,6 +238,7 @@ def override_global_config(values: dict[str, Any]):
         "_data_streams_enabled",
         "_inferred_proxy_services_enabled",
         "_lib_was_injected",
+        "_llmobs_model_ab_enabled",
         "_model_lab_enabled",
         "_trace_wrap_span_name_include_class",
     ]
@@ -733,7 +734,12 @@ class DummyWriter(DummyWriterMixin, AgentWriterInterface):
         self._inner_writer.set_test_session_token(token, compute_stats_enabled=compute_stats_enabled)
 
     def stop(self, timeout: Optional[float] = None) -> None:
-        self._inner_writer.stop(timeout=timeout)
+        try:
+            self._inner_writer.stop(timeout=timeout)
+        except ServiceStatusError:
+            # Nothing starts the inner writer, as no span aggregator installs it: send what it
+            # holds, as stopping it would, and release its exporter.
+            self._inner_writer.on_shutdown()
 
     @property
     def interval(self) -> float:

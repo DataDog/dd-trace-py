@@ -2514,6 +2514,13 @@
         "default": null
       }
     ],
+    "DD_LLMOBS_MODEL_AB_ENABLED": [
+      {
+        "implementation": "B",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
     "DD_LLMOBS_PAYLOAD_SIZE_BYTES": [
       {
         "implementation": "A",
@@ -2806,6 +2813,13 @@
       }
     ],
     "DD_OPENAI_REALTIME_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
+    "DD_OPENAI_REALTIME_SIDEBAND_AUDIO_RETRIEVAL_ENABLED": [
       {
         "implementation": "A",
         "type": "boolean",
@@ -6020,6 +6034,14 @@
         "implementation": "A",
         "type": "boolean",
         "default": "true",
+        "internal": true
+      }
+    ],
+    "_DD_APPSEC_RASP_TIMEOUT": [
+      {
+        "implementation": "A",
+        "type": "decimal",
+        "default": "250.0",
         "internal": true
       }
     ],

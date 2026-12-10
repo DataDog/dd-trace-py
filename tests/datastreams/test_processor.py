@@ -273,7 +273,7 @@ import pytest
 import sys
 import time
 
-from ddtrace.internal.datastreams.processor import DataStreamsProcessor
+from ddtrace.internal.datastreams import data_streams_processor
 from ddtrace.internal.atexit import register_on_exit_signal
 
 def fake_flush(*args, **kwargs):
@@ -285,7 +285,8 @@ def set_exit():
     _exit = True
 
 def run_test():
-    processor = DataStreamsProcessor("http://localhost:8126")
+    # The exit-signal handler flushes the process processor.
+    processor = data_streams_processor()
     processor._flush_stats_with_backoff = fake_flush
     processor.stop(5)  # Stop period processing/flushing
 
@@ -324,12 +325,12 @@ def test_processor_flushes_on_sigint(ddtrace_run_python_code_in_subprocess):
 import os
 import signal
 import time
-from ddtrace.internal.datastreams.processor import DataStreamsProcessor
+from ddtrace.internal.datastreams import data_streams_processor
 
 def fake_flush(*args, **kwargs):
     print("Fake flush called", flush=True)
 
-processor = DataStreamsProcessor("http://localhost:8126")
+processor = data_streams_processor()
 processor._flush_stats_with_backoff = fake_flush
 now = time.time()
 processor.on_checkpoint_creation(1, 2, ["direction:out", "topic:test", "type:kafka"], now, 1, 1)
@@ -466,3 +467,248 @@ def test_dsm_pathway_codec_decode_no_context():
     assert ctx.hash == processor.new_pathway().hash
     assert ctx.pathway_start_sec == mocked_time
     assert ctx.current_edge_start_sec == mocked_time
+
+
+@pytest.mark.subprocess(
+    env={"DD_DATA_STREAMS_ENABLED": "true", "_DD_TRACE_STATS_WRITER_INTERVAL": "1000"},
+    status=-15,
+    out="flushed\n",
+    err=_ignore_dsm_flush_err,
+)
+def test_processor_created_at_import_flushes_once_on_sigterm():
+    """The processor created when the package is imported is flushed once by SIGTERM."""
+    import os
+    import signal
+
+    from ddtrace.internal import datastreams
+    import ddtrace.internal.datastreams.processor  # noqa: F401
+
+    processor = datastreams.data_streams_processor()
+    processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
+    processor.set_checkpoint(["direction:out", "topic:sigterm-topic", "type:kafka"])
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+@pytest.mark.subprocess(
+    env={"DD_DATA_STREAMS_ENABLED": "true", "_DD_TRACE_STATS_WRITER_INTERVAL": "1000"},
+    status=-15,
+    out="flushed\napp handler\n",
+    err=_ignore_dsm_flush_err,
+)
+def test_processor_created_on_main_thread_reregisters_after_app_replaces_sigterm():
+    """A main-thread reset re-registers the handler the app replaced, chaining the app's one."""
+    import os
+    import signal
+
+    from ddtrace.internal import datastreams
+    from ddtrace.internal.datastreams import product
+
+    product.start()
+
+    def app_handler(sig, frame):
+        print("app handler", flush=True)
+        signal.signal(sig, signal.SIG_DFL)
+        signal.raise_signal(sig)
+
+    signal.signal(signal.SIGTERM, app_handler)
+    processor = datastreams.data_streams_processor(reset=True)
+    processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
+    processor.set_checkpoint(["direction:out", "topic:sigterm-topic", "type:kafka"])
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+@pytest.mark.subprocess(
+    env={"DD_DATA_STREAMS_ENABLED": "true", "_DD_TRACE_STATS_WRITER_INTERVAL": "1000"},
+    status=-15,
+    out="flushed\napp handler\n",
+    err=_ignore_dsm_flush_err,
+)
+def test_processor_shuts_down_quietly_when_app_sigterm_handler_chains_dsm_handler():
+    """An app handler chaining DSM's earlier one runs the shutdown twice: one flush, no shutdown warning."""
+    import logging
+    import os
+    import signal
+
+    from ddtrace.internal import datastreams
+    from ddtrace.internal.datastreams import product
+
+    class PrintShutdownWarnings(logging.Handler):
+        def emit(self, record):
+            if "Failed to shutdown" in record.getMessage():
+                print("warning: " + record.getMessage(), flush=True)
+
+    logging.getLogger("ddtrace.internal.datastreams.processor").addHandler(PrintShutdownWarnings())
+
+    product.start()
+    previous_handler = signal.getsignal(signal.SIGTERM)
+
+    def app_handler(sig, frame):
+        print("app handler", flush=True)
+        previous_handler(sig, frame)
+
+    signal.signal(signal.SIGTERM, app_handler)
+    # A main-thread reset re-registers DSM's handler on top of the app's one.
+    processor = datastreams.data_streams_processor(reset=True)
+    processor._flush_stats_with_backoff = lambda payload: print("flushed", flush=True)
+    processor.set_checkpoint(["direction:out", "topic:sigterm-topic", "type:kafka"])
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def test_dormant_processor_flushes_once_then_skips_periodic_and_exit_work():
+    dormant = DataStreamsProcessor("http://localhost:8126", interval=1000)
+    payloads = []
+    dormant._flush_stats_with_backoff = payloads.append
+    dormant.set_checkpoint(["direction:out", "topic:dormant-topic", "type:kafka"])
+
+    dormant.go_dormant()
+    assert len(payloads) == 1
+    dormant.periodic()
+    assert len(payloads) == 1
+
+    # Exit shutdown of a dormant processor has nothing to send.
+    dormant.shutdown(timeout=1)
+    assert len(payloads) == 1
+
+
+def _recorded_parent_hashes(proc, topic):
+    return [
+        parent_hash
+        for bucket in proc._buckets.values()
+        for (edge_tags, _, parent_hash) in bucket.pathway_stats
+        if "topic:" + topic in edge_tags.split(",")
+    ]
+
+
+def _quiet_processor():
+    # Never sends stats, so shutdown() cannot stall on the agent.
+    proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
+    proc._flush_stats_with_backoff = lambda payload: None
+    return proc
+
+
+def _upstream_pathway_bytes():
+    upstream = _quiet_processor()
+    try:
+        ctx = upstream.new_pathway()
+        ctx.set_checkpoint(["direction:out", "topic:upstream-topic", "type:kafka"])
+        return ctx.hash, ctx.encode()
+    finally:
+        upstream.shutdown(timeout=1)
+
+
+def test_wake_discards_contexts_created_while_dormant():
+    def run():
+        proc = _quiet_processor()
+        try:
+            _, encoded = _upstream_pathway_bytes()
+            proc.go_dormant()
+            proc.decode_pathway(encoded)
+            proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
+            proc.wake()
+
+            proc.set_checkpoint(["direction:out", "topic:after-wake", "type:kafka"])
+            assert _recorded_parent_hashes(proc, "upstream-topic") == []
+            assert _recorded_parent_hashes(proc, "after-wake") == [0]
+        finally:
+            proc.shutdown(timeout=1)
+
+    contextvars.copy_context().run(run)
+
+
+def test_context_decoded_after_wake_continues_upstream_pathway():
+    def run():
+        proc = _quiet_processor()
+        try:
+            upstream_hash, encoded = _upstream_pathway_bytes()
+            proc.go_dormant()
+            proc.wake()
+
+            decoded = proc.decode_pathway(encoded)
+            assert decoded.hash == upstream_hash
+            proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
+            assert _recorded_parent_hashes(proc, "upstream-topic") == [upstream_hash]
+        finally:
+            proc.shutdown(timeout=1)
+
+    contextvars.copy_context().run(run)
+
+
+def test_dormant_check_runs_under_the_lock():
+    proc = DataStreamsProcessor("http://localhost:8126", interval=1000)
+    real_lock = proc._lock
+
+    class _DormantOnAcquire:
+        # Simulates go_dormant() landing after a writer's entry but before it takes the lock.
+        def __enter__(self):
+            proc._dormant = True
+            return real_lock.__enter__()
+
+        def __exit__(self, *exc):
+            return real_lock.__exit__(*exc)
+
+    proc._lock = _DormantOnAcquire()
+    proc.on_checkpoint_creation(1, 0, ["direction:out", "topic:late"], time.time(), 0.0, 0.0)
+    proc.track_kafka_produce("late", 0, 5, time.time())
+    proc.track_kafka_commit("group", "late", 0, 5, time.time())
+    assert not proc._buckets
+
+
+def test_wake_on_active_processor_keeps_live_pathways():
+    def run():
+        proc = _quiet_processor()
+        try:
+            upstream_hash, encoded = _upstream_pathway_bytes()
+            proc.decode_pathway(encoded)
+            proc.wake()
+
+            proc.set_checkpoint(["direction:in", "topic:upstream-topic", "type:kafka"])
+            assert _recorded_parent_hashes(proc, "upstream-topic") == [upstream_hash]
+        finally:
+            proc.shutdown(timeout=1)
+
+    contextvars.copy_context().run(run)
+
+
+def test_reset_shuts_down_the_replaced_processor():
+    from ddtrace.internal import datastreams
+    from ddtrace.internal.datastreams import data_streams_processor
+    from tests.utils import override_global_config
+
+    def shutdown_unlocked(timeout):
+        # The blocking shutdown must run outside the creation lock.
+        assert not datastreams._processor_lock.locked()
+
+    original = datastreams._processor
+    created = []
+    try:
+        with override_global_config(dict(_data_streams_enabled=True)):
+            replaced = data_streams_processor(reset=True)
+            assert replaced is not None
+            created.append(replaced)
+            with mock.patch.object(replaced, "shutdown", side_effect=shutdown_unlocked) as shutdown:
+                replacement = data_streams_processor(reset=True)
+            created.append(replacement)
+            shutdown.assert_called_once_with(timeout=5)
+            assert replacement is not replaced
+    finally:
+        # A failed assertion can leave the replacement only in _processor.
+        if datastreams._processor is not original and datastreams._processor not in created:
+            created.append(datastreams._processor)
+        datastreams._processor = original
+        for processor in created:
+            processor.shutdown(timeout=5)
+
+
+def test_exit_hook_of_a_shut_down_processor_logs_nothing():
+    """The exit hook of an already stopped processor, e.g. on a chained second exit signal, logs nothing."""
+    from ddtrace.internal.datastreams.processor import _atexit
+    from tests.utils import override_global_config
+
+    processor = DataStreamsProcessor("http://localhost:8126")
+    processor.shutdown(timeout=5)
+    with (
+        override_global_config(dict(_data_streams_enabled=True)),
+        mock.patch("ddtrace.internal.datastreams.processor.log") as log,
+    ):
+        _atexit(obj=processor)
+    log.warning.assert_not_called()

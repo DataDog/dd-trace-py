@@ -11,6 +11,8 @@ import tempfile
 import time
 import typing as t
 
+from ddtrace.internal.logger import logger_name
+
 
 try:
     import fcntl
@@ -67,7 +69,7 @@ from ddtrace.testing.internal.writer import TestCoverageWriter
 from ddtrace.testing.internal.writer import TestOptWriter
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 # Sentinel written after a successful upload_git_data() so sibling xdist workers
