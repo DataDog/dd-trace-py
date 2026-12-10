@@ -359,10 +359,6 @@ _TRANSPORTS = {
 # Server of the read stream a transport yielded, which the ClientSession built on it keeps.
 _servers_by_stream: "WeakKeyDictionary[Any, MCPServer]" = WeakKeyDictionary()
 _wrapped_transports: list[tuple[Any, Any]] = []
-# Integrations that use the capture (Anthropic, LangChain): the last one to stop releases it.
-_capture_users = 0
-# Serializes capture against release, so a release cannot undo a capture started at the same time.
-_capture_lock = forksafe.Lock()
 
 
 def _stream_key(stream: Any) -> Any:
@@ -454,35 +450,20 @@ def _wrap_transports(module: ModuleType) -> None:
 
 
 def capture_mcp_transports() -> None:
-    """Record the server reached by the MCP SDK client transports when their modules are imported.
-
-    Each call needs its own release_mcp_transports.
-    """
-    global _capture_users
-    with _capture_lock:
-        _capture_users += 1
-        if _capture_users > 1:
-            return
-        for module in _TRANSPORTS:
-            ModuleWatchdog.register_module_hook(module, _wrap_transports)
+    """Record the server reached by the MCP SDK client transports when their modules are imported."""
+    for module in _TRANSPORTS:
+        ModuleWatchdog.register_module_hook(module, _wrap_transports)
 
 
 def release_mcp_transports() -> None:
-    global _capture_users
-    with _capture_lock:
-        if _capture_users == 0:
-            return
-        _capture_users -= 1
-        if _capture_users:
-            return
-        for module in _TRANSPORTS:
-            ModuleWatchdog.unregister_module_hook(module, _wrap_transports)
-        while _wrapped_transports:
-            function, capture = _wrapped_transports.pop()
-            try:
-                unwrap(function, capture)
-            except Exception:
-                logger.debug("AI Guard MCP: failed to unwrap %r", function, exc_info=True)
+    for module in _TRANSPORTS:
+        ModuleWatchdog.unregister_module_hook(module, _wrap_transports)
+    while _wrapped_transports:
+        function, capture = _wrapped_transports.pop()
+        try:
+            unwrap(function, capture)
+        except Exception:
+            logger.debug("AI Guard MCP: failed to unwrap %r", function, exc_info=True)
 
 
 def client_session_server(session: Any) -> Optional[MCPServer]:
