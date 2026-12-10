@@ -2066,13 +2066,15 @@ def test_mem_domain_free_untracks(tmp_path: Path) -> None:
         del obj
         mc.snapshot()
         ddup.upload()
-        profile = pprof_utils.parse_newest_profile(output_filename)
+        # With the object freed, this profile is empty unless an unrelated allocation
+        # happened to be sampled since the last upload.
+        profile = pprof_utils.parse_newest_profile(output_filename, assert_samples=False)
         heap_samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
         samples_after_free = _count_heap_samples_with_function(profile, heap_samples, "_make_mem_domain_object")
 
     assert samples_after_alloc > 0, "Expected heap-space samples attributed to _make_mem_domain_object after alloc"
-    assert samples_after_free < samples_after_alloc, (
-        f"Expected _make_mem_domain_object heap-space count to drop after del "
+    assert samples_after_free == 0, (
+        f"Expected no _make_mem_domain_object heap-space samples after del "
         f"(alloc={samples_after_alloc}, free={samples_after_free})"
     )
 
