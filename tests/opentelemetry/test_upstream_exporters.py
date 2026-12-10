@@ -610,10 +610,13 @@ def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_i
                 if pid == 0:
                     try:
                         assert connections() == 1
-                        if {export_in_child!r}:
-                            assert exporter.export(payload).name == "SUCCESS"
-                        exporter.shutdown()
-                        assert connections() == 0
+                        with open({str(tmp_path / "child-output")!r}, "wb") as unrelated:
+                            if {export_in_child!r}:
+                                assert exporter.export(payload).name == "SUCCESS"
+                            exporter.shutdown()
+                            assert connections() == 0
+                            unrelated.write(b"still open")
+                            unrelated.flush()
                     except BaseException:
                         import traceback
                         traceback.print_exc()
