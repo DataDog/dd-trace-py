@@ -1,0 +1,6 @@
+features:
+  - |
+    Feature Flags: Adds ``fetch_rules_configuration()`` with flag selection and
+    retrieval metadata, without initializing a provider or starting polling.
+    It defaults to ``distribution_channel="server"`` and ``timeout_ms=5000``;
+    set these arguments to choose client distribution or a different deadline.
