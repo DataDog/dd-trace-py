@@ -373,9 +373,12 @@ The event classes in the submodules of ``ddtrace/internal/core/events/`` are the
 integrations and the products that subscribe to them. ``layers.json`` gives them their own
 ``contracts`` zone, kept as narrow as an API module:
 
-- A contract imports only the Event primitives (``Event`` and ``event_field`` in
-  ``ddtrace/internal/core/events/__init__.py``, which stay in core) and foundation code. It does
-  not import core machinery, settings or any product.
+- A contract imports only the Event primitives and foundation code. The primitives stay in core:
+  ``Event`` and ``event_field`` in ``ddtrace/internal/core/events/__init__.py``, and
+  ``ExecutionContext`` in ``ddtrace/internal/core/__init__.py``. A contract does not use the rest
+  of core (``dispatch``, the context data helpers), settings or any product. ``layers.py`` checks
+  modules rather than names, so it cannot tell ``ExecutionContext`` from the rest of
+  ``ddtrace.internal.core``; review catches that.
 - Core machinery (``internal-core``) does not import a contract. Core works with ``Event`` and
   the event hub, never with a specific event's fields.
 - Integrations and products may import contracts.
