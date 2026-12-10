@@ -30,6 +30,7 @@ from ddtrace.debugging._probe.model import FunctionProbe
 from ddtrace.debugging._probe.model import LineLocationMixin
 from ddtrace.debugging._probe.model import LineProbe
 from ddtrace.debugging._probe.model import Probe
+from ddtrace.debugging._probe.model import get_budget
 from ddtrace.debugging._probe.registry import ProbeRegistry
 from ddtrace.debugging._probe.remoteconfig import DebuggerRCCallback
 from ddtrace.debugging._probe.remoteconfig import ProbePollerEvent
@@ -66,7 +67,9 @@ log = get_logger(__name__)
 
 def _report_status(registry: ProbeRegistry, signal: Signal, emitted: bool) -> None:
     """Report what the firing of a probe says about its status."""
-    if emitted or signal.state is SignalState.DONE:
+    # A probe with an event budget only emits by queuing events, while other
+    # probes, e.g. metric probes, emit by completing.
+    if emitted or (signal.state is SignalState.DONE and get_budget(signal.probe) is None):
         registry.set_emitting(signal.probe, signal.probe_version)
     elif signal.state is SignalState.SKIP_PROBE_BUDGET:
         registry.set_budget_exceeded(signal.probe, signal.probe_version)

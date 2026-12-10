@@ -2531,7 +2531,7 @@ def test_on_run_module_via_m_flag():
 @pytest.mark.parametrize(
     "state,emitted,status",
     [
-        (SignalState.DONE, False, "set_emitting"),
+        (SignalState.DONE, True, "set_emitting"),
         (SignalState.COND_ERROR, True, "set_emitting"),
         (SignalState.SKIP_PROBE_BUDGET, False, "set_budget_exceeded"),
     ],
@@ -2547,3 +2547,19 @@ def test_report_status_passes_the_firing_version(state, emitted, status):
     _report_status(registry, signal, emitted)
 
     getattr(registry, status).assert_called_once_with(probe, 1)
+
+
+def test_report_status_needs_a_queued_event_for_a_probe_with_a_budget():
+    probe = create_log_line_probe(
+        probe_id="report-status", source_file="tests/submod/stuff.py", line=36, template="", segments=[]
+    )
+    assert probe.budget is not None
+    signal = SimpleNamespace(probe=probe, probe_version=probe.version, state=SignalState.DONE)
+    registry = mock.Mock()
+
+    # Completed, but its event was dropped, e.g. because the buffer was full.
+    _report_status(registry, signal, False)
+    registry.set_emitting.assert_not_called()
+
+    _report_status(registry, signal, True)
+    registry.set_emitting.assert_called_once_with(probe, probe.version)
