@@ -3,6 +3,7 @@ import wrapt
 
 from ddtrace import config
 from ddtrace.contrib.dbapi import TracedConnection
+from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.contrib.internal.pymysql.cursor import PyMySQLFetchTracedCursor
 from ddtrace.contrib.internal.pymysql.cursor import PyMySQLTracedCursor
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
@@ -11,7 +12,6 @@ from ddtrace.ext import net
 from ddtrace.internal import integration_hooks
 from ddtrace.internal.compat import is_wrapted
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
-from ddtrace.internal.core.events.database import configure_database
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env

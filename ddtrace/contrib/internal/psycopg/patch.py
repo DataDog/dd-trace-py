@@ -5,6 +5,7 @@ from wrapt import wrap_function_wrapper as _w
 
 from ddtrace import config
 from ddtrace.contrib import dbapi
+from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.contrib.internal.psycopg.async_connection import patched_connect_async_factory
 from ddtrace.contrib.internal.psycopg.async_cursor import Psycopg3FetchTracedAsyncCursor
 from ddtrace.contrib.internal.psycopg.async_cursor import Psycopg3TracedAsyncCursor
@@ -16,7 +17,6 @@ from ddtrace.contrib.internal.psycopg.extensions import _unpatch_extensions
 from ddtrace.contrib.internal.psycopg.extensions import get_psycopg2_extensions
 from ddtrace.internal import integration_hooks
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
-from ddtrace.internal.core.events.database import configure_database
 from ddtrace.internal.core.events.database import prepend_query_comment as _default_sql_injector
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name

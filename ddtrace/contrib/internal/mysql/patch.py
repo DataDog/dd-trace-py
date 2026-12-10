@@ -4,6 +4,7 @@ from wrapt import wrap_function_wrapper as _w
 from ddtrace import config
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi_async import TracedAsyncConnection
+from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.contrib.internal.mysql.cursor import MySQLFetchTracedAsyncCursor
 from ddtrace.contrib.internal.mysql.cursor import MySQLFetchTracedCursor
 from ddtrace.contrib.internal.mysql.cursor import MySQLTracedAsyncCursor
@@ -14,7 +15,6 @@ from ddtrace.ext import net
 from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
-from ddtrace.internal.core.events.database import configure_database
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env

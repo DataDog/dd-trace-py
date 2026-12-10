@@ -109,7 +109,9 @@ class _DBM_Propagator:
 
         if self._adapter is not None:
             try:
-                return self._adapter.apply(dbm_comment, args, kwargs)
+                adapter = self._adapter
+                query = adapter.inject(dbm_comment, get_argument_value(args, kwargs, adapter.position, adapter.keyword))
+                return set_argument_value(args, kwargs, adapter.position, adapter.keyword, query)
             except (TypeError, ValueError):
                 log.warning("Unable to apply Database Monitoring query comment", exc_info=True)
                 return args, kwargs

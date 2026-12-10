@@ -9,8 +9,6 @@ from ddtrace.internal import core
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.core.events import event_field
 from ddtrace.internal.settings.integration import IntegrationConfig
-from ddtrace.internal.utils import get_argument_value
-from ddtrace.internal.utils import set_argument_value
 
 
 @dataclass
@@ -70,19 +68,12 @@ def prepend_query_comment(comment: str, query: Any) -> Any:
 
 @dataclass(frozen=True)
 class DatabaseQueryAdapter:
-    """Driver-owned query layout and comment application, independent of its consumers."""
+    """Driver-owned query layout and comment injector, independent of its consumers."""
 
     position: int
     keyword: str
     inject: Callable[[str, Any], Any] = prepend_query_comment
     comment_format: str = "sql"
-
-    def apply(
-        self, comment: str, args: tuple[Any, ...], kwargs: dict[str, Any]
-    ) -> tuple[tuple[Any, ...], dict[str, Any]]:
-        query = get_argument_value(args, kwargs, self.position, self.keyword)
-        query = self.inject(comment, query)
-        return set_argument_value(args, kwargs, self.position, self.keyword, query)
 
 
 @dataclass
@@ -93,9 +84,3 @@ class DatabaseIntegrationConfigEvent(Event):
 
     integration_config: IntegrationConfig
     adapter: DatabaseQueryAdapter
-
-
-def configure_database(integration_config: IntegrationConfig) -> None:
-    adapter = integration_config.get("_query_adapter")
-    if adapter is not None and core.has_listeners(DatabaseIntegrationConfigEvent.event_name):
-        core.dispatch_event(DatabaseIntegrationConfigEvent(integration_config, adapter))

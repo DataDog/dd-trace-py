@@ -112,7 +112,10 @@ Database integrations emit `DatabaseOperationEvent` through `core.context_with_e
 connection and result metadata. DB-API cursor subclasses override
 `_get_post_execute_result(context)` to add result metadata such as driver query IDs.
 
-Declare driver query handling with `DatabaseQueryAdapter` and notify
+`ddtrace.internal.core.events.database` holds event classes, `DatabaseQueryAdapter` and its default injector;
+dispatch helpers live with their callers.
+Declare driver query handling with `DatabaseQueryAdapter`, call `configure_database()` from
+`ddtrace.contrib.internal.database_utils` after patching, and notify
 `ddtrace.internal.integration_hooks` after patching and on unpatching.
 DBM owns comment rendering and propagation policy through optional hooks;
 integrations must work without those hooks.

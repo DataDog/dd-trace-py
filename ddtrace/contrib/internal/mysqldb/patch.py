@@ -5,6 +5,7 @@ from ddtrace import config
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib.dbapi import TracedConnection
+from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.contrib.internal.mysqldb.cursor import MySQLdbFetchTracedCursor
 from ddtrace.contrib.internal.mysqldb.cursor import MySQLdbTracedCursor
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
@@ -19,7 +20,6 @@ from ddtrace.internal import core
 from ddtrace.internal import integration_hooks
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
-from ddtrace.internal.core.events.database import configure_database
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.settings import env
