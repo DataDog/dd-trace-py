@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes a potential deadlock path by avoiding calling a custom
+    ``__dict__`` property during lock-name lookup when the property is declared
+    on the holder's class or a base class.
