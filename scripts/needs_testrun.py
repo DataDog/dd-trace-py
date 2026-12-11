@@ -290,11 +290,11 @@ def get_checkout_changes(
     *,
     branch_base: t.Optional[str] = None,
     target_branch: t.Optional[str] = None,
-) -> tuple[set[str], str]:
-    """Return the checked-out commit's changed paths and their comparison base."""
-    if _changed_files_override is not None:
-        return _changed_files_override, "HEAD"
+) -> tuple[set[str], str, t.Optional[str]]:
+    """Return changed paths, their comparison base, and the resolved target branch."""
     branch_base = target_branch or branch_base
+    if _changed_files_override is not None:
+        return _changed_files_override, "HEAD", branch_base
     base_sha = None
     try:
         pulls = _get_open_prs(target_branch)
@@ -306,7 +306,8 @@ def get_checkout_changes(
             if base_sha and re.fullmatch(r"[0-9a-f]{40}", base_sha):
                 # The open PR's head can advance while GitLab is testing an earlier commit.
                 checkout = check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-                return _compare_github_changes(base_sha, checkout)
+                paths, base = _compare_github_changes(base_sha, checkout)
+                return paths, base, branch_base
     except (OSError, HTTPException, CalledProcessError, KeyError, ValueError):
         if not branch_base:
             raise
@@ -314,7 +315,7 @@ def get_checkout_changes(
     if not branch_base:
         raise RuntimeError("Could not determine the base branch")
     base = _branch_merge_base(branch_base, base_sha=base_sha)
-    return _git_changed_paths(base, "HEAD"), base
+    return _git_changed_paths(base, "HEAD"), base, branch_base
 
 
 def _fetch_merge_base_target(fetch: list[str], target: str, remote_base: str) -> str:
