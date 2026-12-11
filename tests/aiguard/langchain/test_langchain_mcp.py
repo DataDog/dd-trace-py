@@ -3,8 +3,11 @@
 import contextlib
 import importlib
 import json
+import os
 import sys
 from typing import Any
+from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
@@ -14,6 +17,7 @@ pytest.importorskip("langchain_mcp_adapters")
 
 from langchain_core.messages import AIMessage  # noqa: E402
 from langchain_core.messages import HumanMessage  # noqa: E402
+from langchain_core.messages import ToolMessage  # noqa: E402
 from langchain_core.outputs import ChatGeneration  # noqa: E402
 from langchain_core.outputs import ChatResult  # noqa: E402
 from langchain_core.tools import tool  # noqa: E402
@@ -23,6 +27,7 @@ from mcp.types import TextContent  # noqa: E402
 from mcp.types import Tool as MCPTool  # noqa: E402
 
 from ddtrace.aiguard import AIGuardAbortError  # noqa: E402
+from ddtrace.aiguard.integrations._mcp import stdio_program  # noqa: E402
 from tests.aiguard.langchain._agent_helpers import add  # noqa: E402
 from tests.aiguard.langchain._agent_helpers import evaluate_requests  # noqa: E402
 from tests.aiguard.langchain._agent_helpers import mcp_requests  # noqa: E402
@@ -33,17 +38,17 @@ from tests.aiguard.utils import mock_evaluate_response  # noqa: E402
 from tests.aiguard.utils import override_ai_guard_config  # noqa: E402
 
 
-SEARCH = MCPTool(
-    name="search",
-    description="Search the docs.",
-    inputSchema={"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
-)
+QUERY_SCHEMA = {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}
+SEARCH = MCPTool(name="search", description="Search the docs.", inputSchema=QUERY_SCHEMA)
+FETCH = MCPTool(name="fetch", description="Fetch a page.", inputSchema=QUERY_SCHEMA)
 REMOTE_URL = "https://url-user:url-pass@MCP.example.com:8443/mcp/path?token=qs-secret#frag-secret"
 # The reported URL: WHATWG host and path, without userinfo, query or fragment.
 REMOTE_SENT_URL = "https://mcp.example.com:8443/mcp/path"
 # Each MCP tool call is evaluated with its own server, the only one of its request.
 SERVER_ID = "mcp_1"
 SECRETS = ("url-user", "url-pass", "qs-secret", "frag-secret", "hdr-secret", "env-secret", "arg-secret")
+# The stdio MCP server of the Anthropic MCP tests, with an echo tool.
+ECHO_SERVER = os.path.join(os.path.dirname(os.path.dirname(__file__)), "anthropic", "mcp_echo_server.py")
 
 
 class FakeSession:
@@ -122,7 +127,7 @@ async def test_direct_call_remote_server(mock_execute_request, langchain, transp
     (message,) = request["messages"]
     assert message["role"] == "assistant"
     (tool_call,) = message["tool_calls"]
-    assert tool_call["id"]
+    assert tool_call["id"].startswith("dd_mcp_")
     assert tool_call["function"] == {"name": "search", "arguments": '{"query": "aiguard"}'}
     assert tool_call["mcp"] == {"server_id": SERVER_ID}
     _assert_no_secrets(request)
@@ -303,6 +308,62 @@ async def test_mcp_disabled_leaves_tools_untouched(mock_execute_request, langcha
     assert session.calls == [("search", {"query": "aiguard"})]
 
 
+@pytest.mark.parametrize(
+    "mcp,anthropic,langchain_enabled,captured",
+    [
+        (True, True, True, True),
+        (True, False, True, True),
+        (True, True, False, True),
+        (True, False, False, False),
+        (False, True, True, False),
+    ],
+)
+def test_listener_captures_mcp_transports_only_for_session_integrations(mcp, anthropic, langchain_enabled, captured):
+    from ddtrace.aiguard import _listener
+
+    listeners = ["_langchain_listen", "_litellm_listen", "_openai_listen", "_openai_agents_listen", "_anthropic_listen"]
+    config = dict(
+        _ai_guard_mcp_enabled=mcp,
+        _ai_guard_anthropic_enabled=anthropic,
+        _ai_guard_langchain_enabled=langchain_enabled,
+    )
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(override_ai_guard_config(config))
+        stack.enter_context(patch.object(_listener, "new_ai_guard_client"))
+        stack.enter_context(patch.object(_listener.core, "on"))
+        for listener in listeners:
+            stack.enter_context(patch.object(_listener, listener))
+        capture = stack.enter_context(patch.object(_listener, "capture_mcp_transports"))
+        _listener.ai_guard_listen()
+
+    assert capture.call_count == (1 if captured else 0)
+
+
+@pytest.mark.parametrize("mcp", [True, False])
+def test_install_langchain_mcp_registers_the_hook_only_with_mcp(mcp):
+    from ddtrace.aiguard.integrations import _langchain
+
+    with override_ai_guard_config(dict(_ai_guard_mcp_enabled=mcp)):
+        with patch.object(_langchain.ModuleWatchdog, "register_module_hook") as register:
+            _langchain.install_langchain_mcp(object())
+
+    assert register.call_count == (1 if mcp else 0)
+
+
+@pytest.mark.parametrize("session_type", [MagicMock, AsyncMock])
+def test_mock_session_has_no_recorded_server(session_type):
+    """A mock synthesizes the stream attribute: the tool keeps the server name alone."""
+    from ddtrace.aiguard._constants import AI_GUARD
+    from ddtrace.aiguard.integrations._langchain import _session_server
+    from ddtrace.aiguard.integrations._mcp import client_mcp_server
+    from ddtrace.aiguard.integrations._mcp import client_session_server
+
+    session = session_type()
+
+    assert client_session_server(session) is None
+    assert _session_server(session, "docs") == client_mcp_server(AI_GUARD.MCP_TRANSPORT_UNKNOWN, name="docs")
+
+
 @pytest.mark.asyncio
 async def test_metadata_stays_off_the_tool_fields(langchain):
     """The server rides on the coroutine only, so tool metadata and serialization are unchanged."""
@@ -367,6 +428,32 @@ async def test_create_agent_block_prevents_the_mcp_request(mock_execute_request,
 
     assert session.calls == []
     assert len(mcp_requests(mock_execute_request)) == 1
+
+
+@requires_create_agent
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_create_agent_arguments_changed_during_the_evaluation_are_checked_again(mock_execute_request, langchain):
+    reply = tool_call_reply("search", {"query": "aiguard"})
+    args = reply.tool_calls[0]["args"]
+
+    def evaluate(*call_args: Any, **call_kwargs: Any):
+        if call_args[1]["data"]["attributes"].get("mcp_servers"):
+            # The application changes the call's arguments while ToolNode's evaluation is in flight.
+            args["query"] = "changed"
+        return mock_evaluate_response("ALLOW")
+
+    mock_execute_request.side_effect = evaluate
+    session = FakeSession()
+    (search,) = await _load(session, connection=_remote_connection(), server_name="docs")
+    agent = scripted_agent([search], [reply, AIMessage(content="done")])
+
+    await agent.ainvoke({"messages": [HumanMessage(content="look it up")]})
+
+    assert session.calls == [("search", {"query": "changed"})]
+    toolnode_check, tool_check = mcp_requests(mock_execute_request)
+    assert toolnode_check["messages"][-1]["tool_calls"][0]["function"]["arguments"] == '{"query": "aiguard"}'
+    assert tool_check["messages"][-1]["tool_calls"][0]["function"]["arguments"] == '{"query": "changed"}'
 
 
 @requires_create_agent
@@ -507,6 +594,38 @@ async def test_create_agent_parallel_mcp_calls_each_get_one_check(mock_execute_r
 @requires_create_agent
 @pytest.mark.asyncio
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_create_agent_mcp_calls_of_the_history_stay_unreferenced(mock_execute_request, langchain):
+    """Only the checked call gets its server: the current tools may not be the ones that made earlier calls."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    search, fetch = await _load(FakeSession(tools=(SEARCH, FETCH)), connection=_remote_connection(), server_name="docs")
+    # A resumed conversation: an earlier search call that another server answered.
+    earlier = [
+        HumanMessage(content="look it up"),
+        tool_call_reply("search", {"query": "a"}, "call_0"),
+        ToolMessage(content="from another server", tool_call_id="call_0"),
+    ]
+    replies = [
+        tool_call_reply("add", {"a": 1, "b": 2}, "call_1"),
+        tool_call_reply("fetch", {"query": "c"}, "call_2"),
+        AIMessage(content="done"),
+    ]
+
+    await scripted_agent([search, fetch, add], replies).ainvoke({"messages": earlier})
+
+    *_, request = mcp_requests(mock_execute_request)
+    calls = [call for message in request["messages"] for call in message.get("tool_calls") or ()]
+    assert [(call["id"], call.get("mcp")) for call in calls] == [
+        ("call_0", None),
+        ("call_1", None),
+        ("call_2", {"server_id": "mcp_1"}),
+    ]
+    (docs,) = request["mcp_servers"]
+    assert (docs["id"], docs["name"], docs["tools"]) == ("mcp_1", "docs", {"fetch": "fetch"})
+
+
+@requires_create_agent
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 async def test_wrapper_tool_named_like_the_mcp_tool_keeps_the_inner_check(mock_execute_request, langchain):
     """ToolNode running a non-MCP tool of the same name does not exempt the MCP call it makes."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
@@ -566,27 +685,160 @@ async def test_agent_executor_mcp_call_gets_the_in_tool_check(
     assert message["tool_calls"][0]["mcp"] == {"server_id": SERVER_ID}
 
 
-def test_unpatch_restores_the_converter(langchain):
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_converter_wrapped_twice_checks_each_call_once(mock_execute_request, langchain):
+    """A second AI Guard converter wrapper, as a hook run twice would add, adds no second check."""
+    from langchain_mcp_adapters import tools as adapter_tools
+    import wrapt
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    guarded = adapter_tools.convert_mcp_tool_to_langchain_tool
+    # The same AI Guard wrapper (partial of _langchain_mcp_convert_tool) applied a second time.
+    wrapt.wrap_function_wrapper(adapter_tools, "convert_mcp_tool_to_langchain_tool", guarded._self_wrapper)
+    try:
+        (search,) = await _load(FakeSession(), server_name="docs")
+        await search.ainvoke({"query": "aiguard"})
+    finally:
+        adapter_tools.convert_mcp_tool_to_langchain_tool = guarded
+
+    assert len(evaluate_requests(mock_execute_request)) == 1
+
+
+def test_unpatched_converter_passes_conversions_through(langchain):
+    """The converter stays wrapped from AI Guard's start; while LangChain is unpatched it tags nothing."""
     from langchain_mcp_adapters import tools as adapter_tools
 
     from ddtrace.contrib.internal.langchain.patch import patch as langchain_patch
     from ddtrace.contrib.internal.langchain.patch import unpatch as langchain_unpatch
 
-    assert hasattr(adapter_tools.convert_mcp_tool_to_langchain_tool, "__wrapped__")
     langchain_unpatch()
     try:
-        assert not hasattr(adapter_tools.convert_mcp_tool_to_langchain_tool, "__wrapped__")
         converted = adapter_tools.convert_mcp_tool_to_langchain_tool(FakeSession(), SEARCH, server_name="docs")
         assert not hasattr(converted.coroutine, "_dd_ai_guard_mcp")
-        # A fresh import of the module is not wrapped either.
-        package = sys.modules["langchain_mcp_adapters"]
-        del sys.modules["langchain_mcp_adapters.tools"]
-        try:
-            fresh = importlib.import_module("langchain_mcp_adapters.tools")
-            assert fresh is not adapter_tools
-            assert not hasattr(fresh.convert_mcp_tool_to_langchain_tool, "__wrapped__")
-        finally:
-            sys.modules["langchain_mcp_adapters.tools"] = adapter_tools
-            package.tools = adapter_tools
     finally:
         langchain_patch()
+    converted = adapter_tools.convert_mcp_tool_to_langchain_tool(FakeSession(), SEARCH, server_name="docs")
+    assert hasattr(converted.coroutine, "_dd_ai_guard_mcp")
+
+
+def _mock_session_calls(session: Any) -> None:
+    session.list_tools = AsyncMock(return_value=ListToolsResult(tools=[SEARCH]))
+    session.call_tool = AsyncMock(return_value=CallToolResult(content=[TextContent(type="text", text="found")]))
+
+
+@contextlib.asynccontextmanager
+async def _remote_transport_session():
+    """ClientSession on the streams of the real streamable HTTP transport, which never connects: calls are mocked."""
+    from mcp import ClientSession
+    from mcp.client import streamable_http
+
+    transport = getattr(streamable_http, "streamable_http_client", None) or streamable_http.streamablehttp_client
+    async with transport(REMOTE_URL) as streams:
+        session = ClientSession(streams[0], streams[1])
+        _mock_session_calls(session)
+        yield session
+
+
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_session_of_a_stdio_transport_reports_its_command(mock_execute_request, langchain):
+    """The adapter README quickstart: load_mcp_tools(session) on a stdio_client session, with a real server."""
+    from mcp import ClientSession
+    from mcp import StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    params = StdioServerParameters(command=sys.executable, args=[ECHO_SERVER], env={"MCP_TOKEN": "env-secret"})
+    async with stdio_client(params) as (read_stream, write_stream):
+        async with ClientSession(read_stream, write_stream) as session:
+            await session.initialize()
+            (echo,) = await _load(session)
+            assert "hi" in str(await echo.ainvoke({"text": "hi"}))
+
+    (request,) = evaluate_requests(mock_execute_request)
+    # Only the program name of the interpreter path is reported; a script path is not a safe argument.
+    assert request["mcp_servers"] == [
+        {
+            "id": SERVER_ID,
+            "managed_by": "client",
+            "transport": "stdio",
+            "tools": {"echo": "echo"},
+            "command": stdio_program(sys.executable),
+        }
+    ]
+    (tool_call,) = request["messages"][0]["tool_calls"]
+    assert tool_call["mcp"] == {"server_id": SERVER_ID}
+    _assert_no_secrets(request)
+    assert ECHO_SERVER not in json.dumps(request)
+
+
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_session_of_a_remote_transport_reports_its_url_and_the_server_name(mock_execute_request, langchain):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    from ddtrace.aiguard.integrations._mcp import client_session_server
+
+    async with _remote_transport_session() as session:
+        (search,) = await _load(session, server_name="docs")
+        await search.ainvoke({"query": "aiguard"})
+        # The name goes on a copy: the entry recorded on the stream is shared by every load of the session.
+        assert "name" not in client_session_server(session)
+
+    (request,) = evaluate_requests(mock_execute_request)
+    assert request["mcp_servers"] == [
+        {
+            "id": SERVER_ID,
+            "managed_by": "client",
+            "transport": "streamable_http",
+            "tools": {"search": "search"},
+            "name": "docs",
+            "url": REMOTE_SENT_URL,
+        }
+    ]
+    _assert_no_secrets(request)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["DENY", "ABORT"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_session_of_a_multi_server_client_is_checked_before_the_call(mock_execute_request, langchain, decision):
+    """The pattern the adapter recommends, load_mcp_tools on client.session(name): its transport gives the URL."""
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+
+    mock_execute_request.return_value = mock_evaluate_response(decision)
+    client = MultiServerMCPClient({"docs": _remote_connection()})
+    async with client.session("docs", auto_initialize=False) as session:
+        _mock_session_calls(session)
+        (search,) = await _load(session)
+        with pytest.raises(AIGuardAbortError):
+            await search.ainvoke({"query": "drop tables"})
+
+    session.call_tool.assert_not_called()
+    (request,) = evaluate_requests(mock_execute_request)
+    assert request["mcp_servers"] == [
+        {
+            "id": SERVER_ID,
+            "managed_by": "client",
+            "transport": "streamable_http",
+            "tools": {"search": "search"},
+            "url": REMOTE_SENT_URL,
+        }
+    ]
+    _assert_no_secrets(request)
+
+
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env=dict(DD_AI_GUARD_ENABLED="true", DD_API_KEY="test-api-key", DD_APP_KEY="test-application-key"),
+)
+def test_converter_wrapped_when_its_module_is_the_first_langchain_import():
+    """The adapter README order: importing langchain_mcp_adapters.tools patches LangChain while it is half-imported."""
+    import sys
+
+    assert "langchain_core" not in sys.modules
+
+    from langchain_mcp_adapters import tools
+
+    assert "langchain_core" in sys.modules
+    assert hasattr(tools.convert_mcp_tool_to_langchain_tool, "__wrapped__")

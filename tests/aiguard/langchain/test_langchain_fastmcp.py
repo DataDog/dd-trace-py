@@ -195,7 +195,7 @@ async def test_direct_call_reports_the_server(mock_execute_request, langchain, e
     (message,) = request["messages"]
     assert message["role"] == "assistant"
     (tool_call,) = message["tool_calls"]
-    assert tool_call["id"].startswith("call_")
+    assert tool_call["id"].startswith("dd_mcp_")
     assert tool_call["function"] == {"name": "search", "arguments": '{"query": "aiguard"}'}
     assert tool_call["mcp"] == {"server_id": SERVER_ID}
     _assert_no_secrets(request)
