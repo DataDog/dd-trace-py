@@ -1,4 +1,4 @@
 ---
 fixes:
   - |
-    CI visibility: For pytest, ``DD_CIVISIBILITY_ITR_ENABLED=false`` now disables both test skipping and per-test coverage by default without turning off Test Visibility. Set ``DD_CIVISIBILITY_CODE_COVERAGE_ENABLED=true`` to collect coverage without skipping tests.
+    CI Visibility: For pytest, ``DD_CIVISIBILITY_ITR_ENABLED=false`` now disables both test skipping and per-test coverage by default without turning off Test Visibility. Set ``DD_CIVISIBILITY_CODE_COVERAGE_ENABLED=true`` to collect coverage without skipping tests.
