@@ -82,5 +82,5 @@ class DatabaseIntegrationConfigEvent(Event):
 
     event_name = "database.integration.configure"
 
-    integration_config: IntegrationConfig
+    integration_name: str
     adapter: DatabaseQueryAdapter

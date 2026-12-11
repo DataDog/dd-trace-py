@@ -14,7 +14,6 @@ import wrapt
 
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.internal import core
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
@@ -96,14 +95,15 @@ class TracedCursor(wrapt.ObjectProxy):
 
     @property
     def _self_dbm_propagator(self) -> Any:
-        # Configure the shared connection config even when this cursor overrides propagation, so other cursors
-        # on the same config still receive it. This is the only per-query configuration attempt.
-        if "_dbm_propagator" not in self._self_config:
-            configure_database(self._self_config)
+        # Only gates the query prepare event; the subscriber owns the propagator. An explicit _dbm_propagator on the
+        # config (legacy, None disables) wins over the declared query adapter.
         if self._self_dbm_propagator_override is not _UNSET:
             return self._self_dbm_propagator_override
-        # dict.get, not getattr: a missing key makes AttrDict.__getattr__ raise, which costs ~0.9 µs per query.
-        return self._self_config.get("_dbm_propagator")
+        cfg = self._self_config
+        # dict access, not getattr: a missing key makes AttrDict.__getattr__ raise, which costs ~0.9 µs per query.
+        if "_dbm_propagator" in cfg:
+            return cfg["_dbm_propagator"]
+        return cfg.get("_query_adapter")
 
     @_self_dbm_propagator.setter
     def _self_dbm_propagator(self, value: Any) -> None:

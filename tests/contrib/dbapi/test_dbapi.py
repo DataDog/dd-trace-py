@@ -11,12 +11,14 @@ from ddtrace._trace.subscribers.database import DatabaseTracingSubscriber
 from ddtrace.contrib.dbapi import FetchTracedCursor
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
+from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import db
 from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.core.events import event_field
+from ddtrace.internal.core.events.database import DatabaseIntegrationConfigEvent
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
@@ -958,9 +960,33 @@ def test_late_attachment_preserves_explicit_cursor_suppression(dbm_hooks, tracer
     dbm_hooks.django_hooks.listen()
     cursor.execute("SELECT 1")
     raw.execute.assert_called_once_with("SELECT 1")
-    assert cursor._self_config._dbm_propagator is not None
+    # DBM owns its propagator; the shared connection config stays free of consumer state.
+    assert "_dbm_propagator" not in cursor._self_config
     assert cursor._self_dbm_propagator is None
     # Another cursor using that same cached connection config receives propagation.
     TracedCursor(raw, cfg=cursor._self_config).execute("SELECT 2")
     assert raw.execute.call_args.args[0].endswith("*/ SELECT 2")
     assert len(test_spans.spans) == 2
+
+
+def test_configure_event_carries_only_name_and_adapter(dbm_hooks):
+    cfg = IntegrationConfig(Config(), "pymysql", _query_adapter=DatabaseQueryAdapter(0, "query"))
+    seen = []
+    core.on(DatabaseIntegrationConfigEvent.event_name, seen.append)
+    try:
+        dbm_hooks.pymysql_hooks.listen()
+        configure_database(cfg)
+    finally:
+        core.reset_listeners(DatabaseIntegrationConfigEvent.event_name, seen.append)
+    (event,) = seen
+    assert (event.integration_name, event.adapter) == ("pymysql", cfg._query_adapter)
+    assert dbm_hooks._propagator_for(cfg._query_adapter) is dbm_hooks._propagators[cfg._query_adapter]
+    assert "_dbm_propagator" not in cfg
+
+
+def test_explicit_none_config_propagator_disables_adapter(dbm_hooks, tracer, test_spans):
+    cursor, raw = configured_cursor("pymysql")
+    cursor._self_config._dbm_propagator = None
+    dbm_hooks.pymysql_hooks.listen()
+    cursor.execute("SELECT 1")
+    raw.execute.assert_called_once_with("SELECT 1")

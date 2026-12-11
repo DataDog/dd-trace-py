@@ -177,9 +177,14 @@ class _DBM_Propagator:
 
 
 def handle_dbm_injection(int_config, span, args, kwargs):
-    if "_dbm_propagator" not in int_config and (adapter := int_config.get("_query_adapter")) is not None:
-        _configure_integration(DatabaseIntegrationConfigEvent(int_config, adapter))
-    dbm_propagator = int_config.get("_dbm_propagator")
+    # An explicit _dbm_propagator on the config is the legacy interface and wins over the declared adapter,
+    # including None, which disables propagation for that integration.
+    if "_dbm_propagator" in int_config:
+        dbm_propagator = int_config["_dbm_propagator"]
+    elif (adapter := int_config.get("_query_adapter")) is not None:
+        dbm_propagator = _propagator_for(adapter)
+    else:
+        dbm_propagator = None
     if dbm_propagator:
         args, kwargs = dbm_propagator.inject(span, args, kwargs)
 
@@ -187,7 +192,7 @@ def handle_dbm_injection(int_config, span, args, kwargs):
 
 
 def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
-    if not event.supports_query_rewriting or not _is_active(event.integration_config):
+    if not event.supports_query_rewriting or not _is_active(event.integration_config.integration_name):
         return
     span = find_span_on_context(event.context)
     if span is None:
@@ -198,10 +203,12 @@ def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
 
 _active_integrations: set[str] = set()
 _legacy_listening = False
+# Propagators built from integration adapters. Owned here rather than stored on the integration config, so the
+# configure event carries only data. Adapters are frozen, and equal adapters share one stateless propagator.
+_propagators: dict[DatabaseQueryAdapter, _DBM_Propagator] = {}
 
 
-def _is_active(integration_config: IntegrationConfig) -> bool:
-    name = integration_config.integration_name
+def _is_active(name: str) -> bool:
     return (
         _legacy_listening
         or name in _active_integrations
@@ -209,26 +216,30 @@ def _is_active(integration_config: IntegrationConfig) -> bool:
     )
 
 
+def _propagator_for(adapter: DatabaseQueryAdapter) -> _DBM_Propagator:
+    propagator = _propagators.get(adapter)
+    if propagator is None:
+        generator = _generate_comment_from_metadata if adapter.comment_format == "metadata" else _generate_sql_comment
+        propagator = _propagators[adapter] = _DBM_Propagator(
+            adapter.position,
+            adapter.keyword,
+            adapter.inject,
+            generator,
+            _adapter=adapter,
+            _activate_listener=False,
+        )
+    return propagator
+
+
 def _configure_integration(event: DatabaseIntegrationConfigEvent) -> None:
-    cfg = event.integration_config
-    if not _is_active(cfg) or "_dbm_propagator" in cfg:
-        return
-    adapter = event.adapter
-    generator = _generate_comment_from_metadata if adapter.comment_format == "metadata" else _generate_sql_comment
-    cfg["_dbm_propagator"] = _DBM_Propagator(
-        adapter.position,
-        adapter.keyword,
-        adapter.inject,
-        generator,
-        _adapter=adapter,
-        _activate_listener=False,
-    )
+    if _is_active(event.integration_name):
+        _propagator_for(event.adapter)
 
 
 def _handle_integration_injection(
     int_config: IntegrationConfig, span: Span, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> tuple[Span, tuple[Any, ...], dict[str, Any]]:
-    if _is_active(int_config):
+    if _is_active(int_config.integration_name):
         return handle_dbm_injection(int_config, span, args, kwargs)
     return span, args, kwargs
 
