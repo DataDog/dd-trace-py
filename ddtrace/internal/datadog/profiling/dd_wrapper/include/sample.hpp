@@ -91,6 +91,11 @@ class Sample
     // Keeps temporary buffer of frames in the stack
     std::vector<ddog_prof_Location2> locations;
     size_t dropped_frames = 0;
+    // True after export_sample() tries to append the omitted-frames marker, whether or not
+    // interning succeeded. Stops a later heap() export from rebuilding the marker string
+    // (that path has no try/catch, so a bad_alloc would tear down the process).
+    bool dropped_frames_indicator_attempted = false;
+    // True only when the omitted-frames marker is actually on locations.
     bool has_dropped_frames_indicator = false;
     uint64_t samples = 0;
 
