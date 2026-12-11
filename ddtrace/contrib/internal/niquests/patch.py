@@ -15,7 +15,6 @@ from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.internal import core
 from ddtrace.internal.settings import env
-from ddtrace.internal.utils import get_argument_value
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.wrappers import unwrap as _u
 
@@ -51,9 +50,10 @@ def _host_with_port(parts: SplitResult) -> Optional[str]:
     return f"{hostname}:{port}" if port is not None else hostname
 
 
-def _request_event(request: Any) -> Optional[HttpClientRequestEvent]:
-    # Leave requests niquests itself rejects (no URL, unparsable URL) untraced, so that the
-    # application sees the library's own error.
+def _request_event(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Optional[HttpClientRequestEvent]:
+    # Leave calls niquests itself rejects (no request, no URL, unparsable URL) untraced, so that
+    # the application sees the library's own error.
+    request: Any = args[0] if args else kwargs.get("request")
     url = getattr(request, "url", None)
     if not isinstance(url, str):
         return None
@@ -98,7 +98,7 @@ def _wrap_send(
     if not is_tracing_enabled():
         return wrapped(*args, **kwargs)
 
-    event = _request_event(get_argument_value(args, kwargs, 0, "request"))
+    event = _request_event(args, kwargs)
     if event is None:
         return wrapped(*args, **kwargs)
 
@@ -120,7 +120,7 @@ async def _wrap_async_send(
     if not is_tracing_enabled():
         return await wrapped(*args, **kwargs)
 
-    event = _request_event(get_argument_value(args, kwargs, 0, "request"))
+    event = _request_event(args, kwargs)
     if event is None:
         return await wrapped(*args, **kwargs)
 

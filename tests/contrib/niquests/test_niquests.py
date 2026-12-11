@@ -307,6 +307,22 @@ def test_invalid_request_error_is_unchanged(test_spans, url):
     assert _niquests_spans(test_spans) == []
 
 
+def _missing_request_error_type() -> type[BaseException]:
+    with niquests.Session() as session:
+        with pytest.raises(Exception) as exc_info:
+            session.send()
+    return exc_info.type
+
+
+def test_missing_request_error_is_unchanged(test_spans):
+    patched_error = _missing_request_error_type()
+    unpatch()
+    unpatched_error = _missing_request_error_type()
+
+    assert patched_error is unpatched_error is TypeError
+    assert _niquests_spans(test_spans) == []
+
+
 async def test_async_cancellation_finishes_span(test_spans):
     async with niquests.AsyncSession() as session:
         with pytest.raises(asyncio.TimeoutError):
