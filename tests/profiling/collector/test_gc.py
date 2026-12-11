@@ -298,12 +298,13 @@ def test_rejected_gc_sample_types_clear_tag_and_settings() -> None:
     with (
         mock.patch.object(profiling_config.gc_time, "enabled", True),
         mock.patch.object(ddup, "config_sample_type", return_value=False) as mock_add_type,
-        mock.patch.object(ddup, "config"),
+        mock.patch.object(ddup, "config") as mock_config,
         mock.patch.object(ddup, "start"),
         mock.patch.object(ddup, "set_profiler_settings_json", side_effect=_capture_settings),
     ):
         inst: profiler._ProfilerInstance = profiler._ProfilerInstance(
             _gc_collector_enabled=True,
+            endpoint_collection_enabled=False,
             _stack_collector_enabled=False,
             _lock_collector_enabled=False,
             _memory_collector_enabled=False,
@@ -313,6 +314,7 @@ def test_rejected_gc_sample_types_clear_tag_and_settings() -> None:
         inst._start_exporter()
 
     mock_add_type.assert_called_once_with(ddup.SAMPLE_TYPE_GC)
+    assert mock_config.call_count == 2  # provisional tag, then rewrite without gctime
     assert inst._gc_collector_enabled is False
     assert all(not isinstance(col, gc_mod.GCCollector) for col in inst._collectors)
     assert "gctime" not in str(inst.tags.get("profiler_config", "")).split("_")

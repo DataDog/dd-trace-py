@@ -288,23 +288,10 @@ class _ProfilerInstance(service.Service):
         if self._lambda_function_name is not None:
             self.tags.update({"functionname": self._lambda_function_name})
 
-        # Profile columns are fixed on the first ddup.start(). A later profiler
-        # that turns GC on after a non-GC start cannot add gc-time columns; skip
-        # the collector so the tracker does not drain pauses that never export.
-        # Resolve that before tags/settings so both advertise the same effective state.
-        if self._gc_collector_enabled:
-            gc_sample_types_ready: bool = ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
-            if not gc_sample_types_ready:
-                LOG.warning(
-                    "[profiling] GC Time sample types were rejected after the exporter "
-                    "schema was fixed; disabling the GC collector for this profiler"
-                )
-                self._gc_collector_enabled = False
-                self._collectors = [col for col in self._collectors if not isinstance(col, gc_collector.GCCollector)]
-
         # Build the list of enabled Profiling features and send along as a tag.
-        # Reflect this instance's GC choice: remote all-off / rejected registration
-        # can leave the env opt-in true while this instance has no GC collector.
+        # Reflect this instance's GC choice: remote all-off can suppress bootstrap GC
+        # without clearing the env opt-in that config_str reads. Registration may
+        # still strip gctime below after ddup.config().
         profiler_config: str = config_str(profiling_config)
         if not self._gc_collector_enabled:
             features: list[str] = [f for f in profiler_config.split("_") if f != "gctime"]
@@ -314,18 +301,43 @@ class _ProfilerInstance(service.Service):
         if self.endpoint_collection_enabled:
             self.tracer._endpoint_call_counter_span_processor.enable()
 
-        ddup.config(
-            env=self.env,
-            service=self.service,
-            version=self.version,
-            tags=cast(Mapping[Union[str, bytes], Union[str, bytes]], self.tags),
-            max_nframes=profiling_config.max_frames,
-            timeline_enabled=profiling_config.timeline_enabled,
-            output_filename=profiling_config.output_pprof,
-            sample_pool_capacity=profiling_config.sample_pool_capacity,
-            timeout=profiling_config.api_timeout_ms,
-            process_tags=self.process_tags,
-        )
+        def _apply_ddup_config() -> None:
+            # Configure the exporter from self.tags. Called again after a rejected
+            # GC registration rewrites profiler_config so the published tag matches.
+            ddup.config(
+                env=self.env,
+                service=self.service,
+                version=self.version,
+                tags=cast(Mapping[Union[str, bytes], Union[str, bytes]], self.tags),
+                max_nframes=profiling_config.max_frames,
+                timeline_enabled=profiling_config.timeline_enabled,
+                output_filename=profiling_config.output_pprof,
+                sample_pool_capacity=profiling_config.sample_pool_capacity,
+                timeout=profiling_config.api_timeout_ms,
+                process_tags=self.process_tags,
+            )
+
+        # Configure before mutating the process-wide sample mask so a failed setup
+        # does not leave GC columns enabled for a later non-GC start.
+        _apply_ddup_config()
+        if self._gc_collector_enabled:
+            # Profile columns are fixed on the first ddup.start(). A later profiler
+            # that turns GC on after a non-GC start cannot add gc-time columns; skip
+            # the collector so the tracker does not drain pauses that never export.
+            gc_sample_types_ready: bool = ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
+            if not gc_sample_types_ready:
+                LOG.warning(
+                    "[profiling] GC Time sample types were rejected after the exporter "
+                    "schema was fixed; disabling the GC collector for this profiler"
+                )
+                self._gc_collector_enabled = False
+                self._collectors = [col for col in self._collectors if not isinstance(col, gc_collector.GCCollector)]
+                # ddup.config() already published the provisional gctime tag; rewrite
+                # it so uploads match the settings channel below.
+                stripped_features: list[str] = [f for f in profiler_config.split("_") if f != "gctime"]
+                profiler_config = "_".join(stripped_features)
+                self.tags["profiler_config"] = profiler_config
+                _apply_ddup_config()
         ddup.start()
 
         # Surface the effective profiler configuration on each uploaded profile
