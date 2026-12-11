@@ -25,6 +25,15 @@ The copies differ from a real restore in ways that limit what tests can check:
   changed process ID as a fork, so code that checks os.getpid(), such as the trace writers'
   stop and discard paths, takes its after-fork branch in a copy and its normal branch after a
   real restore. Tests here do not cover the normal branch.
+- Nothing here detects SnapStart: tests set AWS_LAMBDA_INITIALIZATION_TYPE=snap-start
+  themselves, so they cannot catch the Lambda runtime not setting it before ddtrace reads it.
+  The copies also share the test process's kernel, so OS randomness differs between them
+  regardless, while after a real restore it differs only because Lambda reseeds the kernel's
+  random number generator. Tests here check neither.
+
+Lambda fails a restore when the runtime and its after-restore hooks take more than 10 seconds
+in total. A restore hook that is too slow fails the restore rather than raising, so each copy
+times the hooks and fails the test when they exceed a budget well under that limit.
 
 The Lambda runtime provides snapshot_restore_py, the module after-restore hooks are registered
 with. Call install_snapshot_restore_py() before importing ddtrace, so ddtrace can register hooks
@@ -54,6 +63,12 @@ _PR_SET_PDEATHSIG = 1
 _EXIT_HOOK_FAILED = 70
 _EXIT_CALLBACK_FAILED = 71
 _EXIT_SETUP_FAILED = 72
+_EXIT_HOOK_TOO_SLOW = 73
+
+# Lambda allows 10 seconds for the runtime and the hooks after a restore. Functions with little
+# CPU run hooks more slowly than CI does, and the runtime's own work counts too, so the default
+# budget for the hooks is half of that.
+DEFAULT_HOOK_BUDGET = 5.0
 
 
 def install_snapshot_restore_py() -> None:
@@ -117,7 +132,13 @@ def _libc_prctl() -> t.Callable[..., int]:
     return prctl
 
 
-def _run_copy(write_fd: int, callback: t.Callable[[], t.Any], prctl: t.Callable[..., int], parent_pid: int) -> None:
+def _run_copy(
+    write_fd: int,
+    callback: t.Callable[[], t.Any],
+    prctl: t.Callable[..., int],
+    parent_pid: int,
+    hook_budget: float,
+) -> None:
     # Runs in the copy and never returns. Failures are reported on stderr and through the exit
     # status, because the copy must not raise back into the test code it was copied from.
     status = _EXIT_SETUP_FAILED
@@ -130,7 +151,16 @@ def _run_copy(write_fd: int, callback: t.Callable[[], t.Any], prctl: t.Callable[
             # copy and nothing will kill it later.
             os._exit(_EXIT_SETUP_FAILED)
         status = _EXIT_HOOK_FAILED
+        started = time.monotonic()
         run_after_restore_hooks()
+        hook_duration = time.monotonic() - started
+        if hook_duration > hook_budget:
+            print(
+                f"after-restore hooks took {hook_duration:.2f}s, over the {hook_budget:.2f}s budget",
+                file=sys.stderr,
+            )
+            status = _EXIT_HOOK_TOO_SLOW
+            return
         status = _EXIT_CALLBACK_FAILED
         data = json.dumps(callback()).encode()
         while data:
@@ -179,6 +209,8 @@ def _collect(pid: int, read_fd: int, deadline: float) -> t.Any:
         raise AssertionError(f"restored copy {pid} could not be set up; see its stderr")
     if exit_code == _EXIT_HOOK_FAILED:
         raise AssertionError(f"an after-restore hook failed in restored copy {pid}; see its stderr")
+    if exit_code == _EXIT_HOOK_TOO_SLOW:
+        raise AssertionError(f"the after-restore hooks were too slow in restored copy {pid}; see its stderr")
     if exit_code == _EXIT_CALLBACK_FAILED:
         raise AssertionError(f"the callback failed in restored copy {pid}; see its stderr")
     if exit_code != 0:
@@ -186,7 +218,12 @@ def _collect(pid: int, read_fd: int, deadline: float) -> t.Any:
     return json.loads(b"".join(chunks))
 
 
-def restore_copies(count: int, callback: t.Callable[[], t.Any], timeout: float = 40.0) -> list[t.Any]:
+def restore_copies(
+    count: int,
+    callback: t.Callable[[], t.Any],
+    timeout: float = 40.0,
+    hook_budget: float = DEFAULT_HOOK_BUDGET,
+) -> list[t.Any]:
     """Restore the calling process count times and return what callback returned in each copy.
 
     Each copy runs the registered after-restore hooks and then callback, whose return value must
@@ -195,6 +232,7 @@ def restore_copies(count: int, callback: t.Callable[[], t.Any], timeout: float =
 
     timeout bounds all copies together. The default leaves room inside the 60 second limit of
     pytest.mark.subprocess, so a hang is reported as a hung copy rather than a subprocess timeout.
+    hook_budget bounds the after-restore hooks in each copy, in seconds.
     """
     if not SUPPORTED:
         raise RuntimeError(UNSUPPORTED_REASON)
@@ -219,7 +257,7 @@ def restore_copies(count: int, callback: t.Callable[[], t.Any], timeout: float =
             raise
         if pid == 0:
             os.close(read_fd)
-            _run_copy(write_fd, callback, prctl, parent_pid)
+            _run_copy(write_fd, callback, prctl, parent_pid, hook_budget)
         os.close(write_fd)
         results.append(_collect(pid, read_fd, deadline))
     return results

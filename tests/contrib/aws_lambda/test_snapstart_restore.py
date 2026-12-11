@@ -16,10 +16,12 @@ pytestmark = pytest.mark.skipif(not SUPPORTED, reason=UNSUPPORTED_REASON)
 SNAPSTART_ENV = {
     "AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start",
     "AWS_LAMBDA_MICROVM_IMAGE_ARN": None,
-    # Removed even if the test runner's environment sets it. With it, and without the Datadog
-    # Lambda extension installed, ddtrace writes traces to logs instead of sending them to an
-    # agent, which is no closer to a function using the extension.
-    "AWS_LAMBDA_FUNCTION_NAME": None,
+    # Set, as in a real function, so ddtrace takes its Lambda code paths. Without the Datadog
+    # Lambda extension, ddtrace in Lambda writes traces to logs unless an agent address is set.
+    # The test runner sets DD_TRACE_AGENT_URL, which takes precedence over DD_AGENT_HOST;
+    # DD_AGENT_HOST covers runs that set no agent address.
+    "AWS_LAMBDA_FUNCTION_NAME": "snapstart-restore",
+    "DD_AGENT_HOST": "localhost",
     #
     # A runtime identity refresh stops the native telemetry worker, which waits for the worker's
     # thread. That thread does not exist in a copy, so the refresh would hang. Telemetry's
@@ -178,6 +180,28 @@ def test_harness_reports_a_failing_hook():
         assert "an after-restore hook failed" in str(e), e
     else:
         raise AssertionError("expected the failing hook to be reported")
+
+
+@pytest.mark.subprocess(err=None)
+def test_harness_reports_hooks_over_budget():
+    """Hooks slower than the budget fail restore_copies, as Lambda fails a restore that times out."""
+    import time
+
+    from tests.snapstart import install_snapshot_restore_py
+    from tests.snapstart import restore_copies
+
+    install_snapshot_restore_py()
+
+    from snapshot_restore_py import register_after_restore
+
+    register_after_restore(time.sleep, 0.5)
+
+    try:
+        restore_copies(1, lambda: None, hook_budget=0.1)
+    except AssertionError as e:
+        assert "the after-restore hooks were too slow" in str(e), e
+    else:
+        raise AssertionError("expected the slow hooks to be reported")
 
 
 @pytest.mark.subprocess(err=None)
