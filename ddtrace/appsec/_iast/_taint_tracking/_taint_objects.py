@@ -9,8 +9,8 @@ from ddtrace.appsec._iast._logs import iast_propagation_debug_log
 from ddtrace.appsec._iast._metrics import _set_metric_iast_executed_source
 from ddtrace.appsec._iast._span_metrics import increment_iast_span_metric
 from ddtrace.appsec._iast._taint_tracking import OriginType
-from ddtrace.appsec._iast._taint_tracking import TaintRange
 from ddtrace.appsec._iast._taint_tracking import set_ranges
+from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import TaintRange_
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import _taint_pyobject_base
 from ddtrace.appsec._iast_context import _get_iast_context_id
 from ddtrace.internal.logger import get_logger
@@ -37,8 +37,7 @@ def taint_pyobject(pyobject: Any, source_name: Any, source_value: Any, source_or
     return pyobject
 
 
-def copy_ranges_to_string(pyobject: str, ranges: Sequence[TaintRange]) -> str:
-    # NB this function uses comment-based type annotation because TaintRange is conditionally imported
+def copy_ranges_to_string(pyobject: str, ranges: Sequence[TaintRange_]) -> str:
     if (contextid := _get_iast_context_id()) is not None:
         if not isinstance(pyobject, IAST.TAINTEABLE_TYPES):
             return pyobject
@@ -73,8 +72,7 @@ def copy_ranges_to_string(pyobject: str, ranges: Sequence[TaintRange]) -> str:
     return pyobject
 
 
-def copy_ranges_to_iterable_with_strings(iterable: Sequence[str], ranges: Sequence[TaintRange]) -> Sequence[str]:
-    # NB this function uses comment-based type annotation because TaintRange is conditionally imported
+def copy_ranges_to_iterable_with_strings(iterable: Sequence[str], ranges: Sequence[TaintRange_]) -> Sequence[str]:
     iterable_type = type(iterable)
 
     new_result = []
@@ -87,7 +85,7 @@ def copy_ranges_to_iterable_with_strings(iterable: Sequence[str], ranges: Sequen
     return iterable_type(new_result)  # type: ignore[call-arg]
 
 
-def taint_pyobject_with_ranges(pyobject: Any, ranges: tuple) -> bool:
+def taint_pyobject_with_ranges(pyobject: object, ranges: Sequence[TaintRange_]) -> bool:
     if (contextid := _get_iast_context_id()) is None:
         return False
     if not isinstance(pyobject, IAST.TAINTEABLE_TYPES):

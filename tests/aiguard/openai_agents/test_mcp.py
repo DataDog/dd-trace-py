@@ -569,24 +569,23 @@ class _ModelTransport(httpx.AsyncBaseTransport):
 class _ChatModelTransport(httpx.AsyncBaseTransport):
     """_ModelTransport for the Chat Completions API."""
 
-    def __init__(self):
+    def __init__(self, calls=(_FUNCTION_CALL,)):
         self.turns = 0
+        self.calls = list(calls)
 
     async def handle_async_request(self, request):
         self.turns += 1
         message = {"role": "assistant", "content": "done"}
         if self.turns % 2:
-            message = {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": "call_run",
-                        "type": "function",
-                        "function": {"name": "search_issues", "arguments": '{"query": "APPSEC"}'},
-                    }
-                ],
-            }
+            tool_calls = [
+                {
+                    "id": call["call_id"],
+                    "type": "function",
+                    "function": {"name": call["name"], "arguments": call["arguments"]},
+                }
+                for call in self.calls
+            ]
+            message = {"role": "assistant", "content": None, "tool_calls": tool_calls}
         choice = {"index": 0, "message": message, "finish_reason": "stop"}
         usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         return httpx.Response(
@@ -607,20 +606,26 @@ class FakeListingSession(FakeSession):
         return ListToolsResult(tools=[_tool()])
 
 
-def _mcp_agent(api="responses", transport=None):
-    """An agent with an atlassian MCP server, its OpenAI client and the server."""
+def _agent_server(name="atlassian", url="https://mcp.example.com/mcp"):
+    server = MCPServerStreamableHttp(params={"url": url}, name=name)
+    server.session = FakeListingSession()
+    return server
+
+
+def _mcp_agent(api="responses", calls=(_FUNCTION_CALL,), servers=None, **agent_kwargs):
+    """An agent with MCP servers (an atlassian one by default), its OpenAI client and its first server."""
     from agents import Agent
     from agents import OpenAIChatCompletionsModel
     from agents import OpenAIResponsesModel
     import openai
 
-    server = MCPServerStreamableHttp(params={"url": "https://mcp.example.com/mcp"}, name="atlassian")
-    server.session = FakeListingSession()
-    transport = transport or (_ModelTransport() if api == "responses" else _ChatModelTransport())
+    servers = servers or [_agent_server()]
+    transport = _ModelTransport(calls) if api == "responses" else _ChatModelTransport(calls)
     client = openai.AsyncOpenAI(api_key="<not-a-real-key>", http_client=httpx.AsyncClient(transport=transport))
     model_class = OpenAIResponsesModel if api == "responses" else OpenAIChatCompletionsModel
-    agent = Agent(name="assistant", model=model_class(model="gpt-4o-mini", openai_client=client), mcp_servers=[server])
-    return agent, client, server
+    model = model_class(model="gpt-4o-mini", openai_client=client)
+    agent = Agent(name="assistant", model=model, mcp_servers=servers, **agent_kwargs)
+    return agent, client, servers[0]
 
 
 def _evaluations(mock_execute_request):
@@ -630,6 +635,20 @@ def _evaluations(mock_execute_request):
 def _tool_call_checks(mock_execute_request):
     """The evaluations that end in tool calls: the checks of those calls."""
     return [e for e in _evaluations(mock_execute_request) if e["messages"][-1].get("tool_calls")]
+
+
+def _assert_checked_once_with_its_conversation(mock_execute_request, tool_call, server_entry):
+    evaluations = _evaluations(mock_execute_request)
+    # The prompt, the answer calling the tool, the tool result and the final answer: no check of the call alone.
+    assert [[message["role"] for message in e["messages"]] for e in evaluations] == [
+        ["user"],
+        ["user", "assistant"],
+        ["user", "assistant", "tool"],
+        ["user", "assistant", "tool", "assistant"],
+    ]
+    for attributes in evaluations[1:]:
+        assert attributes["messages"][1]["tool_calls"] == [tool_call]
+        assert attributes["mcp_servers"] == [server_entry]
 
 
 @pytest.mark.parametrize("answer_evaluated", [False, True])
@@ -675,17 +694,7 @@ def test_runner_checks_each_mcp_call_once_with_its_conversation(mock_execute_req
     asyncio.run(Runner.run(agent, "Find APPSEC issues"))
 
     assert server.session.calls == [("search_issues", {"query": "APPSEC"})]
-    evaluations = _evaluations(mock_execute_request)
-    # The prompt, the answer calling the tool, the tool result and the final answer: no check of the call alone.
-    assert [[message["role"] for message in e["messages"]] for e in evaluations] == [
-        ["user"],
-        ["user", "assistant"],
-        ["user", "assistant", "tool"],
-        ["user", "assistant", "tool", "assistant"],
-    ]
-    for attributes in evaluations[1:]:
-        assert attributes["messages"][1]["tool_calls"] == [_AGENT_TOOL_CALL]
-        assert attributes["mcp_servers"] == [_AGENT_SERVER]
+    _assert_checked_once_with_its_conversation(mock_execute_request, _AGENT_TOOL_CALL, _AGENT_SERVER)
 
 
 @patch(EXECUTE_REQUEST)
@@ -839,7 +848,7 @@ def test_runner_checks_the_parallel_calls_with_their_answer(mock_execute_request
 
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     other_call = dict(_FUNCTION_CALL, id="fc_2", call_id="call_other", arguments='{"query": "OTHER"}')
-    agent, _, server = _mcp_agent(transport=_ModelTransport(calls=[other_call, _FUNCTION_CALL]))
+    agent, _, server = _mcp_agent(calls=[other_call, _FUNCTION_CALL])
 
     asyncio.run(Runner.run(agent, "Find APPSEC issues"))
 
@@ -964,3 +973,102 @@ def test_agent_servers_are_numbered_after_the_hosted_servers():
     # The function call joins the hosted call's assistant turn, so read every tool call of every message.
     tool_calls = [tool_call for message in messages for tool_call in message.get("tool_calls", [])]
     assert [tool_call["mcp"] for tool_call in tool_calls] == [{"server_id": "mcp_1"}, {"server_id": "mcp_2"}]
+
+
+# mcp_config={"include_server_in_tool_names": True} exposes each MCP tool to the model as mcp_<server>__<tool>.
+requires_prefixed_tool_names = pytest.mark.skipif(
+    "include_server_in_tool_names" not in inspect.signature(MCPUtil.get_all_function_tools).parameters,
+    reason="openai-agents version without include_server_in_tool_names",
+)
+_PREFIXED_CONFIG = {"include_server_in_tool_names": True}
+_PREFIXED_NAME = "mcp_atlassian__search_issues"
+_PREFIXED_CALL = dict(_FUNCTION_CALL, name=_PREFIXED_NAME)
+_PREFIXED_TOOL_CALL = dict(_AGENT_TOOL_CALL, function=dict(_AGENT_TOOL_CALL["function"], name=_PREFIXED_NAME))
+# The tools map joins the name the model called to the name the MCP server gets in tools/call.
+_PREFIXED_SERVER = dict(_AGENT_SERVER, tools={_PREFIXED_NAME: "search_issues"})
+
+
+@requires_prefixed_tool_names
+@pytest.mark.parametrize("api", ["responses", "chat"])
+@patch(EXECUTE_REQUEST)
+def test_runner_checks_a_prefixed_mcp_call_with_its_conversation(mock_execute_request, openai_patched, api):
+    from agents import Runner
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    agent, _, server = _mcp_agent(api, calls=[_PREFIXED_CALL], mcp_config=_PREFIXED_CONFIG)
+
+    asyncio.run(Runner.run(agent, "Find APPSEC issues"))
+
+    assert server.session.calls == [("search_issues", {"query": "APPSEC"})]
+    _assert_checked_once_with_its_conversation(mock_execute_request, _PREFIXED_TOOL_CALL, _PREFIXED_SERVER)
+
+
+@requires_prefixed_tool_names
+@patch(EXECUTE_REQUEST)
+def test_runner_checks_a_prefixed_mcp_call_alone_by_the_name_the_model_called(mock_execute_request):
+    """Without the OpenAI integration no answer evaluation covers the call, so it is checked alone."""
+    from agents import Runner
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    agent, _, server = _mcp_agent(calls=[_PREFIXED_CALL], mcp_config=_PREFIXED_CONFIG)
+
+    asyncio.run(Runner.run(agent, "Find APPSEC issues"))
+
+    assert server.session.calls == [("search_issues", {"query": "APPSEC"})]
+    (check,) = _evaluations(mock_execute_request)
+    assert check["messages"] == [{"role": "assistant", "tool_calls": [_PREFIXED_TOOL_CALL]}]
+    assert check["mcp_servers"] == [_PREFIXED_SERVER]
+
+
+@pytest.mark.skipif(
+    "tool_display_name" not in inspect.signature(MCPUtil.invoke_mcp_tool).parameters,
+    reason="openai-agents version without MCP tool display names",
+)
+@patch(EXECUTE_REQUEST)
+def test_lone_check_names_the_call_by_its_tool_display_name(mock_execute_request):
+    """A plain RunContextWrapper carries no tool name: only tool_display_name holds the name the model called."""
+    from agents import RunContextWrapper
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    server = _atlassian_server()
+
+    asyncio.run(
+        MCPUtil.invoke_mcp_tool(
+            server, _tool(), RunContextWrapper(context=None), '{"query": "APPSEC"}', tool_display_name=_PREFIXED_NAME
+        )
+    )
+
+    assert server.session.calls == [("search_issues", {"query": "APPSEC"})]
+    assert _single_tool_call(_messages(mock_execute_request))["function"]["name"] == _PREFIXED_NAME
+    assert _mcp_servers(mock_execute_request) == [dict(ATLASSIAN_SERVER, tools={_PREFIXED_NAME: "search_issues"})]
+
+
+@requires_prefixed_tool_names
+@patch(EXECUTE_REQUEST)
+def test_runner_gives_the_same_tool_of_two_servers_two_prefixed_names(mock_execute_request, openai_patched):
+    """Both servers expose search_issues: each prefixed name maps to it in the entry of its own server."""
+    from agents import Runner
+
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    jira = _agent_server("jira", "https://jira.example.com/mcp")
+    confluence = _agent_server("confluence", "https://wiki.example.com/mcp")
+    calls = [
+        dict(_FUNCTION_CALL, call_id="call_jira", name="mcp_jira__search_issues"),
+        dict(_FUNCTION_CALL, id="fc_2", call_id="call_confluence", name="mcp_confluence__search_issues"),
+    ]
+    agent, _, _ = _mcp_agent(calls=calls, servers=[jira, confluence], mcp_config=_PREFIXED_CONFIG)
+
+    asyncio.run(Runner.run(agent, "Find APPSEC issues"))
+
+    assert jira.session.calls == confluence.session.calls == [("search_issues", {"query": "APPSEC"})]
+    (answer,) = _tool_call_checks(mock_execute_request)
+    assert [(call["function"]["name"], call["mcp"]) for call in answer["messages"][-1]["tool_calls"]] == [
+        ("mcp_jira__search_issues", {"server_id": "mcp_1"}),
+        ("mcp_confluence__search_issues", {"server_id": "mcp_2"}),
+    ]
+    jira_entry = dict(_AGENT_SERVER, name="jira", url="https://jira.example.com/mcp")
+    confluence_entry = dict(_AGENT_SERVER, id="mcp_2", name="confluence", url="https://wiki.example.com/mcp")
+    assert answer["mcp_servers"] == [
+        dict(jira_entry, tools={"mcp_jira__search_issues": "search_issues"}),
+        dict(confluence_entry, tools={"mcp_confluence__search_issues": "search_issues"}),
+    ]
