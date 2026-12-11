@@ -96,6 +96,12 @@ Datadog::ProcessStats::take_serialize_failures()
     return serialize_failed_count.exchange(0, std::memory_order_relaxed);
 }
 
+size_t
+Datadog::ProcessStats::get_serialize_failures() const
+{
+    return serialize_failed_count.load(std::memory_order_relaxed);
+}
+
 void
 Datadog::ProcessStats::postfork_child()
 {
@@ -196,6 +202,12 @@ Datadog::ProfilerStats::take_internal_metadata_json(ProcessStats& process_stats)
     std::string json = build_internal_metadata_json(process_stats, process_stats.take_serialize_failures());
     reset_state();
     return json;
+}
+
+std::string
+Datadog::ProfilerStats::get_internal_metadata_json(const ProcessStats& process_stats) const
+{
+    return build_internal_metadata_json(process_stats, process_stats.get_serialize_failures());
 }
 
 std::string

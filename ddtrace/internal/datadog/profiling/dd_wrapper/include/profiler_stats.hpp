@@ -92,6 +92,8 @@ class ProcessStats
     void record_serialize_failure();
     // Returns the profiles dropped since the last call, for the next profile that serializes to report.
     size_t take_serialize_failures();
+    // Returns the profiles dropped since the last take_serialize_failures(), without taking them.
+    size_t get_serialize_failures() const;
 
     // In the child after a fork, drops the parent's serialize failures, which the parent reports.
     void postfork_child();
@@ -295,6 +297,9 @@ class ProfilerStats
     // stats with the pending lock-free counts, the process_stats and the serialize failures taken
     // from it. Then resets these stats for the next profile.
     std::string take_internal_metadata_json(ProcessStats& process_stats);
+    // Returns the same JSON without taking or resetting anything, for the telemetry of a profile that
+    // failed to serialize. Call collect_pending() first to include the pending lock-free counts.
+    std::string get_internal_metadata_json(const ProcessStats& process_stats) const;
 
     void reset_state();
 };

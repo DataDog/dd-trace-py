@@ -4,6 +4,7 @@
 #include "profiler_state.hpp"
 #include "sample.hpp"
 
+#include <new>
 #include <numeric>
 #include <string>
 #include <string_view>
@@ -205,9 +206,17 @@ Datadog::UploaderBuilder::build()
         // Try to encode the Profile (which will also reset it)
         encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);
         if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
-            // The profile is dropped with its stats. Count it, so that the next profile that
-            // serializes reports it.
+            // The profile is dropped with its stats. Keep them for telemetry, which reports the
+            // profiler's overhead whether or not the profile is uploaded. If allocation fails,
+            // proceed without telemetry rather than crashing.
+            borrowed.stats().collect_pending();
+            try {
+                state.last_upload_stats_json = borrowed.stats().get_internal_metadata_json(state.process_stats);
+            } catch (const std::bad_alloc&) {
+                state.last_upload_stats_json.clear();
+            }
             borrowed.stats().reset_state();
+            // Count the dropped profile, so that the next profile that serializes reports it.
             state.process_stats.record_serialize_failure();
             auto err = encoded.err;
             std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
@@ -216,6 +225,13 @@ Datadog::UploaderBuilder::build()
             return errmsg;
         }
         internal_metadata_json = borrowed.stats().take_internal_metadata_json(state.process_stats);
+    }
+
+    // Telemetry reports the same stats as the upload. If allocation fails, proceed without telemetry.
+    try {
+        state.last_upload_stats_json = internal_metadata_json;
+    } catch (const std::bad_alloc&) {
+        state.last_upload_stats_json.clear();
     }
 
     // We create a std::variant here instead of creating a temporary Uploader object.

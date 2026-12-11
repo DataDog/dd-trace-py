@@ -235,3 +235,18 @@ TEST_F(ProfilerStatsTest, SerializeFailuresReportedOnceByNextProfile)
     EXPECT_EQ(child_fields.at("sampling_interval_us"), "10000");
     EXPECT_EQ(child_fields.at("fast_copy_memory_capable"), "true");
 }
+
+// UploaderBuilder::build reads the stats of a profile that failed to serialize, for telemetry, before
+// it drops them; the serialize failures stay for the next profile that serializes to report.
+TEST_F(ProfilerStatsTest, GetInternalMetadataJsonTakesNothing)
+{
+    Datadog::ProcessStats process_stats;
+    process_stats.record_serialize_failure();
+    Datadog::ProfilerStats stats;
+    stats.add(Counter::sample_count, 3);
+    const std::string json = stats.get_internal_metadata_json(process_stats);
+    const auto fields = parse_fields(json);
+    EXPECT_EQ(fields.at("sample_count"), "3");
+    EXPECT_EQ(fields.at("serialize_failed_count"), "1");
+    EXPECT_EQ(stats.take_internal_metadata_json(process_stats), json);
+}

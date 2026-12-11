@@ -95,6 +95,12 @@ class ProfilerState
     NativeCallRegistry native_call_registry{};
 
     // ========================================================================
+    // Telemetry: stats JSON of the profile that build() last took or dropped.
+    // Written under the upload lock by build()
+    // ========================================================================
+    std::string last_upload_stats_json;
+
+    // ========================================================================
     // Upload state
     // ========================================================================
     std::mutex upload_lock{};
