@@ -274,7 +274,9 @@ polling and best-effort lookups may use other approaches, as long as failures st
 justified.
 
 ``gh`` calls in GitLab CI go through ``gh_retry`` from ``.gitlab/scripts/gh-retry.sh``, unless a polling loop
-already retries the call. Export ``GH_TOKEN`` rather than running ``gh auth login``, which calls the API.
+already retries the call. When the caller reads the output of ``gh api``, use ``gh_retry_capture`` instead: a
+failed ``gh api`` attempt prints the error response body to stdout. Export ``GH_TOKEN`` rather than running
+``gh auth login``, which calls the API.
 
 Configuration Registry
 ----------------------
