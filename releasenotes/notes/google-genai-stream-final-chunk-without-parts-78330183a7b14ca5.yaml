@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    LLM Observability: Fixes an issue where streamed ``google_genai`` LLM spans are missing token counts and
+    output messages when the final chunk of the stream has no content parts or no candidates.
