@@ -37,6 +37,7 @@ from .._runtime_id import on_runtime_identity_refresh
 from .._runtime_id import remove_runtime_identity_refresh
 from ..native_exceptions import is_panic_exception
 from ..periodic import PeriodicService
+from ..periodic import drain_background_accounting
 from ..serverless import in_aws_lambda_microvm
 from ..utils.formats import get_test_session_token
 from .constants import TELEMETRY_LOG_LEVEL
@@ -1077,6 +1078,31 @@ class TelemetryWriter:
         else:
             worker.add_point(context, value)
 
+    def _report_background_accounting(self) -> None:
+        """Drain per-component PeriodicService CPU/wall-time counters and emit telemetry metrics."""
+        counters, cpu_pct = drain_background_accounting()
+        for comp, (cpu_ns, wall_ns, _tick_count) in counters.items():
+            tags = (("component", comp),)
+            self.add_count_metric(
+                TELEMETRY_NAMESPACE.TRACERS,
+                "background.cpu_time_us",
+                round(cpu_ns / 1000),
+                tags=tags,
+            )
+            self.add_distribution_metric(
+                TELEMETRY_NAMESPACE.TRACERS,
+                "background.wall_time_ms",
+                wall_ns / 1_000_000.0,
+                tags=tags,
+            )
+        if cpu_pct is not None:
+            self.add_gauge_metric(
+                TELEMETRY_NAMESPACE.TRACERS,
+                "background.cpu_pct",
+                cpu_pct,
+                tags=(("component", "total"),),
+            )
+
     def periodic(self, force_flush: bool = False) -> None:
         """Poll for new dependencies and drive the deferred app-started; optionally flush.
 
@@ -1099,6 +1125,8 @@ class TelemetryWriter:
 
         if config.DEPENDENCY_COLLECTION:
             self._report_dependencies()
+
+        self._report_background_accounting()
 
         if force_flush:
             try:
