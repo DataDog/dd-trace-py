@@ -285,7 +285,9 @@ def get_pr_changed_files() -> set[str]:
 
 
 def get_checkout_changed_files(
-    *, branch_base: t.Optional[str] = None, target_branch: t.Optional[str] = None
+    *,
+    branch_base: t.Optional[str] = None,
+    target_branch: t.Optional[str] = None,
 ) -> set[str]:
     """Return paths changed by the checked-out commit against its target merge base."""
     if _changed_files_override is not None:
@@ -353,7 +355,10 @@ def _branch_merge_base(branch_base: str, *, base_sha: t.Optional[str] = None) ->
 
 
 def get_pr_base_file(
-    path: str, *, branch_base: t.Optional[str] = None, target_branch: t.Optional[str] = None
+    path: str,
+    *,
+    branch_base: t.Optional[str] = None,
+    target_branch: t.Optional[str] = None,
 ) -> t.Optional[str]:
     """Read a file at the PR merge base, or at HEAD for a local file override."""
     if _changed_files_override is not None:

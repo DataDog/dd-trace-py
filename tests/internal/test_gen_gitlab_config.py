@@ -177,7 +177,8 @@ def test_release_baseline_smoke_selection(
 
 
 @pytest.mark.parametrize(
-    "lookup", ["github", "shallow-branch", "long-shallow-branch", "pr-lookup-error", "compare-error", "compare-limit"]
+    "lookup",
+    ["github", "shallow-branch", "long-shallow-branch", "pr-lookup-error", "compare-error", "compare-limit"],
 )
 def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup):
     old_path = "benchmarks/bm/flask_utils.py"
@@ -235,7 +236,11 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
                 else TimeoutError("GitHub comparison timed out")
             )
             api = mock.Mock(
-                side_effect=[[{"number": 123, "base": {"ref": "main", "sha": target_sha}}], comparison, comparison]
+                side_effect=[
+                    [{"number": 123, "base": {"ref": "main", "sha": target_sha}}],
+                    comparison,
+                    comparison,
+                ]
             )
             monkeypatch.setenv("CI_DEFAULT_BRANCH", "unavailable-default")
         elif lookup == "pr-lookup-error":
@@ -264,7 +269,8 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "lookup", ["github-sha", "missing-mirror-sha", "github-branch", "pre-pr", "explicit-target", "advanced-pr"]
+    "lookup",
+    ["github-sha", "missing-mirror-sha", "github-branch", "pre-pr", "explicit-target", "advanced-pr"],
 )
 @pytest.mark.parametrize("depth", [None, "3"])
 def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup, depth):
