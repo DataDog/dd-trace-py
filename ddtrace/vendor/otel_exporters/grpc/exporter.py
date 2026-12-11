@@ -26,6 +26,7 @@ import random
 from ddtrace.internal._unpatched import _threading as threading
 from abc import ABC, abstractmethod
 from collections.abc import Sequence  # noqa: F401
+from functools import partial
 from logging import getLogger
 from os import environ
 from os import getpid
@@ -196,6 +197,8 @@ class _GRPCClient:
             # Older Python versions retain a stale kqueue descriptor after fork.
             selector = getattr(selectors, "PollSelector", selectors.SelectSelector)()
         self._loop = asyncio.SelectorEventLoop(selector)
+        # Private transport tasks must bypass application asyncio instrumentation.
+        self._loop.create_task = partial(asyncio.Task, loop=self._loop)  # type: ignore[method-assign,assignment]
         self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
         self._connect = self._loop.create_connection
         self._loop.create_connection = self._create_connection  # type: ignore[method-assign]

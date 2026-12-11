@@ -27,12 +27,14 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.error import URLError
 from urllib.parse import urlsplit
+from urllib.request import HTTPHandler
 from urllib.request import HTTPRedirectHandler
 from urllib.request import HTTPSHandler
 from urllib.request import Request
 from urllib.request import build_opener
 
 from ddtrace.internal import forksafe
+from ddtrace.internal.constants import _HTTPLIB_NO_TRACE_REQUEST
 from ddtrace.internal.http_client import HTTPClient
 from ddtrace.internal.native import HttpClientError
 from ddtrace.internal.native import TimedOutError
@@ -98,6 +100,16 @@ class _RedirectHandler(HTTPRedirectHandler):
         return None
 
 
+class _TransportHandler(HTTPSHandler, HTTPHandler):
+    def do_open(self, connection_type: Any, request: Any, **kwargs: Any) -> Any:
+        def connection(*args: Any, **options: Any) -> Any:
+            client = connection_type(*args, **options)
+            setattr(client, _HTTPLIB_NO_TRACE_REQUEST, True)
+            return client
+
+        return super().do_open(connection, request, **kwargs)
+
+
 class HTTPTransport:
     """HTTP transport shared by the vendored metrics and logs exporters."""
 
@@ -141,7 +153,7 @@ class HTTPTransport:
                     if cert:
                         certificate, key = cert if isinstance(cert, tuple) else (cert, None)
                         context.load_cert_chain(certificate, key)
-                    self._openers[configuration] = build_opener(HTTPSHandler(context=context), _RedirectHandler())
+                    self._openers[configuration] = build_opener(_TransportHandler(context=context), _RedirectHandler())
                 opener = self._openers[configuration]
         try:
             if client is not None:
