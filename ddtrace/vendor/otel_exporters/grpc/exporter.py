@@ -192,6 +192,7 @@ class _GRPCClient:
         self._loop: asyncio.SelectorEventLoop | None = None
         self._channel: _Channel | None = None
         self._transport: asyncio.Transport | None = None
+        self._sockets: set[socket.socket] = set()
         self._pid = getpid()
         self._instances.add(self)
 
@@ -217,6 +218,8 @@ class _GRPCClient:
         # Private transport tasks must bypass application asyncio instrumentation.
         self._loop.create_task = partial(asyncio.Task, loop=self._loop)  # type: ignore[method-assign,assignment]
         self._loop.getaddrinfo = _getaddrinfo  # type: ignore[method-assign,assignment]
+        self._socket_connect = self._loop.sock_connect
+        self._loop.sock_connect = self._track_socket  # type: ignore[method-assign]
         self._connect = self._loop.create_connection
         self._loop.create_connection = self._create_connection  # type: ignore[method-assign]
         self._channel: _Channel | None = None
@@ -238,7 +241,16 @@ class _GRPCClient:
                 getattr(inherited_socket, "_sock", inherited_socket).close()
         if self._channel is not None:
             self._channel.close()
+        for connection in self._sockets:
+            connection.close()
+        self._sockets.clear()
         loop.close()
+
+    async def _track_socket(self, sock: socket.socket, address: Any) -> None:
+        # TLS can hold this socket before create_connection returns its transport.
+        self._sockets = {connection for connection in self._sockets if connection.fileno() != -1}
+        self._sockets.add(sock)
+        await self._socket_connect(sock, address)
 
     async def _create_channel(self) -> _Channel:
         return _Channel(self._host, self._port, ssl=self._ssl, loop=self._loop)
@@ -322,6 +334,9 @@ class _GRPCClient:
             if self._transport is not None:
                 self._transport.abort()
             self._loop.run_until_complete(asyncio.sleep(0))
+            for connection in self._sockets:
+                connection.close()
+            self._sockets.clear()
             self._loop.close()
 
 
