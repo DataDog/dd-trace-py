@@ -48,6 +48,7 @@ from typing import (  # noqa: F401
 )
 from typing import Sequence as TypingSequence
 from urllib.parse import urlparse
+from weakref import WeakSet
 
 from google.rpc.error_details_pb2 import RetryInfo
 from typing_extensions import deprecated
@@ -158,6 +159,8 @@ def _ssl_context(credentials: ChannelCredentials) -> ssl.SSLContext:
 class _GRPCClient:
     """Synchronous grpclib client shared by the vendored exporters."""
 
+    _instances: WeakSet[_GRPCClient] = WeakSet()
+
     def __init__(
         self,
         target: str,
@@ -187,7 +190,21 @@ class _GRPCClient:
         self._is_shutdown = is_shutdown
         self._lock = forksafe.Lock()
         self._loop: asyncio.SelectorEventLoop | None = None
+        self._channel: _Channel | None = None
+        self._transport: asyncio.Transport | None = None
         self._pid = getpid()
+        self._instances.add(self)
+
+    @classmethod
+    def _after_fork(cls) -> None:
+        # Dispose before process managers close and reuse inherited descriptor numbers.
+        for client in tuple(cls._instances):
+            if client._loop is not None and not client._loop.is_closed():
+                client._discard_inherited_transport()
+            client._loop = None
+            client._channel = None
+            client._transport = None
+            client._pid = getpid()
 
     def _reset(self) -> None:
         if self._loop is not None and self._pid != getpid():
@@ -306,6 +323,9 @@ class _GRPCClient:
                 self._transport.abort()
             self._loop.run_until_complete(asyncio.sleep(0))
             self._loop.close()
+
+
+forksafe.register(_GRPCClient._after_fork)
 
 
 # OS DNS calls cannot be cancelled or joined safely before fork. Bound the workers;

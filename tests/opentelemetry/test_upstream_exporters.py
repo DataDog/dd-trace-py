@@ -609,7 +609,7 @@ def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_i
                 pid = os.fork()
                 if pid == 0:
                     try:
-                        assert connections() == 1
+                        assert connections() == 0
                         with open({str(tmp_path / "child-output")!r}, "wb") as unrelated:
                             if {export_in_child!r}:
                                 assert exporter.export(payload).name == "SUCCESS"
