@@ -191,6 +191,8 @@ async def test_early_close(anthropic, lifecycle, tracer, is_async, operation):
 @pytest.mark.parametrize("is_async", [False, True])
 @pytest.mark.parametrize("error_type", [SystemExit, KeyboardInterrupt, GeneratorExit])
 async def test_context_body_control_flow_error(anthropic, lifecycle, tracer, is_async, error_type):
+    # Control-flow exceptions (e.g. GeneratorExit when a consumer stops early) end the stream
+    # but are not stream errors, so the span finishes without error.
     error = error_type("caller interrupted")
     client = _client(anthropic, is_async=is_async)
     try:
@@ -206,7 +208,7 @@ async def test_context_body_control_flow_error(anthropic, lifecycle, tracer, is_
                     with stream:
                         raise error
             assert raised.value is error
-            _assert_finished(lifecycle, tracer, parent, error)
+            _assert_finished(lifecycle, tracer, parent)
     finally:
         if is_async:
             await client.close()

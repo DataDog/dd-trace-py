@@ -1,4 +1,5 @@
 from functools import partial
+import sys
 from typing import Any
 from typing import Optional
 
@@ -78,20 +79,18 @@ class BaseAnthropicStreamHandler:
     chunks: list[Any]
 
     def handle_exception(self, exception: Optional[BaseException]) -> None:
-        # close_stream passes this exception to finalize_stream, whose once-only guard
-        # also covers errors raised by the context-manager body or SDK cleanup.
-        pass
+        # Shared callers only pass _RECORDED_STREAM_ERRORS here, always before finalize_stream,
+        # so GeneratorExit, KeyboardInterrupt and SystemExit do not mark the span as an error.
+        exc_info = (type(exception), exception, exception.__traceback__) if exception is not None else sys.exc_info()
+        core.dispatch_event(ContextExceptionEvent(context=self.options["ctx"], exc_info=exc_info))
 
     def finalize_stream(self, exception: Optional[BaseException] = None) -> None:
         """Build the response from chunks, then dispatch the deferred ended event.
 
-        The TracingSubscriber's _on_context_ended will finish the span automatically.
+        Errors are recorded earlier by handle_exception. The TracingSubscriber's
+        _on_context_ended will finish the span automatically.
         """
         ctx = self.options["ctx"]
-        if exception is not None:
-            core.dispatch_event(
-                ContextExceptionEvent(context=ctx, exc_info=(type(exception), exception, exception.__traceback__))
-            )
         try:
             resp_message = _construct_message(self.chunks)
             ctx.event.response = resp_message
