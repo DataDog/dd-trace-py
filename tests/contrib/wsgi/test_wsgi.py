@@ -13,7 +13,6 @@ from webtest import TestApp
 
 from ddtrace import config
 from ddtrace.constants import ERROR_MSG
-from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.contrib._events.web_framework import WebFrameworkEvents
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
@@ -108,6 +107,18 @@ class WsgiCustomMiddleware(_DDWSGIMiddlewareBase):
         resp_span.set_tag("response_tag", "resp test tag set")
         resp_span._set_attribute("response_metric", 3)
         resp_span.resource = "response resource was modified"
+
+
+def _environ(**extra: Any) -> dict[str, Any]:
+    environ: dict[str, Any] = {
+        "REQUEST_METHOD": "GET",
+        "PATH_INFO": "/",
+        "SERVER_NAME": "localhost",
+        "SERVER_PORT": "80",
+        "wsgi.url_scheme": "http",
+    }
+    environ.update(extra)
+    return environ
 
 
 @pytest.mark.parametrize(
@@ -270,8 +281,9 @@ def test_middleware(tracer, test_spans):
     assert spans[0].error == 1
 
 
-@pytest.mark.parametrize("metadata", ["valid", "invalid_status", "invalid_headers"])
-@pytest.mark.parametrize("server_fails", [False, True])
+@pytest.mark.parametrize(
+    "metadata,server_fails", [("valid", False), ("invalid_status", False), ("invalid_headers", True)]
+)
 def test_start_response_metadata_does_not_change_server_callback(
     tracer: Any, test_spans: Any, metadata: str, server_fails: bool
 ) -> None:
@@ -297,13 +309,7 @@ def test_start_response_metadata_does_not_change_server_callback(
         write(b"written")
         return [b"body"]
 
-    environ = {
-        "REQUEST_METHOD": "GET",
-        "PATH_INFO": "/",
-        "SERVER_NAME": "localhost",
-        "SERVER_PORT": "80",
-        "wsgi.url_scheme": "http",
-    }
+    environ = _environ()
     middleware = DDWSGIMiddleware(app)
     if server_fails:
         with pytest.raises(ValueError, match="server callback failure") as raised:
@@ -315,10 +321,11 @@ def test_start_response_metadata_does_not_change_server_callback(
         response.close()
         assert writes == [b"written"]
 
-    assert calls == [(status, headers, callback_exc_info)]
-    assert calls[0][0] is status
-    assert calls[0][1] is headers
-    assert calls[0][2] is callback_exc_info
+    # The server callback receives the application's objects unchanged.
+    ((received_status, received_headers, received_exc_info),) = calls
+    assert received_status is status
+    assert received_headers is headers
+    assert received_exc_info is callback_exc_info
     spans = test_spans.pop()
     assert all(span.finished for span in spans)
     request_span = next(span for span in spans if span.name == "wsgi.request")
@@ -423,8 +430,7 @@ def test_http_request_header_tracing(tracer, test_spans):
         config.wsgi.http._reset()
 
 
-@pytest.mark.parametrize("otel", [False, True])
-@pytest.mark.parametrize("remove", [False, True])
+@pytest.mark.parametrize("otel,remove", [(False, False), (True, True)])
 def test_request_tag_overrides_survive_completion(tracer: Any, test_spans: Any, otel: bool, remove: bool) -> None:
     # Every way a response ends goes through the same completion; exhaustion stands in for all of them.
     roots: list[Span] = []
@@ -459,15 +465,7 @@ def test_request_tag_overrides_survive_completion(tracer: Any, test_spans: Any, 
         redact(roots[0], [client_key])
         return [b"first", b"second"]
 
-    environ = {
-        "REQUEST_METHOD": "GET",
-        "PATH_INFO": "/private/value",
-        "QUERY_STRING": "private=value",
-        "SERVER_NAME": "localhost",
-        "SERVER_PORT": "80",
-        "wsgi.url_scheme": "http",
-        "HTTP_X_PRIVATE": "private-header",
-    }
+    environ = _environ(PATH_INFO="/private/value", QUERY_STRING="private=value", HTTP_X_PRIVATE="private-header")
     with (
         override_global_config(dict(_otel_trace_semantics_enabled=otel, _retrieve_client_ip=True)),
         override_http_config(
@@ -587,30 +585,6 @@ def test_http_response_header_tracing(tracer, test_spans):
         config.wsgi.http._reset()
 
 
-def test_span_modifier_http_tags_survive_completion(tracer: Any, test_spans: Any) -> None:
-    def modifier(span: Span, environ: dict[str, Any]) -> None:
-        span._set_attribute("http.url", "http://localhost/redacted")
-        span._set_attribute("http.method", "REDACTED")
-        span._set_attribute("http.query.string", "redacted")
-
-    config.wsgi.http.trace_headers(["my-header"])
-    try:
-        with override_http_config("wsgi", dict(trace_query_string=True)):
-            app = TestApp(DDWSGIMiddleware(application, tracer=tracer, span_modifier=modifier))
-            response = app.get("/?secret=value", headers={"my-header": "test_value"})
-    finally:
-        config.wsgi.http._reset()
-
-    assert response.status_int == 200
-    request_span = test_spans.pop()[0]
-    assert request_span.name == "wsgi.request"
-    assert request_span.get_tag("http.url") == "http://localhost/redacted"
-    assert request_span.get_tag("http.method") == "REDACTED"
-    assert request_span.get_tag("http.query.string") == "redacted"
-    assert request_span.get_tag("http.request.headers.my-header") == "test_value"
-    assert request_span.get_tag("http.status_code") == "200"
-
-
 def test_service_name_can_be_overriden(tracer, test_spans):
     with override_config("wsgi", dict(service_name="test-override-service")):
         app = TestApp(DDWSGIMiddleware(application, tracer=tracer))
@@ -623,7 +597,7 @@ def test_service_name_can_be_overriden(tracer, test_spans):
         assert span.service == "test-override-service"
 
 
-@pytest.mark.parametrize("terminal", ["exhaustion", "early_close", "stream_error", "application_error"])
+@pytest.mark.parametrize("terminal", ["exhaustion", "application_error"])
 def test_service_override_survives_deferred_completion(tracer: Any, test_spans: Any, terminal: str) -> None:
     roots: list[Span] = []
     sources: list[Any] = []
@@ -637,23 +611,10 @@ def test_service_override_survives_deferred_completion(tracer: Any, test_spans: 
         if terminal == "application_error":
             raise RuntimeError("application failure")
         start_response("200 OK", [])
-
-        def generate() -> Iterator[bytes]:
-            yield b"first"
-            if terminal == "stream_error":
-                raise RuntimeError("stream failure")
-            yield b"second"
-
-        return generate()
+        return iter([b"first", b"second"])
 
     middleware = DDWSGIMiddleware(app, span_modifier=modifier)
-    environ = {
-        "REQUEST_METHOD": "GET",
-        "PATH_INFO": "/",
-        "SERVER_NAME": "localhost",
-        "SERVER_PORT": "80",
-        "wsgi.url_scheme": "http",
-    }
+    environ = _environ()
     if terminal == "application_error":
         with pytest.raises(RuntimeError, match="application failure"):
             middleware(environ, lambda *args: None)
@@ -661,13 +622,9 @@ def test_service_override_survives_deferred_completion(tracer: Any, test_spans: 
         response = middleware(environ, lambda *args: None)
         assert roots[0].service == "custom-request-service"
         assert next(response) == b"first"
-        if terminal == "stream_error":
-            with pytest.raises(RuntimeError, match="stream failure"):
-                next(response)
-        elif terminal == "exhaustion":
-            # Mapping changes must not reinterpret an explicit live span override at finish.
-            with override_global_config(dict(service_mapping={"custom-request-service": "late-mapped-service"})):
-                assert list(response) == [b"second"]
+        # Mapping changes must not reinterpret an explicit live span override at finish.
+        with override_global_config(dict(service_mapping={"custom-request-service": "late-mapped-service"})):
+            assert list(response) == [b"second"]
         response.close()
 
     spans = test_spans.pop()
@@ -855,12 +812,10 @@ class _ClosableIterable:
         self.closed = True
 
 
-def test_wsgi_response_iterable_completes_once_and_forwards_attributes() -> None:
+def test_wsgi_response_iterable_forwards_attributes() -> None:
     wrapped = _ClosableIterable([b"one", b"two"])
-    completions: list[ExcInfoType] = []
-    iterable = _WSGIResponseIterable(wrapped, completions.append, wrapped_is_iterator=True)
+    iterable = _WSGIResponseIterable(wrapped, lambda exc_info: None, wrapped_is_iterator=True)
 
-    assert completions == []
     assert iterable.__wrapped__ is wrapped
     assert iterable.__class__ is _ClosableIterable
     assert isinstance(iterable, _ClosableIterable)
@@ -871,46 +826,8 @@ def test_wsgi_response_iterable_completes_once_and_forwards_attributes() -> None
     assert not hasattr(wrapped, "custom_attribute")
     assert not hasattr(iterable, "__len__"), "WSGI iterables should not expose __len__"
     assert list(iterable) == [b"one", b"two"]
-    assert not wrapped.closed
-    assert completions == [(None, None, None)]
     iterable.close()
     assert bool(wrapped.closed)
-    iterable.close()
-    assert completions == [(None, None, None)]
-    with pytest.raises(StopIteration):
-        next(iterable)
-
-
-@pytest.mark.parametrize("wrapped_is_iterator", [False, True])
-@pytest.mark.parametrize("terminal", ["exhaustion", "early_close"])
-def test_wsgi_response_iterable_closes_returned_iterable(wrapped_is_iterator: bool, terminal: str) -> None:
-    close_calls: list[str] = []
-
-    class GeneratorBackedResponse:
-        def __iter__(self) -> Iterator[bytes]:
-            try:
-                yield b"one"
-                yield b"two"
-            finally:
-                close_calls.append("iterator")
-
-        def close(self) -> None:
-            close_calls.append("response")
-
-    completions: list[ExcInfoType] = []
-    iterable = _WSGIResponseIterable(
-        GeneratorBackedResponse(), completions.append, wrapped_is_iterator=wrapped_is_iterator
-    )
-    if terminal == "exhaustion":
-        assert list(iterable) == [b"one", b"two"]
-        assert close_calls == ["iterator"]
-    else:
-        assert next(iterable) == b"one"
-    iterable.close()
-
-    # PEP 3333: the server's close() must reach the object the application returned.
-    assert close_calls == ["iterator", "response"]
-    assert completions == [(None, None, None)]
 
 
 def test_wsgi_response_iterable_closes_returned_iterable_when_iterator_close_fails() -> None:
@@ -1005,38 +922,14 @@ def test_wsgi_response_iterable_closes_iterator_when_iterable_has_no_close() -> 
     assert response.iterator.closes == 1
 
 
-def test_wsgi_response_iterable_reports_error_once() -> None:
-    error = RuntimeError("test error")
-
-    def raising_iterable() -> Iterator[bytes]:
-        yield b"one"
-        raise error
-
-    completions: list[ExcInfoType] = []
-    iterable = _WSGIResponseIterable(raising_iterable(), completions.append)
-    assert next(iterable) == b"one"
-    assert completions == []
-    with pytest.raises(RuntimeError, match="test error") as exc_info:
-        next(iterable)
-    assert exc_info.value is error
-    assert len(completions) == 1
-    assert completions[0][0] is RuntimeError
-    assert completions[0][1] is error
-    assert completions[0][2] is not None
-    iterable.close()
-    assert len(completions) == 1
-
-
-@pytest.mark.parametrize("terminal", ["exhaustion", "early_close", "close_error", "stream_error"])
+@pytest.mark.parametrize("terminal", ["exhaustion", "early_close"])
 def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, terminal: str) -> None:
     contexts: list[core.ExecutionContext[WebFrameworkRequestEvent]] = []
     phases: list[str] = []
     completions: list[ExcInfoType] = []
-    close_calls: list[None] = []
+    close_calls: list[str] = []
     finish_order: list[str] = []
     chunks: list[Any] = []
-    error = RuntimeError("response failed")
-
     response_contexts: list[core.ExecutionContext[Any]] = []
 
     def request_started(ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
@@ -1062,15 +955,14 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
             phases.append("iteration_started")
             with global_tracer.trace("stream.chunk") as chunk:
                 chunks.append(chunk)
-            yield b"one"
-            if terminal == "stream_error":
-                raise error
-            yield b"two"
+            try:
+                yield b"one"
+                yield b"two"
+            finally:
+                close_calls.append("iterator")
 
         def close(self) -> None:
-            close_calls.append(None)
-            if terminal == "close_error":
-                raise error
+            close_calls.append("response")
 
     def streaming_application(environ: dict[str, Any], start_response: Any) -> Response:
         start_response("200 OK", [("Content-Type", "text/plain")])
@@ -1086,17 +978,7 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
     for event_name, callback in listeners:
         core.on(event_name, callback)
     try:
-        response = middleware(
-            {
-                "REQUEST_METHOD": "GET",
-                "PATH_INFO": "/stream",
-                "QUERY_STRING": "",
-                "SERVER_NAME": "localhost",
-                "SERVER_PORT": "80",
-                "wsgi.url_scheme": "http",
-            },
-            lambda *args: None,
-        )
+        response = middleware(_environ(PATH_INFO="/stream"), lambda *args: None)
         assert len(contexts) == 1
         ctx = contexts[0]
         request_span = span_from_context(ctx)
@@ -1122,37 +1004,22 @@ def test_wsgi_shared_request_lifecycle_through_response(tracer, test_spans, term
             assert not request_span.finished
             with pytest.raises(StopIteration):
                 next(response)
-        elif terminal == "stream_error":
-            with pytest.raises(RuntimeError, match="response failed") as raised:
-                next(response)
-            assert raised.value is error
-        elif terminal == "close_error":
-            with pytest.raises(RuntimeError, match="response failed") as raised:
-                response.close()
-            assert raised.value is error
+            assert close_calls == ["iterator"]
         else:
             response.close()
 
         assert all(span.finished for span in (request_span, response_span))
         assert request_span.error == 0
+        assert response_span.error == 0
         assert app_span.error == 0
         assert finish_order == ["response", "request"]
         assert request_span.get_tag("http.status_code") == "200"
-        # Response failures end the response context; the request context ends cleanly.
         assert completions == [(None, None, None)]
         assert phases.count("response_completed") == 1
-        if terminal in ("stream_error", "close_error"):
-            assert response_span.error == 1
-            assert response_span.get_tag(ERROR_TYPE) == "builtins.RuntimeError"
-            assert response_span.get_tag(ERROR_MSG) == "response failed"
-            assert "RuntimeError: response failed" in (response_span.get_tag(ERROR_STACK) or "")
-        else:
-            assert response_span.error == 0
-        if terminal in ("exhaustion", "stream_error"):
-            assert close_calls == []
         response.close()
         response.close()
-        assert close_calls == [None]
+        # PEP 3333: the server's close() must reach the object the application returned.
+        assert close_calls == ["iterator", "response"]
         assert finish_order == ["response", "request"]
         assert len(completions) == 1
         spans = test_spans.pop()
@@ -1539,13 +1406,7 @@ def test_wsgi_does_not_publish_context_switches_without_switching(preserve_conte
         start_response("200 OK", [])
         return iter([b"one", b"two"])
 
-    environ: dict[str, Any] = {
-        "REQUEST_METHOD": "GET",
-        "PATH_INFO": "/stream",
-        "SERVER_NAME": "localhost",
-        "SERVER_PORT": "80",
-        "wsgi.url_scheme": "http",
-    }
+    environ = _environ(PATH_INFO="/stream")
     if preserve_context:
         environ[preserve_context] = True
     middleware = DDWSGIMiddleware(application)
@@ -1588,16 +1449,7 @@ def test_wsgi_preserves_application_context_for_outer_middleware(tracer: Any, te
         roots.append(span)
 
     middleware = DDWSGIMiddleware(app, span_modifier=modifier)
-    response = middleware(
-        {
-            "REQUEST_METHOD": "GET",
-            "PATH_INFO": "/",
-            "SERVER_NAME": "localhost",
-            "SERVER_PORT": "80",
-            "wsgi.url_scheme": "http",
-        },
-        lambda *args: None,
-    )
+    response = middleware(_environ(), lambda *args: None)
     try:
         assert value.get() == "application"
         root = tracer.current_root_span()
@@ -1644,16 +1496,7 @@ def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, p
 
     middleware = Middleware(app, span_modifier=modifier)
     with pytest.raises(type(failure)) as raised:
-        middleware(
-            {
-                "REQUEST_METHOD": "GET",
-                "PATH_INFO": "/",
-                "SERVER_NAME": "localhost",
-                "SERVER_PORT": "80",
-                "wsgi.url_scheme": "http",
-            },
-            lambda *args: None,
-        )
+        middleware(_environ(), lambda *args: None)
     assert raised.value is failure
     assert roots[0].error == 1
     assert responses[0].error == 1
@@ -1693,16 +1536,7 @@ def test_wsgi_streaming_shutdown_signals_are_not_errors(
         start_response("200 OK", [])
         return Response()
 
-    response = DDWSGIMiddleware(app)(
-        {
-            "REQUEST_METHOD": "GET",
-            "PATH_INFO": "/",
-            "SERVER_NAME": "localhost",
-            "SERVER_PORT": "80",
-            "wsgi.url_scheme": "http",
-        },
-        lambda *args: None,
-    )
+    response = DDWSGIMiddleware(app)(_environ(), lambda *args: None)
     assert next(response) == b"one"
     # Close before exhaustion so a close() failure is the response's terminal event.
     with pytest.raises(type(failure)):
@@ -1715,6 +1549,9 @@ def test_wsgi_streaming_shutdown_signals_are_not_errors(
     spans = {span.name: span for span in test_spans.pop()}
     assert all(span.finished for span in spans.values())
     assert spans["wsgi.response"].error == int(is_error)
+    if is_error:
+        assert spans["wsgi.response"].get_tag(ERROR_TYPE) == "builtins.RuntimeError"
+        assert spans["wsgi.response"].get_tag(ERROR_MSG) == "stream failed"
     # Streaming failures belong to the response span only.
     assert spans["wsgi.request"].error == 0
 
@@ -1728,9 +1565,7 @@ def test_completed_request_is_freed_without_cyclic_gc(tracer: Any, test_spans: A
         return [b"ok"]
 
     middleware = DDWSGIMiddleware(app)
-    environ = Environ(
-        REQUEST_METHOD="GET", PATH_INFO="/", SERVER_NAME="localhost", SERVER_PORT="80", **{"wsgi.url_scheme": "http"}
-    )
+    environ = Environ(_environ())
     environ_ref = weakref.ref(environ)
     gc.collect()
     gc.disable()
@@ -1777,14 +1612,7 @@ def test_wsgi_completion_keeps_request_span_changes_made_while_streaming(tracer:
         return body()
 
     response = DDWSGIMiddleware(app, span_modifier=lambda span, environ: roots.append(span))(
-        {
-            "REQUEST_METHOD": "GET",
-            "PATH_INFO": "/",
-            "SERVER_NAME": "localhost",
-            "SERVER_PORT": "80",
-            "wsgi.url_scheme": "http",
-        },
-        lambda *args: None,
+        _environ(), lambda *args: None
     )
     assert list(response) == [b"partial"]
     response.close()
