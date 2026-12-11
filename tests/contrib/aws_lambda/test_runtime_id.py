@@ -3659,3 +3659,39 @@ def test_snapstart_restore_hook_does_not_raise():
     ):
         hooks[-1]()
     warning.assert_called_once()
+
+
+def test_snapstart_restore_hook_survives_module_unloading(ddtrace_run_python_code_in_subprocess, tmp_path):
+    """ddtrace-run's module unloading must keep the Lambda runtime's hook registry.
+
+    The runtime imports snapshot_restore_py again after initialization to run the registered hooks, so if
+    the bootstrap cleanup dropped the module, the runtime would get a fresh copy without ddtrace's hook.
+    """
+    import os
+
+    # Stand-in for the Lambda runtime's module: a module-level registry, like the real one.
+    (tmp_path / "snapshot_restore_py.py").write_text(
+        "hooks = []\n\n\ndef register_after_restore(func, *args, **kwargs):\n    hooks.append(func)\n"
+    )
+    env = dict(os.environ)
+    env.update(
+        {
+            "AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start",
+            "DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE": "true",
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(tmp_path), env.get("PYTHONPATH")])),
+        }
+    )
+    env.pop("AWS_LAMBDA_MICROVM_IMAGE_ARN", None)
+    code = """
+import snapshot_restore_py
+
+import ddtrace.internal.runtime as runtime
+
+# The runtime's later import gets the module the hook was registered in.
+assert len(snapshot_restore_py.hooks) == 1, snapshot_restore_py.hooks
+runtime_id = runtime.get_runtime_id()
+snapshot_restore_py.hooks[0]()
+assert runtime.get_runtime_id() != runtime_id
+"""
+    out, err, status, _ = ddtrace_run_python_code_in_subprocess(code, env=env)
+    assert status == 0, (out, err)
