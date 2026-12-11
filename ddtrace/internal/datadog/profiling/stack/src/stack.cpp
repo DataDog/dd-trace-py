@@ -680,9 +680,20 @@ unlink_greenlet(PyObject* Py_UNUSED(m), PyObject* args)
     if (!PyArg_ParseTuple(args, "l", &greenlet_id))
         return nullptr;
 
-    Py_BEGIN_ALLOW_THREADS;
-    Sampler::get().unlink_greenlet(greenlet_id);
-    Py_END_ALLOW_THREADS;
+#if PY_VERSION_HEX >= 0x030d0000
+    const bool finalizing = Py_IsFinalizing();
+#else
+    const bool finalizing = _Py_IsFinalizing();
+#endif
+    // Once finalization has started, a thread that releases the GIL cannot take it back, so unlink
+    // with it held instead: the sampler holds the greenlet lock only briefly and never waits for the GIL.
+    if (finalizing) {
+        Sampler::get().unlink_greenlet(greenlet_id);
+    } else {
+        Py_BEGIN_ALLOW_THREADS;
+        Sampler::get().unlink_greenlet(greenlet_id);
+        Py_END_ALLOW_THREADS;
+    }
 
     Py_RETURN_NONE;
 }
