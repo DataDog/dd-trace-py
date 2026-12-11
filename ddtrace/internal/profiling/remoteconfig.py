@@ -332,21 +332,33 @@ class ProfilingRCCallback(RCCallback):
         if wanted == _running_collectors() and settings == _applied_settings():
             # GC is not in _COLLECTOR_ARGUMENTS. An all-false match may still leave a
             # GC-only profiler running, or a pending GC-only bootstrap with no profiler
-            # yet. Fall through only when GC is running or pending and a payload
-            # disables an available profiler, so _restart_profiler can clear it.
-            # Unknown-only keys, unavailable profilers, settings-only updates, and
-            # non-GC bootstraps (for example PyTorch-only) must not fall through.
+            # yet. Fall through only when a GC collector is already running and a
+            # payload disables an available profiler. Pending bootstrap only clears
+            # gc_time.enabled so manual Profiler() defaults stay intact. Unknown-only
+            # keys, unavailable profilers, settings-only updates, and non-GC
+            # bootstraps (for example PyTorch-only) must not fall through.
+            gc_running: bool = _gc_bootstrap_profiler_running()
             gc_bootstrap_pending: bool = (
                 lifecycle.current_profiler() is None and profiling_config.gc_time.enabled and not any(wanted.values())
             )
-            if (
-                any(wanted.values())
-                or not (gc_bootstrap_pending or _gc_bootstrap_profiler_running())
-                or not _configs_set_profilers(configs)
-            ):
+            profilers_disabled: bool = _configs_set_profilers(configs)
+            if any(wanted.values()) or not (gc_bootstrap_pending or gc_running) or not profilers_disabled:
+                # A prior all-off may have cleared gc_time.enabled before bootstrap.
+                # When that disablement is withdrawn, put the env opt-in back.
+                if (
+                    not profiling_config.gc_time.enabled
+                    and _GC_TIME_FROM_ENV
+                    and lifecycle.current_profiler() is None
+                    and not profilers_disabled
+                ):
+                    profiling_config.gc_time.enabled = True
                 log.debug(
                     "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
                 )
+                return
+            if gc_bootstrap_pending and not gc_running:
+                profiling_config.gc_time.enabled = False
+                log.debug("[profiling-remote-config] Suppressing pending GC-only bootstrap after remote all-off.")
                 return
 
         log.debug("[profiling-remote-config] Restarting the Profiler with the new settings: %s", merged_config)
