@@ -201,7 +201,7 @@ def _source_name_for_key(key: object, origin: OriginType) -> str:
     # Check real C types before calling unbound builtin methods to avoid subclass
     # overrides and __class__-spoofing proxies (e.g. SimpleLazyObject).
     key_type = type(key)
-    if issubclass(key_type, OriginType):
+    if issubclass(key_type, OriginType) and isinstance(key, OriginType):
         return origin_to_str(key)
     if issubclass(key_type, str) and isinstance(key, str):
         name = str.__str__(key)
