@@ -99,6 +99,7 @@ static const size_t MEMALLOC_LARGE_PROBE_SIZE = 1 << 20;
 
 /* What memalloc_probe_hooks() found out about the current allocator. */
 typedef enum
+  : uint8_t
 {
     /* Every probe operation succeeded without reaching the hooks. */
     MEMALLOC_PROBE_MISSED_HOOKS,
@@ -195,6 +196,7 @@ memalloc_hooks_partially_replaced(const PyMemAllocatorEx& allocator, const PyMem
 /* What memalloc_install_hooks() found out about hooks it left installed,
  * reported by start() so the collector can log it. */
 typedef enum
+  : uint8_t
 {
     /* The hooks are installed and the current allocator reaches them. */
     MEMALLOC_HOOKS_OK,
