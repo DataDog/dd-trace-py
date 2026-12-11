@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    Code Security (IAST): Weak hash detection now reports MD2 and MD4 by default, and detects weak hashes
+    computed with PyCryptodome and ``cryptography``, including digests computed inside those libraries.
+    ``DD_IAST_WEAK_HASH_ALGORITHMS`` now accepts common names such as ``SHA-1`` or ``SHA-512/224``, and an
+    explicit value still replaces the default list.

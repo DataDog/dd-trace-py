@@ -110,3 +110,93 @@ def cipher_secure():
     crypt_obj = AES.new(key, AES.MODE_EAX)
     result = crypt_obj.encrypt(data)
     return result
+
+
+def hashlib_new_digest(name, method, usedforsecurity=None):
+    import hashlib
+
+    kwargs = {} if usedforsecurity is None else {"usedforsecurity": usedforsecurity}
+    m = hashlib.new(name, **kwargs)
+    m.update(b"Nobody inspects")
+    m.update(b" the spammish repetition")
+    # label hashlib_new_digest
+    return getattr(m, method)()
+
+
+def builtin_digest(module, constructor, method):
+    import importlib
+
+    m = getattr(importlib.import_module(module), constructor)()
+    m.update(b"Nobody inspects")
+    m.update(b" the spammish repetition")
+    # label builtin_digest
+    return getattr(m, method)()
+
+
+def pycryptodome_digest(module, method, **new_kwargs):
+    import importlib
+
+    m = importlib.import_module(module).new(**new_kwargs)
+    m.update(b"Nobody inspects")
+    m.update(b" the spammish repetition")
+    # label pycryptodome_digest
+    return getattr(m, method)()
+
+
+def pycryptodome_hmac_md4():
+    from Crypto.Hash import HMAC
+    from Crypto.Hash import MD4
+
+    mac = HMAC.new(b"12345678", digestmod=MD4)
+    mac.update(b"Nobody inspects the spammish repetition")
+    # label pycryptodome_hmac_md4
+    return mac.digest()
+
+
+def cryptography_finalize(algorithm_class):
+    from cryptography.hazmat.primitives import hashes
+
+    h = hashes.Hash(getattr(hashes, algorithm_class)())
+    h.update(b"Nobody inspects")
+    h.update(b" the spammish repetition")
+    # label cryptography_finalize
+    return h.finalize()
+
+
+def cryptography_hash_one_shot(algorithm_class):
+    from cryptography.hazmat.primitives import hashes
+
+    algorithm = getattr(hashes, algorithm_class)()
+    # label cryptography_hash_one_shot
+    return hashes.Hash.hash(algorithm, b"Nobody inspects the spammish repetition")
+
+
+def cryptography_ssh_fingerprint_md5():
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import ssh_key_fingerprint
+
+    public_key = Ed25519PrivateKey.generate().public_key()
+    # label cryptography_ssh_fingerprint_md5
+    return ssh_key_fingerprint(public_key, hashes.MD5())
+
+
+def weak_hash_three_lines():
+    from cryptography.hazmat.primitives import hashes
+
+    # label weak_hash_line_one
+    hashes.Hash(hashes.MD5()).finalize()
+    # label weak_hash_line_two
+    hashes.Hash(hashes.SHA1()).finalize()
+    # label weak_hash_line_three
+    hashes.Hash(hashes.MD5()).finalize()
+
+
+def weak_hash_repeated_line(times):
+    from cryptography.hazmat.primitives import hashes
+
+    for _ in range(times):
+        h = hashes.Hash(hashes.MD5())
+        h.update(b"Nobody inspects the spammish repetition")
+        # label weak_hash_repeated_line
+        h.finalize()
