@@ -467,7 +467,7 @@ def _gen_benchmark_matrix(suites: dict, required_suites: list[str]) -> None:
 
 
 def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
-    from needs_testrun import get_pr_changed_files
+    from needs_testrun import get_checkout_changed_files
 
     # The smoke trigger in .gitlab-ci.yml must cover every ref where CI can select scenarios.
     ref = os.getenv("CI_COMMIT_REF_NAME", "")
@@ -486,7 +486,7 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
     target_branch = os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME") or os.getenv("GITHUB_BASE_REF")
     default_branch = os.getenv("CI_DEFAULT_BRANCH")
     try:
-        changed_files = get_pr_changed_files(branch_base=default_branch, target_branch=target_branch)
+        changed_files = get_checkout_changed_files(branch_base=default_branch, target_branch=target_branch)
     except Exception:
         LOGGER.warning("Skipping release-baseline-smoke because the changed files are unavailable.")
         return []

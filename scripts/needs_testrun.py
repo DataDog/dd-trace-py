@@ -107,20 +107,28 @@ else:
     LOGGER.info("GitHub token retrieved from environment")
 
 
-def github_api(path: str, query: t.Optional[dict] = None) -> t.Any:
+def github_api(path: str, query: t.Optional[dict] = None, *, timeout: t.Optional[float] = None) -> t.Any:
     url = f"https://api.github.com/repos/datadog/dd-trace-py{path}"
     headers = {"Accept": "application/vnd.github+json"}
     if GITHUB_TOKEN:
         headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
     if query is not None:
         url += "?" + urlencode(query)
-    return json.load(urlopen(Request(url, headers=headers)))
+    request = Request(url, headers=headers)
+    response = urlopen(request) if timeout is None else urlopen(request, timeout=timeout)
+    return json.load(response)
 
 
 def _git_changed_paths(base: str, head: str) -> set[str]:
     # Show renames as a deletion and an addition so both paths can select tests.
     changed = check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"])
     return set(changed.decode("utf-8", "surrogateescape").split("\0")) - {""}
+
+
+def _github_changed_paths(entries: list[dict]) -> set[str]:
+    paths = {entry["filename"] for entry in entries}
+    paths.update(entry["previous_filename"] for entry in entries if entry.get("previous_filename"))
+    return paths
 
 
 @cache
@@ -130,10 +138,15 @@ def _get_github_changed_files(pr_number: int) -> set[str]:
         result = github_api(f"/pulls/{pr_number}/files", {"page": page})
         if not result:
             return files
-        for entry in result:
-            files.add(entry["filename"])
-            if previous := entry.get("previous_filename"):
-                files.add(previous)
+        files.update(_github_changed_paths(result))
+
+
+def _compare_github_changed_files(base: str, head: str) -> set[str]:
+    files = github_api(f"/compare/{base}...{head}", {"per_page": 1}, timeout=10)["files"]
+    # GitHub caps this list at 300 files, even when paginating commits.
+    if len(files) >= 300:
+        raise ValueError("GitHub commit comparison may have omitted changed files")
+    return _github_changed_paths(files)
 
 
 @cache
@@ -261,31 +274,40 @@ def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], 
 _changed_files_override: t.Optional[set[str]] = None
 
 
-def get_pr_changed_files(*, branch_base: t.Optional[str] = None, target_branch: t.Optional[str] = None) -> set[str]:
-    """Return changed paths, using a known base branch when the PR diff is unavailable."""
+def get_pr_changed_files() -> set[str]:
+    """Return paths changed in the open PR."""
+    if _changed_files_override is not None:
+        return _changed_files_override
+    pr_number = _get_pr_number()
+    if pr_number is None:
+        raise RuntimeError("Could not determine PR number")
+    return get_changed_files(pr_number)
+
+
+def get_checkout_changed_files(
+    *, branch_base: t.Optional[str] = None, target_branch: t.Optional[str] = None
+) -> set[str]:
+    """Return paths changed by the checked-out commit against its target merge base."""
     if _changed_files_override is not None:
         return _changed_files_override
     branch_base = target_branch or branch_base
-    pr = None
     base_sha = None
     try:
         pr = _get_open_pr(target_branch)
         if pr is not None:
-            pr_number = int(pr["number"])
-            if branch_base:
-                # The PR's target metadata can be newer than the local branch used by get_changed_files.
-                return _get_github_changed_files(pr_number)
-            return get_changed_files(pr_number)
-    except Exception:
-        if not branch_base:
-            raise
-        if pr is not None:
             pr_base = pr.get("base", {})
             branch_base = pr_base.get("ref") or branch_base
             base_sha = pr_base.get("sha")
+            if base_sha and re.fullmatch(r"[0-9a-f]{40}", base_sha):
+                # The open PR's head can advance while GitLab is testing an earlier commit.
+                checkout = check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+                return _compare_github_changed_files(base_sha, checkout)
+    except Exception:
+        if not branch_base:
+            raise
         LOGGER.warning("PR diff unavailable. Trying the Git diff against %s.", branch_base)
     if not branch_base:
-        raise RuntimeError("Could not determine PR number")
+        raise RuntimeError("Could not determine the base branch")
     return _git_changed_paths(_branch_merge_base(branch_base, base_sha=base_sha), "HEAD")
 
 

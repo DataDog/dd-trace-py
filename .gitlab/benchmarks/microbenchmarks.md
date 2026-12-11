@@ -47,9 +47,10 @@ Execution, once per pipeline:
    `main`, where the performance run uses a release baseline. The smoke child pipeline
    starts after `tests-gen` and uses the published wheel without waiting for the candidate build.
    The smoke job uses the scenario's own dependencies and does not collect timing data.
-   When CI specifies a target branch, it uses the GitHub PR for that target. Before a PR opens
-   or if the GitHub diff is unavailable, CI tries the Git diff from the target branch's merge
-   base, using the repository default when no target is available.
+   When CI specifies a target branch, it uses the GitHub PR for that target. It compares
+   the checked-out commit with the target so retries test the commit they actually build.
+   Before a PR opens or if the GitHub comparison is unavailable, CI tries the Git diff from
+   the target branch's merge base, using the repository default when no target is available.
    If CI cannot determine the changed files, it skips the smoke job.
 3. Each `microbenchmarks` matrix job runs its scenarios against both wheels and uploads results.
 4. `check-slo-breaches` scores the results against the filtered SLO file;
