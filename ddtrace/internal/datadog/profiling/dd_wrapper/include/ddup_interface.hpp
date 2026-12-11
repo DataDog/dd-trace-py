@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -60,10 +61,21 @@ extern "C"
       // NOLINTNEXTLINE(performance-unnecessary-value-param)
       std::unordered_map<std::string_view, int64_t> trace_endpoints_to_counts);
 
-    UploadResult ddup_upload();
-
     // Discards the samples and stats collected so far and restarts the profile window at the current time.
     bool ddup_reset();
 #ifdef __cplusplus
 } // extern "C"
 #endif
+
+struct UploadOutcome
+{
+    UploadResult result;
+    // The ProfilerStats JSON captured at the swap boundary inside UploaderBuilder::build(). The stats
+    // reflect the exact completed period. Empty when the upload is not initialized, when build() fails
+    // before the swap, or when the stats snapshot cannot be allocated.
+    std::string stats_json;
+};
+
+// Uploads the profile and returns how the upload went, with the stats of the completed period.
+UploadOutcome
+ddup_upload();

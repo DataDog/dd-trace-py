@@ -128,6 +128,11 @@ cdef extern from "uploader_builder.hpp" namespace "Datadog":
         @staticmethod
         void set_max_timeout_ms(uint64_t max_timeout_ms)
 
+cdef extern from "<string>" namespace "std" nogil:
+    cdef cppclass cpp_string "std::string":
+        const char* c_str()
+        size_t size()
+
 cdef extern from "ddup_interface.hpp":
     # This module is cythonized in C mode, which cannot declare the C++ enum class, so name its values.
     ctypedef enum UploadResult:
@@ -144,7 +149,11 @@ cdef extern from "ddup_interface.hpp":
     void ddup_start()
     void ddup_profile_set_endpoints(unordered_map[int64_t, string_view] span_ids_to_endpoints)
     void ddup_profile_add_endpoint_counts(unordered_map[string_view, int64_t] trace_endpoints_to_counts)
-    UploadResult ddup_upload() nogil
+    cdef cppclass UploadOutcome:
+        UploadResult result
+        cpp_string stats_json
+
+    UploadOutcome ddup_upload() nogil
     const char* upload_failure_reason(UploadResult result)
     bint ddup_reset() nogil
 
@@ -467,7 +476,14 @@ def _get_endpoint(tracer: Tracer) -> str:
     return endpoint
 
 
-def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None) -> None:
+def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None) -> str:
+    """Upload the profile and return the ProfilerStats JSON for the completed period.
+
+    The stats are captured at the swap boundary inside the native uploader,
+    so the returned JSON reflects the exact period with no gap between read
+    and reset. Returns an empty string when the upload is not initialized or
+    the stats snapshot cannot be allocated.
+    """
     global _code_provenance_set
 
     call_func_with_str(UploaderBuilder.set_runtime_id, get_runtime_id())
@@ -492,14 +508,15 @@ def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Op
             call_code_provenance_set_file_path(code_provenance_file)
             _code_provenance_set = True
 
-    cdef UploadResult result
+    cdef UploadOutcome outcome
     with nogil:
-        result = ddup_upload()
-    cdef const char* reason = upload_failure_reason(result)
+        outcome = ddup_upload()
+    cdef const char* reason = upload_failure_reason(outcome.result)
     if reason != NULL:
         telemetry_writer.add_count_metric(
             TELEMETRY_NAMESPACE.PROFILER, "upload_failed", 1, (("reason", reason.decode()),)
         )
+    return outcome.stats_json.c_str()[:outcome.stats_json.size()].decode("utf-8")
 
 
 def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:
