@@ -153,3 +153,47 @@ def test_decode_pathway_b64_matches_reference_on_random_inputs():
                 assert actual == expected, value
     # Most valid encodings must take the native path, not the Python fallback.
     assert native_hits > 4000
+
+
+def test_decode_pathway_b64_oversized_header_falls_back_to_python():
+    processor = DataStreamsProcessor("")
+    ctx = processor.new_pathway()
+    ctx.hash = 0x0102030405060708
+    ctx.pathway_start_sec = 1700000000.125
+    ctx.current_edge_start_sec = 1700000001.25
+
+    oversized_str = base64.b64encode(ctx.encode() + b"\x00" * 32).decode("ascii")
+    oversized_bytes = oversized_str.encode("ascii")
+
+    assert native_decode_pathway_b64(oversized_str) is None
+    assert native_decode_pathway_b64(oversized_bytes) is None
+    for value in (oversized_str, oversized_bytes):
+        expected = _decode_outcome(_reference_decode_b64, processor, value)
+        actual = _decode_outcome(DataStreamsProcessor.decode_pathway_b64, processor, value)
+        assert actual == expected
+        assert actual == (ctx.hash, ctx.pathway_start_sec, ctx.current_edge_start_sec)
+
+
+def test_decode_pathway_b64_str_subclass_with_custom_encode_falls_back_to_python():
+    processor = DataStreamsProcessor("")
+    ctx_base = processor.new_pathway()
+    ctx_base.hash = 111
+    ctx_base.pathway_start_sec = 100.0
+    ctx_base.current_edge_start_sec = 101.0
+
+    ctx_other = processor.new_pathway()
+    ctx_other.hash = 222
+    ctx_other.pathway_start_sec = 200.0
+    ctx_other.current_edge_start_sec = 202.0
+    other_b64_bytes = _reference_encode_b64(ctx_other).encode("utf-8")
+
+    class CustomEncodeStr(str):
+        def encode(self, encoding="utf-8", errors="strict"):
+            return other_b64_bytes
+
+    value = CustomEncodeStr(_reference_encode_b64(ctx_base))
+    assert native_decode_pathway_b64(value) is None
+    expected = _decode_outcome(_reference_decode_b64, processor, value)
+    actual = _decode_outcome(DataStreamsProcessor.decode_pathway_b64, processor, value)
+    assert actual == expected
+    assert actual == (ctx_other.hash, ctx_other.pathway_start_sec, ctx_other.current_edge_start_sec)
