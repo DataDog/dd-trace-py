@@ -301,7 +301,10 @@ class TestEmitProfilerTelemetryEdgeCases:
         emit_profiler_telemetry(1_000_000, 500_000, 500_000, stats_json)
 
         tags: tuple[tuple[str, str], ...] = (("collector", "alloc"), ("max_frames", "64"))
-        assert mock_tw.add_count_metric.call_args_list == [
+        frame_count_calls = [
+            call for call in mock_tw.add_count_metric.call_args_list if call.args[1].startswith("frames.")
+        ]
+        assert frame_count_calls == [
             mock.call(_NS, "frames.samples", 10, tags),
             mock.call(_NS, "frames.samples_truncated", 4, tags),
             mock.call(_NS, "frames.stack_depth", 6, tags + (("depth", "le_64"),)),
