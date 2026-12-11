@@ -306,8 +306,7 @@ def test_thread_context_product_enabled(monkeypatch, platform, setting, expected
 
 def test_python_context_switch_syncs_active_span(tracer: Tracer):
     with tracer.trace("test") as span:
-        if sys.platform == "linux":
-            sync_otel_thread_context(None)
+        sync_otel_thread_context(None)
         assert _published_span_id() is None
 
         core.dispatch("python.context.switch")
@@ -327,8 +326,7 @@ def test_python_context_switch_syncs_active_span(tracer: Tracer):
 def test_python_context_switch_syncs_active_context(tracer: Tracer):
     context = DDContext(trace_id=123, span_id=456, sampling_priority=1)
     tracer.context_provider.activate(context)
-    if sys.platform == "linux":
-        sync_otel_thread_context(None)
+    sync_otel_thread_context(None)
 
     core.dispatch("python.context.switch")
 
