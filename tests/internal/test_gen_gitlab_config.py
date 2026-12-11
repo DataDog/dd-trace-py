@@ -121,6 +121,31 @@ def test_release_baseline_smoke_skips_when_changed_files_are_unavailable(gen_git
     needs_testrun.get_checkout_changes.assert_called_once_with(branch_base=mock.ANY, target_branch=mock.ANY)
 
 
+@pytest.mark.parametrize("target_env", [None, "CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "GITHUB_BASE_REF"])
+def test_release_baseline_smoke_skips_release_backports(gen_gitlab_config_mod, monkeypatch, target_env):
+    monkeypatch.setenv("CI_COMMIT_REF_NAME", "backport-feature")
+    monkeypatch.setenv("CI_DEFAULT_BRANCH", "main")
+    for name in ("CI_COMMIT_TAG", "NIGHTLY_BUILD", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "GITHUB_BASE_REF"):
+        monkeypatch.delenv(name, raising=False)
+    if target_env is not None:
+        monkeypatch.setenv(target_env, "4.13")
+    monkeypatch.setitem(sys.modules, "tests.suitespec", types.SimpleNamespace(get_patterns=lambda _: set()))
+    needs_testrun = _load_needs_testrun(monkeypatch)
+    monkeypatch.setattr(needs_testrun, "check_output", mock.Mock(return_value="a" * 40 + "\n"))
+    api = mock.Mock(
+        side_effect=[
+            [{"number": 123, "base": {"ref": "4.13", "sha": "b" * 40}}],
+            {
+                "files": [{"filename": "benchmarks/span/scenario.py"}],
+                "merge_base_commit": {"sha": "c" * 40},
+            },
+        ]
+    )
+    monkeypatch.setattr(needs_testrun, "github_api", api)
+
+    assert gen_gitlab_config_mod._release_baseline_smoke_scenarios({"benchmarks::span": {}}) == []
+
+
 def test_release_baseline_smoke_trigger_only_needs_generator(gen_gitlab_config_mod):
     class GitLabLoader(yaml.SafeLoader):
         pass
@@ -155,7 +180,7 @@ def test_release_baseline_smoke_selection(
     with (module.BENCHMARKS / "suitespec.yml").open() as f:
         suites = {f"benchmarks::{name}": config for name, config in yaml.safe_load(f)["suites"].items()}
     needs_testrun = types.ModuleType("needs_testrun")
-    needs_testrun.get_checkout_changes = lambda **_: ({path}, "HEAD")
+    needs_testrun.get_checkout_changes = lambda **_: ({path}, "HEAD", "main")
     monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
@@ -231,7 +256,7 @@ def test_release_baseline_smoke_shared_startup_helpers(gen_gitlab_config_mod, mo
         if name.startswith("benchmarks::") and module._is_enabled_benchmark(config)
     }
     needs_testrun = types.ModuleType("needs_testrun")
-    needs_testrun.get_checkout_changes = lambda **_: ({path}, "HEAD")
+    needs_testrun.get_checkout_changes = lambda **_: ({path}, "HEAD", "main")
     monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
@@ -347,7 +372,7 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
 
     monkeypatch.setattr(needs_testrun, "github_api", api)
     assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == ["flask_streaming"]
-    changed_files, _ = needs_testrun.get_checkout_changes(branch_base="main")
+    changed_files, _, _ = needs_testrun.get_checkout_changes(branch_base="main")
     assert changed_files == {old_path, new_path}
 
 
@@ -409,7 +434,7 @@ def test_release_baseline_smoke_rejects_incomplete_shallow_merge_base(monkeypatc
     )
     monkeypatch.setattr(needs_testrun, "github_api", api)
 
-    assert needs_testrun.get_checkout_changes(branch_base="main") == ({path}, true_base)
+    assert needs_testrun.get_checkout_changes(branch_base="main") == ({path}, true_base, "main")
 
 
 @pytest.mark.parametrize(
@@ -445,7 +470,7 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
     repo.mkdir()
     spec = repo / path
     spec.parent.mkdir()
-    _git(repo, "init", "-qb", "target")
+    _git(repo, "init", "-qb", "main")
     spec.write_text(yaml.safe_dump({"suites": {**old_suites, "flask_streaming": enabled}}))
     _git(repo, "add", "--", path)
     _git(repo, "commit", "-qm", "old target")
@@ -455,7 +480,7 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
     _git(repo, "checkout", "-qb", "feature")
     spec.write_text(yaml.safe_dump({"suites": new_suites}))
     _git(repo, "commit", "-qam", "enable benchmarks")
-    _git(repo, "checkout", "-q", "target")
+    _git(repo, "checkout", "-q", "main")
     spec.write_text(yaml.safe_dump({"suites": {**old_suites, "code_provenance": enabled}}))
     _git(repo, "commit", "-qam", "advance target suite spec")
     target_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
@@ -463,11 +488,11 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
     depth_options = ["--depth", depth] if depth else []
     _git(repo, "clone", "-q", *depth_options, "--single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
     # A cached target ref can predate the change that disabled Flask streaming.
-    _git(checkout, "update-ref", "refs/remotes/origin/target", "HEAD~2")
+    _git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD~2")
 
     monkeypatch.chdir(checkout)
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
-    default_branch = "target" if lookup in ("pre-pr", "default-target") else "unavailable-default"
+    default_branch = "main" if lookup in ("pre-pr", "default-target") else "unavailable-default"
     monkeypatch.setenv("CI_DEFAULT_BRANCH", default_branch)
     for name in ("CI_COMMIT_TAG", "NIGHTLY_BUILD", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "GITHUB_BASE_REF"):
         monkeypatch.delenv(name, raising=False)
@@ -476,7 +501,7 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
     if lookup == "pre-pr":
         api = mock.Mock(return_value=[])
     else:
-        pr_base = {"ref": "target"}
+        pr_base = {"ref": "main"}
         if lookup in ("github-sha", "explicit-target", "default-target", "advanced-pr"):
             pr_base["sha"] = target_sha
         elif lookup in ("missing-mirror-sha", "missing-comparison-base"):
@@ -485,7 +510,7 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
         if lookup in ("explicit-target", "default-target", "advanced-pr", "missing-comparison-base"):
             checkout_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
             if lookup == "explicit-target":
-                monkeypatch.setenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "target")
+                monkeypatch.setenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "main")
             open_prs = [target_pr]
             if lookup in ("explicit-target", "default-target"):
                 stale_sha = subprocess.check_output(["git", "rev-parse", "HEAD~2"], cwd=checkout, text=True).strip()
@@ -500,8 +525,8 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
             def github_api(endpoint, query, *, timeout=None):
                 assert timeout == 10
                 if endpoint == "/pulls":
-                    assert query.get("base") == ("target" if lookup == "explicit-target" else None)
-                    return [target_pr] if query.get("base") == "target" else open_prs
+                    assert query.get("base") == ("main" if lookup == "explicit-target" else None)
+                    return [target_pr] if query.get("base") == "main" else open_prs
                 if endpoint == f"/compare/{pr_base['sha']}...{checkout_sha}":
                     comparison_base = "e" * 40 if lookup == "missing-comparison-base" else merge_base_sha
                     return {

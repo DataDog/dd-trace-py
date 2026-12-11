@@ -485,11 +485,17 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
         return []
 
     target_branch = os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME") or os.getenv("GITHUB_BASE_REF")
+    if target_branch and target_branch != "main" and not args.files:
+        return []
     default_branch = os.getenv("CI_DEFAULT_BRANCH")
     try:
-        changed_files, base = get_checkout_changes(branch_base=default_branch, target_branch=target_branch)
+        changed_files, base, target = get_checkout_changes(branch_base=default_branch, target_branch=target_branch)
     except Exception:
         LOGGER.warning("Skipping release-baseline-smoke because the changed files are unavailable.")
+        return []
+
+    # Release branches use their own release-series baseline.
+    if target != "main" and not args.files:
         return []
 
     newly_enabled = set()

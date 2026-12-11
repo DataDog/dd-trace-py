@@ -41,9 +41,9 @@ Execution, once per pipeline:
    then S3 — waiting for the upload if the merge-base is fresh on main — and only as a last
    resort a biased from-source build, whose wheel is never cached), and `candidate` takes the
    `cp312` wheel from the parent pipeline.
-   When a PR changes a scenario or one of its declared helpers under `benchmarks/bm/`, or
-   enables a scenario in `benchmarks/suitespec.yml`, `release-baseline-smoke` loads that
-   scenario against the latest published ddtrace wheel.
+   When a PR targeting `main` changes a scenario or one of its declared helpers under
+   `benchmarks/bm/`, or enables a scenario in `benchmarks/suitespec.yml`,
+   `release-baseline-smoke` loads that scenario against the latest published ddtrace wheel.
    This catches import and argument registration failures before the scenario reaches
    `main`, where the performance run uses a release baseline. The smoke child pipeline
    starts after `tests-gen` and uses the published wheel without waiting for the candidate build.
