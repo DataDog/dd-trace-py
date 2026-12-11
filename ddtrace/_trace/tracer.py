@@ -135,6 +135,16 @@ def _default_span_processors_factory(
     return span_processors
 
 
+def _planted_busy_loop(ns):
+    # Planted regression for the profile-review skill eval: a busy loop on the
+    # hot span-start path. Not for merge.
+    import time
+
+    start = time.perf_counter_ns()
+    while time.perf_counter_ns() - start < ns:
+        pass
+
+
 class Tracer:
     """
     Tracer is used to create, sample and submit spans that measure the
@@ -610,6 +620,7 @@ class Tracer:
         Note: be sure to finish all spans to avoid memory leaks and incorrect
         parenting of spans.
         """
+        _planted_busy_loop(1_000_000)
         # PERF: avoid a helper call on the normal span-start path.
         post_fork_writer_pending = self._post_fork_writer_pending
         if post_fork_writer_pending:
