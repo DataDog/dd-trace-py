@@ -42,6 +42,44 @@ def test_untrack_parent_before_child_removes_native_links() -> None:
     not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
     reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
 )
+@pytest.mark.subprocess()
+def test_untrack_parents_removes_only_their_links() -> None:
+    """Untracking parents removes the links of their children and keeps the links of other parents.
+
+    The native module keeps each parent's children, so that untracking a parent does not scan every link (see
+    GreenletLinksRecordEachTrackedChildOnce in the native stack tests).
+    """
+    from ddtrace.internal.datadog.profiling.stack import _stack
+    from ddtrace.profiling import _gevent
+
+    n = 200
+    parent_ids = list(range(200001, 200001 + n))
+    child_ids = list(range(300001, 300001 + n))
+    other_parent_id, other_child_id = 400001, 400002
+
+    before = _stack._greenlet_links()
+    for greenlet_id in parent_ids + child_ids + [other_parent_id, other_child_id]:
+        _stack.track_greenlet(greenlet_id, "greenlet", _gevent.FRAME_NOT_SET)
+        _gevent._tracked_greenlets.add(greenlet_id)
+    for child_id, parent_id in zip(child_ids, parent_ids):
+        _gevent.link_greenlets(child_id, parent_id)
+    _gevent.link_greenlets(other_child_id, other_parent_id)
+    assert _stack._greenlet_links() == (before[0] + n + 1, before[1] + n + 1)
+
+    # The parents finish first, e.g. because their joins timed out.
+    for parent_id in parent_ids:
+        _gevent._untrack_greenlet_by_id(parent_id)
+    assert _stack._greenlet_links() == (before[0] + 1, before[1] + 1), "untracked parents kept links"
+
+    for greenlet_id in child_ids + [other_parent_id, other_child_id]:
+        _gevent._untrack_greenlet_by_id(greenlet_id)
+    assert _stack._greenlet_links() == before
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
 @pytest.mark.subprocess(ddtrace_run=True)
 def test_untrack_parent_before_child_no_keyerror_real_greenlets() -> None:
     """Regression test: no KeyError when a timed-out joiner is untracked before the joined greenlet.
@@ -417,3 +455,45 @@ def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
 
     # Each pair is (greenlets linked to a parent, parent greenlets).
     assert after == before, f"parent links before joining: {before}, after: {after}"
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
+@pytest.mark.subprocess(ddtrace_run=True, out=None, err=None)
+def test_join_links_greenlet_started_with_start() -> None:
+    import gevent.monkey
+
+    gevent.monkey.patch_all()
+
+    import gevent
+    from gevent import thread
+
+    from ddtrace.internal.datadog.profiling.stack import _stack
+    from ddtrace.profiling import _gevent
+    from ddtrace.profiling import profiler
+
+    seen_links: list[tuple[int, int]] = []
+
+    def work() -> None:
+        seen_links.append(_stack._greenlet_links())
+
+    p = profiler.Profiler()
+    p.start()
+    try:
+        before = _stack._greenlet_links()
+        g = gevent.Greenlet(work)
+        g.start()
+        g.join()
+        gevent.sleep(0)  # let the hub run the links that untrack the finished greenlet
+        tracked = thread.get_ident(g) in _gevent._tracked_greenlets
+        after = _stack._greenlet_links()
+    finally:
+        p.stop()
+
+    # Each pair is (greenlets linked to a parent, parent greenlets).
+    linked = (before[0] + 1, before[1] + 1)
+    assert seen_links == [linked], f"links seen by the greenlet: {seen_links}, before joining: {before}"
+    assert not tracked, "the finished greenlet is still tracked"
+    assert after == before, f"parent links before joining: {before}, after the greenlet finished: {after}"

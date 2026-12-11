@@ -191,6 +191,20 @@ def link_greenlets(greenlet_id: int, parent_id: int) -> None:
     stack.link_greenlets(greenlet_id, parent_id)
 
 
+def _link_joined_greenlet(gl: _Greenlet, parent_id: int) -> None:
+    """Link a greenlet that is about to be joined to the greenlet that joins it."""
+    greenlet_id: int = thread.get_ident(gl)
+    # A greenlet started with start() is only tracked once it switches, so track it now to keep the
+    # link. A greenlet is true only while it is started and has not finished: one that has finished
+    # stays untracked so that it is not linked.
+    if greenlet_id not in _tracked_greenlets and gl:
+        try:
+            track_gevent_greenlet(gl)
+        except GreenletTrackingError:
+            pass
+    link_greenlets(greenlet_id, parent_id)
+
+
 class Greenlet(_Greenlet):
     @classmethod
     def spawn(cls, *args: t.Any, **kwargs: t.Any) -> _Greenlet:
@@ -210,10 +224,9 @@ class Greenlet(_Greenlet):
             return greenlet
 
     def join(self, *args: t.Any, **kwargs: t.Any) -> None:
-        target_id: int = thread.get_ident(self)
         origin_id: int = thread.get_ident(gevent.getcurrent())
 
-        link_greenlets(target_id, origin_id)
+        _link_joined_greenlet(self, origin_id)
 
         super().join(*args, **kwargs)
 
@@ -241,7 +254,7 @@ def joinall(greenlets: t.Sequence[_Greenlet], *args: t.Any, **kwargs: t.Any) -> 
         current_greenlet = gevent.hub.get_hub()
     current_greenlet_id: int = thread.get_ident(current_greenlet)
     for g in greenlets:
-        link_greenlets(thread.get_ident(g), current_greenlet_id)
+        _link_joined_greenlet(g, current_greenlet_id)
     return _gevent_joinall(greenlets, *args, **kwargs)
 
 
@@ -261,7 +274,7 @@ def wait_wrapper(original: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
                 current_greenlet = gevent.hub.get_hub()
             current_greenlet_id: int = thread.get_ident(current_greenlet)
             for g in greenlets:
-                link_greenlets(thread.get_ident(g), current_greenlet_id)
+                _link_joined_greenlet(g, current_greenlet_id)
 
         return original(*args, **kwargs)
 
