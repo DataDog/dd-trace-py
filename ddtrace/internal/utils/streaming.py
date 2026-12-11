@@ -35,9 +35,17 @@ def _is_recorded_stream_error(exception: Optional[BaseException]) -> bool:
     if isinstance(exception, _RECORDED_STREAM_ERRORS):
         return True
     # A group is a stream error if any member is; a group of only control-flow
-    # exceptions (GeneratorExit, KeyboardInterrupt, SystemExit) is not.
+    # exceptions (GeneratorExit, KeyboardInterrupt, SystemExit) is not. Walk the
+    # tree iteratively: subgroup() recurses and can raise RecursionError on deeply
+    # nested groups, which would skip close_stream and leave the span open.
     if _BaseExceptionGroup is not None and isinstance(exception, _BaseExceptionGroup):
-        return exception.subgroup(_RECORDED_STREAM_ERRORS) is not None
+        pending = list(exception.exceptions)
+        while pending:
+            member = pending.pop()
+            if isinstance(member, _RECORDED_STREAM_ERRORS):
+                return True
+            if isinstance(member, _BaseExceptionGroup):
+                pending.extend(member.exceptions)
     return False
 
 

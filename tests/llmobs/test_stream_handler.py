@@ -454,6 +454,20 @@ async def test_traced_async_stream_records_block_exception_group_from_task_group
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="BaseExceptionGroup requires Python 3.11+")
+def test_traced_stream_finalizes_on_deeply_nested_exception_group():
+    handler = _SyncRecordingHandler()
+    traced = make_traced_stream(_CtxStream(5), handler)
+    group = BaseExceptionGroup("abort", [DDBlockException()])  # noqa: F821
+    for _ in range(sys.getrecursionlimit() + 100):
+        group = BaseExceptionGroup("nested", [group])  # noqa: F821
+    with pytest.raises(BaseExceptionGroup):  # noqa: F821
+        with traced:
+            raise group
+    assert handler.finalize_stream_calls == 1
+    assert handler.handle_exception_calls == [group]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="BaseExceptionGroup requires Python 3.11+")
 def test_traced_stream_ignores_control_flow_only_exception_group():
     handler = _SyncRecordingHandler()
     traced = make_traced_stream(_CtxStream(5), handler)
