@@ -8,6 +8,11 @@
 #include <random>
 #include <unordered_set>
 
+#include "dd_wrapper/include/profiler_state.hpp"
+
+// The parent-chain walk runs under the lock that every greenlet switch takes, whatever the frame limit is.
+constexpr size_t MAX_GREENLET_PARENT_DEPTH = 512;
+
 void
 GreenletInfo::unwind(EchionSampler& echion, PyObject* cur_frame, PyThreadState* tstate, FrameStack& stack)
 {
@@ -120,9 +125,10 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
         off_cpu_leaves.pop_back();
     }
 
-    // Each parent adds at least one frame to the stack, which rendering cuts at max_frames keeping the leaf side, so
-    // deeper parents would not be shown.
-    const size_t max_parent_depth = echion.stack_max_frames();
+    // Each parent adds at least one frame to the stack, and rendering cuts it at the sample's frame limit keeping the
+    // leaf side, so deeper parents would not be shown. For chains cut here, "<N frames omitted>" is a lower bound.
+    const size_t max_parent_depth =
+      std::min<size_t>(Datadog::ProfilerState::get().max_nframes, MAX_GREENLET_PARENT_DEPTH);
     // Reuse visited set for cycle detection across all leaf greenlets to minimize allocations
     std::unordered_set<GreenletInfo::ID> visited;
 
