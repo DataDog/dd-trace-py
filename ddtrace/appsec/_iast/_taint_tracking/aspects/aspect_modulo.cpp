@@ -32,33 +32,33 @@ resolve_class_independent_attr(PyTypeObject* type, PyObject* name)
     return {};
 }
 
-static bool
-uses_builtin_dunder(PyTypeObject* type,
-                    PyTypeObject* builtin_type,
-                    const char* dunder_name,
-                    PyTypeObject* inherited_type = nullptr)
+static py::object
+intern_dunder_name(const char* dunder_name)
 {
     py::object name = py::reinterpret_steal<py::object>(PyUnicode_InternFromString(dunder_name));
     if (!name) {
         PyErr_Clear();
-        return false;
+        return {};
     }
-    PyObject* found = _PyType_Lookup(type, name.ptr());
-    if (found == nullptr) {
-        return false;
-    }
-    if (found == _PyType_Lookup(builtin_type, name.ptr())) {
-        return true;
-    }
-    if (inherited_type == nullptr) {
-        return false;
-    }
-    py::object resolved = resolve_class_independent_attr(type, name.ptr());
+    return name;
+}
+
+static bool
+uses_builtin_dunder(PyTypeObject* type, PyTypeObject* builtin_type, PyObject* name)
+{
+    PyObject* found = _PyType_Lookup(type, name);
+    return found != nullptr && found == _PyType_Lookup(builtin_type, name);
+}
+
+static bool
+inherits_dunder_unchanged(PyTypeObject* type, PyTypeObject* base, PyObject* name)
+{
+    py::object resolved = resolve_class_independent_attr(type, name);
     if (resolved.ptr() == nullptr) {
         return false;
     }
-    py::object inherited_resolved = resolve_class_independent_attr(inherited_type, name.ptr());
-    return inherited_resolved.ptr() != nullptr && resolved.ptr() == inherited_resolved.ptr();
+    py::object base_resolved = resolve_class_independent_attr(base, name);
+    return base_resolved.ptr() != nullptr && resolved.ptr() == base_resolved.ptr();
 }
 
 static bool
@@ -84,21 +84,34 @@ uses_builtin_text_remainder(PyObject* left, PyObject* right, const PyTextType py
     // the method relevant to each operand position is actually overridden.
     PyTypeObject* left_type = Py_TYPE(left);
     const binaryfunc left_slot = left_type->tp_as_number != nullptr ? left_type->tp_as_number->nb_remainder : nullptr;
-    if (left_slot == nullptr ||
-        (left_slot != builtin_slot && !uses_builtin_dunder(left_type, builtin_type, "__mod__"))) {
+    if (left_slot == nullptr) {
         return false;
+    }
+    if (left_slot != builtin_slot) {
+        py::object mod_name = intern_dunder_name("__mod__");
+        if (!mod_name || !uses_builtin_dunder(left_type, builtin_type, mod_name.ptr())) {
+            return false;
+        }
     }
 
     PyTypeObject* right_type = Py_TYPE(right);
     if (right_type != left_type && PyType_IsSubtype(right_type, left_type)) {
         const binaryfunc right_slot =
           right_type->tp_as_number != nullptr ? right_type->tp_as_number->nb_remainder : nullptr;
-        // Mirrors CPython's method_is_overloaded: when both share the same slot, a subtype
-        // inheriting left_type's __rmod__ unchanged is not dispatched reflected-first.
-        PyTypeObject* inherited_type = right_slot == left_slot ? left_type : nullptr;
-        if (right_slot == nullptr || (right_slot != builtin_slot &&
-                                      !uses_builtin_dunder(right_type, builtin_type, "__rmod__", inherited_type))) {
+        if (right_slot == nullptr) {
             return false;
+        }
+        if (right_slot != builtin_slot) {
+            py::object rmod_name = intern_dunder_name("__rmod__");
+            if (!rmod_name) {
+                return false;
+            }
+            // Mirrors CPython's method_is_overloaded: when both share the same slot, a subtype
+            // inheriting left_type's __rmod__ unchanged is not dispatched reflected-first.
+            if (!uses_builtin_dunder(right_type, builtin_type, rmod_name.ptr()) &&
+                (right_slot != left_slot || !inherits_dunder_unchanged(right_type, left_type, rmod_name.ptr()))) {
+                return false;
+            }
         }
     }
 

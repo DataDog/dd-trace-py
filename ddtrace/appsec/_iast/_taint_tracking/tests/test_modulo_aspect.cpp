@@ -244,6 +244,15 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_subclass_custom_remainder)
     py::exec("def _rmod(left): return 'static:' + str(left)\n"
              "class MarkupLike(str):\n"
              "    def __mod__(self, a): return MarkupLike(super().__mod__(a.replace('<', '&lt;')))\n"
+             "class RightMod(str):\n"
+             "    def __rmod__(self, left): return RightMod(f'rmod:{left}:{self}')\n"
+             "class RightModOverride(RightMod):\n"
+             "    def __rmod__(self, left): return RightModOverride(f'override:{left}:{self}')\n"
+             "class FreshRmodMeta(type):\n"
+             "    def __getattribute__(cls, name):\n"
+             "        if name == '__rmod__': return lambda *a: None\n"
+             "        return super().__getattribute__(name)\n"
+             "class MetaChild(RightMod, metaclass=FreshRmodMeta): pass\n"
              "class PlainSub(str): pass\n"
              "class StaticL(str):\n"
              "    __rmod__ = staticmethod(_rmod)\n"
@@ -287,4 +296,31 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_subclass_custom_remainder)
     py::object res4 = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args4, 2));
     ASSERT_TRUE(static_cast<bool>(res4));
     EXPECT_EQ(this->PyObjectStrToString(res4.ptr()), "cm:ClassMethodR:hi %s");
+
+    py::str tainted_tpl("hi %s");
+    auto tpl_range = safe_allocate_taint_range(0, 5, Source("q", "hi %s", OriginType::PARAMETER), {});
+    ASSERT_EQ(set_ranges(tainted_tpl.ptr(), TaintRangeRefs{ tpl_range }, tx_map), SetRangesResult::Stored);
+    py::object right_mod = ns["RightMod"]("y");
+    PyObject* args5[2] = { tainted_tpl.ptr(), right_mod.ptr() };
+    py::object res5 = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args5, 2));
+    ASSERT_TRUE(static_cast<bool>(res5));
+    EXPECT_TRUE(py::isinstance(res5, ns["RightMod"]));
+    EXPECT_EQ(this->PyObjectStrToString(res5.ptr()), "rmod:hi %s:y");
+
+    py::object right_l = ns["RightMod"]("hi %s");
+    py::object right_override = ns["RightModOverride"]("<x>");
+    ASSERT_EQ(set_ranges(right_override.ptr(), TaintRangeRefs{ range }, tx_map), SetRangesResult::Stored);
+    PyObject* args6[2] = { right_l.ptr(), right_override.ptr() };
+    py::object res6 = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args6, 2));
+    ASSERT_TRUE(static_cast<bool>(res6));
+    EXPECT_TRUE(py::isinstance(res6, ns["RightModOverride"]));
+    EXPECT_EQ(this->PyObjectStrToString(res6.ptr()), "override:hi %s:<x>");
+
+    py::object meta_child = ns["MetaChild"]("<x>");
+    ASSERT_EQ(set_ranges(meta_child.ptr(), TaintRangeRefs{ range }, tx_map), SetRangesResult::Stored);
+    PyObject* args7[2] = { right_l.ptr(), meta_child.ptr() };
+    py::object res7 = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args7, 2));
+    ASSERT_TRUE(static_cast<bool>(res7));
+    EXPECT_TRUE(py::isinstance(res7, ns["RightMod"]));
+    EXPECT_EQ(this->PyObjectStrToString(res7.ptr()), "rmod:hi %s:<x>");
 }
