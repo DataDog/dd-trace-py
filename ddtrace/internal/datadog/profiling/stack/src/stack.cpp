@@ -1032,7 +1032,25 @@ stack_pause_sampling(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
     // Returns None  if the sampler is running but timed out waiting for it to
     //               reach a safe pause point; the caller must NOT swap signal
     //               handlers in this case to avoid a race with safe_memcpy.
-    switch (Sampler::get().pause()) {
+    // The wait can last a whole sampling cycle, so release the GIL: pause() touches no Python state.
+    // Once finalization has started, a thread that releases the GIL cannot take it back, so wait
+    // with it held instead: the wait is bounded. Finalization starting during the wait is the same
+    // as for any GIL release on a daemon thread.
+    PauseResult result;
+#if PY_VERSION_HEX >= 0x030d0000
+    const bool finalizing = Py_IsFinalizing();
+#else
+    const bool finalizing = _Py_IsFinalizing();
+#endif
+    if (finalizing) {
+        result = Sampler::get().pause();
+    } else {
+        Py_BEGIN_ALLOW_THREADS;
+        result = Sampler::get().pause();
+        Py_END_ALLOW_THREADS;
+    }
+
+    switch (result) {
         case PauseResult::Paused:
             Py_RETURN_TRUE;
         case PauseResult::NotRunning:

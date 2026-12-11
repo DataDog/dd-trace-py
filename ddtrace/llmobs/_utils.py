@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextvars import ContextVar
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import is_dataclass
+import functools
 import json
 import re
 from types import ModuleType
@@ -112,6 +115,26 @@ def resolve_llmobs_git_metadata() -> tuple[str, str]:
         except Exception:
             log.debug("git fallback: extract_repository_url failed", exc_info=True)
     return repository_url, commit_sha
+
+
+# True while offline experiment evaluators run: they run after the experiment span has closed.
+IN_OFFLINE_EXPERIMENT_EVALUATION: ContextVar[bool] = ContextVar("llmobs_offline_experiment_evaluation", default=False)
+
+_R = TypeVar("_R")
+
+
+def offline_experiment_evaluation(fn: Callable[..., Awaitable[_R]]) -> Callable[..., Awaitable[_R]]:
+    """Mark everything ``fn`` runs, including its tasks and threads, as part of an offline experiment."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> _R:
+        token = IN_OFFLINE_EXPERIMENT_EVALUATION.set(True)
+        try:
+            return await fn(*args, **kwargs)
+        finally:
+            IN_OFFLINE_EXPERIMENT_EVALUATION.reset(token)
+
+    return wrapper
 
 
 def get_asyncio() -> ModuleType:

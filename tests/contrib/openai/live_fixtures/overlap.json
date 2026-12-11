@@ -1,0 +1,19 @@
+{
+  "description": "Synthetic PCM tones: overlapping speech, late transcript, then another turn",
+  "events": [
+    {"audio": "user", "start_ms": 100, "duration_ms": 300, "hz": 220},
+    {"audio": "assistant", "start_ms": 300, "duration_ms": 400, "hz": 440},
+    {"transcript": "assistant", "start_ms": 300, "end_ms": 700, "text": "Hello."},
+    {"advance_ms": 1900},
+    {"audio": "user", "start_ms": 2200, "duration_ms": 300, "hz": 330},
+    {"transcript": "user", "start_ms": 100, "end_ms": 400, "text": "Hi there."},
+    {"audio": "assistant", "start_ms": 2700, "duration_ms": 300, "hz": 550},
+    {"transcript": "user", "start_ms": 2200, "end_ms": 2500, "text": "Again?"},
+    {"transcript": "assistant", "start_ms": 2700, "end_ms": 3000, "text": "Again."},
+    {"advance_ms": 6500}
+  ],
+  "expected": [
+    {"start_ms": 100, "end_ms": 700, "user": [100, 400], "assistant": [300, 700]},
+    {"start_ms": 2200, "end_ms": 3000, "user": [2200, 2500], "assistant": [2700, 3000]}
+  ]
+}
