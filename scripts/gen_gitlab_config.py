@@ -509,7 +509,9 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
 
 
 def _newly_enabled_benchmark_suites(
-    suites: dict, default_branch: t.Optional[str], target_branch: t.Optional[str]
+    suites: dict,
+    default_branch: t.Optional[str],
+    target_branch: t.Optional[str],
 ) -> set[str]:
     from ruamel.yaml import YAML
 
@@ -517,7 +519,9 @@ def _newly_enabled_benchmark_suites(
 
     try:
         base_spec = get_pr_base_file(
-            "benchmarks/suitespec.yml", branch_base=default_branch, target_branch=target_branch
+            "benchmarks/suitespec.yml",
+            branch_base=default_branch,
+            target_branch=target_branch,
         )
         with YAML(typ="safe") as yaml:
             old_suites = yaml.load(base_spec)["suites"] if base_spec is not None else {}
