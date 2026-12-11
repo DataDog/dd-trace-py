@@ -130,7 +130,7 @@ def test_registration_is_idempotent_and_restores_reset_listeners(monkeypatch):
         try:
             product_subscribers.register()
             product_subscribers.register()
-            event = DbQueryEvent(query="SELECT 1", span_name_prefix="sqlite")
+            event = DbQueryEvent(query="SELECT 1", db_system="sqlite")
             core.dispatch_event(event)
             handler.assert_called_once_with(event)
 

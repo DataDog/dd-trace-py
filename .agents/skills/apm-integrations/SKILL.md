@@ -16,7 +16,8 @@ when introducing a pattern or resolving a design question.
   and `ddtrace/_trace/subscribers/`.
 - Existing `context_with_data()` integrations: preserve their event/handler contract when extending
   them. See `ddtrace/_trace/trace_handlers.py`; do not mix lifecycle owners accidentally.
-- Pin remains in existing integrations, but do not introduce it into new integrations.
+- Read config.<integration> directly and store connection metadata on its connection or wrapper.
+  Direct span wrappers use is_tracing_enabled() for global and standalone enablement.
 - LLM/AI lifecycle and extraction: use `llmobs-integrations` when those behaviors change.
 
 Preserve patch idempotency and symmetric unpatching, including deferred ModuleWatchdog hooks.
@@ -48,6 +49,7 @@ may have mypy exemptions, so passing checks alone does not establish that new co
 - [Design decisions](references/design-decisions.md): event ownership and package boundaries.
 - [Contributor guide](../../../docs/contributing-integrations.rst): compatibility and manifest policy.
 
-Use `run-tests`, `lint`, and `releasenote` for validation and PR preparation. Match current signatures
+Use `run-tests`, `lint`, and `releasenote` for validation and PR preparation. Version bumps (adding a
+newer library version to the tested matrix) do not need a release note. Match current signatures
 in source and add the required annotations. For native build failures, consult
 [troubleshooting](../../../docs/troubleshooting.rst) before deleting caches or rebuilding.

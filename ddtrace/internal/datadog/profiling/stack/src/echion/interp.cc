@@ -1,5 +1,7 @@
 #include <echion/interp.h>
 
+#include <limits>
+
 bool
 for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterInfo& interp)>& callback)
 {
@@ -12,16 +14,16 @@ for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterIn
     const size_t MAX_INTERPRETERS = 256;
 
     char* interp_addr = reinterpret_cast<char*>(runtime->interpreters.head);
-    char* prev_interp_addr = nullptr;
+
+    // CPython prepends each new interpreter to the list and assigns its id from an increasing counter, so ids
+    // strictly decrease from head to tail (the main interpreter, id 0). A torn read that links back to any
+    // already-visited interpreter therefore reaches an id that is not below the previous one, which ends the walk.
+    // An interpreter caught mid-insertion is still zero-initialised: with next NULL the walk just ends there, and
+    // with next already set (stores can become visible out of order) it is skipped below.
+    int64_t prev_id = std::numeric_limits<int64_t>::max();
 
     // Safety: prevent infinite loops from cycles or corrupted interpreter linked lists
     for (size_t iteration_count = 0; iteration_count < MAX_INTERPRETERS && interp_addr != NULL; ++iteration_count) {
-
-        // Cycle detection: if we didn't advance from previous iteration, we're stuck
-        if (prev_interp_addr != nullptr && interp_addr == prev_interp_addr) {
-            return false; // Cycle detected or failed to advance
-        }
-        prev_interp_addr = interp_addr;
 
         InterpreterInfo interpreter_info = { 0 };
         interpreter_info.interp = reinterpret_cast<PyInterpreterState*>(interp_addr);
@@ -36,10 +38,24 @@ for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterIn
             return false; // Can't read next, can't advance - stop iteration
 
         if (copy_type(interp_addr + offsetof(PyInterpreterState, id), interpreter_info.id)) {
+            // prev_id remains a valid bound for the following interpreters, whose ids are lower still.
             all_interpreter_data_captured = false;
             interp_addr = reinterpret_cast<char*>(interpreter_info.next);
             continue;
         }
+
+        // Only the main interpreter, always last, really has id 0; any other node with id 0 is still being
+        // initialised. Skip it without changing prev_id so the older interpreters after it are still sampled.
+        if (interpreter_info.id == 0 && interpreter_info.next != nullptr) {
+            all_interpreter_data_captured = false;
+            interp_addr = reinterpret_cast<char*>(interpreter_info.next);
+            continue;
+        }
+
+        if (interpreter_info.id >= prev_id) {
+            return false; // Cycle or corrupted list detected
+        }
+        prev_id = interpreter_info.id;
 
 #if PY_VERSION_HEX >= 0x030b0000
         if (copy_type(interp_addr + offsetof(PyInterpreterState, threads.head), interpreter_info.tstate_head))

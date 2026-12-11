@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    tracing: Importing ddtrace no longer installs a process-wide import hook in
+    applications that do not run under ``ddtrace-run`` or import ``ddtrace.auto``;
+    imports in other processes are no longer intercepted.

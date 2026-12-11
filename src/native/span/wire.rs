@@ -70,6 +70,8 @@ fn get_packb(py: Python<'_>) -> Option<&'static Py<PyAny>> {
     if let Some(f) = PACKB.get() {
         return Some(f);
     }
+    // Removed by the packer split, #22136.
+    // ast-grep-ignore: native-no-python-imports
     let f = py
         .import("ddtrace.internal._encoding")
         .and_then(|m| m.getattr("packb"))

@@ -8,7 +8,6 @@ from psycopg2 import extras
 import pytest
 
 # project
-from ddtrace._trace.pin import Pin
 from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.contrib.internal.aiopg.connection import AIOTracedCursor
 from ddtrace.contrib.internal.aiopg.patch import patch
@@ -44,7 +43,7 @@ class AiopgTestCase(AsyncioTestCase):
 
     async def test_query_is_blocked_before_execution(self):
         cursor = mock.AsyncMock()
-        traced_cursor = AIOTracedCursor(cursor, Pin())
+        traced_cursor = AIOTracedCursor(cursor)
 
         for method in ("execute", "executemany"):
             with mock.patch.object(core, "dispatch_event", side_effect=BlockingException) as dispatch_event:
@@ -52,9 +51,7 @@ class AiopgTestCase(AsyncioTestCase):
                     await getattr(traced_cursor, method)("SELECT 1")
 
             dispatch_event.assert_called_once_with(
-                DbQueryEvent(
-                    query="SELECT 1", span_name_prefix="postgres", get_encoding=traced_cursor._dbapi_query_encoding
-                )
+                DbQueryEvent(query="SELECT 1", db_system="postgresql", get_encoding=traced_cursor._dbapi_query_encoding)
             )
             getattr(cursor, method).assert_not_awaited()
 
@@ -155,7 +152,7 @@ class AiopgTestCase(AsyncioTestCase):
         for encoding, codec in (("UTF8", "utf-8"), ("WIN1252", "cp1252")):
             async with aiopg.connect(**POSTGRES_CONFIG, options=f"-c client_encoding={encoding}") as connection:
                 async with connection.cursor() as cursor:
-                    await shared_tests_async._test_byte_query_event(cursor, codec, "postgres")
+                    await shared_tests_async._test_byte_query_event(cursor, codec, "postgresql")
 
     async def test_patch_unpatch(self):
         # Test patch idempotence

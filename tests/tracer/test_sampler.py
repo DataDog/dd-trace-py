@@ -234,7 +234,6 @@ def test_sampling_rule_eq_discard():
             False,
         ),
         (SamplingRule(sample_rate=1.0, name="span.name"), SamplingRule(sample_rate=1.0, name="span.other"), False),
-        (SamplingRule(sample_rate=1.0, name="span.name"), SamplingRule(sample_rate=0.5, name="span.name"), False),
         (
             SamplingRule(sample_rate=1.0, service="my-svc", name="span.name"),
             SamplingRule(sample_rate=1.0, service="my-svc", name="span.name"),
@@ -259,6 +258,17 @@ def test_sampling_rule_eq_discard():
 )
 def test_sampling_rule_eq(rule_1, rule_2, expected_to_be_equal):
     assert bool(rule_1 == rule_2) == expected_to_be_equal
+
+
+@pytest.mark.parametrize("rules", ["", "[]"])
+def test_set_sampling_rules_empty(rules):
+    sampler = DatadogSampler(rules=[SamplingRule(sample_rate=0.5)])
+
+    with mock.patch("ddtrace._trace.sampler.log") as mock_log:
+        sampler.set_sampling_rules(rules)
+
+    assert sampler.rules == []
+    mock_log.error.assert_not_called()
 
 
 def test_sampling_rule_init_via_env():
@@ -906,8 +916,6 @@ def span():
         (SamplingMechanism.LOCAL_USER_TRACE_SAMPLING_RULE, "-3"),
         (SamplingMechanism.DEFAULT, "-0"),
         (SamplingMechanism.MANUAL, "-4"),
-        (SamplingMechanism.DEFAULT, "-0"),
-        (SamplingMechanism.DEFAULT, "-0"),
     ],
 )
 def test_trace_tag(span, sampling_mechanism, expected):

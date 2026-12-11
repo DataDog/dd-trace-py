@@ -1,3 +1,4 @@
+import contextvars
 import gzip
 import logging
 import os
@@ -161,6 +162,21 @@ def test_data_streams_loop_protection():
     child_hash = processor.set_checkpoint(["direction:out", "topic:topicB", "type:kafka"]).hash
     expected_child_hash = ctx._compute_hash(["direction:out", "topic:topicB", "type:kafka"], parent_hash)
     assert child_hash == expected_child_hash
+
+
+def test_set_checkpoint_leaves_pathways_held_by_copied_contexts_unchanged():
+    p = DataStreamsProcessor("http://localhost:8126")
+    consume = p.set_checkpoint(["direction:in", "topic:topicA", "type:kafka"])
+    consume_hash = consume.hash
+    produce_b = contextvars.copy_context().run(p.set_checkpoint, ["direction:out", "topic:topicB", "type:kafka"])
+    produce_b_hash = produce_b.hash
+    produce_c = contextvars.copy_context().run(p.set_checkpoint, ["direction:out", "topic:topicC", "type:kafka"])
+
+    assert consume.hash == consume_hash
+    assert produce_b.hash == produce_b_hash
+    assert produce_b_hash == consume._compute_hash(["direction:out", "topic:topicB", "type:kafka"], consume_hash)
+    assert produce_c.hash == consume._compute_hash(["direction:out", "topic:topicC", "type:kafka"], consume_hash)
+    assert p._current_context.get() is consume
 
 
 def test_kafka_offset_monitoring():
@@ -450,3 +466,34 @@ def test_dsm_pathway_codec_decode_no_context():
     assert ctx.hash == processor.new_pathway().hash
     assert ctx.pathway_start_sec == mocked_time
     assert ctx.current_edge_start_sec == mocked_time
+
+
+def test_reset_shuts_down_the_replaced_processor():
+    from ddtrace.internal.datastreams import data_streams_processor
+    from tests.utils import override_global_config
+
+    with override_global_config(dict(_data_streams_enabled=True)):
+        replaced = data_streams_processor(reset=True)
+        assert replaced is not None
+        with mock.patch.object(replaced, "shutdown") as shutdown:
+            replacement = data_streams_processor(reset=True)
+        shutdown.assert_called_once_with(timeout=5)
+        assert replacement is not replaced
+        replaced.stop()
+        replacement.shutdown(timeout=5)
+
+
+def test_exit_hook_of_a_shut_down_processor_logs_nothing():
+    from tests.utils import override_global_config
+
+    """A reset shuts down the processor it replaces, whose exit hook still runs at exit."""
+    from ddtrace.internal.datastreams.processor import _atexit
+
+    processor = DataStreamsProcessor("http://localhost:8126")
+    processor.shutdown(timeout=5)
+    with (
+        override_global_config(dict(_data_streams_enabled=True)),
+        mock.patch("ddtrace.internal.datastreams.processor.log") as log,
+    ):
+        _atexit(obj=processor)
+    log.warning.assert_not_called()

@@ -8,7 +8,7 @@ from typing import Optional
 from ddtrace.appsec._asm_request_context import _call_waf
 from ddtrace.appsec._asm_request_context import _call_waf_first
 from ddtrace.appsec._asm_request_context import _on_context_ended
-from ddtrace.appsec._asm_request_context import _set_headers_and_response
+from ddtrace.appsec._asm_request_context import _set_headers_and_response_chunk
 from ddtrace.appsec._asm_request_context import get_blocked
 from ddtrace.appsec._asm_request_context import iast_disabled_taint_sources
 from ddtrace.appsec._utils import Block_config
@@ -131,6 +131,6 @@ def listen() -> None:
 
     core.on("asgi.start_request", _call_waf_first)
     core.on("asgi.start_response", _call_waf)
-    core.on("asgi.finalize_response", _set_headers_and_response)
+    core.on("asgi.finalize_response", _set_headers_and_response_chunk)
 
     core.on("context.ended.asgi.__call__", _on_context_ended)

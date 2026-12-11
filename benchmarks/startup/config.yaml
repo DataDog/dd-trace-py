@@ -23,8 +23,8 @@ import_ddtrace_django:
   <<: *defaults
   import_ddtrace: true
   import_django: true
-# With global tracer creation deferred, import ddtrace installs a ModuleWatchdog import hook;
-# the flask/django variants measure its overhead on the imports that follow.
+# With global tracer creation deferred, import ddtrace creates no tracer and installs no import
+# hook; the flask/django variants guard against import-hook overhead on the imports that follow.
 import_ddtrace_deferred_tracer:
   <<: *defaults
   env: {"_DD_GLOBAL_TRACER_INIT": "false"}

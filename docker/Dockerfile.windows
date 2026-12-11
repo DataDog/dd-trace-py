@@ -44,6 +44,20 @@ RUN Invoke-WebRequest `
         throw "VS Build Tools installer failed with exit code $($p.ExitCode)" `
     }
 
+# Install the libclang C API used by Rust bindgen (the Rust build host is x64).
+ENV LIBCLANG_PATH="C:\Program Files\LLVM\bin"
+RUN Invoke-WebRequest `
+        -Uri 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-win64.msi' `
+        -OutFile C:\llvm-installer.msi; `
+    if ((Get-FileHash C:\llvm-installer.msi -Algorithm SHA256).Hash -ne `
+        'cd0b22824b56c238f1049d87d62e849469b1cc8e8101b594e1d96d66d12ddbac') { `
+        throw 'LLVM installer SHA256 mismatch' `
+    }; `
+    $p = Start-Process msiexec.exe -ArgumentList '/i', 'C:\llvm-installer.msi', '/qn', '/norestart' -Wait -PassThru -NoNewWindow; `
+    if ($p.ExitCode -ne 0) { throw "LLVM installation failed: $($p.ExitCode)" }; `
+    Remove-Item C:\llvm-installer.msi -Force; `
+    if (-not (Test-Path 'C:\Program Files\LLVM\bin\libclang.dll')) { throw 'libclang.dll is missing' }
+
 # Install 32-bit VC++ redistributable (needed for x86 wheel builds)
 RUN Invoke-WebRequest `
         -Uri 'https://aka.ms/vs/17/release/vc_redist.x86.exe' `

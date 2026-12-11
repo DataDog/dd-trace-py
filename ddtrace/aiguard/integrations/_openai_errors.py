@@ -20,6 +20,7 @@ from typing import Any
 import openai
 
 from ddtrace.aiguard._api_client import AIGuardAbortError
+from ddtrace.aiguard._common import _init_sdk_abort_error
 
 
 class OpenAIAIGuardAbortError(openai.UnprocessableEntityError, AIGuardAbortError):  # type: ignore[misc]
@@ -43,31 +44,7 @@ class OpenAIAIGuardAbortError(openai.UnprocessableEntityError, AIGuardAbortError
         sds: Any = None,
         tag_probs: Any = None,
     ) -> None:
-        self.action = action
-        self.reason = reason
-        self.tags = tags
-        self.sds = sds or []
-        self.tag_probs = tag_probs
-
-        message = f"AIGuardAbortError(action='{action}', reason='{reason}', tags='{tags}')"
-        # We can't call the SDK ``UnprocessableEntityError.__init__``
-        # here. Its MRO super() chain ends up at ``AIGuardAbortError.__init__``
-        # (which requires ``(action, reason)``), not ``Exception.__init__``, so
-        # the SDK's ``APIError`` initializer raises ``TypeError: missing
-        # 'reason'``. Initialize the SDK-side attributes directly instead. The
-        # block originates from AI Guard, not an HTTP call, so ``response`` /
-        # ``request`` / ``request_id`` are ``None``; only ``status_code`` and
-        # ``body`` carry semantic meaning.
-        self.message = message
-        self.request = None
-        self.body = {"action": action, "reason": reason, "source": "datadog_ai_guard"}
-        self.code = "ai_guard_block"
-        self.param = None
-        self.type = "ai_guard_abort"
-        self.response = None
-        self.status_code = 422
-        self.request_id = None
-        Exception.__init__(self, message)
+        _init_sdk_abort_error(self, action, reason, tags, sds, tag_probs)
 
 
 # Preserve historical span ``error.type`` values after moving the concrete class

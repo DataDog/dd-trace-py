@@ -15,7 +15,21 @@ try:
 except OSError:
     w = 80
 
-NOCOVER_PRAGMA_RE = re.compile(r"^\s*(?P<command>.*)\s*#.*\s+pragma\s*:\s*no\s?cover.*$")
+NOCOVER_PRAGMA_RE = re.compile(r"\spragma\s*:\s*no\s?cover")
+
+
+def _nocover_command(text: str) -> t.Optional[str]:
+    pragma_start = -1
+    # Matches cannot overlap, so the last one is the last pragma; the command ends at the last "#" before it.
+    for pragma in NOCOVER_PRAGMA_RE.finditer(text):
+        pragma_start = pragma.start()
+    if pragma_start < 0:
+        return None
+    hash_index = text.rfind("#", 0, pragma_start)
+    if hash_index < 0:
+        return None
+    return text[:hash_index]
+
 
 ast_cache: dict[str, t.Any] = {}
 
@@ -66,9 +80,9 @@ def no_cover(path, src_line) -> t.Optional[tuple[int, int]]:
     If the line ends with a :, parse the AST and return the block the line belongs to.
     """
     text = linecache.getline(path, src_line).strip()
-    matches = NOCOVER_PRAGMA_RE.match(text)
-    if matches:
-        if matches["command"].strip().endswith(":"):
+    command = _nocover_command(text)
+    if command is not None:
+        if command.strip().endswith(":"):
             parsed = _get_ast_for_path(path)
             statement = find_statement_for_line(parsed, src_line)
             if statement is not None:

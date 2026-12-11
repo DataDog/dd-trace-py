@@ -6,6 +6,7 @@ import threading
 import typing as t
 import uuid
 
+from ddtrace.internal.logger import logger_name
 from ddtrace.internal.settings import env
 from ddtrace.testing.internal.constants import ITRSkippingLevel
 from ddtrace.testing.internal.http import BackendConnectorSetup
@@ -22,10 +23,10 @@ from ddtrace.testing.internal.test_data import TestSuite
 from ddtrace.testing.internal.test_data import TestTag
 from ddtrace.testing.internal.tracer_api import StopWatch
 from ddtrace.testing.internal.tracer_api import msgpack_packb
-from ddtrace.version import __version__
+from ddtrace.testing.internal.version import __version__
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 Event = dict[str, t.Any]
@@ -541,8 +542,9 @@ class TestCoverageWriter(BaseWriter):
 class PayloadFileCoverageWriter(TestCoverageWriter):
     """TestCoverageWriter variant that writes JSON payload files instead of HTTP.
 
-    Used in payload-files mode (Bazel). Coverage bitmaps (bytes) are
-    base64-encoded so they survive JSON serialization.
+    Used in payload-files mode (Bazel). Coverage bitmaps (bytes or bytearray —
+    CoverageLines.to_bytes() returns its internal bytearray) are base64-encoded
+    so they survive JSON serialization.
     """
 
     __test__ = False
@@ -560,7 +562,7 @@ class PayloadFileCoverageWriter(TestCoverageWriter):
                     {
                         **f,
                         "bitmap": base64.b64encode(f["bitmap"]).decode("ascii")
-                        if isinstance(f.get("bitmap"), bytes)
+                        if isinstance(f.get("bitmap"), (bytes, bytearray))
                         else f.get("bitmap"),
                     }
                     for f in event_copy["files"]

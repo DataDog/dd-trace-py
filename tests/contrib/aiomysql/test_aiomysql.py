@@ -1,3 +1,4 @@
+import asyncio
 import os
 from unittest import mock
 
@@ -72,7 +73,7 @@ async def test_query_is_blocked_before_execution() -> None:
                 await getattr(traced_cursor, method)("SELECT 1")
 
         dispatch_event.assert_called_once_with(
-            DbQueryEvent(query="SELECT 1", span_name_prefix="mysql", get_encoding=traced_cursor._dbapi_query_encoding)
+            DbQueryEvent(query="SELECT 1", db_system="mysql", get_encoding=traced_cursor._dbapi_query_encoding)
         )
         getattr(cursor, method).assert_not_awaited()
 
@@ -423,3 +424,50 @@ class AioMySQLTestCase(AsyncioTestCase):
             wrapped_instance=cursor.__wrapped__,
             peer_service_name="peer_service_name",
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure_type", [None, ValueError, asyncio.CancelledError])
+@pytest.mark.parametrize("metadata_fails", [False, True])
+async def test_result_metadata_and_parent_restored(tracer, test_spans, failure_type, metadata_fails):
+    failure = failure_type("driver failed") if failure_type else None
+    cursor = mock.AsyncMock(rowcount=0, rownumber=0)
+
+    async def execute(query):
+        assert tracer.current_span().name == "mysql.query"
+        # Metadata is populated by the driver even when execution raises.
+        cursor.rowcount = 7
+        cursor.rownumber = 2
+        if metadata_fails:
+            type(cursor).rowcount = mock.PropertyMock(side_effect=RuntimeError("cursor closed"))
+        if failure is not None:
+            raise failure
+        return mock.sentinel.result
+
+    cursor.execute.side_effect = execute
+    traced = AIOTracedCursor(cursor, db_tags={"db.system": "mysql", "db.name": "orders"})
+    execution_context = core.current
+    try:
+        raise LookupError("already handled by the application")
+    except LookupError:
+        with tracer.trace("parent") as parent:
+            if failure is not None:
+                with pytest.raises(failure_type) as caught:
+                    await traced.execute("SELECT 1")
+                assert caught.value is failure
+            else:
+                assert await traced.execute("SELECT 1") is mock.sentinel.result
+            assert tracer.current_span() is parent
+            assert core.current is execution_context
+
+    cursor.execute.assert_awaited_once_with("SELECT 1")
+    parent, span = test_spans.spans
+    assert span.finished
+    assert span.parent_id == parent.span_id
+    assert span.resource == "SELECT 1"
+    assert span.get_tag("db.system") == "mysql"
+    assert span.get_tag("db.name") == "orders"
+    assert span.get_metric("db.row_count") == (None if metadata_fails else 7)
+    assert span.get_metric("db.rownumber") == (None if metadata_fails else 2)
+    assert span.error == int(failure is not None)
+    assert span.get_tag("error.message") == ("driver failed" if failure is not None else None)

@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    App and API Protection: Enforces a default 250 ms cumulative timeout per request across Exploit Prevention checks, skipping further checks in that request once exhausted to reduce the risk of worker timeouts.

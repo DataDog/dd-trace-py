@@ -11,6 +11,8 @@ import tempfile
 import time
 import typing as t
 
+from ddtrace.internal.logger import logger_name
+
 
 try:
     import fcntl
@@ -24,7 +26,19 @@ from ddtrace.testing.internal.telemetry import TelemetryAPI
 from ddtrace.testing.internal.tracer_api import StopWatch
 
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
+
+
+def _contains_in_order(text: str, *parts: str) -> bool:
+    # Each part must start at least one character after the previous one ends, like ".+" between them.
+    position = 0
+    for part in parts:
+        index = text.find(part, position)
+        if index < 0:
+            return False
+        position = index + len(part) + 1
+    return True
+
 
 # Matches git lock-contention and shallow-file race errors that can occur when
 # multiple processes (e.g. pytest-xdist workers) issue git fetch --update-shallow
@@ -32,12 +46,14 @@ log = logging.getLogger(__name__)
 #   fatal: Unable to create '/path/.git/shallow.lock': File exists.
 #   error: cannot lock ref 'refs/remotes/origin/foo': is at <sha> but expected <sha>
 #   fatal: shallow file has changed since we read it
-_LOCK_ERROR_RE = re.compile(
-    r"(?:Unable to create .+\.lock.+File exists)"
-    r"|(?:cannot lock ref .+ but expected)"
-    r"|(?:shallow file has changed since we read it)",
-    re.DOTALL,
-)
+def _is_git_lock_error(stderr: str) -> bool:
+    return (
+        _contains_in_order(stderr, "Unable to create ", ".lock", "File exists")
+        or _contains_in_order(stderr, "cannot lock ref ", " but expected")
+        or "shallow file has changed since we read it" in stderr
+    )
+
+
 _LOCK_MAX_RETRIES = 5
 _LOCK_BASE_DELAY_SECONDS = 0.5
 
@@ -163,7 +179,7 @@ class Git:
         log.debug("Running git command: %r", git_cmd)
 
         # Force C locale so git's error messages are predictable; the lock-contention
-        # regex in _call_git_with_lock_retry matches the English "File exists" string.
+        # check in _call_git_with_lock_retry matches the English "File exists" string.
         git_env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
         if local_only:
             git_env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
@@ -228,7 +244,7 @@ class Git:
         """
         result = self._call_git(args, input_string)
         for attempt in range(_LOCK_MAX_RETRIES):
-            if result.return_code == 0 or not _LOCK_ERROR_RE.search(result.stderr):
+            if result.return_code == 0 or not _is_git_lock_error(result.stderr):
                 break
             delay = _LOCK_BASE_DELAY_SECONDS * (2**attempt) + random.uniform(0, 1)  # nosec: B311
             log.debug(

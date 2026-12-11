@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    appsec: Fixed ``Accept`` header quality-value parsing when selecting HTML vs. JSON blocking responses.

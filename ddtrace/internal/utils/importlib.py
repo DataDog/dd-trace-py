@@ -37,4 +37,5 @@ def func_name(f: Callable[..., Any]) -> str:
 
 def module_name(instance: Any) -> str:
     """Return the instance module name."""
-    return instance.__class__.__module__.split(".")[0]
+    module: str = instance.__class__.__module__
+    return module.split(".")[0]

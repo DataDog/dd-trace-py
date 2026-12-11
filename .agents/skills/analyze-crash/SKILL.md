@@ -60,7 +60,7 @@ extension suffixes vary by platform and Python version.
 
 | Binary or symbol clue | Source starting point |
 |-----------------------|-----------------------|
-| `_threads`; `PeriodicThread_*`, `GILGuard`, `AllowThreads` | `ddtrace/internal/_threads.cpp`; lifecycle callers in `ddtrace/internal/threads.py` |
+| `_threads`; `PeriodicThread_*`, `GILGuard`, `AllowThreads` | `ddtrace/internal/native/_threads.cpp`; lifecycle callers in `ddtrace/internal/threads.py` |
 | `_native` under `ddtrace/internal/native/`; `TraceExporterPy`, crashtracker symbols | Rust in `src/native/`, especially `data_pipeline/mod.rs` and `crashtracker.rs`; dependency symbols may belong to a pinned crate |
 | `_memalloc`; `memalloc_*` | `ddtrace/profiling/collector/_memalloc.cpp`, `_memalloc_tb.cpp`, and adjacent allocator helpers |
 | `_ddup`; `ddup_*` | `ddtrace/internal/datadog/profiling/ddup/` and the C++ interface in `ddtrace/internal/datadog/profiling/dd_wrapper/` |
@@ -85,6 +85,8 @@ identify ddtrace ownership; corroborate them with the mapped binary path.
   lock, or error path needed to explain the failure, rather than a fixed line count.
 - Use `.cursor/rules/native-code.mdc` to select relevant sections of `docs/native-code-review.md`.
   For periodic threads and fork hooks, also read the relevant `ddtrace/internal/README.md` sections.
+  For profiler native components (`_stack`, `_ddup`, `_memalloc`, `libdd_wrapper`), see
+  `ddtrace/internal/datadog/profiling/docs/Architecture.md`.
 - Verify version-dependent behavior against the actual CPython/library source. Historical crash
   patterns are hypotheses, not proof that this crash has the same cause.
 - Inspect history scoped to the crashing revision (`git log <ref> -- <path>`), then separately

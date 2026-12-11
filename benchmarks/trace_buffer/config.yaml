@@ -1,0 +1,12 @@
+finish:
+  nspans: 10
+  nmetastructs: 0
+  lmetastructs: 0
+finish-meta-struct:
+  nspans: 10
+  nmetastructs: 1
+  lmetastructs: 32
+finish-many-meta-structs:
+  nspans: 10
+  nmetastructs: 10
+  lmetastructs: 32

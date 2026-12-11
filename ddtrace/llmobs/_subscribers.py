@@ -4,14 +4,15 @@ from typing import Optional
 
 from ddtrace import config
 from ddtrace.contrib._events.llm import LlmRequestEvent
-from ddtrace.contrib._events.span_lifecycle import SpanLifecycleListener
 from ddtrace.ext import SpanTypes
 from ddtrace.internal import core
 from ddtrace.internal import forksafe
+from ddtrace.internal.core.span_lifecycle import SpanLifecycleListener
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.llmobs._constants import GATEWAY
 from ddtrace.llmobs._constants import LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY
 from ddtrace.llmobs._constants import PROXY_REQUEST
+from ddtrace.llmobs._integration_api import start_span_as_llm
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
 from ddtrace.llmobs._registration import LLM_SUBSCRIBERS
 
@@ -95,7 +96,7 @@ class LLMObsLlmSubscriber(SpanLifecycleListener):
             provider=event.provider,
             instance=event.instance,
         )
-        base_url = integration._get_base_url(instance=event.instance, request_kwargs=event.request_kwargs)  # type: ignore[arg-type]
+        base_url = integration._get_base_url(instance=event.instance, request_kwargs=event.request_kwargs)
         if integration._is_instrumented_proxy_url(base_url):
             span._set_ctx_item(PROXY_REQUEST, True)
         integration._annotate_integration_tag(span)
@@ -112,8 +113,15 @@ class LLMObsLlmSubscriber(SpanLifecycleListener):
         if integration is None:
             return
         event = ctx.event
+        span = span_from_context(ctx)
+        if event.provider_span_pending and not event.submit_to_llmobs:
+            # The request ended before its provider call, so the LLM span expected from another integration
+            # does not exist: submit this span as the LLM span instead.
+            span._set_attribute(LLMOBS_APM_SHADOW_ENABLED_METRIC_KEY, 1 if integration.llmobs_enabled else 0)
+            if integration.llmobs_enabled:
+                start_span_as_llm(span)
         integration.llmobs_set_tags(
-            span_from_context(ctx),
+            span,
             args=list(event.request_args),
             kwargs=event.request_kwargs,
             response=event.response,

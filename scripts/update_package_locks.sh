@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Update the test lock files of the batch PR (branch upgrade-latest-all-versions).
+#
+# usage: scripts/update_package_locks.sh lock|drop
+#
+#   lock  Lock every outdated package, except packages that already have their own open bump PR.
+#   drop  Revert the locks of packages whose CI suites failed on the batch PR (see drop_failed_bumps.py).
+#
+# Environment: GH_TOKEN, GH_REPO, and for "drop" also EVENT_NAME and EVENT_SHA (the triggering workflow event).
+# Writes to $GITHUB_OUTPUT:
+#   run=true   lock files changed, so the registry files need regenerating and the batch PR needs updating
+#   dropped=   (drop only) space-separated integration names removed from the batch PR
+# Writes nothing when there is nothing to do, including while CI is still running.
+set -euo pipefail
+
+BATCH_BRANCH=upgrade-latest-all-versions
+
+lock_outdated_packages() {
+    local outdated names=
+    # A separate assignment, so that a failed discovery (e.g. a PyPI timeout) stops the script under set -e.
+    outdated=$(scripts/freshvenvs.py output)
+    for name in $outdated; do
+        if [[ -z "$(gh pr list --head "upgrade-latest-$name-version" --state open --json number --jq '.[].number')" ]]; then
+            names="$names $name"
+        fi
+    done
+    [[ -n "$names" ]] || return 0
+    # shellcheck disable=SC2086 # names are split on purpose
+    scripts/test-requirements lock --upgrade $names >/dev/null
+    echo "run=true" >> "$GITHUB_OUTPUT"
+}
+
+drop_failed_bumps() {
+    local pr head base
+    pr=$(gh pr view "$BATCH_BRANCH" --json number,state,headRefOid,statusCheckRollup) || return 0
+    [[ "$(jq -r .state <<<"$pr")" == "OPEN" ]] || return 0
+    head=$(jq -r .headRefOid <<<"$pr")
+    # A status event of a superseded push must not drop packages from the newer head.
+    [[ "$EVENT_NAME" != "status" || "$head" == "$EVENT_SHA" ]] || return 0
+
+    # One "STATE<TAB>name" line per GitLab check; drop_failed_bumps.py decides which ones matter.
+    local checks
+    checks=$(jq -r '.statusCheckRollup[]
+        | (.name // .context) as $name
+        | select($name | startswith("dd-gitlab/"))
+        | [(if .context then .state elif .status == "COMPLETED" then .conclusion else "PENDING" end), $name]
+        | @tsv' <<<"$pr")
+    [[ -n "$checks" ]] || return 0
+
+    # Restore only the batch PR's lock files. Skip a lock that main changed since the PR branched, so main keeps
+    # its change; the next nightly batch bumps it again. The registry files are regenerated afterwards.
+    base=$(gh api "repos/$GH_REPO/compare/main...$BATCH_BRANCH" --jq .merge_base_commit.sha)
+    git fetch --depth=1 origin "$head" "$base"
+    gh api --paginate "repos/$GH_REPO/pulls/$(jq .number <<<"$pr")/files" \
+        --jq '.[] | select(.filename | test("^tests/requirements_locks/[^/]+\\.txt$")) | [.status, .filename] | @tsv' |
+        while IFS=$'\t' read -r status path; do
+            [[ "$(git rev-parse -q --verify "$base:$path")" == "$(git rev-parse -q --verify "HEAD:$path")" ]] || continue
+            if [[ "$status" == "removed" ]]; then
+                git rm -q -- "$path"
+            else
+                git restore --source="$head" --staged --worktree -- "$path"
+            fi
+        done
+
+    # Exit status 75 means a suite job is still running: wait for the next status event.
+    local rc=0 dropped
+    dropped=$(scripts/drop_failed_bumps.py --base HEAD <<<"$checks") || rc=$?
+    [[ "$rc" -ne 75 ]] || return 0
+    [[ "$rc" -eq 0 ]] || return "$rc"
+    [[ -n "$dropped" ]] || return 0
+
+    echo "dropped=$(tr '\n' ' ' <<<"$dropped")" >> "$GITHUB_OUTPUT"
+    # With no bumped lock left, skip the registry update: the empty result closes the batch PR.
+    git diff --quiet HEAD -- tests/requirements_locks || echo "run=true" >> "$GITHUB_OUTPUT"
+}
+
+case "${1:-}" in
+    lock) lock_outdated_packages ;;
+    drop) drop_failed_bumps ;;
+    *) echo "usage: $0 lock|drop" >&2; exit 2 ;;
+esac

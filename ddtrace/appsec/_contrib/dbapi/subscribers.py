@@ -9,17 +9,16 @@ from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.core.subscriber import Subscriber
 
 
-_SPAN_NAME_PREFIX_TO_SQL_TOKENIZER: dict[str, DDWafSqlTokenizer] = {
+_DB_SYSTEM_TO_SQL_TOKENIZER: dict[str, DDWafSqlTokenizer] = {
+    "mariadb": DDWafSqlTokenizer.MYSQL,
     "mysql": DDWafSqlTokenizer.MYSQL,
     "oracle": DDWafSqlTokenizer.ORACLE,
-    "postgres": DDWafSqlTokenizer.POSTGRESQL,
-    "pymysql": DDWafSqlTokenizer.MYSQL,
+    "postgresql": DDWafSqlTokenizer.POSTGRESQL,
     "sqlite": DDWafSqlTokenizer.SQLITE,
 }
 
 
 class AppSecDbApiSubscriber(Subscriber):
-    auto_register = False
     event_names = (DbQueryEvent.event_name,)
 
     @classmethod
@@ -44,8 +43,8 @@ class AppSecDbApiSubscriber(Subscriber):
         result = call_waf_callback(
             {
                 EXPLOIT_PREVENTION.ADDRESS.SQLI: query,
-                EXPLOIT_PREVENTION.ADDRESS.SQLI_TYPE: _SPAN_NAME_PREFIX_TO_SQL_TOKENIZER.get(
-                    event.span_name_prefix, DDWafSqlTokenizer.GENERIC
+                EXPLOIT_PREVENTION.ADDRESS.SQLI_TYPE: _DB_SYSTEM_TO_SQL_TOKENIZER.get(
+                    event.db_system, DDWafSqlTokenizer.GENERIC
                 ).value,
             },
             crop_trace="on_event",

@@ -1,12 +1,25 @@
 import logging
 import os
 import re
+from typing import Any
+from typing import Protocol
+from typing import Union
+
+
+# The lookbehind keeps sub() linear on long whitespace runs; the output is unchanged.
+_SKIPPED_SUFFIX = re.compile(r"(?<!\s)\s*\[\d+ skipped\]$")
+
+
+# Structurally typed to avoid importing TelemetryWriter, which would create a
+# circular import (writer imports DDTelemetryErrorHandler from this module).
+class _TelemetryErrorWriter(Protocol):
+    def add_error_log(self, msg: str, exc: Union[BaseException, tuple[Any, ...], None]) -> None: ...
 
 
 class DDTelemetryErrorHandler(logging.Handler):
     CWD = os.getcwd()
 
-    def __init__(self, telemetry_writer):
+    def __init__(self, telemetry_writer: _TelemetryErrorWriter) -> None:
         self.telemetry_writer = telemetry_writer
         super().__init__()
 
@@ -17,5 +30,5 @@ class DDTelemetryErrorHandler(logging.Handler):
         if record.levelno >= logging.ERROR:
             if getattr(record, "send_to_telemetry", None) in (None, True):
                 # we do not want to send the [x skipped] part to telemetry
-                msg = re.sub(r"\s*\[\d+ skipped\]$", "", record.msg)
+                msg = _SKIPPED_SUFFIX.sub("", record.msg)
                 self.telemetry_writer.add_error_log(msg, record.exc_info)

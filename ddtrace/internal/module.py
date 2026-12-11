@@ -1,5 +1,6 @@
 import abc
 from collections import defaultdict
+from contextvars import ContextVar
 from importlib._bootstrap import _init_module_attrs
 from importlib.machinery import ModuleSpec
 from importlib.util import find_spec
@@ -10,7 +11,6 @@ import sys
 from types import CodeType
 from types import ModuleType
 import typing as t
-from weakref import WeakValueDictionary as wvdict
 
 from wrapt import importer as wrapt_importer
 
@@ -34,6 +34,51 @@ ImportExceptionHookCond = t.Union[str, t.Callable[[str], bool]]
 log = get_logger(__name__)
 
 
+class _ActiveExec(t.NamedTuple):
+    loader: t.Any
+    chained_loader: "_ImportHookChainedLoader"
+    module: ModuleType
+
+
+# Context-local state for the module currently being executed by
+# _ImportHookChainedLoader._exec_module. Shared loaders (e.g. zipimporter)
+# serve multiple modules, so the wrapped get_code reads this to find the
+# module and transformers for the import on the current thread/task.
+_active_exec: ContextVar[t.Optional[_ActiveExec]] = ContextVar("_dd_active_exec", default=None)
+
+
+def _wrap_loader_get_code(loader: t.Any) -> t.Any:
+    """Wrap loader.get_code once so active imports run transformers.
+
+    Returns the object owning get_code, or None if the loader has no get_code
+    method. Resolving via __self__ handles proxies such as wrapt's chained
+    loader as well as loaders already wrapped by an earlier import.
+    """
+    original_get_code = getattr(loader, "get_code", None)
+    if original_get_code is None:
+        return None
+
+    owner = getattr(original_get_code, "__self__", loader)
+    if not getattr(original_get_code, "_dd_get_code", False):
+
+        def get_code(loader_self: t.Any, fullname: str) -> t.Optional[CodeType]:
+            code = original_get_code(fullname)
+            active = _active_exec.get()
+            if active is not None and active.loader is loader_self and active.module.__name__ == fullname:
+                # Consume once so get_code() calls from the module body itself
+                # (e.g. inspect, linecache) return untransformed code.
+                _active_exec.set(None)
+                if code is not None:
+                    for callback in active.chained_loader.transformers.values():
+                        code = callback(code, active.module)
+            return code
+
+        setattr(get_code, "_dd_get_code", True)
+        owner.get_code = get_code.__get__(owner, type(owner))
+
+    return owner
+
+
 _run_code = None
 _post_run_module_hooks: list[ModuleHookType] = []
 
@@ -48,9 +93,10 @@ def _wrapped_run_code(*args: t.Any, **kwargs: t.Any) -> dict[str, t.Any]:
     try:
         return _run_code(*args, **kwargs)
     finally:
-        module = sys.modules[mod_name]
-        for hook in _post_run_module_hooks:
-            hook(module)
+        # DEV: runpy only registers the module in sys.modules when alter_sys is true (or for __main__)
+        if (module := sys.modules.get(mod_name)) is not None:
+            for hook in _post_run_module_hooks:
+                hook(module)
 
 
 def _patch_run_code() -> None:
@@ -136,7 +182,7 @@ def find_loader(fullname: str) -> t.Optional["Loader"]:
     return getattr(find_spec(fullname), "loader", None)
 
 
-def is_module_installed(module_name):
+def is_module_installed(module_name: str) -> bool:
     return find_loader(module_name) is not None
 
 
@@ -251,34 +297,18 @@ class _ImportHookChainedLoader:
         return self._find_first_hook(module, "_pre_exec_module_hooks")
 
     def _exec_module(self, module: ModuleType) -> None:
-        # Collect and run only the first hook that matches the module.
-
-        _get_code = getattr(self.loader, "get_code", None)
-        # DEV: avoid re-wrapping the loader's get_code method (eg: in case of repeated importlib.reload() calls)
-        if _get_code is not None and not getattr(_get_code, "_dd_get_code", False):
-
-            def get_code(_loader, fullname):
-                code = _get_code(fullname)
-
-                for callback in self.transformers.values():
-                    code = callback(code, module)
-
-                return code
-
-            setattr(get_code, "_dd_get_code", True)
-
-            self.loader.get_code = get_code.__get__(self.loader, type(self.loader))  # type: ignore[union-attr]
-
+        code_owner = _wrap_loader_get_code(self.loader)
         pre_exec_hook = self._find_first_pre_exec_hook(module)
 
-        if pre_exec_hook:
-            pre_exec_hook(self, module)
-            # The hook (e.g. IAST) executes the module itself, bypassing self.loader.
-            # Run wrapt's post-import hooks it would have run (once: wrapt pops them).
-            if type(self.loader) is getattr(wrapt_importer, "_ImportHookChainedLoader", None):
-                wrapt_importer.notify_module_loaded(module)
-        else:
-            if self.loader is None:
+        token = _active_exec.set(_ActiveExec(code_owner, self, module)) if code_owner is not None else None
+        try:
+            if pre_exec_hook:
+                pre_exec_hook(self, module)
+                # The hook (e.g. IAST) executes the module itself, bypassing self.loader.
+                # Run wrapt's post-import hooks it would have run (once: wrapt pops them).
+                if type(self.loader) is getattr(wrapt_importer, "_ImportHookChainedLoader", None):
+                    wrapt_importer.notify_module_loaded(module)
+            elif self.loader is None:
                 spec = getattr(module, "__spec__", None)
                 if spec is not None and is_namespace_spec(spec):
                     sys.modules[spec.name] = module
@@ -296,7 +326,12 @@ class _ImportHookChainedLoader:
                         e.__traceback__ = tb.tb_next
 
                     raise
+        finally:
+            if token is not None:
+                _active_exec.reset(token)
 
+        # call_back runs after _active_exec is reset so after-import hooks calling
+        # get_code() (e.g. pkg_resources) receive untransformed code.
         try:
             self.call_back(module)
         except Exception:
@@ -531,163 +566,16 @@ class ModuleWatchdog(BaseModuleWatchdog):
         super().__init__()
 
         self._hook_map: defaultdict[str, list[ModuleHookType]] = defaultdict(list)
-        # DEV: It would make more sense to make this a mapping of Path to ModuleType
-        # but the WeakValueDictionary causes an ignored exception on shutdown
-        # because the pathlib module is being garbage collected.
-        self._om: t.Optional[t.MutableMapping[str, ModuleType]] = None
         # _pre_exec_module_hooks is a set of tuples (condition, hook) instead
         # of a list to ensure that no hook is duplicated
         self._pre_exec_module_hooks: set[tuple[PreExecHookCond, PreExecHookType]] = set()
         self._import_exception_hooks: set[tuple[ImportExceptionHookCond, ImportExceptionHookType]] = set()
 
-    @property
-    def _origin_map(self) -> t.MutableMapping[str, ModuleType]:
-        def modules_with_origin(modules: t.Iterable[ModuleType]) -> t.MutableMapping[str, ModuleType]:
-            result: t.MutableMapping[str, ModuleType] = wvdict()
-
-            for m in modules:
-                module_origin = origin(m)
-                if module_origin is None:
-                    continue
-
-                try:
-                    result[str(module_origin)] = m
-                except TypeError:
-                    # This can happen if the module is a special object that
-                    # does not allow for weak references. Quite likely this is
-                    # an object created by a native extension. We make the
-                    # assumption that this module does not contain valuable
-                    # information that can be used at the Python runtime level.
-                    pass
-
-            return result
-
-        if self._om is None:
-            try:
-                self._om = modules_with_origin(sys.modules.values())
-            except RuntimeError:
-                # The state of sys.modules might have been mutated by another
-                # thread. We try to build the full mapping at the next occasion.
-                # For now we take the more expensive route of building a list of
-                # the current values, which might be incomplete.
-                return modules_with_origin(list(sys.modules.values()))
-        return self._om
-
     def after_import(self, module: ModuleType) -> None:
-        module_path = origin(module)
-        path = str(module_path) if module_path is not None else None
-        if path is not None:
-            self._origin_map[path] = module
-
-        # Collect all hooks by module origin and name
-        hooks = []
-        if path is not None and path in self._hook_map:
-            hooks.extend(self._hook_map[path])
-        if module.__name__ in self._hook_map:
-            hooks.extend(self._hook_map[module.__name__])
-
-        if hooks:
+        if hooks := self._hook_map.get(module.__name__):
             log.debug("Calling %d registered hooks on import of module '%s'", len(hooks), module.__name__)
-            for hook in hooks:
+            for hook in list(hooks):
                 hook(module)
-
-    @classmethod
-    def get_by_origin(cls, _origin: Path) -> t.Optional[ModuleType]:
-        """Lookup a module by its origin."""
-        if not cls.is_installed():
-            return None
-
-        instance = t.cast(ModuleWatchdog, cls._instance)
-
-        resolved_path = _resolve(_origin)
-        if resolved_path is not None:
-            path = str(resolved_path)
-            module = instance._origin_map.get(path)
-            if module is not None:
-                return module
-
-            # Check if this is the __main__ module
-            main_module = sys.modules.get("__main__")
-            if main_module is not None and origin(main_module) == resolved_path:
-                # Register for future lookups
-                instance._origin_map[path] = main_module
-
-                return main_module
-
-        return None
-
-    @classmethod
-    def register_origin_hook(cls, origin: Path, hook: ModuleHookType) -> None:
-        """Register a hook to be called when the module with the given origin is
-        imported.
-
-        The hook will be called with the module object as argument.
-        """
-        cls.install()
-
-        # DEV: Under the hypothesis that this is only ever called by the probe
-        # poller thread, there are no further actions to take. Should this ever
-        # change, then thread-safety might become a concern.
-        resolved_path = _resolve(origin)
-        if resolved_path is None:
-            log.warning("Cannot resolve module origin %s", origin)
-            return
-
-        path = str(resolved_path)
-
-        log.debug("Registering hook '%r' on path '%s'", hook, path)
-        instance = t.cast(ModuleWatchdog, cls._instance)
-        instance._hook_map[path].append(hook)
-        try:
-            module = instance.get_by_origin(resolved_path)
-            if module is None:
-                # The path was resolved but we still haven't seen any module
-                # that has it as origin. Nothing more we can do for now.
-                return
-            # Sanity check: the module might have been removed from sys.modules
-            # but not yet garbage collected.
-            try:
-                sys.modules[module.__name__]
-            except KeyError:
-                del instance._origin_map[path]
-                raise
-        except KeyError:
-            # The module is not loaded yet. Nothing more we can do.
-            return
-
-        # The module was already imported so we invoke the hook straight-away
-        log.debug("Calling hook '%r' on already imported module '%s'", hook, module.__name__)
-        hook(module)
-
-    @classmethod
-    def unregister_origin_hook(cls, origin: Path, hook: ModuleHookType) -> None:
-        """Unregister the hook registered with the given module origin and
-        argument.
-        """
-        if not cls.is_installed():
-            return
-
-        resolved_path = _resolve(origin)
-        if resolved_path is None:
-            log.warning("Module origin %s cannot be resolved", origin)
-            return
-
-        path = str(resolved_path)
-
-        instance = t.cast(ModuleWatchdog, cls._instance)
-        if path not in instance._hook_map:
-            log.warning("No hooks registered for origin %s", origin)
-            return
-
-        try:
-            if path in instance._hook_map:
-                hooks = instance._hook_map[path]
-                hooks.remove(hook)
-                if not hooks:
-                    del instance._hook_map[path]
-        except ValueError:
-            log.warning("Hook %r not registered for origin %s", hook, origin)
-            return
 
     @classmethod
     def register_module_hook(cls, module: str, hook: ModuleHookType) -> None:

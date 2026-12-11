@@ -1,6 +1,7 @@
 """Tests for ddtrace.testing.internal.git module."""
 
 import contextlib
+import time
 from typing import Optional
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from ddtrace.testing.internal.git import Git
 from ddtrace.testing.internal.git import GitTag
 from ddtrace.testing.internal.git import GitUserInfo
 from ddtrace.testing.internal.git import _GitSubprocessDetails
+from ddtrace.testing.internal.git import _is_git_lock_error
 from ddtrace.testing.internal.git import get_git_head_tags_from_git_command
 from ddtrace.testing.internal.git import get_git_tags_from_git_command
 from ddtrace.testing.internal.telemetry import GitTelemetry
@@ -1249,3 +1251,28 @@ def test_git_process_interruption_propagates(error: type[BaseException]) -> None
         pytest.raises(error),
     ):
         git.get_commit_sha()
+
+
+class TestIsGitLockError:
+    @pytest.mark.parametrize(
+        "stderr,expected",
+        [
+            ("fatal: Unable to create '/path/.git/shallow.lock': File exists.", True),
+            ("error: cannot lock ref 'refs/remotes/origin/foo': is at abc but expected def", True),
+            ("fatal: shallow file has changed since we read it", True),
+            ("fatal: Unable to create '/path/.git/shallow': File exists.", False),
+            ("error: cannot lock ref 'refs/remotes/origin/foo'", False),
+            ("Unable to create x.lockxFile exists", True),
+            ("cannot lock ref x but expected", True),
+            ("Unable to create .lock File exists", False),
+            ("cannot lock ref  but expected", False),
+            ("", False),
+        ],
+    )
+    def test_is_git_lock_error(self, stderr: str, expected: bool) -> None:
+        assert _is_git_lock_error(stderr) is expected
+
+    def test_is_git_lock_error_takes_linear_time(self) -> None:
+        start = time.perf_counter()
+        _is_git_lock_error("cannot lock ref " * 30_000)
+        assert time.perf_counter() - start < 1

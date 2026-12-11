@@ -6,6 +6,9 @@ import os
 import sys
 from tempfile import NamedTemporaryFile
 from textwrap import dedent
+from typing import Any
+from typing import Callable
+from typing import Optional
 import unittest
 
 import pytest
@@ -174,11 +177,11 @@ class PatchTestCase:
                 # optionally override other test methods...
         """
 
-        __integration_name__ = None
-        __module_name__ = None
-        __patch_func__ = None
-        __unpatch_func__ = None
-        __get_version__ = None
+        __integration_name__: Optional[str] = None
+        __module_name__: Optional[str] = None
+        __patch_func__: Optional[Callable[..., Any]] = None
+        __unpatch_func__: Optional[Callable[..., Any]] = None
+        __get_version__: Optional[Callable[..., Any]] = None
         __get_versions__ = None
         __supported_versions__ = None
 
