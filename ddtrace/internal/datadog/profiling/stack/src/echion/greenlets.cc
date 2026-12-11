@@ -8,9 +8,9 @@
 #include <random>
 #include <unordered_set>
 
-#include "dd_wrapper/include/profiler_state.hpp"
-
-// The parent-chain walk runs under the lock that every greenlet switch takes, whatever the frame limit is.
+// The parent-chain walk runs under the lock that every greenlet switch takes, so it is capped at this many parents.
+// The cap does not depend on the frame limit: a parent's frames are only read after the lock is released, and may
+// yield none.
 constexpr size_t MAX_GREENLET_PARENT_DEPTH = 512;
 
 void
@@ -125,12 +125,6 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
         off_cpu_leaves.pop_back();
     }
 
-    // Each parent adds at least one frame to the stack, and rendering cuts it at the sample's frame limit keeping the
-    // leaf side, so deeper parents would not be shown. The walk goes one parent past the limit because the leaf may
-    // add no frames (if its frame cannot be read): a chain cut here then still exceeds the limit, so the renderer
-    // marks the stack truncated. For such chains, "<N frames omitted>" is a lower bound.
-    const size_t max_parent_depth =
-      std::min<size_t>(Datadog::ProfilerState::get().max_nframes, MAX_GREENLET_PARENT_DEPTH - 1) + 1;
     // Reuse visited set for cycle detection across all leaf greenlets to minimize allocations
     std::unordered_set<GreenletInfo::ID> visited;
 
@@ -142,7 +136,7 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
         visited.clear();
 
         // Safety: prevent infinite loops from cycles or corrupted parent maps
-        for (size_t iteration_count = 0; iteration_count < max_parent_depth; ++iteration_count) {
+        for (size_t iteration_count = 0; iteration_count < MAX_GREENLET_PARENT_DEPTH; ++iteration_count) {
             // Check for cycles
             if (visited.contains(current_id))
                 break;

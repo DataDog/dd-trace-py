@@ -1,4 +1,3 @@
-#include "dd_wrapper/include/profiler_state.hpp"
 #include "echion/echion_sampler.h"
 #include "echion/greenlets.h"
 #include "echion/task_name.h"
@@ -66,23 +65,6 @@ track_leaves_with_shared_chain(EchionSampler& echion, size_t n_leaves, size_t de
         link(echion, 1, id);
     }
 }
-
-// Sets the sample's frame limit for the lifetime of the guard.
-class ScopedSampleFrameLimit
-{
-  public:
-    explicit ScopedSampleFrameLimit(unsigned int max_nframes)
-      : saved_(Datadog::ProfilerState::get().max_nframes)
-    {
-        Datadog::ProfilerState::get().max_nframes = max_nframes;
-    }
-    ~ScopedSampleFrameLimit() { Datadog::ProfilerState::get().max_nframes = saved_; }
-    ScopedSampleFrameLimit(const ScopedSampleFrameLimit&) = delete;
-    ScopedSampleFrameLimit& operator=(const ScopedSampleFrameLimit&) = delete;
-
-  private:
-    unsigned int saved_;
-};
 
 } // namespace
 
@@ -177,33 +159,9 @@ TEST(GreenletSnapshot, UncappedSnapshotKeepsEveryLeafAndStopsChainsAtUnwindableP
     EXPECT_TRUE(other_thread_snapshots.selected.empty()) << "thread without greenlets";
 }
 
-TEST(GreenletSnapshot, ParentChainStopsAtSampleFrameLimit)
-{
-    // Rendering cuts the stack at the sample's frame limit, not at the per-stack unwind limit. Each parent adds at
-    // least one frame, so one parent past the limit makes the stack exceed it, and be marked truncated, even when the
-    // leaf adds no frames.
-    constexpr size_t max_nframes = 4;
-    const ScopedSampleFrameLimit frame_limit(max_nframes);
-    EchionSampler echion;
-    echion.set_max_frames(1);
-    track_leaves_with_shared_chain(echion, 1, max_nframes + 3);
-
-    auto snapshots = snapshot_greenlets(echion, NATIVE_ID);
-
-    ASSERT_EQ(snapshots.selected.size(), 1);
-    const auto& chain = snapshots.selected[0].parent_chain;
-    ASSERT_EQ(chain.size(), max_nframes + 1);
-    for (size_t i = 0; i < chain.size(); i++) {
-        EXPECT_EQ(name_of(chain[i].first), literal_name(i + 1));
-    }
-    EXPECT_EQ(snapshots.copied_names, max_nframes + 2);
-}
-
 TEST(GreenletSnapshot, ParentChainStopsAt512)
 {
-    const ScopedSampleFrameLimit frame_limit(1000);
     EchionSampler echion;
-    echion.set_max_frames(1000);
     track_leaves_with_shared_chain(echion, 1, 600);
 
     auto snapshots = snapshot_greenlets(echion, NATIVE_ID);

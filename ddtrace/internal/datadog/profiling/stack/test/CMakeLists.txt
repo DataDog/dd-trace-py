@@ -115,7 +115,6 @@ target_link_libraries(test_sampling_cycle_state PRIVATE dd_wrapper)
 configure_stack_internal_test(test_sampling_cycle_state)
 
 dd_wrapper_add_test(test_greenlet_snapshot test_greenlet_snapshot.cpp)
-target_link_libraries(test_greenlet_snapshot PRIVATE dd_wrapper)
 configure_stack_internal_test(test_greenlet_snapshot)
 
 dd_wrapper_add_test(test_asyncio_debug test_asyncio_debug.cpp)
