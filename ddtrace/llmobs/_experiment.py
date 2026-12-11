@@ -2426,8 +2426,9 @@ class Experiment:
     ) -> tuple[JSONType, dict[str, JSONType]]:
         extra_return_values: dict[str, JSONType] = {}
         if isinstance(eval_result, EvaluatorResult):
-            if eval_result.higher_is_better is not None:
-                extra_return_values["higher_is_better"] = eval_result.higher_is_better
+            higher_is_better = getattr(eval_result, "higher_is_better", None)
+            if higher_is_better is not None:
+                extra_return_values["higher_is_better"] = higher_is_better
             if eval_result.reasoning:
                 extra_return_values["reasoning"] = eval_result.reasoning
             if eval_result.assessment:
