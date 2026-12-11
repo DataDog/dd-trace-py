@@ -852,6 +852,7 @@ def dbm_hooks(monkeypatch):
     old_legacy = dbm._legacy_listening
     with monkeypatch.context() as state:
         state.setattr(dbm, "_active_integrations", set())
+        state.setattr(dbm, "_propagators", {})
         state.setattr(dbm.dbm_config, "propagation_mode", "full")
         dbm.unlisten()
         yield dbm
@@ -980,8 +981,28 @@ def test_configure_event_carries_only_name_and_adapter(dbm_hooks):
         core.reset_listeners(DatabaseIntegrationConfigEvent.event_name, seen.append)
     (event,) = seen
     assert (event.integration_name, event.adapter) == ("pymysql", cfg._query_adapter)
-    assert dbm_hooks._propagator_for(cfg._query_adapter) is dbm_hooks._propagators[cfg._query_adapter]
+    # The event alone, with no query yet, builds DBM's propagator; the config carries no consumer state.
+    assert cfg._query_adapter in dbm_hooks._propagators
     assert "_dbm_propagator" not in cfg
+
+
+def test_configure_event_ignored_for_inactive_integration(dbm_hooks):
+    dbm_hooks.mysql_hooks.listen()
+    cfg = IntegrationConfig(Config(), "pymysql", _query_adapter=DatabaseQueryAdapter(0, "query"))
+    configure_database(cfg)
+    assert dbm_hooks._propagators == {}
+
+
+def test_legacy_cursor_propagator_never_exposes_adapter(dbm_hooks, tracer, test_spans):
+    cursor, raw = configured_cursor("pymysql")
+    dbm_hooks.pymysql_hooks.listen()
+    cursor.execute("SELECT 1")
+    assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
+    # Adapter-built propagators belong to DBM; the legacy attribute reports only explicit propagators.
+    assert cursor._self_dbm_propagator is None
+    explicit = _DBM_Propagator(0, "query")
+    cursor._self_config._dbm_propagator = explicit
+    assert cursor._self_dbm_propagator is explicit
 
 
 def test_explicit_none_config_propagator_disables_adapter(dbm_hooks, tracer, test_spans):

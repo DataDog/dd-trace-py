@@ -95,19 +95,28 @@ class TracedCursor(wrapt.ObjectProxy):
 
     @property
     def _self_dbm_propagator(self) -> Any:
-        # Only gates the query prepare event; the subscriber owns the propagator. An explicit _dbm_propagator on the
-        # config (legacy, None disables) wins over the declared query adapter.
+        # Legacy interface: a cursor override, else an explicit propagator on the config, else None. Propagators
+        # built from a query adapter belong to their subscriber and are not exposed here.
         if self._self_dbm_propagator_override is not _UNSET:
             return self._self_dbm_propagator_override
-        cfg = self._self_config
-        # dict access, not getattr: a missing key makes AttrDict.__getattr__ raise, which costs ~0.9 µs per query.
-        if "_dbm_propagator" in cfg:
-            return cfg["_dbm_propagator"]
-        return cfg.get("_query_adapter")
+        # dict.get, not getattr: a missing key makes AttrDict.__getattr__ raise, which costs ~0.9 µs per query.
+        return self._self_config.get("_dbm_propagator")
 
     @_self_dbm_propagator.setter
     def _self_dbm_propagator(self, value: Any) -> None:
         self._self_dbm_propagator_override = value
+
+    def _self_prepares_queries(self) -> bool:
+        """Return whether execute calls publish the query prepare event.
+
+        A cursor override or an explicit config propagator (None disables) wins over the declared query adapter.
+        """
+        if self._self_dbm_propagator_override is not _UNSET:
+            return bool(self._self_dbm_propagator_override)
+        cfg = self._self_config
+        if "_dbm_propagator" in cfg:
+            return bool(cfg["_dbm_propagator"])
+        return cfg.get("_query_adapter") is not None
 
     def __iter__(self):
         return self.__wrapped__.__iter__()
@@ -199,7 +208,7 @@ class TracedCursor(wrapt.ObjectProxy):
             self._self_datadog_name,
             query,
             {"sql.executemany": "true"},
-            self._self_dbm_propagator,
+            self._self_prepares_queries(),
             query,
             *args,
             **kwargs,
@@ -225,7 +234,7 @@ class TracedCursor(wrapt.ObjectProxy):
             self._self_datadog_name,
             query,
             {},
-            self._self_dbm_propagator,
+            self._self_prepares_queries(),
             query,
             *args,
             **kwargs,
