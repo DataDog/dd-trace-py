@@ -1,5 +1,7 @@
 from contextlib import contextmanager
-from importlib.metadata import version
+from contextlib import nullcontext
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
 import os
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -12,27 +14,37 @@ from ddtrace.internal.opentelemetry.logs import MINIMUM_SUPPORTED_VERSION
 
 
 try:
-    from opentelemetry.exporter.otlp.version import __version__ as exporter_version
-
+    exporter_version = package_version("opentelemetry-exporter-otlp-proto-common")
     EXPORTER_VERSION = tuple(int(x) for x in exporter_version.split(".")[:3])
-except ImportError:
-    EXPORTER_VERSION = (0, 0, 0)
+except PackageNotFoundError:
+    try:
+        from opentelemetry.exporter.otlp.proto.http.version import __version__ as exporter_version
+    except ImportError:
+        EXPORTER_VERSION = (0, 0, 0)
+    else:
+        EXPORTER_VERSION = tuple(int(x) for x in exporter_version.split(".")[:3])
 
 
 @contextmanager
 def mock_otlp_http_request():
     response = Mock(status=200, status_code=200, data=b"", content=b"", headers={}, reason="OK")
     mock_request = Mock(return_value=response)
+    vendored_transport = (
+        patch("ddtrace.vendor.otel_exporters.http._common.HTTPTransport.post", new=mock_request)
+        if EXPORTER_VERSION >= (1, 41, 1)
+        else nullcontext()
+    )
     with (
         patch("requests.sessions.Session.request", new=mock_request),
+        vendored_transport,
         patch("urllib3.poolmanager.PoolManager.request", new=mock_request),
     ):
         yield mock_request
 
 
 def get_otlp_http_request(call):
-    method = call.kwargs.get("method", call.args[0] if call.args else None)
-    url = call.kwargs.get("url", call.args[1] if len(call.args) > 1 else None)
+    method = call.kwargs.get("method", call.args[0] if len(call.args) > 1 else "POST")
+    url = call.kwargs.get("url", call.args[-1] if call.args else None)
     return method, url, call.kwargs.get("body", call.kwargs.get("data"))
 
 
@@ -129,21 +141,9 @@ def test_otel_exporter_not_installed(ddtrace_run_python_code_in_subprocess):
     stdout, stderr, status, _ = ddtrace_run_python_code_in_subprocess(code="import opentelemetry", env=env)
     assert status == 0, (stdout, stderr)
 
-    assert (
-        "Install opentelemetry-exporter-otlp, which includes both gRPC and HTTP exporters, before enabling "
-        "OTLP logs export."
-    ) in stderr.decode(), f"Expected error message not found in stderr: {stderr.decode()}"
-
-
-@pytest.mark.skipif(EXPORTER_VERSION != (0, 0, 0), reason="Test requires OpenTelemetry exporters to be absent")
-def test_otel_exporter_import_warning(caplog):
-    from ddtrace.internal.opentelemetry.logs import _import_exporter
-
-    assert _import_exporter("grpc") is None
-    assert (
-        "Install opentelemetry-exporter-otlp, which includes both gRPC and HTTP exporters, before enabling "
-        "OTLP logs export."
-    ) in caplog.text
+    assert ("Install ddtrace[opentelemetry] before enabling OpenTelemetry Logs support.") in stderr.decode(), (
+        f"Expected error message not found in stderr: {stderr.decode()}"
+    )
 
 
 @pytest.mark.skipif(
@@ -606,6 +606,7 @@ def test_otel_logs_exporter_excludes_self_telemetry():
         # exporter's export-failure warning/error logs -- both must be excluded.
         getLogger("ddtrace.internal.opentelemetry.logs").warning("ddtrace_self_telemetry_log_record")
         getLogger("opentelemetry.exporter.otlp").warning("opentelemetry_self_telemetry_log_record")
+        getLogger("hpack.hpack").warning("http2_transport_log_record")
         # A normal application log record must still be captured and exported.
         getLogger("my_application_logger").warning("application_log_record")
         get_logger_provider().force_flush()
@@ -628,6 +629,9 @@ def test_otel_logs_exporter_excludes_self_telemetry():
     )
     assert not any("opentelemetry_self_telemetry_log_record" in message for message in exported_messages), (
         f"OpenTelemetry self-telemetry log record must not be exported but was found in: {exported_messages}"
+    )
+    assert not any("http2_transport_log_record" in message for message in exported_messages), (
+        f"HTTP/2 transport log record must not be exported but was found in: {exported_messages}"
     )
 
 
@@ -693,4 +697,8 @@ def test_otel_logs_does_not_generate_client_http_spans():
 
 @pytest.mark.skipif(EXPORTER_VERSION == (0, 0, 0), reason="Requires OTLP exporters")
 def test_otel_exporter_sdk_api_versions_match():
-    assert version("opentelemetry-exporter-otlp") == version("opentelemetry-sdk") == version("opentelemetry-api")
+    assert (
+        package_version("opentelemetry-exporter-otlp-proto-common")
+        == package_version("opentelemetry-sdk")
+        == package_version("opentelemetry-api")
+    )

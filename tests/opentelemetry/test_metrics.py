@@ -31,61 +31,26 @@ def skipif(
 
 @skipif(exporter_installed=True, unsupported_otel_version=True)
 def test_otel_metrics_exporter_not_installed_by_default(caplog):
-    """
-    Test that the OpenTelemetry metrics exporter can be set up correctly.
-    """
     from ddtrace.internal.opentelemetry.metrics import set_otel_meter_provider
 
-    # This should not raise an ImportError
     set_otel_meter_provider()
 
-    assert (
-        "Install opentelemetry-exporter-otlp, which includes both gRPC and HTTP exporters, before enabling "
-        "OTLP metrics export."
-    ) in caplog.text
+    assert ("Install ddtrace[opentelemetry] before enabling OpenTelemetry Metrics support.") in caplog.text
 
     # The OpenTelemetry exporter dependencies are not installed.
     with pytest.raises(ImportError):
         from opentelemetry.sdk.resources import Resource  # noqa: F401
 
 
-@skipif(exporter_installed=True)
-def test_otel_metrics_exporter_import_warning(caplog):
-    from ddtrace.internal.opentelemetry.metrics import _import_exporter
-
-    assert _import_exporter("grpc") is None
-    assert (
-        "Install opentelemetry-exporter-otlp, which includes both gRPC and HTTP exporters, before enabling "
-        "OTLP metrics export."
-    ) in caplog.text
-
-
 @skipif(exporter_not_installed=True, unsupported_otel_version=True)
 @pytest.mark.subprocess()
 def test_otel_metrics_exporter_installed():
-    """
-    Test that the OpenTelemetry metrics exporter can be set up correctly.
-    """
-    from ddtrace.internal.opentelemetry.metrics import set_otel_meter_provider
+    from ddtrace.internal.opentelemetry.exporters import get_metrics_exporter
 
-    # This should not raise an ImportError
-    set_otel_meter_provider()
-
-    # Check if the GRPC/protobuf exporter is available
-    try:
-        from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
-
-        assert OTLPMetricExporter() is not None
-    except ImportError:
-        pytest.fail("OTLPMetricExporter for gRPC protobuf should be available")
-
-    # Check if HTTP/protobuf exporter is available
-    try:
-        from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-
-        assert OTLPMetricExporter() is not None
-    except ImportError:
-        pytest.fail("OTLPMetricExporter for HTTP/protobuf should be available")
+    grpc_exporter = get_metrics_exporter("grpc")()
+    http_exporter = get_metrics_exporter("http/protobuf")()
+    grpc_exporter.shutdown()
+    http_exporter.shutdown()
 
 
 @skipif(exporter_not_installed=True, unsupported_otel_version=True)
@@ -189,7 +154,9 @@ def test_otel_metrics_export_does_not_generate_client_spans():
         capture_otlp_traces("http/protobuf", port=14318) as trace_requests,
     ):
         get_meter("test.metrics").create_counter("test.metric").add(1)
-        assert get_meter_provider().force_flush()
+        meter_provider = get_meter_provider()
+        assert meter_provider.force_flush()
+        meter_provider.shutdown()
         tracer.flush()
 
     assert "test.metric" in metric_names(metric_requests)

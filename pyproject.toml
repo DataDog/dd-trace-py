@@ -55,7 +55,10 @@ dependencies = [
 
 [project.optional-dependencies]
 opentelemetry = [
-    "opentelemetry-exporter-otlp>=1,<2",
+    "grpclib>=0.4.8,<0.5",
+    "googleapis-common-protos~=1.52",
+    "opentelemetry-exporter-otlp-proto-common~=1.41.1",
+    "opentelemetry-sdk~=1.41.1",
 ]
 openfeature = [
     "openfeature-sdk>=0.8,<1",
@@ -354,3 +357,6 @@ lines-after-imports = 2
 force-sort-within-sections = true
 known-first-party = [ "ddtrace" ]
 relative-imports-order = "furthest-to-closest"
+
+[tool.uv]
+conflicts = [[{ extra = "opentelemetry" }, { group = "lint" }]]
