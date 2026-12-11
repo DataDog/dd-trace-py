@@ -16,9 +16,28 @@ def test_post_preload_is_noop():
     assert post_preload() is None
 
 
-def test_restart_is_noop():
-    assert restart() is None
-    assert restart(join=True) is None
+def test_restart_resets_the_debugger_after_fork():
+    import ddtrace.debugging._debugger as debugger
+
+    with (
+        patch.object(di_product, "enabled", return_value=True),
+        patch.object(debugger.Debugger, "after_fork") as after_fork,
+    ):
+        restart()
+        restart(join=True)
+
+    assert after_fork.call_count == 2
+
+
+@pytest.mark.subprocess(env={"DD_DYNAMIC_INSTRUMENTATION_ENABLED": "false"})
+def test_restart_when_disabled_does_not_import_the_debugger():
+    import sys
+
+    from ddtrace.debugging._products.dynamic_instrumentation import restart
+
+    assert "ddtrace.debugging._debugger" not in sys.modules
+    restart()
+    assert "ddtrace.debugging._debugger" not in sys.modules
 
 
 def test_before_fork_imports_remoteconfig():

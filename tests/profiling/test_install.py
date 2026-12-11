@@ -13,7 +13,7 @@ import pytest
 from ddtrace.internal.datadog.profiling import stack as _stack_ext
 
 
-# Python 3.11.9 to 3.12.4 are not compatible with gevent, see tests/profiling/collector/test_stack.py
+# Python 3.11.9 to 3.12.4 are not compatible with gevent, see tests/profiling/collector/stack/test_stack.py
 GEVENT_COMPATIBLE_WITH_PYTHON_VERSION = os.getenv("DD_PROFILE_TEST_GEVENT", False) and (
     sys.version_info < (3, 11, 9) or sys.version_info >= (3, 12, 5)
 )
@@ -686,7 +686,7 @@ def test_install_enabled_runtime_start_samples_pre_started_greenlet() -> None:
 
     from ddtrace.profiling import Profiler
     from tests.profiling.collector import pprof_utils
-    from tests.profiling.collector.test_stack import _main_thread_has_native_id
+    from tests.profiling.collector.stack.test_stack import _main_thread_has_native_id
 
     p = Profiler()
     p.start()

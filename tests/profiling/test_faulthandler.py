@@ -267,6 +267,52 @@ def test_stop_while_paused() -> None:
 @pytest.mark.subprocess(
     env={"_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0", "_DD_PROFILING_STACK_FAST_COPY": "1"}, err=None
 )
+def test_pause_sampling_releases_gil_and_returns_when_sampler_stops() -> None:
+    """pause_sampling lets other threads run while it waits, and returns once the sampler exits."""
+    import threading
+    import time
+    from typing import Optional
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.datadog.profiling import stack
+
+    assert stack.is_available
+    ddup.config(env="test", service="test", version="0.0.0")
+    ddup.start()
+
+    stack.set_adaptive_sampling(False)
+    # The sampler only checks for a pause request between samples, so with a 1 s interval
+    # the pause is still waiting when stop() is called.
+    stack.start(min_interval=1.0)
+    time.sleep(0.1)
+
+    results: list[tuple[Optional[bool], float, float]] = []
+
+    def _pause() -> None:
+        started = time.monotonic()
+        pause_result = stack.pause_sampling()
+        results.append((pause_result, started, time.monotonic()))
+
+    pauser = threading.Thread(target=_pause)
+    pauser.start()
+    time.sleep(0.2)
+    stop_called_at = time.monotonic()
+    stack.stop()
+    pauser.join(timeout=10)
+
+    assert results
+    pause_result, started, returned_at = results[0]
+    if pause_result is True:
+        stack.resume_sampling()
+    assert stop_called_at < returned_at, "pause_sampling held the GIL while waiting for the sampler"
+    # After its 3 s timeout pause_sampling still returns True, because the sampler has exited by then.
+    assert returned_at - started < 2.5, "pause_sampling waited for its timeout instead of the sampler exit"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Signal handling not supported on Windows")
+@pytest.mark.subprocess(
+    env={"_DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED": "0", "_DD_PROFILING_STACK_FAST_COPY": "1"}, err=None
+)
 def test_faulthandler_enable_during_sampling() -> None:
     """Calling faulthandler.enable while sampling is active must pause/swap/resume safely."""
     import faulthandler

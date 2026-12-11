@@ -8,6 +8,7 @@
 #include "uploader_builder.hpp"
 
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 
@@ -45,7 +46,7 @@ ddup_cleanup()
     Datadog::ProfilerState::get().cleanup();
 }
 
-bool
+std::string
 ddup_upload() // cppcheck-suppress unusedFunction
 {
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
@@ -54,7 +55,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
             already_warned = true;
             std::cerr << "ddup_upload() called before ddup_start()" << std::endl;
         }
-        return false;
+        return {};
     }
 
     // Acquire the upload lock before building the uploader.
@@ -72,12 +73,19 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // be modified. It gets cleared and released as soon as serialization is complete (or has failed).
     auto uploader_or_err = Datadog::UploaderBuilder::build();
 
+    // last_upload_stats_json was captured at the swap boundary inside build(),
+    // so it survives serialization failures and is available even when build
+    // returns an error after the swap. std::string move is noexcept.
+    auto& state = Datadog::ProfilerState::get();
+    std::string stats_json = std::move(state.last_upload_stats_json);
+    state.last_upload_stats_json.clear();
+
     if (std::holds_alternative<std::string>(uploader_or_err)) {
         if (!already_warned) {
             already_warned = true;
             std::cerr << "Failed to create uploader: " << std::get<std::string>(uploader_or_err) << std::endl;
         }
-        return false;
+        return stats_json;
     }
 
     // Get the reference to the uploader
@@ -86,9 +94,9 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // Upload while holding the lock (encoding has already been done in UploaderBuilder::build)
     // This also cancels inflight uploads. There are better ways to do this, but this is what
     // we have for now.
-    bool result = uploader.upload_unlocked();
+    uploader.upload_unlocked();
 
-    return result;
+    return stats_json;
 }
 
 bool
