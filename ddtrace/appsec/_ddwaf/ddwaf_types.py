@@ -469,17 +469,6 @@ def ddwaf_object_free(obj: ddwaf_object) -> None:
 # Functions Prototypes (creating python counterpart function from C function)
 #
 
-ddwaf_init: Callable[[ddwaf_object, ddwaf_object], ddwaf_handle] = ctypes.CFUNCTYPE(
-    ddwaf_handle, ddwaf_object_p, ddwaf_object_p
-)(
-    ("ddwaf_init", ddwaf),
-    (
-        (1, "ruleset_map"),
-        (1, "diagnostics", None),
-    ),
-)
-
-
 ddwaf_destroy: Callable[[ddwaf_handle], None] = ctypes.CFUNCTYPE(None, ddwaf_handle)(
     ("ddwaf_destroy", ddwaf),
     ((1, "handle"),),
