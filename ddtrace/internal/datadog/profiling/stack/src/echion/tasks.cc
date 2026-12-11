@@ -252,6 +252,7 @@ TaskInfo::unwind(EchionSampler& echion, FrameStack& stack, bool using_uvloop, si
 
     // Total number of frames added to the Stack
     size_t count = 0;
+    const size_t initial_stack_size = stack.size();
 
     // Unwind the coro frames
     while (!coro_frames.empty() && count < max_depth) {
@@ -270,10 +271,13 @@ TaskInfo::unwind(EchionSampler& echion, FrameStack& stack, bool using_uvloop, si
         assert(frame_unwind_result.frames_added <= 1 &&
                "expected exactly 1 frame to be unwound (or 0 in case of an error)");
 
-        // If we failed to unwind the Frame, stop unwinding the coroutine chain; otherwise we could
-        // end up with Stacks with missing Frames between two coroutines Frames.
+        // The coroutine chain was read before its frames, so a frame that can't be read means the chain changed in
+        // between, for example because the Task resumed and its inner coroutines completed. The frames read so far
+        // no longer belong to a consistent stack, so leave out all of this Task's coroutine frames rather than
+        // report a partial chain.
         if (frame_unwind_result.frames_added == 0) {
-            break;
+            stack.erase(stack.begin() + static_cast<std::ptrdiff_t>(initial_stack_size), stack.end());
+            return 0;
         }
 
         // Skip the uvloop wrapper frame if present (only at the outermost level of the top-level Task)

@@ -173,12 +173,14 @@ class Profiler:
 
             atexit.unregister(self.stop)
             try:
+                self._profiler._in_signal_handler = True
                 self._profiler.stop(flush=True)
             except service.ServiceStatusError:
                 pass
             except Exception:
                 LOG.debug("[profiling] Exception while stopping profiler on exit signal", exc_info=True)
             finally:
+                self._profiler._in_signal_handler = False
                 if Profiler._active_instance is self:
                     Profiler._active_instance = None
                 telemetry_writer.product_activated(TELEMETRY_APM_PRODUCT.PROFILER, False)
@@ -273,6 +275,7 @@ class _ProfilerInstance(service.Service):
         self._collectors_on_import: Optional[list[tuple[str, Callable[[Any], None]]]] = None
         self._collectors_on_import_armed: list[tuple[str, Callable[[Any], None]]] = []
         self._scheduler: Optional[Union[scheduler.Scheduler, scheduler.ServerlessScheduler]] = None
+        self._in_signal_handler: bool = False
         self._lambda_function_name: Optional[str] = _env.get("AWS_LAMBDA_FUNCTION_NAME")
 
         self.process_tags: Optional[str] = process_tags.process_tags or None
@@ -598,6 +601,16 @@ class _ProfilerInstance(service.Service):
     def _start_service(self) -> None:
         """Start the profiler."""
 
+        # Discard any pending telemetry counters left by a previous profiler
+        # instance that stopped without flushing (e.g. signal-driven shutdown,
+        # flush=False, or collectors that recorded events after the discard).
+        try:
+            from ddtrace.profiling.telemetry import discard_pending_telemetry
+
+            discard_pending_telemetry()
+        except Exception:
+            LOG.debug("[profiling] Failed to discard pending telemetry on start", exc_info=True)
+
         self._arm_native_heap_profiling()
 
         try:
@@ -646,7 +659,9 @@ class _ProfilerInstance(service.Service):
             if flush:
                 # Do not stop the collectors before flushing, they might be needed (snapshot)
                 try:
-                    self._scheduler.flush()
+                    # Skip telemetry emission when stopping from a signal handler to avoid
+                    # deadlocking on the telemetry writer's metric-registration lock.
+                    self._scheduler.flush(emit_telemetry=(not self._in_signal_handler))
                 except Exception:
                     LOG.error("Error while flushing the last profile", exc_info=True)
 
