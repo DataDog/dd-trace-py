@@ -337,7 +337,7 @@ def test_span_aggregator_lock_resets_after_fork():
 
     with (
         mock.patch("ddtrace._trace.tracer.store_metadata"),
-        mock.patch("ddtrace._trace.processor.in_aws_lambda_microvm", return_value=True),
+        mock.patch("ddtrace._trace.processor.supports_runtime_identity_refresh", return_value=True),
     ):
         tracer = Tracer()
 
@@ -366,7 +366,7 @@ def test_span_aggregator_outside_microvm_keeps_plain_lock_and_no_identity():
 
     with (
         mock.patch("ddtrace._trace.tracer.store_metadata"),
-        mock.patch("ddtrace._trace.processor.in_aws_lambda_microvm", return_value=False),
+        mock.patch("ddtrace._trace.processor.supports_runtime_identity_refresh", return_value=False),
     ):
         tracer = Tracer()
 
@@ -3558,3 +3558,177 @@ def test_tracer_signal_shutdown_does_not_deadlock_with_refresh_waiting_on_writer
     assert old_writer.stopped
     # The refresh outlived shutdown's bounded wait, so it stops the writer it installed.
     assert new_writer.stopped
+
+
+@pytest.mark.subprocess(
+    env={"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start", "AWS_LAMBDA_MICROVM_IMAGE_ARN": None}, err=None
+)
+def test_import_ddtrace_in_snapstart_refreshes_tracer_after_restore():
+    """Importing ddtrace in a SnapStart function registers an after-restore hook that refreshes the tracer."""
+    import sys
+    import types
+
+    # Stand-in for the Lambda runtime's module, which only exists in Lambda.
+    hooks = []
+    fake_snapshot_restore_py = types.ModuleType("snapshot_restore_py")
+    fake_snapshot_restore_py.register_after_restore = hooks.append
+    sys.modules["snapshot_restore_py"] = fake_snapshot_restore_py
+    assert "ddtrace.trace" not in sys.modules
+
+    from ddtrace import tracer
+    from ddtrace.contrib._events.web_framework import WebFrameworkEvents
+    from ddtrace.internal import core
+    import ddtrace.internal.runtime as runtime
+
+    assert len(hooks) == 1
+    # SnapStart has no /run request, so no request listener is needed.
+    assert not core.has_listeners(WebFrameworkEvents.WEB_REQUEST_STARTING.value)
+    old_writer = tracer._span_aggregator.writer
+    runtime_id = runtime.get_runtime_id()
+    # The test runner may already have propagated a parent runtime ID to this process.
+    parent_runtime_id = runtime.get_parent_runtime_id()
+
+    hooks[0]()
+
+    refreshed_runtime_id = runtime.get_runtime_id()
+    assert refreshed_runtime_id != runtime_id
+    # A restore is not a fork, so the snapshot's runtime ID is not recorded as a parent.
+    assert runtime.get_parent_runtime_id() == parent_runtime_id
+    assert tracer._span_aggregator.writer is not old_writer
+    with tracer.trace("handler") as span:
+        assert span.get_tag("runtime-id") == refreshed_runtime_id
+
+
+@pytest.mark.subprocess(
+    env={"AWS_LAMBDA_INITIALIZATION_TYPE": "on-demand", "AWS_LAMBDA_MICROVM_IMAGE_ARN": None}, err=None
+)
+def test_import_ddtrace_outside_snapstart_does_not_register_restore_hook():
+    """Functions not initialized for SnapStart do not register an after-restore hook."""
+    import sys
+    import types
+
+    hooks = []
+    fake_snapshot_restore_py = types.ModuleType("snapshot_restore_py")
+    fake_snapshot_restore_py.register_after_restore = hooks.append
+    sys.modules["snapshot_restore_py"] = fake_snapshot_restore_py
+
+    from ddtrace import tracer  # noqa: F401
+
+    assert hooks == []
+
+
+@pytest.mark.subprocess(
+    env={"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start", "AWS_LAMBDA_MICROVM_IMAGE_ARN": None}, err=None
+)
+def test_snapstart_without_snapshot_restore_py_does_not_fail_import():
+    """Without the Lambda runtime's restore module, ddtrace still imports and logs that it can't refresh."""
+    import sys
+    from unittest import mock
+
+    # A None entry makes the import raise ImportError.
+    sys.modules["snapshot_restore_py"] = None
+
+    from ddtrace import tracer  # noqa: F401
+    import ddtrace.internal._runtime_id as runtime_impl
+
+    with mock.patch.object(runtime_impl.log, "debug") as debug:
+        assert runtime_impl.register_snapstart_restore_hook() is False
+    debug.assert_called_once()
+
+
+@pytest.mark.subprocess(
+    env={"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start", "AWS_LAMBDA_MICROVM_IMAGE_ARN": None}, err=None
+)
+def test_snapstart_restore_hook_does_not_raise():
+    """A failed refresh must not escape the after-restore hook, which would fail the restore."""
+    import sys
+    import types
+    from unittest import mock
+
+    hooks = []
+    fake_snapshot_restore_py = types.ModuleType("snapshot_restore_py")
+    fake_snapshot_restore_py.register_after_restore = hooks.append
+    sys.modules["snapshot_restore_py"] = fake_snapshot_restore_py
+
+    import ddtrace.internal._runtime_id as runtime_impl
+
+    assert runtime_impl.register_snapstart_restore_hook() is True
+    with (
+        mock.patch.object(runtime_impl, "refresh_identity", side_effect=RuntimeError("boom")),
+        mock.patch.object(runtime_impl.log, "warning") as warning,
+    ):
+        hooks[-1]()
+    warning.assert_called_once()
+
+
+def test_snapstart_restore_hook_survives_module_unloading(ddtrace_run_python_code_in_subprocess, tmp_path):
+    """ddtrace-run's module unloading must keep the Lambda runtime's hook registry.
+
+    The runtime imports snapshot_restore_py again after initialization to run the registered hooks, so if
+    the bootstrap cleanup dropped the module, the runtime would get a fresh copy without ddtrace's hook.
+    """
+    import os
+
+    # Stand-in for the Lambda runtime's module: a module-level registry, like the real one.
+    (tmp_path / "snapshot_restore_py.py").write_text(
+        "hooks = []\n\n\ndef register_after_restore(func, *args, **kwargs):\n    hooks.append(func)\n"
+    )
+    env = dict(os.environ)
+    env.update(
+        {
+            "AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start",
+            "DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE": "true",
+            "PYTHONPATH": os.pathsep.join(filter(None, [str(tmp_path), env.get("PYTHONPATH")])),
+        }
+    )
+    env.pop("AWS_LAMBDA_MICROVM_IMAGE_ARN", None)
+    code = """
+import snapshot_restore_py
+
+import ddtrace.internal.runtime as runtime
+
+# The runtime's later import gets the module the hook was registered in.
+assert len(snapshot_restore_py.hooks) == 1, snapshot_restore_py.hooks
+runtime_id = runtime.get_runtime_id()
+snapshot_restore_py.hooks[0]()
+assert runtime.get_runtime_id() != runtime_id
+"""
+    out, err, status, _ = ddtrace_run_python_code_in_subprocess(code, env=env)
+    assert status == 0, (out, err)
+
+
+@pytest.mark.subprocess(
+    env={"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start", "AWS_LAMBDA_MICROVM_IMAGE_ARN": None}, err=None
+)
+def test_snapstart_refresh_skips_per_span_tracking():
+    """SnapStart refreshes once before the first invocation, so it skips MicroVM's per-span generation tracking.
+
+    The refresh must still swap the writer and detach a span left active from the snapshot.
+    """
+    import sys
+    import types
+
+    hooks = []
+    fake_snapshot_restore_py = types.ModuleType("snapshot_restore_py")
+    fake_snapshot_restore_py.register_after_restore = hooks.append
+    sys.modules["snapshot_restore_py"] = fake_snapshot_restore_py
+
+    from ddtrace import tracer
+    from ddtrace._trace.span import _RUNTIME_IDENTITY_GENERATION_KEY
+    import ddtrace.internal.runtime as runtime
+
+    aggregator = tracer._span_aggregator
+    assert aggregator._identity_refresh_enabled
+    assert aggregator._runtime_identity is None
+
+    snapshot_span = tracer.trace("snapshot")
+    assert snapshot_span._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) is None
+    old_writer = aggregator.writer
+
+    hooks[0]()
+
+    assert aggregator.writer is not old_writer
+    assert tracer.current_span() is None
+    with tracer.trace("handler") as span:
+        assert span.get_tag("runtime-id") == runtime.get_runtime_id()
+        assert span._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) is None

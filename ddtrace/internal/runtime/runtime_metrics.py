@@ -25,7 +25,7 @@ from ddtrace.vendor.dogstatsd.base import ENTITY_ID_TAG_NAME
 from .. import periodic
 from ..dogstatsd import get_dogstatsd_client
 from ..logger import get_logger
-from ..serverless import in_aws_lambda_microvm
+from ..serverless import supports_runtime_identity_refresh
 from . import gc_at_fork
 from .collector import ValueCollector
 from .constants import DEFAULT_RUNTIME_METRICS
@@ -198,10 +198,12 @@ class RuntimeWorker(periodic.PeriodicService):
         self.dogstatsd_url: Optional[str] = dogstatsd_url
         self._dogstatsd_client: DogStatsd = get_dogstatsd_client(self.dogstatsd_url or agent_config.dogstatsd_url)
         self._runtime_metrics: RuntimeMetrics = RuntimeMetrics()
-        # A MicroVM /run transition rotates the runtime ID mid-process without a fork, so MicroVMs
-        # tagging runtime-id re-read their platform tags on every flush. Everyone else keeps a single
-        # identity for their lifetime and keeps the cached tags.
-        self._identity_refresh_enabled = in_aws_lambda_microvm() and config._runtime_metrics_runtime_id_enabled
+        # A MicroVM /run transition or a SnapStart restore rotates the runtime ID mid-process without a
+        # fork, so those runtimes tagging runtime-id re-read their platform tags on every flush. Everyone
+        # else keeps a single identity for their lifetime and keeps the cached tags.
+        self._identity_refresh_enabled = (
+            supports_runtime_identity_refresh() and config._runtime_metrics_runtime_id_enabled
+        )
         if EXPERIMENTAL_FEATURES.RUNTIME_METRICS in config._experimental_features_enabled:
             # Enables sending runtime metrics as gauges (instead of distributions with a new metric name)
             self.send_metric = self._dogstatsd_client.gauge

@@ -911,7 +911,7 @@ class TracerTestCases(TracerTestCase):
             recreate(*args, **kwargs)
 
         with (
-            mock.patch("ddtrace._trace.tracer.in_aws_lambda_microvm", return_value=False),
+            mock.patch("ddtrace._trace.tracer.supports_runtime_identity_refresh", return_value=False),
             mock.patch.object(self.tracer, "_recreate", side_effect=blocking_recreate),
         ):
             rebuild = threading.Thread(target=self.tracer._ensure_post_fork_writer)

@@ -4,7 +4,6 @@ from itertools import chain
 import logging
 from typing import Optional
 from typing import Union
-from typing import cast
 
 from ddtrace._trace.context import _set_runtime_identity_generation
 from ddtrace._trace.sampler import DatadogSampler
@@ -30,6 +29,7 @@ from ddtrace.internal.rate_limiter import RateLimiter
 from ddtrace.internal.sampling import SpanSamplingRule
 from ddtrace.internal.sampling import get_span_sampling_rules
 from ddtrace.internal.serverless import in_aws_lambda_microvm
+from ddtrace.internal.serverless import supports_runtime_identity_refresh
 from ddtrace.internal.service import ServiceStatusError
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.standalone import standalone_config
@@ -336,12 +336,17 @@ class SpanAggregator(SpanProcessor):
             agentless=_resolve_apm_trace_agentless(),
             resource_attributes=tracer_tags,
         )
-        # MicroVM only: (generation, runtime ID the writer was built for). A refresh publishes both as
-        # one value, so span start and finish read them without taking a lock.
+        # MicroVM and SnapStart: an identity refresh discards buffered traces and swaps the writer.
+        self._identity_refresh = supports_runtime_identity_refresh()
+        # MicroVM only: (generation, runtime ID the writer was built for), which span start and finish
+        # check per span. A refresh publishes both as one value, so they are read without taking a lock.
+        # A MicroVM's /run request can arrive while spans are open, so spans from before it must be
+        # dropped. A SnapStart restore runs once before the first invocation, so it skips this per-span
+        # cost and only drops what is buffered.
         self._runtime_identity: Optional[tuple[int, str]] = (0, get_runtime_id()) if in_aws_lambda_microvm() else None
         self._traces: defaultdict[int, _Trace] = defaultdict(lambda: _Trace())
-        # Only MicroVM identity refreshes need a lock that resets after fork; keep the plain lock elsewhere.
-        self._lock = forksafe.RLock() if in_aws_lambda_microvm() else RLock()
+        # Only identity refreshes need a lock that resets after fork; keep the plain lock elsewhere.
+        self._lock = forksafe.RLock() if self._identity_refresh else RLock()
         # A sync-mode writer whose send was deferred until the finishing thread releases its locks.
         self._pending_sync_flush = local()
         # Keep detached writers visible until their services have been stopped.
@@ -363,8 +368,8 @@ class SpanAggregator(SpanProcessor):
 
     @property
     def _identity_refresh_enabled(self) -> bool:
-        """Whether this aggregator was initialized for MicroVM identity refresh."""
-        return self._runtime_identity is not None
+        """Whether this aggregator was initialized for MicroVM or SnapStart identity refresh."""
+        return self._identity_refresh
 
     @property
     def _runtime_identity_generation(self) -> Optional[int]:
@@ -823,12 +828,12 @@ class SpanAggregator(SpanProcessor):
         flush_writer: bool,
         drop_buffered_traces: bool,
     ) -> Optional[_RetiredWriter]:
-        # Only explicit MicroVM refreshes use discard-and-recreate semantics.
+        # Only explicit MicroVM and SnapStart refreshes use discard-and-recreate semantics.
         if drop_buffered_traces and not flush_writer and self._identity_refresh_enabled:
-            # The MicroVM-only branch guarantees that the identity is initialized. The refresh callback
-            # runs after the runtime ID rotated, so get_runtime_id() is the ID the new writer is built for.
-            generation = cast(tuple[int, str], self._runtime_identity)[0] + 1
-            self._runtime_identity = (generation, get_runtime_id())
+            # The refresh callback runs after the runtime ID rotated, so get_runtime_id() is the ID the new
+            # writer is built for. Only MicroVMs track the generation per span.
+            if self._runtime_identity is not None:
+                self._runtime_identity = (self._runtime_identity[0] + 1, get_runtime_id())
             if reset_buffer:
                 self.reset_trace_buffer_after_fork()
             # Dropping an exporter does not stop its Python worker. Keep failed retirements
@@ -856,7 +861,8 @@ class SpanAggregator(SpanProcessor):
             retired_writer = _RetiredWriter(old_writer)
             self._retired_writers[old_writer] = retired_writer
             self._replace_writer(replacement)
-            self._runtime_identity = (cast(tuple[int, str], self._runtime_identity)[0], get_runtime_id())
+            if self._runtime_identity is not None:
+                self._runtime_identity = (self._runtime_identity[0], get_runtime_id())
             if reset_buffer:
                 self.reset_trace_buffer_after_fork()
             return retired_writer
