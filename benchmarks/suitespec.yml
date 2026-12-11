@@ -117,6 +117,7 @@ suites:
       - '@core'
       - '@tracing'
       - benchmarks/span/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
@@ -127,6 +128,7 @@ suites:
       - '@core'
       - '@tracing'
       - benchmarks/tracer/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
@@ -196,6 +198,7 @@ suites:
       - '@core'
       - '@tracing'
       - benchmarks/set_http_meta/*
+      - benchmarks/bm/utils.py
     cpus_per_run: 1
     type: 'microbenchmark'
   telemetry_add_metric:
@@ -218,6 +221,7 @@ suites:
       - '@tracing'
       - '@opentelemetry'
       - benchmarks/otel_span/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
@@ -229,6 +233,7 @@ suites:
       - '@tracing'
       - '@opentelemetry'
       - benchmarks/otel_sdk_span/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
@@ -239,6 +244,7 @@ suites:
       - '@core'
       - '@tracing'
       - benchmarks/recursive_computation/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
@@ -288,6 +294,7 @@ suites:
       - '@bootstrap'
       - '@core'
       - benchmarks/appsec_iast_aspects/*
+      - benchmarks/bm/utils.py
       - benchmarks/bm/iast_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
@@ -299,6 +306,7 @@ suites:
       - '@core'
       - '@appsec_iast'
       - benchmarks/appsec_iast_aspects_ospath/*
+      - benchmarks/bm/utils.py
       - benchmarks/bm/iast_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
@@ -310,6 +318,7 @@ suites:
       - '@core'
       - '@appsec_iast'
       - benchmarks/appsec_iast_aspects_re_module/*
+      - benchmarks/bm/utils.py
       - benchmarks/bm/iast_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
@@ -321,6 +330,7 @@ suites:
       - '@core'
       - '@appsec_iast'
       - benchmarks/appsec_iast_aspects_split/*
+      - benchmarks/bm/utils.py
       - benchmarks/bm/iast_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
@@ -381,6 +391,8 @@ suites:
       - '@core'
       - '@flask'
       - benchmarks/flask_simple/*
+      - benchmarks/bm/utils.py
+      - benchmarks/bm/flask_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 2
     type: 'microbenchmark'
@@ -405,6 +417,7 @@ suites:
       - '@tracing'
       - '@flask'
       - benchmarks/flask_sqli/*
+      - benchmarks/bm/flask_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 2
     type: 'microbenchmark'
@@ -462,6 +475,7 @@ suites:
       - '@errortracking'
       - '@flask'
       - benchmarks/errortracking_flask_sqli/*
+      - benchmarks/bm/flask_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 2
     type: 'microbenchmark'
