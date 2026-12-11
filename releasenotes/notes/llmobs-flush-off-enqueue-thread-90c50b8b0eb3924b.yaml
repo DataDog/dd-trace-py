@@ -1,0 +1,7 @@
+fixes:
+  - |
+    LLM Observability: Fixes an issue where application threads submitting span or
+    evaluation events could stall for the whole upload duration when the buffered
+    payload crossed the event platform payload limit (5 MiB by default). The upload
+    now runs on the background writer thread, so submitting events never blocks on
+    the network.

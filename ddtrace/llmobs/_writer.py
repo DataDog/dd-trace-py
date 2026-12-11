@@ -19,7 +19,7 @@ from ddtrace.internal.evp_proxy.constants import EVP_NEEDS_APP_KEY_HEADER_VALUE
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH
 from ddtrace.internal.evp_proxy.constants import EVP_SUBDOMAIN_HEADER_NAME
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.periodic import PeriodicService
+from ddtrace.internal.periodic import AwakeablePeriodicService
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
 from ddtrace.internal.threads import RLock
@@ -111,11 +111,15 @@ class _TenantBuffer:
         self.size = 0
 
 
-class BaseLLMObsWriter(PeriodicService):
+class BaseLLMObsWriter(AwakeablePeriodicService):
     """Base writer class for submitting data to Datadog LLMObs endpoints."""
 
     RETRY_ATTEMPTS = 3
     BUFFER_LIMIT = 1000
+    # Cap on batches swapped out of the intake buffers and waiting for the writer thread to
+    # send them. Bounds memory when the intake is down; hitting the cap drops events like a
+    # full buffer does.
+    PENDING_BATCH_LIMIT = 10
     EVENT_TYPE = ""
     EVP_SUBDOMAIN_HEADER_VALUE = ""
     AGENTLESS_BASE_URL = ""
@@ -138,6 +142,11 @@ class BaseLLMObsWriter(PeriodicService):
         self._buffer_size: int = 0
         # One buffer per routed org, created on demand and reaped once idle.
         self._tenant_buffers: dict[RoutingTarget, _TenantBuffer] = {}
+        # Batches swapped out of the intake buffers at the payload limit, oldest first. The
+        # writer thread sends them; enqueueing threads never upload. Guarded by self._lock.
+        self._pending_batches: list[
+            tuple[list[Union[LLMObsSpanEvent, LLMObsEvaluationMetricEvent]], Optional[RoutingTarget]]
+        ] = []
         self._warned_routing_bypasses_agent: bool = False
         self._timeout: float = timeout
         self._api_key: str = _api_key or config._dd_api_key
@@ -214,7 +223,7 @@ class BaseLLMObsWriter(PeriodicService):
         event: Union[LLMObsSpanEvent, LLMObsEvaluationMetricEvent],
         event_size: int,
         targets: list[RoutingTarget],
-    ) -> None:
+    ) -> bool:
         """Copy the event into one buffer per destination.
 
         With a single target this diverts the event away from the default org; with several it
@@ -228,6 +237,7 @@ class BaseLLMObsWriter(PeriodicService):
                 "Routed events are sent directly to the intake instead, because the Agent EVP proxy would "
                 "stamp its own API key. Ensure this process can reach the LLM Observability intake directly."
             )
+        flush_requested = False
         for target in targets:
             buffer = self._get_tenant_buffer(target)
             if len(buffer.events) >= self.BUFFER_LIMIT:
@@ -238,15 +248,34 @@ class BaseLLMObsWriter(PeriodicService):
                 )
                 telemetry.record_dropped_payload(1, event_type=self.EVENT_TYPE, error="buffer_full")
                 continue
-            if buffer.size + event_size > config._llmobs_payload_size_limit:
+            if buffer.size + event_size > config._llmobs_payload_size_limit and buffer.events:
+                if self._pending_batches_full():
+                    continue
                 logger.debug(
-                    "manually flushing routed buffer because queueing next event will exceed EVP payload limit"
+                    "scheduling routed buffer flush on the writer thread "
+                    "because queueing next event will exceed EVP payload limit"
                 )
-                self.periodic()
-                # periodic() reaps drained buffers, so re-fetch rather than append into a detached one.
-                buffer = self._get_tenant_buffer(target)
+                self._pending_batches.append((buffer.events, buffer.target))
+                buffer.clear()
+                flush_requested = True
             buffer.events.append(event)
             buffer.size += event_size
+        return flush_requested
+
+    def _pending_batches_full(self) -> bool:
+        """Whether the pending flush list is at capacity, logging and recording the drop if so.
+
+        Called with self._lock held.
+        """
+        if len(self._pending_batches) < self.PENDING_BATCH_LIMIT:
+            return False
+        logger.warning(
+            "%r pending flush batches full (limit is %d), dropping event",
+            self.__class__.__name__,
+            self.PENDING_BATCH_LIMIT,
+        )
+        telemetry.record_dropped_payload(1, event_type=self.EVENT_TYPE, error="buffer_full")
+        return True
 
     def _enqueue(
         self,
@@ -255,21 +284,33 @@ class BaseLLMObsWriter(PeriodicService):
         targets: Optional[list[RoutingTarget]] = None,
     ) -> None:
         """Internal shared logic of enqueuing events to be submitted to LLM Observability."""
+        flush_requested = False
         with self._lock:
             if targets:
-                self._enqueue_routed(event, event_size, targets)
-                return
-            if len(self._buffer) >= self.BUFFER_LIMIT:
-                logger.warning(
-                    "%r event buffer full (limit is %d), dropping event", self.__class__.__name__, self.BUFFER_LIMIT
-                )
-                telemetry.record_dropped_payload(1, event_type=self.EVENT_TYPE, error="buffer_full")
-                return
-            if self._buffer_size + event_size > config._llmobs_payload_size_limit:
-                logger.debug("manually flushing buffer because queueing next event will exceed EVP payload limit")
-                self.periodic()
-            self._buffer.append(event)
-            self._buffer_size += event_size
+                flush_requested = self._enqueue_routed(event, event_size, targets)
+            else:
+                if len(self._buffer) >= self.BUFFER_LIMIT:
+                    logger.warning(
+                        "%r event buffer full (limit is %d), dropping event", self.__class__.__name__, self.BUFFER_LIMIT
+                    )
+                    telemetry.record_dropped_payload(1, event_type=self.EVENT_TYPE, error="buffer_full")
+                    return
+                if self._buffer_size + event_size > config._llmobs_payload_size_limit and self._buffer:
+                    if self._pending_batches_full():
+                        return
+                    logger.debug(
+                        "scheduling buffer flush on the writer thread "
+                        "because queueing next event will exceed EVP payload limit"
+                    )
+                    self._pending_batches.append((self._buffer, None))
+                    self._buffer = []
+                    self._buffer_size = 0
+                    flush_requested = True
+                self._buffer.append(event)
+                self._buffer_size += event_size
+        if flush_requested:
+            # The upload runs on the writer thread, never on the enqueueing application thread.
+            self.awake()
 
     def _encode(self, payload: Any, num_events: int) -> Optional[str]:
         try:
@@ -283,6 +324,8 @@ class BaseLLMObsWriter(PeriodicService):
 
     def periodic(self) -> None:
         with self._lock:
+            pending_batches = self._pending_batches
+            self._pending_batches = []
             events = self._buffer
             self._buffer = []
             self._buffer_size = 0
@@ -295,6 +338,10 @@ class BaseLLMObsWriter(PeriodicService):
                 routed_batches.append((buffer.target, buffer.events))
                 buffer.clear()
 
+        # Pending batches hold older events than the intake buffers; send them first to keep
+        # per-destination order.
+        for pending_events, pending_target in pending_batches:
+            self._flush_batch(pending_events, pending_target)
         if events:
             self._flush_batch(events)
         for target, routed_events in routed_batches:
