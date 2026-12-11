@@ -704,7 +704,7 @@ greenlet_links(PyObject* Py_UNUSED(m), PyObject* Py_UNUSED(args))
         auto& echion = Sampler::get().get_echion();
         const std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
         n_links = echion.greenlet_parent_map().size();
-        n_parents = echion.greenlet_parent_child_count().size();
+        n_parents = echion.greenlet_parent_children().size();
     }
     Py_END_ALLOW_THREADS;
 

@@ -11,6 +11,7 @@
 #include <optional>
 #include <string_view>
 #include <tuple>
+#include <unordered_set>
 
 #include <sys/mman.h>
 #include <unistd.h>
@@ -578,12 +579,13 @@ greenlet_parent(EchionSampler& echion, GreenletInfo::ID child)
     return link != echion.greenlet_parent_map().end() ? link->second : 0;
 }
 
-// The number of greenlets linked to parent, or 0 if it is not a parent. The caller must hold greenlet_info_map_lock.
-size_t
-greenlet_child_count(EchionSampler& echion, GreenletInfo::ID parent)
+// The greenlets linked to parent, or none if it is not a parent. The caller must hold greenlet_info_map_lock.
+std::unordered_set<GreenletInfo::ID>
+greenlet_children(EchionSampler& echion, GreenletInfo::ID parent)
 {
-    auto count = echion.greenlet_parent_child_count().find(parent);
-    return count != echion.greenlet_parent_child_count().end() ? count->second : 0;
+    auto children = echion.greenlet_parent_children().find(parent);
+    return children != echion.greenlet_parent_children().end() ? children->second
+                                                               : std::unordered_set<GreenletInfo::ID>{};
 }
 
 } // namespace
@@ -627,24 +629,26 @@ TEST(SamplingCycleState, GreenletSwitchPreservesLinkedParentFrame)
     sampler.untrack_greenlet(parent_id);
 }
 
-TEST(SamplingCycleState, GreenletLinksCountEachTrackedChildOnce)
+TEST(SamplingCycleState, GreenletLinksRecordEachTrackedChildOnce)
 {
     constexpr GreenletInfo::ID child_id = 201;
     constexpr GreenletInfo::ID other_child_id = 202;
     constexpr GreenletInfo::ID untracked_child_id = 203;
     constexpr GreenletInfo::ID parent_id = 204;
     constexpr GreenletInfo::ID old_parent_id = 205;
+    constexpr GreenletInfo::ID old_parent_child_id = 206;
 
     Datadog::Sampler& sampler = Datadog::Sampler::get();
     EchionSampler& echion = sampler.get_echion();
-    for (GreenletInfo::ID id : { child_id, other_child_id, parent_id, old_parent_id }) {
+    for (GreenletInfo::ID id : { child_id, other_child_id, parent_id, old_parent_id, old_parent_child_id }) {
         sampler.track_greenlet(id, TaskName::from_literal("greenlet"), nullptr);
     }
 
     // Only untrack_greenlet removes links, so a greenlet that is not tracked (e.g. a finished one) is not linked.
     sampler.link_greenlets(parent_id, untracked_child_id);
-    // A greenlet joined again (e.g. after a join timed out) moves to its new parent, and counts once.
+    // A greenlet joined again (e.g. after a join timed out) moves to its new parent, and is recorded once.
     sampler.link_greenlets(old_parent_id, child_id);
+    sampler.link_greenlets(old_parent_id, old_parent_child_id);
     sampler.link_greenlets(parent_id, child_id);
     sampler.link_greenlets(parent_id, child_id);
     sampler.link_greenlets(parent_id, other_child_id);
@@ -653,31 +657,37 @@ TEST(SamplingCycleState, GreenletLinksCountEachTrackedChildOnce)
         EXPECT_FALSE(echion.greenlet_parent_map().contains(untracked_child_id));
         EXPECT_EQ(greenlet_parent(echion, child_id), parent_id);
         EXPECT_EQ(greenlet_parent(echion, other_child_id), parent_id);
-        EXPECT_EQ(greenlet_child_count(echion, parent_id), 2U);
-        EXPECT_FALSE(echion.greenlet_parent_child_count().contains(old_parent_id));
+        EXPECT_EQ(greenlet_children(echion, parent_id),
+                  (std::unordered_set<GreenletInfo::ID>{ child_id, other_child_id }));
+        EXPECT_EQ(greenlet_children(echion, old_parent_id),
+                  std::unordered_set<GreenletInfo::ID>{ old_parent_child_id });
     }
 
-    // A finished child no longer counts for its parent.
+    // A finished child is no longer a child of its parent.
     sampler.untrack_greenlet(other_child_id);
     {
         std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
         EXPECT_FALSE(echion.greenlet_parent_map().contains(other_child_id));
-        EXPECT_EQ(greenlet_child_count(echion, parent_id), 1U);
+        EXPECT_EQ(greenlet_children(echion, parent_id), std::unordered_set<GreenletInfo::ID>{ child_id });
     }
 
-    // A parent can finish before its children (e.g. its join timed out): their links to it go too.
+    // A parent can finish before its children (e.g. its join timed out): their links to it go too, and only theirs.
     sampler.untrack_greenlet(parent_id);
     {
         std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
         EXPECT_FALSE(echion.greenlet_parent_map().contains(child_id));
-        EXPECT_FALSE(echion.greenlet_parent_child_count().contains(parent_id));
+        EXPECT_FALSE(echion.greenlet_parent_children().contains(parent_id));
+        EXPECT_EQ(greenlet_parent(echion, old_parent_child_id), old_parent_id);
+        EXPECT_EQ(greenlet_children(echion, old_parent_id),
+                  std::unordered_set<GreenletInfo::ID>{ old_parent_child_id });
     }
 
     sampler.untrack_greenlet(child_id);
     sampler.untrack_greenlet(old_parent_id);
+    sampler.untrack_greenlet(old_parent_child_id);
     {
         std::lock_guard<std::mutex> guard(echion.greenlet_info_map_lock());
         EXPECT_TRUE(echion.greenlet_parent_map().empty());
-        EXPECT_TRUE(echion.greenlet_parent_child_count().empty());
+        EXPECT_TRUE(echion.greenlet_parent_children().empty());
     }
 }
