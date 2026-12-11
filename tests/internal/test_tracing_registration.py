@@ -15,6 +15,7 @@ def test_tracing_subscriber_definitions_do_not_register_listeners() -> None:
         "http_client",
         "messaging",
         "kafka",
+        "aio_pika",
         "llm",
         "molten",
         "aws_durable",

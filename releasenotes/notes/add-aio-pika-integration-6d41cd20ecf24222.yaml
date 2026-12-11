@@ -1,0 +1,8 @@
+---
+features:
+  - |
+    aio-pika: Adds instrumentation support for ``aio-pika>=9.0.0``. See the
+    `aio-pika <https://ddtrace.readthedocs.io/en/stable/integrations.html#aio-pika>`_
+    documentation for more information.
+  - |
+    data streams monitoring: Adds Data Streams Monitoring support for ``aio-pika``.

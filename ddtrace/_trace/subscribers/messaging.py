@@ -51,9 +51,8 @@ class MessagingConsumeSubscriber(TracingSubscriber[MessagingConsumeEvent]):
             span._set_attribute(key, value)
 
         for link_ctx in event.span_links:
-            if not link_ctx.trace_id or not link_ctx.span_id:
-                continue
-            span.link_span(link_ctx)
+            if link_ctx.trace_id and link_ctx.span_id:
+                span.link_span(link_ctx)
             for extracted_link in link_ctx._span_links:
                 span.set_link(
                     trace_id=extracted_link.trace_id,

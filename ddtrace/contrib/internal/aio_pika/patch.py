@@ -1,0 +1,379 @@
+import asyncio
+from collections.abc import AsyncIterator
+from collections.abc import Awaitable
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from contextlib import contextmanager
+from contextvars import ContextVar
+import copy
+from functools import wraps
+import inspect
+from time import time_ns
+from typing import Any
+from typing import Iterator
+from typing import Optional
+from typing import cast
+
+import aio_pika
+
+from ddtrace.contrib import trace_utils
+from ddtrace.contrib._events.aio_pika import AioPikaConsumeEvent
+from ddtrace.contrib._events.aio_pika import AioPikaProducerEvent
+from ddtrace.contrib.internal.trace_utils import unwrap
+from ddtrace.contrib.internal.trace_utils import wrap
+from ddtrace.ext import aio_pika as aio_pikax
+from ddtrace.internal import core
+from ddtrace.internal.logger import get_logger
+from ddtrace.internal.schema.span_attribute_schema import SpanDirection
+from ddtrace.internal.settings import env
+from ddtrace.internal.settings._config import config
+from ddtrace.internal.utils import get_argument_value
+from ddtrace.internal.utils import set_argument_value
+from ddtrace.internal.utils.formats import asbool
+from ddtrace.internal.utils.version import parse_version
+
+
+log = get_logger(__name__)
+
+
+def get_version() -> str:
+    return str(aio_pika.__version__)
+
+
+def _supported_versions() -> dict[str, str]:
+    return {"aio_pika": ">=9.0.0"}
+
+
+AIO_PIKA_VERSION = parse_version(get_version())
+_HAS_ROBUST_ANEXT = AIO_PIKA_VERSION >= (9, 6, 0)
+_HAS_ENSURE_AWAITABLE = AIO_PIKA_VERSION >= (9, 1, 0)
+if _HAS_ENSURE_AWAITABLE:
+    from aio_pika.tools import ensure_awaitable
+
+
+config._add(  # type: ignore[no-untyped-call]
+    "aio_pika",
+    {
+        "distributed_tracing_enabled": asbool(env.get("DD_AIO_PIKA_DISTRIBUTED_TRACING", default=False)),
+        "propagation_as_span_links": "aio_pika" in config._propagation_as_span_links,
+    },
+)
+
+# Task-local (message, task) marker to suppress a nested message.process() span inside a traced callback
+# without suppressing background tasks spawned via asyncio.create_task().
+_PROCESSING_MESSAGE: ContextVar[Optional[tuple[Any, Optional[asyncio.Task[Any]]]]] = ContextVar(
+    "ddtrace.aio_pika.processing_message", default=None
+)
+
+
+def _connection_details(owner: Any) -> tuple[Optional[str], Optional[int], Optional[str]]:
+    """Return (host, port, vhost) from owner's connection URL without credentials.
+
+    Messages, and every object on aio-pika 9.x, hold an aiormq channel (connection attribute). Exchanges and
+    queues on aio-pika 10 hold an aio_pika.Channel (_connection attribute). aio-pika 10 raises from
+    IncomingMessage.channel once the channel is closed, so either failure yields no details.
+    """
+    try:
+        channel = owner.channel
+        connection = getattr(channel, "connection", None) or getattr(channel, "_connection", None)
+        url = getattr(connection, "url", None)
+    except (AttributeError, aio_pika.exceptions.ChannelInvalidStateError):
+        log.debug("aio_pika: could not read connection details from %r", owner, exc_info=True)
+        return None, None, None
+    if url is None:
+        return None, None, None
+
+    raw_host = getattr(url, "host", None)
+    raw_port = getattr(url, "port", None)
+    raw_path = getattr(url, "path", None)
+    host = str(raw_host) if raw_host else None
+    port = int(raw_port) if raw_port else None
+    vhost = (raw_path[1:] if raw_path.startswith("/") and len(raw_path) > 1 else raw_path) if raw_path else None
+    return host, port, vhost
+
+
+def _copy_for_injection(message: Any) -> Optional[Any]:
+    """Return a copy of message with its own headers dict, so injection never mutates the caller's message.
+
+    aio-pika's publish reads only the message body and properties, so the copy is equivalent on the wire.
+    publish accepts any AbstractMessage; one that cannot be copied or has read-only headers is published
+    unchanged, without propagation.
+    """
+    try:
+        outgoing = copy.copy(message)
+        outgoing.headers = dict(getattr(message, "headers", None) or {})
+    except (AttributeError, TypeError):
+        log.debug("aio_pika: could not copy %r for header injection; publishing it unchanged", message, exc_info=True)
+        return None
+    return outgoing
+
+
+async def _traced_publish(
+    wrapped: Callable[..., Awaitable[Any]], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    message = get_argument_value(args, kwargs, 0, "message")
+    routing_key = str(get_argument_value(args, kwargs, 1, "routing_key"))
+    exchange = str(getattr(instance, "name", ""))
+    destination = exchange or routing_key
+
+    # DSM writes its pathway header even when trace propagation is off, so either one needs a copy to inject into.
+    distributed_tracing = trace_utils.distributed_tracing_enabled(config.aio_pika)
+    data_streams = config._data_streams_enabled
+    headers = None
+    outgoing_headers = None
+    if distributed_tracing or data_streams:
+        outgoing = _copy_for_injection(message)
+        if outgoing is not None:
+            outgoing_headers = outgoing.headers
+            args, kwargs = set_argument_value(args, kwargs, 0, "message", outgoing)
+            if distributed_tracing:
+                headers = outgoing_headers
+
+    host, port, vhost = _connection_details(instance)
+    raw_message_id = getattr(message, "message_id", None)
+    event = AioPikaProducerEvent(
+        messaging_operation=aio_pikax.PUBLISH_OP,
+        provider=aio_pikax.PROVIDER,
+        component=config.aio_pika.integration_name,
+        integration_config=config.aio_pika,
+        service=trace_utils.int_service(None, config.aio_pika),
+        distributed_headers=headers,
+        exchange=exchange,
+        routing_key=routing_key,
+        destination=destination,
+        messaging_op="send",
+        message_id=str(raw_message_id) if raw_message_id is not None else None,
+        host=host,
+        port=port,
+        vhost=vhost,
+    )
+    with core.context_with_event(event) as ctx:
+        if data_streams:
+            core.dispatch(
+                "aio_pika.publish.start",
+                (exchange, routing_key, outgoing_headers, getattr(message, "body", None), ctx),
+            )
+        return await wrapped(*args, **kwargs)
+
+
+@contextmanager
+def _mark_processing(message: Any) -> Iterator[None]:
+    token = _PROCESSING_MESSAGE.set((message, asyncio.current_task()))
+    try:
+        yield
+    finally:
+        _PROCESSING_MESSAGE.reset(token)
+
+
+def _consume_event(
+    operation_name: str,
+    direction: SpanDirection,
+    messaging_op: str,
+    destination: str,
+    message: Any,
+    queue: str = "",
+    connection_owner: Any = None,
+    activate: bool = True,
+    start_ns: Optional[int] = None,
+) -> AioPikaConsumeEvent:
+    exchange = getattr(message, "exchange", None) if message is not None else None
+    routing_key = getattr(message, "routing_key", None) if message is not None else None
+    message_id = getattr(message, "message_id", None) if message is not None else None
+    redelivered = getattr(message, "redelivered", None) if message is not None else None
+    message_headers = getattr(message, "headers", None) if message is not None else None
+    host, port, vhost = _connection_details(message if message is not None else connection_owner)
+    return AioPikaConsumeEvent(
+        messaging_operation=operation_name,
+        provider=aio_pikax.PROVIDER,
+        direction=direction,
+        component=config.aio_pika.integration_name,
+        integration_config=config.aio_pika,
+        service=trace_utils.int_service(None, config.aio_pika),
+        activate=activate,
+        exchange=str(exchange) if exchange is not None else None,
+        routing_key=str(routing_key) if routing_key is not None else None,
+        queue=queue or None,
+        destination=destination,
+        messaging_op=messaging_op,
+        message_id=str(message_id) if message_id is not None else None,
+        redelivered=bool(redelivered) if redelivered is not None else None,
+        host=host,
+        port=port,
+        vhost=vhost,
+        message_headers=message_headers or None,
+        propagation_as_span_links=bool(config.aio_pika.propagation_as_span_links),
+        start_ns=start_ns,
+    )
+
+
+def _process_event(message: Any, queue: str = "") -> AioPikaConsumeEvent:
+    destination = str(getattr(message, "exchange", None) or getattr(message, "routing_key", None) or "")
+    return _consume_event(
+        aio_pikax.CONSUME_OP,
+        SpanDirection.PROCESSING,
+        "process",
+        destination,
+        message,
+        queue=queue,
+    )
+
+
+def _receive_event(
+    instance: Any, message: Any, destination: str, start_ns: Optional[int] = None
+) -> AioPikaConsumeEvent:
+    return _consume_event(
+        aio_pikax.GET_OP,
+        SpanDirection.INBOUND,
+        "receive",
+        destination,
+        message,
+        queue=destination,
+        connection_owner=getattr(instance, "_amqp_queue", instance),
+        activate=False,
+        start_ns=start_ns,
+    )
+
+
+async def _call_callback(callback: Callable[[Any], Any], message: Any) -> Any:
+    result = callback(message)
+    if inspect.isawaitable(result):
+        return await result
+    return result
+
+
+def _dispatch_receive(queue: str, message: Any, ctx: Any) -> None:
+    if not config._data_streams_enabled:
+        return
+    # An unnamed queue falls back to the routing key, which names the queue on the default exchange.
+    queue_name = queue or str(getattr(message, "routing_key", None) or "")
+    core.dispatch("aio_pika.receive.post", (queue_name, message, ctx))
+
+
+def _traced_callback(callback: Callable[[Any], Any], queue: str) -> Callable[[Any], Awaitable[Any]]:
+    @wraps(callback)
+    async def traced(message: Any) -> Any:
+        with _mark_processing(message), core.context_with_event(_process_event(message, queue)) as ctx:
+            _dispatch_receive(queue, message, ctx)
+            return await _call_callback(callback, message)
+
+    return traced
+
+
+async def _traced_queue_consume(
+    wrapped: Callable[..., Awaitable[Any]], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    callback = cast(Callable[[Any], Any], get_argument_value(args, kwargs, 0, "callback"))
+    if (
+        isinstance(getattr(callback, "__self__", None), aio_pika.queue.QueueIterator)
+        and getattr(callback, "__name__", "") == "on_message"
+    ):
+        # The iterator path is traced when the application pulls the message in __anext__.
+        return await wrapped(*args, **kwargs)
+    if _HAS_ENSURE_AWAITABLE:
+        # Apply aio-pika's own adapter first, so a sync callback still gets its deprecation warning.
+        callback = ensure_awaitable(callback)
+    traced = _traced_callback(callback, str(getattr(instance, "name", "")))
+    args, kwargs = set_argument_value(args, kwargs, 0, "callback", traced)
+    return await wrapped(*args, **kwargs)
+
+
+async def _receive(
+    wrapped: Callable[..., Awaitable[Any]],
+    instance: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    destination: str,
+    ignored_exceptions: tuple[type[BaseException], ...],
+) -> Any:
+    start_ns = time_ns()
+    try:
+        message = await wrapped(*args, **kwargs)
+    except ignored_exceptions:
+        raise
+    except BaseException:
+        with core.context_with_event(_receive_event(instance, None, destination, start_ns=start_ns)):
+            raise
+
+    if message is None:
+        return None
+
+    with core.context_with_event(_receive_event(instance, message, destination, start_ns=start_ns)) as ctx:
+        _dispatch_receive(destination, message, ctx)
+    return message
+
+
+async def _traced_get(
+    wrapped: Callable[..., Awaitable[Any]], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    destination = str(getattr(instance, "name", ""))
+    return await _receive(
+        wrapped,
+        instance,
+        args,
+        kwargs,
+        destination,
+        (asyncio.CancelledError, aio_pika.exceptions.QueueEmpty),
+    )
+
+
+async def _traced_anext(
+    wrapped: Callable[..., Awaitable[Any]], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    destination = str(getattr(getattr(instance, "_amqp_queue", None), "name", ""))
+    return await _receive(
+        wrapped,
+        instance,
+        args,
+        kwargs,
+        destination,
+        (StopAsyncIteration, asyncio.CancelledError, asyncio.TimeoutError),
+    )
+
+
+@asynccontextmanager
+async def _traced_process_context(original: Any, message: Any) -> AsyncIterator[Any]:
+    covering = _PROCESSING_MESSAGE.get()
+    if covering is not None and covering[0] is message and covering[1] is asyncio.current_task():
+        async with original as incoming:
+            yield incoming
+        return
+
+    with _mark_processing(message), core.context_with_event(_process_event(message)):
+        async with original as incoming:
+            yield incoming
+
+
+def _traced_process(wrapped: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    return _traced_process_context(wrapped(*args, **kwargs), instance)
+
+
+def patch() -> None:
+    if getattr(aio_pika, "_datadog_patch", False):
+        return
+
+    wrap("aio_pika.exchange", "Exchange.publish", _traced_publish)
+    # AMQP deliveries do not name their queue, so push callbacks are wrapped once in Queue.consume.
+    wrap("aio_pika.queue", "Queue.consume", _traced_queue_consume)
+    wrap("aio_pika.queue", "Queue.get", _traced_get)
+    wrap("aio_pika.queue", "QueueIterator.__anext__", _traced_anext)
+    # RobustQueueIterator overrides __anext__ in aio-pika >= 9.6.0 instead of inheriting QueueIterator.__anext__.
+    if _HAS_ROBUST_ANEXT:
+        wrap("aio_pika.robust_queue", "RobustQueueIterator.__anext__", _traced_anext)
+    wrap("aio_pika.message", "IncomingMessage.process", _traced_process)
+
+    aio_pika._datadog_patch = True
+
+
+def unpatch() -> None:
+    if not getattr(aio_pika, "_datadog_patch", False):
+        return
+
+    unwrap(aio_pika.exchange.Exchange, "publish")
+    unwrap(aio_pika.queue.Queue, "consume")
+    unwrap(aio_pika.queue.Queue, "get")
+    unwrap(aio_pika.queue.QueueIterator, "__anext__")
+    if _HAS_ROBUST_ANEXT:
+        unwrap(aio_pika.robust_queue.RobustQueueIterator, "__anext__")
+    unwrap(aio_pika.message.IncomingMessage, "process")
+
+    aio_pika._datadog_patch = False

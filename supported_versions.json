@@ -1,5 +1,48 @@
 [
     {
+        "libraryName": "aio-pika",
+        "integrationName": "aio_pika",
+        "autoInstrumented": false,
+        "versions": [
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.9"
+                    ]
+                },
+                "supportedRange": ">=9.0.0",
+                "tested": [
+                    "9.0.7"
+                ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.10"
+                    ]
+                },
+                "supportedRange": ">=9.0.0",
+                "tested": [
+                    "9.6.2"
+                ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.11",
+                        "3.12",
+                        "3.13",
+                        "3.14"
+                    ]
+                },
+                "supportedRange": ">=9.0.0",
+                "tested": [
+                    "10.2.3"
+                ]
+            }
+        ]
+    },
+    {
         "libraryName": "aiobotocore",
         "integrationName": "aiobotocore",
         "autoInstrumented": false,
