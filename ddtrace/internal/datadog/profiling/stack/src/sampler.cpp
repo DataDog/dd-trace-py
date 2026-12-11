@@ -911,6 +911,12 @@ Sampler::start()
         return false;
     }
 
+    // Clear the registry here rather than before the reservation: the previous sampling thread has published its
+    // exit after its last registry read, and the next one is not launched yet.
+    if (native_call_registry_reset_pending_.exchange(false)) {
+        ProfilerState::get().native_call_registry.reset();
+    }
+
     sampler_active_.store(true);
 
     // Launch the sampling thread.

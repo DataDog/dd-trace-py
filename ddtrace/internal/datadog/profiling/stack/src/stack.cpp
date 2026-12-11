@@ -17,16 +17,11 @@
 #include "echion/echion_sampler.h"
 #include "echion/vm.h"
 
-#include <atomic>
 #include <cmath>
 #include <string_view>
 #include <utility>
 
 using namespace Datadog;
-
-// Set when stop() timed out and left the native call registry to the sampling thread that was still running.
-// A forked child inherits it: its registry holds the same entries and its next start() clears them.
-static std::atomic<bool> native_call_registry_reset_pending{ false };
 
 static PyObject*
 stack_start_impl(PyObject* self, PyObject* args, PyObject* kwargs)
@@ -49,14 +44,6 @@ stack_start_impl(PyObject* self, PyObject* args, PyObject* kwargs)
     // Seed before start() launches the sampling thread. Seeding after return races
     // with that thread writing non-atomic fast_copy_* strategy flags.
     seed_fast_copy_profiler_stats();
-
-    // Clear the registry left by a stop() timeout once its sampling thread has exited, which the thread
-    // publishes after its last registry read. The GIL is held until start() launches the next thread, so no
-    // other sampling thread can start in between.
-    if (native_call_registry_reset_pending.load() && !Sampler::get().is_running()) {
-        ProfilerState::get().native_call_registry.reset();
-        native_call_registry_reset_pending.store(false);
-    }
 
     if (Sampler::get().start()) {
         // Enable only after start() succeeds so one_time_setup() has completed
@@ -116,10 +103,8 @@ stack_stop(PyObject* Py_UNUSED(self), PyObject* Py_UNUSED(args))
     // the thread has exited. After a stop timeout, the next start() clears it instead.
     if (sampling_thread_exited) {
         ProfilerState::get().native_call_registry.reset();
-        native_call_registry_reset_pending.store(false);
-    } else {
-        native_call_registry_reset_pending.store(true);
     }
+    Sampler::get().set_native_call_registry_reset_pending(!sampling_thread_exited);
 
     Py_END_ALLOW_THREADS; // Re-acquire GIL
 
