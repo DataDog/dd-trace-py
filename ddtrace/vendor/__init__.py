@@ -93,6 +93,8 @@ Notes:
     a stalled resolver cannot block fork; queued resolution work is never created.
   - Direct synchronous gRPC export inside an active asyncio loop returns failure.
     Use SDK background exporting; offload explicit force_flush/collect with asyncio.to_thread.
+  - Keep exporter traffic outside application tracing and context propagation,
+    including custom TLS connections and tasks on the private gRPC loop.
   - Transport changes live in HTTP _common and the grpc package. Upstream owns
     encoding, batching, compression, and retry policy; keep upgrades close to it.
   - Exporter selection and Datadog telemetry stay outside the vendored package.

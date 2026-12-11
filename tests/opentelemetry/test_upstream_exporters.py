@@ -729,3 +729,82 @@ def test_grpc_proxy_hostname_exclusions(monkeypatch, target, exclusion, required
     monkeypatch.setenv("grpc_proxy", "http://proxy.example:8080")
     monkeypatch.setenv("no_grpc_proxy", exclusion)
     assert grpc_proxy_required(target) is required
+
+
+@pytest.mark.parametrize("protocol", ["http", "grpc"])
+@pytest.mark.parametrize("tls", [False, True])
+@pytest.mark.parametrize("patch_first", [False, True])
+def test_export_connections_are_not_instrumented(tmp_path, monkeypatch, protocol, tls, patch_first):
+    import ssl
+
+    import trustme
+
+    context = None
+    if tls:
+        ca = trustme.CA()
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ca.issue_cert("127.0.0.1").configure_cert(context)
+        context.set_alpn_protocols(["h2"])
+        ca.cert_pem.write_to_path(tmp_path / "ca.pem")
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(tmp_path / "ca.pem"))
+    with receiver(protocol, "logs", tls=context) as (endpoint, received):
+        if tls:
+            endpoint = endpoint.replace("http:", "https:")
+        code = dedent(f"""
+            from ddtrace import patch
+            from ddtrace.trace import tracer
+            from ddtrace._trace.processor import TraceProcessor
+            from ddtrace.internal import core
+            from tests.opentelemetry.test_upstream_exporters import exporter_type, export_payload
+
+            if {patch_first!r}:
+                patch(httplib=True, asyncio=True)
+            exporter = exporter_type("logs", {protocol!r})(endpoint={endpoint!r}, timeout=2)
+            if not {patch_first!r}:
+                patch(httplib=True, asyncio=True)
+            spans = []
+            tasks = []
+
+            class Capture(TraceProcessor):
+                def process_trace(self, trace):
+                    spans.extend(span.name for span in trace)
+                    return None
+
+            tracer.configure(trace_processors=[Capture()])
+            core.on("asyncio.create_task", lambda *args: tasks.append(True))
+            with export_payload("logs") as payload:
+                with tracer.trace("application"):
+                    assert exporter.export(payload).name == "SUCCESS"
+                exporter.shutdown()
+            assert spans == ["application"], spans
+            assert tasks == [], tasks
+
+            import asyncio
+            asyncio.run(asyncio.sleep(0))
+            assert tasks, "Application asyncio instrumentation was disabled"
+            if {protocol!r} == "http":
+                import http.client
+                import ssl
+                from urllib.parse import urlsplit
+                target = urlsplit({endpoint!r})
+                if target.scheme == "https":
+                    context = ssl.create_default_context(cafile={str(tmp_path / "ca.pem")!r})
+                    client = http.client.HTTPSConnection(target.netloc, context=context, timeout=2)
+                else:
+                    client = http.client.HTTPConnection(target.netloc, timeout=2)
+                client.request("GET", "/application")
+                client.getresponse().read()
+                client.close()
+                assert spans == ["application", "http.client.request"], spans
+        """)
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            timeout=20,
+            env=dict(os.environ, DD_TRACE_ENABLED="true", DD_INSTRUMENTATION_TELEMETRY_ENABLED="false"),
+        )
+    assert result.returncode == 0, result.stderr.decode()
+    assert len(received) == 1
+    assert_exported(received[0], "logs")
+    headers = {key.lower() for key in received[0]["headers"]}
+    assert not headers.intersection({"traceparent", "tracestate", "x-datadog-trace-id", "x-datadog-parent-id"})
