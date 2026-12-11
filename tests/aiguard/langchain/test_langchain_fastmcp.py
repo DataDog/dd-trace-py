@@ -767,7 +767,7 @@ async def test_create_agent_mcp_disabled(mock_execute_request, langchain):
 
 @pytest.mark.asyncio
 async def test_converter_is_wrapped_once_in_place(langchain):
-    """Wrapped once at AI Guard start; unlike langchain-mcp-adapters, the LangChain unpatch leaves it wrapped."""
+    """Wrapped once at AI Guard start and left wrapped by the LangChain unpatch, which only stops the tagging."""
     from ddtrace.contrib.internal.langchain.patch import patch as langchain_patch
     from ddtrace.contrib.internal.langchain.patch import unpatch as langchain_unpatch
     from ddtrace.internal import wrapping
@@ -781,10 +781,12 @@ async def test_converter_is_wrapped_once_in_place(langchain):
     langchain_unpatch()
     try:
         assert wrapping.is_wrapped(function)
-        (search,) = await convert_tools("adapter", _http_client("alpha", []))
+        (unguarded,) = await convert_tools("adapter", _http_client("alpha", []))
     finally:
         langchain_patch()
+    (search,) = await convert_tools("adapter", _http_client("alpha", []))
 
+    assert not hasattr(unguarded.coroutine, "_dd_ai_guard_mcp")
     assert search.coroutine._dd_ai_guard_mcp[1] == "search"
 
 

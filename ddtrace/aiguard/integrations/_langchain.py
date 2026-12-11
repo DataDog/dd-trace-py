@@ -829,7 +829,9 @@ async def _langchain_fastmcp_convert_tool(
 ) -> Any:
     """as_langchain_tool wrapper: guard the converted tool with the MCP server of its fastmcp client."""
     tool = await f(*args, **kwargs)
-    if not aiguard_config._ai_guard_mcp_enabled:
+    # The wrapper stays after a LangChain unpatch and then passes conversions through.
+    patched = getattr(sys.modules.get("langchain_core"), "_datadog_patch", False)
+    if not (patched and aiguard_config._ai_guard_mcp_enabled):
         return tool
     try:
         mcp = await _fastmcp_tool_mcp(
