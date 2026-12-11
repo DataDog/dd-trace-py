@@ -54,6 +54,10 @@ do not need to include any code that references Products, like knowing about Spa
 The combination of these three tools lets integration code provide richly configured execution data to Product
 code while maintaining useful encapsulation.
 
+LLM request adapters use ``LlmRequestEvent`` with shared tracing and product-owned extraction.
+The :doc:`Anthropic native-data boundary <llmobs-anthropic-native-data>` records retained SDK inputs,
+stream-error ordering, and preservation coverage for that integration.
+
 
 What versions of a given library should an integration support?
 ---------------------------------------------------------------
