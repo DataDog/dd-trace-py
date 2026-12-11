@@ -68,7 +68,9 @@ def patch():
         return
     c._datadog_patch = True
 
-    wrapt.wrap_function_wrapper(c, "Connect", patched_connect)
+    # snowflake-connector-python 5.0 removed the Connect alias.
+    if hasattr(c, "Connect"):
+        wrapt.wrap_function_wrapper(c, "Connect", patched_connect)
     wrapt.wrap_function_wrapper(c, "connect", patched_connect)
 
 
@@ -83,7 +85,8 @@ def unpatch():
     if getattr(c, "_datadog_patch", False):
         c._datadog_patch = False
 
-        unwrap(c, "Connect")
+        if hasattr(c, "Connect"):
+            unwrap(c, "Connect")
         unwrap(c, "connect")
 
 

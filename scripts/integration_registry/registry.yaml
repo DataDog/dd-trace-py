@@ -995,7 +995,7 @@ integrations:
   tested_versions_by_dependency:
     snowflake-connector-python:
       min: 2.4.6
-      max: 4.0.0
+      max: 5.2.0
 
 - integration_name: sqlalchemy
   is_external_package: true
