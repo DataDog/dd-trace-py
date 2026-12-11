@@ -16,6 +16,7 @@ from ddtrace.internal.core import ExecutionContext
 from ddtrace.internal.core.events import Event
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._native import SpanData
+from ddtrace.internal.security.stack_traces import flush_stack_traces
 from ddtrace.internal.settings.asm import config as asm_config
 
 
@@ -48,6 +49,7 @@ def _create_and_attach_iast_report_to_span(req_span: SpanData) -> None:
             req_span._set_struct_tag(IAST.STRUCT, data)
         else:
             req_span._set_attribute(IAST.JSON, report_data._to_str(data))
+    flush_stack_traces(req_span)
     _set_metric_iast_request_tainted()
     base._set_span_tag_iast_request_tainted(req_span)
     _set_span_tag_iast_executed_sink(req_span)

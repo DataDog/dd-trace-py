@@ -16,7 +16,6 @@ from ddtrace.appsec._ddwaf.waf import py_ddwaf_builder_get_config_paths
 from ddtrace.appsec._metrics import log_waf_error
 from ddtrace.appsec._processor import AppSecSpanProcessor
 from ddtrace.appsec._processor import _transform_headers
-from ddtrace.appsec._utils import get_triggers
 from ddtrace.constants import USER_KEEP
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.ext import SpanTypes
@@ -24,6 +23,7 @@ from ddtrace.internal import core
 from ddtrace.trace import Span
 import tests.appsec.rules as rules
 from tests.appsec.utils import asm_context
+from tests.appsec.utils import get_triggers
 from tests.appsec.utils import get_waf_addresses
 from tests.appsec.utils import is_blocked
 from tests.utils import override_env

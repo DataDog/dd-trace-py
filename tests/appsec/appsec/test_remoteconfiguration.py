@@ -13,7 +13,6 @@ from ddtrace.appsec._remoteconfiguration import AppSecCallback
 from ddtrace.appsec._remoteconfiguration import _update_asm_features
 from ddtrace.appsec._remoteconfiguration import disable_appsec_rc
 from ddtrace.appsec._remoteconfiguration import enable_appsec_rc
-from ddtrace.appsec._utils import get_triggers
 from ddtrace.contrib._events.subprocess import SubprocessCommandEvent
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.internal import core
@@ -29,6 +28,7 @@ from ddtrace.internal.telemetry.constants import TELEMETRY_APM_PRODUCT
 from ddtrace.internal.utils.formats import asbool
 import tests.appsec.rules as rules
 from tests.appsec.utils import asm_context
+from tests.appsec.utils import get_triggers
 from tests.appsec.utils import get_waf_addresses
 from tests.utils import override_env
 from tests.utils import override_global_config

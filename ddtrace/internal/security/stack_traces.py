@@ -7,6 +7,7 @@ from typing import Optional
 
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.security._constants import STACK_TRACE
+from ddtrace.internal.security._context import ctx_items
 from ddtrace.internal.security._context import get_entry_span
 from ddtrace.internal.settings.asm import config as asm_config
 
@@ -14,6 +15,22 @@ from ddtrace.internal.settings.asm import config as asm_config
 _INTERNAL_FRAMES = tuple(
     os.path.sep + "ddtrace" + os.path.sep + sub + os.path.sep for sub in ("contrib", "internal", "appsec")
 ) + (os.path.sep + "wrapt" + os.path.sep,)
+
+# Stack traces collect in the span's ctx-item store so discarded or abandoned spans need
+# no cleanup. Each report stores a new dict rather than mutating the stored one, so a
+# dict passed to _set_struct_tag() is never modified and a report made after one
+# finalizer's flush is written by the next.
+_STACKS = "_dd.security.stacks"
+_WRITTEN_STACKS = "_dd.security.stacks_written"
+
+
+def flush_stack_traces(span: SpanData) -> None:
+    """Write buffered stack traces for span to _dd.stack if any arrived since the last write."""
+    store = ctx_items(span)
+    stacks = store._get_ctx_item(_STACKS)
+    if stacks and stacks is not store._get_ctx_item(_WRITTEN_STACKS):
+        span._set_struct_tag(STACK_TRACE.TAG, stacks)
+        store._set_ctx_item(_WRITTEN_STACKS, stacks)
 
 
 def report_stack(
@@ -43,13 +60,13 @@ def report_stack(
 
     if span is None or stack_id is None:
         return False
-    appsec_traces = span._get_struct_tag(STACK_TRACE.TAG) or {}
-    current_list = appsec_traces.get(namespace, [])
-    total_length = len(current_list)
 
-    # Do not report more than the maximum number of stack traces
-    if asm_config._ep_max_stack_traces and total_length >= asm_config._ep_max_stack_traces:
-        return False
+    store = ctx_items(span)
+    max_stacks = asm_config._ep_max_stack_traces
+    if max_stacks:
+        existing = store._get_ctx_item(_STACKS)
+        if existing is not None and len(existing.get(namespace, ())) >= max_stacks:
+            return False
 
     stack = inspect.stack(0)
     crop_index = 0
@@ -90,7 +107,10 @@ def report_stack(
         for i in iterator
     ]
     res["frames"] = frames
-    current_list.append(res)
-    appsec_traces[namespace] = current_list
-    span._set_struct_tag(STACK_TRACE.TAG, appsec_traces)
+    # Re-read after walking the stack: another thread may have reported on this span meanwhile.
+    stacks = store._get_ctx_item(_STACKS) or {}
+    current = stacks.get(namespace, [])
+    if max_stacks and len(current) >= max_stacks:
+        return False
+    store._set_ctx_item(_STACKS, {**stacks, namespace: [*current, res]})
     return True
