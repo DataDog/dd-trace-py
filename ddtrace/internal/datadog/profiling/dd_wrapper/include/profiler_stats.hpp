@@ -42,7 +42,8 @@ names_sorted(const Table& table)
 /*
 ProcessStats holds statistics that describe the process rather than the current profile, reported
 with every profile. ProfilerState owns the process's instance, so taking or resetting the
-ProfilerStats of a profile leaves them as they are, and a forked child keeps the parent's values.
+ProfilerStats of a profile leaves them as they are. A forked child keeps the parent's interval and
+flags, but not its serialize failures, which the parent reports (see postfork_child).
 
 Lock-free: the stack sampler sets them and the uploader reads them. Each value is read and written on
 its own.
