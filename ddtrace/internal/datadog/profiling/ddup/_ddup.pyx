@@ -22,8 +22,6 @@ from ddtrace.internal.datadog.profiling.util import sanitize_string
 from ddtrace.internal.runtime import get_process_role
 from ddtrace.internal.runtime import get_runtime_id
 from ddtrace.internal.settings._agent import config as agent_config
-from ddtrace.internal.telemetry import telemetry_writer
-from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 
 
 ctypedef void (*func_ptr_t)(string_view)
@@ -476,13 +474,18 @@ def _get_endpoint(tracer: Tracer) -> str:
     return endpoint
 
 
-def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None) -> str:
-    """Upload the profile and return the ProfilerStats JSON for the completed period.
+def upload(
+    tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None
+) -> tuple[str, Optional[str]]:
+    """Upload the profile and return the ProfilerStats JSON for the completed period and the failure reason.
 
     The stats are captured at the swap boundary inside the native uploader,
     so the returned JSON reflects the exact period with no gap between read
-    and reset. Returns an empty string when the upload is not initialized or
-    the stats snapshot cannot be allocated.
+    and reset. The JSON is empty when the upload is not initialized or the
+    stats snapshot cannot be allocated.
+
+    The failure reason is None unless the profile was dropped, and then one of
+    "build", "serialize", "export" or "rejected".
     """
     global _code_provenance_set
 
@@ -511,12 +514,9 @@ def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Op
     cdef UploadOutcome outcome
     with nogil:
         outcome = ddup_upload()
+    stats_json = outcome.stats_json.c_str()[:outcome.stats_json.size()].decode("utf-8")
     cdef const char* reason = upload_failure_reason(outcome.result)
-    if reason != NULL:
-        telemetry_writer.add_count_metric(
-            TELEMETRY_NAMESPACE.PROFILER, "upload_failed", 1, (("reason", reason.decode()),)
-        )
-    return outcome.stats_json.c_str()[:outcome.stats_json.size()].decode("utf-8")
+    return stats_json, (reason.decode() if reason != NULL else None)
 
 
 def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:

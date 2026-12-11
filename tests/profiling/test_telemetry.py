@@ -181,12 +181,12 @@ class TestUploadReturnsStats:
         ddup.start()
 
     def test_returns_valid_json(self):
-        stats_json = ddup.upload()
+        stats_json, _ = ddup.upload()
         stats = json.loads(stats_json)
         assert isinstance(stats, dict)
 
     def test_contains_required_keys(self):
-        stats = json.loads(ddup.upload())
+        stats = json.loads(ddup.upload()[0])
         assert "sample_count" in stats
         assert "sampling_event_count" in stats
         assert "sample_capture_cpu_time_us" in stats
@@ -196,7 +196,7 @@ class TestUploadReturnsStats:
         handle.push_walltime(1, 1)
         handle.flush_sample()
 
-        stats = json.loads(ddup.upload())
+        stats = json.loads(ddup.upload()[0])
         assert isinstance(stats["sample_count"], int)
         assert isinstance(stats["sample_capture_cpu_time_us"], int)
 
@@ -226,7 +226,7 @@ class TestProfilerStatsTelemetrySync:
         finally:
             p.stop(flush=False)
 
-        stats_json = ddup.upload()
+        stats_json, _ = ddup.upload()
         assert stats_json, "upload returned empty stats JSON"
         stats = json.loads(stats_json)
 
@@ -280,6 +280,17 @@ class TestEmitProfilerTelemetryEdgeCases:
         assert "stack.sampling_interval_us" not in gauge_names
         assert "stack.string_table_count" not in gauge_names
         assert "memalloc.heap.tracker_size" not in gauge_names
+
+    def test_upload_failure_reason_is_counted(self, mock_tw):
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, "", upload_failure_reason="export")
+
+        upload_failed = mock.call(_NS, "upload_failed", 1, (("reason", "export"),))
+        assert mock_tw.add_count_metric.call_args_list.count(upload_failed) == 1
+
+    def test_successful_upload_is_not_counted_as_failed(self, mock_tw):
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, "")
+
+        assert "upload_failed" not in {c.args[1] for c in mock_tw.add_count_metric.call_args_list}
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")

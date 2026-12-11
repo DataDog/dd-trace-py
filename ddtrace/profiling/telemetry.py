@@ -6,6 +6,7 @@ flush cycle from the scheduler.
 
 import json
 from typing import Any
+from typing import Optional
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.telemetry import telemetry_writer
@@ -78,6 +79,7 @@ def emit_profiler_telemetry(
     snapshot_wall_time_ns: int,
     upload_wall_time_ns: int,
     stats_json: str,
+    upload_failure_reason: Optional[str] = None,
 ) -> None:
     """Parse native ProfilerStats and emit telemetry metrics.
 
@@ -88,10 +90,15 @@ def emit_profiler_telemetry(
     :param upload_wall_time_ns: Wall-clock duration of the upload phase in nanoseconds.
     :param stats_json: JSON string returned by ``ddup.upload()``, captured at
         the swap boundary so it reflects the exact completed period.
+    :param upload_failure_reason: Failure reason returned by ``ddup.upload()``, or None if
+        no profile was dropped.
     """
     telemetry_writer.add_distribution_metric(_NS, "flush.wall_time_ms", flush_wall_time_ns / 1e6)
     telemetry_writer.add_distribution_metric(_NS, "flush.snapshot_wall_time_ms", snapshot_wall_time_ns / 1e6)
     telemetry_writer.add_distribution_metric(_NS, "flush.upload_wall_time_ms", upload_wall_time_ns / 1e6)
+
+    if upload_failure_reason is not None:
+        telemetry_writer.add_count_metric(_NS, "upload_failed", 1, (("reason", upload_failure_reason),))
 
     if stats_json:
         try:

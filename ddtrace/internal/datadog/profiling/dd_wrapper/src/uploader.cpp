@@ -69,6 +69,8 @@ Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded, std::string
         return false;
     }
     out.write(reinterpret_cast<const char*>(bytes_res.ok.ptr), static_cast<std::streamsize>(bytes_res.ok.len));
+    // Close before checking: a buffered write can fail only when close() flushes it, e.g. on a full disk.
+    out.close();
     if (out.fail()) {
         std::cerr << "Error writing to output file " << pprof_filename << std::endl;
         return false;
@@ -77,6 +79,7 @@ Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded, std::string
     const std::string internal_metadata_filename = base_filename + ".internal_metadata.json";
     std::ofstream out_internal_metadata(internal_metadata_filename);
     out_internal_metadata << internal_metadata_json;
+    out_internal_metadata.close();
     if (out_internal_metadata.fail()) {
         std::cerr << "Error writing to internal metadata file " << internal_metadata_filename << std::endl;
         return false;
@@ -87,6 +90,7 @@ Datadog::Uploader::export_to_file(ddog_prof_EncodedProfile& encoded, std::string
         const std::string info_filename = base_filename + ".info.json";
         std::ofstream out_info(info_filename);
         out_info << info_json;
+        out_info.close();
         if (out_info.fail()) {
             std::cerr << "Error writing to info file " << info_filename << std::endl;
             return false;
