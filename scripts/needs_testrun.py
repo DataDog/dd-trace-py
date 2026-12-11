@@ -20,9 +20,9 @@ import logging
 import os
 from pathlib import Path
 import re
+from subprocess import DEVNULL
 from subprocess import CalledProcessError
 from subprocess import check_output
-from subprocess import DEVNULL
 import sys
 import typing as t
 from urllib.error import HTTPError

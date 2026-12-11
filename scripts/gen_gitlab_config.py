@@ -510,9 +510,8 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
 
 
 def _newly_enabled_benchmark_suites(suites: dict, base: str) -> set[str]:
-    from ruamel.yaml import YAML
-
     from needs_testrun import get_file_at_commit
+    from ruamel.yaml import YAML
 
     try:
         base_spec = get_file_at_commit("benchmarks/suitespec.yml", base)
