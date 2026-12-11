@@ -28,7 +28,7 @@ class IASTEnvironment:
 
         self.iast_reporter: Optional[IastSpanReporter] = None
         self.iast_span_metrics: dict[str, int] = {}
-        self.iast_hash_object_tracking: dict[int, bool] = {}
+        self.iast_hash_object_tracking: dict[int, object] = {}
         self.iast_taint_source_objects: dict[int, Union[str, bytes]] = {}
         self.iast_stack_trace_reported: bool = False
         self.vulnerability_copy_global_limit: dict[str, int] = {}

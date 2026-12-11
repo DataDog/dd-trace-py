@@ -871,6 +871,23 @@ def test_weak_hash_usedforsecurity_builtin_fallback(iast_context_defaults):
     assert vulnerabilities[0].location.path == WEAK_HASH_FIXTURES_PATH
 
 
+def test_weak_hash_usedforsecurity_tracking_keeps_only_safe_objects(iast_context_defaults):
+    """Only usedforsecurity=False objects are tracked, and a freed one never lends its id to a new object."""
+    import gc
+    import hashlib
+
+    from ddtrace.appsec._iast._iast_request_context_base import get_hash_object_tracking
+    from ddtrace.appsec._iast._iast_request_context_base import get_hash_object_tracking_len
+
+    weak_hash.wrapped_init_function(hashlib.md5, None, (), {"usedforsecurity": False})
+    gc.collect()
+    assert get_hash_object_tracking_len() == 1
+
+    unsafe = [weak_hash.wrapped_init_function(hashlib.md5, None, (), {}) for _ in range(100)]
+    assert get_hash_object_tracking_len() == 1
+    assert not any(get_hash_object_tracking(obj) for obj in unsafe)
+
+
 def test_weak_hash_cryptography_digest_inside_library(iast_context_defaults):
     """An MD5 digest that cryptography computes internally is reported at the application line that called it."""
     cryptography_ssh_fingerprint_md5()
