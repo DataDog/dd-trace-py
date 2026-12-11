@@ -1,0 +1,4 @@
+---
+features:
+  - |
+    CI Visibility: Pytest plugin now honors ``DD_CIVISIBILITY_CODE_COVERAGE_ENABLED`` to enable or disable Test Impact Analysis per-test coverage independently of test skipping. When unset, it does not override the existing coverage settings.
