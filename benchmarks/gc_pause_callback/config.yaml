@@ -1,0 +1,26 @@
+# Per-collection cost of the native GC pause callback. off is the baseline
+# (tracker not started); aggregate times totals only; events records every pause.
+
+off-gen0:
+  mode: "off"
+  generation: 0
+
+aggregate-gen0:
+  mode: "aggregate"
+  generation: 0
+
+events-gen0:
+  mode: "events"
+  generation: 0
+
+off-gen2:
+  mode: "off"
+  generation: 2
+
+aggregate-gen2:
+  mode: "aggregate"
+  generation: 2
+
+events-gen2:
+  mode: "events"
+  generation: 2
