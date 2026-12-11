@@ -108,7 +108,7 @@ def _git(repo, *args):
 
 def test_release_baseline_smoke_skips_when_changed_files_are_unavailable(gen_gitlab_config_mod, monkeypatch):
     needs_testrun = types.ModuleType("needs_testrun")
-    needs_testrun.get_pr_changed_files = mock.Mock(side_effect=OSError("PR diff unavailable"))
+    needs_testrun.get_checkout_changed_files = mock.Mock(side_effect=OSError("PR diff unavailable"))
     monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
@@ -116,7 +116,7 @@ def test_release_baseline_smoke_skips_when_changed_files_are_unavailable(gen_git
     suites = {"benchmarks::span": {}, "benchmarks::trace_buffer": {}}
 
     assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == []
-    needs_testrun.get_pr_changed_files.assert_called_once_with(branch_base=mock.ANY, target_branch=mock.ANY)
+    needs_testrun.get_checkout_changed_files.assert_called_once_with(branch_base=mock.ANY, target_branch=mock.ANY)
 
 
 def test_release_baseline_smoke_trigger_only_needs_generator(gen_gitlab_config_mod):
@@ -152,7 +152,7 @@ def test_release_baseline_smoke_selection(
     with (module.BENCHMARKS / "suitespec.yml").open() as f:
         suites = {f"benchmarks::{name}": config for name, config in yaml.safe_load(f)["suites"].items()}
     needs_testrun = types.ModuleType("needs_testrun")
-    needs_testrun.get_pr_changed_files = lambda **_: {path}
+    needs_testrun.get_checkout_changed_files = lambda **_: {path}
     monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
@@ -177,7 +177,7 @@ def test_release_baseline_smoke_selection(
 
 
 @pytest.mark.parametrize(
-    "lookup", ["github", "shallow-branch", "long-shallow-branch", "pr-lookup-error", "pr-files-error"]
+    "lookup", ["github", "shallow-branch", "long-shallow-branch", "pr-lookup-error", "compare-error", "compare-limit"]
 )
 def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup):
     old_path = "benchmarks/bm/flask_utils.py"
@@ -194,22 +194,10 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
     needs_testrun = _load_needs_testrun(monkeypatch)
 
     if lookup == "github":
-        api = mock.Mock(side_effect=[[{"number": 123}], [{"filename": new_path, "previous_filename": old_path}], []])
+        monkeypatch.setattr(needs_testrun, "check_output", mock.Mock(return_value="a" * 40 + "\n"))
+        changes = {"files": [{"filename": new_path, "previous_filename": old_path}]}
+        api = mock.Mock(side_effect=[[{"number": 123, "base": {"sha": "b" * 40}}], changes, changes])
     else:
-        if lookup == "pr-lookup-error":
-            api = mock.Mock(side_effect=OSError("GitHub PR lookup unavailable"))
-        elif lookup == "pr-files-error":
-            api = mock.Mock(
-                side_effect=[
-                    [{"number": 123, "base": {"ref": "main"}}],
-                    OSError("GitHub files unavailable"),
-                    OSError("GitHub files unavailable"),
-                ]
-            )
-            monkeypatch.setattr(needs_testrun, "get_base_branch", lambda _: "main")
-            monkeypatch.setenv("CI_DEFAULT_BRANCH", "unavailable-default")
-        else:
-            api = mock.Mock(return_value=[])
         repo = tmp_path / "source"
         repo.mkdir()
 
@@ -217,7 +205,7 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
             _git(repo, *args)
 
         git("init", "-qb", "main")
-        if lookup == "pr-files-error":
+        if lookup == "compare-error":
             git("commit", "--allow-empty", "-qm", "old target")
         helper = repo / old_path
         helper.parent.mkdir(parents=True)
@@ -227,7 +215,7 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
         git("checkout", "-qb", "feature")
         git("mv", old_path, new_path)
         git("commit", "-qm", "rename helper")
-        clone_depth = "3" if lookup == "pr-files-error" else "1"
+        clone_depth = "3" if lookup == "compare-error" else "1"
         if lookup == "long-shallow-branch":
             # The merge base is older than the depth-20 checkout plus the first 50 commits fetched.
             clone_depth = "20"
@@ -239,6 +227,21 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
         unrelated.touch()
         git("add", "--", "benchmarks/span/scenario.py")
         git("commit", "-qm", "add unrelated scenario")
+        if lookup in ("compare-error", "compare-limit"):
+            target_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+            comparison = (
+                {"files": [{"filename": f"docs/file-{index}.rst"} for index in range(300)]}
+                if lookup == "compare-limit"
+                else TimeoutError("GitHub comparison timed out")
+            )
+            api = mock.Mock(
+                side_effect=[[{"number": 123, "base": {"ref": "main", "sha": target_sha}}], comparison, comparison]
+            )
+            monkeypatch.setenv("CI_DEFAULT_BRANCH", "unavailable-default")
+        elif lookup == "pr-lookup-error":
+            api = mock.Mock(side_effect=OSError("GitHub PR lookup unavailable"))
+        else:
+            api = mock.Mock(return_value=[])
         checkout = tmp_path / "checkout"
         git(
             "clone",
@@ -251,16 +254,18 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
             repo.as_uri(),
             str(checkout),
         )
-        if lookup == "pr-files-error":
+        if lookup == "compare-error":
             _git(checkout, "branch", "main", "HEAD~2")
         monkeypatch.chdir(checkout)
 
     monkeypatch.setattr(needs_testrun, "github_api", api)
     assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == ["flask_streaming"]
-    assert needs_testrun.get_pr_changed_files(branch_base="main") == {old_path, new_path}
+    assert needs_testrun.get_checkout_changed_files(branch_base="main") == {old_path, new_path}
 
 
-@pytest.mark.parametrize("lookup", ["github-sha", "missing-mirror-sha", "github-branch", "pre-pr", "explicit-target"])
+@pytest.mark.parametrize(
+    "lookup", ["github-sha", "missing-mirror-sha", "github-branch", "pre-pr", "explicit-target", "advanced-pr"]
+)
 @pytest.mark.parametrize("depth", [None, "3"])
 def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup, depth):
     module = gen_gitlab_config_mod
@@ -311,25 +316,37 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
         api = mock.Mock(return_value=[])
     else:
         pr_base = {"ref": "target"}
-        if lookup in ("github-sha", "explicit-target"):
+        if lookup in ("github-sha", "explicit-target", "advanced-pr"):
             pr_base["sha"] = target_sha
         elif lookup == "missing-mirror-sha":
             pr_base["sha"] = "f" * 40
         target_pr = {"number": 123, "base": pr_base}
-        if lookup == "explicit-target":
-            monkeypatch.setenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "target")
-            stale_sha = subprocess.check_output(["git", "rev-parse", "HEAD~2"], cwd=checkout, text=True).strip()
-            release_pr = {"number": 122, "base": {"ref": "release", "sha": stale_sha}}
+        if lookup in ("explicit-target", "advanced-pr"):
+            checkout_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+            if lookup == "explicit-target":
+                monkeypatch.setenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "target")
+                stale_sha = subprocess.check_output(["git", "rev-parse", "HEAD~2"], cwd=checkout, text=True).strip()
+                open_prs = [{"number": 122, "base": {"ref": "release", "sha": stale_sha}}, target_pr]
+            else:
+                _git(repo, "checkout", "-q", "feature")
+                _git(repo, "revert", "--no-edit", "HEAD")
+                pr_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+                assert pr_head != checkout_sha
+                target_pr["head"] = {"sha": pr_head}
+                open_prs = [target_pr]
 
-            def api(endpoint, query):
+            def github_api(endpoint, query, *, timeout=None):
                 if endpoint == "/pulls":
-                    return [target_pr] if query.get("base") == "target" else [release_pr, target_pr]
-                if endpoint == "/pulls/123/files" and query["page"] == 1:
-                    return [{"filename": path}]
-                return []
+                    return [target_pr] if query.get("base") == "target" else open_prs
+                if endpoint == f"/compare/{target_sha}...{checkout_sha}":
+                    return {"files": [{"filename": path}]}
+                if endpoint == "/pulls/123/files":
+                    return []
+                raise AssertionError(f"Unexpected GitHub request for {endpoint}")
 
+            api = mock.Mock(side_effect=github_api)
         else:
-            api = mock.Mock(side_effect=[[target_pr], [{"filename": path}], []])
+            api = mock.Mock(side_effect=[[target_pr], {"files": [{"filename": path}]}])
     monkeypatch.setattr(needs_testrun, "github_api", api)
     safe_yaml = mock.MagicMock()
     safe_yaml.__enter__.return_value.load.side_effect = yaml.safe_load
@@ -348,6 +365,8 @@ def test_release_baseline_smoke_new_suite_registrations(gen_gitlab_config_mod, m
     assert "release-baseline-smoke" not in config
     smoke_config = yaml.safe_load(smoke_output.read_text())
     assert smoke_config["release-baseline-smoke"]["variables"]["SCENARIOS"] == "code_provenance flask_streaming"
+    if lookup == "advanced-pr":
+        api.assert_any_call(f"/compare/{target_sha}...{checkout_sha}", {"per_page": 1}, timeout=10)
 
 
 def test_parallelism_gives_each_venv_its_own_job_up_to_the_limit(gen_gitlab_config_mod):
