@@ -125,6 +125,12 @@ def _langchain_listen(client: AIGuardClient) -> None:
 
 
 def _litellm_listen(client: AIGuardClient) -> None:
+    # Kill switch of the LiteLLM SDK hook (DD_AI_GUARD_LITELLM_ENABLED, true by default).
+    # The guardrail of the LiteLLM proxy does not depend on these listeners.
+    if not aiguard_config._ai_guard_litellm_enabled:
+        logger.debug("AI Guard LiteLLM auto-instrumentation disabled via DD_AI_GUARD_LITELLM_ENABLED=false")
+        return
+
     LiteLLMCallSubscriber.client = client
     LiteLLMCallSubscriber.register()
 
