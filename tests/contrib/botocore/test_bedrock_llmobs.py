@@ -543,6 +543,35 @@ class TestLLMObsBedrock:
         )
 
     @pytest.mark.skipif(BOTO_VERSION < (1, 34, 131), reason="Converse API not available until botocore 1.34.131")
+    def test_llmobs_converse_stream_does_not_modify_tool_use(
+        self, bedrock_client, request_vcr, bedrock_llmobs, test_spans
+    ):
+        """
+        Verify that LLM Obs does not write into the toolUse dicts of the streamed chunks.
+
+        Consumers such as LlamaIndex keep the toolUse dict from contentBlockStart and append each
+        delta's input to it, so any write by the stream processor duplicates the tool input.
+        """
+        tool_use = None
+        request_params = create_bedrock_converse_request(**bedrock_converse_args_with_system_and_tool)
+        with request_vcr.use_cassette("bedrock_converse_stream.yaml"):
+            response = bedrock_client.converse_stream(**request_params)
+            for chunk in response["stream"]:
+                start = chunk.get("contentBlockStart", {}).get("start", {})
+                if "toolUse" in start:
+                    tool_use = start["toolUse"]
+                delta = chunk.get("contentBlockDelta", {}).get("delta", {})
+                if tool_use is not None and "toolUse" in delta:
+                    tool_use["input"] = tool_use.get("input", "") + delta["toolUse"]["input"]
+
+        assert tool_use is not None
+        assert json.loads(tool_use["input"]) == {"concept": "distributed tracing"}
+        spans = [s for trace in test_spans.pop_traces() for s in trace]
+        assert len(spans) == 1
+        tool_calls = get_llmobs_output_messages(spans[0])[0]["tool_calls"]
+        assert [tool_call["arguments"] for tool_call in tool_calls] == [{"concept": "distributed tracing"}]
+
+    @pytest.mark.skipif(BOTO_VERSION < (1, 34, 131), reason="Converse API not available until botocore 1.34.131")
     def test_llmobs_converse_modified_stream(self, bedrock_client, request_vcr, bedrock_llmobs, test_spans):
         """
         Verify that LLM Obs tracing works even if stream chunks are modified mid-stream.
