@@ -68,10 +68,9 @@ fn block_on_resilient<T: Send>(f: impl Fn() -> T + Send + Sync) -> T {
 
 /// Install the ring crypto provider once.
 ///
-/// `libdd-http-client` uses `reqwest/rustls-no-provider` so no provider is
-/// auto-installed. This mirrors `libdd-common`'s connector init: ring is
-/// installed lazily on first client construction. In FIPS builds the caller
-/// must install `aws_lc_rs` before the first `HTTPClient` is created.
+/// No provider is auto-installed for rustls. This mirrors `libdd-networking`'s
+/// connector init: ring is installed lazily on first client construction. In FIPS builds
+/// the caller must install `aws_lc_rs` before the first `HTTPClient` is created.
 fn ensure_crypto_provider() {
     static ONCE: OnceLock<()> = OnceLock::new();
     ONCE.get_or_init(|| {
