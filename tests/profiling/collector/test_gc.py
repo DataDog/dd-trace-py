@@ -45,6 +45,27 @@ def gc_disabled() -> Iterator[None]:
             gc.enable()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_pause_tracker() -> Iterator[None]:
+    """Clear the sticky GC pause callback between tests.
+
+    stop() leaves the callback registered but inert. Without cleanup, a later
+    test that expects an empty gc.callbacks list fails under randomized order.
+    """
+
+    def reset() -> None:
+        _gc_pause.stop()
+        for callback in _pause_callbacks():
+            gc.callbacks.remove(callback)
+        _gc_pause.drain()
+
+    reset()
+    try:
+        yield
+    finally:
+        reset()
+
+
 def test_start_installs_and_stop_deactivates_hooks() -> None:
     monitor: GCPauseMonitor = gc_pause_monitor()
     col: GCCollector = GCCollector()

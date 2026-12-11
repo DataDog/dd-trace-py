@@ -1099,6 +1099,9 @@ def test_handle_profiling_configs_all_off_keeps_non_gc_bootstrap_profiler(
     # An unchanged all-off payload must not fall through and stop it.
     monkeypatch.setattr(remoteconfig, "debug_configs", {})
     _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
+    # GC disabled: pending GC bootstrap must not look like this non-GC case.
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", False)
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", False)
 
     calls: list[dict[str, bool]] = []
 
@@ -1109,6 +1112,8 @@ def test_handle_profiling_configs_all_off_keeps_non_gc_bootstrap_profiler(
     monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
     monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
     monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
+    # A running non-GC bootstrap: not None, so gc_bootstrap_pending stays false.
+    monkeypatch.setattr(lifecycle, "current_profiler", lambda: object())
 
     profilers_off: dict[str, bool] = dict.fromkeys(
         ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
@@ -1116,6 +1121,64 @@ def test_handle_profiling_configs_all_off_keeps_non_gc_bootstrap_profiler(
     callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
     with lifecycle.lock:
         callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
+
+    assert calls == []
+
+
+def test_handle_profiling_configs_all_off_before_gc_bootstrap(
+    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
+) -> None:
+    # All-off before post_preload with settings unchanged must still reach
+    # _restart_profiler so _apply_collectors can clear gc_time.enabled.
+    monkeypatch.setattr(remoteconfig, "debug_configs", {})
+    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+
+    calls: list[dict[str, bool]] = []
+
+    def capture(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
+        calls.append(dict(wanted))
+        remoteconfig._apply_collectors(wanted)
+
+    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
+    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
+    monkeypatch.setattr(lifecycle, "current_profiler", lambda: None)
+
+    profilers_off: dict[str, bool] = dict.fromkeys(
+        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
+    )
+    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
+    with lifecycle.lock:
+        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
+
+    assert calls == [_collectors()]
+    assert profiling_config.gc_time.enabled is False
+
+
+def test_handle_profiling_configs_unavailable_profiler_keeps_gc_only_profiler(
+    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
+) -> None:
+    # Enabling an unavailable profiler (exceptions before 3.12) leaves wanted
+    # collectors unchanged and must not stop a GC-only profiler.
+    monkeypatch.setattr(remoteconfig, "debug_configs", {})
+    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
+    monkeypatch.setattr(remoteconfig, "exception_is_available", False)
+
+    calls: list[dict[str, bool]] = []
+
+    def capture(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
+        calls.append(dict(wanted))
+
+    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
+    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+
+    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
+    with lifecycle.lock:
+        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {"exceptions": True})])
 
     assert calls == []
 

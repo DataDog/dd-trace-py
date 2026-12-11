@@ -330,12 +330,20 @@ class ProfilingRCCallback(RCCallback):
         wanted = _wanted_collectors(merged_config["profilers"])
         settings: dict[str, t.Any] = merged_config["settings"]
         if wanted == _running_collectors() and settings == _applied_settings():
-            # GC is not in _COLLECTOR_ARGUMENTS. An all-false match still leaves a
-            # GC-only profiler running. Fall through only when a GC collector is
-            # running and a payload sets a supported profiler on or off, so
-            # _restart_profiler can stop that GC-only case. Unknown-only keys,
-            # settings-only updates, and PyTorch-only bootstraps must not fall through.
-            if any(wanted.values()) or not _gc_bootstrap_profiler_running() or not _configs_set_profilers(configs):
+            # GC is not in _COLLECTOR_ARGUMENTS. An all-false match may still leave a
+            # GC-only profiler running, or a pending GC-only bootstrap with no profiler
+            # yet. Fall through only when GC is running or pending and a payload
+            # disables an available profiler, so _restart_profiler can clear it.
+            # Unknown-only keys, unavailable profilers, settings-only updates, and
+            # non-GC bootstraps (for example PyTorch-only) must not fall through.
+            gc_bootstrap_pending: bool = (
+                lifecycle.current_profiler() is None and profiling_config.gc_time.enabled and not any(wanted.values())
+            )
+            if (
+                any(wanted.values())
+                or not (gc_bootstrap_pending or _gc_bootstrap_profiler_running())
+                or not _configs_set_profilers(configs)
+            ):
                 log.debug(
                     "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
                 )
@@ -425,14 +433,18 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
 
 
 def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
-    """True when at least one payload sets a supported Python profiler on or off.
+    """True when a payload explicitly disables an available Python profiler.
 
-    Unknown keys such as unknown or gcTime are ignored elsewhere; they must not
-    count as an explicit profilers request that stops a GC-only profiler.
+    Unknown keys such as unknown or gcTime, and profilers that are not available
+    on this runtime (for example exceptions before 3.12), are ignored elsewhere;
+    they must not count as an explicit request that stops a GC-only profiler.
     """
     for config in configs:
         profilers: t.Any = config.get("profilers")
-        if isinstance(profilers, dict) and any(isinstance(profilers.get(name), bool) for name in _PROFILERS_FROM_ENV):
+        if not isinstance(profilers, dict):
+            continue
+        disabled: dict[str, bool] = {name: True for name, enabled in profilers.items() if enabled is False}
+        if any(_wanted_collectors(disabled).values()):
             return True
     return False
 
