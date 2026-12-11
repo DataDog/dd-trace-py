@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import sys
 import typing as t
 from unittest.mock import patch
@@ -516,6 +517,36 @@ class TestITR:
 
         coverage_events = [args[0] for args, kwargs in put_event_mock.call_args_list]
         assert coverage_events == []
+
+    @pytest.mark.parametrize("require_git", [False, True])
+    @pytest.mark.parametrize("force_coverage", [False, True])
+    def test_itr_opt_out_keeps_test_visibility(
+        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch, force_coverage: bool, require_git: bool
+    ) -> None:
+        pytester.makepyfile(test_opt_out="def test_ok(): pass")
+        monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", "false")
+        if force_coverage:
+            monkeypatch.setenv("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "true")
+        mock_client = mock_api_client_settings(coverage_enabled=not force_coverage, skipping_enabled=True)
+        if require_git:
+            refreshed = mock_client.get_settings.return_value
+            mock_client.get_settings.side_effect = [replace(refreshed, require_git=True), refreshed]
+
+        with (
+            patch("ddtrace.testing.internal.session_manager.APIClient", return_value=mock_client),
+            setup_standard_mocks(workspace_path=str(pytester.path)),
+            patch("ddtrace.testing.internal.pytest.plugin.setup_coverage_collection") as setup_coverage,
+            EventCapture.capture() as event_capture,
+        ):
+            result = pytester.inline_run("--ddtrace")
+
+        result.assertoutcome(passed=1)
+        assert mock_client.get_settings.call_count == (2 if require_git else 1)
+        assert setup_coverage.call_count == int(force_coverage)
+        mock_client.get_skippable_tests.assert_not_called()
+        assert event_capture.event_by_test_name("test_ok")["content"]["meta"]["test.status"] == "pass"
+        [session] = event_capture.events_by_type("test_session_end")
+        assert session["content"]["meta"]["test.itr.tests_skipping.enabled"] == "false"
 
     def test_itr_coverage_enabled_with_coverage_report_upload(self, pytester: Pytester) -> None:
         """Regression test: setup_coverage_collection() must be called when coverage_enabled=True
