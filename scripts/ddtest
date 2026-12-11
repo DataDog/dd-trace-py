@@ -112,7 +112,9 @@ else
             ;;
     esac
     CACHE_DIR_CHECKSUM=$(printf '%s' "$CACHE_DIR" | cksum | cut -d ' ' -f 1)
-    SCCACHE_PORT_BASE=$((10000 + CACHE_DIR_CHECKSUM % 1000 * 16))
+    # Above every port docker-compose publishes (the testrunner uses host networking) and below the
+    # ephemeral range.
+    SCCACHE_PORT_BASE=$((12000 + CACHE_DIR_CHECKSUM % 1000 * 16))
     mkdir -p "$CACHE_DIR/sccache-slots"
     DD_SCCACHE_SLOT=""
     SLOT_WAIT_REPORTED=0
