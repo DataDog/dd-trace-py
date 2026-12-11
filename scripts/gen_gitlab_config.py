@@ -422,11 +422,12 @@ def _gen_release_baseline_smoke(scenarios: list[str]) -> None:
             f"    SCENARIOS: {json.dumps(' '.join(scenarios))}\n"
         )
     else:
-        # A child pipeline must have at least one visible job.
+        # An optional manual job keeps the child config valid without requesting a runner.
         RELEASE_BASELINE_SMOKE_GEN.write_text(
             """
 release-baseline-smoke-noop:
   tags: [ "arch:amd64" ]
+  when: manual
   allow_failure: true
   interruptible: true
   variables:
@@ -467,7 +468,7 @@ def _gen_benchmark_matrix(suites: dict, required_suites: list[str]) -> None:
 
 
 def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
-    from needs_testrun import get_checkout_changed_files
+    from needs_testrun import get_checkout_changes
 
     # The smoke trigger in .gitlab-ci.yml must cover every ref where CI can select scenarios.
     ref = os.getenv("CI_COMMIT_REF_NAME", "")
@@ -486,14 +487,14 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
     target_branch = os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME") or os.getenv("GITHUB_BASE_REF")
     default_branch = os.getenv("CI_DEFAULT_BRANCH")
     try:
-        changed_files = get_checkout_changed_files(branch_base=default_branch, target_branch=target_branch)
+        changed_files, base = get_checkout_changes(branch_base=default_branch, target_branch=target_branch)
     except Exception:
         LOGGER.warning("Skipping release-baseline-smoke because the changed files are unavailable.")
         return []
 
     newly_enabled = set()
     if "benchmarks/suitespec.yml" in changed_files:
-        newly_enabled = _newly_enabled_benchmark_suites(suites, default_branch, target_branch)
+        newly_enabled = _newly_enabled_benchmark_suites(suites, base)
 
     changed_helpers = {path for path in changed_files if path.startswith("benchmarks/bm/")}
     scenarios = []
@@ -508,21 +509,13 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
     return sorted(scenarios)
 
 
-def _newly_enabled_benchmark_suites(
-    suites: dict,
-    default_branch: t.Optional[str],
-    target_branch: t.Optional[str],
-) -> set[str]:
+def _newly_enabled_benchmark_suites(suites: dict, base: str) -> set[str]:
     from ruamel.yaml import YAML
 
-    from needs_testrun import get_pr_base_file
+    from needs_testrun import get_file_at_commit
 
     try:
-        base_spec = get_pr_base_file(
-            "benchmarks/suitespec.yml",
-            branch_base=default_branch,
-            target_branch=target_branch,
-        )
+        base_spec = get_file_at_commit("benchmarks/suitespec.yml", base)
         with YAML(typ="safe") as yaml:
             old_suites = yaml.load(base_spec)["suites"] if base_spec is not None else {}
         previously_enabled = {

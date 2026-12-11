@@ -10,6 +10,7 @@
 # ///
 
 from argparse import ArgumentParser
+from base64 import b64decode
 import fnmatch
 from functools import cache
 from itertools import count
@@ -23,6 +24,7 @@ from subprocess import check_output
 from subprocess import DEVNULL
 import sys
 import typing as t
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
 from urllib.request import urlopen
@@ -141,12 +143,13 @@ def _get_github_changed_files(pr_number: int) -> set[str]:
         files.update(_github_changed_paths(result))
 
 
-def _compare_github_changed_files(base: str, head: str) -> set[str]:
-    files = github_api(f"/compare/{base}...{head}", {"per_page": 1}, timeout=10)["files"]
+def _compare_github_changes(base: str, head: str) -> tuple[set[str], str]:
+    comparison = github_api(f"/compare/{base}...{head}", {"per_page": 1}, timeout=10)
+    files = comparison["files"]
     # GitHub caps this list at 300 files, even when paginating commits.
     if len(files) >= 300:
         raise ValueError("GitHub commit comparison may have omitted changed files")
-    return _github_changed_paths(files)
+    return _github_changed_paths(files), comparison["merge_base_commit"]["sha"]
 
 
 @cache
@@ -238,22 +241,20 @@ def needs_testrun(suite: str, pr_number: int, sha: t.Optional[str] = None) -> bo
 
 
 @cache
-def _get_open_pr(target_branch: t.Optional[str]) -> t.Optional[dict]:
+def _get_open_prs(target_branch: t.Optional[str]) -> list[dict]:
     # GitLab
     ref_name = os.environ.get("CI_COMMIT_REF_NAME")
     if ref_name is not None:
         query = {"head": f"datadog:{ref_name}"}
         if target_branch:
             query["base"] = target_branch
-        pulls = github_api("/pulls", query)
-        if pulls:
-            return pulls[0]
-    return None
+        return github_api("/pulls", query, timeout=10)
+    return []
 
 
 def _get_pr_number() -> t.Optional[int]:
-    pr = _get_open_pr(None)
-    return int(pr["number"]) if pr is not None else None
+    pulls = _get_open_prs(None)
+    return int(pulls[0]["number"]) if pulls else None
 
 
 def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], git_selections: set[str]):
@@ -284,33 +285,35 @@ def get_pr_changed_files() -> set[str]:
     return get_changed_files(pr_number)
 
 
-def get_checkout_changed_files(
+def get_checkout_changes(
     *,
     branch_base: t.Optional[str] = None,
     target_branch: t.Optional[str] = None,
-) -> set[str]:
-    """Return paths changed by the checked-out commit against its target merge base."""
+) -> tuple[set[str], str]:
+    """Return the checked-out commit's changed paths and their comparison base."""
     if _changed_files_override is not None:
-        return _changed_files_override
+        return _changed_files_override, "HEAD"
     branch_base = target_branch or branch_base
     base_sha = None
     try:
-        pr = _get_open_pr(target_branch)
-        if pr is not None:
+        pulls = _get_open_prs(target_branch)
+        if pulls:
+            pr = next((pull for pull in pulls if pull.get("base", {}).get("ref") == branch_base), pulls[0])
             pr_base = pr.get("base", {})
             branch_base = pr_base.get("ref") or branch_base
             base_sha = pr_base.get("sha")
             if base_sha and re.fullmatch(r"[0-9a-f]{40}", base_sha):
                 # The open PR's head can advance while GitLab is testing an earlier commit.
                 checkout = check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-                return _compare_github_changed_files(base_sha, checkout)
-    except Exception:
+                return _compare_github_changes(base_sha, checkout)
+    except (OSError, CalledProcessError, KeyError, ValueError):
         if not branch_base:
             raise
         LOGGER.warning("PR diff unavailable. Trying the Git diff against %s.", branch_base)
     if not branch_base:
         raise RuntimeError("Could not determine the base branch")
-    return _git_changed_paths(_branch_merge_base(branch_base, base_sha=base_sha), "HEAD")
+    base = _branch_merge_base(branch_base, base_sha=base_sha)
+    return _git_changed_paths(base, "HEAD"), base
 
 
 def _fetch_merge_base_target(fetch: list[str], target: str, remote_base: str) -> str:
@@ -354,31 +357,22 @@ def _branch_merge_base(branch_base: str, *, base_sha: t.Optional[str] = None) ->
         return check_output([*merge_base, target], text=True).strip()
 
 
-def get_pr_base_file(
-    path: str,
-    *,
-    branch_base: t.Optional[str] = None,
-    target_branch: t.Optional[str] = None,
-) -> t.Optional[str]:
-    """Read a file at the PR merge base, or at HEAD for a local file override."""
-    if _changed_files_override is not None:
-        base = "HEAD"
-    else:
-        branch_base = target_branch or branch_base
-        pr_base = {}
+def get_file_at_commit(path: str, base: str) -> t.Optional[str]:
+    """Read a file at the comparison base, including commits missing from the CI mirror."""
+    try:
+        exists = check_output(["git", "ls-tree", "--full-tree", "--name-only", base, "--", path], stderr=DEVNULL)
+    except CalledProcessError:
+        if not re.fullmatch(r"[0-9a-f]{40}", base):
+            raise
         try:
-            pr = _get_open_pr(target_branch)
-            if pr is not None:
-                pr_base = pr.get("base", {})
-        except Exception:
-            if not branch_base:
+            file = github_api(f"/contents/{path}", {"ref": base}, timeout=10)
+        except HTTPError as exc:
+            if exc.code != 404:
                 raise
-        branch_base = pr_base.get("ref") or branch_base
-        if not branch_base:
-            raise RuntimeError("Could not determine the base branch")
-        base = _branch_merge_base(branch_base, base_sha=pr_base.get("sha"))
+            return None
+        return b64decode(file["content"]).decode("utf-8")
 
-    if not check_output(["git", "ls-tree", "--full-tree", "--name-only", base, "--", path]).strip():
+    if not exists:
         return None
     return check_output(["git", "show", f"{base}:{path}"], text=True)
 
