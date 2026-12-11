@@ -1,3 +1,4 @@
+import functools
 import inspect
 
 import wrapt
@@ -71,26 +72,40 @@ def _install_trace_methods(raw_dd_trace_methods: str) -> None:
 def trace_method(module: str, method_name: str) -> None:
     @wrapt.importer.when_imported(module)
     def _(m):
-        wrapt.wrap_function_wrapper(m, method_name, trace_wrapper)
+        from ddtrace.trace import tracer
+
+        # Resolve the target once: the wrapped object and whether it is a coroutine
+        # function do not change between calls, so neither check belongs on the
+        # per-call path. The tracer import lives here (not at module level) because
+        # ddtrace.internal must not import the tracing product. ddtrace.trace.tracer
+        # is a process-wide singleton, so capturing it at wrap time is equivalent to
+        # resolving it per call.
+        target = m
+        for part in method_name.split("."):
+            target = getattr(target, part)
+        wrapper = _async_trace_wrapper if inspect.iscoroutinefunction(target) else _trace_wrapper
+        wrapt.wrap_function_wrapper(m, method_name, functools.partial(wrapper, tracer))
 
 
-def trace_wrapper(wrapped, instance, args, kwargs):
-    from ddtrace.trace import tracer
-
+def _resource_name(wrapped, instance):
     resource = wrapped.__name__
     if hasattr(instance, "__class__") and instance.__class__ is not type(None):  # noqa: E721
         resource = "%s.%s" % (instance.__class__.__name__, resource)
+    return resource
 
-    # Check for async
-    if inspect.iscoroutinefunction(wrapped):
 
-        async def async_wrapper(*a, **kw):
-            with tracer.trace("trace.annotation", resource=resource) as span:
-                span._set_attribute("component", "trace")
-                return await wrapped(*a, **kw)
-
-        return async_wrapper(*args, **kwargs)
-
-    with tracer.trace("trace.annotation", resource=resource) as span:
+def _trace_wrapper(tracer, wrapped, instance, args, kwargs):
+    with tracer.trace("trace.annotation", resource=_resource_name(wrapped, instance)) as span:
         span._set_attribute("component", "trace")
         return wrapped(*args, **kwargs)
+
+
+def _async_trace_wrapper(tracer, wrapped, instance, args, kwargs):
+    resource = _resource_name(wrapped, instance)
+
+    async def async_wrapper(*a, **kw):
+        with tracer.trace("trace.annotation", resource=resource) as span:
+            span._set_attribute("component", "trace")
+            return await wrapped(*a, **kw)
+
+    return async_wrapper(*args, **kwargs)
