@@ -1564,10 +1564,42 @@ def test_stop_keeps_tracemalloc_tracing() -> None:
     assert traced >= 200 * len(objects), f"tracemalloc traced {traced} bytes for {len(objects)} bytes(200) objects"
 
 
+@pytest.mark.subprocess(err=None, timeout=30)
+def test_start_uninstalls_hooks_when_building_result_fails() -> None:
+    import ctypes
+
+    from ddtrace.profiling.collector import _memalloc
+
+    class PyMemAllocatorEx(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_void_p) for name in ("ctx", "malloc", "calloc", "realloc", "free")]
+
+    def current_allocators() -> list[tuple[int, ...]]:
+        allocators: list[tuple[int, ...]] = []
+        for domain in (1, 2):  # PYMEM_DOMAIN_MEM, PYMEM_DOMAIN_OBJ
+            allocator = PyMemAllocatorEx()
+            ctypes.pythonapi.PyMem_GetAllocator(domain, ctypes.byref(allocator))
+            allocators.append((allocator.ctx, allocator.malloc, allocator.calloc, allocator.realloc, allocator.free))
+        return allocators
+
+    before = current_allocators()
+    _memalloc._test_fail_next_start_result()
+    try:
+        _memalloc.start(32, 512, True)
+    except MemoryError:
+        pass
+    else:
+        raise AssertionError("start() did not fail")
+    assert current_allocators() == before
+    assert not _memalloc.is_started()
+    _memalloc.start(32, 512, True)
+    _memalloc.stop()
+
+
 # An OBJ-domain allocator wrapper that counts its mallocs, standing in for a third-party PEP 445 hook.
 # PyMemAllocatorEx is declared here so it builds without the Python headers.
 _PYMEM_WRAPPER_SOURCE = """
 #include <stddef.h>
+#include <stdlib.h>
 
 typedef struct
 {
@@ -1631,27 +1663,66 @@ void wrapper_bypass_allocs(int forward_free)
     PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
 }
 /* Like a pooling allocator: serve requests below 64 KiB from the allocator wrapper_start() saved, past the current
- * one, and forward larger ones to the current one.  Every block is freed through the allocator wrapper_start()
- * saved. */
+ * one, and forward larger ones to the current one.  Every block is reallocated and freed through the allocator that
+ * allocated it. */
 static int pools(size_t size) { return size < 64 * 1024; }
+/* The live blocks forwarded to the current allocator.  They are at least 64 KiB each, so the table only fills up
+ * with 4 GiB of them. */
+static void* forwarded[1 << 16];
+static size_t nforwarded = 0;
+static void* forward(void* ptr)
+{
+    if (ptr) {
+        if (nforwarded == sizeof(forwarded) / sizeof(*forwarded))
+            abort();
+        forwarded[nforwarded++] = ptr;
+    }
+    return ptr;
+}
+/* Return the index of ptr in forwarded, or nforwarded if the block was not forwarded. */
+static size_t find_forwarded(void* ptr)
+{
+    size_t i = 0;
+    while (i < nforwarded && forwarded[i] != ptr)
+        ++i;
+    return i;
+}
 static void* pooling_malloc(void* ctx, size_t size)
 {
     count_malloc(size);
-    return pools(size) ? saved.malloc(saved.ctx, size) : bypassed.malloc(bypassed.ctx, size);
+    return pools(size) ? saved.malloc(saved.ctx, size) : forward(bypassed.malloc(bypassed.ctx, size));
 }
 static void* pooling_calloc(void* ctx, size_t nelem, size_t elsize)
 {
     return pools(nelem * elsize) ? saved.calloc(saved.ctx, nelem, elsize)
-                                 : bypassed.calloc(bypassed.ctx, nelem, elsize);
+                                 : forward(bypassed.calloc(bypassed.ctx, nelem, elsize));
 }
 static void* pooling_realloc(void* ctx, void* ptr, size_t size)
 {
-    return pools(size) ? saved.realloc(saved.ctx, ptr, size) : bypassed.realloc(bypassed.ctx, ptr, size);
+    if (!ptr)
+        return pools(size) ? saved.realloc(saved.ctx, ptr, size) : forward(bypassed.realloc(bypassed.ctx, ptr, size));
+    size_t i = find_forwarded(ptr);
+    if (i == nforwarded)
+        return saved.realloc(saved.ctx, ptr, size);
+    void* resized = bypassed.realloc(bypassed.ctx, ptr, size);
+    if (resized)
+        forwarded[i] = resized;
+    return resized;
+}
+static void pooling_free(void* ctx, void* ptr)
+{
+    size_t i = find_forwarded(ptr);
+    if (i == nforwarded) {
+        saved.free(saved.ctx, ptr);
+        return;
+    }
+    forwarded[i] = forwarded[--nforwarded];
+    bypassed.free(bypassed.ctx, ptr);
 }
 void wrapper_pool_small_allocs(void)
 {
     PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &bypassed);
-    allocator_t hooks = { NULL, pooling_malloc, pooling_calloc, pooling_realloc, wrapper_free };
+    allocator_t hooks = { NULL, pooling_malloc, pooling_calloc, pooling_realloc, pooling_free };
     PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
 }
 /* Replace only the malloc of the current allocator, forwarding to it, and keep its other functions and ctx. */
@@ -1667,6 +1738,8 @@ void wrapper_replace_malloc(void)
     hooks.malloc = replacing_malloc;
     PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
 }
+/* Restore the allocator wrapper_replace_malloc() replaced the malloc of. */
+void wrapper_restore_malloc(void) { PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &bypassed); }
 long wrapper_mallocs(void) { return mallocs; }
 long wrapper_large_mallocs(void) { return large_mallocs; }
 """
@@ -1714,6 +1787,8 @@ steps = {
     "wrapper.bypass-allocs": lambda: wrapper.wrapper_bypass_allocs(0),
     "wrapper.bypass-allocs-forwarding-free": lambda: wrapper.wrapper_bypass_allocs(1),
     "wrapper.pool-small-allocs": lambda: wrapper.wrapper_pool_small_allocs(),
+    "wrapper.replace-malloc": lambda: wrapper.wrapper_replace_malloc(),
+    "wrapper.restore-malloc": lambda: wrapper.wrapper_restore_malloc(),
     "pymem.setup-debug-hooks": ctypes.pythonapi.PyMem_SetupDebugHooks,
 }
 for step in sys.argv[1:]:
@@ -1818,6 +1893,16 @@ print(traced, wrapper_mallocs)
             True,
             True,
             id="memalloc-restarted-under-wrapper-pooling-small-allocs",
+        ),
+        # tracemalloc saves the wrapper replacing the malloc of the memalloc hooks, then restores it after the
+        # wrapper's out-of-order stop let memalloc's stop() uninstall the hooks.  The restart must not save it.
+        pytest.param(
+            "memalloc.start wrapper.replace-malloc tracemalloc.start wrapper.restore-malloc memalloc.stop "
+            "tracemalloc.stop memalloc.start",
+            False,
+            True,
+            True,
+            id="memalloc-restarted-over-partially-replaced-hooks-restored-after-stop",
         ),
         # PyMem_SetupDebugHooks() wraps the current allocator unless the debug hooks of PYTHONMALLOC=debug are on top.
         pytest.param(

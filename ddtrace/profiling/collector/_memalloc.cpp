@@ -45,6 +45,10 @@ static std::once_flag memalloc_fork_handler_once_flag;
  * hooks.  NULL when not profiling. */
 static PyInterpreterState* g_owning_interp = nullptr;
 
+/* Whether the next start() fails to build its result after installing the
+ * hooks, set by a test helper to exercise the rollback. */
+static bool g_test_fail_next_start_result = false;
+
 /* PEP 445 allocator hooks form a chain: each wrapper forwards to the allocator
  * that was current when it was installed.  Restoring an allocator out of order
  * drops the wrappers installed after it (stop() used to knock out a
@@ -54,9 +58,10 @@ static PyInterpreterState* g_owning_interp = nullptr;
  * stopped profiling costs nothing and nothing set up later saves them, as
  * PyMem_SetupDebugHooks() does.  Otherwise it leaves them installed, with
  * tracking disabled, forwarding to the saved allocator.  A later start()
- * installs them again only if they were uninstalled or a third party removed
- * them from the chain, for example tracemalloc.stop() restoring the allocator
- * it saved before memalloc started.
+ * installs them again only if the current allocator does not call them: they
+ * were uninstalled and nothing restored an allocator that calls them, or a
+ * third party removed them from the chain, for example tracemalloc.stop()
+ * restoring the allocator it saved before memalloc started.
  *
  * Only the OBJ and MEM domains are hooked, and CPython calls their allocators
  * with the GIL held, as it does start() and stop().  The GIL therefore orders
@@ -221,20 +226,24 @@ memalloc_hooks_status_name(memalloc_hooks_status_t status)
     }
 }
 
-/* Make the allocator of domain go through alloc, our hooks.  If the hooks
- * are not installed, save the current allocator and install them.  Otherwise
- * install them again only if the current allocator neither contains them nor
- * reaches them, which is also what makes saving the current allocator safe:
- * it can't call back into our hooks. */
+/* Make the allocator of domain go through alloc, our hooks.  Install them,
+ * saving the current allocator, only if the current allocator neither
+ * contains them nor, if they are installed, reaches them, which is what makes
+ * saving it safe: it can't call back into our hooks.  The current allocator
+ * can contain the hooks after stop() uninstalled them, if a third party that
+ * saved an allocator containing them restored it; saved still holds the
+ * allocator they forward to. */
 static memalloc_hooks_status_t
 memalloc_install_hooks(PyMemAllocatorDomain domain, memalloc_domain_hooks_t& hooks, PyMemAllocatorEx& alloc)
 {
     PyMemAllocatorEx current;
     PyMem_GetAllocator(domain, &current);
+    if (memalloc_allocator_has_hooks(current, alloc)) {
+        hooks.installed = true;
+        return memalloc_hooks_partially_replaced(current, alloc) ? MEMALLOC_HOOKS_PARTIALLY_REPLACED
+                                                                 : MEMALLOC_HOOKS_OK;
+    }
     if (hooks.installed) {
-        if (memalloc_allocator_has_hooks(current, alloc))
-            return memalloc_hooks_partially_replaced(current, alloc) ? MEMALLOC_HOOKS_PARTIALLY_REPLACED
-                                                                     : MEMALLOC_HOOKS_OK;
         switch (memalloc_probe_hooks(domain, hooks)) {
             case MEMALLOC_PROBE_REACHED_HOOKS:
                 return MEMALLOC_HOOKS_OK;
@@ -554,16 +563,23 @@ memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
     (void)enable_mem_domain; // silence -Wunused-variable on Python < 3.12
 #endif // PY312_AND_LATER
 
-    PyObject* hooks_status = Py_BuildValue("{szsz}",
-                                           "OBJ",
-                                           memalloc_hooks_status_name(obj_hooks_status),
-                                           "MEM",
-                                           memalloc_hooks_status_name(mem_hooks_status));
+    PyObject* hooks_status = nullptr;
+    if (g_test_fail_next_start_result) {
+        g_test_fail_next_start_result = false;
+        PyErr_NoMemory();
+    } else {
+        hooks_status = Py_BuildValue("{szsz}",
+                                     "OBJ",
+                                     memalloc_hooks_status_name(obj_hooks_status),
+                                     "MEM",
+                                     memalloc_hooks_status_name(mem_hooks_status));
+    }
     if (!hooks_status) {
-        /* Like stop(): the installed hooks stay and track nothing. */
+        /* Like stop(). */
 #ifdef PY312_AND_LATER
         g_mem_tracking = false;
 #endif // PY312_AND_LATER
+        memalloc_uninstall_hooks_on_top();
         memalloc_heap_tracker_deinit_no_cpython();
         return nullptr;
     }
@@ -678,6 +694,14 @@ memalloc_test_invoke_module_free(PyObject* Py_UNUSED(module), PyObject* Py_UNUSE
     Py_RETURN_NONE;
 }
 
+/* Make the next start() fail to build its result after installing the hooks. */
+static PyObject*
+memalloc_test_fail_next_start_result(PyObject* Py_UNUSED(module), PyObject* Py_UNUSED(args))
+{
+    g_test_fail_next_start_result = true;
+    Py_RETURN_NONE;
+}
+
 /* Return True iff module_def.m_free points to memalloc_module_free.
  * module_def is defined after the method table, so we snapshot .m_free at
  * PyInit time into g_module_def_m_free and read it here. */
@@ -738,6 +762,10 @@ static PyMethodDef module_methods_all[] = {
       (PyCFunction)memalloc_test_invoke_module_free,
       METH_NOARGS,
       "Test helper: invoke module-free cleanup directly." },
+    { "_test_fail_next_start_result",
+      (PyCFunction)memalloc_test_fail_next_start_result,
+      METH_NOARGS,
+      "Test helper: make the next start() fail to build its result after installing the hooks." },
     { "_test_m_free_registered",
       (PyCFunction)memalloc_test_m_free_registered,
       METH_NOARGS,
