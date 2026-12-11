@@ -273,3 +273,27 @@ def test_manual_patch_and_exception_listener_restoration():
             "asyncio.exceptions.CancelledError",
         }
         assert tracer.current_span() is None
+
+
+class TestStreamErrorSnapshots:
+    @pytest.fixture
+    def use_dummy_writer(self):
+        return False
+
+    @pytest.mark.parametrize("enabled", [False, True])
+    def test_partial_stream_error_snapshot(self, anthropic, anthropic_llmobs, tracer, snapshot_context, enabled):
+        if not enabled:
+            LLMObs.disable()
+        mode = "enabled" if enabled else "disabled"
+        token = f"tests.contrib.anthropic.test_anthropic_lifecycle.partial_stream_error_{mode}"
+        with snapshot_context(
+            token=token, ignores=["meta.error.stack", "meta.llmobs_trace_id", "meta.llmobs_parent_id", "meta_struct"]
+        ):
+            with tracer.trace("parent"), _client(anthropic) as client:
+                stream = client.messages.create(**CREATE, stream=True)
+                iterator = iter(stream)
+                for chunk in iterator:
+                    if chunk.type == "message_delta":
+                        break
+                with pytest.raises(ValueError, match="stream interrupted"):
+                    iterator.throw(ValueError("stream interrupted"))
