@@ -1741,6 +1741,208 @@ class TestGenericLockProfiling(LockCollectorTestBase):
                 found_name = holder.my_lock._find_name({"holder": holder})
                 assert found_name == "my_lock", f"Expected 'my_lock' but got {found_name!r}."
 
+    def test_custom_dict_descriptor_does_not_deadlock(self) -> None:
+        """Regression: _find_name must not deadlock when __dict__ is a property that acquires the same lock.
+
+        Some third-party classes (e.g. TVM's DictAttrs) override __dict__ with
+        a property that acquires a lock.  _find_name runs after the profiled
+        lock is held by _acquire; if the property is invoked, it re-enters the
+        same non-reentrant lock and deadlocks.
+
+        This test holds the underlying lock while calling _find_name (the same
+        state as during _acquire) and verifies the property is never invoked.
+        """
+        property_called: bool = False
+
+        class DictProperty:
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.lock: LockTypeInst = lock_class()
+
+            @property
+            def __dict__(self):
+                nonlocal property_called
+                property_called = True
+                # Use non-blocking acquire so the test worker does not hang
+                # if the guard regresses and this property is invoked while
+                # the lock is already held.
+                self.lock.__wrapped__.acquire(blocking=False)
+                return {"lock": self.lock}
+
+        with mock.patch(
+            "ddtrace.internal.settings.profiling.config.lock.name_inspect_dir",
+            True,
+        ):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = DictProperty(self.lock_class)
+                assert isinstance(holder.lock, _ProfiledLock)
+                # Hold the underlying lock, as _acquire does before calling _find_name.
+                holder.lock.__wrapped__.acquire()
+                try:
+                    found_name = holder.lock._find_name({"holder": holder})
+                finally:
+                    holder.lock.__wrapped__.release()
+                assert not property_called, (
+                    "__dict__ property was invoked while the lock was held; this would deadlock in production."
+                )
+                assert found_name is None, f"Expected None (property skipped) but got {found_name!r}."
+
+    def test_find_name_slotted_with_dict_none(self) -> None:
+        """A __slots__ class that sets __dict__ = None must not be rejected by the descriptor guard.
+
+        __dict__ = None is a plain class attribute, not a descriptor.  It
+        cannot execute code, so the slot scan should still find the lock.
+        """
+
+        class SlottedNoneDict:
+            __slots__ = ("my_lock",)
+            __dict__ = None  # type: ignore[assignment]
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch(
+            "ddtrace.internal.settings.profiling.config.lock.name_inspect_dir",
+            True,
+        ):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = SlottedNoneDict(self.lock_class)
+                assert isinstance(holder.my_lock, _ProfiledLock)
+                found_name = holder.my_lock._find_name({"holder": holder})
+                assert found_name == "my_lock", (
+                    f"Expected 'my_lock' but got {found_name!r}. __dict__ = None should not block the slot scan."
+                )
+
+    def test_find_name_simple_namespace(self) -> None:
+        """SimpleNamespace uses a member_descriptor for __dict__, not a getset_descriptor.
+
+        _find_name must treat member_descriptor as safe (it is C-level) so that
+        lock names on SimpleNamespace instances are still resolved.
+        """
+        import types as stdtypes
+
+        with mock.patch(
+            "ddtrace.internal.settings.profiling.config.lock.name_inspect_dir",
+            True,
+        ):
+            with self.collector_class(module=threading, capture_pct=100):
+                ns = stdtypes.SimpleNamespace()
+                ns.my_lock = self.lock_class()
+                assert isinstance(ns.my_lock, _ProfiledLock)
+                found_name = ns.my_lock._find_name({"ns": ns})
+                assert found_name == "my_lock", (
+                    f"Expected 'my_lock' but got {found_name!r}. "
+                    "SimpleNamespace member_descriptor should be treated as safe."
+                )
+
+    def test_find_name_threading_local(self) -> None:
+        """threading.local() has no class-level __dict__ descriptor at all.
+
+        Its per-thread dict is provided via tp_getattro at the C level.  When
+        the MRO walk finds no __dict__ descriptor, _find_name must fall back to
+        getattr to retrieve the instance dict.
+        """
+        with mock.patch(
+            "ddtrace.internal.settings.profiling.config.lock.name_inspect_dir",
+            True,
+        ):
+            with self.collector_class(module=threading, capture_pct=100):
+                local = threading.local()
+                local.my_lock = self.lock_class()
+                assert isinstance(local.my_lock, _ProfiledLock)
+                found_name = local.my_lock._find_name({"local": local})
+                assert found_name == "my_lock", (
+                    f"Expected 'my_lock' but got {found_name!r}. "
+                    "threading.local() dict should be reachable via getattr fallback."
+                )
+
+    def test_find_name_threading_local_subclass(self) -> None:
+        """A threading.local subclass has a generated __dict__ descriptor for its own instance dict.
+
+        Thread-local attributes are stored in a separate per-thread dict that is
+        only accessible through tp_getattro (getattr), not through the class-level
+        descriptor.  _find_name must use getattr, not invoke the descriptor directly,
+        to find attributes on threading.local subclasses.
+        """
+
+        class MyLocal(threading.local):
+            pass
+
+        with mock.patch(
+            "ddtrace.internal.settings.profiling.config.lock.name_inspect_dir",
+            True,
+        ):
+            with self.collector_class(module=threading, capture_pct=100):
+                local = MyLocal()
+                local.my_lock = self.lock_class()
+                assert isinstance(local.my_lock, _ProfiledLock)
+                found_name = local.my_lock._find_name({"local": local})
+                assert found_name == "my_lock", (
+                    f"Expected 'my_lock' but got {found_name!r}. "
+                    "threading.local subclass dict should be reachable via getattr."
+                )
+
+    def test_find_name_threading_local_subclass_with_dict_property(self) -> None:
+        """A threading.local subclass with a __dict__ property must still find lock names.
+
+        CPython's local_getattro (tp_getattro) returns the per-thread dict
+        without invoking __dict__ descriptors, so getattr is safe even when
+        a __dict__ property exists.  The guard must detect the custom
+        __getattribute__ in the MRO and allow getattr through.
+        """
+
+        class LocalWithDictProp(threading.local):
+            @property
+            def __dict__(self):
+                raise RuntimeError("should not be called")
+
+        with mock.patch(
+            "ddtrace.internal.settings.profiling.config.lock.name_inspect_dir",
+            True,
+        ):
+            with self.collector_class(module=threading, capture_pct=100):
+                local = LocalWithDictProp()
+                local.my_lock = self.lock_class()
+                assert isinstance(local.my_lock, _ProfiledLock)
+                found_name = local.my_lock._find_name({"local": local})
+                assert found_name == "my_lock", (
+                    f"Expected 'my_lock' but got {found_name!r}. "
+                    "threading.local subclass with __dict__ property should still resolve via getattr."
+                )
+
+    def test_find_name_metaclass_does_not_invoke_hooks(self) -> None:
+        """_find_name must not invoke metaclass __getattribute__ or __dict__ overrides.
+
+        A metaclass that overrides __getattribute__ or defines __dict__ as a
+        property could execute arbitrary code (including lock acquisition) when
+        the MRO or class dict is accessed via normal attribute dispatch.  The
+        fix uses C-level type descriptors to bypass metaclass hooks entirely.
+        """
+        calls: list[str] = []
+
+        class TrackingMeta(type):
+            def __getattribute__(cls, name: str) -> object:
+                calls.append(name)
+                return super().__getattribute__(name)
+
+        class MetaHolder(metaclass=TrackingMeta):
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch(
+            "ddtrace.internal.settings.profiling.config.lock.name_inspect_dir",
+            True,
+        ):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = MetaHolder(self.lock_class)
+                assert isinstance(holder.my_lock, _ProfiledLock)
+                calls.clear()
+                found_name = holder.my_lock._find_name({"holder": holder})
+                assert found_name == "my_lock", f"Expected 'my_lock' but got {found_name!r}."
+                assert not calls, (
+                    f"Metaclass __getattribute__ was invoked during _find_name: {calls}. "
+                    "MRO and class dict lookups must use C-level type descriptors."
+                )
+
     def test_private_lock(self) -> None:
         # Store reference to class for later qualname access
         foo_class: Optional[type] = None
