@@ -51,6 +51,11 @@ class EchionSampler
 
     // Greenlet maps
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr> greenlet_info_map_;
+    // The children linked to each greenlet in greenlet_parent_map_. A greenlet has an entry only while it has
+    // children, so a switch can tell whether its target is a parent, and a parent that finishes can unlink its
+    // children, without scanning greenlet_parent_map_. Kept in step with greenlet_parent_map_ under
+    // greenlet_info_map_lock.
+    std::unordered_map<GreenletInfo::ID, std::unordered_set<GreenletInfo::ID>> greenlet_parent_children_;
     std::unordered_map<GreenletInfo::ID, GreenletInfo::ID> greenlet_parent_map_;
     std::unordered_map<uintptr_t, GreenletInfo::ID> greenlet_thread_map_;
     std::mutex greenlet_info_map_lock_;
@@ -206,6 +211,10 @@ class EchionSampler
     }
 
     std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>& greenlet_info_map() { return greenlet_info_map_; }
+    std::unordered_map<GreenletInfo::ID, std::unordered_set<GreenletInfo::ID>>& greenlet_parent_children()
+    {
+        return greenlet_parent_children_;
+    }
     std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>& greenlet_parent_map() { return greenlet_parent_map_; }
     std::unordered_map<uintptr_t, GreenletInfo::ID>& greenlet_thread_map() { return greenlet_thread_map_; }
     std::mutex& greenlet_info_map_lock() { return greenlet_info_map_lock_; }
@@ -363,6 +372,7 @@ class EchionSampler
         new (&task_link_map_) std::unordered_map<PyObject*, PyObject*>();
         new (&weak_task_link_map_) std::unordered_map<PyObject*, PyObject*>();
         new (&greenlet_info_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::Ptr>();
+        new (&greenlet_parent_children_) std::unordered_map<GreenletInfo::ID, std::unordered_set<GreenletInfo::ID>>();
         new (&greenlet_parent_map_) std::unordered_map<GreenletInfo::ID, GreenletInfo::ID>();
         new (&greenlet_thread_map_) std::unordered_map<uintptr_t, GreenletInfo::ID>();
         new (&missing_link_children_) std::unordered_set<PyObject*>();

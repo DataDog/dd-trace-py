@@ -23,6 +23,8 @@
 #include <pthread.h>
 #include <thread>
 #include <typeinfo>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 using namespace Datadog;
@@ -1068,6 +1070,19 @@ Sampler::track_greenlet(uintptr_t greenlet_id, TaskName name, PyObject* frame)
     echion->greenlet_thread_map()[native_id] = greenlet_id;
 }
 
+// Removes child from the children of parent, so that parent stops being treated as a parent once it has none.
+static void
+release_greenlet_parent(
+  std::unordered_map<GreenletInfo::ID, std::unordered_set<GreenletInfo::ID>>& greenlet_parent_children,
+  GreenletInfo::ID parent,
+  GreenletInfo::ID child)
+{
+    auto it = greenlet_parent_children.find(parent);
+    if (it != greenlet_parent_children.end() && it->second.erase(child) > 0 && it->second.empty()) {
+        greenlet_parent_children.erase(it);
+    }
+}
+
 void
 Sampler::untrack_greenlet(uintptr_t greenlet_id)
 {
@@ -1079,7 +1094,21 @@ Sampler::untrack_greenlet(uintptr_t greenlet_id)
         greenlet_info_map.erase(entry);
     }
 
-    echion->greenlet_parent_map().erase(greenlet_id);
+    auto& greenlet_parent_map = echion->greenlet_parent_map();
+    auto& greenlet_parent_children = echion->greenlet_parent_children();
+    if (auto link = greenlet_parent_map.find(greenlet_id); link != greenlet_parent_map.end()) {
+        release_greenlet_parent(greenlet_parent_children, link->second, greenlet_id);
+        greenlet_parent_map.erase(link);
+    }
+    // If the greenlet is a parent, remove its children's links too: it can finish while greenlets it joined still run
+    // (e.g. the join timed out).
+    if (auto children = greenlet_parent_children.find(greenlet_id); children != greenlet_parent_children.end()) {
+        for (GreenletInfo::ID child : children->second) {
+            greenlet_parent_map.erase(child);
+        }
+        greenlet_parent_children.erase(children);
+    }
+
     echion->greenlet_thread_map().erase(greenlet_id);
 }
 
@@ -1093,23 +1122,24 @@ Sampler::link_greenlets(uintptr_t parent, uintptr_t child)
         return;
     }
 
-    echion->greenlet_parent_map()[child] = parent;
-}
-
-void
-Sampler::unlink_greenlet(uintptr_t child)
-{
-    std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
-
-    echion->greenlet_parent_map().erase(child);
+    auto& greenlet_parent_children = echion->greenlet_parent_children();
+    auto [link, inserted] = echion->greenlet_parent_map().try_emplace(child, parent);
+    if (!inserted) {
+        if (link->second == parent) {
+            return;
+        }
+        // A greenlet joined again (e.g. after a join timed out) moves to its new parent.
+        release_greenlet_parent(greenlet_parent_children, link->second, child);
+        link->second = parent;
+    }
+    greenlet_parent_children[parent].insert(child);
 }
 
 void
 Sampler::record_greenlet_switch(uintptr_t origin_id,
                                 PyObject* origin_frame,
                                 uintptr_t target_id,
-                                PyObject* target_frame,
-                                bool update_target_frame)
+                                PyObject* target_frame)
 {
     std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
     auto& greenlet_info_map = echion->greenlet_info_map();
@@ -1117,10 +1147,13 @@ Sampler::record_greenlet_switch(uintptr_t origin_id,
     if (auto origin = greenlet_info_map.find(origin_id); origin != greenlet_info_map.end()) {
         origin->second->frame = origin_frame;
     }
-    if (update_target_frame) {
-        if (auto target = greenlet_info_map.find(target_id); target != greenlet_info_map.end()) {
-            target->second->frame = target_frame;
-        }
+    // target_frame is None because the target is now running. A parent keeps its last frame instead: the sampler
+    // unwinds it under the stacks of the greenlets linked to it.
+    if (echion->greenlet_parent_children().contains(target_id)) {
+        return;
+    }
+    if (auto target = greenlet_info_map.find(target_id); target != greenlet_info_map.end()) {
+        target->second->frame = target_frame;
     }
 }
 

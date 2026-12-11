@@ -116,7 +116,8 @@ In Python, `Scheduler` is a `PeriodicService`, which restarts after a fork, and 
 
 gevent: `_gevent.py` replaces `gevent.spawn`, `joinall`, `wait` and `iwait`, and installs a greenlet trace function in each thread.
 The trace function reports each greenlet switch to the sampler (`stack.record_greenlet_switch`), so the sampler can unwind every greenlet separately.
-In a fork child, `_gevent.py` clears its greenlet maps.
+The links between greenlets (from `join`, `joinall`, `wait` and `iwait`) are kept by the sampler only.
+In a fork child, `_gevent.py` clears its set of tracked greenlets.
 The thread hooks use `ddtrace.internal._unpatched._threading`, so gevent monkey-patching does not hide native threads from the sampler.
 
 uWSGI: without `lazy-apps` or `py-call-uwsgi-fork-hooks`, the uWSGI master forks its workers from C, and Python fork hooks do not run.
