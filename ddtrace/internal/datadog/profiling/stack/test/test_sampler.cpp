@@ -13,7 +13,7 @@ size_t
 effective_interval_after_set(double interval_s)
 {
     Datadog::Sampler::get().set_interval(interval_s);
-    return Datadog::Sample::profile_borrow().stats().get_sampling_interval_us().value();
+    return Datadog::Sample::profile_borrow().stats().get(Datadog::ProfilerStats::Gauge::sampling_interval_us).value();
 }
 
 } // namespace
