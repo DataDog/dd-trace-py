@@ -200,3 +200,65 @@ def test_deep_suspended_task_keeps_innermost_frames() -> None:
         # The innermost frames fill the limit, and the outer coroutine frames are reported as omitted.
         assert names[1:8] == ["deep"] * 7, names
         assert len(names) == 9 and names[-1].endswith("omitted>"), names
+
+
+@pytest.mark.skipif(find_spec("uvloop") is None, reason="uvloop is not installed in this environment")
+@pytest.mark.subprocess(
+    env={"DD_PROFILING_OUTPUT_PPROF": "/tmp/test_asyncio_deep_suspended_task_no_boundary"},
+    # 250 is where reading a Task's coroutine chain stops.
+    parametrize={"DD_PROFILING_MAX_FRAMES": ["8", "250"]},
+    err=None,
+)
+def test_deep_suspended_task_without_loop_frames_reports_omitted_frames() -> None:
+    # A uvloop loop driven by run_until_complete has no boundary frame, so the samples of a waiting task taken while
+    # another task runs have no event loop frames. A task created outside any task has no parent frames either.
+    import asyncio
+    import os
+    import time
+
+    import uvloop
+
+    from tests.profiling.collector import pprof_utils
+    from tests.profiling.collector.test_utils import ProfilerContextManager
+
+    max_frames = int(os.environ["DD_PROFILING_MAX_FRAMES"])
+
+    async def deep(depth: int, done: asyncio.Event) -> None:
+        if depth == 0:
+            await done.wait()
+        else:
+            await deep(depth - 1, done)
+
+    async def busy(done: asyncio.Event) -> None:
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            pass
+        done.set()
+
+    with ProfilerContextManager():
+        loop = uvloop.new_event_loop()
+        asyncio.set_event_loop(loop)
+        done = asyncio.Event()
+        deep_task = loop.create_task(deep(max_frames + 50, done), name="deep")
+        loop.run_until_complete(loop.create_task(busy(done), name="busy"))
+        loop.run_until_complete(deep_task)
+        loop.close()
+
+    output_filename = os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid())
+    profile = pprof_utils.parse_newest_profile(output_filename)
+    deep_stacks = []
+    for sample in pprof_utils.get_samples_with_label_key(profile, "task name"):
+        label = pprof_utils.get_label_with_key(profile.string_table, sample, "task name")
+        if label is not None and profile.string_table[label.str] == "deep":
+            deep_stacks.append(
+                [
+                    pprof_utils.get_location_from_id(profile, location_id).function_name
+                    for location_id in sample.location_id
+                ]
+            )
+
+    # Samples taken before the task first runs are shallower.
+    full = [names for names in deep_stacks if len(names) >= max_frames]
+    assert full, deep_stacks
+    for names in full:
+        assert len(names) == max_frames + 1 and names[-1].endswith("omitted>"), names

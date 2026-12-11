@@ -235,11 +235,17 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
     // that limit, and tasks are stitched leaf first, so deeper frames would be dropped anyway.
     // The on-CPU task stays complete because its depth is needed to split the thread stack.
     const size_t max_frames = echion.stack_max_frames();
-    std::unordered_map<PyObject*, FrameStack> task_coro_stacks;
+    struct TaskCoroStack
+    {
+        FrameStack frames;
+        TruncationStatus truncation;
+    };
+    std::unordered_map<PyObject*, TaskCoroStack> task_coro_stacks;
     for (auto& task : all_tasks) {
         FrameStack task_stack;
-        task->unwind(echion, task_stack, using_uvloop, task->is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
-        task_coro_stacks.emplace(task->origin, std::move(task_stack));
+        auto unwind_result =
+          task->unwind(echion, task_stack, using_uvloop, task->is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
+        task_coro_stacks.emplace(task->origin, TaskCoroStack{ std::move(task_stack), unwind_result.truncation });
     }
 
     // The thread's CPU time goes to one leaf, the running task. Before 3.14, that is the first leaf whose coroutine
@@ -353,10 +359,15 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             size_t task_stack_size = 0;
             size_t task_frames_to_push = 0;
             if (auto it = task_coro_stacks.find(task.origin); it != task_coro_stacks.end()) {
-                task_stack = &it->second;
+                task_stack = &it->second.frames;
                 task_stack_size = task_stack->size();
                 if (stack.size() < MAX_STACK_UNWIND_SAFETY_LIMIT) {
                     task_frames_to_push = std::min(task_stack_size, MAX_STACK_UNWIND_SAFETY_LIMIT - stack.size());
+                }
+                // Rendering can only tell frames are missing when the stack goes past the frame limit, which it
+                // need not do without event loop or parent Task frames after these.
+                if (it->second.truncation == TruncationStatus::Truncated || task_frames_to_push < task_stack_size) {
+                    stack_info->truncation = TruncationStatus::Truncated;
                 }
             }
             if (task.is_on_cpu) {
@@ -933,7 +944,7 @@ ThreadInfo::render_unwound_stacks(EchionSampler& echion)
                   task_name, task_stack_info->on_cpu, task_stack_info->task_id, task_stack_info->walltime_ns);
             });
 
-            task_stack_info->stack.render(echion, TruncationStatus::Unknown);
+            task_stack_info->stack.render(echion, task_stack_info->truncation);
 
             renderer.render_stack_end();
         }

@@ -97,6 +97,8 @@ class StackInfo
     uint64_t task_id;
     bool on_cpu;
     FrameStack stack;
+    // Truncated when frames of a Task in the stack were left out.
+    TruncationStatus truncation = TruncationStatus::Unknown;
 
     // Per-task override wall-time to use in reservoir sampling.
     // nullopt means "use the thread-level wall time"
