@@ -5,6 +5,7 @@ LLM contrib, so a regression here surfaces as silent breakage downstream.
 
 import asyncio
 import gc
+import sys
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -432,6 +433,35 @@ def test_traced_stream_records_block_exception_from_context_manager_body():
     assert len(handler.handle_exception_calls) == 1
     assert isinstance(handler.handle_exception_calls[0], DDBlockException)
     assert isinstance(handler.finalize_exceptions[0], DDBlockException)
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="asyncio.TaskGroup requires Python 3.11+")
+@pytest.mark.asyncio
+async def test_traced_async_stream_records_block_exception_group_from_task_group():
+    handler = _AsyncRecordingHandler()
+    traced = make_traced_stream(_AsyncCtxStream(5), handler)
+
+    async def _abort():
+        raise DDBlockException()
+
+    with pytest.raises(BaseExceptionGroup) as raised:  # noqa: F821
+        async with traced:
+            async with asyncio.TaskGroup() as tg:
+                tg.create_task(_abort())
+    assert not isinstance(raised.value, Exception)
+    assert handler.finalize_stream_calls == 1
+    assert handler.handle_exception_calls == [raised.value]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="BaseExceptionGroup requires Python 3.11+")
+def test_traced_stream_ignores_control_flow_only_exception_group():
+    handler = _SyncRecordingHandler()
+    traced = make_traced_stream(_CtxStream(5), handler)
+    with pytest.raises(BaseExceptionGroup):  # noqa: F821
+        with traced:
+            raise BaseExceptionGroup("stop", [KeyboardInterrupt()])  # noqa: F821
+    assert handler.finalize_stream_calls == 1
+    assert handler.handle_exception_calls == []
 
 
 def test_traced_stream_records_block_exception_during_iteration():

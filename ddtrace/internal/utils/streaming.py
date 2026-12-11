@@ -7,6 +7,7 @@ factory function along with the stream to wrap.
 from abc import ABC
 from abc import abstractmethod
 from asyncio import CancelledError
+import builtins
 import sys
 from typing import Optional
 from typing import Union
@@ -24,6 +25,20 @@ log = get_logger(__name__)
 # Do not use BaseException here: KeyboardInterrupt/SystemExit/GeneratorExit
 # should not be tagged as stream errors.
 _RECORDED_STREAM_ERRORS = (Exception, CancelledError, DDBlockException)
+
+# Python 3.11+. asyncio.TaskGroup wraps BaseException members such as
+# DDBlockException in a BaseExceptionGroup, which is not an Exception.
+_BaseExceptionGroup = getattr(builtins, "BaseExceptionGroup", None)
+
+
+def _is_recorded_stream_error(exception: Optional[BaseException]) -> bool:
+    if isinstance(exception, _RECORDED_STREAM_ERRORS):
+        return True
+    # A group is a stream error if any member is; a group of only control-flow
+    # exceptions (GeneratorExit, KeyboardInterrupt, SystemExit) is not.
+    if _BaseExceptionGroup is not None and isinstance(exception, _BaseExceptionGroup):
+        return exception.subgroup(_RECORDED_STREAM_ERRORS) is not None
+    return False
 
 
 def _safe_close_from_context_exit(handler, exception, message):
@@ -149,7 +164,7 @@ class BaseStreamHandler(ABC):
         # to the caller, not the LLM span.
         # CancelledError and DDBlockException are BaseException, so an
         # Exception-only check would finish an abort/cancel as success.
-        if isinstance(exception, _RECORDED_STREAM_ERRORS) and not getattr(self, "_finalized", False):
+        if _is_recorded_stream_error(exception) and not getattr(self, "_finalized", False):
             self.handle_exception(exception)
         self.close_stream(exception)
 
