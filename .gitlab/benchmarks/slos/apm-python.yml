@@ -69,3 +69,13 @@ experiments:
           - name: telemetrydependencies-first-50-deps-sca-off
             thresholds:
               - execution_time < 0.23 ms
+          # openaiendpointhooks
+          - name: openaiendpointhooks-chat-record-request
+            thresholds:
+              - execution_time < 0.0014 ms
+          - name: openaiendpointhooks-chat-record-request-nostream
+            thresholds:
+              - execution_time < 0.00095 ms
+          - name: openaiendpointhooks-chat-streamed-response
+            thresholds:
+              - execution_time < 0.0034 ms

@@ -17,6 +17,10 @@ from ddtrace.internal.utils.version import parse_version
 
 API_VERSION = "v1"
 
+# Computed once: parse_version on a constant version string does not belong on the per-request path.
+_OPENAI_GTE_1_6_0 = parse_version(OPENAI_VERSION) >= (1, 6, 0)
+_OPENAI_GTE_1_26_0 = parse_version(OPENAI_VERSION) >= (1, 26, 0)
+
 
 class _EndpointHook:
     """
@@ -99,7 +103,7 @@ class _BaseCompletionHook(_EndpointHook):
         This method returns a wrapped version of the OpenAIStream/OpenAIAsyncStream objects
         to trace the response while it is read by the user.
         """
-        if parse_version(OPENAI_VERSION) >= (1, 6, 0):
+        if _OPENAI_GTE_1_6_0:
             if _is_async_generator(resp):
                 return make_traced_stream(
                     resp,
@@ -227,7 +231,7 @@ class _ChatCompletionHook(_BaseCompletionHook):
     def _record_request(self, ctx, instance, span, args, kwargs):
         super()._record_request(ctx, instance, span, args, kwargs)
         self._materialize_message_content(kwargs)
-        if parse_version(OPENAI_VERSION) >= (1, 26) and kwargs.get("stream"):
+        if _OPENAI_GTE_1_26_0 and kwargs.get("stream"):
             stream_options = kwargs.get("stream_options", {})
             if not isinstance(stream_options, dict):
                 stream_options = {}
