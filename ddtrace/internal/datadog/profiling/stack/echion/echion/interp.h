@@ -33,20 +33,7 @@ class InterpreterInfo
 #endif
 };
 
-// Reasons an interpreter list walk stopped early or skipped an interpreter. Failed field reads are not counted here;
-// copy_memory counts them in g_copy_memory_error_count.
-struct InterpreterWalkStats
-{
-    // The walk stopped because an id was not below the previous one (cycle or corrupted list).
-    size_t cycle_count = 0;
-    // An interpreter with id 0 and a non-NULL next was skipped because it is still being initialised.
-    size_t uninitialised_count = 0;
-    // The walk stopped at the interpreter limit with interpreters left in the list.
-    size_t limit_count = 0;
-};
-
-// Adds this walk's early stops and skips to stats.
+// Records this walk's early stops and skips in the interpreter_walk_* ProfilerStats counters. Failed field reads are
+// counted by copy_memory instead.
 [[nodiscard]] bool
-for_each_interp(_PyRuntimeState* runtime,
-                const std::function<void(InterpreterInfo& interp)>& callback,
-                InterpreterWalkStats& stats);
+for_each_interp(_PyRuntimeState* runtime, const std::function<void(InterpreterInfo& interp)>& callback);

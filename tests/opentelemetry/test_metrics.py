@@ -3,6 +3,8 @@ import os
 from opentelemetry import version
 import pytest
 
+from tests.opentelemetry.utils import worker_port
+
 
 OTEL_VERSION = tuple(int(x) for x in version.__version__.split(".")[:3])
 
@@ -166,8 +168,8 @@ def test_otel_metrics_disabled_and_unset():
     env={
         "DD_METRICS_OTEL_ENABLED": "true",
         "DD_TRACE_WRITER_INTERVAL_SECONDS": "30",
-        "OTEL_EXPORTER_OTLP_ENDPOINT": "http://127.0.0.1:4317",
-        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:14318/v1/traces",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{worker_port(4317)}",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": f"http://127.0.0.1:{worker_port(14318)}/v1/traces",
         "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
         "OTEL_TRACES_EXPORTER": "otlp",
     },
@@ -201,7 +203,7 @@ def test_otel_metrics_export_does_not_generate_client_spans():
     ddtrace_run=True,
     env={
         "DD_METRICS_OTEL_ENABLED": "true",
-        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "http://127.0.0.1:14319/v1/metrics",
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": f"http://127.0.0.1:{worker_port(14319)}/v1/metrics",
     },
     parametrize={"OTEL_EXPORTER_OTLP_PROTOCOL": [None, "", "http/protobuf"]},
 )

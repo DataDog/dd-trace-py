@@ -85,8 +85,22 @@ class Sample
     // Keeps temporary buffer of frames in the stack
     std::vector<ddog_prof_Location2> locations;
     size_t dropped_frames = 0;
+    // True after export_sample() tries to append the omitted-frames marker, whether or not
+    // interning succeeded. Stops a later heap() export from rebuilding the marker string
+    // (that path has no try/catch, so a bad_alloc would tear down the process).
+    bool dropped_frames_indicator_attempted = false;
+    // True only when the omitted-frames marker is actually on locations.
     bool has_dropped_frames_indicator = false;
     uint64_t samples = 0;
+
+    // Memory value types pushed since the last clear(). Samples from SampleManager all
+    // carry the full profile type mask, so this is how we tell memory samples apart.
+    std::uint16_t pushed_types = 0;
+
+    // Time spent walking the stack, reported once when an allocation sample is exported
+    uint64_t walk_ns = 0;
+
+    std::optional<FrameCollector> frame_collector() const;
 
     // Storage for labels
     std::vector<ddog_prof_Label2> labels{};
@@ -158,6 +172,7 @@ class Sample
 
     // Whether the sample has reached its frame limit; further frames would only be counted as dropped.
     [[nodiscard]] bool frame_limit_reached() const { return locations.size() >= max_nframes; }
+    void set_walk_ns(uint64_t ns) { walk_ns = ns; }
 
     // Push an entire PyFrameObject chain to the sample.
     // This walks the frame chain and pushes each frame in leaf-to-root order.

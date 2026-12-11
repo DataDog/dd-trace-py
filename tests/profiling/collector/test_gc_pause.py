@@ -26,8 +26,8 @@ import pytest
 
 from ddtrace.internal.datadog.profiling import gc_pause
 from ddtrace.internal.datadog.profiling.gc_pause import _gc_pause
-from tests.profiling.collector.gc_utils import busy_cyclic_collection
-from tests.profiling.collector.gc_utils import ddtrace_gc_callbacks
+from tests.profiling.collector.stack.gc_utils import busy_cyclic_collection
+from tests.profiling.collector.stack.gc_utils import ddtrace_gc_callbacks
 
 
 CALLBACK_NAME: str = "_ddtrace_gc_pause_callback"

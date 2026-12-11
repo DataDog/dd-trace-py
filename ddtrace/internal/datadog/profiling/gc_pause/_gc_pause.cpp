@@ -480,7 +480,7 @@ PyMethodDef module_methods[] = {
       METH_O,
       "Install the callback and begin an empty window. Pauses of at least threshold_ns become events; None keeps "
       "none." },
-    { "stop", gc_pause_stop, METH_NOARGS, "Stop recording and remove the callback." },
+    { "stop", gc_pause_stop, METH_NOARGS, "Stop recording and leave the callback inert." },
     { "drain", gc_pause_drain, METH_NOARGS, "Return the current Window and begin a new one, or None during a drain." },
     { "reset_after_fork", gc_pause_reset_after_fork, METH_NOARGS, "Reset the tracker in a fork child." },
     { "_state", gc_pause_state, METH_NOARGS, "The tracker's flags and current window, for tests and debug logs." },

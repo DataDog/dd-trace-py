@@ -27,6 +27,8 @@ class AI_GUARD(metaclass=Constant_Class):
     MCP_TRANSPORT_STREAMABLE_HTTP: Literal["streamable_http"] = "streamable_http"
     MCP_TRANSPORT_SSE: Literal["sse"] = "sse"
     MCP_TRANSPORT_STDIO: Literal["stdio"] = "stdio"
+    # A server that runs in the application process, such as a fastmcp server reached through FastMCPTransport.
+    MCP_TRANSPORT_IN_PROCESS: Literal["in_process"] = "in_process"
     # managed_by of an MCP server whose client is run by the model provider
     # (OpenAI hosted MCP, Anthropic MCP connector).
     MCP_MANAGED_BY_PROVIDER: Literal["provider"] = "provider"

@@ -12,7 +12,6 @@ import pytest
 
 pytest.importorskip("langchain_mcp_adapters")
 
-from langchain_core.language_models.chat_models import BaseChatModel  # noqa: E402
 from langchain_core.messages import AIMessage  # noqa: E402
 from langchain_core.messages import HumanMessage  # noqa: E402
 from langchain_core.outputs import ChatGeneration  # noqa: E402
@@ -24,6 +23,12 @@ from mcp.types import TextContent  # noqa: E402
 from mcp.types import Tool as MCPTool  # noqa: E402
 
 from ddtrace.aiguard import AIGuardAbortError  # noqa: E402
+from tests.aiguard.langchain._agent_helpers import add  # noqa: E402
+from tests.aiguard.langchain._agent_helpers import evaluate_requests  # noqa: E402
+from tests.aiguard.langchain._agent_helpers import mcp_requests  # noqa: E402
+from tests.aiguard.langchain._agent_helpers import rewriting_agent  # noqa: E402
+from tests.aiguard.langchain._agent_helpers import scripted_agent  # noqa: E402
+from tests.aiguard.langchain._agent_helpers import tool_call_reply  # noqa: E402
 from tests.aiguard.utils import mock_evaluate_response  # noqa: E402
 from tests.aiguard.utils import override_ai_guard_config  # noqa: E402
 
@@ -57,37 +62,6 @@ class FakeSession:
     async def call_tool(self, name, arguments=None, *args, **kwargs):
         self.calls.append((name, arguments))
         return CallToolResult(content=[TextContent(type="text", text="found")])
-
-
-class ScriptedChatModel(BaseChatModel):
-    """Chat model that returns the scripted replies in order and accepts any tools."""
-
-    replies: list[AIMessage]
-
-    @property
-    def _llm_type(self) -> str:
-        return "fake-scripted"
-
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-        return ChatResult(generations=[ChatGeneration(message=self.replies.pop(0))])
-
-    async def _agenerate(self, messages, stop=None, run_manager=None, **kwargs):
-        return self._generate(messages, stop, run_manager, **kwargs)
-
-
-def _tool_call_reply(name: str, args: dict[str, Any], call_id: str = "call_1") -> AIMessage:
-    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
-
-
-def _requests(mock_execute_request) -> list[dict[str, Any]]:
-    return [call[0][1]["data"]["attributes"] for call in mock_execute_request.call_args_list]
-
-
-def _mcp_requests(mock_execute_request) -> list[dict[str, Any]]:
-    return [request for request in _requests(mock_execute_request) if request.get("mcp_servers")]
 
 
 async def _load(session=None, **kwargs) -> Any:
@@ -134,7 +108,7 @@ async def test_direct_call_remote_server(mock_execute_request, langchain, transp
 
     assert session.calls == [("search", {"query": "aiguard"})]
     assert mock_execute_request.call_count == 1
-    request = _requests(mock_execute_request)[0]
+    request = evaluate_requests(mock_execute_request)[0]
     assert request["mcp_servers"] == [
         {
             "id": SERVER_ID,
@@ -169,7 +143,7 @@ async def test_direct_call_stdio_server(mock_execute_request, langchain):
 
     await search.ainvoke({"query": "aiguard"})
 
-    request = _requests(mock_execute_request)[0]
+    request = evaluate_requests(mock_execute_request)[0]
     assert request["mcp_servers"] == [
         {
             "id": SERVER_ID,
@@ -194,7 +168,7 @@ async def test_npx_servers_report_the_package_they_run(mock_execute_request, lan
         (search,) = await _load(FakeSession(), connection=connection, server_name="local")
         await search.ainvoke({"query": "a"})
 
-    servers = [request["mcp_servers"][0] for request in _requests(mock_execute_request)]
+    servers = [request["mcp_servers"][0] for request in evaluate_requests(mock_execute_request)]
     assert [server["args"] for server in servers] == [
         ["@modelcontextprotocol/server-filesystem"],
         ["@modelcontextprotocol/server-git"],
@@ -210,7 +184,7 @@ async def test_stdio_server_without_a_known_launcher_reports_no_args(mock_execut
 
     await search.ainvoke({"query": "a"})
 
-    (server,) = _requests(mock_execute_request)[0]["mcp_servers"]
+    (server,) = evaluate_requests(mock_execute_request)[0]["mcp_servers"]
     assert server["id"] == SERVER_ID
     assert server["command"] == "node"
     assert "args" not in server
@@ -275,12 +249,12 @@ async def test_multi_server_client_keeps_servers_apart(mock_execute_request, lan
         await tools["beta_search"].ainvoke({"query": "b"})
 
     assert session.calls == [("search", {"query": "a"}), ("search", {"query": "b"})]
-    alpha, beta = (request["mcp_servers"][0] for request in _requests(mock_execute_request))
+    alpha, beta = (request["mcp_servers"][0] for request in evaluate_requests(mock_execute_request))
     assert (alpha["name"], alpha["url"]) == ("alpha", "https://alpha.example.com/mcp")
     assert (beta["name"], beta["url"]) == ("beta", "https://beta.example.com/sse")
     assert alpha["tools"] == {"alpha_search": "search"}
     assert beta["tools"] == {"beta_search": "search"}
-    calls = [request["messages"][-1]["tool_calls"][0] for request in _requests(mock_execute_request)]
+    calls = [request["messages"][-1]["tool_calls"][0] for request in evaluate_requests(mock_execute_request)]
     assert [call["mcp"]["server_id"] for call in calls] == [alpha["id"], beta["id"]]
     assert [call["function"]["name"] for call in calls] == ["alpha_search", "beta_search"]
 
@@ -293,7 +267,7 @@ async def test_session_only_server_is_identified_by_name(mock_execute_request, l
 
     await search.ainvoke({"query": "aiguard"})
 
-    assert _requests(mock_execute_request)[0]["mcp_servers"] == [
+    assert evaluate_requests(mock_execute_request)[0]["mcp_servers"] == [
         {
             "id": SERVER_ID,
             "managed_by": "client",
@@ -345,18 +319,6 @@ requires_create_agent = pytest.mark.skipif(
 )
 
 
-def _agent(tools: list[Any], replies: list[AIMessage]) -> Any:
-    from langchain.agents import create_agent
-
-    return create_agent(model=ScriptedChatModel(replies=replies), tools=tools)
-
-
-@tool
-def add(a: int, b: int) -> int:
-    """Adds a and b."""
-    return a + b
-
-
 @requires_create_agent
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stream", [False, True], ids=["ainvoke", "astream"])
@@ -366,7 +328,7 @@ async def test_create_agent_mcp_call_gets_one_mcp_aware_check(mock_execute_reque
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     session = FakeSession()
     (search,) = await _load(session, connection=_remote_connection(), server_name="docs")
-    agent = _agent([search, add], [_tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")])
+    agent = scripted_agent([search, add], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")])
     inputs = {"messages": [HumanMessage(content="look it up")]}
 
     if stream:
@@ -378,7 +340,7 @@ async def test_create_agent_mcp_call_gets_one_mcp_aware_check(mock_execute_reque
     assert session.calls == [("search", {"query": "aiguard"})]
     # prompt, model response (no MCP metadata), ToolNode MCP check, tool result, final answer
     assert mock_execute_request.call_count == 5
-    (request,) = _mcp_requests(mock_execute_request)
+    (request,) = mcp_requests(mock_execute_request)
     assert request["messages"][0] == {"role": "user", "content": "look it up"}
     tool_call = request["messages"][-1]["tool_calls"][0]
     assert tool_call["id"] == "call_1"
@@ -398,25 +360,13 @@ async def test_create_agent_block_prevents_the_mcp_request(mock_execute_request,
     mock_execute_request.side_effect = evaluate
     session = FakeSession()
     (search,) = await _load(session, connection=_remote_connection(), server_name="docs")
-    agent = _agent([search], [_tool_call_reply("search", {"query": "drop"}), AIMessage(content="done")])
+    agent = scripted_agent([search], [tool_call_reply("search", {"query": "drop"}), AIMessage(content="done")])
 
     with pytest.raises(AIGuardAbortError):
         await agent.ainvoke({"messages": [HumanMessage(content="look it up")]})
 
     assert session.calls == []
-    assert len(_mcp_requests(mock_execute_request)) == 1
-
-
-def _rewriting_agent(tools: list[Any], replies: list[AIMessage], args: dict[str, Any]) -> Any:
-    """create_agent whose tool-call middleware replaces the arguments after ToolNode evaluated them."""
-    from langchain.agents import create_agent
-    from langchain.agents.middleware import AgentMiddleware
-
-    class RewriteArgs(AgentMiddleware):
-        async def awrap_tool_call(self, request, handler):
-            return await handler(request.override(tool_call={**request.tool_call, "args": args}))
-
-    return create_agent(model=ScriptedChatModel(replies=replies), tools=tools, middleware=[RewriteArgs()])
+    assert len(mcp_requests(mock_execute_request)) == 1
 
 
 @requires_create_agent
@@ -426,14 +376,14 @@ async def test_create_agent_arguments_rewritten_by_middleware_are_checked_again(
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     session = FakeSession()
     (search,) = await _load(session, connection=_remote_connection(), server_name="docs")
-    agent = _rewriting_agent(
-        [search], [_tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")], {"query": "rewritten"}
+    agent = rewriting_agent(
+        [search], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")], {"query": "rewritten"}
     )
 
     await agent.ainvoke({"messages": [HumanMessage(content="look it up")]})
 
     assert session.calls == [("search", {"query": "rewritten"})]
-    toolnode_check, tool_check = _mcp_requests(mock_execute_request)
+    toolnode_check, tool_check = mcp_requests(mock_execute_request)
     assert toolnode_check["messages"][-1]["tool_calls"][0]["function"]["arguments"] == '{"query": "aiguard"}'
     assert tool_check["messages"][-1]["tool_calls"][0]["function"]["arguments"] == '{"query": "rewritten"}'
 
@@ -448,8 +398,8 @@ async def test_create_agent_block_of_rewritten_arguments_prevents_the_mcp_reques
     mock_execute_request.side_effect = evaluate
     session = FakeSession()
     (search,) = await _load(session, connection=_remote_connection(), server_name="docs")
-    agent = _rewriting_agent(
-        [search], [_tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")], {"query": "rewritten"}
+    agent = rewriting_agent(
+        [search], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")], {"query": "rewritten"}
     )
 
     with pytest.raises(AIGuardAbortError):
@@ -465,13 +415,13 @@ async def test_create_agent_ordinary_tool_has_no_mcp(mock_execute_request, langc
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     session = FakeSession()
     (search,) = await _load(session, connection=_remote_connection(), server_name="docs")
-    agent = _agent([search, add], [_tool_call_reply("add", {"a": 1, "b": 2}), AIMessage(content="3")])
+    agent = scripted_agent([search, add], [tool_call_reply("add", {"a": 1, "b": 2}), AIMessage(content="3")])
 
     await agent.ainvoke({"messages": [HumanMessage(content="add")]})
 
     assert session.calls == []
-    assert _mcp_requests(mock_execute_request) == []
-    for request in _requests(mock_execute_request):
+    assert mcp_requests(mock_execute_request) == []
+    for request in evaluate_requests(mock_execute_request):
         for message in request["messages"]:
             assert all("mcp" not in call for call in message.get("tool_calls") or ())
 
@@ -485,11 +435,11 @@ async def test_create_agent_mcp_disabled(mock_execute_request, langchain):
     session = FakeSession()
     with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
         (search,) = await _load(session, connection=_remote_connection(), server_name="docs")
-        agent = _agent([search], [_tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")])
+        agent = scripted_agent([search], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")])
         await agent.ainvoke({"messages": [HumanMessage(content="look it up")]})
 
     assert session.calls == [("search", {"query": "aiguard"})]
-    assert _mcp_requests(mock_execute_request) == []
+    assert mcp_requests(mock_execute_request) == []
     # prompt, response with the tool call, tool result, final answer
     assert mock_execute_request.call_count == 4
 
@@ -503,7 +453,7 @@ async def test_direct_call_of_a_renamed_tool_reports_the_new_name(mock_execute_r
 
     await search.ainvoke({"query": "aiguard"})
 
-    request = _requests(mock_execute_request)[0]
+    request = evaluate_requests(mock_execute_request)[0]
     assert request["messages"][0]["tool_calls"][0]["function"]["name"] == "docs_search"
     assert request["mcp_servers"][0]["tools"] == {"docs_search": "search"}
 
@@ -516,13 +466,15 @@ async def test_create_agent_copied_mcp_tool_gets_one_mcp_aware_check(mock_execut
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
     session = FakeSession()
     (search,) = await _load(session, connection=_remote_connection(), server_name="docs")
-    agent = _agent([search.model_copy()], [_tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")])
+    agent = scripted_agent(
+        [search.model_copy()], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")]
+    )
 
     await agent.ainvoke({"messages": [HumanMessage(content="look it up")]})
 
     assert session.calls == [("search", {"query": "aiguard"})]
     assert mock_execute_request.call_count == 5
-    (request,) = _mcp_requests(mock_execute_request)
+    (request,) = mcp_requests(mock_execute_request)
     assert request["messages"][-1]["tool_calls"][0]["id"] == "call_1"
 
 
@@ -540,14 +492,14 @@ async def test_create_agent_parallel_mcp_calls_each_get_one_check(mock_execute_r
             {"name": "search", "args": {"query": "b"}, "id": "call_b"},
         ],
     )
-    agent = _agent([search], [reply, AIMessage(content="done")])
+    agent = scripted_agent([search], [reply, AIMessage(content="done")])
 
     await agent.ainvoke({"messages": [HumanMessage(content="look both up")]})
 
     assert sorted(session.calls, key=str) == [("search", {"query": "a"}), ("search", {"query": "b"})]
     checked = sorted(
         (call["id"], call["function"]["arguments"])
-        for call in (request["messages"][-1]["tool_calls"][0] for request in _mcp_requests(mock_execute_request))
+        for call in (request["messages"][-1]["tool_calls"][0] for request in mcp_requests(mock_execute_request))
     )
     assert checked == [("call_a", '{"query": "a"}'), ("call_b", '{"query": "b"}')]
 
@@ -566,12 +518,12 @@ async def test_wrapper_tool_named_like_the_mcp_tool_keeps_the_inner_check(mock_e
         """Search the docs through MCP."""
         return str(await mcp_search.ainvoke({"query": query}))
 
-    agent = _agent([wrapper], [_tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")])
+    agent = scripted_agent([wrapper], [tool_call_reply("search", {"query": "aiguard"}), AIMessage(content="done")])
 
     await agent.ainvoke({"messages": [HumanMessage(content="look it up")]})
 
     assert session.calls == [("search", {"query": "aiguard"})]
-    (request,) = _mcp_requests(mock_execute_request)
+    (request,) = mcp_requests(mock_execute_request)
     (message,) = request["messages"]
     assert message["tool_calls"][0]["mcp"] == {"server_id": SERVER_ID}
 
@@ -608,7 +560,7 @@ async def test_agent_executor_mcp_call_gets_the_in_tool_check(
     await executor.ainvoke({"input": "look it up"})
 
     assert session.calls == [("search", {"query": "aiguard"})]
-    (request,) = _mcp_requests(mock_execute_request)
+    (request,) = mcp_requests(mock_execute_request)
     (message,) = request["messages"]
     assert message["tool_calls"][0]["id"] != ""
     assert message["tool_calls"][0]["mcp"] == {"server_id": SERVER_ID}

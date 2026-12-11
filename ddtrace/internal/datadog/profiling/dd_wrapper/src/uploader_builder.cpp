@@ -206,9 +206,19 @@ Datadog::UploaderBuilder::build()
         // We do this first as we still want to reset ProfilerStats if the serialization fails.
         std::swap(stats, borrowed.stats());
         borrowed.stats().copy_fast_copy_metadata_from(stats);
-        // Skips since the last snapshot belong to this profile. If serialize fails,
-        // this object is destroyed and the count goes with it.
-        stats.add_pending_intern_failed_count();
+        // Lock-free counts since the last snapshot belong to this profile. If serialize fails,
+        // this object is destroyed and the counts go with it.
+        stats.collect_pending();
+
+        // Save the telemetry snapshot now, at the swap boundary, so it survives a
+        // serialization failure that returns before the Uploader is created.
+        // Frame truncation rides in this JSON (no separate take handoff).
+        // If allocation fails, proceed without telemetry rather than crashing.
+        try {
+            state.last_upload_stats_json = stats.get_internal_metadata_json();
+        } catch (const std::bad_alloc&) {
+            state.last_upload_stats_json.clear();
+        }
 
         // Try to encode the Profile (which will also reset it)
         encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);
