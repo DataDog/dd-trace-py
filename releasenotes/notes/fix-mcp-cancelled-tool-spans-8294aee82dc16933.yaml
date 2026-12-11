@@ -1,0 +1,5 @@
+fixes:
+  - |
+    mcp: Marks canceled client tool calls as errors in APM and LLM Observability
+    on supported versions of ``mcp`` 1.x and 2.x. Calls interrupted by ``KeyboardInterrupt``,
+    ``GeneratorExit``, or ``SystemExit`` are also reported as errors, except for ``SystemExit(0)``.
