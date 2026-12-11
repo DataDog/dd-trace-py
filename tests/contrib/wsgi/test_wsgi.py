@@ -1582,6 +1582,29 @@ def test_completed_request_is_freed_without_cyclic_gc(tracer: Any, test_spans: A
     assert not leaked
 
 
+def test_success_inside_handled_exception_reports_no_application_error(tracer: Any, test_spans: Any) -> None:
+    returns: list[ExcInfoType] = []
+
+    def returned(ctx: core.ExecutionContext[WebFrameworkRequestEvent], exc_info: ExcInfoType) -> None:
+        returns.append(exc_info)
+
+    core.on("wsgi.application.returned", returned)
+    try:
+        try:
+            raise ValueError("already handled by caller")
+        except ValueError:
+            # sys.exc_info() still holds the caller's exception while the request runs.
+            response = DDWSGIMiddleware(application)(_environ(), lambda *args: None)
+            assert list(response) == [b"<html><body><h1>Hello World</h1></body></html>"]
+            response.close()
+    finally:
+        core.reset_listeners("wsgi.application.returned", returned)
+
+    assert returns == [(None, None, None)]
+    request_span = next(span for span in test_spans.pop() if span.name == "wsgi.request")
+    assert request_span.error == 0
+
+
 def test_failing_span_modifier_does_not_break_the_request(tracer: Any, test_spans: Any) -> None:
     def span_modifier(span: Span, environ: dict[str, Any]) -> None:
         raise RuntimeError("span modifier failed")
