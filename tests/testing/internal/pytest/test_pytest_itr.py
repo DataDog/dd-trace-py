@@ -518,8 +518,13 @@ class TestITR:
         assert coverage_events == []
 
     @pytest.mark.parametrize(
-        "coverage_override, backend_coverage, expected_coverage",
-        [(None, True, True), ("true", False, True), ("false", True, False)],
+        "coverage_override, backend_coverage, force_coverage, expected_coverage",
+        [
+            (None, True, False, False),
+            ("true", False, False, True),
+            ("false", True, False, False),
+            (None, False, True, True),
+        ],
     )
     def test_pytest_coverage_override_with_itr_disabled(
         self,
@@ -527,12 +532,15 @@ class TestITR:
         monkeypatch: pytest.MonkeyPatch,
         coverage_override: t.Optional[str],
         backend_coverage: bool,
+        force_coverage: bool,
         expected_coverage: bool,
     ) -> None:
         pytester.makepyfile(test_placeholder="def test_ok(): pass")
         monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", "false")
         if coverage_override is not None:
             monkeypatch.setenv("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED", coverage_override)
+        if force_coverage:
+            monkeypatch.setenv("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "true")
         mock_client = mock_api_client_settings(coverage_enabled=backend_coverage, skipping_enabled=True)
 
         with (

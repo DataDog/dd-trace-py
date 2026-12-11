@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 from contextlib import nullcontext
+from dataclasses import replace
 import os
 from pathlib import Path
 import subprocess
@@ -467,15 +468,13 @@ class TestSessionManagerEnvVarOverrides:
         )
 
     @contextmanager
-    def mock_settings(self, **kwargs) -> t.Generator[None, None, None]:
+    def mock_settings(self, **kwargs) -> t.Generator[Mock, None, None]:
+        mock_client = mock_api_client_settings(**kwargs)
         with (
-            patch(
-                "ddtrace.testing.internal.session_manager.APIClient",
-                return_value=mock_api_client_settings(**kwargs),
-            ),
+            patch("ddtrace.testing.internal.session_manager.APIClient", return_value=mock_client),
             setup_standard_mocks(),
         ):
-            yield
+            yield mock_client
 
     @pytest.mark.parametrize("env_var_value, expected_setting", [(None, True), ("true", True), ("false", False)])
     def test_session_manager_efd_kill_switch(self, monkeypatch, env_var_value, expected_setting):
@@ -501,32 +500,52 @@ class TestSessionManagerEnvVarOverrides:
             session_manager = SessionManager(self.session)
             assert session_manager.settings.itr_enabled is expected_setting
             assert session_manager.settings.skipping_enabled is expected_setting
-            assert session_manager.settings.coverage_enabled is True
+            assert session_manager.settings.coverage_enabled is expected_setting
             assert session_manager.settings.known_tests_enabled is True
 
+    @pytest.mark.parametrize("require_git", [False, True])
+    @pytest.mark.parametrize("itr_disabled", [False, True])
     @pytest.mark.parametrize(
-        "override, backend_coverage, force_coverage, expected",
+        "override, backend_coverage, force_coverage, expected, expected_with_itr_disabled",
         [
-            (None, False, False, False),
-            (None, True, False, True),
-            (None, False, True, True),
-            ("true", False, False, True),
-            ("0", True, False, False),
-            ("false", True, True, False),
-            ("invalid", True, False, True),
+            (None, False, False, False, False),
+            (None, True, False, True, False),
+            (None, False, True, True, True),
+            ("true", False, False, True, True),
+            ("0", True, False, False, False),
+            ("false", True, True, False, False),
+            ("invalid", True, False, True, False),
         ],
     )
-    def test_session_manager_coverage_override(self, monkeypatch, override, backend_coverage, force_coverage, expected):
+    def test_session_manager_coverage_override(
+        self,
+        monkeypatch,
+        override,
+        backend_coverage,
+        force_coverage,
+        expected,
+        expected_with_itr_disabled,
+        itr_disabled,
+        require_git,
+    ):
         if override is not None:
             monkeypatch.setenv("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED", override)
         if force_coverage:
             monkeypatch.setenv("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "true")
+        if itr_disabled:
+            monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", "false")
 
-        with self.mock_settings(coverage_enabled=backend_coverage, skipping_enabled=True):
+        with self.mock_settings(coverage_enabled=backend_coverage, skipping_enabled=True) as mock_client:
+            if require_git:
+                refreshed = mock_client.get_settings.return_value
+                initial = replace(refreshed, require_git=True, coverage_enabled=not backend_coverage)
+                mock_client.get_settings.side_effect = [initial, refreshed]
             session_manager = SessionManager(self.session)
 
-        assert session_manager.settings.coverage_enabled is expected
-        assert session_manager.settings.skipping_enabled is True
+        assert mock_client.get_settings.call_count == (2 if require_git else 1)
+        assert session_manager.settings.coverage_enabled is (expected_with_itr_disabled if itr_disabled else expected)
+        assert session_manager.settings.skipping_enabled is (not itr_disabled)
+        assert mock_client.get_skippable_tests.call_count == (0 if itr_disabled else 1)
 
     @pytest.mark.parametrize("env_var_value, expected_setting", [(None, True), ("true", True), ("false", False)])
     def test_session_manager_test_management_kill_switch(self, monkeypatch, env_var_value, expected_setting):

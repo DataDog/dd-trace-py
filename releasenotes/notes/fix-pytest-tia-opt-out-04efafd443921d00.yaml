@@ -1,4 +1,7 @@
 ---
+fixes:
+  - |
+    CI visibility: For pytest, setting ``DD_CIVISIBILITY_ITR_ENABLED=false`` now disables both Test Impact Analysis per-test coverage and test skipping by default, without turning off Test Visibility.
 features:
   - |
-    CI visibility: Set ``DD_CIVISIBILITY_CODE_COVERAGE_ENABLED`` to ``true`` or ``false`` to override Test Impact Analysis per-test coverage collection for a pytest run. This does not change test skipping or disable Test Visibility.
+    CI visibility: Set ``DD_CIVISIBILITY_CODE_COVERAGE_ENABLED`` to ``true`` or ``false`` to explicitly enable or disable Test Impact Analysis per-test coverage for a pytest run, independently of test skipping.

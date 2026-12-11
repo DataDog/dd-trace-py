@@ -1080,6 +1080,9 @@ class SessionManager:
         return self.codeowners is not None
 
     def override_settings_with_env_vars(self) -> None:
+        itr_enabled_env = env.get("DD_CIVISIBILITY_ITR_ENABLED")
+        itr_disabled = itr_enabled_env is not None and not asbool(itr_enabled_env)
+
         coverage_override = env.get("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED", "").lower()
         itr_force_enable_coverage = asbool(env.get("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "false"))
         if coverage_override in ("true", "1", "false", "0"):
@@ -1090,6 +1093,9 @@ class SessionManager:
         elif itr_force_enable_coverage:
             log.debug("TIA code coverage collection is enabled by environment variable")
             self.settings.coverage_enabled = True
+        elif itr_disabled:
+            log.debug("TIA code coverage collection is disabled by the Test Impact Analysis opt-out")
+            self.settings.coverage_enabled = False
 
         # Kill switches.
         # These variables default to true, and if explicitly given a false value, disable a feature.
@@ -1132,8 +1138,7 @@ class SessionManager:
         # (_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING / _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE), force skipping on
         # so that tests are actually skipped once the skippable list is populated.
 
-        itr_enabled_env = env.get("DD_CIVISIBILITY_ITR_ENABLED")
-        if itr_enabled_env is not None and not asbool(itr_enabled_env):
+        if itr_disabled:
             log.debug("Test Impact Analysis test skipping is disabled by environment variable")
             self.settings.itr_enabled = False
             self.settings.skipping_enabled = False

@@ -1152,8 +1152,9 @@ Test Visibility
      description: |
         Overrides `Test Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_ per-test
         coverage collection for the pytest run. Set to ``true`` to collect coverage or ``false`` to disable it.
-        When unset, pytest uses the repository settings. This option does not control test skipping, Test
-        Visibility, or separate coverage report uploads such as those from pytest-cov.
+        An explicit value takes precedence over the repository settings and ``DD_CIVISIBILITY_ITR_ENABLED``
+        for coverage only. This option does not control test skipping, Test Visibility, or separate coverage
+        report uploads such as those from pytest-cov.
 
    DD_CIVISIBILITY_ITR_ENABLED:
      type: Boolean
@@ -1161,10 +1162,10 @@ Test Visibility
 
      description: |
         Controls Datadog `Test Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_
-        (formerly Intelligent Test Runner). For pytest, setting this to ``false`` disables test skipping
-        without disabling Test Visibility. To also disable per-test coverage collection, set
-        ``DD_CIVISIBILITY_CODE_COVERAGE_ENABLED=false``. The plugin still fetches settings for other Test
-        Optimization features.
+        (formerly Intelligent Test Runner). For pytest, setting this to ``false`` disables test skipping and,
+        by default, per-test coverage collection without disabling Test Visibility. Set
+        ``DD_CIVISIBILITY_CODE_COVERAGE_ENABLED=true`` to collect coverage without skipping tests. The plugin
+        still fetches settings for other Test Optimization features.
 
      version_added:
         v1.13.0:
