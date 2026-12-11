@@ -536,6 +536,20 @@ def test_distributed_tracing_disabled_env():
     assert "X-Datadog-Parent-Id" not in response.json()["headers"]
 
 
+async def test_w3c_tracecontext_headers(test_spans):
+    response = niquests.get(get_url("/headers"))
+    async with niquests.AsyncSession() as session:
+        async_response = await session.get(get_url("/headers"))
+
+    sync_span, async_span = _niquests_spans(test_spans)
+    for received, span in ((response, sync_span), (async_response, async_span)):
+        (traceparent,) = _received_header(received, "Traceparent")
+        version, trace_id, parent_id, _flags = traceparent.split("-")
+        assert version == "00"
+        assert int(trace_id, 16) == span.trace_id
+        assert int(parent_id, 16) == span.span_id
+
+
 @pytest.mark.skipif(
     not _niquests_drives_top_level_urllib3(),
     reason="niquests uses a separate urllib3_future module that the urllib3 integration does not patch",
@@ -675,3 +689,97 @@ def test_default_schema_operation_and_service_names():
         (span,) = test_spans.pop()
         assert span.name == "niquests.request", span.name
         assert span.service == "mysvc", span.service
+
+
+# Peer service and service source conventions
+
+
+def test_peer_service_not_set_by_default(test_spans):
+    niquests.get(get_url("/status/200"))
+
+    (span,) = _niquests_spans(test_spans)
+    assert span.get_tag("peer.service") is None
+
+
+@pytest.mark.subprocess(env=dict(DD_TRACE_SPAN_ATTRIBUTE_SCHEMA="v1"))
+def test_peer_service_from_out_host_v1():
+    import niquests
+
+    from ddtrace.contrib.internal.niquests.patch import patch
+    from tests.contrib.niquests.test_niquests import HOST
+    from tests.contrib.niquests.test_niquests import get_url
+    from tests.utils import TracerSpanContainer
+    from tests.utils import scoped_tracer
+
+    patch()
+    with scoped_tracer() as tracer:
+        test_spans = TracerSpanContainer(tracer)
+        niquests.get(get_url("/status/200"))
+        (span,) = test_spans.pop()
+        assert span.get_tag("peer.service") == HOST, span.get_tag("peer.service")
+        assert span.get_tag("_dd.peer.service.source") == "out.host"
+
+
+@pytest.mark.subprocess(
+    env=dict(DD_TRACE_PEER_SERVICE_DEFAULTS_ENABLED="true", DD_TRACE_PEER_SERVICE_MAPPING="localhost:httpbin")
+)
+def test_peer_service_mapping():
+    import niquests
+
+    from ddtrace.contrib.internal.niquests.patch import patch
+    from tests.contrib.niquests.test_niquests import get_url
+    from tests.utils import TracerSpanContainer
+    from tests.utils import scoped_tracer
+
+    patch()
+    with scoped_tracer() as tracer:
+        test_spans = TracerSpanContainer(tracer)
+        niquests.get(get_url("/status/200"))
+        (span,) = test_spans.pop()
+        assert span.get_tag("peer.service") == "httpbin", span.get_tag("peer.service")
+        assert span.get_tag("_dd.peer.service.remapped_from") == "localhost"
+        assert span.get_tag("_dd.peer.service.source") == "out.host"
+
+
+def test_service_source_inherited(test_spans):
+    niquests.get(get_url("/status/200"))
+
+    (span,) = _niquests_spans(test_spans)
+    assert span.get_tag("_dd.svc_src") == "niquests"
+
+
+def test_service_source_split_by_domain(test_spans):
+    with override_config("niquests", {"split_by_domain": True}):
+        niquests.get(get_url("/status/200"))
+
+    (span,) = _niquests_spans(test_spans)
+    assert span.service == HOST_AND_PORT
+    assert span.get_tag("_dd.svc_src") == "opt.split_by_domain"
+
+
+@pytest.mark.subprocess(env=dict(DD_NIQUESTS_SERVICE="override-service", DD_SERVICE_MAPPING="override-service:mapped"))
+def test_service_mapping():
+    import niquests
+
+    from ddtrace.contrib.internal.niquests.patch import patch
+    from tests.contrib.niquests.test_niquests import get_url
+    from tests.utils import TracerSpanContainer
+    from tests.utils import scoped_tracer
+
+    patch()
+    with scoped_tracer() as tracer:
+        test_spans = TracerSpanContainer(tracer)
+        niquests.get(get_url("/status/200"))
+        (span,) = test_spans.pop()
+        assert span.service == "mapped", span.service
+        assert span.get_tag("_dd.svc_src") == "opt.service_mapping"
+
+
+def test_otel_semantics_client_error_status(test_spans):
+    with override_global_config(dict(_otel_trace_semantics_enabled=True)):
+        response = niquests.get(get_url("/status/404"))
+
+    assert response.status_code == 404
+    span = test_spans.find_span(name=SPAN_NAME)
+    assert span.error == 1
+    assert span.get_tag("error.type") == "404"
