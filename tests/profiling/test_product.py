@@ -819,10 +819,15 @@ def test_start_profiler_after_remote_config_disabled_all_collectors(
 
     monkeypatch.setattr(profiling_config.pytorch, "enabled", False)
     monkeypatch.setattr(profiling_config.native_heap, "enabled", False)
+    # GC Time is env-only; remote all-off must still clear it so bootstrap cannot
+    # start a GC-only profiler after the remote disablement.
+    monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
     # The remote config payload arrives before post_preload imports ddtrace.profiling.auto.
     with lifecycle.lock:
         remoteconfig._restart_profiler(_collectors(), remoteconfig._settings_from_env())
 
+    assert profiling_config.gc_time.enabled is False
     sitecustomize.start_profiler()
 
     assert created_profilers == []
@@ -1024,7 +1029,7 @@ def test_handle_profiling_configs_all_off_restarts_gc_only_profiler(
     monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
     monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
     monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_bootstrap_profiler_running", lambda: True)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
 
     profilers_off: dict[str, bool] = dict.fromkeys(
         ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
@@ -1052,12 +1057,65 @@ def test_handle_profiling_configs_settings_noop_keeps_gc_only_profiler(
     monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
     monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
     monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
-    monkeypatch.setattr(remoteconfig, "_bootstrap_profiler_running", lambda: True)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
 
     applied: dict[str, t.Any] = remoteconfig._settings_from_env()
     callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
     with lifecycle.lock:
         callback.handle_profiling_configs([{"settings": {"maxStackDepth": applied["maxStackDepth"]}}])
+
+    assert calls == []
+
+
+def test_handle_profiling_configs_unknown_profiler_keeps_gc_only_profiler(
+    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
+) -> None:
+    # Unknown profiler keys are ignored by _wanted_collectors; they must not count
+    # as an explicit profilers request that stops a GC-only profiler.
+    monkeypatch.setattr(remoteconfig, "debug_configs", {})
+    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
+
+    calls: list[dict[str, bool]] = []
+
+    def capture(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
+        calls.append(dict(wanted))
+
+    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
+    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: True)
+
+    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
+    with lifecycle.lock:
+        callback.handle_profiling_configs([_profiling_content({"env": ENV}, {"unknown": True, "gcTime": True})])
+
+    assert calls == []
+
+
+def test_handle_profiling_configs_all_off_keeps_non_gc_bootstrap_profiler(
+    monkeypatch: pytest.MonkeyPatch, tracer_identity: None
+) -> None:
+    # PyTorch-only (or any non-GC) bootstrap also reports all-false RC collectors.
+    # An unchanged all-off payload must not fall through and stop it.
+    monkeypatch.setattr(remoteconfig, "debug_configs", {})
+    _set_env_profilers(monkeypatch, enabled=False, stack=False, memory=False, lock=False, exception=False)
+
+    calls: list[dict[str, bool]] = []
+
+    def capture(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
+        calls.append(dict(wanted))
+
+    monkeypatch.setattr(remoteconfig, "_restart_profiler", capture)
+    monkeypatch.setattr(remoteconfig, "_running_collectors", lambda: _collectors())
+    monkeypatch.setattr(remoteconfig, "_applied_settings", remoteconfig._settings_from_env)
+    monkeypatch.setattr(remoteconfig, "_gc_bootstrap_profiler_running", lambda: False)
+
+    profilers_off: dict[str, bool] = dict.fromkeys(
+        ("cpuTime", "wallTime", "heapObjects", "heapSize", "allocations", "exceptions", "locks"), False
+    )
+    callback: remoteconfig.ProfilingRCCallback = remoteconfig.ProfilingRCCallback()
+    with lifecycle.lock:
+        callback.handle_profiling_configs([_profiling_content({"env": ENV}, profilers_off)])
 
     assert calls == []
 

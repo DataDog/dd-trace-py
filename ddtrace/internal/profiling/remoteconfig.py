@@ -103,6 +103,9 @@ def _profilers_from_env() -> dict[str, bool]:
 # read once, when this module is imported. profiling_config.parsed cannot be used instead: it holds the values from
 # before ddtrace.internal.settings.profiling turned off the collectors that are not available.
 _PROFILERS_FROM_ENV: dict[str, bool] = _profilers_from_env()
+# GC Time is env-only (no remote-config key). Snapshot it so an all-off restart can clear
+# profiling_config.gc_time.enabled for bootstrap, then restore it when collectors come back.
+_GC_TIME_FROM_ENV: bool = bool(profiling_config.gc_time.enabled)
 
 
 def _get_default_config() -> dict[str, t.Any]:
@@ -164,6 +167,11 @@ def _apply_collectors(wanted: dict[str, bool]) -> None:
     # collector started for heapSize collects no heap profile. heapSize and allocations share that sample size.
     for argument, enabled in wanted.items():
         setattr(*_setting_owner(_COLLECTOR_ARGUMENTS[argument]), enabled)
+
+    # Remote config has no GC key. Clear the env GC flag on all-off so a later
+    # bootstrap cannot start a GC-only profiler after remote disablement; put it
+    # back from the import-time snapshot when any remote collector is wanted again.
+    profiling_config.gc_time.enabled = bool(any(wanted.values()) and _GC_TIME_FROM_ENV)
 
 
 def _normalize(name: t.Optional[str]) -> t.Optional[str]:
@@ -323,10 +331,11 @@ class ProfilingRCCallback(RCCallback):
         settings: dict[str, t.Any] = merged_config["settings"]
         if wanted == _running_collectors() and settings == _applied_settings():
             # GC is not in _COLLECTOR_ARGUMENTS. An all-false match still leaves a
-            # GC-only profiler running. Fall through only when a payload explicitly
-            # sets profilers (all-off) so _restart_profiler can stop it. Unchanged
-            # settings-only updates must not disable GC profiling.
-            if any(wanted.values()) or not _bootstrap_profiler_running() or not _configs_set_profilers(configs):
+            # GC-only profiler running. Fall through only when a GC collector is
+            # running and a payload sets a supported profiler on or off, so
+            # _restart_profiler can stop that GC-only case. Unknown-only keys,
+            # settings-only updates, and PyTorch-only bootstraps must not fall through.
+            if any(wanted.values()) or not _gc_bootstrap_profiler_running() or not _configs_set_profilers(configs):
                 log.debug(
                     "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
                 )
@@ -416,18 +425,29 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
 
 
 def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
-    """True when at least one payload sets a profiler on or off."""
+    """True when at least one payload sets a supported Python profiler on or off.
+
+    Unknown keys such as unknown or gcTime are ignored elsewhere; they must not
+    count as an explicit profilers request that stops a GC-only profiler.
+    """
     for config in configs:
         profilers: t.Any = config.get("profilers")
-        if isinstance(profilers, dict) and any(isinstance(enabled, bool) for enabled in profilers.values()):
+        if isinstance(profilers, dict) and any(isinstance(profilers.get(name), bool) for name in _PROFILERS_FROM_ENV):
             return True
     return False
 
 
-def _bootstrap_profiler_running() -> bool:
-    """True when remote config owns a running bootstrap profiler."""
+def _gc_bootstrap_profiler_running() -> bool:
+    """True when the running bootstrap profiler has an active GC collector."""
     current: t.Optional[Profiler] = lifecycle.current_profiler()
-    return current is not None and current._profiler.status == ServiceStatus.RUNNING
+    if current is None or current._profiler.status != ServiceStatus.RUNNING:
+        return False
+
+    from ddtrace.profiling.collector.gc import GCCollector
+
+    return any(
+        isinstance(col, GCCollector) and col.status == ServiceStatus.RUNNING for col in current._profiler._collectors
+    )
 
 
 def _running_collectors() -> dict[str, bool]:

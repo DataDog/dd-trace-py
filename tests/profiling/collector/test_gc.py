@@ -45,7 +45,7 @@ def gc_disabled() -> Iterator[None]:
             gc.enable()
 
 
-def test_start_installs_and_stop_removes_hooks() -> None:
+def test_start_installs_and_stop_deactivates_hooks() -> None:
     monitor: GCPauseMonitor = gc_pause_monitor()
     col: GCCollector = GCCollector()
     assert _pause_callbacks() == []
@@ -59,7 +59,8 @@ def test_start_installs_and_stop_removes_hooks() -> None:
         assert not any(isinstance(getattr(cb, "__self__", None), GCCollector) for cb in gc.callbacks)
     finally:
         col.stop()
-    assert _pause_callbacks() == []
+    # stop() leaves the native callback registered but inert.
+    assert _pause_callbacks() == callbacks
     assert _gc_pause._state()["installed"] == 0
     # A restart reuses the callback instead of adding a second one.
     col.start()
@@ -67,7 +68,7 @@ def test_start_installs_and_stop_removes_hooks() -> None:
         assert _pause_callbacks() == callbacks
     finally:
         col.stop()
-    assert _pause_callbacks() == []
+    assert _pause_callbacks() == callbacks
     assert gc_collector._reset_after_fork in forksafe._registry_child_wrappers
 
 
