@@ -2,8 +2,10 @@ import dataclasses
 from functools import reduce
 import json
 import operator
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Optional
+from typing import Union
 import zlib
 
 from ddtrace.appsec._iast import _report_types
@@ -20,6 +22,10 @@ from ddtrace.internal.security._constants import STACK_TRACE
 from ddtrace.internal.security.stack_traces import report_stack
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings.asm import config as asm_config
+
+
+if TYPE_CHECKING:
+    from ddtrace.appsec._iast._taint_tracking import OriginType
 
 
 log = get_logger(__name__)
@@ -100,7 +106,7 @@ class Vulnerability:
 
 @dataclasses.dataclass
 class Source(_report_types.NotNoneDictable):
-    origin: str
+    origin: "Union[str, OriginType]"
     name: str
     redacted: Optional[bool] = dataclasses.field(default=None, repr=False)
     value: Optional[str] = dataclasses.field(default=None, repr=False)

@@ -30,6 +30,7 @@ class Uploader
     static void cancel_inflight();
     static void lock();
     static void unlock();
+    const Datadog::ProfilerStats& get_stats() const { return profiler_stats; }
 
     Uploader(std::string_view _url,
              ddog_prof_ProfileExporter ddog_exporter,
