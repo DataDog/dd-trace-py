@@ -136,6 +136,8 @@ failed_indicator_intern_does_not_underflow_kept_frames()
     mem.export_sample();
 
     // Restore a fresh dictionary and profile, then re-export as live heap.
+    // The first export already attempted the marker; a later heap() export must not
+    // rebuild it (that path has no try/catch), and kept_frames must not underflow.
     Datadog::ProfilerState::get().prefork();
     Datadog::ProfilerState::get().postfork_child();
 
