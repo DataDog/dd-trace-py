@@ -6,6 +6,8 @@ class AgentConfig(DDConfig):
     trace_agent_url: str
     dogstatsd_url: str
     trace_agent_timeout_seconds: float
+    sdk_mode: str
+    trace_otel_semantics_enabled: bool
     trace_otlp_export_enabled: bool
     trace_native_span_events: bool
     _trace_agent_hostname: Optional[str]
@@ -18,7 +20,8 @@ class AgentConfig(DDConfig):
     _agent_port: Optional[int]
     _trace_agent_protocol_version: Optional[str]
     _trace_api_version: Optional[str]
-    _trace_otel_semantics_enabled: bool
+    _sdk_mode: str
+    _trace_otel_semantics_enabled: Optional[bool]
     _trace_native_span_events: bool
 
 config: AgentConfig

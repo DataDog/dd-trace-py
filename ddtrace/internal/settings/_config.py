@@ -316,6 +316,41 @@ def get_error_ranges(error_range_str: str) -> list[tuple[int, int]]:
     return error_ranges  # type: ignore[return-value]
 
 
+def _warn_datadog_trace_protocol_settings_ignored() -> None:
+    """Warn about the Datadog trace protocol settings, which DD_SDK_MODE=otel ignores to export traces over OTLP."""
+    ignored = [
+        name
+        for name, value in (
+            ("DD_TRACE_AGENT_PROTOCOL_VERSION", agent_config._trace_agent_protocol_version),
+            ("DD_TRACE_API_VERSION", agent_config._trace_api_version),
+        )
+        if value
+    ]
+    if ignored:
+        # A single warning, because ddtrace rate-limits repeated logs from the same call site.
+        log.warning(
+            "Ignoring %s: DD_SDK_MODE=otel exports traces over OTLP, and the settings of the Datadog trace protocol "
+            "are not supported in OpenTelemetry mode.",
+            " and ".join(ignored),
+        )
+
+
+def _warn_tracing_enabled_with_otel_sdk_disabled(otel_tracing_api_enabled: bool, otel_semantics_enabled: bool) -> None:
+    """Warn that DD_TRACE_ENABLED=true turns tracing back on in OpenTelemetry mode, after OTEL_SDK_DISABLED=true.
+
+    The mode still sets the defaults of the trace exporter and semantics, so the warning says how traces are exported.
+    """
+    log.warning(
+        "DD_SDK_MODE=otel, OTEL_SDK_DISABLED=true and DD_TRACE_ENABLED=true are set together, which is not supported: "
+        "tracing is enabled, but %s disabled. Traces are exported %s, with %s semantics.",
+        "OpenTelemetry metrics and logs are"
+        if otel_tracing_api_enabled
+        else "the OpenTelemetry tracing API, metrics and logs are",
+        "over OTLP" if agent_config.trace_otlp_export_enabled else "with the Datadog protocol",
+        "OpenTelemetry" if otel_semantics_enabled else "Datadog",
+    )
+
+
 def _report_otel_sdk_disabled_overrides(dd_envs: list[str], otel_value: str) -> None:
     """Warn that OTEL_SDK_DISABLED=true disabled dd_envs, and report their effective values to telemetry."""
     # A single warning, because ddtrace rate-limits repeated logs from the same call site.
@@ -499,6 +534,19 @@ class Config:
         # Union of `_default_service*` string values from integrations registered via `_add`.
         self._integration_default_services: frozenset[str] = frozenset()
 
+        # The agent configuration reads DD_SDK_MODE, as it needs it first, and telemetry reports it with the agent
+        # configuration: an invalid value as it is set, and "otel" for the "opentelemetry" alias
+        self._sdk_mode = agent_config.sdk_mode
+        # The raw value is "datadog" or "otel" when it is valid, and an invalid value as it is set. The warning is
+        # logged here rather than in the agent configuration, which is built before ddtrace configures its logger, so
+        # that it honors DD_TRACE_LOG_FILE and the log level.
+        if agent_config._sdk_mode not in ("datadog", "otel"):
+            log.warning(
+                "DD_SDK_MODE is set to the invalid value %r. Valid values are 'datadog' and 'otel' (or its alias "
+                "'opentelemetry'). Using 'datadog'.",
+                agent_config._sdk_mode,
+            )
+
         self._debug_mode = _get_config("DD_TRACE_DEBUG", False, asbool, "OTEL_LOG_LEVEL")
         self._startup_logs_enabled = _get_config("DD_TRACE_STARTUP_LOGS", True, asbool)
 
@@ -535,6 +583,8 @@ class Config:
             log.error(
                 "Setting DD_TRACE_API_VERSION to ``v0.3`` is not supported. The default ``v0.5`` format will be used.",
             )
+        if self._sdk_mode == "otel" and agent_config.trace_otlp_export_enabled:
+            _warn_datadog_trace_protocol_settings_ignored()
         self._trace_writer_buffer_size = _get_config("DD_TRACE_WRITER_BUFFER_SIZE_BYTES", DEFAULT_BUFFER_SIZE, int)
         self._trace_writer_payload_size = _get_config(
             "DD_TRACE_WRITER_MAX_PAYLOAD_SIZE_BYTES", DEFAULT_MAX_PAYLOAD_SIZE, int
@@ -568,7 +618,15 @@ class Config:
 
         self._inferred_base_service = detect_service(sys.argv)
 
-        self._otel_trace_semantics_enabled = agent_config._trace_otel_semantics_enabled
+        self._otel_trace_semantics_enabled = agent_config.trace_otel_semantics_enabled
+        # Telemetry reports the settings of the agent configuration as they are set, so the semantics are unset unless
+        # DD_TRACE_OTEL_SEMANTICS_ENABLED is: report the value that the agent configuration resolved from the mode
+        telemetry_writer.add_configuration(
+            "DD_TRACE_OTEL_SEMANTICS_ENABLED",
+            self._otel_trace_semantics_enabled,
+            agent_config.value_source("DD_TRACE_OTEL_SEMANTICS_ENABLED"),
+            agent_config.config_id("DD_TRACE_OTEL_SEMANTICS_ENABLED"),
+        )
 
         # Mirrors ddtrace.internal.schema's span-service-name-schema resolution
         # (v0 vs v1) without importing that package, which would recreate the
@@ -632,7 +690,11 @@ class Config:
 
         # Validate OTEL_METRICS_EXPORTER at most once, so its warnings and telemetry are not duplicated.
         runtime_metrics_enabled = _get_config("DD_RUNTIME_METRICS_ENABLED", False, asbool)
-        otel_metrics_enabled = _get_config("DD_METRICS_OTEL_ENABLED", False, asbool, "OTEL_SDK_DISABLED")
+        # DD_SDK_MODE=otel makes true the default of DD_METRICS_OTEL_ENABLED, DD_TRACE_OTEL_ENABLED and
+        # DD_LOGS_OTEL_ENABLED. OTEL_SDK_DISABLED=true still disables them.
+        otel_metrics_enabled = _get_config(
+            "DD_METRICS_OTEL_ENABLED", self._sdk_mode == "otel", asbool, "OTEL_SDK_DISABLED"
+        )
         otel_metrics_exporter_enabled = (
             runtime_metrics_enabled or otel_metrics_enabled
         ) and validate_and_report_otel_metrics_exporter_enabled()
@@ -766,7 +828,12 @@ class Config:
         self._test_visibility_early_flake_detection_enabled = _get_config(
             "DD_CIVISIBILITY_EARLY_FLAKE_DETECTION_ENABLED", True, asbool
         )
-        self._otel_trace_enabled = _get_config("DD_TRACE_OTEL_ENABLED", False, asbool, "OTEL_SDK_DISABLED")
+        self._otel_trace_enabled = _get_config(
+            "DD_TRACE_OTEL_ENABLED", self._sdk_mode == "otel", asbool, "OTEL_SDK_DISABLED"
+        )
+        # The agent configuration selects the trace exporter. Report it under its own name, as DD_SDK_MODE=otel makes
+        # otlp its default.
+        _get_config("OTEL_TRACES_EXPORTER", "otlp" if self._sdk_mode == "otel" else None)
         if self._otel_trace_semantics_enabled:
             _peer_service_defaults_enabled = _get_config(
                 "DD_TRACE_PEER_SERVICE_DEFAULTS_ENABLED", False, asbool, report_telemetry=False
@@ -797,7 +864,7 @@ class Config:
         self._otel_metrics_enabled = otel_metrics_enabled and otel_metrics_exporter_enabled
         self._otel_logs_enabled = _get_config(
             "DD_LOGS_OTEL_ENABLED",
-            False,
+            self._sdk_mode == "otel",
             asbool,
             ["OTEL_LOGS_EXPORTER", "OTEL_SDK_DISABLED"],
         )
@@ -817,6 +884,11 @@ class Config:
                 overridden.append("DD_LOGS_OTEL_ENABLED")
             if overridden:
                 _report_otel_sdk_disabled_overrides(overridden, otel_sdk_disabled_raw)
+            # OTEL_SDK_DISABLED=true disables tracing too, so only an explicit DD_TRACE_ENABLED=true turns it back on
+            if self._sdk_mode == "otel" and self._tracing_enabled:
+                _warn_tracing_enabled_with_otel_sdk_disabled(
+                    self._otel_trace_enabled, self._otel_trace_semantics_enabled
+                )
         if self._otel_trace_enabled or self._otel_logs_enabled or self._otel_metrics_enabled:
             # Replaces the default otel api runtime context with DDRuntimeContext
             # https://github.com/open-telemetry/opentelemetry-python/blob/v1.16.0/opentelemetry-api/src/opentelemetry/context/__init__.py#L53

@@ -11,6 +11,7 @@ _MARKER = "- DATADOG TRACER CONFIGURATION - "
 # Keys every startup configuration reports, whether or not the corresponding setting is configured.
 _OTEL_KEYS = frozenset(
     (
+        "DD_SDK_MODE",
         "DD_TRACE_OTEL_ENABLED",
         "DD_TRACE_OTEL_SEMANTICS_ENABLED",
         "OTEL_TRACES_EXPORTER",
@@ -123,6 +124,7 @@ def test_startup_logs_report_otel_defaults():
     (configuration,) = _startup_configurations({"DD_TRACE_STARTUP_LOGS": "true"})
 
     assert _OTEL_KEYS <= configuration.keys(), _OTEL_KEYS - configuration.keys()
+    assert configuration["DD_SDK_MODE"] == "datadog"
     assert configuration["DD_TRACE_OTEL_ENABLED"] is False
     assert configuration["DD_TRACE_OTEL_SEMANTICS_ENABLED"] is False
     assert configuration["DD_LOGS_OTEL_ENABLED"] is False
@@ -144,6 +146,20 @@ def test_startup_logs_report_otel_defaults():
     assert configuration["OTEL_EXPORTER_OTLP_TRACES_TIMEOUT"] == 10000
     assert configuration["OTEL_EXPORTER_OTLP_LOGS_COMPRESSION"] == "none"
     assert configuration["OTEL_EXPORTER_OTLP_METRICS_COMPRESSION"] == "none"
+
+
+def test_startup_logs_report_otel_sdk_mode():
+    # "opentelemetry" is an alias, which the startup logs report as "otel"
+    (configuration,) = _startup_configurations({"DD_TRACE_STARTUP_LOGS": "true", "DD_SDK_MODE": "opentelemetry"})
+
+    assert configuration["DD_SDK_MODE"] == "otel"
+    assert configuration["DD_TRACE_OTEL_ENABLED"] is True
+    assert configuration["DD_TRACE_OTEL_SEMANTICS_ENABLED"] is True
+    assert configuration["DD_LOGS_OTEL_ENABLED"] is True
+    assert configuration["DD_METRICS_OTEL_ENABLED"] is True
+    assert configuration["OTEL_TRACES_EXPORTER"] == "otlp"
+    assert configuration["OTEL_LOGS_EXPORTER"] == "otlp"
+    assert configuration["OTEL_METRICS_EXPORTER"] == "otlp"
 
 
 def test_startup_logs_debug_mode_reports_otel_log_level():
