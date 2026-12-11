@@ -656,9 +656,10 @@ def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_i
                         traceback.print_exc()
                         os._exit(1)
                     os._exit(0)
-                _, status = os.waitpid(pid, 0)
                 if {handshake_pending!r}:
                     Path({str(released)!r}).touch()
+                _, status = os.waitpid(pid, 0)
+                if {handshake_pending!r}:
                     worker.join(5)
                     assert not worker.is_alive()
                     assert results == ["SUCCESS"], results
