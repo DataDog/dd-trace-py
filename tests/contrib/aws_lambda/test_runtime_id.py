@@ -3695,3 +3695,40 @@ assert runtime.get_runtime_id() != runtime_id
 """
     out, err, status, _ = ddtrace_run_python_code_in_subprocess(code, env=env)
     assert status == 0, (out, err)
+
+
+@pytest.mark.subprocess(
+    env={"AWS_LAMBDA_INITIALIZATION_TYPE": "snap-start", "AWS_LAMBDA_MICROVM_IMAGE_ARN": None}, err=None
+)
+def test_snapstart_refresh_skips_per_span_tracking():
+    """SnapStart refreshes once before the first invocation, so it skips MicroVM's per-span generation tracking.
+
+    The refresh must still swap the writer and detach a span left active from the snapshot.
+    """
+    import sys
+    import types
+
+    hooks = []
+    fake_snapshot_restore_py = types.ModuleType("snapshot_restore_py")
+    fake_snapshot_restore_py.register_after_restore = hooks.append
+    sys.modules["snapshot_restore_py"] = fake_snapshot_restore_py
+
+    from ddtrace import tracer
+    from ddtrace._trace.span import _RUNTIME_IDENTITY_GENERATION_KEY
+    import ddtrace.internal.runtime as runtime
+
+    aggregator = tracer._span_aggregator
+    assert aggregator._identity_refresh_enabled
+    assert aggregator._runtime_identity is None
+
+    snapshot_span = tracer.trace("snapshot")
+    assert snapshot_span._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) is None
+    old_writer = aggregator.writer
+
+    hooks[0]()
+
+    assert aggregator.writer is not old_writer
+    assert tracer.current_span() is None
+    with tracer.trace("handler") as span:
+        assert span.get_tag("runtime-id") == runtime.get_runtime_id()
+        assert span._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) is None

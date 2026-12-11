@@ -531,7 +531,11 @@ class Tracer:
         active = self.context_provider.active()
         current_generation = self._span_aggregator._runtime_identity_generation
         if isinstance(active, Span):
-            if active._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) != current_generation:
+            # Without per-span generations (SnapStart), any span active at the refresh is from the snapshot.
+            if (
+                current_generation is None
+                or active._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) != current_generation
+            ):
                 self.context_provider.activate(None)
         elif isinstance(active, Context):
             if stale_generation is not None:
