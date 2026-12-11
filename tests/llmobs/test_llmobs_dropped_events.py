@@ -241,3 +241,48 @@ def test_a_drop_recorded_while_a_forked_child_makes_its_next_counts_is_counted_i
         os._exit(0 if LLMObs.dropped_events() == {"span": {"buffer_full": 1}} else 1)
     assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
     assert LLMObs.dropped_events() == {"span": {"http_error": 2}}
+
+
+@pytest.mark.subprocess(err=lambda err: "MemoryError" in err)
+def test_a_child_forked_while_memory_is_short_starts_from_zero():
+    import os
+    import warnings
+
+    from ddtrace.llmobs import LLMObs
+    from ddtrace.llmobs import _telemetry as telemetry
+
+    warnings.filterwarnings("ignore", message=".*use of fork\\(\\) may lead to deadlocks", category=DeprecationWarning)
+
+    telemetry.record_dropped_payload(2, event_type="span", error="http_error")
+    parent = os.getpid()
+    new_dropped_counts = telemetry._new_dropped_counts
+    failures = []
+
+    def new_dropped_counts_failing_in_a_child():
+        # The fork hook logs the MemoryError, and the child goes on.
+        if os.getpid() != parent:
+            failures.append(os.getpid())
+            raise MemoryError()
+        return new_dropped_counts()
+
+    telemetry._new_dropped_counts = new_dropped_counts_failing_in_a_child
+
+    def child_status():
+        telemetry.record_dropped_payload(1, event_type="span", error="buffer_full")
+        if LLMObs.dropped_events() != {"span": {"buffer_full": 1}}:
+            return 1
+        # The grandchild's fork hook fails too, and its counts must still not be the child's.
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0 if len(failures) == 2 and LLMObs.dropped_events() == {} else 1)
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            status = child_status()
+        finally:
+            os._exit(status)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+    assert LLMObs.dropped_events() == {"span": {"http_error": 2}}

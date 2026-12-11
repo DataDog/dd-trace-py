@@ -171,15 +171,25 @@ def _new_dropped_counts() -> _DroppedCounts:
 
 
 _dropped_counts = _new_dropped_counts()
-# Never written to, so that a forked child can switch to it (see _reset_dropped_events).
-_next_dropped_counts = _new_dropped_counts()
+# Never written to, so that a forked child can switch to it (see _reset_dropped_events). None if the fork
+# hook could not make them.
+_next_dropped_counts: Optional[_DroppedCounts] = _new_dropped_counts()
 
 
 def _reset_dropped_events() -> None:
-    # A forked child starts from zero. The switch is one store that allocates nothing, so no GC callback
-    # sees half of it, and one that drops events while the next unused counts are made adds to the child's.
+    # A forked child starts from zero.
     global _dropped_counts, _next_dropped_counts
-    _dropped_counts = _next_dropped_counts
+    if _next_dropped_counts is None:
+        # The parent's fork hook could not make them. Emptying the current counts allocates nothing, so it
+        # cannot fail too: a drop a GC callback records meanwhile may be missed, but none is inherited. The
+        # tables go first, so that a table made between the two clears is still counted.
+        _dropped_counts[0].clear()
+        _dropped_counts[1].clear()
+    else:
+        # Nothing can run between these two stores, so no GC callback sees half of the switch. The next
+        # counts are never the current ones: they stay None if making them fails.
+        _dropped_counts, _next_dropped_counts = _next_dropped_counts, None
+    # A drop a GC callback records while they are made adds to the child's counts.
     _next_dropped_counts = _new_dropped_counts()
 
 
