@@ -3072,6 +3072,41 @@
         ]
     },
     {
+        "libraryName": "niquests",
+        "integrationName": "niquests",
+        "autoInstrumented": true,
+        "versions": [
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.9",
+                        "3.10",
+                        "3.11",
+                        "3.12"
+                    ]
+                },
+                "supportedRange": ">=3.5.0",
+                "tested": [
+                    "3.5.5",
+                    "3.21.3"
+                ]
+            },
+            {
+                "testedRuntimes": {
+                    "python": [
+                        "3.13",
+                        "3.14",
+                        "3.15"
+                    ]
+                },
+                "supportedRange": ">=3.5.0",
+                "tested": [
+                    "3.21.3"
+                ]
+            }
+        ]
+    },
+    {
         "libraryName": "openai",
         "integrationName": "openai",
         "autoInstrumented": true,
