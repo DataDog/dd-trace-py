@@ -38,10 +38,9 @@ def worker_port(base):
 
 
 def create_grpc_server(servicer, add_servicer_to_server, instrumented=True, port=4317):
-    """Start-ready gRPC server bound to ``port``, or to an ephemeral one when ``port`` is 0.
+    """Return an unstarted gRPC server and its bind result.
 
-    Returns the server and the port it actually bound, which only differs from the request when an
-    ephemeral port was asked for.
+    For TCP, the result is the bound port after any xdist worker offset. Set port to 0 to let the OS choose a free port.
     """
     import grpc
 
@@ -120,11 +119,15 @@ def _capture_grpc_traces(port):
         yield requests
 
 
+class _CapturedGRPCRequests(list[Any]):
+    port: int
+
+
 @contextmanager
 def _capture_grpc_requests(servicer_type, add_servicer_to_server, response_type, port):
     class Service(servicer_type):
         def __init__(self):
-            self.requests = _CapturedRequests()
+            self.requests = _CapturedGRPCRequests()
 
         def Export(self, request, context):
             self.requests.append(request)
@@ -156,15 +159,13 @@ def _capture_http_traces(port):
         yield requests
 
 
-class _CapturedRequests(list[Any]):
-    """Captured requests plus the local port the receiver that got them is bound to."""
-
+class _CapturedHTTPRequests(list[Any]):
     port: int
 
 
 @contextmanager
 def _capture_http_requests(port, request_type=None, include_headers=False):
-    requests = _CapturedRequests()
+    requests = _CapturedHTTPRequests()
 
     class RequestHandler(BaseHTTPRequestHandler):
         def setup(self):
