@@ -331,12 +331,16 @@ class _ProfilerInstance(service.Service):
         # snapshot at startup; runtime-mutable values (e.g. the adaptive
         # sampling interval) are already exposed via ProfilerStats fields.
         try:
-            settings = profiling_config.dump_settings()
+            settings: dict[str, Any] = profiling_config.dump_settings()
             # Drop `tags`: user/process tags already ride on the upload event's
             # dedicated tag channel and would otherwise be duplicated into
             # `info.profiler.settings.tags.*` for no extra signal.
             settings.pop("tags", None)
-            info_payload = {"profiler": {"settings": settings}}
+            # Match profiler_config: remote suppress can leave the env opt-in true
+            # while this instance has no GC collector.
+            if not self._gc_collector_enabled:
+                settings["gc_time.enabled"] = False
+            info_payload: dict[str, Any] = {"profiler": {"settings": settings}}
             ddup.set_profiler_settings_json(json.dumps(info_payload))
         except Exception:
             LOG.debug("[profiling] Failed to publish profiler settings to info channel", exc_info=True)
