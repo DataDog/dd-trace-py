@@ -426,7 +426,7 @@ def test_otlp_traces_sent_via_http_protobuf_default():
     env={
         "OTEL_TRACES_EXPORTER": "otlp",
         "DD_TRACE_SAMPLING_RULES": "[]",
-        "DD_TRACE_RATE_LIMIT": None,
+        "DD_TRACE_RATE_LIMIT": "100",
         "DD_TRACE_ENABLED": None,
         "OTEL_SDK_DISABLED": None,
         "DD_TRACE_AGENT_PROTOCOL_VERSION": None,
