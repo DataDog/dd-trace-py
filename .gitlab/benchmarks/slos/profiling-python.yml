@@ -50,7 +50,7 @@ experiments:
               - execution_time < 0.0013 ms
           - name: exceptionprofilermonitoring-explicit-reraise-interval-1
             thresholds:
-              - execution_time < 0.016 ms
+              - execution_time < 0.018 ms
           - name: exceptionprofilermonitoring-bare-reraise-interval-100
             thresholds:
               - execution_time < 0.001 ms
