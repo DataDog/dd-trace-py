@@ -41,8 +41,9 @@ def _consumed_headers_size_and_pathway(header_list: Any) -> tuple[int, dict[Any,
     """Size of consumed headers and the DSM pathway headers among them, in one pass. Repeated keys: last wins."""
     size = 0
     pathway_headers: dict[Any, Any] = {}
+    entries = header_list.items() if isinstance(header_list, dict) else header_list
     try:
-        for key, value in header_list:
+        for key, value in entries:
             size += _calculate_byte_size(key) + _calculate_byte_size(value)
             if key == PROPAGATION_KEY_BASE_64 or key == PROPAGATION_KEY:
                 pathway_headers[key] = value
