@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes incomplete redaction of quoted MySQL, MariaDB, and SQLite literals in Runtime Code Analysis reports for statements that use backslashes or doubled quotes.
