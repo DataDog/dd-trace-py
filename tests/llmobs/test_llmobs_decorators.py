@@ -678,6 +678,32 @@ def test_automatic_annotation_non_llm_decorators(llmobs, test_spans):
         )
 
 
+def test_automatic_annotation_repeat_calls_non_llm_decorators(llmobs, test_spans):
+    """A decorated function called twice annotates each span with its own call's arguments."""
+
+    @task(name="test_function", session_id="test_session_id")
+    def f(prompt, kwarg_2=None):
+        return prompt
+
+    f("first_prompt", kwarg_2=1)
+    f("second_prompt", kwarg_2=2)
+    first_span, second_span = test_spans.pop()
+    assert_llmobs_span_data(
+        _get_llmobs_data_metastruct(first_span),
+        span_kind="task",
+        input_value='{"kwarg_2": 1, "prompt": "first_prompt"}',
+        output_value="first_prompt",
+        tags={"session_id": "test_session_id", "decorator": "1"},
+    )
+    assert_llmobs_span_data(
+        _get_llmobs_data_metastruct(second_span),
+        span_kind="task",
+        input_value='{"kwarg_2": 2, "prompt": "second_prompt"}',
+        output_value="second_prompt",
+        tags={"session_id": "test_session_id", "decorator": "1"},
+    )
+
+
 def test_automatic_annotation_retrieval_decorator(llmobs, test_spans):
     """Test that automatic input annotation works for retrieval decorators."""
 

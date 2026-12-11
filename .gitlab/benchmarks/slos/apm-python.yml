@@ -69,3 +69,10 @@ experiments:
           - name: telemetrydependencies-first-50-deps-sca-off
             thresholds:
               - execution_time < 0.23 ms
+          # llmobsdecorator
+          - name: llmobsdecorator-annotate-on
+            thresholds:
+              - execution_time < 0.075 ms
+          - name: llmobsdecorator-annotate-off
+            thresholds:
+              - execution_time < 0.055 ms
