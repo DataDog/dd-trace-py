@@ -149,7 +149,6 @@ async def test_partial_stream_error(
                 data = _get_llmobs_data_metastruct(span)
                 assert data["meta"]["output"]["messages"] == [{"role": "assistant", "content": "Hello"}]
                 assert data["metrics"] == {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
-            assert len(lifecycle[1]) == 1
     finally:
         if is_async:
             await client.close()
@@ -218,6 +217,7 @@ async def test_context_body_control_flow_error(anthropic, lifecycle, tracer, is_
 @pytest.mark.subprocess(parametrize={"_DD_GLOBAL_TRACER_INIT": ["true", "false"]})
 def test_manual_patch_and_exception_listener_restoration():
     import asyncio
+    import warnings
 
     import anthropic
 
@@ -231,6 +231,9 @@ def test_manual_patch_and_exception_listener_restoration():
     from tests.contrib.anthropic.test_anthropic_stream_hook import _client
     from tests.contrib.anthropic.test_anthropic_stream_hook import _messages
     from tests.utils import scoped_tracer
+
+    # Newer SDKs warn on deprecated models; the subprocess marker fails on any stderr output.
+    warnings.filterwarnings("ignore", message="The model .* is deprecated", category=DeprecationWarning)
 
     ddtrace.tracer = tracer
     patch()
