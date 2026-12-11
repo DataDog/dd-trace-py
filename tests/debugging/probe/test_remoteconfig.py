@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._config import di_config
 from ddtrace.debugging._probe.model import DEFAULT_PROBE_RATE
 from ddtrace.debugging._probe.model import DEFAULT_SNAPSHOT_PROBE_RATE
@@ -730,3 +731,49 @@ def test_invalid_expression_rejects_probe(invalid_expr):
     error_type, error_message = status_logger.error.call_args[1]["error"]
     assert error_type == "DDExpressionCompilationError"
     assert "notARealOperator(foo)" in error_message
+
+
+def _log_probe_config(**attribs):
+    return {
+        "id": "budget-probe",
+        "version": 0,
+        "type": ProbeType.LOG_PROBE,
+        "where": {"typeName": "foo", "methodName": "bar"},
+        "template": "",
+        **attribs,
+    }
+
+
+@pytest.mark.parametrize(
+    "budget,limit,unit",
+    [
+        (None, 10_000, BudgetUnit.HOUR),
+        ({}, 10_000, BudgetUnit.HOUR),
+        ({"limit": 500, "unit": "DAY"}, 500, BudgetUnit.DAY),
+        ({"limit": 100, "unit": "TOTAL"}, 100, BudgetUnit.TOTAL),
+        ({"unit": "DAY"}, 10_000, BudgetUnit.DAY),
+        ({"limit": 42}, 42, BudgetUnit.HOUR),
+    ],
+)
+def test_parse_log_probe_budget(budget, limit, unit):
+    probe = build_probe(_log_probe_config(**({"budget": budget} if budget is not None else {})))
+
+    assert isinstance(probe, LogProbeMixin)
+    assert probe.budget_spec == (limit, unit)
+    assert (probe.budget.limit, probe.budget.unit) == (limit, unit)
+
+
+@pytest.mark.parametrize(
+    "budget",
+    [{"limit": 0}, {"limit": -1}, {"limit": True}, {"limit": 1.5}, {"limit": "10"}, {"unit": "WEEK"}, "10000/h"],
+)
+def test_invalid_budget_rejects_probe(budget):
+    status_logger = mock.Mock()
+
+    assert get_probes(_log_probe_config(budget=budget), status_logger) == []
+
+    status_logger.error.assert_called_once()
+    assert status_logger.error.call_args[1]["probe"].probe_id == "budget-probe"
+    error_type, error_message = status_logger.error.call_args[1]["error"]
+    assert error_type == "ValueError"
+    assert "budget" in error_message

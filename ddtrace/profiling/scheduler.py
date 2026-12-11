@@ -44,21 +44,48 @@ class Scheduler(periodic.PeriodicService):
             self._stop_service()
             self.status = service.ServiceStatus.STOPPED
 
-    def flush(self) -> None:
-        """Flush profiles to exporters."""
+    def flush(self, emit_telemetry: bool = True) -> None:
+        """Flush profiles to exporters.
+
+        :param emit_telemetry: Whether to emit profiler telemetry metrics after the flush.
+            Set to False for signal-driven flushes to avoid deadlocking on the
+            telemetry writer's metric-registration lock.
+        """
         LOG.debug("[profiling] Flushing profiles")
+        flush_start_ns = time.monotonic_ns()
+
         if self.before_flush is not None:
             try:
                 self.before_flush()
             except Exception:
                 LOG.error("[profiling] Scheduler before_flush hook failed", exc_info=True)
 
+        snapshot_end_ns = time.monotonic_ns()
+
+        upload_start_ns = time.monotonic_ns()
+        # upload() returns the ProfilerStats JSON captured at the swap boundary,
+        # including frame truncation. No separate take step.
+        stats_json: str = ""
         try:
-            ddup.upload(self._tracer, self._enable_code_provenance)
+            stats_json = ddup.upload(self._tracer, self._enable_code_provenance)
         except Exception:
             LOG.error("[profiling] Failed to upload profile", exc_info=True)
         finally:
             self._last_export = time.time_ns()
+        upload_end_ns = time.monotonic_ns()
+
+        if emit_telemetry:
+            try:
+                from ddtrace.profiling.telemetry import emit_profiler_telemetry
+
+                emit_profiler_telemetry(
+                    flush_wall_time_ns=upload_end_ns - flush_start_ns,
+                    snapshot_wall_time_ns=snapshot_end_ns - flush_start_ns,
+                    upload_wall_time_ns=upload_end_ns - upload_start_ns,
+                    stats_json=stats_json,
+                )
+            except Exception:
+                LOG.error("[profiling] Failed to emit profiler telemetry", exc_info=True)
 
     def periodic(self) -> None:
         start_time = time.monotonic()

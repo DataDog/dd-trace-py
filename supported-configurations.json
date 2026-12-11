@@ -187,6 +187,13 @@
         "default": "true"
       }
     ],
+    "DD_AI_GUARD_LITELLM_ENABLED": [
+      {
+        "implementation": "A",
+        "type": "boolean",
+        "default": "true"
+      }
+    ],
     "DD_AI_GUARD_MAX_CONTENT_SIZE": [
       {
         "implementation": "A",
@@ -2512,6 +2519,13 @@
         "implementation": "A",
         "type": "string",
         "default": null
+      }
+    ],
+    "DD_LLMOBS_MODEL_AB_ENABLED": [
+      {
+        "implementation": "B",
+        "type": "boolean",
+        "default": "true"
       }
     ],
     "DD_LLMOBS_PAYLOAD_SIZE_BYTES": [

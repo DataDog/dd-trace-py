@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes a memory leak and a ``MemoryError`` on every allocation when a tool that wraps the Python
+    allocator, such as ``tracemalloc``, was started while the memory profiler was running and stopped after it.
+    Restarting the memory profiler afterwards no longer crashes or hangs.
