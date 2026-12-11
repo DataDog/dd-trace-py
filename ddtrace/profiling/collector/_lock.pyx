@@ -41,6 +41,7 @@ from ddtrace.internal.logger import get_logger
 
 from types import GetSetDescriptorType as _GETSET_DESCRIPTOR_TYPE
 from types import MemberDescriptorType as _MEMBER_DESCRIPTOR_TYPE
+from types import WrapperDescriptorType as _WRAPPER_DESCRIPTOR_TYPE
 
 # C-level descriptors for type.__dict__ and type.__mro__.  Using these directly
 # bypasses metaclass __getattribute__ / __dict__ overrides, so the MRO walk and
@@ -435,10 +436,12 @@ class _ProfiledLock:
                 # class-level descriptor (threading.local).
                 instance_dict = None
                 dict_rejected = False
+                dict_found = False
                 for klass in _type_mro_descriptor.__get__(type(value)):
                     class_dict = _type_dict_descriptor.__get__(klass)
                     if '__dict__' not in class_dict:
                         continue
+                    dict_found = True
                     dict_descriptor = class_dict['__dict__']
                     desc_type = type(dict_descriptor)
                     if desc_type is not _GETSET_DESCRIPTOR_TYPE and desc_type is not _MEMBER_DESCRIPTOR_TYPE:
@@ -460,37 +463,62 @@ class _ProfiledLock:
                 if dict_rejected:
                     # The __dict__ descriptor has a __get__ that could
                     # execute application code.  However, if the value's
-                    # type (or a base before object) defines its own
-                    # __getattribute__, its C-level tp_getattro may bypass
-                    # __dict__ descriptors entirely (e.g. threading.local).
-                    # In that case getattr is safe and we should not reject.
+                    # type (or a base before object) defines a C-level
+                    # __getattribute__ (wrapper_descriptor from tp_getattro),
+                    # its native lookup may bypass __dict__ descriptors
+                    # entirely (e.g. threading.local).  In that case getattr
+                    # is safe and we should not reject.  Python-level
+                    # __getattribute__ overrides still invoke descriptors
+                    # normally, so only trust wrapper_descriptors.
                     for klass in _type_mro_descriptor.__get__(type(value)):
                         class_dict = _type_dict_descriptor.__get__(klass)
                         if '__getattribute__' in class_dict:
                             if klass is not object:
-                                dict_rejected = False
+                                ga_desc = class_dict['__getattribute__']
+                                if type(ga_desc) is _WRAPPER_DESCRIPTOR_TYPE:
+                                    dict_rejected = False
                             break
                 if dict_rejected:
                     continue
-                # Use getattr rather than invoking the descriptor directly.
-                # This respects __getattribute__ overrides (e.g. wrapt), the
-                # per-thread dict of threading.local subclasses, and C types
-                # without a class-level descriptor.  The MRO check above
-                # already rejected Python descriptors, so getattr will not
-                # invoke a property or other Python-level __dict__ getter.
-                instance_dict = getattr(value, "__dict__", None)
-                if instance_dict is None:
-                    # No __dict__ (built-in or __slots__ only). Slot attributes
-                    # are backed by C-level member_descriptors, not arbitrary
-                    # user descriptors, so getattr is safe here.
+                if dict_found:
+                    # A safe C-level descriptor was found.  Use getattr to
+                    # respect __getattribute__ overrides (e.g. wrapt) and
+                    # proper thread-local resolution.  Because a data
+                    # descriptor takes priority over __getattr__ in
+                    # Python's attribute lookup, this will not trigger
+                    # __getattr__.
+                    instance_dict = getattr(value, "__dict__", None)
+                else:
+                    # No __dict__ descriptor in the MRO at all.  Only call
+                    # getattr if the type has a C-level __getattribute__
+                    # override (e.g. threading.local's tp_getattro provides
+                    # __dict__ natively).  Without that, getattr would fall
+                    # through to __getattr__ which could acquire the lock.
                     for klass in _type_mro_descriptor.__get__(type(value)):
                         class_dict = _type_dict_descriptor.__get__(klass)
-                        available_attributes = (
-                            a for a in class_dict.get("__slots__", ()) if not a.startswith("__")
-                        )
-                        for attribute in available_attributes:
-                            if getattr(value, attribute, None) is self:
-                                return attribute
+                        if '__getattribute__' in class_dict:
+                            if klass is not object:
+                                ga_desc = class_dict['__getattribute__']
+                                if type(ga_desc) is _WRAPPER_DESCRIPTOR_TYPE:
+                                    instance_dict = getattr(value, "__dict__", None)
+                            break
+                if instance_dict is None:
+                    # No __dict__ (built-in or __slots__-only).  Read each
+                    # slot through its member descriptor directly, bypassing
+                    # __getattr__ and any property that shadows a base slot.
+                    for klass in _type_mro_descriptor.__get__(type(value)):
+                        class_dict = _type_dict_descriptor.__get__(klass)
+                        for attribute in class_dict.get("__slots__", ()):
+                            if attribute.startswith("__"):
+                                continue
+                            slot_desc = class_dict.get(attribute)
+                            if slot_desc is None or type(slot_desc) is not _MEMBER_DESCRIPTOR_TYPE:
+                                continue
+                            try:
+                                if slot_desc.__get__(value) is self:
+                                    return attribute
+                            except AttributeError:
+                                pass
 
                     continue
 
