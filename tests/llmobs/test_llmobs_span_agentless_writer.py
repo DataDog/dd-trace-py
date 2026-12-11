@@ -439,6 +439,38 @@ def test_periodic_during_a_send_of_the_writer_thread_returns(mock_send_payload):
         llmobs_span_writer.stop()
 
 
+@mock.patch("ddtrace.llmobs._writer.LLMObsSpanWriter._send_payload")
+def test_stop_during_a_flush_sends_what_the_final_run_cannot_take(mock_send_payload):
+    """The writer thread's final run skips while a flush is sending, and that flush sends the rest."""
+    sending = threading.Event()
+    release = threading.Event()
+    sent = []
+
+    def send_payload(payload, num_events, *args):
+        if not sending.is_set():
+            sending.set()
+            release.wait(timeout=10)
+        sent.append(num_events)
+        return Response(status=200)
+
+    mock_send_payload.side_effect = send_payload
+    llmobs_span_writer = LLMObsSpanWriter(60, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)
+    llmobs_span_writer.start()
+    llmobs_span_writer.enqueue(_completion_event())
+    flush = threading.Thread(target=llmobs_span_writer.periodic)
+    flush.start()
+    try:
+        assert sending.wait(timeout=5)
+        llmobs_span_writer.enqueue(_chat_completion_event())
+    finally:
+        llmobs_span_writer.stop()
+        llmobs_span_writer.join(timeout=5)
+        release.set()
+        flush.join(timeout=5)
+    assert not flush.is_alive()
+    assert sent == [1, 1]
+
+
 @pytest.mark.vcr_logs
 def test_send_multiple_events(mock_writer_logs):
     llmobs_span_writer = LLMObsSpanWriter(1, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)

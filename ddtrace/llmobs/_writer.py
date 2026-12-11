@@ -144,6 +144,9 @@ class BaseLLMObsWriter(PeriodicService):
         # send in progress on another thread. Enqueueing never takes it. Reset in a forked child, where the
         # thread that held it does not exist.
         self._run_lock = forksafe.RLock()
+        # Set, under the buffer lock, by a final run that cannot take the run lock. No run follows the final one,
+        # so the holder runs once more before releasing the run lock.
+        self._rerun: bool = False
         self._buffer: list[Union[LLMObsSpanEvent, LLMObsEvaluationMetricEvent]] = []
         self._buffer_size: int = 0
         # One buffer per routed org, created on demand and reaped once idle.
@@ -208,7 +211,7 @@ class BaseLLMObsWriter(PeriodicService):
         atexit.unregister(self.on_shutdown)
 
     def on_shutdown(self) -> None:  # type: ignore[override]  # base declares it as a staticmethod
-        self.periodic()
+        self._run(final=True)
 
     def _get_tenant_buffer(self, target: RoutingTarget) -> _TenantBuffer:
         # Keyed on the whole target: two destinations can share an API key while differing in
@@ -292,6 +295,9 @@ class BaseLLMObsWriter(PeriodicService):
             return None
 
     def periodic(self) -> None:
+        self._run(final=False)
+
+    def _run(self, final: bool) -> None:
         # Returns once a batch another thread was sending is sent too, so that LLMObs.flush() and the exit
         # handler return once everything enqueued before them is sent.
         waits = ddtrace_threading.get_ident() not in periodic_threads
@@ -306,12 +312,25 @@ class BaseLLMObsWriter(PeriodicService):
                     if running:
                         batches = self._take_buffered()
                         break
-                if not waits:
-                    # A ddtrace thread does not wait (FS-6, FS-7): what this run does not take, the next one sends.
-                    return
+                    if not waits:
+                        # A ddtrace thread does not wait (FS-6, FS-7): what this run does not take, the next one
+                        # sends. After the final run, the holder sends it.
+                        if final:
+                            self._rerun = True
+                        return
                 with self._run_lock:  # until the batch in flight is sent
                     pass
-            self._send_batches(batches)
+            while True:
+                self._send_batches(batches)
+                with self._lock:
+                    # Released under the buffer lock, where a final run that skips sets _rerun, so that the
+                    # holder either sees it or has released the run lock for that run to take.
+                    if not self._rerun:
+                        running = False
+                        self._run_lock.release()
+                        return
+                    self._rerun = False
+                    batches = self._take_buffered()
         finally:
             if running:
                 self._run_lock.release()
