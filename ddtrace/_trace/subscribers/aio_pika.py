@@ -6,7 +6,6 @@ from typing import Optional
 from ddtrace._trace.context import Context
 from ddtrace._trace.subscribers.messaging import MessagingConsumeSubscriber
 from ddtrace._trace.subscribers.messaging import MessagingProduceSubscriber
-from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.aio_pika import AioPikaConsumeEvent
 from ddtrace.contrib._events.aio_pika import AioPikaEvent
 from ddtrace.contrib._events.aio_pika import AioPikaProducerEvent
@@ -95,7 +94,8 @@ class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
         if event.redelivered is not None:
             event.tags[aio_pikax.REDELIVERED] = str(event.redelivered).lower()
         if (
-            trace_utils.distributed_tracing_enabled(event.integration_config)
+            event.integration_config is not None
+            and event.integration_config.distributed_tracing_enabled
             and not event.propagation_as_span_links
             and event.message_headers
         ):
@@ -125,7 +125,8 @@ class AioPikaConsumeSubscriber(MessagingConsumeSubscriber):
     ) -> None:
         event: AioPikaConsumeEvent = ctx.event
         if (
-            trace_utils.distributed_tracing_enabled(event.integration_config)
+            event.integration_config is not None
+            and event.integration_config.distributed_tracing_enabled
             and event.propagation_as_span_links
             and event.message_headers
         ):
