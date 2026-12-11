@@ -362,8 +362,9 @@ gc_pause_start(PyObject* /* module */, PyObject* threshold) noexcept
     Py_RETURN_NONE;
 }
 
-// Stops recording, then removes the callback. When the removal fails, the callback stays
-// registered but inert, and the next start() finds it.
+// Stops recording and leaves the callback registered but inert. CPython walks
+// gc.callbacks by index; removing an earlier entry mid-dispatch can skip a later
+// application callback's stop. The next start() finds this same entry.
 PyObject*
 gc_pause_stop(PyObject* /* module */, PyObject* /* unused */) noexcept
 {
@@ -381,15 +382,6 @@ gc_pause_stop(PyObject* /* module */, PyObject* /* unused */) noexcept
     }
 
     pause_tracker.end();
-    PyObject* callbacks = gc_callbacks::get_list();
-    if (callbacks == nullptr) {
-        return nullptr;
-    }
-    const Py_ssize_t removed = gc_callbacks::remove_all(callbacks, gc_callback);
-    Py_DECREF(callbacks);
-    if (removed < 0) {
-        return nullptr;
-    }
     Py_RETURN_NONE;
 }
 
@@ -488,7 +480,7 @@ PyMethodDef module_methods[] = {
       METH_O,
       "Install the callback and begin an empty window. Pauses of at least threshold_ns become events; None keeps "
       "none." },
-    { "stop", gc_pause_stop, METH_NOARGS, "Stop recording and remove the callback." },
+    { "stop", gc_pause_stop, METH_NOARGS, "Stop recording and leave the callback inert." },
     { "drain", gc_pause_drain, METH_NOARGS, "Return the current Window and begin a new one, or None during a drain." },
     { "reset_after_fork", gc_pause_reset_after_fork, METH_NOARGS, "Reset the tracker in a fork child." },
     { "_state", gc_pause_state, METH_NOARGS, "The tracker's flags and current window, for tests and debug logs." },

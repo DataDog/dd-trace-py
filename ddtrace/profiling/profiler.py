@@ -26,6 +26,7 @@ from ddtrace.internal.telemetry.constants import TELEMETRY_APM_PRODUCT
 from ddtrace.profiling import collector
 from ddtrace.profiling import scheduler
 from ddtrace.profiling.collector import exception
+from ddtrace.profiling.collector import gc as gc_collector
 from ddtrace.profiling.collector import memalloc
 from ddtrace.profiling.collector import pytorch
 from ddtrace.profiling.collector import stack
@@ -221,6 +222,7 @@ class _ProfilerInstance(service.Service):
         _exception_profiling_enabled: Optional[bool] = None,
         enable_code_provenance: Optional[bool] = None,
         endpoint_collection_enabled: Optional[bool] = None,
+        _gc_collector_enabled: Optional[bool] = None,
     ) -> None:
         super().__init__()
         # User-supplied values
@@ -239,6 +241,9 @@ class _ProfilerInstance(service.Service):
         )
         self._lock_collector_enabled: bool = (
             _lock_collector_enabled if _lock_collector_enabled is not None else profiling_config.lock.enabled
+        )
+        self._gc_collector_enabled: bool = (
+            _gc_collector_enabled if _gc_collector_enabled is not None else profiling_config.gc_time.enabled
         )
         self._pytorch_collector_enabled: bool = (
             _pytorch_collector_enabled if _pytorch_collector_enabled is not None else profiling_config.pytorch.enabled
@@ -283,25 +288,56 @@ class _ProfilerInstance(service.Service):
         if self._lambda_function_name is not None:
             self.tags.update({"functionname": self._lambda_function_name})
 
-        # Build the list of enabled Profiling features and send along as a tag
-        profiler_config = config_str(profiling_config)
+        # Build the list of enabled Profiling features and send along as a tag.
+        # Reflect this instance's GC choice: remote all-off can suppress bootstrap GC
+        # without clearing the env opt-in that config_str reads. Registration may
+        # still strip gctime below after ddup.config().
+        profiler_config: str = config_str(profiling_config)
+        if not self._gc_collector_enabled:
+            features: list[str] = [f for f in profiler_config.split("_") if f != "gctime"]
+            profiler_config = "_".join(features)
         self.tags.update({"profiler_config": profiler_config})
 
         if self.endpoint_collection_enabled:
             self.tracer._endpoint_call_counter_span_processor.enable()
 
-        ddup.config(
-            env=self.env,
-            service=self.service,
-            version=self.version,
-            tags=cast(Mapping[Union[str, bytes], Union[str, bytes]], self.tags),
-            max_nframes=profiling_config.max_frames,
-            timeline_enabled=profiling_config.timeline_enabled,
-            output_filename=profiling_config.output_pprof,
-            sample_pool_capacity=profiling_config.sample_pool_capacity,
-            timeout=profiling_config.api_timeout_ms,
-            process_tags=self.process_tags,
-        )
+        def _apply_ddup_config() -> None:
+            # Configure the exporter from self.tags. Called again after a rejected
+            # GC registration rewrites profiler_config so the published tag matches.
+            ddup.config(
+                env=self.env,
+                service=self.service,
+                version=self.version,
+                tags=cast(Mapping[Union[str, bytes], Union[str, bytes]], self.tags),
+                max_nframes=profiling_config.max_frames,
+                timeline_enabled=profiling_config.timeline_enabled,
+                output_filename=profiling_config.output_pprof,
+                sample_pool_capacity=profiling_config.sample_pool_capacity,
+                timeout=profiling_config.api_timeout_ms,
+                process_tags=self.process_tags,
+            )
+
+        # Configure before mutating the process-wide sample mask so a failed setup
+        # does not leave GC columns enabled for a later non-GC start.
+        _apply_ddup_config()
+        if self._gc_collector_enabled:
+            # Profile columns are fixed on the first ddup.start(). A later profiler
+            # that turns GC on after a non-GC start cannot add gc-time columns; skip
+            # the collector so the tracker does not drain pauses that never export.
+            gc_sample_types_ready: bool = ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
+            if not gc_sample_types_ready:
+                LOG.warning(
+                    "[profiling] GC Time sample types were rejected after the exporter "
+                    "schema was fixed; disabling the GC collector for this profiler"
+                )
+                self._gc_collector_enabled = False
+                self._collectors = [col for col in self._collectors if not isinstance(col, gc_collector.GCCollector)]
+                # ddup.config() already published the provisional gctime tag; rewrite
+                # it so uploads match the settings channel below.
+                stripped_features: list[str] = [f for f in profiler_config.split("_") if f != "gctime"]
+                profiler_config = "_".join(stripped_features)
+                self.tags["profiler_config"] = profiler_config
+                _apply_ddup_config()
         ddup.start()
 
         # Surface the effective profiler configuration on each uploaded profile
@@ -309,12 +345,16 @@ class _ProfilerInstance(service.Service):
         # snapshot at startup; runtime-mutable values (e.g. the adaptive
         # sampling interval) are already exposed via ProfilerStats fields.
         try:
-            settings = profiling_config.dump_settings()
+            settings: dict[str, Any] = profiling_config.dump_settings()
             # Drop `tags`: user/process tags already ride on the upload event's
             # dedicated tag channel and would otherwise be duplicated into
             # `info.profiler.settings.tags.*` for no extra signal.
             settings.pop("tags", None)
-            info_payload = {"profiler": {"settings": settings}}
+            # Match profiler_config: remote suppress / rejected registration can
+            # leave the env opt-in true while this instance has no GC collector.
+            if not self._gc_collector_enabled:
+                settings["gc_time.enabled"] = False
+            info_payload: dict[str, Any] = {"profiler": {"settings": settings}}
             ddup.set_profiler_settings_json(json.dumps(info_payload))
         except Exception:
             LOG.debug("[profiling] Failed to publish profiler settings to info channel", exc_info=True)
@@ -327,6 +367,14 @@ class _ProfilerInstance(service.Service):
                 LOG.debug("[profiling] Profiling ExceptionCollector initialized")
             except Exception:
                 LOG.error("[profiling] Failed to start ExceptionCollector, disabling.", exc_info=True)
+
+        if self._gc_collector_enabled:
+            LOG.debug("[profiling] Profiling GCCollector enabled")
+            try:
+                self._collectors.append(gc_collector.GCCollector())
+                LOG.debug("[profiling] Profiling GCCollector initialized")
+            except Exception:
+                LOG.error("[profiling] Failed to start GCCollector, disabling.", exc_info=True)
 
         if self._stack_collector_enabled:
             LOG.debug("[profiling] Profiling StackCollector enabled")
@@ -479,6 +527,7 @@ class _ProfilerInstance(service.Service):
         "_memory_collector_enabled",
         "_stack_collector_enabled",
         "_lock_collector_enabled",
+        "_gc_collector_enabled",
         "_pytorch_collector_enabled",
         "_exception_profiling_enabled",
     )

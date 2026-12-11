@@ -15,6 +15,10 @@ from ddtrace.internal.settings.profiling import exception_is_available
 from ddtrace.internal.settings.profiling import stack_is_available
 
 
+if t.TYPE_CHECKING:
+    from ddtrace.profiling.profiler import Profiler
+
+
 log = get_logger(__name__)
 
 # All the profiling configurations delivered to the current tracer through Remote Config that target it.
@@ -99,6 +103,12 @@ def _profilers_from_env() -> dict[str, bool]:
 # read once, when this module is imported. profiling_config.parsed cannot be used instead: it holds the values from
 # before ddtrace.internal.settings.profiling turned off the collectors that are not available.
 _PROFILERS_FROM_ENV: dict[str, bool] = _profilers_from_env()
+# GC Time is env-only (no remote-config key). Snapshot it so bootstrap and manual Profiler() keep the env opt-in
+# visible; remote all-off sets _GC_BOOTSTRAP_SUPPRESSED instead of clearing profiling_config.gc_time.enabled.
+_GC_TIME_FROM_ENV: bool = bool(profiling_config.gc_time.enabled)
+# When True, sitecustomize must not start a GC-only (or GC-inclusive) bootstrap from the env opt-in after remote
+# all-off. Manual Profiler() still reads profiling_config.gc_time.enabled unchanged.
+_GC_BOOTSTRAP_SUPPRESSED: bool = False
 
 
 def _get_default_config() -> dict[str, t.Any]:
@@ -150,16 +160,31 @@ def _apply_settings(settings: dict[str, t.Any]) -> None:
         setattr(*_setting_owner(_SETTINGS[key][0]), value)
 
 
-def _apply_collectors(wanted: dict[str, bool]) -> None:
+def _apply_collectors(wanted: dict[str, bool], *, suppress_gc_bootstrap: bool = False) -> None:
     """Mark the wanted collectors enabled in profiling_config, and the others disabled.
 
     The profiler_config tag and the settings uploaded with each profile read the collectors from profiling_config, so
     they describe the profiler remote config started instead of the configuration from the environment.
     """
+    global _GC_BOOTSTRAP_SUPPRESSED
+
     # TODO: DD_PROFILING_HEAP_ENABLED=false sets heap.sample_size to 0. Remote config can enable heapSize or
     # allocations, but doesn't change heap.sample_size, so the Profiler still won't start the memory collector.
     for argument, enabled in wanted.items():
         setattr(*_setting_owner(_COLLECTOR_ARGUMENTS[argument]), enabled)
+
+    # Remote config has no GC key. Keep the env opt-in on profiling_config for manual Profiler(); gate auto
+    # bootstrap with _GC_BOOTSTRAP_SUPPRESSED when an explicit all-off asked for it.
+    profiling_config.gc_time.enabled = bool(_GC_TIME_FROM_ENV)
+    if any(wanted.values()):
+        _GC_BOOTSTRAP_SUPPRESSED = False
+    else:
+        _GC_BOOTSTRAP_SUPPRESSED = bool(suppress_gc_bootstrap) and bool(_GC_TIME_FROM_ENV)
+
+
+def gc_bootstrap_enabled() -> bool:
+    """True when bootstrap may start GC from the env opt-in (not suppressed by remote all-off)."""
+    return bool(profiling_config.gc_time.enabled) and not _GC_BOOTSTRAP_SUPPRESSED
 
 
 def _normalize(name: t.Optional[str]) -> t.Optional[str]:
@@ -318,11 +343,36 @@ class ProfilingRCCallback(RCCallback):
         wanted = _wanted_collectors(merged_config["profilers"])
         settings: dict[str, t.Any] = merged_config["settings"]
         if wanted == _running_collectors() and settings == _applied_settings():
-            log.debug("[profiling-remote-config] The running Profiler already has the wanted configuration, skipping.")
-            return
+            # GC is not in _COLLECTOR_ARGUMENTS. An all-false match may still leave a
+            # GC-only profiler running, or a pending GC-only bootstrap with no profiler
+            # yet. Fall through only when a GC collector is already running and a
+            # payload disables an available profiler. Pending bootstrap only sets
+            # _GC_BOOTSTRAP_SUPPRESSED so manual Profiler() keeps the env GC opt-in.
+            # Unknown-only keys, unavailable profilers, settings-only updates, and
+            # non-GC bootstraps (for example PyTorch-only) must not fall through.
+            global _GC_BOOTSTRAP_SUPPRESSED
+
+            gc_running: bool = _gc_bootstrap_profiler_running()
+            gc_bootstrap_pending: bool = (
+                lifecycle.current_profiler() is None and gc_bootstrap_enabled() and not any(wanted.values())
+            )
+            profilers_disabled: bool = _configs_set_profilers(configs)
+            if any(wanted.values()) or not (gc_bootstrap_pending or gc_running) or not profilers_disabled:
+                # Withdrawal of all-off (no explicit disable in this payload) lifts suppress
+                # so a later bootstrap can honor the env GC opt-in again.
+                if lifecycle.current_profiler() is None and not profilers_disabled:
+                    _GC_BOOTSTRAP_SUPPRESSED = False
+                log.debug(
+                    "[profiling-remote-config] The running Profiler already has the wanted configuration, skipping."
+                )
+                return
+            if gc_bootstrap_pending and not gc_running:
+                _GC_BOOTSTRAP_SUPPRESSED = True
+                log.debug("[profiling-remote-config] Suppressing pending GC-only bootstrap after remote all-off.")
+                return
 
         log.debug("[profiling-remote-config] Restarting the Profiler with the new settings: %s", merged_config)
-        _restart_profiler(wanted, settings)
+        _restart_profiler(wanted, settings, configs=configs)
 
 
 def _merge_configs(configs: list[dict[str, t.Any]]) -> dict[str, t.Any]:
@@ -404,6 +454,36 @@ def _wanted_collectors(profilers: dict[str, bool]) -> dict[str, bool]:
     }
 
 
+def _configs_set_profilers(configs: list[dict[str, t.Any]]) -> bool:
+    """True when a payload explicitly disables an available Python profiler.
+
+    Unknown keys such as unknown or gcTime, and profilers that are not available
+    on this runtime (for example exceptions before 3.12), are ignored elsewhere;
+    they must not count as an explicit request that stops a GC-only profiler.
+    """
+    for config in configs:
+        profilers: t.Any = config.get("profilers")
+        if not isinstance(profilers, dict):
+            continue
+        disabled: dict[str, bool] = {name: True for name, enabled in profilers.items() if enabled is False}
+        if any(_wanted_collectors(disabled).values()):
+            return True
+    return False
+
+
+def _gc_bootstrap_profiler_running() -> bool:
+    """True when the running bootstrap profiler has an active GC collector."""
+    current: t.Optional[Profiler] = lifecycle.current_profiler()
+    if current is None or current._profiler.status != ServiceStatus.RUNNING:
+        return False
+
+    from ddtrace.profiling.collector.gc import GCCollector
+
+    return any(
+        isinstance(col, GCCollector) and col.status == ServiceStatus.RUNNING for col in current._profiler._collectors
+    )
+
+
 def _running_collectors() -> dict[str, bool]:
     """Return the Profiler arguments of the running bootstrap profiler, all False if none is running."""
     current = lifecycle.current_profiler()
@@ -413,11 +493,19 @@ def _running_collectors() -> dict[str, bool]:
     return {name: bool(getattr(current._profiler, name)) for name in _COLLECTOR_ARGUMENTS}
 
 
-def _restart_profiler(wanted: dict[str, bool], settings: dict[str, t.Any]) -> None:
+def _restart_profiler(
+    wanted: dict[str, bool],
+    settings: dict[str, t.Any],
+    *,
+    configs: t.Optional[list[dict[str, t.Any]]] = None,
+) -> None:
     """Replace the bootstrap profiler with one built from wanted and settings.
 
     On failure no bootstrap profiler runs, which _running_collectors reports, so the next change retries.
     The caller must hold lifecycle.lock.
+
+    configs, when provided from handle_profiling_configs, decides whether an explicit all-off
+    suppresses GC bootstrap without clearing profiling_config.gc_time.enabled.
     """
     # TODO: This runs in the remote config thread, and stopping the profiler uploads the last profile
     #   synchronously. That delays the other remote config products, and forks too, since the before-fork
@@ -425,14 +513,20 @@ def _restart_profiler(wanted: dict[str, bool], settings: dict[str, t.Any]) -> No
     lifecycle.stop_profiler()
 
     # Applied even when no profiler starts, so that a profiler started later uses the settings too, and profiling_config
-    # does not report collectors that no longer run.
+    # does not report collectors that no longer run. Explicit all-off (configs disable available profilers)
+    # suppresses GC bootstrap without clearing the env opt-in used by manual Profiler().
     _apply_settings(settings)
-    _apply_collectors(wanted)
+    suppress_gc_bootstrap: bool = bool(
+        configs is not None and _configs_set_profilers(configs) and not any(wanted.values()) and _GC_TIME_FROM_ENV
+    )
+    _apply_collectors(wanted, suppress_gc_bootstrap=suppress_gc_bootstrap)
 
     # This will ignore the PyTorch profiler being enabled locally on its own. It's an edge case
     # that I'm OK with for the time being.
     # Note: this does not check for Native Heap, but Native Heap is never uninstalled/stopped,
     #   so it does not need to be checked here.
+    # GC is not started here: remote all-off must stop it too (suppress flags bootstrap), and a
+    # settings-only update must not start a GC-only profiler.
     if not any(wanted.values()):
         return
 

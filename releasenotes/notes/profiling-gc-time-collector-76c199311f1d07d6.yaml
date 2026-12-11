@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    profiling: Adds an opt-in GC Time profile that records CPU time on the
+    collecting thread between the CPython garbage collection start and stop
+    callbacks. Enable with ``DD_PROFILING_GC_TIME_ENABLED=true`` to see this
+    measurement in Continuous Profiler flame graphs.
