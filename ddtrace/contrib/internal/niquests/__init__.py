@@ -37,5 +37,12 @@ Use the following environment variables to configure the integration:
 
 :ref:`HTTP Tagging <http-tagging>` is supported for this integration.
 
+Each request, including each redirect hop, produces one span that ends when the
+response headers are received. With ``multiplexed=True``, a request whose
+response is still pending when ``send`` returns produces a span without an HTTP
+status code, because reading the status would wait for the response. OCSP and
+CRL revocation checks that ``niquests`` performs while connecting are traced as
+child spans of the request that triggered them.
+
 .. __: https://niquests.readthedocs.io/
 """

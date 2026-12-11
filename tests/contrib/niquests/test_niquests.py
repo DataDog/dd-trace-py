@@ -4,6 +4,7 @@ from typing import Any
 from typing import Optional
 
 import niquests
+from niquests.structures import CaseInsensitiveDict
 import pytest
 
 from ddtrace import config
@@ -279,6 +280,31 @@ def test_sync_read_timeout(test_spans):
     (span,) = _niquests_spans(test_spans)
     assert span.error == 1
     assert span.get_tag("error.type").endswith("ReadTimeout")
+
+
+def _invalid_prepared_request(url: Optional[str]) -> Any:
+    request = niquests.PreparedRequest()
+    request.method = "GET"
+    request.url = url
+    request.headers = CaseInsensitiveDict()
+    return request
+
+
+def _send_error_type(url: Optional[str]) -> type[BaseException]:
+    with niquests.Session() as session:
+        with pytest.raises(Exception) as exc_info:
+            session.send(_invalid_prepared_request(url))
+    return exc_info.type
+
+
+@pytest.mark.parametrize("url", [None, "http://[::1/status/200"], ids=["no-url", "malformed-ipv6"])
+def test_invalid_request_error_is_unchanged(test_spans, url):
+    patched_error = _send_error_type(url)
+    unpatch()
+    unpatched_error = _send_error_type(url)
+
+    assert patched_error is unpatched_error
+    assert _niquests_spans(test_spans) == []
 
 
 async def test_async_cancellation_finishes_span(test_spans):
