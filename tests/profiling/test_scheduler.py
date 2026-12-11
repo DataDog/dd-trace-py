@@ -85,7 +85,7 @@ def test_before_flush_failure(caplog: pytest.LogCaptureFixture) -> None:
     s = scheduler.Scheduler(before_flush=call_me)
     s.flush()
     assert caplog.record_tuples == [
-        (("ddtrace.profiling.scheduler", logging.ERROR, "[profiling] Scheduler before_flush hook failed"))
+        ("ddtrace.profiling.scheduler", logging.ERROR, "[profiling] Scheduler before_flush hook failed")
     ]
 
 
@@ -110,6 +110,18 @@ def test_serverless_periodic(mock_time_ns: mock.MagicMock, mock_periodic: mock.M
     mock_periodic.assert_called_once_with()
 
 
+def test_flush_skips_telemetry_when_disabled() -> None:
+    """Signal-driven flushes must not write telemetry (upload still runs)."""
+    with (
+        mock.patch.object(ddup, "upload", return_value="{}") as upload,
+        mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as emit,
+    ):
+        scheduler.Scheduler().flush(emit_telemetry=False)
+
+    upload.assert_called_once()
+    emit.assert_not_called()
+
+
 def test_rollback_start_stops_started_worker() -> None:
     s = scheduler.Scheduler()
     s.start()
@@ -130,3 +142,46 @@ def test_rollback_start_without_worker() -> None:
     s.join()
 
     assert s.status == service.ServiceStatus.STOPPED
+
+
+def test_flush_passes_upload_stats_to_telemetry() -> None:
+    """upload() returns the stats JSON which flush passes to emit_profiler_telemetry."""
+
+    def fake_upload(*a, **kw):
+        return '{"sample_count": 1}'
+
+    s = scheduler.Scheduler()
+    with (
+        mock.patch.object(ddup, "upload", fake_upload),
+        mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as mock_emit,
+    ):
+        s.flush()
+
+    mock_emit.assert_called_once()
+    assert mock_emit.call_args.kwargs["stats_json"] == '{"sample_count": 1}'
+
+
+def test_flush_emits_telemetry_even_on_upload_failure() -> None:
+    s = scheduler.Scheduler()
+    with (
+        mock.patch.object(ddup, "upload", side_effect=RuntimeError("boom")),
+        mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as mock_emit,
+    ):
+        s.flush()
+
+    mock_emit.assert_called_once()
+    # Flush wall time should be positive.
+    assert mock_emit.call_args.kwargs["flush_wall_time_ns"] > 0
+
+
+def test_flush_survives_telemetry_failure() -> None:
+    s = scheduler.Scheduler()
+    with (
+        mock.patch.object(ddup, "upload", return_value="{}"),
+        mock.patch(
+            "ddtrace.profiling.telemetry.emit_profiler_telemetry",
+            side_effect=RuntimeError("telemetry broke"),
+        ),
+    ):
+        # Must not raise — telemetry failures are swallowed.
+        s.flush()

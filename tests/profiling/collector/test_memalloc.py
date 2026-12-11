@@ -954,7 +954,8 @@ def _make_probe_sites() -> list[Callable[[int], bytes]]:
     for index in range(_PROBE_SITE_COUNT):
         name = f"_probe_alloc_{index}"
         if PY_311_OR_ABOVE:
-            code = _probe_alloc.__code__.replace(co_name=name, co_qualname=name)
+            # co_qualname exists on 3.11+; the lint venv stubs are 3.10.
+            code = _probe_alloc.__code__.replace(co_name=name, co_qualname=name)  # type: ignore[call-arg]
         else:
             code = _probe_alloc.__code__.replace(co_name=name)
         sites.append(cast(Callable[[int], bytes], FunctionType(code, _probe_alloc.__globals__, name)))
@@ -1829,6 +1830,24 @@ def test_memory_collector_reports_true_omitted_frame_count(tmp_path: Path) -> No
 
     assert omitted_counts == {expected_omitted}
 
+    # pytest's own frames sit above the recursion, so pick the bucket from the measured depth
+    bucket_edges: tuple[int, ...] = (64, 128, 256, 599)
+    expected_bucket: int = next((i for i, edge in enumerate(bucket_edges) if stack_depth <= edge), len(bucket_edges))
+    bucket_name: str = (
+        f"le_{bucket_edges[expected_bucket]}" if expected_bucket < len(bucket_edges) else f"gt_{bucket_edges[-1]}"
+    )
+
+    metadata_files: list[str] = pprof_utils.get_internal_metadata_files(output_filename)
+    with open(metadata_files[-1]) as fp:
+        metadata: dict[str, Any] = json.load(fp)
+    for collector in ("alloc", "heap"):
+        stats: dict[str, Any] = metadata["frame_truncation"][collector]
+        assert stats["max_frames"] == max_frames
+        assert stats["samples_truncated"] > 0
+        assert stats["max_depth"] >= stack_depth
+        assert stats["depth_buckets"][bucket_name] > 0
+    assert metadata["memalloc_walk_ns"] > 0
+
     del held
 
 
@@ -1951,6 +1970,10 @@ def test_memalloc_allocator_hook_does_not_release_gil() -> None:
 # PYMEM_DOMAIN_MEM tests
 # ---------------------------------------------------------------------------
 
+# Computed at import, so _make_mem_domain_object leaves no live allocations (such as
+# struct's format cache) under its frame once its result is freed.
+_PTR_SIZE: int = struct.calcsize("P")
+
 
 def _make_mem_domain_object(size_bytes: int) -> object:
     """Return an object whose primary allocation goes through PYMEM_DOMAIN_MEM.
@@ -1967,11 +1990,10 @@ def _make_mem_domain_object(size_bytes: int) -> object:
         return bytearray(size_bytes)
     # PyList_New calls PyMem_Calloc (PYMEM_DOMAIN_MEM) for the ob_item pointer
     # array; N pointers × sizeof(void*) bytes → size_bytes total.  Using
-    # struct.calcsize("P") so this stays correct on 32-bit builds where pointers
+    # _PTR_SIZE so this stays correct on 32-bit builds where pointers
     # are 4 bytes.  The list header (PyListObject) goes through PYMEM_DOMAIN_OBJ
     # and is negligible in size.
-    ptr_size: int = struct.calcsize("P")
-    n_ptrs: int = size_bytes // ptr_size
+    n_ptrs: int = size_bytes // _PTR_SIZE
     return [None] * n_ptrs
 
 
@@ -2066,13 +2088,15 @@ def test_mem_domain_free_untracks(tmp_path: Path) -> None:
         del obj
         mc.snapshot()
         ddup.upload()
-        profile = pprof_utils.parse_newest_profile(output_filename)
+        # With the object freed, this profile is empty unless an unrelated allocation
+        # happened to be sampled since the last upload.
+        profile = pprof_utils.parse_newest_profile(output_filename, assert_samples=False)
         heap_samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
         samples_after_free = _count_heap_samples_with_function(profile, heap_samples, "_make_mem_domain_object")
 
     assert samples_after_alloc > 0, "Expected heap-space samples attributed to _make_mem_domain_object after alloc"
-    assert samples_after_free < samples_after_alloc, (
-        f"Expected _make_mem_domain_object heap-space count to drop after del "
+    assert samples_after_free == 0, (
+        f"Expected no _make_mem_domain_object heap-space samples after del "
         f"(alloc={samples_after_alloc}, free={samples_after_free})"
     )
 
