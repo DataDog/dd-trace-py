@@ -212,6 +212,7 @@ Datadog::UploaderBuilder::build()
 
         // Save the telemetry snapshot now, at the swap boundary, so it survives a
         // serialization failure that returns before the Uploader is created.
+        // Frame truncation rides in this JSON (no separate take handoff).
         // If allocation fails, proceed without telemetry rather than crashing.
         try {
             state.last_upload_stats_json = stats.get_internal_metadata_json();
