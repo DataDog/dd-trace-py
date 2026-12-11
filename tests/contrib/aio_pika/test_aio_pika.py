@@ -188,6 +188,8 @@ async def test_publish_get_redacts_body_and_sets_int_port(
     assert receive.get_tag("rabbitmq.queue") == queue.name
     assert receive.get_metric("network.destination.port") == 5672
     assert receive.get_tag("network.destination.port") is None
+    assert f"p:{publish.span_id:016x}" in incoming.headers["tracestate"]
+    assert receive.context._tracestate.startswith("dd=s:1;t.dm:-0;t.tid:")
     tags = repr([span.get_tags() for span in test_spans.spans])
     assert "payload" not in tags
     assert "preserved" not in tags
