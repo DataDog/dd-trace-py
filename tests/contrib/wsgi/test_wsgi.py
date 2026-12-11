@@ -1536,16 +1536,27 @@ def test_wsgi_streaming_shutdown_signals_are_not_errors(
         start_response("200 OK", [])
         return Response()
 
-    response = DDWSGIMiddleware(app)(_environ(), lambda *args: None)
-    assert next(response) == b"one"
-    # Close before exhaustion so a close() failure is the response's terminal event.
-    with pytest.raises(type(failure)):
-        if phase == "iteration":
-            next(response)
-        else:
-            response.close()
-    response.close()
+    completions: list[ExcInfoType] = []
 
+    def request_ended(ctx: core.ExecutionContext[WebFrameworkRequestEvent], exc_info: ExcInfoType) -> None:
+        completions.append(exc_info)
+
+    core.on("context.ended.web.request.wsgi", request_ended)
+    try:
+        response = DDWSGIMiddleware(app)(_environ(), lambda *args: None)
+        assert next(response) == b"one"
+        # Close before exhaustion so a close() failure is the response's terminal event.
+        with pytest.raises(type(failure)):
+            if phase == "iteration":
+                next(response)
+            else:
+                response.close()
+        response.close()
+    finally:
+        core.reset_listeners("context.ended.web.request.wsgi", request_ended)
+
+    # The request completes exactly once, cleanly, even when the response fails and is closed again.
+    assert completions == [(None, None, None)]
     spans = {span.name: span for span in test_spans.pop()}
     assert all(span.finished for span in spans.values())
     assert spans["wsgi.response"].error == int(is_error)
@@ -1580,6 +1591,35 @@ def test_completed_request_is_freed_without_cyclic_gc(tracer: Any, test_spans: A
     finally:
         gc.enable()
     assert not leaked
+
+
+def test_application_failure_reports_return_once(tracer: Any, test_spans: Any) -> None:
+    started: list[core.ExecutionContext[WebFrameworkRequestEvent]] = []
+    returns: list[tuple[Any, Optional[type], bool]] = []
+
+    def request_started(ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
+        started.append(ctx)
+
+    def returned(ctx: core.ExecutionContext[WebFrameworkRequestEvent], exc_info: ExcInfoType) -> None:
+        returns.append((ctx, exc_info[0], core.current is ctx))
+
+    listeners = (("context.started.web.request.wsgi", request_started), ("wsgi.application.returned", returned))
+    for event_name, callback in listeners:
+        core.on(event_name, callback)
+    try:
+        with pytest.raises(Exception, match="Oops!"):
+            DDWSGIMiddleware(application)(_environ(PATH_INFO="/error"), lambda *args: None)
+    finally:
+        for event_name, callback in listeners:
+            core.reset_listeners(event_name, callback)
+
+    # AppSec and IAST clean up on this event, so it fires once, inside the request context.
+    ((ctx, exc_type, in_request_context),) = returns
+    assert ctx is started[0]
+    assert exc_type is Exception
+    assert in_request_context
+    request_span = next(span for span in test_spans.pop() if span.name == "wsgi.request")
+    assert request_span.error == 1
 
 
 def test_success_inside_handled_exception_reports_no_application_error(tracer: Any, test_spans: Any) -> None:
