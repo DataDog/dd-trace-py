@@ -110,6 +110,46 @@ wsgi_invalid_tags_header:
   wsgi_style: True
 
 
+# WSGI environ headers read with the environ specific extractor (compare to the wsgi_* scenarios above)
+environ_empty_headers:
+  <<: *default_values
+  wsgi_style: True
+  carrier: environ
+
+environ_medium_header_no_matches:
+  <<: *medium_header_no_matches
+  wsgi_style: True
+  carrier: environ
+
+environ_large_header_no_matches:
+  <<: *large_header_no_matches
+  wsgi_style: True
+  carrier: environ
+
+environ_valid_headers_all:
+  <<: *valid_headers_all
+  wsgi_style: True
+  carrier: environ
+
+environ_medium_valid_headers_all:
+  <<: *medium_valid_headers_all
+  wsgi_style: True
+  carrier: environ
+
+# Lower case headers (ASGI) read with the lower case extractor (compare to medium_header_no_matches etc.)
+lowercase_medium_header_no_matches:
+  <<: *medium_header_no_matches
+  carrier: lowercase
+
+lowercase_valid_headers_all:
+  <<: *valid_headers_all
+  carrier: lowercase
+
+lowercase_medium_valid_headers_all:
+  <<: *medium_valid_headers_all
+  carrier: lowercase
+
+
 # More advanced testing for all styles, 128-bit ids, special cases like tracestate propagation, multiple valid contexts
 
 full_t_id_datadog_headers: &datadog_128_bit_headers
