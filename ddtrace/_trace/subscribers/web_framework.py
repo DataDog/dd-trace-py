@@ -12,10 +12,19 @@ from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
 from ddtrace._trace.span import Span
 from ddtrace._trace.subscribers._base import TracingSubscriber
 from ddtrace._trace.web_framework import WebFrameworkRequestEvent
+from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
+from ddtrace._trace.web_framework import WSGIRequestEvent
+from ddtrace._trace.web_framework import WSGIResponseEvent
 from ddtrace.internal import core
+from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.core.subscriber import ContextSubscriber
+from ddtrace.internal.core.subscriber import Subscriber
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.otel_semantics import http as otel_http
+from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.internal.span_bus import span_from_context
+from ddtrace.internal.span_bus import store_span_on_context
+from ddtrace.trace import tracer
 
 
 log = get_logger(__name__)
@@ -47,6 +56,10 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
                 set_http_meta(
                     span=span_from_context(ctx),
                     integration_config=event.integration_config,
+                    method=event.request_method or None,
+                    url=event.request_url or None,
+                    query=event.query,
+                    trace_query_string=event.trace_query_string,
                     request_headers=event.request_headers,
                     headers_are_case_sensitive=event.headers_case_sensitive,
                     peer_ip=event.peer_ip,
@@ -63,7 +76,6 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
         event: WebFrameworkRequestEvent = ctx.event
         status_code = event.response_status_code
         method = event.request_method
-        res_headers = event.response_headers
 
         span: Span = span_from_context(ctx)
 
@@ -82,31 +94,99 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
         elif event.set_resource and status_code is not None:
             set_instrumentation_resource(span, f"{method} {status_code}")
 
-        try:
-            response_headers = dict(res_headers) if res_headers is not None else None
-        except Exception:
-            log.debug("%s: error reading response headers", event.integration_config.integration_name, exc_info=True)
-            response_headers = None
+        if event.tag_http_meta_on_end:
+            # Response metadata tagged when the response started is not tagged again either.
+            response_tagged = event.tag_response_on_start
+            res_headers = None if response_tagged else event.response_headers
+            try:
+                response_headers = dict(res_headers) if res_headers is not None else None
+            except Exception:
+                log.debug(
+                    "%s: error reading response headers", event.integration_config.integration_name, exc_info=True
+                )
+                response_headers = None
 
-        request_tagged = event.tag_request_on_start
-        try:
-            set_http_meta(
-                span=span,
-                integration_config=event.integration_config,
-                method=method,
-                url=event.request_url,
-                query=event.query,
-                trace_query_string=event.trace_query_string,
-                status_code=status_code,
-                request_headers=None if request_tagged else event.request_headers,
-                response_headers=response_headers,
-                headers_are_case_sensitive=event.headers_case_sensitive,
-                route=event.request_route,
-                peer_ip=None if request_tagged else event.peer_ip,
-            )
-        except Exception:
-            log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
+            # Request attributes tagged at start are not tagged again, so later changes survive.
+            request_tagged = event.tag_request_on_start
+            try:
+                set_http_meta(
+                    span=span,
+                    integration_config=event.integration_config,
+                    method=None if request_tagged else method,
+                    url=None if request_tagged else event.request_url,
+                    query=None if request_tagged else event.query,
+                    trace_query_string=event.trace_query_string,
+                    status_code=None if response_tagged else status_code,
+                    request_headers=None if request_tagged else event.request_headers,
+                    response_headers=response_headers,
+                    headers_are_case_sensitive=event.headers_case_sensitive,
+                    route=event.request_route,
+                    peer_ip=None if request_tagged else event.peer_ip,
+                )
+            except Exception:
+                log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
 
         _set_inferred_proxy_tags(span, status_code)
         for tk, tv in event.additional_tags.items():
             span._set_attribute(tk, tv)
+
+
+class WebFrameworkResponseStartedSubscriber(Subscriber):
+    """Tag the request span when the response starts, for events with tag_response_on_start."""
+
+    event_names = (WebFrameworkResponseStartedEvent.event_name,)
+
+    @classmethod
+    def on_event(cls, event_instance: WebFrameworkResponseStartedEvent) -> None:
+        ctx = event_instance.context
+        event: WebFrameworkRequestEvent = ctx.event
+        span = find_span_on_context(ctx)
+        if span is None:
+            return
+        try:
+            set_http_meta(
+                span=span,
+                integration_config=event.integration_config,
+                status_code=event.response_status_code,
+                response_headers=event.response_headers,
+            )
+        except Exception:
+            log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
+
+
+class WSGIRequestSubscriber(WebFrameworkRequestSubscriber):
+    """Trace a WSGI request whose context ends when its response iterable completes."""
+
+    event_names = (WSGIRequestEvent.event_name,)
+
+
+class WSGIResponseSubscriber(ContextSubscriber[WSGIResponseEvent]):
+    """Trace a WSGI response iterable as a child of its request span."""
+
+    event_names = (WSGIResponseEvent.event_name,)
+
+    @classmethod
+    def on_started(cls, ctx: core.ExecutionContext[WSGIResponseEvent]) -> None:
+        event = ctx.event
+        request_ctx = ctx.parent
+        parent = find_span_on_context(request_ctx) if request_ctx is not None else None
+        span = tracer.start_span(event.operation_name, child_of=parent, activate=True)
+        span._set_attribute(COMPONENT, event.component)
+        store_span_on_context(ctx, span)
+
+    @classmethod
+    def on_ended(
+        cls,
+        ctx: core.ExecutionContext[WSGIResponseEvent],
+        exc_info: tuple[Optional[type], Optional[BaseException], Optional[TracebackType]],
+    ) -> None:
+        span = find_span_on_context(ctx)
+        if span is None:
+            return
+        try:
+            _, exc_value, traceback = exc_info
+            # A server closing the response early raises GeneratorExit; that is not an error.
+            if exc_value is not None and not isinstance(exc_value, GeneratorExit):
+                span.set_exc_info(type(exc_value), exc_value, traceback)
+        finally:
+            span.finish()

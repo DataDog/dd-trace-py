@@ -7,8 +7,14 @@ from ddtrace.internal.core.subscriber import SubscriberBundle
 
 WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers.web_framework",
-    subscribers=("WebFrameworkRequestSubscriber",),
+    subscribers=(
+        "WebFrameworkRequestSubscriber",
+        "WebFrameworkResponseStartedSubscriber",
+        "WSGIRequestSubscriber",
+        "WSGIResponseSubscriber",
+    ),
 )
+
 SPAN_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers._base",
     subscribers=("TracingSubscriber",),

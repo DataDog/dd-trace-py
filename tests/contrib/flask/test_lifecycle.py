@@ -1,0 +1,368 @@
+from typing import Any
+from typing import Iterator
+
+import flask
+import pytest
+from werkzeug.test import EnvironBuilder
+
+from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
+from ddtrace.contrib.internal.flask.patch import patch
+from ddtrace.contrib.internal.flask.patch import unpatch
+from ddtrace.contrib.internal.wsgi.wsgi import DDWSGIMiddleware
+from ddtrace.internal import core
+from ddtrace.internal.span_bus import span_from_context
+from ddtrace.trace import Span
+from ddtrace.trace import Tracer
+from ddtrace.trace import tracer as global_tracer
+from tests.utils import override_http_config
+
+from . import BaseFlaskTestCase
+
+
+class FlaskLifecycleTestCase(BaseFlaskTestCase):
+    def setUp(self):
+        super().setUp()
+        self.phases = []
+        self.roots = []
+        self.response_scopes = []
+
+        def started(ctx):
+            if ctx.event.component != "flask":
+                return
+            self.phases.append("started")
+            self.roots.append(ctx.get_item("req_span"))
+            self.assertFalse(self.roots[-1].finished)
+            ctx.event.additional_tags["lifecycle.ended"] = "observed"
+
+        def ended(ctx, *args):
+            if ctx.event.component == "flask":
+                self.phases.append("ended")
+
+        def response_started(ctx):
+            if ctx.event.component == "flask":
+                self.response_scopes.append(ctx)
+
+        for name, handler in (
+            ("context.started.web.request.wsgi", started),
+            ("context.ended.web.request.wsgi", ended),
+            ("context.started.web.response.wsgi", response_started),
+        ):
+            core.on(name, handler)
+            self.addCleanup(core.reset_listeners, name, handler)
+
+    def response_span(self, index=0):
+        return span_from_context(self.response_scopes[index])
+
+    def open_response(self, path="/"):
+        builder = EnvironBuilder(path=path)
+        self.addCleanup(builder.close)
+        response = self.app(builder.get_environ(), lambda status, headers, exc_info=None: lambda data: None)
+        self.addCleanup(response.close)
+        return response
+
+    def test_stream_completion_and_context_restoration(self):
+        chunks = []
+        children = []
+
+        @self.app.route("/stream")
+        def stream():
+            @flask.stream_with_context
+            def generate():
+                self.assertEqual(flask.request.path, "/stream")
+                with self.tracer.trace("stream.child") as child:
+                    children.append(child)
+                    chunks.append(1)
+                    try:
+                        yield b"first"
+                        self.assertIs(self.tracer.current_span(), child)
+                    finally:
+                        self.assertIs(self.tracer.current_span(), child)
+                yield b"second"
+
+            return flask.Response(generate())
+
+        with self.tracer.trace("caller") as caller:
+            response = self.open_response("/stream")
+            self.assertEqual(chunks, [])
+            self.assertEqual(self.phases, ["started"])
+            self.assertIs(self.tracer.current_root_span(), caller)
+            self.assertEqual(next(response), b"first")
+            response_span = self.response_span()
+            self.assertEqual(children[0].parent_id, response_span.span_id)
+            self.assertIs(self.tracer.current_root_span(), caller)
+            self.assertEqual(list(response), [b"second"])
+            response.close()
+            self.assertIs(self.tracer.current_span(), caller)
+        self.assertEqual(self.phases, ["started", "ended"])
+        self.assertTrue(self.roots[0].finished)
+        self.assertTrue(response_span.finished)
+        self.assertEqual(self.roots[0].get_tag("lifecycle.ended"), "observed")
+
+    def test_stream_error_and_explicit_close_error_complete_once(self):
+        stream_error = ValueError("stream failure")
+
+        def close():
+            raise RuntimeError("close failure")
+
+        @self.app.route("/")
+        def index():
+            def generate():
+                yield b"first"
+                raise stream_error
+
+            response = flask.Response(generate())
+            response.call_on_close(close)
+            return response
+
+        response = self.open_response()
+        self.assertEqual(next(response), b"first")
+        with self.assertRaises(ValueError) as raised:
+            next(response)
+        self.assertIs(raised.exception, stream_error)
+        with self.assertRaisesRegex(RuntimeError, "close failure"):
+            response.close()
+        self.assertEqual(self.roots[0].error, 0)
+        self.assertTrue(self.roots[0].finished)
+        self.assertEqual(self.response_span().error, 1)
+        self.assertEqual(self.phases.count("ended"), 1)
+
+    def test_custom_resource_survives_completion(self):
+        @self.app.route("/")
+        def index():
+            self.tracer.current_root_span().resource = "custom-view"
+
+            def generate():
+                self.tracer.current_root_span().resource = "custom-stream"
+                yield b"ok"
+
+            return flask.Response(generate())
+
+        response = self.open_response()
+        # Set in the view, the resource survives Flask's start_response tagging.
+        self.assertEqual(self.roots[0].resource, "custom-view")
+        list(response)
+        # Set while streaming, it survives completion.
+        self.assertEqual(self.roots[0].resource, "custom-stream")
+
+    def test_stream_with_context_can_close_early(self):
+        closed = []
+
+        @self.app.route("/")
+        def index():
+            @flask.stream_with_context
+            def generate():
+                try:
+                    yield flask.request.path.encode()
+                    yield b"unused"
+                finally:
+                    closed.append(flask.request.path)
+
+            return flask.Response(generate())
+
+        response = self.open_response()
+        self.assertEqual(next(response), b"/")
+        response.close()
+        self.assertEqual(closed, ["/"])
+        self.assertTrue(self.roots[0].finished)
+        self.assertEqual(self.phases.count("ended"), 1)
+
+
+@pytest.fixture
+def preserved_client_app() -> Iterator[flask.Flask]:
+    patch()
+    try:
+        yield flask.Flask(__name__)
+    finally:
+        unpatch()
+
+
+@pytest.mark.parametrize("remove,termination", [(False, "exhaustion"), (True, "close")])
+def test_response_header_tag_edits_survive_completion(
+    preserved_client_app: flask.Flask, remove: bool, termination: str
+) -> None:
+    roots: list[Span] = []
+    header_tags = ["http.response.headers.x-final", "custom.response.header"]
+
+    @preserved_client_app.route("/")
+    def index() -> flask.Response:
+        def generate() -> Iterator[bytes]:
+            span = global_tracer.current_root_span()
+            assert span is not None
+            roots.append(span)
+            assert [span._get_attribute(key) for key in header_tags] == ["response", "custom"]
+            for key in header_tags:
+                if remove:
+                    span._remove_attribute(key)
+                else:
+                    span._set_attribute(key, "redacted")
+            yield b"first"
+            yield b"second"
+
+        return flask.Response(generate(), headers={"X-Final": "response", "X-Custom": "custom"})
+
+    builder = EnvironBuilder(path="/")
+    try:
+        with override_http_config(
+            "flask", dict(_header_tags={"x-custom": "custom.response.header"}, trace_headers=["x-final"])
+        ):
+            response = preserved_client_app(builder.get_environ(), lambda *args: None)
+            try:
+                assert next(response) == b"first"
+                if termination == "exhaustion":
+                    assert list(response) == [b"second"]
+                response.close()
+                assert len(roots) == 1 and roots[0].finished
+                expected = None if remove else "redacted"
+                assert [roots[0]._get_attribute(key) for key in header_tags] == [expected, expected]
+            finally:
+                response.close()
+    finally:
+        builder.close()
+
+
+# The response-span error does not depend on outer middleware, so stream_error runs once.
+@pytest.mark.parametrize(
+    "termination,outer_wsgi", [("exhaustion", False), ("exhaustion", True), ("stream_error", False)]
+)
+def test_preserved_client_streaming(
+    preserved_client_app: flask.Flask, tracer: Tracer, termination: str, outer_wsgi: bool
+) -> None:
+    app = preserved_client_app
+    contexts: list[core.ExecutionContext[WebFrameworkRequestEvent]] = []
+    children: list[Span] = []
+    closed: list[str] = []
+    failure = RuntimeError("stream failure")
+
+    response_contexts: list[core.ExecutionContext[Any]] = []
+
+    def started(ctx: core.ExecutionContext[WebFrameworkRequestEvent]) -> None:
+        if ctx.event.component == "flask":
+            contexts.append(ctx)
+
+    def response_started(ctx: core.ExecutionContext[Any]) -> None:
+        if ctx.event.component == "flask":
+            response_contexts.append(ctx)
+
+    core.on("context.started.web.request.wsgi", started)
+    core.on("context.started.web.response.wsgi", response_started)
+
+    @app.route("/stream")
+    def stream() -> flask.Response:
+        flask.g.message = "preserved"
+
+        @flask.stream_with_context
+        def generate() -> Iterator[bytes]:
+            try:
+                with tracer.trace("stream.child") as child:
+                    children.append(child)
+                    assert flask.request.path == "/stream"
+                    assert flask.g.message == "preserved"
+                    yield b"first"
+                    if termination == "stream_error":
+                        raise failure
+                    yield b"second"
+            finally:
+                closed.append(flask.request.path)
+
+        return app.response_class(generate())
+
+    if outer_wsgi:
+        app.wsgi_app = DDWSGIMiddleware(app.wsgi_app)
+
+    caller_context = core.current
+    try:
+        with tracer.trace("caller") as caller:
+            with app.test_client() as client:
+                response = client.get("/stream", buffered=False)
+                assert len(contexts) == 1
+                request_span = span_from_context(contexts[0])
+                response_span = span_from_context(response_contexts[0])
+                assert not request_span.finished
+                assert not response_span.finished
+                assert flask.request.path == "/stream"
+                assert flask.g.message == "preserved"
+                body = iter(response.response)
+                assert next(body) == b"first"
+                if termination == "exhaustion":
+                    assert list(body) == [b"second"]
+                elif termination == "stream_error":
+                    with pytest.raises(RuntimeError, match="stream failure") as raised:
+                        next(body)
+                    assert raised.value is failure
+                response.close()
+                response.close()
+                assert all(span.finished for span in (request_span, response_span))
+                assert request_span.error == 0
+                assert response_span.error == int(termination == "stream_error")
+                assert request_span.get_tag("http.status_code") == "200"
+                assert response_span.parent_id == request_span.span_id
+                assert children[0].trace_id == request_span.trace_id
+                if not outer_wsgi:
+                    assert children[0].parent_id == response_span.span_id
+                assert closed == ["/stream"]
+                assert flask.request.path == "/stream"
+                assert flask.g.message == "preserved"
+                assert tracer.current_span() is caller
+            assert core.current is caller_context
+            assert tracer.current_span() is caller
+    finally:
+        core.reset_listeners("context.started.web.request.wsgi", started)
+        core.reset_listeners("context.started.web.response.wsgi", response_started)
+
+
+@pytest.mark.subprocess(env={"_DD_GLOBAL_TRACER_INIT": "false"})
+def test_manual_flask_with_deferred_tracer_initialization() -> None:
+    import sys
+    from typing import Any
+    from typing import cast
+
+    import ddtrace  # noqa: F401
+
+    assert "ddtrace.trace" not in sys.modules
+    assert "ddtrace._trace.subscribers" not in sys.modules
+    from flask import Flask
+    from flask import Response
+    from flask import request
+    from flask import stream_with_context
+    from werkzeug.test import EnvironBuilder
+
+    from ddtrace import patch
+    from ddtrace.internal.products import manager
+    from ddtrace.trace import tracer
+    from tests.utils import DummyWriter
+
+    patch(flask=True)
+    assert manager._products is None
+    app = Flask(__name__)
+
+    @app.route("/stream")
+    def stream():
+        @stream_with_context
+        def body():
+            assert request.path == "/stream"
+            yield b"first"
+            yield b"second"
+
+        return Response(body())
+
+    builder = EnvironBuilder(path="/stream")
+    try:
+        writer = DummyWriter()
+        tracer._span_aggregator.writer = cast(Any, writer)
+        with tracer.trace("caller") as caller:
+            response = app(builder.get_environ(), lambda *args: lambda data: None)
+            assert tracer.current_root_span() is caller
+            assert list(response) == [b"first", b"second"]
+            response.close()
+            assert tracer.current_span() is caller
+        spans = [span for trace in writer.pop_traces() for span in trace]
+        (root,) = [span for span in spans if span.name == "flask.request"]
+        assert root.parent_id == caller.span_id
+        for name in ("flask.application", "flask.response"):
+            (child,) = [span for span in spans if span.name == name]
+            assert child.parent_id == root.span_id
+        assert all(span.finished for span in spans)
+    finally:
+        tracer.shutdown()
+        builder.close()
+    assert manager._products is None

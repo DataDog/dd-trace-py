@@ -44,7 +44,8 @@ def _finish_span(
     if not span:
         return
 
-    set_service_and_source(span, ctx.get_item("service", ctx.event.service), ctx.event.integration_config or dict())
+    if getattr(ctx.event, "resolve_service_on_end", True):
+        set_service_and_source(span, ctx.get_item("service", ctx.event.service), ctx.event.integration_config or dict())
 
     exc_type, exc_value, exc_traceback = exc_info
     if exc_type and exc_value and exc_traceback:
@@ -71,7 +72,8 @@ def _start_span(ctx: core.ExecutionContext[TracingEventType]) -> Span:
         activate_distributed_headers(
             tracer,
             int_config=integration_config,
-            request_headers=getattr(event, "request_headers", None),
+            request_headers=getattr(event, "distributed_request_headers", None)
+            or getattr(event, "request_headers", None),
             override=getattr(event, "distributed_headers_config_override", None),
         )
 

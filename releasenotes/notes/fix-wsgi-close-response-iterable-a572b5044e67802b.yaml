@@ -1,0 +1,7 @@
+fixes:
+  - |
+    wsgi: Fixes three issues in ``DDWSGIMiddleware``: the request trace was not sent when a
+    streamed response was closed before it finished and its ``close()`` raised an exception;
+    the request span was not reported when building the response iterator failed (it is now
+    reported as an error); and ``close()`` was not called on a response object whose
+    ``__iter__`` returns a separate iterator, which could leave resources such as files open.
