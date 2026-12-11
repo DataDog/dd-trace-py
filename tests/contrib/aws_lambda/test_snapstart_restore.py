@@ -5,6 +5,8 @@ then restores several copies of the process with tests.snapstart.restore_copies(
 what the copies observe. See that module for how the copies differ from real restores.
 """
 
+import os
+
 import pytest
 
 from tests.snapstart import SUPPORTED
@@ -18,10 +20,11 @@ SNAPSTART_ENV = {
     "AWS_LAMBDA_MICROVM_IMAGE_ARN": None,
     # Set, as in a real function, so ddtrace takes its Lambda code paths. Without the Datadog
     # Lambda extension, ddtrace in Lambda writes traces to logs unless an agent address is set.
-    # The test runner sets DD_TRACE_AGENT_URL, which takes precedence over DD_AGENT_HOST;
-    # DD_AGENT_HOST covers runs that set no agent address.
+    # The test runner sets DD_TRACE_AGENT_URL, which takes precedence over DD_AGENT_HOST. A
+    # DD_AGENT_HOST from the environment is kept, and localhost covers runs that set no agent
+    # address.
     "AWS_LAMBDA_FUNCTION_NAME": "snapstart-restore",
-    "DD_AGENT_HOST": "localhost",
+    "DD_AGENT_HOST": os.environ.get("DD_AGENT_HOST") or "localhost",
     #
     # A runtime identity refresh stops the native telemetry worker, which waits for the worker's
     # thread. That thread does not exist in a copy, so the refresh would hang. Telemetry's
