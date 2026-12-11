@@ -159,27 +159,38 @@ def record_span_event_size(event: LLMObsSpanEvent, event_size: int) -> None:
     )
 
 
-# Drop counts for LLMObs.dropped_events(), by (event type, reason). Each update takes a table from
-# _free_dropped_counts and puts it back, so no two updates share one: the threads that drop events take
-# no lock, a GC callback that drops events in the middle of an update adds to another table, and there
-# are never more tables than updates in progress at once. A forked child starts from zero.
-_dropped_counts: list[dict[tuple[str, str], int]] = []
-_free_dropped_counts: deque[dict[tuple[str, str], int]] = deque()
+# Drop counts for LLMObs.dropped_events(), by (event type, reason): the count tables, and a deque of the
+# ones not in use. Each update takes a table from the deque and puts it back, so no two updates share one:
+# the threads that drop events take no lock, a GC callback that drops events in the middle of an update
+# adds to another table, and there are never more tables than updates in progress at once.
+_DroppedCounts = tuple[list[dict[tuple[str, str], int]], deque[dict[tuple[str, str], int]]]
+
+
+def _new_dropped_counts() -> _DroppedCounts:
+    return [], deque()
+
+
+_dropped_counts = _new_dropped_counts()
+# Never written to, so that a forked child can switch to it (see _reset_dropped_events).
+_next_dropped_counts = _new_dropped_counts()
 
 
 def _reset_dropped_events() -> None:
-    global _dropped_counts, _free_dropped_counts
-    _dropped_counts = []
-    _free_dropped_counts = deque()
+    # A forked child starts from zero. The switch is one store that allocates nothing, so no GC callback
+    # sees half of it, and one that drops events while the next unused counts are made adds to the child's.
+    global _dropped_counts, _next_dropped_counts
+    _dropped_counts = _next_dropped_counts
+    _next_dropped_counts = _new_dropped_counts()
 
 
 forksafe.register(_reset_dropped_events)
 
 
 def dropped_events() -> dict[str, dict[str, int]]:
+    tables, _ = _dropped_counts
     by_type: dict[str, dict[str, int]] = {}
     # Each copy is one C call, so it sees a table before or after an update, never in the middle.
-    for counts in _dropped_counts.copy():
+    for counts in tables.copy():
         for (event_type, error), count in counts.copy().items():
             errors = by_type.setdefault(event_type, {})
             errors[error] = errors.get(error, 0) + count
@@ -187,8 +198,8 @@ def dropped_events() -> dict[str, dict[str, int]]:
 
 
 def record_dropped_payload(num_events: int, event_type: str, error: str) -> None:
-    # Bound once, so the table goes back to the pool it came from even if a reset replaces both meanwhile.
-    tables, free_tables = _dropped_counts, _free_dropped_counts
+    # Bound once, so the table goes back to the deque it came from even if a fork replaces the counts.
+    tables, free_tables = _dropped_counts
     try:
         counts = free_tables.popleft()
     except IndexError:

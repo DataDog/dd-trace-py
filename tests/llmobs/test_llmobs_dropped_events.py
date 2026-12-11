@@ -2,6 +2,7 @@
 reason, counted where ddtrace reports each drop to its own telemetry.
 """
 
+from collections import deque
 import sys
 import threading
 from unittest import mock
@@ -124,7 +125,10 @@ def test_drops_from_threads_at_once_are_all_counted_while_they_are_read():
     assert read["error"] is None
     assert not read["went_down"]
     assert LLMObs.dropped_events() == {"span": {"buffer_full": threads * drops}}
-    assert len(telemetry._dropped_counts) <= threads
+    tables, _ = telemetry._dropped_counts
+    assert len(tables) <= threads
+    # What a forked child switches to was never written to.
+    assert telemetry._next_dropped_counts == ([], deque())
 
 
 def test_threads_that_come_and_go_reuse_the_count_tables():
@@ -133,7 +137,8 @@ def test_threads_that_come_and_go_reuse_the_count_tables():
         thread.start()
         thread.join()
     assert LLMObs.dropped_events() == {"span": {"http_error": 200}}
-    assert len(telemetry._dropped_counts) == 1
+    tables, _ = telemetry._dropped_counts
+    assert len(tables) == 1
 
 
 def test_a_drop_recorded_in_the_middle_of_another_on_the_same_thread_is_counted():
@@ -207,3 +212,32 @@ def test_a_forked_child_counts_only_its_own_drops():
 
     assert statuses == [0] * 9, statuses
     assert LLMObs.dropped_events() == {"span": {"http_error": 2, "connection_error": dropped["connection_error"]}}
+
+
+@pytest.mark.subprocess()
+def test_a_drop_recorded_while_a_forked_child_makes_its_next_counts_is_counted_in_the_child():
+    from collections import deque
+    import os
+    import warnings
+
+    from ddtrace.llmobs import LLMObs
+    from ddtrace.llmobs import _telemetry as telemetry
+
+    warnings.filterwarnings("ignore", message=".*use of fork\\(\\) may lead to deadlocks", category=DeprecationWarning)
+
+    # The parent's drop leaves a table that is not in use, which the child must not add to.
+    telemetry.record_dropped_payload(2, event_type="span", error="http_error")
+    parent = os.getpid()
+
+    def deque_that_drops_in_a_child(*args):
+        # A GC callback can drop events while the child's fork hook allocates.
+        if os.getpid() != parent:
+            telemetry.record_dropped_payload(1, event_type="span", error="buffer_full")
+        return deque(*args)
+
+    telemetry.deque = deque_that_drops_in_a_child
+    pid = os.fork()
+    if pid == 0:
+        os._exit(0 if LLMObs.dropped_events() == {"span": {"buffer_full": 1}} else 1)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+    assert LLMObs.dropped_events() == {"span": {"http_error": 2}}
