@@ -116,18 +116,37 @@ def test_enabled_di_active_but_co_explicitly_set(monkeypatch):
         assert enabled() is False
 
 
-def test_apm_tracing_rc_none_value_is_noop():
-    with patch.object(co_product, "start") as mock_start, patch.object(co_product, "stop") as mock_stop:
-        apm_tracing_rc({"code_origin_enabled": None}, None)
+@pytest.mark.parametrize("lib_config", [{}, {"code_origin_enabled": None}])
+@pytest.mark.parametrize("local_enabled", [True, False])
+def test_apm_tracing_rc_no_remote_value_applies_local_config(lib_config, local_enabled):
+    with (
+        patch.object(co_product, "start") as mock_start,
+        patch.object(co_product, "stop") as mock_stop,
+        patch.object(co_product, "enabled", return_value=local_enabled),
+    ):
+        apm_tracing_rc(lib_config, None)
+        assert mock_start.call_count == int(local_enabled)
+        assert mock_stop.call_count == int(not local_enabled)
+
+
+def test_apm_tracing_rc_removed_key_restores_local_default(monkeypatch):
+    """Once a remote disable is withdrawn, code origin goes back to its local default."""
+    from ddtrace.internal.settings.code_origin import config
+
+    monkeypatch.delenv(config.span.spec.enabled.full_name, raising=False)
+
+    with (
+        patch.object(co_product, "start") as mock_start,
+        patch.object(co_product, "stop") as mock_stop,
+        patch.object(config.span, "enabled", True),
+    ):
+        apm_tracing_rc({"code_origin_enabled": False}, None)
         mock_start.assert_not_called()
-        mock_stop.assert_not_called()
+        mock_stop.assert_called_once()
 
-
-def test_apm_tracing_rc_missing_key_is_noop():
-    with patch.object(co_product, "start") as mock_start, patch.object(co_product, "stop") as mock_stop:
         apm_tracing_rc({}, None)
-        mock_start.assert_not_called()
-        mock_stop.assert_not_called()
+        mock_start.assert_called_once()
+        mock_stop.assert_called_once()
 
 
 def test_apm_tracing_rc_starts_when_not_env_overridden_and_enabled(monkeypatch):

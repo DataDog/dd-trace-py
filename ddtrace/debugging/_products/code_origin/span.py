@@ -62,6 +62,10 @@ APMCapabilities = (RemoteConfigCapabilities.ApmTracingEnableCodeOrigin,)
 
 
 def apm_tracing_rc(lib_config: t.Any, _config: t.Any) -> None:
-    if (enabled := lib_config.get("code_origin_enabled")) is not None:
-        should_start = (config.span.spec.enabled.full_name not in config.source or config.span.enabled) and enabled
-        start() if should_start else stop()
+    if (rc_enabled := lib_config.get("code_origin_enabled")) is None:
+        # Without a remote value, the local configuration governs. Starting and
+        # stopping are idempotent, so no remote state needs to be tracked.
+        should_start = enabled()
+    else:
+        should_start = (config.span.spec.enabled.full_name not in config.source or config.span.enabled) and rc_enabled
+    start() if should_start else stop()
