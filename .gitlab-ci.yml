@@ -260,7 +260,8 @@ release-baseline-smoke-trigger:
     include:
       - artifact: .gitlab/benchmarks/release-baseline-smoke-gen.yml
         job: tests-gen
-    strategy: depend
+    # Preserve the skipped status of a child with only the optional smoke job.
+    strategy: mirror
 
 microbenchmarks:
   stage: benchmarks

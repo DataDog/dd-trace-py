@@ -2,6 +2,7 @@
 
 from base64 import b64encode
 import fnmatch
+from http.client import IncompleteRead
 import importlib.util
 import io
 import json
@@ -133,6 +134,7 @@ def test_release_baseline_smoke_trigger_only_needs_generator(gen_gitlab_config_m
 
     assert bridge["needs"] == [{"job": "tests-gen"}]
     assert bridge["trigger"]["include"] == [{"artifact": artifact, "job": "tests-gen"}]
+    assert bridge["trigger"]["strategy"] == "mirror"
     assert artifact in pipeline["tests-gen"]["artifacts"]["paths"]
     assert any(need["job"] == "build linux" for need in pipeline["microbenchmarks"]["needs"])
 
@@ -182,7 +184,16 @@ def test_release_baseline_smoke_selection(
 
 @pytest.mark.parametrize(
     "lookup",
-    ["github", "shallow-branch", "long-shallow-branch", "pr-lookup-error", "compare-error", "compare-limit"],
+    [
+        "github",
+        "shallow-branch",
+        "long-shallow-branch",
+        "pr-lookup-error",
+        "pr-lookup-truncated",
+        "compare-error",
+        "compare-truncated",
+        "compare-limit",
+    ],
 )
 def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatch, tmp_path, lookup):
     old_path = "benchmarks/bm/flask_utils.py"
@@ -235,13 +246,14 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
         unrelated.touch()
         git("add", "--", "benchmarks/span/scenario.py")
         git("commit", "-qm", "add unrelated scenario")
-        if lookup in ("compare-error", "compare-limit"):
+        if lookup in ("compare-error", "compare-truncated", "compare-limit"):
             target_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
-            comparison = (
-                {"files": [{"filename": f"docs/file-{index}.rst"} for index in range(300)]}
-                if lookup == "compare-limit"
-                else TimeoutError("GitHub comparison timed out")
-            )
+            comparisons = {
+                "compare-error": TimeoutError("GitHub comparison timed out"),
+                "compare-truncated": IncompleteRead(b'{"files":'),
+                "compare-limit": {"files": [{"filename": f"docs/file-{index}.rst"} for index in range(300)]},
+            }
+            comparison = comparisons[lookup]
             api = mock.Mock(
                 side_effect=[
                     [{"number": 123, "base": {"ref": "main", "sha": target_sha}}],
@@ -252,6 +264,8 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
             monkeypatch.setenv("CI_DEFAULT_BRANCH", "unavailable-default")
         elif lookup == "pr-lookup-error":
             api = mock.Mock(side_effect=OSError("GitHub PR lookup unavailable"))
+        elif lookup == "pr-lookup-truncated":
+            api = mock.Mock(side_effect=IncompleteRead(b"["))
         else:
             api = mock.Mock(return_value=[])
         checkout = tmp_path / "checkout"
