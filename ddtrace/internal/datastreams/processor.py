@@ -489,7 +489,8 @@ class DataStreamsCtx:
         return data_streams_context
 
     def _compute_hash(self, tags, parent_hash):
-        return _compute_pathway_hash(self.service, self.env, process_tags.base_hash_bytes, tuple(tags), parent_hash)
+        tag_key = tuple(map(str.__str__, tags))
+        return _compute_pathway_hash(self.service, self.env, process_tags.base_hash_bytes, tag_key, parent_hash)
 
     def set_checkpoint(
         self,
