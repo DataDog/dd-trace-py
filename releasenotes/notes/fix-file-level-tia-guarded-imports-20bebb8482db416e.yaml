@@ -1,0 +1,4 @@
+---
+fixes:
+  - |
+    CI visibility: On Python 3.12 and later, pytest Test Impact Analysis no longer adds files to file-level coverage because of imports on lines that never ran, such as imports in a ``TYPE_CHECKING`` block.

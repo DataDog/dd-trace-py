@@ -3,7 +3,7 @@ Coverage instrumentation for Python 3.12+ using sys.monitoring API.
 
 This module supports two modes:
 1. Line-level coverage: Tracks which specific lines are executed (LINE events)
-2. File-level coverage: Tracks which files are executed (PY_START events)
+2. File-level coverage: Tracks which files are executed (PY_START events), with LINE events for import dependencies
 
 The mode is controlled by the _DD_COVERAGE_FILE_LEVEL environment variable.
 """
@@ -63,7 +63,7 @@ _USE_ACCURATE_IMPORTS: bool = not is_at_least_py(3, 15) and _ACCURATE_IMPORTS_RE
 if _ACCURATE_IMPORTS_REQUESTED and not _USE_ACCURATE_IMPORTS:
     log.info(
         "_DD_COVERAGE_ACCURATE_IMPORTS is enabled, but accurate import tracking is not supported on Python %s; "
-        "using conservative static import tracking instead",
+        "using line-based import tracking instead",
         sys.version.split()[0],
     )
 
@@ -72,8 +72,7 @@ if _ACCURATE_IMPORTS_REQUESTED and not _USE_ACCURATE_IMPORTS:
 # which is what ddtrace.internal.bytecode_injection.INJECTION_ASSEMBLY relies on to splice hook
 # calls after import opcodes (see import_instrumentation_py3_12.inject_import_hooks). Re-enabling
 # this needs either an upstream `bytecode` fix, or reimplementing injection on sys.monitoring
-# INSTRUCTION events. Static import tracking (iter_import_events/import_names_by_line) already
-# works on 3.15+ and is used as the fallback.
+# INSTRUCTION events. The default line-based import tracking works on 3.15+ and is used as the fallback.
 
 EVENT = sys.monitoring.events.PY_START if _USE_FILE_LEVEL_COVERAGE else sys.monitoring.events.LINE
 
@@ -134,7 +133,7 @@ def has_other_monitoring_tools() -> bool:
 
 
 def _rearm_all_events() -> None:
-    """Re-enable Datadog line events that were DISABLE'd during the early-import window.
+    """Re-enable Datadog events that were DISABLE'd during the early-import window.
 
     In CPython 3.12+, returning sys.monitoring.DISABLE from a callback replaces specific
     bytecode instructions with their non-instrumented variants. Two APIs can undo that:
@@ -142,11 +141,9 @@ def _rearm_all_events() -> None:
     - Calling set_local_events(tool_id, code, event_set) with the SAME event_set it already has
       is a guaranteed no-op: CPython's implementation short-circuits (returns immediately,
       skipping re-instrumentation) whenever the event set passed is identical to what's already
-      recorded for that tool+code object. This is deterministic, not a version inconsistency —
-      it's just why this function can't simply call set_local_events(_DD_TOOL_ID, code, EVENT).
-    - Toggling instead — set_local_events(_DD_TOOL_ID, code, 0) immediately followed by
-      set_local_events(_DD_TOOL_ID, code, EVENT) — passes a genuinely different value on the
-      first call, which does pass through CPython's real re-instrumentation path and clears our
+      recorded for that tool+code object.
+    - Toggling off, then restoring the code object's event set, passes a different value on the
+      first call, which goes through CPython's real re-instrumentation path and clears our
       own DISABLE marks for that code object. Verified empirically (LINE events, PY_START events,
       and nested code objects) that this toggle only affects the calling tool's own state —
       another tool's DISABLE'd locations are provably left untouched, unlike the global
@@ -172,8 +169,10 @@ def _rearm_all_events() -> None:
         return
 
     for code in _CODE_HOOKS:
-        sys.monitoring.set_local_events(_DD_TOOL_ID, code, 0)
-        sys.monitoring.set_local_events(_DD_TOOL_ID, code, EVENT)
+        events = sys.monitoring.get_local_events(_DD_TOOL_ID, code)
+        if events:
+            sys.monitoring.set_local_events(_DD_TOOL_ID, code, 0)
+            sys.monitoring.set_local_events(_DD_TOOL_ID, code, events)
 
 
 def update_disable_optimization() -> bool:
@@ -223,6 +222,8 @@ def _ensure_registered() -> bool:
     mode = "file-level" if _USE_FILE_LEVEL_COVERAGE else "line-level"
     log.debug("Registered %s coverage tool (tool_id=%d)", mode, _DD_TOOL_ID)
     sys.monitoring.register_callback(_DD_TOOL_ID, EVENT, _event_handler)
+    if _USE_FILE_LEVEL_COVERAGE:
+        sys.monitoring.register_callback(_DD_TOOL_ID, sys.monitoring.events.LINE, _import_line_handler)
     return True
 
 
@@ -280,14 +281,12 @@ def _event_handler(code: CodeType, line: int) -> t.Optional[t.Literal[sys.monito
         else:
             hook((0, path, None))
 
-        # Conservative static import metadata path. This is the default when accurate import-hook injection is off, and
-        # also the fallback if injection fails. It is less precise because PY_START fires before guarded imports are
-        # known to execute.
-        for import_name in import_names.values():
+        # The containing package is a dependency even when this module does not execute any import statement.
+        if package_dependency := import_names.get(0):
             if import_hook is not None:
-                import_hook(path, import_name)
+                import_hook(path, package_dependency)
             else:
-                hook((0, path, import_name))
+                hook((0, path, package_dependency))
     else:
         if line_hook is not None:
             line_hook(path, line)
@@ -299,6 +298,21 @@ def _event_handler(code: CodeType, line: int) -> t.Optional[t.Literal[sys.monito
         else:
             import_name = import_names.get(line, None)
             hook((line, path, import_name))
+
+    if _use_disable_optimization:
+        return sys.monitoring.DISABLE
+    return None
+
+
+def _import_line_handler(code: CodeType, line: int) -> t.Optional[t.Literal[sys.monitoring.DISABLE]]:
+    hook_data = _CODE_HOOKS.get(code)
+    if hook_data is not None:
+        hook, path, import_names, _, _, import_hook = hook_data
+        if import_name := import_names.get(line):
+            if import_hook is not None:
+                import_hook(path, import_name)
+            else:
+                hook((0, path, import_name))
 
     if _use_disable_optimization:
         return sys.monitoring.DISABLE
@@ -324,7 +338,7 @@ def _instrument_with_monitoring(
         lines = CoverageLines()
         import_names = {}
     elif track_lines or collect_import_coverage:
-        # Keep the default path cheap: use raw co_code scanning for line numbers and conservative import metadata.
+        # Keep the default path cheap: use raw co_code scanning for executable and import lines.
         lines, import_names = _extract_lines_and_imports(
             code, package, track_lines=track_lines, collect_imports=collect_import_coverage
         )
@@ -348,9 +362,7 @@ def _instrument_with_monitoring(
         code = code.replace(co_consts=tuple(new_consts))
 
     if _USE_FILE_LEVEL_COVERAGE:
-        # In file-level mode, PY_START is too coarse for import dependency tracking: it fires when a code object
-        # starts, before guarded imports are known to execute. Inject a tiny hook immediately after actual import
-        # opcodes instead, and keep PY_START exclusively for file coverage.
+        # The opt-in mode records successful imports at the opcode level, including multiple imports on one line.
         if accurate_file_imports:
             # Accurate mode needs Bytecode.from_code() for hook insertion points. Parse once after nested code objects
             # have been replaced, then use that same Bytecode object both to find import events and to inject hooks.
@@ -363,7 +375,7 @@ def _instrument_with_monitoring(
                 code = inject_import_hooks(bytecode, hook, path, import_events)
             except Exception:
                 log.debug(
-                    "Failed to inject import hooks into %r; falling back to static import metadata",
+                    "Failed to inject import hooks into %r; falling back to line-based import tracking",
                     code,
                     exc_info=True,
                 )
@@ -372,8 +384,11 @@ def _instrument_with_monitoring(
                 # current module's dependency on its containing package is not backed by an import opcode.
                 import_names = {0: import_names[0]} if 0 in import_names else {}
 
-        # Enable local PY_START events for the final code object.
-        sys.monitoring.set_local_events(_DD_TOOL_ID, code, EVENT)  # noqa
+        # PY_START cannot distinguish an executed import from a dead branch. Monitor lines only in code objects
+        # with import statements, so ordinary function calls keep the file-level fast path. Like line coverage,
+        # this remains conservative when a guard and its import are written on the same physical line.
+        events = EVENT | sys.monitoring.events.LINE if any(import_names) else EVENT
+        sys.monitoring.set_local_events(_DD_TOOL_ID, code, events)  # noqa
         _CODE_HOOKS[code] = (hook, path, import_names, line_hook, file_hook, import_hook)
 
         # Return CoverageLines with line 0 as sentinel to indicate file-level coverage.
