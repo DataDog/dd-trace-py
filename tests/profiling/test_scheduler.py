@@ -90,7 +90,7 @@ def test_before_flush_failure(caplog: pytest.LogCaptureFixture) -> None:
     s = scheduler.Scheduler(before_flush=call_me)
     s.flush()
     assert caplog.record_tuples == [
-        (("ddtrace.profiling.scheduler", logging.ERROR, "[profiling] Scheduler before_flush hook failed"))
+        ("ddtrace.profiling.scheduler", logging.ERROR, "[profiling] Scheduler before_flush hook failed")
     ]
 
 
@@ -113,6 +113,18 @@ def test_serverless_periodic(mock_time_ns: mock.MagicMock, mock_periodic: mock.M
     assert s._profiled_intervals == 0
     assert s.interval == 1
     mock_periodic.assert_called_once_with()
+
+
+def test_flush_skips_telemetry_when_disabled() -> None:
+    """Signal-driven flushes must not write telemetry (upload still runs)."""
+    with (
+        mock.patch.object(ddup, "upload", return_value=("{}", None)) as upload,
+        mock.patch("ddtrace.profiling.telemetry.emit_profiler_telemetry") as emit,
+    ):
+        scheduler.Scheduler().flush(emit_telemetry=False)
+
+    upload.assert_called_once()
+    emit.assert_not_called()
 
 
 def test_rollback_start_stops_started_worker() -> None:

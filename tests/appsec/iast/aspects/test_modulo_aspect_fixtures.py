@@ -1,3 +1,4 @@
+import html
 import math
 import re
 import traceback
@@ -12,6 +13,7 @@ from ddtrace.appsec._iast._taint_tracking import OriginType
 from ddtrace.appsec._iast._taint_tracking import as_formatted_evidence
 from ddtrace.appsec._iast._taint_tracking import get_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
+from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject_with_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
 from ddtrace.appsec._iast._taint_tracking.aspects import add_aspect
 from ddtrace.internal.telemetry import telemetry_writer
@@ -435,6 +437,203 @@ class TestModuloAspectEdgeCases:
 
         add_error_log.assert_not_called()
         app_shutdown.assert_called_once()
+
+    def test_modulo_text_subclass_custom_remainder(self) -> None:
+        class MarkupLike(str):
+            def __mod__(self, arg: Any) -> "MarkupLike":
+                return MarkupLike(super().__mod__(html.escape(arg)))
+
+        class RightMod(str):
+            def __rmod__(self, left: Any) -> "RightMod":
+                return RightMod(f"rmod:{left}:{self}")
+
+        class RightModChild(RightMod):
+            pass
+
+        class RightModOverride(RightMod):
+            def __rmod__(self, left: Any) -> "RightModOverride":
+                return RightModOverride(f"override:{left}:{self}")
+
+        class FreshRmodMeta(type):
+            def __getattribute__(cls, name: str) -> Any:
+                if name == "__rmod__":
+                    return lambda *a: None
+                return super().__getattribute__(name)
+
+        class MetaChild(RightMod, metaclass=FreshRmodMeta):
+            pass
+
+        class DescrRmodMeta(type):
+            @property
+            def __rmod__(cls) -> Any:
+                return lambda *a: None
+
+        class DescrMetaChild(RightMod, metaclass=DescrRmodMeta):
+            pass
+
+        def _shared_rmod(left: Any) -> str:
+            return f"static:{left}"
+
+        class StaticRightMod(str):
+            __rmod__ = staticmethod(_shared_rmod)
+
+        class StaticRightModChild(StaticRightMod):
+            __rmod__ = staticmethod(_shared_rmod)
+
+        class ClassMethodRightMod(str):
+            @classmethod
+            def __rmod__(cls, left: Any) -> str:
+                return f"cm:{cls.__name__}:{left}"
+
+        class ClassMethodRightModChild(ClassMethodRightMod):
+            pass
+
+        descr_get_calls = 0
+
+        class CountingRmodDescr:
+            def __get__(self, obj: Any, owner: Any) -> Any:
+                nonlocal descr_get_calls
+                descr_get_calls += 1
+                return lambda left: f"descr:{owner.__name__}:{left}"
+
+        class DescrRightMod(str):
+            __rmod__ = CountingRmodDescr()
+
+        class DescrRightModChild(DescrRightMod):
+            pass
+
+        class PlainSub(str):
+            pass
+
+        tainted = taint_pyobject("<x>", source_name="q", source_value="<x>", source_origin=OriginType.PARAMETER)
+        tainted_tpl = taint_pyobject("hi %s", source_name="q", source_value="hi %s", source_origin=OriginType.PARAMETER)
+        res_mod = mod.do_modulo(MarkupLike("<b>%s</b>"), tainted)
+        assert type(res_mod) is MarkupLike and res_mod == "<b>&lt;x&gt;</b>"
+        res_rmod = mod.do_modulo(tainted_tpl, RightMod("y"))
+        assert type(res_rmod) is RightMod and res_rmod == "rmod:hi %s:y"
+        tpl = _to_tainted_string_with_origin(":+-<q><x><q>-+: %s")
+        tainted_y = taint_pyobject("y", source_name="q", source_value="y", source_origin=OriginType.PARAMETER)
+        y_ranges = get_ranges(tainted_y)
+
+        tainted_child = RightModChild("y")
+        assert taint_pyobject_with_ranges(tainted_child, y_ranges)
+        tainted_override = RightModOverride("y")
+        assert taint_pyobject_with_ranges(tainted_override, y_ranges)
+        tainted_meta = MetaChild("y")
+        assert taint_pyobject_with_ranges(tainted_meta, y_ranges)
+        tainted_descr_meta = DescrMetaChild("y")
+        assert taint_pyobject_with_ranges(tainted_descr_meta, y_ranges)
+        tainted_static_child = StaticRightModChild("y")
+        assert taint_pyobject_with_ranges(tainted_static_child, y_ranges)
+        tainted_cm_child = ClassMethodRightModChild("y")
+        assert taint_pyobject_with_ranges(tainted_cm_child, y_ranges)
+        tainted_descr_child = DescrRightModChild("y")
+        assert taint_pyobject_with_ranges(tainted_descr_child, y_ranges)
+        for res, exp in (
+            (mod.do_modulo(PlainSub("hi %s"), tainted), "hi :+-<q><x><q>-+:"),
+            (mod.do_modulo(tpl, MarkupLike("y")), ":+-<q><x><q>-+: y"),
+            (mod.do_modulo(RightMod("hi %s"), tainted), "hi :+-<q><x><q>-+:"),
+            (mod.do_modulo(RightMod("hi %s"), tainted_child), "hi :+-<q>y<q>-+:"),
+            (mod.do_modulo(StaticRightMod("hi %s"), tainted_static_child), "hi :+-<q>y<q>-+:"),
+        ):
+            assert as_formatted_evidence(res, tag_mapping_function=None) == exp
+
+        res_rmod_override = mod.do_modulo(RightMod("hi %s"), tainted_override)
+        assert type(res_rmod_override) is RightModOverride and res_rmod_override == "override:hi %s:y"
+        res_meta = mod.do_modulo(RightMod("hi %s"), tainted_meta)
+        assert type(res_meta) is RightMod and res_meta == "rmod:hi %s:y"
+        res_descr_meta = mod.do_modulo(RightMod("hi %s"), tainted_descr_meta)
+        assert type(res_descr_meta) is RightMod and res_descr_meta == "rmod:hi %s:y"
+
+        assert mod.do_modulo(ClassMethodRightMod("hi %s"), tainted_cm_child) == "cm:ClassMethodRightModChild:hi %s"
+
+        _ = DescrRightMod("hi %s") % DescrRightModChild("y")
+        native_descr_calls = descr_get_calls
+        descr_get_calls = 0
+        assert mod.do_modulo(DescrRightMod("hi %s"), tainted_descr_child) == "descr:DescrRightModChild:hi %s"
+        assert descr_get_calls == native_descr_calls
+
+        class CustomBytes(bytes):
+            def __mod__(self, arg: Any) -> "CustomBytes":
+                return CustomBytes(b"mod:" + super().__mod__(arg))
+
+        class RightModBytes(bytes):
+            def __rmod__(self, left: Any) -> "RightModBytes":
+                return RightModBytes(b"rmod:" + left + b":" + self)
+
+        class RightModBytesOverride(RightModBytes):
+            def __rmod__(self, left: Any) -> "RightModBytesOverride":
+                return RightModBytesOverride(b"override:" + left + b":" + self)
+
+        class MetaBytesChild(RightModBytes, metaclass=FreshRmodMeta):
+            pass
+
+        class PlainBytes(bytes):
+            pass
+
+        tainted_bytes = taint_pyobject(b"<x>", source_name="q", source_value=b"<x>", source_origin=OriginType.PARAMETER)
+        tainted_bytes_tpl = taint_pyobject(
+            b"hi %b", source_name="q", source_value=b"hi %b", source_origin=OriginType.PARAMETER
+        )
+        tainted_by = taint_pyobject(b"y", source_name="q", source_value=b"y", source_origin=OriginType.PARAMETER)
+        by_ranges = get_ranges(tainted_by)
+        res_bmod = mod.do_modulo(CustomBytes(b"hi %b"), tainted_bytes)
+        assert type(res_bmod) is CustomBytes and res_bmod == b"mod:hi <x>"
+        res_brmod = mod.do_modulo(tainted_bytes_tpl, RightModBytes(b"y"))
+        assert type(res_brmod) is RightModBytes and res_brmod == b"rmod:hi %b:y"
+        tainted_boverride = RightModBytesOverride(b"y")
+        assert taint_pyobject_with_ranges(tainted_boverride, by_ranges)
+        res_boverride = mod.do_modulo(RightModBytes(b"hi %b"), tainted_boverride)
+        assert type(res_boverride) is RightModBytesOverride and res_boverride == b"override:hi %b:y"
+        tainted_bmeta = MetaBytesChild(b"y")
+        assert taint_pyobject_with_ranges(tainted_bmeta, by_ranges)
+        res_bmeta = mod.do_modulo(RightModBytes(b"hi %b"), tainted_bmeta)
+        assert type(res_bmeta) is RightModBytes and res_bmeta == b"rmod:hi %b:y"
+        res_bplain = mod.do_modulo(PlainBytes(b"hi %b"), tainted_bytes)
+        assert res_bplain == b"hi <x>" and len(get_ranges(res_bplain)) == 1
+
+        class CustomByteArray(bytearray):
+            def __mod__(self, arg: Any) -> "CustomByteArray":
+                return CustomByteArray(b"mod:" + super().__mod__(arg))
+
+        class RightModByteArray(bytearray):
+            def __rmod__(self, left: Any) -> "RightModByteArray":
+                return RightModByteArray(b"rmod:" + bytes(left) + b":" + bytes(self))
+
+        class RightModByteArrayOverride(RightModByteArray):
+            def __rmod__(self, left: Any) -> "RightModByteArrayOverride":
+                return RightModByteArrayOverride(b"override:" + bytes(left) + b":" + bytes(self))
+
+        class MetaByteArrayChild(RightModByteArray, metaclass=FreshRmodMeta):
+            pass
+
+        class PlainByteArray(bytearray):
+            pass
+
+        tainted_ba = taint_pyobject(
+            bytearray(b"<x>"), source_name="q", source_value=bytearray(b"<x>"), source_origin=OriginType.PARAMETER
+        )
+        tainted_ba_tpl = taint_pyobject(
+            bytearray(b"hi %b"), source_name="q", source_value=bytearray(b"hi %b"), source_origin=OriginType.PARAMETER
+        )
+        tainted_bay = taint_pyobject(
+            bytearray(b"y"), source_name="q", source_value=bytearray(b"y"), source_origin=OriginType.PARAMETER
+        )
+        bay_ranges = get_ranges(tainted_bay)
+        res_bamod = mod.do_modulo(CustomByteArray(b"hi %b"), tainted_ba)
+        assert type(res_bamod) is CustomByteArray and res_bamod == bytearray(b"mod:hi <x>")
+        res_barmod = mod.do_modulo(tainted_ba_tpl, RightModByteArray(b"y"))
+        assert type(res_barmod) is RightModByteArray and res_barmod == bytearray(b"rmod:hi %b:y")
+        tainted_ba_override = RightModByteArrayOverride(b"y")
+        assert taint_pyobject_with_ranges(tainted_ba_override, bay_ranges)
+        res_ba_override = mod.do_modulo(RightModByteArray(b"hi %b"), tainted_ba_override)
+        assert type(res_ba_override) is RightModByteArrayOverride and res_ba_override == bytearray(b"override:hi %b:y")
+        tainted_ba_meta = MetaByteArrayChild(b"y")
+        assert taint_pyobject_with_ranges(tainted_ba_meta, bay_ranges)
+        res_ba_meta = mod.do_modulo(RightModByteArray(b"hi %b"), tainted_ba_meta)
+        assert type(res_ba_meta) is RightModByteArray and res_ba_meta == bytearray(b"rmod:hi %b:y")
+        res_baplain = mod.do_modulo(PlainByteArray(b"hi %b"), tainted_ba)
+        assert res_baplain == bytearray(b"hi <x>") and len(get_ranges(res_baplain)) == 1
 
 
 @pytest.mark.parametrize("is_tainted", [True, False])

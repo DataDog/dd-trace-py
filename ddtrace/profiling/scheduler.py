@@ -64,7 +64,7 @@ class Scheduler(periodic.PeriodicService):
 
         upload_start_ns = time.monotonic_ns()
         # upload() returns the ProfilerStats JSON captured at the swap boundary,
-        # bundled with the upload that produced it. No separate read step needed.
+        # including frame truncation. No separate take step.
         stats_json: str = ""
         # No reason is reported when upload() raises: it raises before the native upload,
         # which keeps the samples for the next profile, so no profile was dropped.
