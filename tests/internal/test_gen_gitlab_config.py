@@ -144,7 +144,7 @@ def test_release_baseline_smoke_trigger_only_needs_generator(gen_gitlab_config_m
     [
         ("benchmarks/code_provenance/scenario.py", [], "code_provenance"),
         ("benchmarks/code_provenance/scenario.py", ["benchmarks::span"], "code_provenance"),
-        ("benchmarks/bm/flask_utils.py", ["benchmarks::flask_streaming"], "flask_streaming"),
+        ("benchmarks/flask_streaming/scenario.py", ["benchmarks::flask_streaming"], "flask_streaming"),
         ("ddtrace/_trace/span.py", ["benchmarks::span"], None),
     ],
 )
@@ -188,12 +188,32 @@ def test_release_baseline_smoke_selection(
         ("benchmarks/bm/__init__.py", None),
         ("benchmarks/bm/_scenario.py", None),
         (
+            "benchmarks/bm/flask_utils.py",
+            ["errortracking_flask_sqli", "flask_simple", "flask_sqli", "flask_streaming"],
+        ),
+        (
             "benchmarks/bm/iast_utils.py",
             [
                 "appsec_iast_aspects",
                 "appsec_iast_aspects_ospath",
                 "appsec_iast_aspects_re_module",
                 "appsec_iast_aspects_split",
+            ],
+        ),
+        (
+            "benchmarks/bm/utils.py",
+            [
+                "appsec_iast_aspects",
+                "appsec_iast_aspects_ospath",
+                "appsec_iast_aspects_re_module",
+                "appsec_iast_aspects_split",
+                "flask_simple",
+                "otel_sdk_span",
+                "otel_span",
+                "recursive_computation",
+                "set_http_meta",
+                "span",
+                "tracer",
             ],
         ),
     ],
