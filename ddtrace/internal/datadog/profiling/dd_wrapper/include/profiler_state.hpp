@@ -86,7 +86,6 @@ class ProfilerState
     // upload in UploaderBuilder::build, which would drop the value.
     std::string profiler_settings_info_json;
 
-    // Statistics that describe the process, reported with every profile (see ProcessStats).
     ProcessStats process_stats{};
 
     // ========================================================================

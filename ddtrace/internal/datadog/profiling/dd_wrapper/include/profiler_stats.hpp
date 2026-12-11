@@ -99,14 +99,12 @@ class ProcessStats
     void postfork_child();
 
   private:
-    // Profiles dropped since the last profile that serialized (see take_serialize_failures).
     std::atomic<size_t> serialize_failed_count{ 0 };
 
     // Unset is not 0: Sampler::set_interval does not clamp, so an interval below 1us stores 0.
     static constexpr size_t sampling_interval_unset = std::numeric_limits<size_t>::max();
     std::atomic<size_t> sampling_interval_us{ sampling_interval_unset };
 
-    // Each holds unset, false_value or true_value.
     static constexpr std::uint8_t unset = 0;
     static constexpr std::uint8_t false_value = 1;
     static constexpr std::uint8_t true_value = 2;
@@ -116,6 +114,7 @@ class ProcessStats
 /*
 ProfilerStats holds statistics around Profiling to be sent along
 with the actual Profiles.
+Statistics that describe the process rather than the current profile are in ProcessStats.
 
 Most statistics belong to one of three groups, each indexed by an enum with a matching metadata
 table (JSON key, and for counters whether they are counted lock-free). Each enum and its table are
@@ -179,7 +178,6 @@ class ProfilerStats
     static_assert(names_sorted(counter_info), "counter_info names must be in alphabetical order");
 
     // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
-    // The sampling interval, which describes the process, is in ProcessStats.
     enum class Gauge : std::uint8_t
     {
         // Discovered asyncio runtime offsets
@@ -216,7 +214,6 @@ class ProfilerStats
     static_assert(names_sorted(gauge_info), "gauge_info names must be in alphabetical order");
 
     // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
-    // Flags that describe the process rather than the profile are in ProcessStats.
     enum class Flag : std::uint8_t
     {
         // Asyncio diagnostics used to distinguish hook, offset discovery, and task traversal failures
@@ -285,8 +282,7 @@ class ProfilerStats
     // Adds to the pending count of a lock-free counter. Safe to call from any thread.
     static void add_lock_free(LockFreeCounter counter, size_t count = 1) { add_pending(counter.counter, count); }
 
-    // Moves the counts added since the last call onto the lock-free counters of this object. Uploads
-    // call it through take_internal_metadata_json(); tests call it to read the pending counts.
+    // Moves the counts added since the last call onto the lock-free counters of this object.
     void collect_pending();
 
     void set_asyncio_loop_tracked(bool tracked);

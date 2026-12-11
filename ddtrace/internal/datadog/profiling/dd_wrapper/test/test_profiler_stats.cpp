@@ -142,8 +142,6 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)), expected);
 }
 
-// Taking the JSON of a profile that serialized (UploaderBuilder::build) starts the next profile from
-// fresh stats, as reset_state() does.
 TEST_F(ProfilerStatsTest, ResetStateAndTakeInternalMetadataJsonLeaveFreshStats)
 {
     Datadog::ProcessStats process_stats;
@@ -157,8 +155,6 @@ TEST_F(ProfilerStatsTest, ResetStateAndTakeInternalMetadataJsonLeaveFreshStats)
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)), fresh_fields());
 }
 
-// The process-wide stats are not part of a profile: taking the JSON of a profile (UploaderBuilder::build)
-// or resetting the ProfilerStats (ddup_reset, the child after a fork) leaves them reported.
 TEST_F(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
 {
     Datadog::ProcessStats process_stats;
@@ -172,7 +168,7 @@ TEST_F(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
     EXPECT_EQ(fields.at("sampling_interval_us"), "100");
     EXPECT_EQ(fields.at("fast_copy_memory_enabled"), "true");
 
-    // 0 is a set interval: only a fresh ProcessStats leaves it out (see fresh_fields).
+    // 0 is a set interval, not unset.
     process_stats.set_sampling_interval_us(0);
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("sampling_interval_us"), "0");
 }

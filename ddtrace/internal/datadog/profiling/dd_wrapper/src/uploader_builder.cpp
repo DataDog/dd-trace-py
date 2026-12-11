@@ -216,7 +216,6 @@ Datadog::UploaderBuilder::build()
                 state.last_upload_stats_json.clear();
             }
             borrowed.stats().reset_state();
-            // Count the dropped profile, so that the next profile that serializes reports it.
             state.process_stats.record_serialize_failure();
             auto err = encoded.err;
             std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
