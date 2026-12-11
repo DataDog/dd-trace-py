@@ -2122,6 +2122,21 @@ class LLMObs(Service):
         cls._instance._user_span_processor = processor
 
     @classmethod
+    def dropped_events(cls) -> dict[str, dict[str, int]]:
+        """Return how many events the LLM Observability writers of this process dropped instead of sending them,
+        by event type (for example "span" or "evaluation_metric") and reason ("buffer_full", "encoding_error",
+        "http_error", "connection_error" or "missing_api_key"), for example {"span": {"buffer_full": 3}}.
+
+        Span events sent with the APM trace are sent, and dropped, by the trace writer, and are not counted here.
+        Nor is a span the evaluator runner skips because its buffer is full: that skips an evaluation, and is not
+        a writer drop.
+
+        The counts belong to this process: they start at zero when it starts, and again in a forked child, and
+        only grow, so they can be exported as counters (to Prometheus, for example) to alert on lost data.
+        """
+        return telemetry.dropped_events()
+
+    @classmethod
     def _integration_is_enabled(cls, integration: str) -> bool:
         module_name = SUPPORTED_LLMOBS_INTEGRATIONS.get(
             integration, _INTEGRATIONS_W_PROPAGATION_SUPPORT.get(integration)
