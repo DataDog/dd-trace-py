@@ -57,3 +57,23 @@ experiments:
           - name: exceptionprofilermonitoring-bare-reraise-interval-1
             thresholds:
               - execution_time < 0.016 ms
+          # gcpausecallback — CI headroom: max(job 2356838923, 2357800100)
+          # 90% CI upper × 1.15, then ceil to next 0.1 µs (peer ~10–15%).
+          - name: gcpausecallback-off-gen0
+            thresholds:
+              - execution_time < 0.0125 ms
+          - name: gcpausecallback-aggregate-gen0
+            thresholds:
+              - execution_time < 0.0164 ms
+          - name: gcpausecallback-events-gen0
+            thresholds:
+              - execution_time < 0.0175 ms
+          - name: gcpausecallback-off-gen2
+            thresholds:
+              - execution_time < 0.0124 ms
+          - name: gcpausecallback-aggregate-gen2
+            thresholds:
+              - execution_time < 0.0167 ms
+          - name: gcpausecallback-events-gen2
+            thresholds:
+              - execution_time < 0.0179 ms
