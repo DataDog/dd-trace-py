@@ -126,6 +126,9 @@ configure_stack_internal_test(test_weak_task_links)
 dd_wrapper_add_test(test_task_links test_task_links.cpp)
 configure_stack_internal_test(test_task_links)
 
+dd_wrapper_add_test(test_task_unwind test_task_unwind.cpp)
+configure_stack_internal_test(test_task_unwind)
+
 dd_wrapper_add_test(test_sampler test_sampler.cpp)
 configure_stack_internal_test(test_sampler)
 
