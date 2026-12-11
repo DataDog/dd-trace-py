@@ -40,10 +40,12 @@ fuzz_infra:
     # Install vault for fuzzing API authentication
     - >-
       VAULT_VERSION=1.21.1 &&
-      curl -fsSL "https://releases.hashicorp.com/vault/${VAULT_VERSION}/vault_${VAULT_VERSION}_linux_amd64.zip"
+      curl --retry 5 --retry-delay 2 --retry-connrefused -fsSL "https://releases.hashicorp.com/vault/${VAULT_VERSION}/vault_${VAULT_VERSION}_linux_amd64.zip"
       -o /tmp/vault.zip &&
+      echo "4088617653eba4ea341b6166130239fcbe42edc7839c7f7c6209d280948769c7  /tmp/vault.zip" | sha256sum --check - &&
       unzip -o /tmp/vault.zip -d /usr/local/bin &&
       rm /tmp/vault.zip &&
-      chmod +x /usr/local/bin/vault
+      chmod +x /usr/local/bin/vault ||
+      exit 1
   script:
     - python3 .gitlab/scripts/fuzz_infra.py

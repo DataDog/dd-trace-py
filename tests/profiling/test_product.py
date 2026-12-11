@@ -279,7 +279,9 @@ def test_removed_config_reverts_to_less_specific_config(restart_profiler: _Recor
 
     callback([_payload("service", None)])
 
-    assert restart_profiler.last[STACK] is True
+    # A fresh binding, so mypy does not keep the narrowed type of the earlier assert.
+    restarted_with = restart_profiler.last
+    assert restarted_with[STACK] is True
     assert set(remoteconfig.debug_configs) == {"env"}
 
 
@@ -304,7 +306,9 @@ def test_config_retargeted_away_loses_its_specificity(restart_profiler: _Recorde
 
     callback([_payload("a", _profiling_content({"service": "other-service"}, {"cpuTime": True}))])
 
-    assert restart_profiler.last[STACK] is False
+    # A fresh binding, so mypy does not keep the narrowed type of the earlier assert.
+    restarted_with = restart_profiler.last
+    assert restarted_with[STACK] is False
     assert set(remoteconfig.debug_configs) == {"a", "b"}
 
 
@@ -855,10 +859,12 @@ def test_start_profiler_with_only_native_heap_enabled(
 def test_product_activated_when_profiling_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     from ddtrace.internal.profiling import product
 
-    monkeypatch.setattr(product.profiling_config, "enabled", False)
+    # profiling_config is imported at module level from its origin: product's own
+    # import renames it, so accessing it through product is not an explicit re-export.
+    monkeypatch.setattr(profiling_config, "enabled", False)
     assert not product.activated()
 
-    monkeypatch.setattr(product.profiling_config, "enabled", True)
+    monkeypatch.setattr(profiling_config, "enabled", True)
     assert product.activated()
 
 
@@ -924,7 +930,11 @@ def test_removing_config_restores_env_collectors(
     _start_bootstrap_profiler(_env_collectors())
 
     callback([_payload("env", _profiling_content({"env": ENV}, {"locks": True}))])
-    assert profiling_config.lock.enabled is True
+    # A fresh binding: asserting directly on the member expression would narrow it
+    # for the rest of the function, making the False assert below statically
+    # unreachable to mypy.
+    lock_enabled = profiling_config.lock.enabled
+    assert lock_enabled is True
 
     # The configuration from the environment still has the lock collector disabled.
     callback([_payload("env", None)])
@@ -1046,7 +1056,7 @@ def test_profiler_starts_with_remote_config_disabled() -> None:
     from ddtrace.internal.service import ServiceStatus
     from ddtrace.profiling import bootstrap
 
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING  # type: ignore[attr-defined]
+    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
     assert remoteconfig_poller.get_registered(RemoteConfigProduct.ApmProfiling) is None
 
     print("OK")
@@ -1075,7 +1085,7 @@ def test_profiler_starts_when_remote_config_fails_to_start() -> None:
     from ddtrace.internal.service import ServiceStatus
     from ddtrace.profiling import bootstrap
 
-    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING  # type: ignore[attr-defined]
+    assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
     # The profiling product depends on remote-configuration, so it does not subscribe to Remote Config.
     assert remoteconfig_poller.get_registered(RemoteConfigProduct.ApmProfiling) is None
 

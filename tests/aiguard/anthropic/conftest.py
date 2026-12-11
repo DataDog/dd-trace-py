@@ -5,27 +5,11 @@ import json
 import httpx
 import pytest
 
-from ddtrace.aiguard._context import reset_aiguard_context_active
-from ddtrace.aiguard._context import set_aiguard_context_active
 from ddtrace.aiguard._initialization import load_ai_guard
 from ddtrace.contrib.internal.anthropic.patch import patch
 from ddtrace.contrib.internal.anthropic.patch import unpatch
 from tests.aiguard.utils import override_ai_guard_config
 from tests.utils import override_env
-
-
-@pytest.fixture
-def aiguard_active_context():
-    """Mark the current task as under active AI Guard evaluation for the test.
-
-    Always resets on teardown — even if the test raises — so subsequent tests
-    do not observe a leaked active counter.
-    """
-    token = set_aiguard_context_active()
-    try:
-        yield
-    finally:
-        reset_aiguard_context_active(token)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -68,8 +52,7 @@ def anthropic_sdk_buffered():
     """Like ``anthropic_sdk`` but with stream-response evaluation enabled.
 
     Enables ``DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED`` *before* calling
-    ``patch()`` so ``_install_anthropic_wrappers`` sees the flag as True and
-    actually installs the ``BufferedAIGuardStream`` wrappers.
+    patch(), so the streams the tests create are buffered by AI Guard.
     """
     with override_env(dict(ANTHROPIC_API_KEY="<not-a-real-key>")):
         with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=True)):

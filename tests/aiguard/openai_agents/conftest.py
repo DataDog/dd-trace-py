@@ -3,6 +3,8 @@
 import pytest
 
 from ddtrace.aiguard._initialization import load_ai_guard
+from ddtrace.contrib.internal.openai.patch import patch as patch_openai
+from ddtrace.contrib.internal.openai.patch import unpatch as unpatch_openai
 from ddtrace.contrib.internal.openai_agents.patch import patch
 from ddtrace.contrib.internal.openai_agents.patch import unpatch
 from tests.aiguard.utils import override_ai_guard_config
@@ -28,3 +30,11 @@ def openai_agents_patched():
     patch()
     yield
     unpatch()
+
+
+@pytest.fixture
+def openai_patched():
+    """The OpenAI integration too, so the model responses of a run are evaluated."""
+    patch_openai()
+    yield
+    unpatch_openai()

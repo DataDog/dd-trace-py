@@ -1,3 +1,4 @@
+import time
 from typing import Optional
 from unittest.mock import ANY
 
@@ -24,6 +25,16 @@ from tests.appsec.iast.taint_sinks._taint_sinks_utils import get_parametrize
 @pytest.mark.parametrize("value", [None, "", "ls"])
 def test_cmdi_analyzer_without_arguments(value: Optional[str]) -> None:
     assert command_injection_sensitive_analyzer(Evidence(value=value)) == []
+
+
+def test_cmdi_analyzer_redacts_arguments_after_sudo_on_a_later_line() -> None:
+    assert command_injection_sensitive_analyzer(Evidence(value="\n  sudo ls -la")) == [{"start": 11, "end": 14}]
+
+
+def test_cmdi_analyzer_takes_linear_time() -> None:
+    start = time.perf_counter()
+    assert command_injection_sensitive_analyzer(Evidence(value="\n" * 20_000)) == []
+    assert time.perf_counter() - start < 1
 
 
 @pytest.mark.parametrize(

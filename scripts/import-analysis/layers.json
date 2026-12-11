@@ -39,6 +39,7 @@
 
     "ddtrace.internal.ci_visibility": "product:ci_visibility",
     "ddtrace.internal.test_visibility": "product:ci_visibility",
+    "ddtrace.contrib.internal.unittest": "product:ci_visibility",
 
     "ddtrace.errortracking": "product:errortracking",
 
@@ -61,6 +62,7 @@
       "falling through with no rules applied at all."
     ],
     "top_level": [
+      "ddtrace._error_attribution",
       "ddtrace._monkey",
       "ddtrace.auto",
       "ddtrace.constants",

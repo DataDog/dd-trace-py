@@ -425,3 +425,19 @@ def test_native_periodic_thread_type_is_named_after_its_module():
 
     assert _threads.PeriodicThread.__module__ == "ddtrace.internal.native._threads"
     assert _threads.PeriodicThread.__qualname__ == "PeriodicThread"
+
+
+@pytest.mark.subprocess(ddtrace_run=True, env=dict(DD_UNLOAD_MODULES_FROM_SITECUSTOMIZE="1"), err=None)
+def test_threads_follow_the_application_copy_of_threading():
+    # Module cloning gives the application a copy of threading distinct from ddtrace's.
+    # ddtrace.internal.threads no longer registers its import hook at import time, to
+    # avoid installing the module watchdog in processes that never run the bootstrap;
+    # the bootstrap registers it when it enables cloning, so the helpers must keep
+    # following the application's copy.
+    import threading
+
+    import ddtrace.internal.threads
+
+    assert threading is not ddtrace.internal.threads._threading
+    assert ddtrace.internal.threads._app_threading is threading
+    assert ddtrace.internal.threads.current_thread() is threading.current_thread()

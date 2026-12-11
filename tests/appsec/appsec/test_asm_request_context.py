@@ -253,3 +253,118 @@ def test_log_waf_callback_rasp_out_of_context(caplog):
     assert len(records) == 1
     assert records[0].levelname == "DEBUG"
     assert not any(r.levelname == "WARNING" for r in caplog.records)
+
+
+_API_SECURITY_CONFIG = {"_asm_enabled": True, "_api_security_enabled": True}
+
+
+@pytest.fixture
+def may_collect_schema(monkeypatch):
+    def set_decision(value=True):
+        monkeypatch.setattr(_asm_request_context, "API_SEC_MAY_COLLECT", lambda env: value)
+
+    return set_decision
+
+
+def _response_body_address():
+    from ddtrace.appsec._constants import SPAN_DATA_NAMES
+
+    env = _asm_request_context.get_active_asm_context()
+    value = env.waf_addresses.get(SPAN_DATA_NAMES.RESPONSE_BODY)
+    return value() if callable(value) else value
+
+
+def test_response_body_chunks_are_joined(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        for chunk in (b'{"email": ', b'"john@example.com"', b"}", b""):
+            _asm_request_context._set_headers_and_response_chunk(chunk, None)
+        assert _response_body_address() == {"email": "john@example.com"}
+
+
+def test_response_body_chunks_are_not_kept_for_unparsable_content_type(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema(False)
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/octet-stream"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
+        env = _asm_request_context.get_active_asm_context()
+        assert env.response_body_chunks is None
+        assert not env.api_security_turned_away
+        assert _response_body_address() is None
+
+
+def test_response_body_chunks_are_dropped_over_the_size_limit(may_collect_schema):
+    from ddtrace.appsec._constants import API_SECURITY
+
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": "', None)
+        _asm_request_context._set_headers_and_response_chunk(b"x" * API_SECURITY.MAX_PAYLOAD_SIZE, None)
+        _asm_request_context._set_headers_and_response_chunk(b'"}', None)
+        env = _asm_request_context.get_active_asm_context()
+        assert env.response_body_chunks == bytearray()
+        assert _response_body_address() is None
+
+
+def test_response_body_chunks_are_not_kept_when_the_endpoint_is_not_sampled(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema(False)
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
+        env = _asm_request_context.get_active_asm_context()
+        assert env.response_body_chunks is None
+        assert env.api_security_turned_away
+        assert _response_body_address() is None
+
+
+def test_response_body_chunks_are_ignored_from_sub_app_middlewares(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None, True)
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None, False)
+        assert _response_body_address() == {"a": 1}
+
+
+def test_response_body_chunks_are_not_kept_without_endpoint_key(may_collect_schema):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema(None)
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
+        env = _asm_request_context.get_active_asm_context()
+        assert env.response_body_chunks is None
+        assert not env.api_security_turned_away
+
+
+def test_response_body_chunks_are_released_when_the_context_is_finalized(may_collect_schema):
+    from ddtrace.appsec._constants import SPAN_DATA_NAMES
+
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": "application/json"})
+        _asm_request_context._set_headers_and_response_chunk(b'{"a": 1}', None)
+        env = _asm_request_context.get_active_asm_context()
+        _asm_request_context.finalize_asm_env(env)
+        assert env.response_body_chunks is None
+        assert SPAN_DATA_NAMES.RESPONSE_BODY not in env.waf_addresses
+
+
+@pytest.mark.parametrize(
+    "content_type,kept",
+    [
+        ("application/problem+json", True),
+        ("Text/XML; charset=utf-8", True),
+        ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", False),
+        ('application/octet-stream; name="report.json"', False),
+        ("application/x-ndjson", False),
+    ],
+)
+def test_response_body_chunks_content_type_gate(may_collect_schema, content_type, kept):
+    with asm_context(config=_API_SECURITY_CONFIG):
+        may_collect_schema()
+        _asm_request_context._set_headers_and_response_chunk(None, {"content-type": content_type})
+        _asm_request_context._set_headers_and_response_chunk(b"<a>1</a>", None)
+        env = _asm_request_context.get_active_asm_context()
+        assert (env.response_body_chunks is not None) is kept

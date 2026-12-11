@@ -14,6 +14,8 @@ from ddtrace.internal._runtime_id import get_runtime_id
 from ddtrace.internal.hostname import get_hostname
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
+from ddtrace.internal.native_exceptions import is_panic_exception
+from ddtrace.internal.native_exceptions import is_recoverable_error
 from ddtrace.internal.packages import is_distribution_available
 from ddtrace.internal.remoteconfig import ConfigMetadata
 from ddtrace.internal.remoteconfig import Payload
@@ -246,7 +248,9 @@ class RemoteConfigClient:
                     if self._native is not None:
                         try:
                             self._native.set_config_state(change.path, "invalid JSON content")
-                        except Exception:
+                        except BaseException as e:
+                            if not is_recoverable_error(e):
+                                raise
                             log.debug("failed to report config error for %s", change.path, exc_info=True)
                     continue
             metadata = ConfigMetadata(
@@ -321,7 +325,11 @@ class RemoteConfigClient:
                             "elapsed_time": "%.3f" % elapsed_time,
                         },
                     )
-            except Exception:
+            except BaseException as e:
+                # A Rust panic in a product's native code must not stop the others,
+                # nor end the thread that drives them.
+                if not is_recoverable_error(e):
+                    raise
                 log.error(
                     "[%s][P: %s] Error calling periodic method for product %s",
                     os.getpid(),
@@ -358,7 +366,11 @@ class RemoteConfigClient:
                                 "elapsed_time": "%.3f" % elapsed_time,
                             },
                         )
-                except Exception:
+                except BaseException as e:
+                    # The changes are not delivered again, so a panic in one product
+                    # must not cost the other products theirs.
+                    if not is_recoverable_error(e):
+                        raise
                     log.error(
                         "[%s][P: %s] Error dispatching to product %s. Payloads: %r",
                         os.getpid(),
@@ -405,15 +417,24 @@ class RemoteConfigClient:
             # keeps running even when a fetch fails.
             self._dispatch_payloads(self._reconcile(changes, {str(p) for p in products}))
             return True
-        except Exception:
-            log.debug("remote configuration client request failed", exc_info=True)
+        except BaseException as e:
+            if not is_recoverable_error(e):
+                raise
+            # A panic is a bug rather than a transient failure, such as an
+            # unreachable agent, so it is reported at a visible level.
+            if is_panic_exception(e):
+                log.error("remote configuration client request failed", exc_info=True)
+            else:
+                log.debug("remote configuration client request failed", exc_info=True)
             return False
 
     def enable_shared_memory(self) -> None:
         """Enable cross-process SHM on the master process (called before forking)."""
         try:
             self.ensure_native().enable_shared_memory()
-        except Exception:
+        except BaseException as e:
+            if not is_recoverable_error(e):
+                raise
             log.debug("failed to enable remote config broadcast", exc_info=True)
 
     def make_reader(self) -> Optional[Any]:
@@ -424,7 +445,9 @@ class RemoteConfigClient:
             try:
                 self._reader.reset()
                 self._unconfirmed = set(self._applied)
-            except Exception:
+            except BaseException as e:
+                if not is_recoverable_error(e):
+                    raise
                 log.debug("failed to reset inherited remote config reader", exc_info=True)
                 self._reader = None
             return self._reader
@@ -434,7 +457,9 @@ class RemoteConfigClient:
         try:
             self._reader = self._native.make_reader()
             self._unconfirmed = set(self._applied)
-        except Exception:
+        except BaseException as e:
+            if not is_recoverable_error(e):
+                raise
             log.debug("failed to create remote config reader", exc_info=True)
             self._reader = None
         return self._reader

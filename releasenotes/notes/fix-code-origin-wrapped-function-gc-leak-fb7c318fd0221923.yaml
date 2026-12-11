@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    code origin for spans: Fixes a memory leak where applications that create web apps repeatedly,
+    such as a FastAPI test suite that builds one app per test, never free those apps while Code
+    Origin for Spans is enabled.

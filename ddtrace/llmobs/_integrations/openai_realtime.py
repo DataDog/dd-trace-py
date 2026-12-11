@@ -55,6 +55,7 @@ from types import SimpleNamespace
 from typing import Any
 from typing import Optional
 
+from ddtrace.internal import forksafe
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import uuid4
 from ddtrace.internal.utils.formats import _get_attr
@@ -159,14 +160,7 @@ class _AudioAccumulator:
         self._chunk_bytes.append(decoded)
 
     def trim_leading(self, decoded_bytes: int) -> None:
-        """Drop the buffered chunks that lie entirely within this segment's first `decoded_bytes`.
-
-        Used to cut the pre-speech audio a continuously-streaming client appends (the microphone
-        keeps sending while the agent talks) off the front of a user turn, so the captured audio
-        covers the same window the span reports. Trimming is whole-chunk - chunks are separately
-        encoded base64 and PCM16 samples must stay byte-aligned - so up to one chunk of lead-in
-        survives, which is well inside the prefix padding the onset offset already includes.
-        """
+        """Drop exactly decoded_bytes from the front; callers align the offset to samples."""
         if decoded_bytes <= 0:
             return
         if decoded_bytes >= self.total_decoded_bytes:
@@ -186,6 +180,11 @@ class _AudioAccumulator:
         if count:
             del self.chunks[:count]
             del self._chunk_bytes[:count]
+        remainder = decoded_bytes - dropped
+        if remainder and self.chunks:
+            raw = base64.b64decode(self.chunks[0])[remainder:]
+            self.chunks[0] = base64.b64encode(raw).decode("ascii")
+            self._chunk_bytes[0] = len(raw)
         # Re-derive the cap from what actually survived, which also reopens a segment the lead-in had
         # closed. On a continuously-streaming client the lead-in is what spends the cap (the buffer
         # stays open across the whole previous agent response), and `append` drops `_chunk_bytes`
@@ -265,6 +264,7 @@ class _InputTurn:
         # Offset (ms) on the session's input-audio-buffer timeline of the first chunk buffered for
         # this turn, so a VAD offset can be converted into a byte offset into `audio`.
         self.audio_base_ms: Optional[float] = None
+        self.audio_alignment_unavailable = False
         # Tool results the app fed back (function_call_output) before the next response.
         self.tool_results: list[ToolResult] = []
 
@@ -276,6 +276,7 @@ class _InputTurn:
         self.audio.clear()
         self.speech_start_ns = None
         self.audio_base_ms = None
+        self.audio_alignment_unavailable = False
 
 
 class _ResponseTurn:
@@ -334,6 +335,10 @@ class _RealtimeState:
         # Decoded input bytes seen before the session's audio format was known, held until a rate
         # arrives to convert them (see `_advance_input_buffer_clock`).
         self._pending_input_bytes: int = 0
+        self._pending_input_bytes_at_ns: Optional[int] = None
+        # Microphone sends and server parsing can run on different application threads.
+        # Protect input transactions, then detach before calling tracing or export code.
+        self._input_lock = forksafe.RLock()
         self._pending_input = _InputTurn()
         self._responses: dict[str, Any] = {}
         self._input_transcripts: dict[str, str] = {}
@@ -365,7 +370,8 @@ class _RealtimeState:
                     self._append_input_audio(audio)
             elif event_type == "input_audio_buffer.clear":
                 # Discarded input audio must not be attributed to the next response.
-                self._pending_input.discard_audio()
+                with self._input_lock:
+                    self._pending_input.discard_audio()
             elif event_type == "conversation.item.create":
                 self._absorb_input_item(_get_attr(event, "item", None))
         except Exception:
@@ -390,23 +396,27 @@ class _RealtimeState:
                 # The commit that follows is the authoritative end of user speech (and overwrites
                 # this); recording it here only covers a session that never commits, so the window
                 # still gets an end.
-                if self._pending_input.speech_end_ns is None:
-                    self._pending_input.speech_end_ns = time.time_ns()
+                with self._input_lock:
+                    if self._pending_input.speech_end_ns is None:
+                        self._pending_input.speech_end_ns = time.time_ns()
                 return
             if event_type == "input_audio_buffer.committed":
-                self._pending_input.item_id = _get_attr(event, "item_id", None)
-                self._pending_input.speech_end_ns = time.time_ns()
+                with self._input_lock:
+                    self._pending_input.item_id = _get_attr(event, "item_id", None)
+                    self._pending_input.speech_end_ns = time.time_ns()
                 return
             if event_type == "input_audio_buffer.cleared":
-                self._pending_input.discard_audio()
+                with self._input_lock:
+                    self._pending_input.discard_audio()
                 return
             if event_type == "conversation.item.input_audio_transcription.completed":
                 item_id = _get_attr(event, "item_id", None)
                 transcript = str(_get_attr(event, "transcript", "") or "")
                 if item_id is not None:
                     self._input_transcripts[item_id] = transcript
-                if self._pending_input.item_id == item_id and not self._pending_input.transcript:
-                    self._pending_input.transcript = transcript
+                with self._input_lock:
+                    if self._pending_input.item_id == item_id and not self._pending_input.transcript:
+                        self._pending_input.transcript = transcript
                 # A finished turn may have been waiting on exactly this transcript — finalize it now.
                 for turn in [t for t in self._awaiting if t.input.item_id == item_id]:
                     turn.input.transcript = turn.input.transcript or transcript
@@ -461,18 +471,19 @@ class _RealtimeState:
 
     def _append_input_audio(self, b64: str) -> None:
         """Buffer a client audio append for the pending turn and advance the input-buffer clock."""
-        pending = self._pending_input
-        # Fold in anything buffered before the format was known first, so the base offset captured
-        # below sits on the same timeline the VAD offsets are later projected against.
-        self._advance_input_buffer_clock(0)
-        if pending.audio.start_ns is None and self._input_buffer_ms_at_ns is not None:
-            # First chunk of this turn and the clock is live: remember where it sits on the session's
-            # input-buffer timeline, so a VAD offset can be turned into a byte offset into what we
-            # buffer here. Left at None while the clock is dead, since a base of 0 would read as
-            # "this turn starts at the session origin" and over-trim the front of the segment.
-            pending.audio_base_ms = self._input_buffer_ms
-        pending.audio.append(b64, self._input_audio_mime, self._input_audio_rate)
-        self._advance_input_buffer_clock(_decoded_b64_len(b64))
+        with self._input_lock:
+            pending = self._pending_input
+            # Fold in anything buffered before the format was known first, so the base offset captured
+            # below sits on the same timeline the VAD offsets are later projected against.
+            self._advance_input_buffer_clock(0)
+            if pending.audio.start_ns is None and self._input_buffer_ms_at_ns is not None:
+                # First chunk of this turn and the clock is live: remember where it sits on the session's
+                # input-buffer timeline, so a VAD offset can be turned into a byte offset into what we
+                # buffer here. Left at None while the clock is dead, since a base of 0 would read as
+                # "this turn starts at the session origin" and over-trim the front of the segment.
+                pending.audio_base_ms = self._input_buffer_ms
+            pending.audio.append(b64, self._input_audio_mime, self._input_audio_rate)
+            self._advance_input_buffer_clock(_decoded_b64_len(b64))
 
     def _advance_input_buffer_clock(self, decoded_bytes: int) -> None:
         """Track how far into the session's input audio the buffer now extends, and when we got there.
@@ -485,13 +496,26 @@ class _RealtimeState:
         the projection unavailable: the backlog simply never converts and `_input_buffer_ms_at_ns`
         stays None, which is what marks the clock dead.
         """
+        if decoded_bytes:
+            self._pending_input_bytes_at_ns = time.time_ns()
         self._pending_input_bytes += decoded_bytes
         bytes_per_second = _bytes_per_second(self._input_audio_mime, self._input_audio_rate)
-        if not bytes_per_second:
+        if not bytes_per_second or not self._pending_input_bytes:
             return
         self._input_buffer_ms += self._pending_input_bytes / bytes_per_second * 1000
         self._pending_input_bytes = 0
-        self._input_buffer_ms_at_ns = time.time_ns()
+        self._input_buffer_ms_at_ns = self._pending_input_bytes_at_ns
+        pending = self._pending_input
+        if pending.audio_base_ms is None and pending.audio.start_ns is not None:
+            # The first format confirmation also describes the earlier buffered bytes. Recover
+            # this segment's origin even if it began before confirmation or after a buffer clear.
+            mime, rate = _segment_format(pending.audio, self._input_audio_mime, self._input_audio_rate)
+            if _bytes_per_second(mime, rate) == bytes_per_second:
+                pending.audio_base_ms = (
+                    self._input_buffer_ms - pending.audio.total_decoded_bytes / bytes_per_second * 1000
+                )
+                if not pending.audio.mime:
+                    pending.audio.mime, pending.audio.rate = mime, rate
 
     def _on_speech_started(self, audio_start_ms: Any) -> None:
         """Anchor the pending turn's user-speech window on the VAD speech onset.
@@ -508,25 +532,44 @@ class _RealtimeState:
         Only the first onset of a turn counts: a turn that VAD splits into several speech runs before
         a single commit is still one committed item, which began at the first run.
         """
-        pending = self._pending_input
-        if pending.speech_start_ns is not None:
-            return
-        onset_ns = self._buffer_offset_to_wall_ns(audio_start_ms, time.time_ns())
-        pending.speech_start_ns = onset_ns
-        had_audio = pending.audio.start_ns is not None
-        pending.audio.trim_leading(self._pre_onset_bytes(audio_start_ms))
-        if had_audio:
-            # Re-anchor the segment on the onset: whatever survived the trim starts there.
-            pending.audio.start_ns = onset_ns
+        with self._input_lock:
+            pending = self._pending_input
+            if pending.speech_start_ns is not None:
+                return
+            self._advance_input_buffer_clock(0)
+            offset_ms = _as_float(audio_start_ms)
+            if offset_ms is not None and not 0 <= offset_ms < float("inf"):
+                offset_ms = None
+            onset_ns = self._buffer_offset_to_wall_ns(offset_ms, time.time_ns())
+            pending.speech_start_ns = onset_ns
+            had_audio = pending.audio.start_ns is not None
+            trim_bytes = self._pre_onset_bytes(offset_ms)
+            if trim_bytes is None:
+                # A speech phase cannot place this recording safely. Keep the transcript/audio marker,
+                # but omit the recording and expose the missing alignment in response metadata.
+                pending.audio_alignment_unavailable = True
+            else:
+                if pending.audio.oversize and trim_bytes < pending.audio.total_decoded_bytes:
+                    pending.audio_alignment_unavailable = True
+                pending.audio.trim_leading(trim_bytes)
+            if had_audio:
+                # Re-anchor the segment on the onset: whatever survived the trim starts there.
+                pending.audio.start_ns = onset_ns
 
-    def _pre_onset_bytes(self, audio_start_ms: Any) -> int:
+    def _pre_onset_bytes(self, audio_start_ms: Any) -> Optional[int]:
         """Decoded byte count of the audio buffered for this turn ahead of the speech onset."""
         base_ms = self._pending_input.audio_base_ms
         onset_ms = _as_float(audio_start_ms)
-        bytes_per_second = _bytes_per_second(self._input_audio_mime, self._input_audio_rate)
+        mime, rate = _segment_format(self._pending_input.audio, self._input_audio_mime, self._input_audio_rate)
+        bytes_per_second = _bytes_per_second(mime, rate)
         if base_ms is None or onset_ms is None or not bytes_per_second:
-            return 0
-        return max(0, int((onset_ms - base_ms) / 1000 * bytes_per_second))
+            return None
+        if onset_ms > self._input_buffer_ms + 1e-6:
+            return None
+        frame_bytes = 2 if is_pcm16_audio_mime(mime) else 1
+        # Round to the nearest complete sample; float conversion must not split PCM16 samples.
+        samples = round(max(0, onset_ms - base_ms) * bytes_per_second / (1000 * frame_bytes))
+        return samples * frame_bytes
 
     def _buffer_offset_to_wall_ns(self, offset_ms: Any, observed_ns: int) -> int:
         """Project an input-buffer offset (the VAD events' `audio_start_ms`/`audio_end_ms`,
@@ -654,8 +697,10 @@ class _RealtimeState:
         # us), so flush both rather than let a span hang.
         self._flush_awaiting()
         self._flush_playing(force=True)
-        turn = _ResponseTurn(self._pending_input)
-        self._pending_input = _InputTurn()
+        with self._input_lock:
+            input_turn = self._pending_input
+            self._pending_input = _InputTurn()
+        turn = _ResponseTurn(input_turn)
         turn.model = self._model
         # Turn root (workflow): the whole perceived turn and the root of this turn's trace, grouped by
         # session_id (or nested under the caller's own LLMObs context if there is one). Back-dated to
@@ -919,10 +964,16 @@ class _RealtimeState:
     def _tag_response(self, turn: _ResponseTurn) -> None:
         if turn.span is None:
             return
+        input_audio = turn.input.audio
+        metadata = self._session_metadata()
+        if turn.input.audio_alignment_unavailable:
+            input_audio = _AudioAccumulator()
+            input_audio.present = turn.input.audio.present
+            metadata["input_audio_alignment"] = "unavailable"
         input_message = self._build_message(
             "user",
             turn.input.transcript or turn.input.text,
-            turn.input.audio,
+            input_audio,
             *_segment_format(turn.input.audio, self._input_audio_mime, self._input_audio_rate),
         )
         # Attach tool results the app fed back (function_call_output) to the input message.
@@ -952,7 +1003,7 @@ class _RealtimeState:
             turn.model,
             [input_message] if input_message else [],
             [output_message] if output_message else [],
-            metadata=self._session_metadata(),
+            metadata=metadata,
             metrics=_usage_metrics(turn.usage),
             session_id=self._session_id,
             parent_span=turn.root_span,
@@ -989,89 +1040,94 @@ class _RealtimeState:
         return message
 
     def _session_metadata(self) -> dict[str, Any]:
-        return dict(self._session_config)
+        with self._input_lock:
+            return dict(self._session_config)
 
     # -- config extraction --------------------------------------------------
 
     def _update_session_config(self, session: Any) -> None:
-        if session is None:
-            return
-        model = _get_attr(session, "model", None)
-        if isinstance(model, str) and model:
-            self._model = model
-        instructions = _get_attr(session, "instructions", None)
-        if instructions is not None:
-            self._session_config["instructions"] = str(instructions)
-        modalities = _get_attr(session, "output_modalities", None) or _get_attr(session, "modalities", None)
-        if modalities:
-            self._session_config["output_modalities"] = list(modalities)
+        with self._input_lock:
+            if session is None:
+                return
+            model = _get_attr(session, "model", None)
+            if isinstance(model, str) and model:
+                self._model = model
+            instructions = _get_attr(session, "instructions", None)
+            if instructions is not None:
+                self._session_config["instructions"] = str(instructions)
+            modalities = _get_attr(session, "output_modalities", None) or _get_attr(session, "modalities", None)
+            if modalities:
+                self._session_config["output_modalities"] = list(modalities)
 
-        input_format = output_format = voice = None
-        audio = _get_attr(session, "audio", None)
-        if audio is not None:
-            audio_input = _get_attr(audio, "input", None)
-            audio_output = _get_attr(audio, "output", None)
-            input_format = _get_attr(audio_input, "format", None)
-            output_format = _get_attr(audio_output, "format", None)
-            voice = _get_attr(audio_output, "voice", None)
-            if _get_attr(audio_input, "transcription", None) is not None:
+            input_format = output_format = voice = None
+            audio = _get_attr(session, "audio", None)
+            if audio is not None:
+                audio_input = _get_attr(audio, "input", None)
+                audio_output = _get_attr(audio, "output", None)
+                input_format = _get_attr(audio_input, "format", None)
+                output_format = _get_attr(audio_output, "format", None)
+                voice = _get_attr(audio_output, "voice", None)
+                if _get_attr(audio_input, "transcription", None) is not None:
+                    self._input_transcription_enabled = True
+            # Legacy flat fields (older SDKs).
+            if _get_attr(session, "input_audio_transcription", None) is not None:
                 self._input_transcription_enabled = True
-        # Legacy flat fields (older SDKs).
-        if _get_attr(session, "input_audio_transcription", None) is not None:
-            self._input_transcription_enabled = True
-        input_format = input_format if input_format is not None else _get_attr(session, "input_audio_format", None)
-        output_format = output_format if output_format is not None else _get_attr(session, "output_audio_format", None)
-        voice = voice if voice is not None else _get_attr(session, "voice", None)
+            input_format = input_format if input_format is not None else _get_attr(session, "input_audio_format", None)
+            output_format = (
+                output_format if output_format is not None else _get_attr(session, "output_audio_format", None)
+            )
+            voice = voice if voice is not None else _get_attr(session, "voice", None)
 
-        if input_format is not None:
-            self._input_audio_mime = realtime_audio_format_to_mime(input_format)
-            self._session_config["input_audio_format"] = self._input_audio_mime
-            input_rate = _get_attr(input_format, "rate", None)
-            if input_rate:
-                self._input_audio_rate = int(input_rate)
-        if output_format is not None:
-            self._output_audio_mime = realtime_audio_format_to_mime(output_format)
-            self._session_config["output_audio_format"] = self._output_audio_mime
-            output_rate = _get_attr(output_format, "rate", None)
-            if output_rate:
-                self._output_audio_rate = int(output_rate)
-        if voice is not None:
-            self._session_config["voice"] = str(voice)
+            if input_format is not None:
+                self._input_audio_mime = realtime_audio_format_to_mime(input_format)
+                self._session_config["input_audio_format"] = self._input_audio_mime
+                input_rate = _get_attr(input_format, "rate", None)
+                if input_rate:
+                    self._input_audio_rate = int(input_rate)
+            if output_format is not None:
+                self._output_audio_mime = realtime_audio_format_to_mime(output_format)
+                self._session_config["output_audio_format"] = self._output_audio_mime
+                output_rate = _get_attr(output_format, "rate", None)
+                if output_rate:
+                    self._output_audio_rate = int(output_rate)
+            if voice is not None:
+                self._session_config["voice"] = str(voice)
 
     def _absorb_input_item(self, item: Any) -> None:
-        if item is None:
-            return
-        # A tool result the app feeds back becomes a tool_result on the next turn's input.
-        if _get_attr(item, "type", None) == "function_call_output":
-            output = _get_attr(item, "output", None)
-            call_id = str(_get_attr(item, "call_id", "") or "")
-            result = ToolResult(
-                tool_id=call_id,
-                result=str(output) if output is not None else "",
-                type="function_call_output",
-            )
-            # Label the result with the function name carried by the originating call.
-            name = self._tool_call_names.pop(call_id, None)
-            if name:
-                result["name"] = name
-            self._pending_input.tool_results.append(result)
-            return
-        # Only user items contribute to the input turn; skip assistant/system items.
-        role = _get_attr(item, "role", None)
-        if role is not None and role != "user":
-            return
-        content = _get_attr(item, "content", None) or []
-        for part in content:
-            part_type = _get_attr(part, "type", "")
-            if part_type in ("input_text", "text"):
-                self._pending_input.text += str(_get_attr(part, "text", "") or "")
-            elif part_type in ("input_audio", "audio"):
-                audio = _get_attr(part, "audio", None)
-                if audio:
-                    self._pending_input.audio.append(audio, self._input_audio_mime, self._input_audio_rate)
-                transcript = _get_attr(part, "transcript", None)
-                if transcript:
-                    self._pending_input.transcript += str(transcript)
+        with self._input_lock:
+            if item is None:
+                return
+            # A tool result the app feeds back becomes a tool_result on the next turn's input.
+            if _get_attr(item, "type", None) == "function_call_output":
+                output = _get_attr(item, "output", None)
+                call_id = str(_get_attr(item, "call_id", "") or "")
+                result = ToolResult(
+                    tool_id=call_id,
+                    result=str(output) if output is not None else "",
+                    type="function_call_output",
+                )
+                # Label the result with the function name carried by the originating call.
+                name = self._tool_call_names.pop(call_id, None)
+                if name:
+                    result["name"] = name
+                self._pending_input.tool_results.append(result)
+                return
+            # Only user items contribute to the input turn; skip assistant/system items.
+            role = _get_attr(item, "role", None)
+            if role is not None and role != "user":
+                return
+            content = _get_attr(item, "content", None) or []
+            for part in content:
+                part_type = _get_attr(part, "type", "")
+                if part_type in ("input_text", "text"):
+                    self._pending_input.text += str(_get_attr(part, "text", "") or "")
+                elif part_type in ("input_audio", "audio"):
+                    audio = _get_attr(part, "audio", None)
+                    if audio:
+                        self._pending_input.audio.append(audio, self._input_audio_mime, self._input_audio_rate)
+                    transcript = _get_attr(part, "transcript", None)
+                    if transcript:
+                        self._pending_input.transcript += str(transcript)
 
 
 def _extract_response_tools(response: Any) -> tuple[list[ToolCall], list[ToolResult]]:
@@ -1126,13 +1182,16 @@ def _usage_metrics(usage: Any) -> Optional[dict[str, Any]]:
     input_tokens = _get_attr(usage, "input_tokens", None)
     output_tokens = _get_attr(usage, "output_tokens", None)
     total_tokens = _get_attr(usage, "total_tokens", None)
+    input_tokens = input_tokens if _valid_token_count(input_tokens) else None
+    output_tokens = output_tokens if _valid_token_count(output_tokens) else None
+    total_tokens = total_tokens if _valid_token_count(total_tokens) else None
     if input_tokens is not None:
         metrics[INPUT_TOKENS_METRIC_KEY] = input_tokens
     if output_tokens is not None:
         metrics[OUTPUT_TOKENS_METRIC_KEY] = output_tokens
     if total_tokens is None and input_tokens is not None and output_tokens is not None:
         total_tokens = input_tokens + output_tokens  # mirror the chat/responses fallback
-    if total_tokens is not None:
+    if _valid_token_count(total_tokens):
         metrics[TOTAL_TOKENS_METRIC_KEY] = total_tokens
 
     # Modality and cached counts are subsets of the totals, not additional tokens.
@@ -1151,7 +1210,7 @@ def _usage_metrics(usage: Any) -> Optional[dict[str, Any]]:
         ("cache_text_read_tokens", _get_attr(cached_details, "text_tokens", None)),
         ("cache_image_read_tokens", _get_attr(cached_details, "image_tokens", None)),
     ):
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        if _valid_token_count(value):
             metrics[key] = value
     return metrics or None
 
@@ -1223,4 +1282,19 @@ def _segment_duration_ns(decoded_bytes: int, mime: str, sample_rate: int) -> Opt
     bytes_per_second = _bytes_per_second(mime, sample_rate)
     if not bytes_per_second:
         return None
-    return int(decoded_bytes / bytes_per_second * 1_000_000_000)
+    return decoded_bytes * 1_000_000_000 // bytes_per_second
+
+
+def _valid_token_count(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= (1 << 53) - 1
+
+
+def _encoded_realtime_audio_size(decoded_bytes: int, mime: str) -> Optional[int]:
+    """Bound the eventual inline WAV, including its header and base64 encoding."""
+    if is_pcm16_audio_mime(mime):
+        pcm_bytes = decoded_bytes
+    elif g711_variant(mime) is not None:
+        pcm_bytes = decoded_bytes * 2
+    else:
+        return None
+    return 4 * ((pcm_bytes + 44 + 2) // 3)

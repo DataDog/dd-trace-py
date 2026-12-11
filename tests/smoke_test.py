@@ -92,7 +92,11 @@ if __name__ == "__main__":
     # Profiling smoke test
     if platform.system() in ("Linux", "Darwin") and sys.maxsize > (1 << 32):
         print("Running profiling smoke test...")
-        profiling_cmd = [sys.executable, "-c", "import ddtrace.profiling.auto"]
+        profiling_cmd = [
+            sys.executable,
+            "-c",
+            "import ddtrace.profiling.auto; import ddtrace.internal.datadog.profiling.gc_pause._gc_pause",
+        ]
         result = subprocess.run(profiling_cmd, capture_output=True, text=True)
         assert result.returncode == 0, f"Failed: {result.returncode}, {result.stdout}, {result.stderr}"
         print("Profiling smoke test completed successfully")

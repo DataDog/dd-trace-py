@@ -65,7 +65,7 @@ def get_report_stacktrace_later() -> Optional[str]:
     return REPORT_STACKTRACE_LATER
 
 
-# Same output as HTML_COMMENTS_TAGS_AND_ENTITIES_REMOVE.sub("", content) in linear time; keep the 3 regexes in sync.
+# Same output as re.sub(r"<!--[\s\S]*?-->|<[^>]*>|&#\w+;", "", content) in linear time; keep the 3 regexes in sync.
 def _strip_html(content: str) -> str:
     last_comment_close = content.rfind("-->")
     comments_end = last_comment_close + 3 if last_comment_close >= 0 else 0

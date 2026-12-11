@@ -48,11 +48,11 @@ lost_ownership_clause(const char* verb, const std::string& foreign_signals) noex
 static void
 update_fast_copy_stats(ProfilerStats& stats)
 {
-    stats.set_fast_copy_memory_user_disabled(fast_copy_user_disabled);
-    stats.set_fast_copy_memory_capable(safe_memcpy_initialized);
-    stats.set_fast_copy_memory_syscall_fallback(fast_copy_syscall_fallback);
-    stats.set_fast_copy_memory_enabled(fast_copy_active);
-    stats.set_fast_copy_memory_desired(fast_copy_desired);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_user_disabled, fast_copy_user_disabled);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_capable, safe_memcpy_initialized);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_syscall_fallback, fast_copy_syscall_fallback);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_enabled, fast_copy_active);
+    stats.set(ProfilerStats::Flag::fast_copy_memory_desired, fast_copy_desired);
 }
 
 void
@@ -267,17 +267,18 @@ Sampler::adapt_sampling_interval()
     }
 
     sample_interval_us.store(new_interval);
-    Sample::profile_borrow().stats().set_sampling_interval_us(new_interval);
+    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval);
 
     // Update the counters for the next iteration
     process_count = new_process_count;
     sampler_thread_count = new_sampler_thread_count;
 }
 
-void
+size_t
 Sampler::capture_samples(const microsecond_t wall_time_us)
 {
     auto* const runtime = &_PyRuntime;
+    size_t sampled_thread_count = 0;
 
     interpreter_candidates.clear();
     const bool all_interpreter_data_captured =
@@ -286,7 +287,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
     // This lock-free snapshot can race with code destruction during the sampling cycle. In that case, the current
     // cycle may use stale frame metadata; the next cycle observes the generation change and clears the cache.
     if (!echion->validate_code_object_generations(interpreter_candidates, all_interpreter_data_captured)) {
-        return;
+        return sampled_thread_count;
     }
 #else
     (void)all_interpreter_data_captured;
@@ -302,7 +303,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
                 auto gc_frame_scope = echion->use_gc_frame(gc_frame);
                 auto success = thread.sample(*echion, tstate, wall_time_us);
                 if (success) {
-                    Sample::profile_borrow().stats().increment_sample_count();
+                    sampled_thread_count++;
                 }
             });
         }
@@ -382,10 +383,12 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
             auto gc_frame_scope = echion->use_gc_frame(thread_candidates[i].gc_frame);
             auto success = it->second->sample(*echion, &thread_candidates[i].tstate, effective_wall_time_us);
             if (success) {
-                Sample::profile_borrow().stats().increment_sample_count();
+                sampled_thread_count++;
             }
         }
     }
+
+    return sampled_thread_count;
 }
 
 void
@@ -503,10 +506,10 @@ Sampler::sampling_thread(const uint64_t seq_num)
         }
 
         // Reset per-cycle asyncio accumulators before iterating sampled threads.
-        echion->reset_asyncio_counts();
+        echion->reset_cycle_counts();
 
         try {
-            capture_samples(wall_time_us);
+            const size_t sampled_thread_count = capture_samples(wall_time_us);
 
             // Collect greenlet count before acquiring the profile lock to avoid
             // holding two locks simultaneously (greenlet lock then profile lock).
@@ -515,9 +518,6 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 const std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
                 greenlet_count = echion->greenlet_info_map().size();
             }
-
-            // Drain copy_memory errors accumulated since the last sampling cycle.
-            auto copy_errors = g_copy_memory_error_count.exchange(0, std::memory_order_relaxed);
 
             if (do_adaptive_sampling) {
                 // Adjust the sampling interval at most every second
@@ -531,36 +531,35 @@ Sampler::sampling_thread(const uint64_t seq_num)
             // not counted as sampling overhead.
             auto sample_capture_cpu_after = get_thread_cpu_time_us();
 
-            // Update all end-of-cycle stats under a single borrow so they always land in
-            // the same upload window as the samples they describe. Without this, the uploader
+            // Update all end-of-cycle stats, including this cycle's sample count, under a single
+            // borrow so they always land in the same upload window. Without this, the uploader
             // could swap cur_profiler_stats between two separate borrow calls, silently
-            // shifting some counters (including sample_capture_cpu_time_us) into the next window.
+            // shifting some counters (including sample_capture_cpu_time_us) into the next window,
+            // or reporting a sampling event in a different window than its samples.
             {
                 auto borrow = Sample::profile_borrow();
 
-                borrow.stats().increment_sampling_event_count();
-                borrow.stats().set_string_table_count(echion->string_table().size());
+                borrow.stats().add(ProfilerStats::Counter::sample_count, sampled_thread_count);
+                borrow.stats().add(ProfilerStats::Counter::sampling_event_count);
+                borrow.stats().set(ProfilerStats::Gauge::string_table_count, echion->string_table().size());
                 update_fast_copy_stats(borrow.stats());
-                borrow.stats().set_asyncio_initialized(echion->asyncio_initialized());
+                borrow.stats().set(ProfilerStats::Flag::asyncio_initialized, echion->asyncio_initialized());
                 borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
                 borrow.stats().set_asyncio_task_count(echion->asyncio_task_count());
 #if PY_VERSION_HEX >= 0x030e0000
                 const size_t asyncio_interpreter_offset = echion->asyncio_interpreter_tasks_head_offset();
                 const size_t asyncio_thread_offset = echion->asyncio_thread_tasks_head_offset();
-                borrow.stats().set_asyncio_runtime_offsets_discovered(asyncio_interpreter_offset != 0 &&
-                                                                      asyncio_thread_offset != 0);
-                borrow.stats().set_asyncio_interpreter_tasks_head_offset(asyncio_interpreter_offset);
-                borrow.stats().set_asyncio_thread_tasks_head_offset(asyncio_thread_offset);
+                borrow.stats().set(ProfilerStats::Flag::asyncio_runtime_offsets_discovered,
+                                   asyncio_interpreter_offset != 0 && asyncio_thread_offset != 0);
+                borrow.stats().set(ProfilerStats::Gauge::asyncio_interpreter_tasks_head_offset,
+                                   asyncio_interpreter_offset);
+                borrow.stats().set(ProfilerStats::Gauge::asyncio_thread_tasks_head_offset, asyncio_thread_offset);
 #endif
-                borrow.stats().set_greenlet_count(greenlet_count);
-
-                if (copy_errors > 0) {
-                    borrow.stats().add_copy_memory_error_count(copy_errors);
-                }
+                borrow.stats().set(ProfilerStats::Gauge::greenlet_count, greenlet_count);
 
                 size_t cpu_diff = sample_capture_cpu_after - sample_capture_cpu_before;
                 if (cpu_diff > 0) {
-                    borrow.stats().add_sample_capture_cpu_time_us(cpu_diff);
+                    borrow.stats().add(ProfilerStats::Counter::sample_capture_cpu_time_us, cpu_diff);
                 }
             }
         } catch (const std::exception& e) {
@@ -598,6 +597,13 @@ Sampler::sampling_thread(const uint64_t seq_num)
         thread_running.store(false);
     }
     thread_exit_cv.notify_all();
+
+    // Wake pause() too: it also waits for !thread_running. Taking pause_mutex_ orders the store
+    // above before a waiter's predicate check, so the wakeup cannot be lost.
+    {
+        std::lock_guard<std::mutex> lock(pause_mutex_);
+    }
+    pause_cv_.notify_all();
 }
 
 void
@@ -605,7 +611,7 @@ Sampler::set_interval(double new_interval_s)
 {
     microsecond_t new_interval_us = static_cast<microsecond_t>(new_interval_s * 1e6);
     sample_interval_us.store(new_interval_us);
-    Sample::profile_borrow().stats().set_sampling_interval_us(new_interval_us);
+    Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval_us);
 }
 
 bool
@@ -944,8 +950,12 @@ Sampler::stop()
     sampler_active_.store(false);
 
     // Modifying the thread sequence number will cause the sampling thread to exit when it completes
-    // a sampling loop.
-    ++thread_seq_num;
+    // a sampling loop. Change it under pause_mutex_ so a sampling thread that is about to wait for
+    // resume() cannot miss the notification below and stay paused.
+    {
+        std::lock_guard<std::mutex> lock(pause_mutex_);
+        ++thread_seq_num;
+    }
 
     // Wake the sampling thread if it's paused, so it can observe the seq_num
     // change and exit.

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue where the memory profiler could abort the process when an allocation
+    failed while an allocation sample was being recorded. The sample is now dropped and the
+    application's allocation proceeds normally.

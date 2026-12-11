@@ -8,6 +8,7 @@ from typing import Optional
 
 from flask import Blueprint
 from flask import Flask
+from flask import Response
 from flask import request
 
 # from ddtrace.appsec.iast import ddtrace_iast_flask_patch
@@ -15,6 +16,7 @@ from ddtrace import config
 from ddtrace.constants import USER_KEEP
 from ddtrace.constants import USER_REJECT
 from ddtrace.trace import tracer
+from tests.appsec.contrib_appsec.encoded_response import encode_json_body
 from tests.webclient import PingFilter
 
 
@@ -57,6 +59,10 @@ def multi_view(param_int=0, param_str=""):
         vk = header.split("=")
         if len(vk) == 2:
             response_headers[vk[0]] = vk[1]
+    coding = query_params.get("compress")
+    if coding:
+        response_headers["Content-Encoding"] = coding
+        return Response(encode_json_body(body, coding), status, response_headers, mimetype="application/json")
     return body, status, response_headers
 
 

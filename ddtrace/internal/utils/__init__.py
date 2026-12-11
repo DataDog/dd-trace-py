@@ -2,6 +2,7 @@ from typing import Any
 from typing import Optional
 from typing import Protocol
 from typing import Union
+from typing import cast
 
 
 class ArgumentError(Exception):
@@ -100,7 +101,7 @@ def get_blocked() -> Optional[Block_config]:
 
     res = core.dispatch_with_results("asm.get_blocked")  # ast-grep-ignore: core-dispatch-with-results
     if res and res.block_config:
-        return res.block_config.value
+        return cast(Block_config, res.block_config.value)
     return None
 
 

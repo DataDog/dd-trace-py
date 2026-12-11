@@ -59,7 +59,10 @@ repository by the manual `build-benchmark-ci-images` job (see
   branch it picks the merge base with the base branch.
 * `build-baseline.sh` — obtains the baseline wheel: from PyPI when the baseline is a released
   tag that is already published there, otherwise from the `dd-trace-py-builds` S3 bucket by
-  commit SHA, and only failing that builds it from source.
+  commit SHA, and only failing that builds it from source. A fresh merge-base's wheel may not
+  be in S3 yet, so the S3 download is retried for a while first: a from-scratch build is
+  biased (5-9% slower on short scenarios) and is only a last resort, and its wheel is never
+  cached.
 * `combine-results.sh` — merges the per-config `results.*.json` files a scenario produces
   into one `results.json`, keeping a single copy of the shared metadata.
 
@@ -126,8 +129,9 @@ For microbenchmarks, on every pipeline:
 5. **`check-slo-breaches`** compares the results against the filtered SLO file and fails on a
    breach — this is the PR gate. It runs only if the benchmark job succeeded, because a benchmark
    failure already blocks the pull request on its own.
-6. **`benchmarks-pr-comment`** uploads to the Benchmarking API and posts the results table as a
-   pull request comment. It is `allow_failure: true` and never blocks.
+6. **`benchmarks-upload`** uploads the results to the Benchmarking API, and
+   **`benchmarks-pr-comment`** posts the results table as a pull request comment. Both are
+   `allow_failure: true`. The comment job does not run on `main` or merge queue pipelines.
 
 For macrobenchmarks, the `macrobenchmarks` job triggers `macrobenchmarks.yml`, which builds a
 candidate wheel, runs each application configuration, gates on

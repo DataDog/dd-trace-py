@@ -37,7 +37,9 @@ class User(BaseModel):
 
 def get_app():
     app = FastAPI()
-    async_condition = asyncio.Condition()
+    # Created on first use inside the running loop: on Python 3.9 asyncio.Condition() binds the
+    # current event loop at construction, which raises when no loop is set (e.g. after asyncio.run()).
+    async_condition = None
 
     @app.websocket("/ws")
     async def websocket(websocket: WebSocket):
@@ -61,6 +63,9 @@ def get_app():
 
     @app.get("/")
     async def read_homepage(sleep: bool = Header(default=False)):  # noqa: B008
+        nonlocal async_condition
+        if async_condition is None:
+            async_condition = asyncio.Condition()
         async with async_condition:
             if sleep:
                 await async_condition.wait()

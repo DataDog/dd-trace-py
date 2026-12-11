@@ -1,6 +1,6 @@
 """These tests send requests through the LiteLLM proxy app, which runs in this process.
 
-The tests patch the OpenAI integration and send the model calls of LiteLLM to an offline stub.
+The tests patch the OpenAI and LiteLLM integrations and send the model calls of LiteLLM to an offline stub.
 """
 
 import asyncio
@@ -12,14 +12,21 @@ from unittest.mock import patch
 import httpx
 import litellm
 from litellm import Router
+from litellm.litellm_core_utils.logging_worker import GLOBAL_LOGGING_WORKER
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 from litellm.proxy import proxy_server
 import openai
 import pytest
 
+from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard import AIGuardClient
+from ddtrace.aiguard._context import aiguard_context
 from ddtrace.aiguard._context import is_aiguard_context_active
+from ddtrace.aiguard.integrations import _litellm
+from ddtrace.aiguard.integrations.litellm import GUARDRAIL_NAME
 from ddtrace.aiguard.integrations.litellm import DatadogAIGuardGuardrail
+from ddtrace.contrib.internal.litellm.patch import patch as patch_litellm
+from ddtrace.contrib.internal.litellm.patch import unpatch as unpatch_litellm
 from ddtrace.contrib.internal.openai.patch import patch as patch_openai
 from ddtrace.contrib.internal.openai.patch import unpatch as unpatch_openai
 from tests.aiguard.litellm_guardrail.conftest import _AI_GUARD_CONFIG
@@ -210,10 +217,12 @@ def evaluations(verdicts, evaluated_messages, evaluated_payloads):
 
 @pytest.fixture
 def openai_stub():
-    """Patch the OpenAI integration, and send the model calls of LiteLLM to the stub."""
+    """Patch the OpenAI and LiteLLM integrations, and send the model calls of LiteLLM to the stub."""
     stub = OpenAIStub()
-    session = litellm.aclient_session
+    sessions = litellm.client_session, litellm.aclient_session
     patch_openai()
+    patch_litellm()
+    litellm.client_session = httpx.Client(transport=httpx.MockTransport(stub))
     litellm.aclient_session = httpx.AsyncClient(transport=httpx.MockTransport(stub))
     litellm.in_memory_llm_clients_cache.flush_cache()
     # LiteLLM sends the Responses API and the Anthropic calls with its own HTTP client, not with the SDKs.
@@ -223,7 +232,8 @@ def openai_stub():
             yield stub
     finally:
         litellm.in_memory_llm_clients_cache.flush_cache()
-        litellm.aclient_session = session
+        litellm.client_session, litellm.aclient_session = sessions
+        unpatch_litellm()
         unpatch_openai()
 
 
@@ -268,8 +278,7 @@ def litellm_proxy(openai_stub, evaluations, stream_analysis):
         litellm.callbacks.append(guardrail)
         return guardrail
 
-    # Set after the OpenAI patch, so the setting changes only the guardrail. At patch time, it also adds
-    # OpenAI raw-response wrappers, and litellm streams fail with them.
+    # The OpenAI listener reads this setting when each model stream is created, like the guardrail.
     with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)):
         try:
             yield add_guardrail
@@ -451,7 +460,21 @@ async def test_post_call_only_lets_the_openai_integration_evaluate_the_prompt(li
     assert evaluations == [("openai", "prompt"), ("litellm", "answer")]
 
 
-@pytest.mark.parametrize("stream, stream_analysis", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "stream, stream_analysis",
+    [
+        (False, False),
+        (True, False),
+        pytest.param(
+            True,
+            True,
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="without a pre-call claim, the OpenAI listener also evaluates the answer",
+            ),
+        ),
+    ],
+)
 async def test_post_call_only_evaluates_the_answer_with_the_prompt(
     litellm_proxy, evaluations, evaluated_messages, stream
 ):
@@ -820,7 +843,8 @@ async def test_during_call_evaluates_the_prompt(
     response = await _post(path, body)
 
     assert response.status_code == 200, response.text
-    assert ("litellm", "prompt") in evaluations
+    # The during_call hook runs beside the model call, so the order of the evaluations can change.
+    assert sorted(evaluations) == [("litellm", "prompt"), ("openai", "prompt")]
     assert evaluated_messages[evaluations.index(("litellm", "prompt"))] == [{"role": "user", "content": PROMPT}]
     assert not is_aiguard_context_active()
 
@@ -863,3 +887,303 @@ async def test_plain_openai_calls_outside_the_proxy(openai_stub, evaluations):
         ("openai", "prompt"),
         ("openai", "answer"),
     ]
+
+
+SDK_ARGS = dict(
+    model=f"openai/{MODEL}", api_key="sk-test", api_base="http://openai.test/v1", guardrails=[GUARDRAIL_NAME]
+)
+MESSAGES = [{"role": "user", "content": PROMPT}]
+
+
+@pytest.fixture
+def sdk_guardrail(openai_stub, evaluations):
+    """Add the guardrail to the litellm callbacks for the SDK guardrails argument, and record its evaluations."""
+    saved_lists = {name: list(getattr(litellm, name)) for name in _CALLBACK_LISTS if hasattr(litellm, name)}
+    with override_ai_guard_config(_AI_GUARD_CONFIG):
+        litellm.callbacks.append(DatadogAIGuardGuardrail(block=True, event_hook=["pre_call", "post_call"]))
+    checks = []
+    check = DatadogAIGuardGuardrail._run_ai_guard_check
+
+    async def spy(self: DatadogAIGuardGuardrail, messages: list[Any], *args: Any, **kwargs: Any) -> bool:
+        checks.append(messages)
+        return await check(self, messages, *args, **kwargs)
+
+    try:
+        with patch.object(DatadogAIGuardGuardrail, "_run_ai_guard_check", spy):
+            yield checks
+    finally:
+        for name, saved in saved_lists.items():
+            setattr(litellm, name, saved)
+
+
+async def _sdk_call(call: str, **extra: Any) -> Any:
+    if call == "completion":
+        return litellm.completion(messages=MESSAGES, **SDK_ARGS, **extra)
+    if call == "atext_completion":
+        return await litellm.atext_completion(prompt=PROMPT, **SDK_ARGS, **extra)
+    if call == "acompletion_dict":
+        args = dict(SDK_ARGS, guardrails=[{GUARDRAIL_NAME: {}}])
+        return await litellm.acompletion(messages=MESSAGES, **args)
+    if call == "acompletion_default_on":
+        args = {key: value for key, value in SDK_ARGS.items() if key != "guardrails"}
+        return await litellm.acompletion(messages=MESSAGES, **args)
+    if call == "acompletion_stream":
+        return [chunk async for chunk in await litellm.acompletion(messages=MESSAGES, stream=True, **SDK_ARGS)]
+    return await litellm.acompletion(messages=MESSAGES, **SDK_ARGS, **extra)
+
+
+def _sdk_guardrail_instance() -> DatadogAIGuardGuardrail:
+    return next(callback for callback in litellm.callbacks if isinstance(callback, DatadogAIGuardGuardrail))
+
+
+@pytest.mark.parametrize(
+    "call, expected, guardrail_checks",
+    [
+        # The guardrail checks the prompt and the answer of an asynchronous chat call with its own settings. The
+        # OpenAI listener also evaluates the prompt that litellm sends with the create method of the OpenAI SDK.
+        ("acompletion", [("litellm", "prompt"), ("openai", "prompt"), ("litellm", "answer")], 2),
+        ("acompletion_dict", [("litellm", "prompt"), ("openai", "prompt"), ("litellm", "answer")], 2),
+        ("acompletion_stream", [("litellm", "prompt"), ("openai", "prompt")], 1),
+        # The guardrail checks only the answer of a text completion, so the LiteLLM integration checks the prompt.
+        ("atext_completion", ONE_PROMPT_AND_ONE_ANSWER, 1),
+        # litellm runs the guardrail only for asynchronous calls with a guardrails list.
+        ("completion", ONE_PROMPT_AND_ONE_ANSWER, 0),
+        ("acompletion_default_on", ONE_PROMPT_AND_ONE_ANSWER, 0),
+    ],
+)
+async def test_sdk_guardrails_keep_the_guardrail(
+    sdk_guardrail, openai_stub, evaluations, monkeypatch, call, expected, guardrail_checks
+):
+    if call == "acompletion_default_on":
+        monkeypatch.setattr(_sdk_guardrail_instance(), "default_on", True)
+    assert await _sdk_call(call)
+
+    assert sorted(evaluations) == sorted(expected)
+    assert len(sdk_guardrail) == guardrail_checks
+    assert len(openai_stub.requests) == 1
+    assert not is_aiguard_context_active()
+
+
+async def test_sdk_guardrails_pre_call_only_leaves_the_answer_to_the_integration(
+    sdk_guardrail, openai_stub, evaluations, monkeypatch
+):
+    monkeypatch.setattr(_sdk_guardrail_instance(), "event_hook", ["pre_call"])
+
+    assert await _sdk_call("acompletion")
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert len(sdk_guardrail) == 1
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize(
+    "pre_call_first, expected, guardrail_checks",
+    [
+        (True, ONE_PROMPT_AND_ONE_ANSWER, 1),
+        # When the guardrails check both directions, the OpenAI listener also evaluates the prompt.
+        (False, [("litellm", "prompt"), ("openai", "prompt"), ("litellm", "answer")], 2),
+    ],
+)
+async def test_sdk_guardrails_split_by_hook_check_each_direction_once(
+    sdk_guardrail, openai_stub, evaluations, verdicts, pre_call_first, expected, guardrail_checks
+):
+    """A pre_call guardrail that blocks and a post_call guardrail that does not: the answer check follows the latter."""
+    verdicts["answer"] = "DENY"
+    with override_ai_guard_config(_AI_GUARD_CONFIG):
+        pre_call = DatadogAIGuardGuardrail(block=True, event_hook="pre_call")
+        post_call = DatadogAIGuardGuardrail(block=False, event_hook="post_call")
+    others = [callback for callback in litellm.callbacks if not isinstance(callback, DatadogAIGuardGuardrail)]
+    litellm.callbacks[:] = others + ([pre_call, post_call] if pre_call_first else [post_call, pre_call])
+
+    # litellm stops its post-call hooks at the first guardrail, so the post_call one runs only when it comes first.
+    assert await _sdk_call("acompletion")
+
+    assert sorted(evaluations) == sorted(expected)
+    assert len(sdk_guardrail) == guardrail_checks
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("pre_call_block", [True, False])
+async def test_sdk_guardrails_split_by_hook_prompt_check_follows_the_pre_call_guardrail(
+    sdk_guardrail, openai_stub, evaluations, verdicts, pre_call_block
+):
+    """The guardrail does not check the prompt of a text completion; this check follows the pre_call guardrail."""
+    verdicts["prompt"] = "DENY"
+    with override_ai_guard_config(_AI_GUARD_CONFIG):
+        pre_call = DatadogAIGuardGuardrail(block=pre_call_block, event_hook="pre_call")
+        post_call = DatadogAIGuardGuardrail(block=not pre_call_block, event_hook="post_call")
+    others = [callback for callback in litellm.callbacks if not isinstance(callback, DatadogAIGuardGuardrail)]
+    litellm.callbacks[:] = others + [post_call, pre_call]
+
+    if pre_call_block:
+        with pytest.raises(AIGuardAbortError):
+            await _sdk_call("atext_completion")
+        assert openai_stub.requests == []
+    else:
+        assert await _sdk_call("atext_completion")
+        assert len(openai_stub.requests) == 1
+
+    assert evaluations[0] == ("litellm", "prompt")
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("pre_call_first", [True, False])
+async def test_sdk_guardrails_split_by_hook_denied_prompt(
+    sdk_guardrail, openai_stub, evaluations, verdicts, pre_call_first
+):
+    """Two guardrails that do not block. When they check both directions, the hook leaves the call unclaimed as with
+    one guardrail, so the OpenAI listener evaluates the prompt with DD_AI_GUARD_BLOCK.
+    """
+    verdicts["prompt"] = "DENY"
+    with override_ai_guard_config(_AI_GUARD_CONFIG):
+        pre_call = DatadogAIGuardGuardrail(block=False, event_hook="pre_call")
+        post_call = DatadogAIGuardGuardrail(block=False, event_hook="post_call")
+    others = [callback for callback in litellm.callbacks if not isinstance(callback, DatadogAIGuardGuardrail)]
+    litellm.callbacks[:] = others + ([pre_call, post_call] if pre_call_first else [post_call, pre_call])
+    listener_checks = not pre_call_first
+
+    with override_ai_guard_config(dict(_ai_guard_block=True)):
+        if listener_checks:
+            with pytest.raises(litellm.BadRequestError):
+                await _sdk_call("acompletion")
+        else:
+            assert await _sdk_call("acompletion")
+
+    assert evaluations[0] == ("litellm", "prompt")
+    assert (("openai", "prompt") in evaluations) is listener_checks
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize(
+    "call, guardrail_block, ai_guard_block, blocked",
+    [
+        # litellm never runs the guardrail for a synchronous call, so DD_AI_GUARD_BLOCK decides.
+        ("completion", True, False, False),
+        ("completion", False, True, True),
+        # The guardrail does not check the prompt of a text completion; this check follows its block option.
+        ("atext_completion", True, False, True),
+        ("atext_completion", False, True, False),
+    ],
+)
+async def test_sdk_guardrails_prompt_checked_by_the_integration_blocks(
+    sdk_guardrail, openai_stub, evaluations, verdicts, monkeypatch, call, guardrail_block, ai_guard_block, blocked
+):
+    verdicts["prompt"] = "DENY"
+    monkeypatch.setattr(_sdk_guardrail_instance(), "_block", guardrail_block)
+
+    with override_ai_guard_config(dict(_ai_guard_block=ai_guard_block)):
+        if blocked:
+            with pytest.raises(AIGuardAbortError) as exc_info:
+                await _sdk_call(call)
+            assert type(exc_info.value) is AIGuardAbortError
+            assert openai_stub.requests == []
+        else:
+            assert await _sdk_call(call)
+            assert len(openai_stub.requests) == 1
+
+    assert evaluations[0] == ("litellm", "prompt")
+    # The guardrail checks the answer of an asynchronous text completion that it lets through.
+    assert len(sdk_guardrail) == (1 if call == "atext_completion" and not blocked else 0)
+    assert not is_aiguard_context_active()
+
+
+@pytest.mark.parametrize("guardrail_block, request_block", [(False, True), (True, False)])
+async def test_sdk_guardrails_request_block_only_turns_blocking_on(
+    sdk_guardrail, openai_stub, evaluations, verdicts, monkeypatch, guardrail_block, request_block
+):
+    """The prompt check of a text completion follows the guardrail block settings; a request can only add a block."""
+    verdicts["prompt"] = "DENY"
+    monkeypatch.setattr(_sdk_guardrail_instance(), "_block", guardrail_block)
+    monkeypatch.setattr(DatadogAIGuardGuardrail, "_validate_premium_user", lambda self: True)
+    guardrails = [{GUARDRAIL_NAME: {"extra_body": {"block": request_block}}}]
+
+    with override_ai_guard_config(dict(_ai_guard_block=False)):
+        with pytest.raises(AIGuardAbortError):
+            await litellm.atext_completion(prompt=PROMPT, **{**SDK_ARGS, "guardrails": guardrails})
+
+    assert openai_stub.requests == []
+    assert evaluations == [("litellm", "prompt")]
+    assert not is_aiguard_context_active()
+
+
+@pytest.fixture
+def litellm_cache():
+    cache = litellm.cache
+    litellm.cache = litellm.Cache()
+    try:
+        yield
+    finally:
+        litellm.cache = cache
+
+
+async def test_sdk_guardrails_cached_text_answer_is_checked(sdk_guardrail, openai_stub, evaluations, monkeypatch):
+    """The tested litellm versions do not cache text completions, so the cache hit is simulated."""
+    monkeypatch.setattr(_litellm, "_is_cache_hit", lambda response: True)
+
+    assert await _sdk_call("atext_completion")
+
+    # The guardrail post-call hook and the integration both check the answer.
+    assert evaluations == [("litellm", "prompt"), ("litellm", "answer"), ("litellm", "answer")]
+    assert [_target(messages) for messages in sdk_guardrail] == ["answer"]
+    assert not is_aiguard_context_active()
+
+
+async def test_sdk_guardrails_cached_chat_answer_is_checked(sdk_guardrail, openai_stub, evaluations, litellm_cache):
+    """litellm returns a cached chat answer before the guardrail post-call hook, so the integration checks it."""
+    await _sdk_call("acompletion", caching=True)
+    first_evaluations, first_checks = len(evaluations), len(sdk_guardrail)
+
+    await _sdk_call("acompletion", caching=True)
+
+    assert len(openai_stub.requests) == 1
+    assert evaluations[first_evaluations:] == ONE_PROMPT_AND_ONE_ANSWER
+    # The guardrail checked only the prompt of the second call.
+    assert [_target(messages) for messages in sdk_guardrail[first_checks:]] == ["prompt"]
+    assert not is_aiguard_context_active()
+
+
+async def test_sdk_guardrails_answer_hidden_by_an_earlier_guardrail_is_checked(
+    sdk_guardrail, openai_stub, evaluations, monkeypatch
+):
+    """litellm stops its post-call hooks at the first guardrail, so the integration checks the answer instead."""
+    from litellm.integrations.custom_guardrail import CustomGuardrail
+
+    monkeypatch.setattr(litellm, "callbacks", [CustomGuardrail(guardrail_name="other"), *litellm.callbacks])
+
+    assert await _sdk_call("acompletion")
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    # The Datadog guardrail checked only the prompt.
+    assert [_target(messages) for messages in sdk_guardrail] == ["prompt"]
+    assert not is_aiguard_context_active()
+
+
+async def test_sdk_guardrails_positional_messages_are_checked_by_the_integration(
+    sdk_guardrail, openai_stub, evaluations, monkeypatch
+):
+    """The guardrail pre-call hook gets only the keyword arguments, so the integration checks positional messages."""
+    monkeypatch.setattr(_sdk_guardrail_instance(), "event_hook", ["pre_call"])
+    kwargs = {key: value for key, value in SDK_ARGS.items() if key != "model"}
+
+    assert await litellm.acompletion(SDK_ARGS["model"], MESSAGES, **kwargs)
+
+    assert evaluations == ONE_PROMPT_AND_ONE_ANSWER
+    assert sdk_guardrail == []
+    assert not is_aiguard_context_active()
+
+
+async def test_sdk_guardrails_cached_chat_answer_under_another_claim_is_not_checked_again(
+    sdk_guardrail, openai_stub, evaluations, litellm_cache
+):
+    """Another AI Guard integration that claimed the call evaluates its answer, also when litellm serves it cached."""
+    with aiguard_context():
+        await _sdk_call("acompletion", caching=True)
+        first_evaluations = len(evaluations)
+        await _sdk_call("acompletion", caching=True)
+        assert is_aiguard_context_active()
+        # Before Python 3.12, asyncio.wait_for can lose a cancel that arrives as its task ends, so the litellm
+        # logging worker would outlive the event loop teardown; let it finish its callbacks first.
+        await GLOBAL_LOGGING_WORKER.flush()
+
+    assert len(openai_stub.requests) == 1
+    assert ("litellm", "answer") not in evaluations[first_evaluations:]

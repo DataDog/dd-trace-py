@@ -1,5 +1,6 @@
 import abc
 from collections import defaultdict
+from contextvars import ContextVar
 from importlib._bootstrap import _init_module_attrs
 from importlib.machinery import ModuleSpec
 from importlib.util import find_spec
@@ -31,6 +32,51 @@ ImportExceptionHookCond = t.Union[str, t.Callable[[str], bool]]
 
 
 log = get_logger(__name__)
+
+
+class _ActiveExec(t.NamedTuple):
+    loader: t.Any
+    chained_loader: "_ImportHookChainedLoader"
+    module: ModuleType
+
+
+# Context-local state for the module currently being executed by
+# _ImportHookChainedLoader._exec_module. Shared loaders (e.g. zipimporter)
+# serve multiple modules, so the wrapped get_code reads this to find the
+# module and transformers for the import on the current thread/task.
+_active_exec: ContextVar[t.Optional[_ActiveExec]] = ContextVar("_dd_active_exec", default=None)
+
+
+def _wrap_loader_get_code(loader: t.Any) -> t.Any:
+    """Wrap loader.get_code once so active imports run transformers.
+
+    Returns the object owning get_code, or None if the loader has no get_code
+    method. Resolving via __self__ handles proxies such as wrapt's chained
+    loader as well as loaders already wrapped by an earlier import.
+    """
+    original_get_code = getattr(loader, "get_code", None)
+    if original_get_code is None:
+        return None
+
+    owner = getattr(original_get_code, "__self__", loader)
+    if not getattr(original_get_code, "_dd_get_code", False):
+
+        def get_code(loader_self: t.Any, fullname: str) -> t.Optional[CodeType]:
+            code = original_get_code(fullname)
+            active = _active_exec.get()
+            if active is not None and active.loader is loader_self and active.module.__name__ == fullname:
+                # Consume once so get_code() calls from the module body itself
+                # (e.g. inspect, linecache) return untransformed code.
+                _active_exec.set(None)
+                if code is not None:
+                    for callback in active.chained_loader.transformers.values():
+                        code = callback(code, active.module)
+            return code
+
+        setattr(get_code, "_dd_get_code", True)
+        owner.get_code = get_code.__get__(owner, type(owner))
+
+    return owner
 
 
 _run_code = None
@@ -251,34 +297,18 @@ class _ImportHookChainedLoader:
         return self._find_first_hook(module, "_pre_exec_module_hooks")
 
     def _exec_module(self, module: ModuleType) -> None:
-        # Collect and run only the first hook that matches the module.
-
-        _get_code = getattr(self.loader, "get_code", None)
-        # DEV: avoid re-wrapping the loader's get_code method (eg: in case of repeated importlib.reload() calls)
-        if _get_code is not None and not getattr(_get_code, "_dd_get_code", False):
-
-            def get_code(_loader, fullname):
-                code = _get_code(fullname)
-
-                for callback in self.transformers.values():
-                    code = callback(code, module)
-
-                return code
-
-            setattr(get_code, "_dd_get_code", True)
-
-            self.loader.get_code = get_code.__get__(self.loader, type(self.loader))  # type: ignore[union-attr]
-
+        code_owner = _wrap_loader_get_code(self.loader)
         pre_exec_hook = self._find_first_pre_exec_hook(module)
 
-        if pre_exec_hook:
-            pre_exec_hook(self, module)
-            # The hook (e.g. IAST) executes the module itself, bypassing self.loader.
-            # Run wrapt's post-import hooks it would have run (once: wrapt pops them).
-            if type(self.loader) is getattr(wrapt_importer, "_ImportHookChainedLoader", None):
-                wrapt_importer.notify_module_loaded(module)
-        else:
-            if self.loader is None:
+        token = _active_exec.set(_ActiveExec(code_owner, self, module)) if code_owner is not None else None
+        try:
+            if pre_exec_hook:
+                pre_exec_hook(self, module)
+                # The hook (e.g. IAST) executes the module itself, bypassing self.loader.
+                # Run wrapt's post-import hooks it would have run (once: wrapt pops them).
+                if type(self.loader) is getattr(wrapt_importer, "_ImportHookChainedLoader", None):
+                    wrapt_importer.notify_module_loaded(module)
+            elif self.loader is None:
                 spec = getattr(module, "__spec__", None)
                 if spec is not None and is_namespace_spec(spec):
                     sys.modules[spec.name] = module
@@ -296,7 +326,12 @@ class _ImportHookChainedLoader:
                         e.__traceback__ = tb.tb_next
 
                     raise
+        finally:
+            if token is not None:
+                _active_exec.reset(token)
 
+        # call_back runs after _active_exec is reset so after-import hooks calling
+        # get_code() (e.g. pkg_resources) receive untransformed code.
         try:
             self.call_back(module)
         except Exception:

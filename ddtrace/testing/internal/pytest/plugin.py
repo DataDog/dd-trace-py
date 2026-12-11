@@ -21,6 +21,7 @@ import pluggy
 import pytest
 
 from ddtrace.internal.coverage.util import is_file_level_coverage_enabled
+from ddtrace.internal.logger import logger_name
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agentless import config as agentless_config
 from ddtrace.internal.settings._telemetry import config as telemetry_config
@@ -44,6 +45,8 @@ from ddtrace.testing.internal.logging import setup_logging
 from ddtrace.testing.internal.offline_mode import get_offline_mode
 from ddtrace.testing.internal.pytest._discovery import is_discovery_mode_enabled
 from ddtrace.testing.internal.pytest._protocols import TestOptPluginProtocol
+from ddtrace.testing.internal.pytest._test_filter import TEST_FILTER_OPTION_DEST
+from ddtrace.testing.internal.pytest._test_filter import TestFilterPlugin
 from ddtrace.testing.internal.pytest._xdist import _CRASH_RETRY_READY_WORKER_INPUT
 from ddtrace.testing.internal.pytest._xdist import _CRASH_RETRY_STATE_WORKER_INPUT
 from ddtrace.testing.internal.pytest._xdist import XdistTestOptPlugin
@@ -54,7 +57,9 @@ from ddtrace.testing.internal.pytest.benchmark import BenchmarkData
 from ddtrace.testing.internal.pytest.benchmark import get_benchmark_tags_and_metrics
 from ddtrace.testing.internal.pytest.hookspecs import TestOptHooks
 from ddtrace.testing.internal.pytest.report_links import print_test_report_links
+from ddtrace.testing.internal.pytest.utils import ITR_UNSKIPPABLE_REASON
 from ddtrace.testing.internal.pytest.utils import _get_test_parameters_json
+from ddtrace.testing.internal.pytest.utils import _is_test_unskippable
 from ddtrace.testing.internal.pytest.utils import item_to_test_ref
 from ddtrace.testing.internal.pytest.xdist import XdistManifest
 from ddtrace.testing.internal.pytest.xdist import cleanup_xdist_manifest
@@ -120,7 +125,6 @@ if t.TYPE_CHECKING:
 
 DISABLED_BY_TEST_MANAGEMENT_REASON = "Flaky test is disabled by Datadog"
 SKIPPED_BY_ITR_REASON = "Skipped by Datadog Intelligent Test Runner"
-ITR_UNSKIPPABLE_REASON = "datadog_itr_unskippable"
 
 try:
     SESSION_MANAGER_STASH_KEY = pytest.StashKey[SessionManager]()
@@ -170,7 +174,7 @@ _OSR_MAX_TESTS = 5
 OUT_OF_SESSION_RETRY_REASON = "out_of_session"
 OUT_OF_SESSION_RETRY_PRETTY_NAME = "Out-of-Session Retry"
 
-log = logging.getLogger(__name__)
+log = logging.getLogger(logger_name(__name__))
 
 
 # The tuple pytest expects as the output of the `pytest_report_teststatus` hook.
@@ -1768,6 +1772,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Enable all integrations with ddtrace",
     )
 
+    group.addoption(
+        "--ddtrace-test-filter",
+        dest=TEST_FILTER_OPTION_DEST,
+        default=None,
+        metavar="PATH",
+        help="Run only the tests of some test files that the JSON file at PATH keeps, or all but those it drops",
+    )
+
     parser.addini("ddtrace", "Enable Datadog Test Optimization", type="bool")
     parser.addini("no-ddtrace", "Disable Datadog Test Optimization (overrides 'ddtrace')", type="bool")
     parser.addini("ddtrace-patch-all", "Enable all integrations with ddtrace", type="bool")
@@ -1938,6 +1950,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", "dd_prevent_failure_suppression: override Datadog quarantine and disabling for this test"
     )
 
+    # Which tests a session runs doesn't depend on Test Optimization, so the filter applies even when the kill switch is
+    # on or setup fails. Discovery lists every test, so it applies none.
+    if config.getoption(TEST_FILTER_OPTION_DEST, None) is not None and not is_discovery_mode_enabled():
+        config.pluginmanager.register(TestFilterPlugin(), "ddtrace-test-filter")
+
     if _is_test_optimization_disabled_by_kill_switch():
         return
 
@@ -2089,18 +2106,6 @@ def _get_test_original_name(item: pytest.Item) -> t.Optional[str]:
     return getattr(item, "originalname", None)
 
 
-def _get_skipif_condition(marker: pytest.Mark) -> t.Any:
-    # DEV: pytest allows the condition to be a string to be evaluated. We currently don't support this.
-    if marker.args:
-        condition = marker.args[0]
-    elif marker.kwargs:
-        condition = marker.kwargs.get("condition")
-    else:
-        condition = True  # `skipif` with no condition is equivalent to plain `skip`.
-
-    return condition
-
-
 _UNKNOWN_AST_VALUE = object()
 
 
@@ -2212,13 +2217,6 @@ def _source_has_itr_unskippable_marker(source: str) -> bool:
             _ast_update_static_bindings(statement, constants, skipif_aliases)
 
     return False
-
-
-def _is_test_unskippable(item: pytest.Item) -> bool:
-    return any(
-        (_get_skipif_condition(marker) is False and marker.kwargs.get("reason") == ITR_UNSKIPPABLE_REASON)
-        for marker in item.iter_markers(name="skipif")
-    )
 
 
 def _get_test_custom_tags(item: pytest.Item) -> dict[str, str]:

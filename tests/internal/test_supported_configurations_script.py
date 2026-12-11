@@ -192,3 +192,11 @@ def test_module_path_top_level_split_package_import_resolves_package_init(
 
     assert _MODULE._module_path("_ddtrace_internal") == package / "__init__.py"
     assert _MODULE._string_constants_for_module("_ddtrace_internal") == {"SETTING": "top"}
+
+
+def test_split_packages_cover_error_attribution():
+    # A package split out of ddtrace and added only to the attribution list would otherwise
+    # silently drop out of the scan.
+    from ddtrace._error_attribution import _SPLIT_PACKAGES
+
+    assert set(_MODULE.SPLIT_PACKAGES) >= set(_SPLIT_PACKAGES)

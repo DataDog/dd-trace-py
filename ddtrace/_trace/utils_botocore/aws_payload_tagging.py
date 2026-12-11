@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 import copy
 from decimal import Decimal
 from functools import lru_cache
@@ -20,7 +21,8 @@ if TYPE_CHECKING:
 _MAX_TAG_VALUE_LENGTH = 5000
 
 _DOT_BEFORE_BRACKET = re.compile(r"(?<!\.)\.\[")
-_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"")
+_QUOTE_START = re.compile("['\"]")
+_QUOTED_BODY = {"'": re.compile(r"'(?:\\.|[^'\\])*"), '"': re.compile(r'"(?:\\.|[^"\\])*')}
 _BARE_BRACKET_NAMES = re.compile(r"\[\s*([A-Za-z_@][\w@-]*(?:\s*,\s*[A-Za-z_@][\w@-]*)*)\s*\]")
 
 
@@ -36,6 +38,24 @@ def _get_jsonpath_environment() -> "jsonpath.JSONPathEnvironment":
     return _JSONPathEnv()
 
 
+def _quoted_spans(path: str) -> Iterator[tuple[int, int]]:
+    # A later start of the same quote inside a failed attempt fails at the same place, so it is skipped.
+    fails_before = {"'": 0, '"': 0}
+    match = _QUOTE_START.search(path)
+    while match is not None:
+        start = match.start()
+        quote = path[start]
+        next_position = start + 1
+        if start >= fails_before[quote]:
+            end = cast("re.Match[str]", _QUOTED_BODY[quote].match(path, start)).end()
+            if end < len(path) and path[end] == quote:
+                yield start, end + 1
+                next_position = end + 1
+            else:
+                fails_before[quote] = end
+        match = _QUOTE_START.search(path, next_position)
+
+
 def _quote_bare_bracket_names(path: str) -> str:
     """jsonpath-ng read "[Token]" as a field name; RFC 9535 reads it as a query matching nothing.
 
@@ -49,9 +69,9 @@ def _quote_bare_bracket_names(path: str) -> str:
 
     parts = []
     pos = 0
-    for quoted in _QUOTED.finditer(path):
-        parts += [quote(path[pos : quoted.start()]), quoted.group()]
-        pos = quoted.end()
+    for start, end in _quoted_spans(path):
+        parts += [quote(path[pos:start]), path[start:end]]
+        pos = end
     parts.append(quote(path[pos:]))
     return "".join(parts)
 

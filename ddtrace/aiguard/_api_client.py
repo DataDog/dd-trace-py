@@ -399,8 +399,8 @@ class AIGuardClient:
             if not target_id:
                 return None
             for msg in reversed(messages):
-                tool_calls = msg.get("tool_calls", [])
-                for tool_call in tool_calls:
+                # Serialized OpenAI messages carry tool_calls=None when they have no tool calls.
+                for tool_call in msg.get("tool_calls") or []:
                     if (
                         "id" in tool_call
                         and tool_call["id"] == target_id

@@ -14,6 +14,7 @@ from ddtrace.appsec._iast._taint_tracking import Source
 from ddtrace.appsec._iast._taint_tracking import TaintRange
 from ddtrace.appsec._iast._taint_tracking import VulnerabilityType
 from ddtrace.appsec._iast._taint_tracking import _taint_objects
+from ddtrace.appsec._iast._taint_tracking import origin_to_str
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject_with_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
@@ -217,6 +218,113 @@ def test_lazy_taint_in_place_operators(iast_context_defaults):
     assert tainted_dict is original_dict
     assert tainted_dict == {"first": "value", "second": "other"}
     assert is_pyobject_tainted(tainted_dict["second"])
+
+
+def test_lazy_taint_dict_reversed(iast_context_defaults):
+    tainted_dict = LazyTaintDict(
+        {"first": "".join(("value", "")), "second": "".join(("other", ""))},
+        origins=(OriginType.PARAMETER, OriginType.PARAMETER),
+    )
+
+    keys = list(reversed(tainted_dict))
+    assert keys == ["second", "first"]
+    assert all(is_pyobject_tainted(k) for k in keys)
+
+
+def test_lazy_taint_dict_pop_sources(iast_context_defaults):
+    tainted_dict = LazyTaintDict(
+        {"first": "".join(("value", "")), "second": "".join(("other", "")), "third": "".join(("present", ""))},
+        origins=(OriginType.PARAMETER_NAME, OriginType.PARAMETER),
+    )
+
+    # The popped value is attributed to its key, as with get().
+    value = tainted_dict.pop("first")
+    (value_range,) = get_tainted_ranges(value)
+    assert value_range.source.name == "first"
+    assert value_range.source.origin == OriginType.PARAMETER
+
+    # A present key with a default still returns a value tainted with the key source.
+    present_value = tainted_dict.pop("third", "".join(("unused", "")))
+    (present_range,) = get_tainted_ranges(present_value)
+    assert present_range.source.name == "third"
+    assert present_range.source.origin == OriginType.PARAMETER
+
+    # Caller-supplied defaults on miss are returned unchanged and untainted, as with get().
+    default = "".join(("fallback", ""))
+    missed = tainted_dict.pop("missing", default)
+    assert missed is default
+    assert not is_pyobject_tainted(missed)
+
+    # The popped key carries the key origin, as with keys().
+    key, value = tainted_dict.popitem()
+    (key_range,) = get_tainted_ranges(key)
+    assert key_range.source.name == "second"
+    assert key_range.source.origin == OriginType.PARAMETER_NAME
+    (value_range,) = get_tainted_ranges(value)
+    assert value_range.source.name == "second"
+    assert value_range.source.origin == OriginType.PARAMETER
+
+    # Key normalization must not invoke overridden methods on builtin subclasses.
+    class _HostileStr(str):
+        def encode(self, *args, **kwargs):
+            raise RuntimeError("should not be called")
+
+    hostile_key = _HostileStr("sub")
+    hostile_val = LazyTaintDict(
+        {hostile_key: "".join(("val", ""))},
+        origins=(OriginType.PARAMETER_NAME, OriginType.PARAMETER),
+    ).pop(hostile_key)
+    assert get_tainted_ranges(hostile_val)[0].source.name == "sub"
+
+
+@pytest.mark.parametrize(
+    ("key", "expected_name"),
+    [
+        ("café", "café"),
+        (b"raw", "raw"),
+        (OriginType.HEADER, origin_to_str(OriginType.HEADER)),
+        (1, "1"),
+        ("", origin_to_str(OriginType.PARAMETER)),
+        ("\x00k", origin_to_str(OriginType.PARAMETER)),
+        ("\ud800", origin_to_str(OriginType.PARAMETER)),
+        (None, origin_to_str(OriginType.PARAMETER)),
+    ],
+)
+def test_lazy_taint_dict_key_source_names(iast_context_defaults, key, expected_name):
+    origins = (OriginType.PARAMETER_NAME, OriginType.PARAMETER)
+    tainted_dict = LazyTaintDict({key: "".join(("value", ""))}, origins=origins)
+
+    for value in (tainted_dict.get(key), tainted_dict.pop(key)):
+        (value_range,) = get_tainted_ranges(value)
+        assert value_range.source.name == expected_name
+        assert value_range.source.origin == OriginType.PARAMETER
+
+    nested = LazyTaintDict({key: ["".join(("item", ""))]}, origins=origins)
+    (nested_range,) = get_tainted_ranges(nested[key][0])
+    assert nested_range.source.name == expected_name
+    assert nested_range.source.origin == OriginType.PARAMETER
+
+
+def test_lazy_taint_reflected_operators(iast_context_defaults):
+    origins = (OriginType.PARAMETER, OriginType.PARAMETER)
+
+    tainted_list = LazyTaintList(["".join(("first", ""))], origins=origins)
+    result = ["".join(("zero", ""))] + tainted_list
+    assert isinstance(result, LazyTaintList)
+    assert result == ["zero", "first"]
+    assert is_pyobject_tainted(result[1])
+
+    result = 2 * tainted_list
+    assert isinstance(result, LazyTaintList)
+    assert result == ["first", "first"]
+    assert is_pyobject_tainted(result[1])
+
+    tainted_dict = LazyTaintDict({"first": "".join(("value", ""))}, origins=origins)
+    result = {"zero": "".join(("other", ""))} | tainted_dict
+    assert isinstance(result, LazyTaintDict)
+    assert result == {"zero": "other", "first": "value"}
+    assert list(result.keys()) == ["zero", "first"]
+    assert is_pyobject_tainted(result["first"])
 
 
 @pytest.mark.usefixtures("lazy_taint_json_patch")
