@@ -1,5 +1,37 @@
 #include "aspect_modulo.h"
 
+static py::object
+resolve_class_independent_attr(PyTypeObject* type, PyObject* name)
+{
+    // Match CPython's type_getattro only when resolution is guaranteed to be
+    // class-independent and free of user-defined lookups or descriptor __get__ calls.
+    PyTypeObject* metatype = Py_TYPE(type);
+    if (metatype != &PyType_Type &&
+        (metatype->tp_getattro != PyType_Type.tp_getattro || _PyType_Lookup(metatype, name) != nullptr)) {
+        return {};
+    }
+    PyObject* attr = _PyType_Lookup(type, name);
+    if (attr == nullptr) {
+        return {};
+    }
+    PyTypeObject* attr_type = Py_TYPE(attr);
+    if (attr_type->tp_descr_get == nullptr || attr_type == &PyFunction_Type || attr_type == &PyWrapperDescr_Type ||
+        attr_type == &PyMethodDescr_Type) {
+        return py::reinterpret_borrow<py::object>(attr);
+    }
+    if (attr_type == &PyStaticMethod_Type) {
+        PyObject* unwrapped = attr_type->tp_descr_get(attr, nullptr, reinterpret_cast<PyObject*>(type));
+        if (unwrapped == nullptr) {
+            PyErr_Clear();
+            return {};
+        }
+        return py::reinterpret_steal<py::object>(unwrapped);
+    }
+    // Conservatively reject class-dependent descriptors (such as classmethod or custom
+    // descriptors) whose bound result can differ between subtype and base.
+    return {};
+}
+
 static bool
 uses_builtin_dunder(PyTypeObject* type,
                     PyTypeObject* builtin_type,
@@ -18,7 +50,15 @@ uses_builtin_dunder(PyTypeObject* type,
     if (found == _PyType_Lookup(builtin_type, name.ptr())) {
         return true;
     }
-    return inherited_type != nullptr && found == _PyType_Lookup(inherited_type, name.ptr());
+    if (inherited_type == nullptr) {
+        return false;
+    }
+    py::object resolved = resolve_class_independent_attr(type, name.ptr());
+    if (resolved.ptr() == nullptr) {
+        return false;
+    }
+    py::object inherited_resolved = resolve_class_independent_attr(inherited_type, name.ptr());
+    return inherited_resolved.ptr() != nullptr && resolved.ptr() == inherited_resolved.ptr();
 }
 
 static bool

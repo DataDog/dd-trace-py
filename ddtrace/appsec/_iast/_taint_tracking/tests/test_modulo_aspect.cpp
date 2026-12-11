@@ -241,9 +241,18 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_subclass_custom_remainder)
     auto tx_map = safe_get_tainted_object_map_by_ctx_id(this->context_id.value());
     py::dict ns;
     ns["__builtins__"] = py::module_::import("builtins");
-    py::exec("class MarkupLike(str):\n"
+    py::exec("def _rmod(left): return 'static:' + str(left)\n"
+             "class MarkupLike(str):\n"
              "    def __mod__(self, a): return MarkupLike(super().__mod__(a.replace('<', '&lt;')))\n"
-             "class PlainSub(str): pass\n",
+             "class PlainSub(str): pass\n"
+             "class StaticL(str):\n"
+             "    __rmod__ = staticmethod(_rmod)\n"
+             "class StaticR(StaticL):\n"
+             "    __rmod__ = staticmethod(_rmod)\n"
+             "class ClassMethodL(str):\n"
+             "    @classmethod\n"
+             "    def __rmod__(cls, left): return f'cm:{cls.__name__}:{left}'\n"
+             "class ClassMethodR(ClassMethodL): pass\n",
              ns);
     py::str param("<x>");
     auto range = safe_allocate_taint_range(0, 3, Source("q", "<x>", OriginType::PARAMETER), {});
@@ -261,4 +270,21 @@ TEST_F(AspectModuloCheck, check_api_modulo_aspect_subclass_custom_remainder)
     py::object res2 = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args2, 2));
     ASSERT_TRUE(static_cast<bool>(res2));
     EXPECT_EQ(get_ranges(res2.ptr(), tx_map).first.size(), 1U);
+
+    py::object static_r = ns["StaticR"]("<x>");
+    ASSERT_EQ(set_ranges(static_r.ptr(), TaintRangeRefs{ range }, tx_map), SetRangesResult::Stored);
+    py::object static_l = ns["StaticL"]("hi %s");
+    PyObject* args3[2] = { static_l.ptr(), static_r.ptr() };
+    py::object res3 = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args3, 2));
+    ASSERT_TRUE(static_cast<bool>(res3));
+    EXPECT_EQ(this->PyObjectStrToString(res3.ptr()), "hi <x>");
+    EXPECT_EQ(get_ranges(res3.ptr(), tx_map).first.size(), 1U);
+
+    py::object cm_r = ns["ClassMethodR"]("<x>");
+    ASSERT_EQ(set_ranges(cm_r.ptr(), TaintRangeRefs{ range }, tx_map), SetRangesResult::Stored);
+    py::object cm_l = ns["ClassMethodL"]("hi %s");
+    PyObject* args4[2] = { cm_l.ptr(), cm_r.ptr() };
+    py::object res4 = py::reinterpret_steal<py::object>(api_modulo_aspect(nullptr, args4, 2));
+    ASSERT_TRUE(static_cast<bool>(res4));
+    EXPECT_EQ(this->PyObjectStrToString(res4.ptr()), "cm:ClassMethodR:hi %s");
 }

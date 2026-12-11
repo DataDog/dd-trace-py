@@ -13,6 +13,7 @@ from ddtrace.appsec._iast._taint_tracking import OriginType
 from ddtrace.appsec._iast._taint_tracking import as_formatted_evidence
 from ddtrace.appsec._iast._taint_tracking import get_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
+from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject_with_ranges
 from ddtrace.appsec._iast._taint_tracking._taint_objects_base import get_tainted_ranges
 from ddtrace.appsec._iast._taint_tracking.aspects import add_aspect
 from ddtrace.internal.telemetry import telemetry_writer
@@ -449,6 +450,37 @@ class TestModuloAspectEdgeCases:
         class RightModChild(RightMod):
             pass
 
+        def _shared_rmod(left: Any) -> str:
+            return f"static:{left}"
+
+        class StaticRightMod(str):
+            __rmod__ = staticmethod(_shared_rmod)
+
+        class StaticRightModChild(StaticRightMod):
+            __rmod__ = staticmethod(_shared_rmod)
+
+        class ClassMethodRightMod(str):
+            @classmethod
+            def __rmod__(cls, left: Any) -> str:
+                return f"cm:{cls.__name__}:{left}"
+
+        class ClassMethodRightModChild(ClassMethodRightMod):
+            pass
+
+        descr_get_calls = 0
+
+        class CountingRmodDescr:
+            def __get__(self, obj: Any, owner: Any) -> Any:
+                nonlocal descr_get_calls
+                descr_get_calls += 1
+                return lambda left: f"descr:{owner.__name__}:{left}"
+
+        class DescrRightMod(str):
+            __rmod__ = CountingRmodDescr()
+
+        class DescrRightModChild(DescrRightMod):
+            pass
+
         class PlainSub(str):
             pass
 
@@ -458,16 +490,33 @@ class TestModuloAspectEdgeCases:
         res_rmod = mod.do_modulo(tainted, RightMod("y"))
         assert type(res_rmod) is RightMod and res_rmod == "rmod:<x>:y"
         tpl = _to_tainted_string_with_origin(":+-<q><x><q>-+: %s")
-        tainted_child = taint_pyobject(
-            RightModChild("y"), source_name="q", source_value="y", source_origin=OriginType.PARAMETER
-        )
+        tainted_y = taint_pyobject("y", source_name="q", source_value="y", source_origin=OriginType.PARAMETER)
+        y_ranges = get_ranges(tainted_y)
+
+        tainted_child = RightModChild("y")
+        assert taint_pyobject_with_ranges(tainted_child, y_ranges)
+        tainted_static_child = StaticRightModChild("y")
+        assert taint_pyobject_with_ranges(tainted_static_child, y_ranges)
+        tainted_cm_child = ClassMethodRightModChild("y")
+        assert taint_pyobject_with_ranges(tainted_cm_child, y_ranges)
+        tainted_descr_child = DescrRightModChild("y")
+        assert taint_pyobject_with_ranges(tainted_descr_child, y_ranges)
         for res, exp in (
             (mod.do_modulo(PlainSub("hi %s"), tainted), "hi :+-<q><x><q>-+:"),
             (mod.do_modulo(tpl, MarkupLike("y")), ":+-<q><x><q>-+: y"),
             (mod.do_modulo(RightMod("hi %s"), tainted), "hi :+-<q><x><q>-+:"),
             (mod.do_modulo(RightMod("hi %s"), tainted_child), "hi :+-<q>y<q>-+:"),
+            (mod.do_modulo(StaticRightMod("hi %s"), tainted_static_child), "hi :+-<q>y<q>-+:"),
         ):
             assert as_formatted_evidence(res, tag_mapping_function=None) == exp
+
+        assert mod.do_modulo(ClassMethodRightMod("hi %s"), tainted_cm_child) == "cm:ClassMethodRightModChild:hi %s"
+
+        _ = DescrRightMod("hi %s") % DescrRightModChild("y")
+        native_descr_calls = descr_get_calls
+        descr_get_calls = 0
+        assert mod.do_modulo(DescrRightMod("hi %s"), tainted_descr_child) == "descr:DescrRightModChild:hi %s"
+        assert descr_get_calls == native_descr_calls
 
         class CustomBytes(bytes):
             def __mod__(self, arg: Any) -> "CustomBytes":
