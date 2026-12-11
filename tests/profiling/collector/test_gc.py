@@ -281,6 +281,46 @@ def test_enable_gc_collector_via_env() -> None:
     assert any(isinstance(col, gc_collector.GCCollector) for col in profiler.Profiler()._profiler._collectors)
 
 
+def test_rejected_gc_sample_types_clear_tag_and_settings() -> None:
+    """Rejected GC columns must not leave profiler_config advertising gctime while settings say off."""
+    import json
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.settings.profiling import config as profiling_config
+    from ddtrace.profiling import profiler
+    from ddtrace.profiling.collector import gc as gc_mod
+
+    settings_payloads: list[str] = []
+
+    def _capture_settings(payload: str) -> None:
+        settings_payloads.append(payload)
+
+    with (
+        mock.patch.object(profiling_config.gc_time, "enabled", True),
+        mock.patch.object(ddup, "config_sample_type", return_value=False) as mock_add_type,
+        mock.patch.object(ddup, "config"),
+        mock.patch.object(ddup, "start"),
+        mock.patch.object(ddup, "set_profiler_settings_json", side_effect=_capture_settings),
+    ):
+        inst: profiler._ProfilerInstance = profiler._ProfilerInstance(
+            _gc_collector_enabled=True,
+            _stack_collector_enabled=False,
+            _lock_collector_enabled=False,
+            _memory_collector_enabled=False,
+            _exception_profiling_enabled=False,
+        )
+        assert any(isinstance(col, gc_mod.GCCollector) for col in inst._collectors)
+        inst._start_exporter()
+
+    mock_add_type.assert_called_once_with(ddup.SAMPLE_TYPE_GC)
+    assert inst._gc_collector_enabled is False
+    assert all(not isinstance(col, gc_mod.GCCollector) for col in inst._collectors)
+    assert "gctime" not in str(inst.tags.get("profiler_config", "")).split("_")
+    assert settings_payloads, "expected set_profiler_settings_json"
+    settings: dict[str, Any] = json.loads(settings_payloads[0])["profiler"]["settings"]
+    assert settings["gc_time.enabled"] is False
+
+
 @pytest.mark.subprocess(err=None)
 def test_profiler_starts_without_gc_collector_where_the_extension_is_missing() -> None:
     # The profiler imports the collector everywhere, and _gc_pause only builds where ddup does.
