@@ -114,6 +114,18 @@ experiments:
           - name: httppropagationinject-with_all
             thresholds:
               - execution_time < 0.04 ms
+          - name: httppropagationinject-with_baggage_20_all_unsafe_values
+            thresholds:
+              - execution_time < 0.12 ms
+          - name: httppropagationinject-with_baggage_20_half_unsafe_values
+            thresholds:
+              - execution_time < 0.08 ms
+          - name: httppropagationinject-with_baggage_20_safe
+            thresholds:
+              - execution_time < 0.05 ms
+          - name: httppropagationinject-with_baggage_5_safe
+            thresholds:
+              - execution_time < 0.03 ms
           - name: httppropagationinject-with_dd_origin
             thresholds:
               - execution_time < 0.03 ms

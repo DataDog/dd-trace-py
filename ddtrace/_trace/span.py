@@ -34,6 +34,7 @@ from ddtrace.internal.constants import MAX_UINT_64BITS as _MAX_UINT_64BITS
 from ddtrace.internal.constants import MIN_INT_64BITS as _MIN_INT_64BITS
 from ddtrace.internal.constants import SPAN_API_DATADOG
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._msgpack import packb
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.utils.time import Time
@@ -41,11 +42,45 @@ from ddtrace.internal.utils.time import Time
 
 log = get_logger(__name__)
 _RUNTIME_IDENTITY_GENERATION_KEY = "_ddtrace_runtime_identity_generation"
+_struct_tag_drop_logged = False
 
 
 _SPECIAL_TAG_KEYS = frozenset(
     (net.TARGET_PORT, MANUAL_KEEP_KEY, MANUAL_DROP_KEY, SERVICE_KEY, SERVICE_VERSION_KEY, _SPAN_MEASURED_KEY)
 )
+
+
+def _log_dropped_struct_tag(key: str, exc: Exception) -> None:
+    """Log the first dropped struct tag of the process.
+
+    The packer fails on the shape of a value, not on one instance of it, so the same drop repeats for
+    every span that AppSec, IAST or LLMObs tags. One line per span would flood the log, so later
+    drops stay silent.
+
+    Only the type of the error is logged: its message can quote the value, such as the text that
+    AI Guard evaluated.
+    """
+    global _struct_tag_drop_logged
+    if not _struct_tag_drop_logged:
+        _struct_tag_drop_logged = True
+        log.warning("dropped the meta_struct entry %r and will not log further drops: %s", key, type(exc).__name__)
+
+
+def _pack_struct_tags(live: dict[str, dict[str, Any]], packed: dict[str, bytes]) -> dict[str, bytes]:
+    """Add the msgpack encoding of every live struct tag to ``packed`` and return it.
+
+    A tag that cannot be encoded is left out with a single warning, so the rest of the span
+    still ships and the writer never sees an exception.
+    """
+    for key, value in list(live.items()):
+        try:
+            # Both encoders write the key as a msgpack str, and both fail the whole trace on a key
+            # that is not a str or holds a lone surrogate, so check it here with the value.
+            str.encode(key, "utf-8")
+            packed[key] = packb(value)
+        except Exception as e:
+            _log_dropped_struct_tag(key, e)
+    return packed
 
 
 def _get_64_lowest_order_bits_as_int(large_int: int) -> int:
@@ -63,6 +98,7 @@ class Span(SpanData):
         # Public span attributes
         "_store",
         # Internal attributes
+        "_struct_tags",
         "_ignored_exceptions",
         "_on_finish_callbacks",
         "__weakref__",
@@ -113,6 +149,7 @@ class Span(SpanData):
         self._parent: Optional[Span] = None
         self._ignored_exceptions: Optional[list[type[BaseException]]] = None
         self._store: Optional[dict[str, Any]] = None
+        self._struct_tags: Optional[dict[str, dict[str, Any]]] = None
 
     def _update_tags_from_context(self) -> None:
         ctx = self.context
@@ -141,6 +178,54 @@ class Span(SpanData):
         if not self._store:
             return None
         return self._store.get(key)
+
+    # Struct tags are the transitional form of meta_struct: live, mutable dicts that products read
+    # and edit in place until the trace processors have run. The writers encode them when they take
+    # the span: the Python encoders pack _packed_struct_tags() straight into the payload, and the
+    # native trace buffer stores it in the native span through _encode_struct_tags(), because that
+    # span is all the Rust encoder reads. A product should instead encode its value itself with
+    # _set_meta_struct(); both writers ship it as it is. A key set both ways ships the live dict on
+    # both writers.
+    def _set_struct_tag(self, key: str, value: dict[str, Any]) -> None:
+        if self._struct_tags is None:
+            self._struct_tags = {}
+        self._struct_tags[key] = value
+
+    def _get_struct_tag(self, key: str) -> Optional[dict[str, Any]]:
+        if self._struct_tags is None:
+            return None
+        return self._struct_tags.get(key)
+
+    def _remove_struct_tag(self, key: str) -> Optional[dict[str, Any]]:
+        if self._struct_tags is None:
+            return None
+        return self._struct_tags.pop(key, None)
+
+    def _has_struct_tags(self) -> bool:
+        return bool(self._struct_tags)
+
+    def _get_struct_tags(self) -> dict[str, dict[str, Any]]:
+        return self._struct_tags if self._struct_tags is not None else {}
+
+    def _packed_struct_tags(self) -> dict[str, bytes]:
+        """Return the msgpack encoding of every struct tag, for the Python encoders.
+
+        Tags set through _set_meta_struct() are returned as they are. The live dict wins over
+        an encoded tag with the same key, as it does on the native trace buffer, where
+        _encode_struct_tags() replaces the encoded value.
+        """
+        packed: dict[str, bytes] = self._get_meta_structs() if self._has_meta_structs() else {}
+        if self._struct_tags:
+            _pack_struct_tags(self._struct_tags, packed)
+        return packed
+
+    def _encode_struct_tags(self) -> None:
+        """Store the msgpack encoding of every live struct tag in the native span."""
+        # The writer calls this for every span, and most spans have no struct tags.
+        if not self._struct_tags:
+            return
+        for key, value in _pack_struct_tags(self._struct_tags, {}).items():
+            self._set_meta_struct(key, value)
 
     def finish(self, finish_time: Optional[float] = None) -> None:
         """Mark the end time of the span and submit it to the tracer.
@@ -532,7 +617,7 @@ class Span(SpanData):
         """Return a detailed string representation of a span."""
         meta = {
             k: v.keys() if isinstance(v, dict) else f"wrong type [{type(v).__name__}]"
-            for k, v in self._get_meta_structs().items()
+            for k, v in self._get_struct_tags().items()
         }
         return (
             f"Span(name='{self.name}', "

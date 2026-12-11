@@ -19,6 +19,7 @@
 #include <echion/config.h>
 #include <echion/cpython/asyncio_debug.h>
 #include <echion/frame.h>
+#include <echion/interp.h>
 #include <echion/strings.h>
 #include <echion/threads.h>
 #include <echion/vm.h>
@@ -396,7 +397,7 @@ class EchionSampler
     PyObject* current_gc_frame() const { return current_gc_frame_; }
     [[nodiscard]] GCFrameScope use_gc_frame(PyObject* frame) { return GCFrameScope(*this, frame); }
 
-    void reset_asyncio_counts()
+    void reset_cycle_counts()
     {
         asyncio_loop_tracked_ = false;
         asyncio_task_count_ = 0;

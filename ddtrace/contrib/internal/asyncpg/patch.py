@@ -10,10 +10,7 @@ from typing import Callable
 import asyncpg
 
 from ddtrace import config
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
-from ddtrace.contrib._events.dbapi import DbQueryEvent
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
@@ -22,6 +19,9 @@ from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
@@ -107,7 +107,11 @@ async def _traced_query(
     with core.context_with_event(event) as ctx:
         # bind_execute_many uses prepared statements which we want to avoid injection for.
         injection = DatabaseQueryPrepareEvent(
-            context=ctx, args=args, kwargs=kwargs, supports_query_rewriting=method.__name__ != "bind_execute_many"
+            context=ctx,
+            args=args,
+            kwargs=kwargs,
+            integration_config=config.asyncpg,
+            supports_query_rewriting=method.__name__ != "bind_execute_many",
         )
         core.dispatch_event(injection)
         args, kwargs = injection.args, injection.kwargs

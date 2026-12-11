@@ -158,27 +158,28 @@ def test_sampling_decisions_across_processes():
         assert errors.empty(), errors.get()
 
 
-@pytest.mark.asyncio
 @pytest.mark.snapshot(wait_for_num_traces=1)
-async def test_otel_trace_multiple_coroutines(oteltracer):
+def test_otel_trace_multiple_coroutines(oteltracer):
     async def coro(i):
         with oteltracer.start_as_current_span("corountine %s" % (i,)):
             await asyncio.sleep(0)
             return 42
 
-    with oteltracer.start_as_current_span("root"):
-        await coro(1)
-        await coro(2)
-        await coro(3)
-        await coro(4)
+    async def run_coroutines():
+        with oteltracer.start_as_current_span("root"):
+            await coro(1)
+            await coro(2)
+            await coro(3)
+            await coro(4)
+
+    asyncio.run(run_coroutines())
 
 
 @pytest.mark.skipif(
     sys.platform != "linux" or sys.implementation.name != "cpython" or sys.version_info < (3, 14),
     reason="requires the CPython 3.14 context watcher on Linux",
 )
-@pytest.mark.asyncio
-async def test_otel_thread_context_follows_async_context_switches(oteltracer, otel_thread_context):
+def test_otel_thread_context_follows_async_context_switches(oteltracer, otel_thread_context):
     """The published thread context follows each OTel span as asyncio switches tasks."""
     from ddtrace.internal.native import _native
 
@@ -205,28 +206,31 @@ async def test_otel_thread_context_follows_async_context_switches(oteltracer, ot
         context = span.get_span_context()
         return context.trace_id, context.span_id
 
-    first_started = asyncio.Event()
-    second_started = asyncio.Event()
+    async def run_tasks():
+        first_started = asyncio.Event()
+        second_started = asyncio.Event()
 
-    async def first():
-        with oteltracer.start_as_current_span("first") as first_span:
-            expected_context = span_context(first_span)
-            assert published_context() == expected_context
-            first_started.set()
-            await second_started.wait()
-            assert published_context() == expected_context
+        async def first():
+            with oteltracer.start_as_current_span("first") as first_span:
+                expected_context = span_context(first_span)
+                assert published_context() == expected_context
+                first_started.set()
+                await second_started.wait()
+                assert published_context() == expected_context
 
-    async def second():
-        await first_started.wait()
-        with oteltracer.start_as_current_span("second") as second_span:
-            expected_context = span_context(second_span)
-            assert published_context() == expected_context
-            second_started.set()
-            await asyncio.sleep(0)
-            assert published_context() == expected_context
+        async def second():
+            await first_started.wait()
+            with oteltracer.start_as_current_span("second") as second_span:
+                expected_context = span_context(second_span)
+                assert published_context() == expected_context
+                second_started.set()
+                await asyncio.sleep(0)
+                assert published_context() == expected_context
 
-    await asyncio.gather(first(), second())
-    assert published_context() is None
+        await asyncio.gather(first(), second())
+        assert published_context() is None
+
+    asyncio.run(run_tasks())
 
 
 def test_otel_get_current_span(oteltracer):
@@ -335,13 +339,12 @@ def test_providers_are_set():
     assert logger_provider.get_logger(__name__) is not None
 
 
-@pytest.mark.asyncio
 @pytest.mark.snapshot(wait_for_num_traces=1)
 @pytest.mark.skipif(
     OTEL_VERSION < (1, 24),
     reason="otel start_as_current_span decorator is in beta and is unstable with earlier versions of the api",
 )
-async def test_otel_start_as_current_span_decorator_async(oteltracer):
+def test_otel_start_as_current_span_decorator_async(oteltracer):
     @oteltracer.start_as_current_span("async-function")
     async def async_function():
         current_span = get_current_span()
@@ -353,7 +356,7 @@ async def test_otel_start_as_current_span_decorator_async(oteltracer):
         assert current_span is not INVALID_SPAN
         current_span.set_attribute("test-attribute2", "after-sleep")
 
-    await async_function()
+    asyncio.run(async_function())
 
 
 @pytest.mark.xfail(reason="otel start_as_current_span decorator does not support generators")

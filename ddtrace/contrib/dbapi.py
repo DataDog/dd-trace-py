@@ -13,11 +13,11 @@ from typing import cast
 import wrapt
 
 from ddtrace import config
-from ddtrace.contrib._events.dbapi import DatabaseOperationEvent
-from ddtrace.contrib._events.dbapi import DatabaseQueryPrepareEvent
-from ddtrace.contrib._events.dbapi import DatabaseResultEvent
-from ddtrace.contrib._events.dbapi import DbQueryEvent
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
+from ddtrace.internal.core.events.database import DatabaseResultEvent
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.utils import ArgumentError
@@ -143,7 +143,9 @@ class TracedCursor(wrapt.ObjectProxy):
             core.dispatch("db_query_check", (args, kwargs, self._self_config.integration_name, method))
 
             if dbm_propagator and core.has_listeners(DatabaseQueryPrepareEvent.event_name):
-                prepare = DatabaseQueryPrepareEvent(context=ctx, args=args, kwargs=kwargs)
+                prepare = DatabaseQueryPrepareEvent(
+                    context=ctx, args=args, kwargs=kwargs, integration_config=self._self_config
+                )
                 core.dispatch_event(prepare)
                 args, kwargs = prepare.args, prepare.kwargs
 

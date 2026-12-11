@@ -75,7 +75,7 @@ integrations:
   tested_versions_by_dependency:
     algoliasearch:
       min: 2.6.3
-      max: 4.52.0
+      max: 4.53.1
 
 - integration_name: anthropic
   is_external_package: true
@@ -487,7 +487,7 @@ integrations:
   tested_versions_by_dependency:
     google-cloud-pubsub:
       min: 2.10.0
-      max: 2.41.0
+      max: 2.44.0
 
 - integration_name: google_genai
   is_external_package: true
@@ -571,7 +571,7 @@ integrations:
   tested_versions_by_dependency:
     confluent-kafka:
       min: 1.9.2
-      max: 2.15.1
+      max: 2.16.2
 
 - integration_name: kombu
   is_external_package: true
@@ -591,7 +591,7 @@ integrations:
   tested_versions_by_dependency:
     langchain-core:
       min: 0.1.53
-      max: 1.8.5
+      max: 1.9.1
 
 - integration_name: langgraph
   is_external_package: true
@@ -803,7 +803,7 @@ integrations:
   tested_versions_by_dependency:
     pydantic-ai-slim:
       min: 0.8.1
-      max: 2.71.0
+      max: 2.77.0
 
 - integration_name: pylibmc
   is_external_package: true
@@ -919,7 +919,7 @@ integrations:
   tested_versions_by_dependency:
     ray:
       min: 2.48.0
-      max: 2.54.1
+      max: 2.60.1
 
 - integration_name: ray_serve
   is_external_package: true

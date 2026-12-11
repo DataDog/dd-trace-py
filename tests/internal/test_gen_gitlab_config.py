@@ -86,6 +86,17 @@ def test_parallelism_defaults_to_one_job(gen_gitlab_config_mod):
     assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(12) == 1
 
 
+def test_parallelism_gives_each_venv_its_own_job_up_to_the_limit(gen_gitlab_config_mod):
+    # profiling::profile has 26 venvs at one per job.
+    assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(26, 1) == 26
+    assert gen_gitlab_config_mod.calculate_parallelism_from_venvs(30, 1) == 30
+
+
+def test_parallelism_over_the_limit_fails(gen_gitlab_config_mod):
+    with pytest.raises(ValueError, match="need 31 jobs"):
+        gen_gitlab_config_mod.calculate_parallelism_from_venvs(31, 1)
+
+
 @pytest.mark.parametrize(
     "path, ref, nightly, selected, run_gpu",
     [

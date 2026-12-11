@@ -21,6 +21,7 @@ from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.utils.http import MediaType
+from ddtrace.internal.utils.http import _get_blocked_template
 from ddtrace.internal.utils.http import classify_media_type
 
 
@@ -207,6 +208,16 @@ class Block_config:
         if key == "content-type":
             key = "content_type"
         return bool(getattr(self, key, None))
+
+
+def build_blocked_response(block: Block_config) -> tuple[list[tuple[str, str]], bytes]:
+    """Build the headers and body for a templated block or redirect."""
+    if block.type == "none":
+        return [("content-type", "text/plain; charset=utf-8"), ("location", block.location)], b""
+
+    content_type = block.content_type
+    content = _get_blocked_template(content_type, block.block_id).encode("utf-8")
+    return [("content-type", content_type)], content
 
 
 class Telemetry_result:

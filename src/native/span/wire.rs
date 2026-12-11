@@ -4,11 +4,8 @@
 //! and it keeps the Python `str` object alive. A holder of the wire span can therefore read every
 //! field without the GIL, which is the property that lets libdatadog serialize and send detached.
 
-use pyo3::types::{
-    PyAnyMethods as _, PyBytes, PyBytesMethods as _, PyDictMethods as _, PyListMethods as _,
-    PyString,
-};
-use pyo3::{Bound, Py, PyAny, Python};
+use pyo3::types::PyString;
+use pyo3::Python;
 use std::collections::HashMap;
 
 use libdd_trace_utils::span::v04::{
@@ -18,7 +15,7 @@ use libdd_trace_utils::span::SpanText as _;
 
 use super::attributes::AttributeValue;
 use super::SpanData;
-use crate::py_string::{Bytes, PyBackedString, PyTraceData};
+use crate::py_string::{PyBackedString, PyTraceData};
 
 /// Wire key for the trace-level origin tag. Mirrors `_ORIGIN_KEY` in
 /// `ddtrace/internal/constants.py`.
@@ -61,63 +58,6 @@ fn wire_str(py: Python<'_>, s: PyBackedString) -> PyBackedString {
         .expect("a newly created PyString is valid UTF-8")
 }
 
-/// Cached once on first use: `ddtrace.internal._encoding.packb`.
-static PACKB: std::sync::OnceLock<Py<PyAny>> = std::sync::OnceLock::new();
-
-fn get_packb(py: Python<'_>) -> Option<&'static Py<PyAny>> {
-    // OnceLock::get_or_try_init is unstable, so use get-then-set. A lost race just means two imports
-    // of the same already-imported module, and `set` keeps the first winner.
-    if let Some(f) = PACKB.get() {
-        return Some(f);
-    }
-    // Removed by the packer split, #22136.
-    // ast-grep-ignore: native-no-python-imports
-    let f = py
-        .import("ddtrace.internal._encoding")
-        .and_then(|m| m.getattr("packb"))
-        .map(|a| a.unbind())
-        .ok()?;
-    let _ = PACKB.set(f);
-    PACKB.get()
-}
-
-/// Log the first dropped meta_struct entry of the process.
-///
-/// The packer fails on the shape of a value, not on one instance of it, so the same drop repeats for
-/// every span that AppSec, IAST or LLMObs tags. One line per span would flood the log, so later drops
-/// stay silent.
-fn log_meta_struct_drop(reason: &str) {
-    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        tracing::warn!("dropped a meta_struct entry and will not log further drops: {reason}");
-    }
-}
-
-/// Pack one meta_struct value into msgpack with the existing Python packer.
-///
-/// Returns None when the packer is unavailable or rejects the value. The caller runs inside
-/// `span.finish()` on an application thread, so an error raised from here escapes into user code.
-fn pack_meta_struct_value(py: Python<'_>, obj: &Bound<'_, PyAny>) -> Option<Bytes> {
-    let Some(packb) = get_packb(py) else {
-        log_meta_struct_drop("ddtrace.internal._encoding.packb is unavailable");
-        return None;
-    };
-    let packed = match packb.call1(py, (obj,)) {
-        Ok(packed) => packed,
-        Err(err) => {
-            log_meta_struct_drop(&format!("packb raised {err}"));
-            return None;
-        }
-    };
-    match packed.bind(py).cast::<PyBytes>() {
-        Ok(bytes) => Some(Bytes::from_owned_bytes(bytes.as_bytes().to_vec())),
-        Err(_) => {
-            log_meta_struct_drop("packb returned a non-bytes value");
-            None
-        }
-    }
-}
-
 /// Build the v0.4 wire span for `span`.
 ///
 /// This function reads `span` and never drains it, because reading a finished span from Python is
@@ -128,8 +68,8 @@ fn pack_meta_struct_value(py: Python<'_>, obj: &Bound<'_, PyAny>) -> Option<Byte
 /// `_dd.origin` into every span, because the attribute store only carries it on the chunk-root span.
 /// It is not truncated: it is an internal reserved tag, exempt from the user-tag length cap.
 ///
-/// This function never raises. It skips a key or value with no valid UTF-8 form, and a meta_struct
-/// value that the packer rejects. One lost attribute costs less than one lost span.
+/// This function never raises. It skips a key or value with no valid UTF-8 form. One lost attribute
+/// costs less than one lost span.
 pub(crate) fn build_wire_span(
     py: Python<'_>,
     span: &SpanData,
@@ -199,31 +139,15 @@ pub(crate) fn build_wire_span(
         );
     }
 
-    // meta_struct: `items()` snapshots the dict first. The packer calls back into Python, and a
-    // callback that mutates the dict during a live `PyDict_Next` makes PyO3 panic, which reaches
-    // Python as a PanicException that `except Exception` does not catch.
-    if let Some(meta_struct) = &span.meta_struct {
-        for item in meta_struct.bind(py).items().iter() {
-            let Ok((k, v)) = item.extract::<(Bound<'_, PyAny>, Bound<'_, PyAny>)>() else {
-                continue;
-            };
-            let Ok(key) = k.cast::<PyString>() else {
-                continue;
-            };
-            let Ok(wire_key) = PyBackedString::try_from(key.clone()) else {
-                continue;
-            };
-            let Some(packed) = pack_meta_struct_value(py, &v) else {
-                continue;
-            };
-            out.meta_struct.insert(wire_str(py, wire_key), packed);
-        }
+    for (key, packed) in &span.meta_struct {
+        out.meta_struct
+            .insert(wire_str(py, key.clone_ref(py)), packed.clone());
     }
 
     // Certify each wire map as deduped, so the exporter's `dedup()` is a no-op and drops its per-map
     // HashSet. `attributes` is a map, so one key holds one value and the variant picks exactly one
-    // wire map. The reserved-key skips above keep user tags off the injected key. meta_struct keys
-    // come from a Python dict.
+    // wire map. The reserved-key skips above keep user tags off the injected key. meta_struct keys are
+    // unique because the setter replaces an existing key.
     //
     // One accepted exception: truncation is not injective, so two keys longer than
     // MAX_SPAN_META_VALUE_LEN that differ only past the cut point collapse to one key, and the map

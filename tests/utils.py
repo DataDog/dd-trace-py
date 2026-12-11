@@ -238,6 +238,7 @@ def override_global_config(values: dict[str, Any]):
         "_data_streams_enabled",
         "_inferred_proxy_services_enabled",
         "_lib_was_injected",
+        "_llmobs_model_ab_enabled",
         "_model_lab_enabled",
         "_trace_wrap_span_name_include_class",
     ]
