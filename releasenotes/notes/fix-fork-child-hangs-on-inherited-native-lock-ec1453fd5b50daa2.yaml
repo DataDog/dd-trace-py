@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    internal: Fixes an issue where a forked worker process (for example a gunicorn worker) could
+    hang forever the first time a new thread used OpenSSL, such as when creating an
+    ``ssl.SSLContext``.

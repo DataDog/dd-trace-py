@@ -158,6 +158,51 @@ def test_thread_stopped_right_after_start_still_runs_target():
     assert missed == 0, missed
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="forks the test process")
+@pytest.mark.subprocess(timeout=60)
+def test_fork_child_can_use_openssl_after_threads_that_used_it_stop():
+    """A child forked after ddtrace threads used OpenSSL can use it from a new thread.
+
+    Threads free their OpenSSL state before they stop, so that a fork does not leave OpenSSL's
+    global lock held by their exit in the child. Covers a thread stopped by the fork hooks, one
+    that stopped on its own, and one that never used OpenSSL.
+    """
+    import os
+    import ssl
+    import threading
+
+    from ddtrace.internal import threads
+
+    def use_openssl():
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+    periodic = threads.PeriodicThread(0.001, use_openssl, name="test-openssl-periodic", no_wait_at_start=True)
+    quiet = threads.PeriodicThread(0.001, lambda: None, name="test-openssl-quiet", no_wait_at_start=True)
+    periodic.start()
+    quiet.start()
+
+    try:
+        for _ in range(20):
+            one_shot = threads.Thread(target=use_openssl, name="test-openssl-one-shot")
+            one_shot.start()
+            one_shot.join()
+
+            pid = os.fork()
+            if pid == 0:
+                request = threading.Thread(target=use_openssl, daemon=True)
+                request.start()
+                request.join(5)
+                os._exit(1 if request.is_alive() else 0)
+
+            _, status = os.waitpid(pid, 0)
+            assert os.waitstatus_to_exitcode(status) == 0, "the child hung creating an SSLContext"
+    finally:
+        periodic.shut_down()
+        quiet.shut_down()
+        periodic.join()
+        quiet.join()
+
+
 def test_thread_queued_start_during_fork_does_not_run_in_child():
     calls = []
 

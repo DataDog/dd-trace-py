@@ -520,6 +520,13 @@ the parent.
 > must use their own timeouts — an unbounded block will prevent `fork()` from
 > returning until the operation completes, which can hang pre-fork servers.
 
+`join()` returns once a worker is done with Python, while its OS thread can
+still be exiting and running thread-local destructors. OpenSSL 3 takes a
+process-wide lock in its destructor, which a fork in that window would leave
+locked forever in the child. Each worker therefore frees its OpenSSL state with
+`OPENSSL_thread_stop()` before it releases the GIL for the last time, so that
+nothing of OpenSSL's runs at its OS exit.
+
 **Phase 2 — after fork**
 
 Both the parent and the child call `_after_fork()` on every thread. In the
