@@ -2698,7 +2698,8 @@ class LLMObs(Service):
     @classmethod
     def flush(cls) -> None:
         """
-        Flushes any remaining spans and evaluation metrics to the LLMObs backend.
+        Flushes any remaining spans and evaluation metrics to the LLMObs backend. A batch that is already
+        being sent is finished first, so everything submitted before the call has been sent when it returns.
         """
         if cls.enabled is False:
             log.warning("flushing when LLMObs is disabled. No spans or evaluation metrics will be sent.")
