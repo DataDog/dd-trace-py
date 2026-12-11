@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from os import getpid
+from time import perf_counter_ns
 from typing import Any
 from typing import Callable
 from typing import Optional
@@ -64,6 +65,8 @@ from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.asm import config as asm_config
 from ddtrace.internal.settings.peer_service import _ps_config
 from ddtrace.internal.settings.standalone import standalone_config
+from ddtrace.internal.telemetry import telemetry_writer
+from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
 from ddtrace.internal.threads import Lock
 from ddtrace.internal.utils import _get_metas_to_propagate
 from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
@@ -156,6 +159,9 @@ class Tracer:
         for common usage, so there is no need to initialize your own ``Tracer``.
         """
 
+        is_global = type(self) is Tracer and Tracer._instance is None
+        init_start_ns = perf_counter_ns() if is_global else 0
+
         # Do not set self._instance if this is a subclass of Tracer. Here we only want
         # to reference the global instance.
         if type(self) is Tracer:
@@ -205,6 +211,14 @@ class Tracer:
         self._new_process = False
 
         self._store_metadata()
+
+        if is_global:
+            telemetry_writer.add_distribution_metric(
+                TELEMETRY_NAMESPACE.GENERAL,
+                "init_time",
+                (perf_counter_ns() - init_start_ns) / 1_000_000,
+                (("component", "tracer"),),
+            )
 
     def _store_metadata(self) -> None:
         metadata = PyTracerMetadata(
