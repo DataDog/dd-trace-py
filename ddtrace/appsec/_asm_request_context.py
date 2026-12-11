@@ -1,8 +1,11 @@
 from collections.abc import Collection
+from collections.abc import Iterator
 from collections.abc import Mapping
 import contextlib
 import json
+import math
 import re
+from time import monotonic as _monotonic
 from types import TracebackType
 from typing import TYPE_CHECKING
 from typing import Any
@@ -91,6 +94,42 @@ def report_error_on_entry_span(error: str, message: str) -> None:
     entry_span._set_attribute(APPSEC.ERROR_MESSAGE, message)
 
 
+class _TimeBudget:
+    """Shared cumulative time budget (in milliseconds) for a single request.
+
+    Intentionally lock-free: a rare lost update between context-propagated threads only drops one
+    call's elapsed time on a soft cap, whereas a per-request lock adds contention and fork-safety
+    overhead on the hot path.
+    """
+
+    __slots__ = ("_limit_ms", "_elapsed_ms")
+
+    def __init__(self, limit_ms: float) -> None:
+        self._limit_ms = limit_ms
+        self._elapsed_ms = 0.0
+
+    @property
+    def exhausted(self) -> bool:
+        return (self._limit_ms - self._elapsed_ms) < 0.001
+
+    @contextlib.contextmanager
+    def acquire(self, per_call_ms: float) -> Iterator[Optional[float]]:
+        remaining_ms = self._limit_ms - self._elapsed_ms
+        if remaining_ms < 0.001:
+            yield None
+            return
+        timeout_ms = (
+            min(per_call_ms, remaining_ms) if math.isfinite(per_call_ms) and per_call_ms >= 0.0 else remaining_ms
+        )
+        start = _monotonic()
+        try:
+            yield timeout_ms
+        finally:
+            elapsed_ms = (_monotonic() - start) * 1000.0
+            if elapsed_ms > 0.0:
+                self._elapsed_ms += elapsed_ms
+
+
 class ASM_Environment:
     """
     an object of this class contains all asm data (waf and telemetry)
@@ -133,6 +172,11 @@ class ASM_Environment:
         self.downstream_requests: int = 0
         # Idempotency flag for ``_dd.appsec.normalized_route`` — Django's sync path dispatches twice.
         self.normalized_route_emitted: bool = False
+        self.rasp_budget: Optional[_TimeBudget] = (
+            _TimeBudget(asm_config._rasp_timeout)
+            if waf_callable is not None and asm_config._ep_enabled and asm_config._rasp_timeout > 0
+            else None
+        )
 
 
 def _get_asm_context() -> Optional[ASM_Environment]:
@@ -235,6 +279,12 @@ def open_rasp_subcontext_scope(layer: str, *, inherit_from: Collection[str]) -> 
     if inherit and core.find_item(_RASP_SUBCONTEXT) is not None:
         return
     core.set_item(_RASP_SUBCONTEXT, _RaspSubcontextHolder())
+
+
+def get_rasp_budget() -> Optional[_TimeBudget]:
+    """Return the active request's shared RASP time budget, if enabled."""
+    env = _get_asm_context()
+    return env.rasp_budget if env is not None else None
 
 
 def get_or_create_rasp_subcontext(ddwaf: Any, ctx: Any, rule_type: Optional[str]) -> Optional[Any]:

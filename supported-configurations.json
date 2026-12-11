@@ -6023,6 +6023,14 @@
         "internal": true
       }
     ],
+    "_DD_APPSEC_RASP_TIMEOUT": [
+      {
+        "implementation": "A",
+        "type": "decimal",
+        "default": "250.0",
+        "internal": true
+      }
+    ],
     "_DD_APPSEC_SCA_CVE_FILE": [
       {
         "implementation": "A",
