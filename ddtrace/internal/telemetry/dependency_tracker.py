@@ -196,6 +196,12 @@ class DependencyTracker:
                 dependency.reset_for_refresh()
             self._report_all = True
 
+    @property
+    def module_count(self) -> int:
+        """Return the number of modules currently tracked by this dependency tracker."""
+        with self._lock:
+            return len(self._modules_already_imported)
+
     def reset(self) -> None:
         """Reset all state (used on fork / queue reset)."""
         with self._lock:
