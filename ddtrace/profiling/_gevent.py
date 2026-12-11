@@ -31,7 +31,8 @@ _original_greenlet_tracers: dict[int, t.Optional[TraceCallback]] = {}
 # the chain, so the tracer only forwards events while this is False.
 _greenlet_tracer_enabled: bool = False
 _greenlet_parent_map: dict[int, int] = {}
-_parent_greenlet_count: dict[int, int] = {}
+# The children linked to each parent in _greenlet_parent_map. A parent has an entry only while it has children.
+_parent_greenlet_children: dict[int, set[int]] = {}
 
 FRAME_NOT_SET: bool = False  # Sentinel for when the frame is not set
 
@@ -41,7 +42,7 @@ def _reset_after_fork() -> None:
     # Native greenlet state is cleared in the child, so greenlets must be tracked and linked again.
     _tracked_greenlets.clear()
     _greenlet_parent_map.clear()
-    _parent_greenlet_count.clear()
+    _parent_greenlet_children.clear()
 
     # A new thread could reuse the id of a thread that is gone.
     current_thread_ident: int = _get_native_thread_ident()
@@ -137,7 +138,7 @@ def greenlet_tracer(event: str, args: t.Any) -> None:
                 origin_frame,
                 target_id,
                 target.gr_frame,  # This is None for the running target.
-                target_id not in _parent_greenlet_count,
+                target_id not in _parent_greenlet_children,
             )
         except KeyError:
             # TODO: Log missing greenlet
@@ -187,21 +188,20 @@ def _untrack_greenlet_by_id(greenlet_id: int) -> None:
     stack.untrack_greenlet(greenlet_id)
     _tracked_greenlets.discard(greenlet_id)
     _forget_parent_link(greenlet_id)
-    if _parent_greenlet_count.pop(greenlet_id, None):
+    if (children := _parent_greenlet_children.pop(greenlet_id, None)) is not None:
         # The greenlet finished while greenlets that it joined still run (e.g. the join timed out).
-        for child_id in [c for c, p in _greenlet_parent_map.items() if p == greenlet_id]:
-            del _greenlet_parent_map[child_id]
+        for child_id in list(children):
+            _greenlet_parent_map.pop(child_id, None)
             stack.unlink_greenlet(child_id)
 
 
 def _forget_parent_link(greenlet_id: int) -> None:
     """Remove the Python-side link from a greenlet to its parent, if any."""
     if (parent_id := _greenlet_parent_map.pop(greenlet_id, None)) is not None:
-        remaining = _parent_greenlet_count.get(parent_id, 0) - 1
-        if remaining <= 0:
-            _parent_greenlet_count.pop(parent_id, None)
-        else:
-            _parent_greenlet_count[parent_id] = remaining
+        if (siblings := _parent_greenlet_children.get(parent_id)) is not None:
+            siblings.discard(greenlet_id)
+            if not siblings:
+                _parent_greenlet_children.pop(parent_id, None)
 
 
 def untrack_greenlet(gl: _Greenlet) -> None:
@@ -217,8 +217,22 @@ def link_greenlets(greenlet_id: int, parent_id: int) -> None:
     stack.link_greenlets(greenlet_id, parent_id)
     # A greenlet joined again (e.g. after a join timed out) moves to its new parent.
     _forget_parent_link(greenlet_id)
-    _parent_greenlet_count[parent_id] = _parent_greenlet_count.get(parent_id, 0) + 1
     _greenlet_parent_map[greenlet_id] = parent_id
+    _parent_greenlet_children.setdefault(parent_id, set()).add(greenlet_id)
+
+
+def _link_joined_greenlet(gl: _Greenlet, parent_id: int) -> None:
+    """Link a greenlet that is about to be joined to the greenlet that joins it."""
+    greenlet_id: int = thread.get_ident(gl)
+    # A greenlet started with start() is only tracked once it switches, so track it now to keep the
+    # link. A greenlet is true only while it is started and has not finished: one that has finished
+    # stays untracked so that it is not linked.
+    if greenlet_id not in _tracked_greenlets and gl:
+        try:
+            track_gevent_greenlet(gl)
+        except GreenletTrackingError:
+            pass
+    link_greenlets(greenlet_id, parent_id)
 
 
 class Greenlet(_Greenlet):
@@ -240,10 +254,9 @@ class Greenlet(_Greenlet):
             return greenlet
 
     def join(self, *args: t.Any, **kwargs: t.Any) -> None:
-        target_id: int = thread.get_ident(self)
         origin_id: int = thread.get_ident(gevent.getcurrent())
 
-        link_greenlets(target_id, origin_id)
+        _link_joined_greenlet(self, origin_id)
 
         super().join(*args, **kwargs)
 
@@ -271,7 +284,7 @@ def joinall(greenlets: t.Sequence[_Greenlet], *args: t.Any, **kwargs: t.Any) -> 
         current_greenlet = gevent.hub.get_hub()
     current_greenlet_id: int = thread.get_ident(current_greenlet)
     for g in greenlets:
-        link_greenlets(thread.get_ident(g), current_greenlet_id)
+        _link_joined_greenlet(g, current_greenlet_id)
     return _gevent_joinall(greenlets, *args, **kwargs)
 
 
@@ -291,7 +304,7 @@ def wait_wrapper(original: t.Callable[..., t.Any]) -> t.Callable[..., t.Any]:
                 current_greenlet = gevent.hub.get_hub()
             current_greenlet_id: int = thread.get_ident(current_greenlet)
             for g in greenlets:
-                link_greenlets(thread.get_ident(g), current_greenlet_id)
+                _link_joined_greenlet(g, current_greenlet_id)
 
         return original(*args, **kwargs)
 

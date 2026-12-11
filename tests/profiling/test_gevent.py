@@ -19,8 +19,8 @@ GEVENT_COMPATIBLE_WITH_PYTHON_VERSION = os.getenv("DD_PROFILE_TEST_GEVENT", Fals
 def test_untrack_parent_before_child_no_keyerror() -> None:
     """Untracking a parent greenlet before its linked child must not raise KeyError.
 
-    When _untrack_greenlet_by_id(parent) is called, _parent_greenlet_count[parent]
-    is popped. If the child is later untracked and tries to decrement that entry,
+    When _untrack_greenlet_by_id(parent) is called, the parent's entry in _parent_greenlet_children
+    is popped. If the child is later untracked and tries to update that entry,
     a KeyError was raised. This test verifies the fix, and that untracking the parent
     also unlinks its children.
     """
@@ -29,7 +29,7 @@ def test_untrack_parent_before_child_no_keyerror() -> None:
     from ddtrace.profiling import _gevent as _gevent_module
 
     saved_tracked = set(_gevent_module._tracked_greenlets)
-    saved_count = dict(_gevent_module._parent_greenlet_count)
+    saved_children = dict(_gevent_module._parent_greenlet_children)
     saved_map = dict(_gevent_module._greenlet_parent_map)
 
     try:
@@ -46,13 +46,13 @@ def test_untrack_parent_before_child_no_keyerror() -> None:
             _gevent_module.link_greenlets(child_id, parent_id)
             _gevent_module.link_greenlets(child_id, parent_id)
 
-            assert _gevent_module._parent_greenlet_count.get(parent_id) == 1, "re-linked child counted twice"
-            assert other_parent_id not in _gevent_module._parent_greenlet_count, "old parent kept its count"
+            assert _gevent_module._parent_greenlet_children.get(parent_id) == {child_id}
+            assert other_parent_id not in _gevent_module._parent_greenlet_children, "old parent kept its child"
 
             _gevent_module._untrack_greenlet_by_id(parent_id)
 
             assert parent_id not in _gevent_module._tracked_greenlets
-            assert parent_id not in _gevent_module._parent_greenlet_count
+            assert parent_id not in _gevent_module._parent_greenlet_children
             assert child_id not in _gevent_module._greenlet_parent_map, "untracked parent kept its child's link"
             mock_stack.unlink_greenlet.assert_called_once_with(child_id)
 
@@ -60,14 +60,66 @@ def test_untrack_parent_before_child_no_keyerror() -> None:
 
             assert child_id not in _gevent_module._tracked_greenlets
             assert child_id not in _gevent_module._greenlet_parent_map
-            assert parent_id not in _gevent_module._parent_greenlet_count
+            assert parent_id not in _gevent_module._parent_greenlet_children
     finally:
         _gevent_module._tracked_greenlets.clear()
         _gevent_module._tracked_greenlets.update(saved_tracked)
-        _gevent_module._parent_greenlet_count.clear()
-        _gevent_module._parent_greenlet_count.update(saved_count)
+        _gevent_module._parent_greenlet_children.clear()
+        _gevent_module._parent_greenlet_children.update(saved_children)
         _gevent_module._greenlet_parent_map.clear()
         _gevent_module._greenlet_parent_map.update(saved_map)
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
+@pytest.mark.subprocess()
+def test_untrack_parents_does_not_scan_other_links() -> None:
+    """Untracking a parent only visits its own children, not every link of the process."""
+    from unittest.mock import patch
+
+    from ddtrace.profiling import _gevent as _gevent_module
+
+    class ScanCountingDict(dict[int, int]):
+        """Counts the entries visited when iterating it."""
+
+        scanned = 0
+
+        def __iter__(self):
+            for key in super().__iter__():
+                ScanCountingDict.scanned += 1
+                yield key
+
+        def items(self):
+            return [(key, self[key]) for key in self]
+
+        def keys(self):
+            return list(self)
+
+        def values(self):
+            return [self[key] for key in self]
+
+    n = 200
+    parent_ids = list(range(200001, 200001 + n))
+    child_ids = list(range(300001, 300001 + n))
+
+    with (
+        patch.object(_gevent_module, "stack") as mock_stack,
+        patch.object(_gevent_module, "_greenlet_parent_map", ScanCountingDict()),
+    ):
+        _gevent_module._tracked_greenlets.update(parent_ids + child_ids)
+        for child_id, parent_id in zip(child_ids, parent_ids):
+            _gevent_module.link_greenlets(child_id, parent_id)
+
+        # The parents finish first, e.g. because their joins timed out.
+        for parent_id in parent_ids:
+            _gevent_module._untrack_greenlet_by_id(parent_id)
+
+        assert ScanCountingDict.scanned == 0, f"untracking {n} parents scanned {ScanCountingDict.scanned} links"
+        assert not _gevent_module._greenlet_parent_map
+        assert not _gevent_module._parent_greenlet_children
+        assert mock_stack.unlink_greenlet.call_count == n
 
 
 @pytest.mark.skipif(
@@ -80,7 +132,7 @@ def test_untrack_parent_before_child_no_keyerror_real_greenlets() -> None:
 
     When a greenlet calls .join() with a Timeout, the joiner can exit before
     the joined greenlet finishes. This causes _untrack_greenlet_by_id(joiner)
-    to pop joiner's _parent_greenlet_count entry, after which untracking the
+    to pop joiner's _parent_greenlet_children entry, after which untracking the
     joined greenlet would raise KeyError trying to decrement that entry.
     """
     from unittest.mock import patch
@@ -437,7 +489,7 @@ def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
     from ddtrace.profiling import profiler
 
     def links() -> tuple[int, int]:
-        return len(_gevent._greenlet_parent_map), sum(_gevent._parent_greenlet_count.values())
+        return len(_gevent._greenlet_parent_map), sum(map(len, _gevent._parent_greenlet_children.values()))
 
     p = profiler.Profiler()
     p.start()
@@ -452,5 +504,43 @@ def test_joining_finished_greenlets_leaves_no_parent_links() -> None:
     finally:
         p.stop()
 
-    # Each pair is (_greenlet_parent_map entries, sum of _parent_greenlet_count).
+    # Each pair is (_greenlet_parent_map entries, children in _parent_greenlet_children).
     assert after == before, f"parent links before joining: {before}, after: {after}"
+
+
+@pytest.mark.skipif(
+    not GEVENT_COMPATIBLE_WITH_PYTHON_VERSION,
+    reason=f"gevent is not compatible with Python {'.'.join(map(str, tuple(sys.version_info)[:3]))}",
+)
+@pytest.mark.subprocess(ddtrace_run=True, out=None, err=None)
+def test_join_links_greenlet_started_with_start() -> None:
+    import gevent.monkey
+
+    gevent.monkey.patch_all()
+
+    import gevent
+    from gevent import thread
+
+    from ddtrace.profiling import _gevent
+    from ddtrace.profiling import profiler
+
+    parents: list[object] = []
+
+    def work() -> None:
+        parents.append(_gevent._greenlet_parent_map.get(thread.get_ident(gevent.getcurrent())))
+
+    p = profiler.Profiler()
+    p.start()
+    try:
+        g = gevent.Greenlet(work)
+        g.start()
+        g.join()
+        gevent.sleep(0)  # let the hub run the links that untrack the finished greenlet
+        joiner_id = thread.get_ident(gevent.getcurrent())
+        child_id = thread.get_ident(g)
+        leftover = (child_id in _gevent._tracked_greenlets, child_id in _gevent._greenlet_parent_map)
+    finally:
+        p.stop()
+
+    assert parents == [joiner_id], f"parent link seen by the greenlet: {parents}, joiner: {joiner_id}"
+    assert leftover == (False, False), f"(tracked, linked) after the greenlet finished: {leftover}"

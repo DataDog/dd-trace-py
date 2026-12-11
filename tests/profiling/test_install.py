@@ -914,7 +914,7 @@ def test_install_enabled_fork_resets_gevent_tracking_state() -> None:
     stale_thread_ident = 0x789
     _gevent._tracked_greenlets.add(stale_greenlet_id)
     _gevent._greenlet_parent_map[stale_greenlet_id] = stale_parent_id
-    _gevent._parent_greenlet_count[stale_parent_id] = 1
+    _gevent._parent_greenlet_children[stale_parent_id] = {stale_greenlet_id}
     _gevent._original_greenlet_tracers[stale_thread_ident] = None
 
     pid = os.fork()
@@ -922,7 +922,7 @@ def test_install_enabled_fork_resets_gevent_tracking_state() -> None:
         ok = (
             stale_greenlet_id not in _gevent._tracked_greenlets
             and stale_greenlet_id not in _gevent._greenlet_parent_map
-            and stale_parent_id not in _gevent._parent_greenlet_count
+            and stale_parent_id not in _gevent._parent_greenlet_children
             and stale_thread_ident not in _gevent._original_greenlet_tracers
             and current_thread_ident in _gevent._original_greenlet_tracers
         )
