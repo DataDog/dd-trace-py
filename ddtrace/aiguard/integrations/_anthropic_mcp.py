@@ -19,13 +19,11 @@ from ddtrace.aiguard._api_client import Message
 from ddtrace.aiguard._api_client import ToolCall
 from ddtrace.aiguard._common import evaluate_auto
 from ddtrace.aiguard._constants import AI_GUARD
-from ddtrace.aiguard.integrations._mcp import capture_mcp_transports
 from ddtrace.aiguard.integrations._mcp import client_session_server
+from ddtrace.aiguard.integrations._mcp import local_tool_call_id
 from ddtrace.aiguard.integrations._mcp import mcp_servers_for_tool_call
-from ddtrace.aiguard.integrations._mcp import release_mcp_transports
 import ddtrace.internal.logger as ddlogger
 from ddtrace.internal.module import ModuleWatchdog
-from ddtrace.internal.native import uuid4
 from ddtrace.internal.settings.aiguard import aiguard_config
 from ddtrace.internal.wrapping import is_wrapped_with
 from ddtrace.internal.wrapping import unwrap
@@ -48,7 +46,7 @@ def _evaluate_tool_call(server: Optional[MCPServer], name: str, original_name: s
     try:
         # The tool runner and direct calls do not pass the tool_use ID.
         tool_call = ToolCall(
-            id=f"call_{uuid4().replace('-', '')}",
+            id=local_tool_call_id(),
             function=Function(name=name, arguments=json.dumps(tool_input, default=str)),
         )
         servers = mcp_servers_for_tool_call(tool_call, server, original_name) if server is not None else None
@@ -135,12 +133,11 @@ def _wrap_helpers(module: ModuleType) -> None:
 
 
 def install_anthropic_mcp(client: AIGuardClient) -> None:
-    """Wrap the Anthropic MCP helpers and the MCP SDK transports when imported (DD_AI_GUARD_MCP_ENABLED)."""
+    """Wrap the Anthropic MCP helpers when imported (DD_AI_GUARD_MCP_ENABLED)."""
     global _client
     if not aiguard_config._ai_guard_mcp_enabled or _client is not None:
         return
     _client = client
-    capture_mcp_transports()
     ModuleWatchdog.register_module_hook(_HELPERS_MODULE, _wrap_helpers)
 
 
@@ -150,7 +147,6 @@ def uninstall_anthropic_mcp() -> None:
         return
     _client = None
     ModuleWatchdog.unregister_module_hook(_HELPERS_MODULE, _wrap_helpers)
-    release_mcp_transports()
     while _wrapped_helpers:
         function = _wrapped_helpers.pop()
         try:
