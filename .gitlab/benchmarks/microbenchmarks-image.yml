@@ -1,0 +1,2 @@
+variables:
+  MICROBENCHMARKS_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-152974475

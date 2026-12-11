@@ -15,7 +15,8 @@ Four things define the suite:
 **`benchmarks/suitespec.yml`** — Declares each scenario: which paths it is relevant to, and how many
 CPUs one run needs. This is what decides whether your commit runs a given scenario at all.
 
-**`microbenchmarks.yml`** — The child pipeline template — job definitions and image pins. Its
+**`microbenchmarks.yml`** — The child pipeline template. It uses the benchmark image pin from
+`microbenchmarks-image.yml`, shared with the release smoke pipeline. Its
 `microbenchmarks` job has an intentionally empty `parallel:matrix`.
 
 **`bp-runner.yml`** — `bp-runner` experiment used only by scenarios named `flask_*` or `django_*`,
@@ -190,7 +191,7 @@ a `suitespec.yml` entry — those are read from your checkout at run time.
 2. On the branch's pipeline, trigger the manual `build-benchmark-ci-images` job and wait for it
    to finish. Its log shows the tag it pushed:
    `registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-<pipeline id>`.
-3. In `microbenchmarks.yml`, repin `MICROBENCHMARKS_CI_IMAGE` to that tag and push.
+3. In `microbenchmarks-image.yml`, repin `MICROBENCHMARKS_CI_IMAGE` to that tag and push.
 4. Confirm a green `microbenchmarks` child pipeline before merging.
 
 The image's base layer (`INTERMEDIATE_CI_IMAGE` in the Dockerfile) is built from this

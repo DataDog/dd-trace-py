@@ -183,6 +183,47 @@ def test_release_baseline_smoke_selection(
 
 
 @pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("benchmarks/bm/__init__.py", None),
+        ("benchmarks/bm/_scenario.py", None),
+        (
+            "benchmarks/bm/iast_utils.py",
+            [
+                "appsec_iast_aspects",
+                "appsec_iast_aspects_ospath",
+                "appsec_iast_aspects_re_module",
+                "appsec_iast_aspects_split",
+            ],
+        ),
+    ],
+)
+def test_release_baseline_smoke_shared_startup_helpers(gen_gitlab_config_mod, monkeypatch, path, expected):
+    module = gen_gitlab_config_mod
+    safe_yaml = mock.MagicMock()
+    safe_yaml.__enter__.return_value.load.side_effect = lambda spec: yaml.safe_load(spec.read_text())
+    monkeypatch.setattr(sys.modules["ruamel.yaml"], "YAML", lambda **_: safe_yaml)
+    from tests.suitespec import get_suites
+
+    suites = {
+        name: config
+        for name, config in get_suites().items()
+        if name.startswith("benchmarks::") and module._is_enabled_benchmark(config)
+    }
+    needs_testrun = types.ModuleType("needs_testrun")
+    needs_testrun.get_checkout_changes = lambda **_: ({path}, "HEAD")
+    monkeypatch.setitem(sys.modules, "needs_testrun", needs_testrun)
+    monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
+    monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
+    monkeypatch.delenv("NIGHTLY_BUILD", raising=False)
+
+    if expected is None:
+        expected = sorted(name.split("::")[-1] for name in suites)
+    assert expected
+    assert module._release_baseline_smoke_scenarios(suites) == expected
+
+
+@pytest.mark.parametrize(
     "lookup",
     [
         "github",
@@ -288,6 +329,67 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
     assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == ["flask_streaming"]
     changed_files, _ = needs_testrun.get_checkout_changes(branch_base="main")
     assert changed_files == {old_path, new_path}
+
+
+def test_release_baseline_smoke_rejects_incomplete_shallow_merge_base(monkeypatch, tmp_path):
+    repo = tmp_path / "source"
+    repo.mkdir()
+    path = "benchmarks/span/scenario.py"
+    scenario = repo / path
+    scenario.parent.mkdir(parents=True)
+
+    def git_output(*args, cwd=repo):
+        return subprocess.check_output(["git", *args], cwd=cwd, text=True).strip()
+
+    _git(repo, "init", "-qb", "main")
+    scenario.write_text("old\n")
+    _git(repo, "add", "--", path)
+    _git(repo, "commit", "-qm", "old scenario")
+    old_base = git_output("rev-parse", "HEAD")
+    scenario.write_text("new\n")
+    _git(repo, "commit", "-qam", "update scenario on target")
+    true_base = git_output("rev-parse", "HEAD")
+    _git(repo, "checkout", "-qb", "feature")
+    scenario.write_text("old\n")
+    _git(repo, "commit", "-qam", "restore old scenario on feature")
+    for _ in range(55):
+        _git(repo, "commit", "--allow-empty", "-qm", "advance feature branch")
+
+    # Expose the old ancestor through a second parent while the first-parent
+    # route to the newer base is outside the shallow checkout.
+    tree = git_output("rev-parse", "HEAD^{tree}")
+    merge = git_output(
+        "-c",
+        "user.name=CI",
+        "-c",
+        "user.email=ci@example.invalid",
+        "commit-tree",
+        tree,
+        "-p",
+        "HEAD",
+        "-p",
+        old_base,
+        "-m",
+        "merge the old ancestor",
+    )
+    _git(repo, "update-ref", "refs/heads/feature", merge)
+    checkout = tmp_path / "checkout"
+    _git(repo, "clone", "-q", "--depth", "2", "--no-single-branch", "--branch", "feature", repo.as_uri(), str(checkout))
+    assert git_output("merge-base", "HEAD", true_base, cwd=checkout) == old_base
+
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
+    monkeypatch.setitem(sys.modules, "tests.suitespec", types.SimpleNamespace(get_patterns=lambda _: set()))
+    needs_testrun = _load_needs_testrun(monkeypatch)
+    api = mock.Mock(
+        side_effect=[
+            [{"number": 123, "base": {"ref": "main", "sha": true_base}}],
+            TimeoutError("GitHub comparison timed out"),
+        ]
+    )
+    monkeypatch.setattr(needs_testrun, "github_api", api)
+
+    assert needs_testrun.get_checkout_changes(branch_base="main") == ({path}, true_base)
 
 
 @pytest.mark.parametrize(

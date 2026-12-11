@@ -3,6 +3,7 @@ include:
   file: 'images/templates/gitlab/check-slo-breaches.template.yml'
 - project: 'DataDog/benchmarking-platform-tools'
   file: 'images/templates/gitlab/build-ci-images.template.yml'
+- local: ".gitlab/benchmarks/microbenchmarks-image.yml"
 - local: ".gitlab/retry-policies.yml"
 - local: ".gitlab/retry-policies-main.yml"
   rules:
@@ -20,7 +21,6 @@ stages:
   - report
 
 variables:
-  MICROBENCHMARKS_CI_IMAGE: registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-152974475
   PACKAGE_IMAGE: registry.ddbuild.io/images/mirror/pypa/manylinux2014_x86_64:2025-04-12-5990e2d
   # Known flaky benchmarks
   # See https://datadoghq.atlassian.net/wiki/spaces/APMINT/pages/7223313012/Flaky+Benchmarks+Monitoring for more details.
