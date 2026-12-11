@@ -1082,6 +1082,9 @@ class SessionManager:
         return self.codeowners is not None
 
     def override_settings_with_env_vars(self) -> None:
+        itr_enabled_env = env.get("DD_CIVISIBILITY_ITR_ENABLED")
+        itr_disabled = itr_enabled_env is not None and not asbool(itr_enabled_env)
+
         # Kill switches.
         # These variables default to true, and if explicitly given a false value, disable a feature.
         coverage_override = env.get("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED")
@@ -1094,6 +1097,9 @@ class SessionManager:
         elif ITR_FORCE_ENABLE_COVERAGE:
             log.debug("TIA code coverage collection is enabled by environment variable")
             self.settings.coverage_enabled = True
+        elif itr_disabled:
+            log.debug("TIA code coverage collection is disabled by the Test Impact Analysis opt-out")
+            self.settings.coverage_enabled = False
 
         if not asbool(env.get("DD_CIVISIBILITY_EARLY_FLAKE_DETECTION_ENABLED", "true")):
             log.debug("Early Flake Detection is disabled by environment variable")
@@ -1134,11 +1140,11 @@ class SessionManager:
         # (_DD_CIVISIBILITY_ITR_PREVENT_TEST_SKIPPING / _DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE), force skipping on
         # so that tests are actually skipped once the skippable list is populated.
 
-        _itr_enabled_env = env.get("DD_CIVISIBILITY_ITR_ENABLED")
-        if _itr_enabled_env is not None and not asbool(_itr_enabled_env):
-            log.debug("Test Impact Analysis is disabled by environment variable")
+        if itr_disabled:
+            log.debug("Test Impact Analysis test skipping is disabled by environment variable")
             self.settings.itr_enabled = False
-        elif _itr_enabled_env is not None and self.service == "dd-trace-py":
+            self.settings.skipping_enabled = False
+        elif itr_enabled_env is not None and self.service == "dd-trace-py":
             log.warning("Test Impact Analysis is ENABLED by environment variable")
             self.settings.itr_enabled = True
 

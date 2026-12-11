@@ -59,3 +59,24 @@ def test_pytest_coverage_override(monkeypatch, override, backend_coverage, force
     assert session_manager.settings.coverage_enabled is expected
     assert session_manager.settings.skipping_enabled is True
     mock_client.get_skippable_tests.assert_called_once()
+
+
+@pytest.mark.parametrize("require_git", [False, True])
+@pytest.mark.parametrize(
+    "override, force_coverage, expected_coverage",
+    [(None, False, False), (None, True, True), ("true", False, True), ("false", True, False)],
+)
+def test_pytest_tia_opt_out(monkeypatch, override, force_coverage, expected_coverage, require_git):
+    monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", "false")
+    if override is not None:
+        monkeypatch.setenv("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED", override)
+    if force_coverage:
+        monkeypatch.setenv("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "true")
+
+    with mock_tia_settings(backend_coverage=True, require_git=require_git) as mock_client:
+        session_manager = SessionManager(make_session())
+
+    assert mock_client.get_settings.call_count == (2 if require_git else 1)
+    assert session_manager.settings.coverage_enabled is expected_coverage
+    assert session_manager.settings.skipping_enabled is False
+    mock_client.get_skippable_tests.assert_not_called()

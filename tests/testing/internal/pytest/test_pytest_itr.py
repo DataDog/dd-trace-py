@@ -517,6 +517,29 @@ class TestITR:
         coverage_events = [args[0] for args, kwargs in put_event_mock.call_args_list]
         assert coverage_events == []
 
+    @pytest.mark.parametrize("coverage_override", [None, "true"])
+    def test_itr_opt_out_keeps_test_visibility(
+        self, pytester: Pytester, monkeypatch: pytest.MonkeyPatch, coverage_override: t.Optional[str]
+    ) -> None:
+        pytester.makepyfile(test_placeholder="def test_ok(): pass")
+        monkeypatch.setenv("DD_CIVISIBILITY_ITR_ENABLED", "false")
+        if coverage_override is not None:
+            monkeypatch.setenv("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED", coverage_override)
+        mock_client = mock_api_client_settings(coverage_enabled=True, skipping_enabled=True)
+
+        with (
+            patch("ddtrace.testing.internal.session_manager.APIClient", return_value=mock_client),
+            setup_standard_mocks(workspace_path=str(pytester.path)),
+            patch("ddtrace.testing.internal.pytest.plugin.setup_coverage_collection") as setup_coverage,
+            EventCapture.capture() as event_capture,
+        ):
+            result = pytester.inline_run("--ddtrace")
+
+        result.assertoutcome(passed=1)
+        assert setup_coverage.call_count == int(coverage_override is not None)
+        mock_client.get_skippable_tests.assert_not_called()
+        assert event_capture.event_by_test_name("test_ok")["content"]["meta"]["test.status"] == "pass"
+
     def test_itr_coverage_enabled_with_coverage_report_upload(self, pytester: Pytester) -> None:
         """Regression test: setup_coverage_collection() must be called when coverage_enabled=True
         even when coverage_report_upload_enabled=True.
