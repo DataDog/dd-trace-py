@@ -1,0 +1,9 @@
+---
+upgrade:
+  - |
+    ddtrace now requires ``ddtrace-internal`` 0.4.0, which carries internal
+    utilities that previously shipped inside ddtrace (bytecode assembly and
+    injection, Python version compatibility helpers, the module watchdog,
+    logging helpers, the environment accessor, and several ``utils`` modules).
+    The dependency itself is not new, but environments that install ddtrace
+    from a private mirror or vendored wheelhouse must mirror the new version.
