@@ -1,6 +1,9 @@
 components:
   aio_pika:
     - ddtrace/contrib/internal/aio_pika/*
+    - ddtrace/contrib/_events/aio_pika.py
+    - ddtrace/_trace/subscribers/aio_pika.py
+    - ddtrace/ext/aio_pika.py
     - ddtrace/internal/datastreams/aio_pika.py
   aiohttp:
     - ddtrace/contrib/aiohttp.py
@@ -252,7 +255,7 @@ suites:
       variants:
         - name: aio_pika
           python: ['3.9']
-          dependencies: [pytest-asyncio, pytest-randomly, 'aio-pika==9.0.0', 'setuptools<80']
+          dependencies: [pytest-asyncio, pytest-randomly, 'aio-pika~=9.0.0', 'setuptools<80']
         - name: aio_pika
           python: ['3.10']
           dependencies: [pytest-asyncio, pytest-randomly, 'aio-pika~=9.0']

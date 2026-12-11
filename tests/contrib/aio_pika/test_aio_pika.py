@@ -7,22 +7,167 @@ import aio_pika
 import aiormq
 import pytest
 
-from ddtrace import config
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
+from ddtrace.internal.settings._config import config
 from ddtrace.trace import tracer
 from tests.contrib.aio_pika.conftest import AMQP_URL
 from tests.utils import override_config
 
 
-@pytest.fixture(autouse=True)
-def _distributed_tracing_enabled():
-    # Propagation is off by default (see test_aio_pika_config.py); these tests exercise it.
-    with override_config("aio_pika", {"distributed_tracing_enabled": True}):
-        yield
+async def _run_pull_flow(queue_name):
+    connection = await aio_pika.connect(AMQP_URL)
+    try:
+        channel = await connection.channel()
+        queue = await channel.declare_queue(queue_name, durable=True)
+        message = aio_pika.Message(b"payload", message_id="snapshot-message")
+        try:
+            confirmation = await channel.default_exchange.publish(message, routing_key=queue.name)
+            incoming = await queue.get(timeout=2)
+            assert incoming is not None
+            async with incoming.process():
+                pass
+            assert confirmation is not None
+        finally:
+            await queue.delete(if_unused=False, if_empty=False)
+    finally:
+        await connection.close()
 
 
 @pytest.mark.asyncio
-async def test_publish_get_and_ack_with_rabbitmq(rabbitmq_connection, test_spans):
+@pytest.mark.snapshot(ignores=["meta.tracestate"])
+async def test_publish_get_and_process(rabbitmq_connection, aio_pika_distributed_tracing):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue("ddtrace-aio-pika-snapshot", durable=True)
+    message = aio_pika.Message(
+        b"payload",
+        headers={"application": "preserved"},
+        message_id="snapshot-message",
+    )
+
+    try:
+        confirmation = await channel.default_exchange.publish(message, routing_key=queue.name)
+        incoming = await queue.get(timeout=2)
+        assert incoming is not None
+        async with incoming.process():
+            pass
+
+        assert confirmation is not None
+        assert message.headers == {"application": "preserved"}
+        assert "x-datadog-trace-id" in incoming.headers
+        assert "tracestate" in incoming.headers
+    finally:
+        await queue.delete(if_unused=False, if_empty=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.snapshot(ignores=["meta.tracestate"])
+async def test_publish_callback_and_process(rabbitmq_connection, aio_pika_distributed_tracing):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue("ddtrace-aio-pika-callback-snapshot", durable=True)
+    processed = asyncio.Event()
+
+    async def callback(message):
+        async with message.process():
+            pass
+        processed.set()
+
+    try:
+        consumer_tag = await queue.consume(callback)
+        await channel.default_exchange.publish(
+            aio_pika.Message(b"payload", message_id="callback-snapshot-message"),
+            routing_key=queue.name,
+        )
+        await asyncio.wait_for(processed.wait(), timeout=2)
+        await queue.cancel(consumer_tag)
+        await asyncio.sleep(0)
+    finally:
+        await queue.delete(if_unused=False, if_empty=False)
+
+
+@pytest.mark.snapshot(ignores=["meta.tracestate"])
+@pytest.mark.subprocess(
+    env={
+        "DD_TRACE_AIO_PIKA_ENABLED": "true",
+        "DD_AIO_PIKA_SERVICE": "aio-pika-service",
+        "DD_SERVICE": "application-service",
+        "DD_AIO_PIKA_DISTRIBUTED_TRACING": "true",
+        "DD_TRACE_SPAN_ATTRIBUTE_SCHEMA": "v0",
+    },
+    ddtrace_run=True,
+    err=None,
+)
+def test_schema_v0_and_service_override():
+    import asyncio
+
+    from tests.contrib.aio_pika.test_aio_pika import _run_pull_flow
+
+    asyncio.run(_run_pull_flow("ddtrace-aio-pika-schema-snapshot"))
+
+
+@pytest.mark.snapshot(ignores=["meta.tracestate"])
+@pytest.mark.subprocess(
+    env={
+        "DD_TRACE_AIO_PIKA_ENABLED": "true",
+        "DD_AIO_PIKA_SERVICE_NAME": "aio-pika-service-alias",
+        "DD_SERVICE": "application-service",
+        "DD_AIO_PIKA_DISTRIBUTED_TRACING": "true",
+        "DD_TRACE_SPAN_ATTRIBUTE_SCHEMA": "v1",
+    },
+    ddtrace_run=True,
+    err=None,
+)
+def test_schema_v1_and_service_name_alias():
+    import asyncio
+
+    from tests.contrib.aio_pika.test_aio_pika import _run_pull_flow
+
+    asyncio.run(_run_pull_flow("ddtrace-aio-pika-schema-snapshot"))
+
+
+@pytest.mark.subprocess(
+    env={
+        "DD_TRACE_AIO_PIKA_ENABLED": "true",
+        "DD_AIO_PIKA_DISTRIBUTED_TRACING": "true",
+        "DD_TRACE_SPAN_ATTRIBUTE_SCHEMA": "v1",
+    },
+    ddtrace_run=True,
+    err=None,
+)
+def test_schema_v1_operation_names():
+    import asyncio
+
+    from ddtrace.trace import tracer
+    from tests.contrib.aio_pika.test_aio_pika import _run_pull_flow
+    from tests.utils import DummyWriter
+
+    writer = DummyWriter()
+    tracer._span_aggregator.writer = writer
+    asyncio.run(_run_pull_flow("ddtrace-aio-pika-schema-v1-names"))
+    names = {span.name for span in writer.pop()}
+    assert names == {"rabbitmq.send", "rabbitmq.receive", "rabbitmq.process"}
+
+
+@pytest.mark.asyncio
+async def test_default_publish_does_not_propagate(rabbitmq_connection, test_spans):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+
+    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
+    incoming = await queue.get(timeout=2)
+    async with incoming.process():
+        pass
+
+    assert "x-datadog-trace-id" not in (incoming.headers or {})
+    assert "traceparent" not in (incoming.headers or {})
+    spans = {span.name: span for span in test_spans.spans}
+    assert spans["rabbitmq.consume"].trace_id != spans["rabbitmq.publish"].trace_id
+    assert spans["rabbitmq.get"].parent_id is None
+
+
+@pytest.mark.asyncio
+async def test_publish_get_redacts_body_and_sets_int_port(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     message = aio_pika.Message(b"payload", headers={"application": "preserved"}, message_id="message-1")
@@ -37,11 +182,12 @@ async def test_publish_get_and_ack_with_rabbitmq(rabbitmq_connection, test_spans
     assert "x-datadog-trace-id" in incoming.headers
     publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
     receive = next(span for span in test_spans.spans if span.name == "rabbitmq.get")
-    action = next(span for span in test_spans.spans if span.name == "rabbitmq.ack")
+    assert not [span for span in test_spans.spans if span.name in {"rabbitmq.ack", "rabbitmq.nack", "rabbitmq.reject"}]
     assert receive.trace_id == publish.trace_id
     assert receive.parent_id == publish.span_id
     assert receive.get_tag("rabbitmq.queue") == queue.name
-    assert action.get_tag("messaging.message_id") == "message-1"
+    assert receive.get_metric("network.destination.port") == 5672
+    assert receive.get_tag("network.destination.port") is None
     tags = repr([span.get_tags() for span in test_spans.spans])
     assert "payload" not in tags
     assert "preserved" not in tags
@@ -50,7 +196,9 @@ async def test_publish_get_and_ack_with_rabbitmq(rabbitmq_connection, test_spans
 
 
 @pytest.mark.asyncio
-async def test_callback_process_context_has_one_process_span(rabbitmq_connection, test_spans):
+async def test_callback_process_context_has_one_process_span(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     processed = asyncio.Event()
@@ -68,49 +216,51 @@ async def test_callback_process_context_has_one_process_span(rabbitmq_connection
     await asyncio.sleep(0)
 
     processes = [span for span in test_spans.spans if span.name == "rabbitmq.consume"]
-    actions = [span for span in test_spans.spans if span.name == "rabbitmq.ack"]
     assert len(processes) == 1
-    assert len(actions) == 1
     assert active_span_names == ["rabbitmq.consume"]
-    assert actions[0].parent_id == processes[0].span_id
     assert processes[0].get_tag("rabbitmq.queue") == queue.name
 
 
 @pytest.mark.asyncio
-async def test_process_in_task_started_by_callback_gets_its_own_span(rabbitmq_connection, test_spans):
+async def test_process_in_concurrent_task_started_by_callback_gets_its_own_span(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
-    callback_done = asyncio.Event()
+    entered_process = asyncio.Event()
+    release_callback = asyncio.Event()
     tasks = []
 
     async def handle(message):
-        await callback_done.wait()
         async with message.process():
-            pass
+            entered_process.set()
+            await release_callback.wait()
 
     async def callback(message):
-        # Hand the message to a background task and return before it is processed.
-        tasks.append(asyncio.ensure_future(handle(message)))
-        callback_done.set()
+        # Spawn a background task that enters message.process() while the callback span is still open.
+        tasks.append(asyncio.create_task(handle(message)))
+        await asyncio.wait_for(entered_process.wait(), timeout=2)
+        release_callback.set()
 
     consumer_tag = await queue.consume(callback)
     await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
-    await asyncio.wait_for(callback_done.wait(), timeout=2)
+    await asyncio.wait_for(entered_process.wait(), timeout=2)
     await asyncio.wait_for(asyncio.gather(*tasks), timeout=2)
     await queue.cancel(consumer_tag)
 
-    callback_span, process_span = sorted(
+    processes = sorted(
         (span for span in test_spans.spans if span.name == "rabbitmq.consume"), key=lambda span: span.start_ns
     )
     publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
-    ack = next(span for span in test_spans.spans if span.name == "rabbitmq.ack")
-    # Both consume spans activate the producer context, so each is a child of the publish span.
-    assert callback_span.parent_id == process_span.parent_id == publish.span_id
-    assert ack.parent_id == process_span.span_id
+    assert len(processes) == 2
+    assert processes[0].parent_id == publish.span_id
+    assert processes[1].parent_id == publish.span_id
 
 
 @pytest.mark.asyncio
-async def test_process_context_is_active_during_cancellation(rabbitmq_connection, test_spans):
+async def test_process_context_is_active_during_cancellation(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
@@ -130,42 +280,11 @@ async def test_process_context_is_active_during_cancellation(rabbitmq_connection
         await task
 
     process = next(span for span in test_spans.spans if span.name == "rabbitmq.consume")
-    reject = next(span for span in test_spans.spans if span.name == "rabbitmq.reject")
     assert process.error == 1
-    assert reject.parent_id == process.span_id
 
 
 @pytest.mark.asyncio
-async def test_publish_propagates_when_enabled(rabbitmq_connection, test_spans):
-    channel = await rabbitmq_connection.channel()
-    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
-    message = aio_pika.Message(b"payload", headers={"application": "preserved"})
-
-    await channel.default_exchange.publish(message=message, routing_key=queue.name, mandatory=False)
-    incoming = await queue.get(timeout=2)
-
-    # Injection goes into a copy; the caller's message is not mutated.
-    assert message.headers == {"application": "preserved"}
-    assert incoming.headers["application"] == "preserved"
-    assert "x-datadog-trace-id" in incoming.headers
-
-
-@pytest.mark.asyncio
-async def test_publish_propagation_can_be_disabled(rabbitmq_connection, test_spans):
-    channel = await rabbitmq_connection.channel()
-    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
-    message = aio_pika.Message(b"payload", headers={"application": "preserved"})
-
-    with override_config("aio_pika", {"distributed_tracing_enabled": False}):
-        await channel.default_exchange.publish(message=message, routing_key=queue.name, mandatory=False)
-
-    assert message.headers == {"application": "preserved"}
-    span = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
-    assert span.get_tag("messaging.destination.name") == queue.name
-
-
-@pytest.mark.asyncio
-async def test_publish_failure_preserves_exception(rabbitmq_connection, test_spans):
+async def test_publish_failure_preserves_exception(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     exchange = aio_pika.Exchange(channel, "internal", internal=True)
 
@@ -177,7 +296,7 @@ async def test_publish_failure_preserves_exception(rabbitmq_connection, test_spa
 
 
 @pytest.mark.asyncio
-async def test_get_empty_result_and_error(rabbitmq_connection, test_spans):
+async def test_empty_get_and_queue_empty_emit_no_spans(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
 
@@ -185,13 +304,11 @@ async def test_get_empty_result_and_error(rabbitmq_connection, test_spans):
     with pytest.raises(aio_pika.exceptions.QueueEmpty):
         await queue.get(fail=True)
 
-    spans = [span for span in test_spans.spans if span.name == "rabbitmq.get"]
-    assert [span.error for span in spans] == [0, 1]
-    assert all(span.get_tag("messaging.destination.name") == queue.name for span in spans)
+    assert not [span for span in test_spans.spans if span.name == "rabbitmq.get"]
 
 
 @pytest.mark.asyncio
-async def test_iterator_receive_covers_application_wait(rabbitmq_connection, test_spans):
+async def test_iterator_receive_covers_application_wait(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
 
@@ -213,41 +330,20 @@ async def test_iterator_receive_covers_application_wait(rabbitmq_connection, tes
 
 
 @pytest.mark.asyncio
-async def test_nack_reject_and_processed_errors(rabbitmq_connection, test_spans):
+async def test_iterator_timeout_and_end_emit_no_spans(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
 
-    await channel.default_exchange.publish(aio_pika.Message(b"nack"), routing_key=queue.name)
-    nacked = await queue.get(timeout=2)
-    await nacked.nack(multiple=True, requeue=False)
-    with pytest.raises(aio_pika.exceptions.MessageProcessError):
-        await nacked.nack()
+    async with queue.iterator(timeout=0.05) as iterator:
+        with pytest.raises(asyncio.TimeoutError):
+            async for _ in iterator:
+                pass
 
-    await channel.default_exchange.publish(aio_pika.Message(b"reject"), routing_key=queue.name)
-    rejected = await queue.get(timeout=2)
-    await rejected.reject(requeue=False)
-
-    actions = [span for span in test_spans.spans if span.name in {"rabbitmq.nack", "rabbitmq.reject"}]
-    assert [span.name for span in actions] == ["rabbitmq.nack", "rabbitmq.nack", "rabbitmq.reject"]
-    assert [span.error for span in actions] == [0, 1, 0]
+    assert not [span for span in test_spans.spans if span.name == "rabbitmq.get"]
 
 
 @pytest.mark.asyncio
-async def test_no_ack_settlement_error(rabbitmq_connection, test_spans):
-    channel = await rabbitmq_connection.channel()
-    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
-    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
-    incoming = await queue.get(no_ack=True, timeout=2)
-
-    with pytest.raises(TypeError, match="no_ack"):
-        await incoming.ack()
-
-    action = next(span for span in test_spans.spans if span.name == "rabbitmq.ack")
-    assert action.error == 1
-
-
-@pytest.mark.asyncio
-async def test_sync_callback(rabbitmq_connection, test_spans):
+async def test_sync_callback(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     processed = asyncio.Event()
@@ -255,7 +351,6 @@ async def test_sync_callback(rabbitmq_connection, test_spans):
     def callback(message):
         processed.set()
 
-    # Newer aio-pika releases deprecate sync callbacks; 9.0.0 accepts them silently.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         consumer_tag = await queue.consume(callback, no_ack=True)
@@ -279,14 +374,12 @@ async def test_receive_span_link_uses_ambient_parent(rabbitmq_connection, test_s
             "x-datadog-parent-id": "5678",
         },
     )
-    with override_config("aio_pika", {"distributed_tracing_enabled": False}):
-        await channel.default_exchange.publish(message, routing_key=queue.name)
+    await channel.default_exchange.publish(message, routing_key=queue.name)
 
-    with override_config("aio_pika", {"distributed_tracing_enabled": True}):
-        with mock.patch.object(config, "_propagation_as_span_links", {"aio_pika"}):
-            with tracer.trace("ambient") as ambient:
-                incoming = await queue.get(timeout=2)
-                await incoming.ack()
+    with override_config("aio_pika", {"distributed_tracing_enabled": True, "propagation_as_span_links": True}):
+        with tracer.trace("ambient") as ambient:
+            incoming = await queue.get(timeout=2)
+            await incoming.ack()
 
     receive = next(span for span in test_spans.spans if span.name == "rabbitmq.get")
     assert receive.parent_id == ambient.span_id
@@ -294,46 +387,33 @@ async def test_receive_span_link_uses_ambient_parent(rabbitmq_connection, test_s
 
 
 @pytest.mark.asyncio
-async def test_iterator_timeout_is_an_error_and_end_has_no_span(rabbitmq_connection, test_spans):
+async def test_pull_and_process_under_active_local_span_parent_on_publish(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
-
-    async with queue.iterator(timeout=0.05) as iterator:
-        with pytest.raises(asyncio.TimeoutError):
-            async for _ in iterator:
-                pass
-
-    receives = [span for span in test_spans.spans if span.name == "rabbitmq.get"]
-    assert [span.error for span in receives] == [1]
-
-
-@pytest.mark.asyncio
-async def test_receive_does_not_leak_producer_context(rabbitmq_connection, test_spans):
-    channel = await rabbitmq_connection.channel()
-    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
-    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
-    publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
 
     with tracer.trace("local") as local:
+        await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
         incoming = await queue.get(timeout=2)
         assert tracer.current_span() is local
-    async with incoming.process():
-        pass
-    assert tracer.current_span() is None
-    with tracer.trace("after") as after:
-        pass
+        async with incoming.process():
+            assert tracer.current_span().name == "rabbitmq.consume"
+        assert tracer.current_span() is local
 
+    publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
     receive = next(span for span in test_spans.spans if span.name == "rabbitmq.get")
     process = next(span for span in test_spans.spans if span.name == "rabbitmq.consume")
+    assert publish.parent_id == local.span_id
     assert receive.parent_id == publish.span_id
     assert process.parent_id == publish.span_id
-    assert after.trace_id != publish.trace_id
-    # Server-named (amq.gen-*) queue: the span name is the resource, not the per-consumer queue name.
     assert receive.resource == "rabbitmq.get"
 
 
 @pytest.mark.asyncio
-async def test_republish_incoming_message_does_not_mutate_it(rabbitmq_connection, test_spans):
+async def test_republish_incoming_message_does_not_mutate_it(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
     channel = await rabbitmq_connection.channel()
     source = await channel.declare_queue(exclusive=True, auto_delete=True)
     target = await channel.declare_queue(exclusive=True, auto_delete=True)
@@ -351,41 +431,9 @@ async def test_republish_incoming_message_does_not_mutate_it(rabbitmq_connection
 
 
 @pytest.mark.asyncio
-async def test_settlement_outside_process_parents_on_producer(rabbitmq_connection, test_spans):
-    channel = await rabbitmq_connection.channel()
-    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
-    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
-    publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
-
-    async with queue.iterator() as iterator:
-        async for incoming in iterator:
-            await incoming.nack(requeue=False)
-            break
-    assert tracer.current_span() is None
-
-    nack = next(span for span in test_spans.spans if span.name == "rabbitmq.nack")
-    assert nack.trace_id == publish.trace_id
-    assert nack.parent_id == publish.span_id
-
-
-@pytest.mark.asyncio
-async def test_settlement_outside_process_links_producer_in_span_link_mode(rabbitmq_connection, test_spans):
-    channel = await rabbitmq_connection.channel()
-    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
-    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
-    publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
-
-    with mock.patch.object(config, "_propagation_as_span_links", {"aio_pika"}):
-        incoming = await queue.get(timeout=2)
-        await incoming.ack()
-
-    ack = next(span for span in test_spans.spans if span.name == "rabbitmq.ack")
-    assert ack.trace_id != publish.trace_id
-    assert [(link.trace_id, link.span_id) for link in ack._get_links()] == [(publish.trace_id, publish.span_id)]
-
-
-@pytest.mark.asyncio
-async def test_restart_extraction_starts_linked_trace_with_baggage(rabbitmq_connection, test_spans):
+async def test_restart_extraction_starts_linked_trace_with_baggage(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     with tracer.trace("producer") as producer:
@@ -395,9 +443,10 @@ async def test_restart_extraction_starts_linked_trace_with_baggage(rabbitmq_conn
 
     with mock.patch.object(config, "_propagation_behavior_extract", _PROPAGATION_BEHAVIOR_RESTART):
         incoming = await queue.get(timeout=2)
-        await incoming.ack()
+        async with incoming.process():
+            pass
 
-    for name in ("rabbitmq.get", "rabbitmq.ack"):
+    for name in ("rabbitmq.get", "rabbitmq.consume"):
         span = next(span for span in test_spans.spans if span.name == name)
         assert span.trace_id != publish.trace_id, name
         assert [(link.trace_id, link.span_id) for link in span._get_links()] == [(publish.trace_id, publish.span_id)], (
@@ -407,7 +456,53 @@ async def test_restart_extraction_starts_linked_trace_with_baggage(rabbitmq_conn
 
 
 @pytest.mark.asyncio
-async def test_callable_object_callback(rabbitmq_connection, test_spans):
+async def test_restart_extraction_with_span_links_preserves_producer_link(
+    rabbitmq_connection, aio_pika_distributed_tracing, test_spans
+):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
+    publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
+
+    with (
+        mock.patch.object(config, "_propagation_behavior_extract", _PROPAGATION_BEHAVIOR_RESTART),
+        override_config("aio_pika", {"propagation_as_span_links": True}),
+    ):
+        incoming = await queue.get(timeout=2)
+        async with incoming.process():
+            pass
+
+    for name in ("rabbitmq.get", "rabbitmq.consume"):
+        span = next(span for span in test_spans.spans if span.name == name)
+        assert span.trace_id != publish.trace_id, name
+        assert [(link.trace_id, link.span_id) for link in span._get_links()] == [(publish.trace_id, publish.span_id)], (
+            name
+        )
+
+
+@pytest.mark.asyncio
+async def test_baggage_only_message_preserves_active_local_parent(rabbitmq_connection, test_spans):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+    await channel.default_exchange.publish(
+        aio_pika.Message(b"payload", headers={"baggage": "tenant=acme"}),
+        routing_key=queue.name,
+    )
+
+    with override_config("aio_pika", {"distributed_tracing_enabled": True}):
+        with tracer.trace("local") as local:
+            incoming = await queue.get(timeout=2)
+            async with incoming.process():
+                pass
+
+    receive = next(span for span in test_spans.spans if span.name == "rabbitmq.get")
+    process = next(span for span in test_spans.spans if span.name == "rabbitmq.consume")
+    assert receive.parent_id == local.span_id
+    assert process.parent_id == local.span_id
+
+
+@pytest.mark.asyncio
+async def test_callable_object_callback(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     processed = asyncio.Event()
@@ -430,24 +525,7 @@ async def test_callable_object_callback(rabbitmq_connection, test_spans):
 
 
 @pytest.mark.asyncio
-async def test_process_restores_caller_span(rabbitmq_connection, test_spans):
-    channel = await rabbitmq_connection.channel()
-    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
-    await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
-    publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
-
-    with tracer.trace("handler") as handler:
-        incoming = await queue.get(timeout=2)
-        async with incoming.process():
-            assert tracer.current_span().name == "rabbitmq.consume"
-        assert tracer.current_span() is handler
-
-    process = next(span for span in test_spans.spans if span.name == "rabbitmq.consume")
-    assert process.parent_id == publish.span_id
-
-
-@pytest.mark.asyncio
-async def test_closed_channel_does_not_break_processing(rabbitmq_connection, test_spans):
+async def test_closed_channel_does_not_break_processing(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
@@ -455,8 +533,6 @@ async def test_closed_channel_does_not_break_processing(rabbitmq_connection, tes
     await channel.close()
 
     body_ran = False
-    # aio-pika 10 itself raises from the settlement on exit once the channel is closed; the
-    # instrumentation must not raise before the body runs.
     with contextlib.suppress(aiormq.exceptions.ChannelInvalidStateError):
         async with incoming.process():
             body_ran = True
@@ -466,7 +542,7 @@ async def test_closed_channel_does_not_break_processing(rabbitmq_connection, tes
 
 
 @pytest.mark.asyncio
-async def test_consumer_side_propagation_can_be_disabled(rabbitmq_connection, test_spans):
+async def test_consumer_side_propagation_can_be_disabled(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
@@ -483,7 +559,7 @@ async def test_consumer_side_propagation_can_be_disabled(rabbitmq_connection, te
 
 
 @pytest.mark.asyncio
-async def test_callback_span_link_mode(rabbitmq_connection, test_spans):
+async def test_callback_span_link_mode(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
     processed = asyncio.Event()
@@ -495,7 +571,7 @@ async def test_callback_span_link_mode(rabbitmq_connection, test_spans):
 
     await channel.default_exchange.publish(aio_pika.Message(b"payload"), routing_key=queue.name)
     publish = next(span for span in test_spans.spans if span.name == "rabbitmq.publish")
-    with mock.patch.object(config, "_propagation_as_span_links", {"aio_pika"}):
+    with override_config("aio_pika", {"propagation_as_span_links": True}):
         consumer_tag = await queue.consume(callback)
         await asyncio.wait_for(processed.wait(), timeout=2)
         await queue.cancel(consumer_tag)
@@ -507,7 +583,7 @@ async def test_callback_span_link_mode(rabbitmq_connection, test_spans):
 
 
 @pytest.mark.asyncio
-async def test_robust_connection_consume_and_iterate(test_spans):
+async def test_robust_connection_consume_and_iterate(aio_pika_distributed_tracing, test_spans):
     connection = await aio_pika.connect_robust(AMQP_URL)
     try:
         channel = await connection.channel()
@@ -539,19 +615,14 @@ async def test_robust_connection_consume_and_iterate(test_spans):
     assert len(receives) == 1
     assert receives[0].parent_id == publishes[1].span_id
     assert receives[0].get_tag("out.host")
-
-
-def test_server_named_queue_is_not_a_resource():
-    from ddtrace.contrib.internal.aio_pika.patch import _resource
-
-    assert _resource("orders") == "orders"
-    assert _resource("amq.gen-JzTY20BRgKO-HjmUJj0wLg") is None
-    assert _resource("amq.rabbitmq.reply-to") is None
-    assert _resource("") is None
+    # RobustQueue generates client-side anonymous names (amq_<uuid> or amq_0x<hex>); never leak them as resource.
+    assert publishes[0].resource == "rabbitmq.publish"
+    assert consume.resource == "rabbitmq.consume"
+    assert receives[0].resource == "rabbitmq.get"
 
 
 @pytest.mark.asyncio
-async def test_cancelled_receive_wait_has_no_span(rabbitmq_connection, test_spans):
+async def test_cancelled_receive_wait_has_no_span(rabbitmq_connection, aio_pika_distributed_tracing, test_spans):
     channel = await rabbitmq_connection.channel()
     queue = await channel.declare_queue(exclusive=True, auto_delete=True)
 
@@ -567,3 +638,17 @@ async def test_cancelled_receive_wait_has_no_span(rabbitmq_connection, test_span
         await task
 
     assert not [span for span in test_spans.spans if span.name == "rabbitmq.get"]
+
+
+@pytest.mark.asyncio
+async def test_get_error_emits_error_span(rabbitmq_connection, test_spans):
+    channel = await rabbitmq_connection.channel()
+    queue = await channel.declare_queue(exclusive=True, auto_delete=True)
+    await channel.close()
+
+    with pytest.raises(aiormq.exceptions.ChannelInvalidStateError):
+        await queue.get(timeout=2)
+
+    receive = next(span for span in test_spans.spans if span.name == "rabbitmq.get")
+    assert receive.error == 1
+    assert receive.get_tag("rabbitmq.queue") == queue.name

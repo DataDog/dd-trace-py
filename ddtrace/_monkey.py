@@ -25,7 +25,7 @@ log = get_logger(__name__)
 
 # Default set of modules to automatically patch or not
 PATCH_MODULES = {
-    "aio_pika": True,
+    "aio_pika": False,
     "aiokafka": True,
     "aiomysql": True,
     "anyio": True,

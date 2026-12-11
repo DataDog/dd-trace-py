@@ -1,6 +1,6 @@
 import aio_pika
 
-from ddtrace.contrib.internal.aio_pika.patch import _ROBUST_ITERATOR_HAS_ANEXT
+from ddtrace.contrib.internal.aio_pika.patch import AIO_PIKA_VERSION
 from ddtrace.contrib.internal.aio_pika.patch import get_version
 from ddtrace.contrib.internal.aio_pika.patch import patch
 from ddtrace.contrib.internal.aio_pika.patch import unpatch
@@ -21,11 +21,8 @@ class TestAioPikaPatch(PatchTestCase.Base):
             module.queue.Queue.get,
             module.queue.QueueIterator.__anext__,
             module.message.IncomingMessage.process,
-            module.message.IncomingMessage.ack,
-            module.message.IncomingMessage.nack,
-            module.message.IncomingMessage.reject,
         ]
-        if _ROBUST_ITERATOR_HAS_ANEXT:
+        if AIO_PIKA_VERSION >= (9, 6, 0):
             targets.append(module.robust_queue.RobustQueueIterator.__anext__)
         return targets
 

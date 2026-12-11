@@ -1,10 +1,11 @@
 from typing import Any
 from typing import Optional
 
-from ddtrace import config
 from ddtrace.internal import core
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
+from ddtrace.internal.settings._config import config
+from ddtrace.internal.span_bus import find_span_on_context
 
 
 # The integration dispatches these events only while DSM is enabled.
@@ -15,7 +16,7 @@ def _payload_size(body: Any, headers: Optional[dict[str, Any]]) -> int:
 
 
 def handle_aio_pika_publish(
-    exchange: str, routing_key: str, headers: Optional[dict[str, Any]], body: Any, span: Any
+    exchange: str, routing_key: str, headers: Optional[dict[str, Any]], body: Any, ctx: Any
 ) -> None:
     from . import data_streams_processor as processor
 
@@ -32,21 +33,23 @@ def handle_aio_pika_publish(
         ]
 
     if (p := processor()) is not None:
-        ctx = p.set_checkpoint(pathway_tags, payload_size=_payload_size(body, headers), span=span)
+        pathway_ctx = p.set_checkpoint(
+            pathway_tags, payload_size=_payload_size(body, headers), span=find_span_on_context(ctx)
+        )
         if headers is not None:
-            DsmPathwayCodec.encode(ctx, headers)
+            DsmPathwayCodec.encode(pathway_ctx, headers)
 
 
-def handle_aio_pika_receive(queue: str, message: Any, span: Any) -> None:
+def handle_aio_pika_receive(queue: str, message: Any, ctx: Any) -> None:
     from . import data_streams_processor as processor
 
     if (p := processor()) is not None:
         headers = getattr(message, "headers", None) or {}
-        ctx = DsmPathwayCodec.decode(headers, p)
-        ctx.set_checkpoint(
+        pathway_ctx = DsmPathwayCodec.decode(headers, p)
+        pathway_ctx.set_checkpoint(
             ["direction:in", f"topic:{queue}", "type:rabbitmq"],
             payload_size=_payload_size(getattr(message, "body", None), headers),
-            span=span,
+            span=find_span_on_context(ctx),
         )
 
 

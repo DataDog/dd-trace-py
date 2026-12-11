@@ -1,8 +1,8 @@
 ---
 features:
   - |
-    aio-pika: Adds automatic tracing for RabbitMQ publishing, message processing,
-    pull receives, and message settlement in aio-pika 9.x and 10.x. Set
-    ``DD_AIO_PIKA_DISTRIBUTED_TRACING=true`` to propagate trace context through
-    message headers. Data Streams Monitoring tracks aio-pika producers and
-    consumers when ``DD_DATA_STREAMS_ENABLED=true``.
+    aio-pika: Adds instrumentation support for ``aio-pika>=9.0.0``. See the
+    `aio-pika <https://ddtrace.readthedocs.io/en/stable/integrations.html#aio-pika>`_
+    documentation for more information.
+  - |
+    data streams monitoring: Adds Data Streams Monitoring support for ``aio-pika``.

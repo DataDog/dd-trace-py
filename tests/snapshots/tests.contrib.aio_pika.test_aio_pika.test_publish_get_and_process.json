@@ -10,7 +10,7 @@
     "error": 0,
     "meta": {
       "_dd.p.dm": "-0",
-      "_dd.p.tid": "6afc1ed900000000",
+      "_dd.p.tid": "6b1aab7300000000",
       "_dd.sdk.otlp_export": "false",
       "_dd.svc_src": "aio_pika",
       "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.aio_pika",
@@ -20,12 +20,11 @@
       "messaging.message_id": "snapshot-message",
       "messaging.operation": "send",
       "messaging.system": "rabbitmq",
-      "network.destination.port": "5672",
       "out.host": "127.0.0.1",
       "out.vhost": "/",
       "rabbitmq.exchange": "",
       "rabbitmq.routing_key": "ddtrace-aio-pika-snapshot",
-      "runtime-id": "9a00f4bc2fee4bfaa90a862d722bba43",
+      "runtime-id": "bcf0e445d93b4863900495abeea5c64d",
       "span.kind": "producer"
     },
     "metrics": {
@@ -33,10 +32,11 @@
       "_dd.top_level": 1.0,
       "_dd.tracer_kr": 1.0,
       "_sampling_priority_v1": 1.0,
+      "network.destination.port": 5672.0,
       "process_id": 1.0
     },
-    "duration": 712790,
-    "start": 1794907865269724539
+    "duration": 369845,
+    "start": 1796909939125581714
   },
      {
        "name": "rabbitmq.get",
@@ -49,7 +49,7 @@
        "error": 0,
        "meta": {
          "_dd.p.dm": "-0",
-         "_dd.p.tid": "6afc1ed900000000",
+         "_dd.p.tid": "6b1aab7300000000",
          "_dd.sdk.otlp_export": "false",
          "_dd.svc_src": "aio_pika",
          "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.aio_pika",
@@ -59,14 +59,13 @@
          "messaging.message_id": "snapshot-message",
          "messaging.operation": "receive",
          "messaging.system": "rabbitmq",
-         "network.destination.port": "5672",
          "out.host": "127.0.0.1",
          "out.vhost": "/",
          "rabbitmq.exchange": "",
          "rabbitmq.queue": "ddtrace-aio-pika-snapshot",
          "rabbitmq.redelivered": "false",
          "rabbitmq.routing_key": "ddtrace-aio-pika-snapshot",
-         "runtime-id": "9a00f4bc2fee4bfaa90a862d722bba43",
+         "runtime-id": "bcf0e445d93b4863900495abeea5c64d",
          "span.kind": "consumer"
        },
        "metrics": {
@@ -74,10 +73,11 @@
          "_dd.top_level": 1.0,
          "_dd.tracer_kr": 1.0,
          "_sampling_priority_v1": 1.0,
+         "network.destination.port": 5672.0,
          "process_id": 1.0
        },
-       "duration": 859631,
-       "start": 1794907865270576379
+       "duration": 381178,
+       "start": 1796909939126079354
      },
      {
        "name": "rabbitmq.consume",
@@ -90,7 +90,7 @@
        "error": 0,
        "meta": {
          "_dd.p.dm": "-0",
-         "_dd.p.tid": "6afc1ed900000000",
+         "_dd.p.tid": "6b1aab7300000000",
          "_dd.sdk.otlp_export": "false",
          "_dd.svc_src": "aio_pika",
          "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.aio_pika",
@@ -100,13 +100,12 @@
          "messaging.message_id": "snapshot-message",
          "messaging.operation": "process",
          "messaging.system": "rabbitmq",
-         "network.destination.port": "5672",
          "out.host": "127.0.0.1",
          "out.vhost": "/",
          "rabbitmq.exchange": "",
          "rabbitmq.redelivered": "false",
          "rabbitmq.routing_key": "ddtrace-aio-pika-snapshot",
-         "runtime-id": "9a00f4bc2fee4bfaa90a862d722bba43",
+         "runtime-id": "bcf0e445d93b4863900495abeea5c64d",
          "span.kind": "consumer"
        },
        "metrics": {
@@ -114,39 +113,9 @@
          "_dd.top_level": 1.0,
          "_dd.tracer_kr": 1.0,
          "_sampling_priority_v1": 1.0,
+         "network.destination.port": 5672.0,
          "process_id": 1.0
        },
-       "duration": 212470,
-       "start": 1794907865271660189
-     },
-        {
-          "name": "rabbitmq.ack",
-          "service": "tests.contrib.aio_pika",
-          "resource": "ddtrace-aio-pika-snapshot",
-          "trace_id": 0,
-          "span_id": 4,
-          "parent_id": 3,
-          "type": "worker",
-          "error": 0,
-          "meta": {
-            "_dd.p.tid": "6afc1ed900000000",
-            "_dd.svc_src": "aio_pika",
-            "component": "aio_pika",
-            "messaging.destination.name": "ddtrace-aio-pika-snapshot",
-            "messaging.message_id": "snapshot-message",
-            "messaging.operation": "ack",
-            "messaging.system": "rabbitmq",
-            "network.destination.port": "5672",
-            "out.host": "127.0.0.1",
-            "out.vhost": "/",
-            "rabbitmq.exchange": "",
-            "rabbitmq.redelivered": "false",
-            "rabbitmq.routing_key": "ddtrace-aio-pika-snapshot",
-            "span.kind": "client"
-          },
-          "metrics": {
-            "_dd.measured": 1.0
-          },
-          "duration": 129216,
-          "start": 1794907865271719859
-        }]]
+       "duration": 64877,
+       "start": 1796909939126561452
+     }]]
