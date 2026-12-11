@@ -13,6 +13,7 @@ from argparse import ArgumentParser
 from base64 import b64decode
 import fnmatch
 from functools import cache
+from http.client import HTTPException
 from itertools import count
 import json
 import logging
@@ -306,7 +307,7 @@ def get_checkout_changes(
                 # The open PR's head can advance while GitLab is testing an earlier commit.
                 checkout = check_output(["git", "rev-parse", "HEAD"], text=True).strip()
                 return _compare_github_changes(base_sha, checkout)
-    except (OSError, CalledProcessError, KeyError, ValueError):
+    except (OSError, HTTPException, CalledProcessError, KeyError, ValueError):
         if not branch_base:
             raise
         LOGGER.warning("PR diff unavailable. Trying the Git diff against %s.", branch_base)
