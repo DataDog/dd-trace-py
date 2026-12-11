@@ -1,8 +1,8 @@
 //! Python binding for libdatadog's bounded trace buffer.
 //!
 //! The buffer is the data plane of an opt-in trace writer: Python hands it finished spans, and a
-//! libdatadog worker thread serializes and sends them. A thin Python class owns the configuration
-//! and the lifecycle, including the rebuild after a fork.
+//! libdatadog worker thread serializes and sends them. One Python class per wire format owns the
+//! configuration and the lifecycle, including the rebuild after a fork.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -26,6 +26,8 @@ use libdd_shared_runtime::{
 };
 use libdd_trace_utils::span::span_pool::PooledChunks;
 use libdd_trace_utils::span::v04::Span;
+use libdd_trace_utils::span::v1::span_pool::PooledTraceChunks;
+use libdd_trace_utils::span::v1::TraceChunk as V1TraceChunk;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 
@@ -33,13 +35,17 @@ use super::TraceExporterBuilderPy;
 use crate::py_string::{PyBackedString, PyTraceData};
 use crate::shared_runtime::SharedRuntimePy;
 use crate::span::wire::build_wire_span;
+use crate::span::wire_v1::build_wire_chunk_v1;
 use crate::span::SpanData;
 
-/// The wire span the buffer stores. Every string in it is a Python object the span keeps alive, so
-/// the worker thread reads the whole span without the GIL.
+/// The v0.4 wire span: the GIL-free snapshot of one finished span. Every string in it is a Python
+/// object the span keeps alive, so the worker thread reads the whole span without the GIL.
 type PySpan = Span<PyTraceData>;
-/// The chunk the buffer batches: one finished trace.
+/// The chunk the v0.4 buffer batches: one finished trace, as the trace's list of wire spans.
 type PyChunk = Vec<PySpan>;
+/// The chunk the v1 buffer batches: one finished trace, with the trace id, the origin and the
+/// sampling decision at its own level.
+type PyChunkV1 = V1TraceChunk<PyTraceData>;
 
 type Exporter = TraceExporter<NativeCapabilities, ForkSafeRuntime>;
 
@@ -96,6 +102,51 @@ impl Export<PyChunk> for SpanExport {
             } else {
                 exporter
                     .send_trace_chunks_async(PooledChunks::unpooled(trace_chunks))
+                    .await
+            };
+            if force_flush {
+                exporter.flush_client_side_stats_async().await;
+            }
+            result
+        })
+    }
+}
+
+/// Sends Python-backed v1 trace chunks through a [`TraceExporter`].
+///
+/// The reference and the discarding flag follow [`SpanExport`]; only the send call differs.
+#[derive(Debug)]
+struct SpanExportV1 {
+    exporter: Weak<Exporter>,
+    discarding: Arc<AtomicBool>,
+}
+
+impl Export<PyChunkV1> for SpanExportV1 {
+    fn export_trace_chunks(
+        &mut self,
+        trace_chunks: Vec<PyChunkV1>,
+        force_flush: bool,
+    ) -> Pin<Box<dyn Future<Output = Result<AgentResponse, TraceExporterError>> + Send + '_>> {
+        if self.discarding.load(Ordering::Acquire) {
+            return Box::pin(async { Ok(AgentResponse::Unchanged) });
+        }
+        // Upgrade before the future, so the exporter cannot be reclaimed part way through a send.
+        let exporter = self.exporter.upgrade();
+        Box::pin(async move {
+            let Some(exporter) = exporter else {
+                return Err(TraceExporterError::Internal(
+                    InternalErrorKind::InvalidWorkerState(
+                        "the trace exporter is already shut down".to_string(),
+                    ),
+                ));
+            };
+            // A forced flush can arrive with no chunks. Sending an empty payload would reach the
+            // agent, so skip the send and only drain the buffered client-side stats.
+            let result = if trace_chunks.is_empty() {
+                Ok(AgentResponse::Unchanged)
+            } else {
+                exporter
+                    .send_trace_chunks_async_v1(PooledTraceChunks::unpooled(trace_chunks))
                     .await
             };
             if force_flush {
@@ -477,7 +528,7 @@ fn extract_origin(dd_origin: Option<&Bound<'_, PyAny>>) -> Option<PyBackedString
         .and_then(|o| o.extract::<PyBackedString>().ok())
 }
 
-/// A bounded queue of trace chunks drained by a libdatadog worker.
+/// A bounded queue of v0.4 wire-span chunks drained by a libdatadog worker.
 #[pyclass(name = "TraceBuffer", frozen, module = "ddtrace.internal._native")]
 pub struct TraceBufferPy {
     core: BufferCore<PyChunk>,
@@ -485,9 +536,11 @@ pub struct TraceBufferPy {
 
 #[pymethods]
 impl TraceBufferPy {
-    /// Consume `builder` and start a buffer with its own worker.
+    /// Consume `builder` and start a v0.4 buffer with its own worker.
     ///
     /// The builder cannot be reused, the same as after `build`.
+    ///
+    /// The v1 buffer is [`TraceBufferV1Py`]; everything else about this one matches it.
     #[new]
     #[pyo3(signature = (
         builder,
@@ -526,13 +579,13 @@ impl TraceBufferPy {
         Ok(Self { core })
     }
 
-    /// Project `spans` into wire spans and enqueue them as one trace chunk.
+    /// Project `spans` into v0.4 wire spans and enqueue them as one trace chunk.
     ///
     /// Returns None when the buffer accepted every span, and otherwise a reason. This method never
     /// raises: `Span.finish()` calls it on an application thread inside a `with tracer.trace(...)`
     /// block, where an exception would escape into user code.
     ///
-    /// `dd_origin` is the trace-level origin, injected into every span of the chunk.
+    /// `dd_origin` is the trace-level origin, injected as `_dd.origin` into every span's meta.
     ///
     /// `spans` is any iterable. A typed parameter would make PyO3 raise from the argument layer, and
     /// the caller has no list to promise: `SpanAggregator.on_span_finish` forwards whatever a user's
@@ -619,6 +672,121 @@ impl TraceBufferPy {
     ///
     /// The telemetry writer can announce a worker change after `shutdown`. The exporter no longer
     /// exists then, so this method does nothing.
+    #[pyo3(signature = (worker=None))]
+    fn set_telemetry_handle(
+        &self,
+        worker: Option<PyRef<'_, crate::telemetry::TelemetryWorkerPy>>,
+    ) -> PyResult<()> {
+        self.core.set_telemetry_handle(worker)
+    }
+
+    /// Take the body of the most recent changed agent response, leaving the slot empty.
+    fn take_agent_response(&self) -> Option<String> {
+        self.core.take_agent_response()
+    }
+}
+
+/// The v1 twin of [`TraceBufferPy`]: `write()` projects each finished trace into one v1 wire
+/// chunk, and the worker exports the buffered chunks in that format. The lifecycle, the byte
+/// bounds and the drop policy match the v0.4 buffer.
+#[pyclass(name = "TraceBufferV1", frozen, module = "ddtrace.internal._native")]
+pub struct TraceBufferV1Py {
+    core: BufferCore<PyChunkV1>,
+}
+
+#[pymethods]
+impl TraceBufferV1Py {
+    /// Consume `builder` and start a v1 buffer with its own worker.
+    ///
+    /// The builder must carry the v1 output format, which the Python writer sets. The builder
+    /// cannot be reused, the same as after `build`.
+    #[new]
+    #[pyo3(signature = (
+        builder,
+        shared_runtime,
+        max_buffered_bytes = None,
+        flush_threshold_bytes = None,
+        max_flush_interval_ns = None,
+        synchronous_export = false,
+        synchronous_export_timeout_ns = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        builder: PyRefMut<'_, TraceExporterBuilderPy>,
+        shared_runtime: PyRef<'_, SharedRuntimePy>,
+        max_buffered_bytes: Option<usize>,
+        flush_threshold_bytes: Option<usize>,
+        max_flush_interval_ns: Option<u64>,
+        synchronous_export: bool,
+        synchronous_export_timeout_ns: Option<u64>,
+    ) -> PyResult<Self> {
+        let (runtime, exporter, config) = build_exporter_and_config(
+            builder,
+            &shared_runtime,
+            max_buffered_bytes,
+            flush_threshold_bytes,
+            max_flush_interval_ns,
+            synchronous_export,
+            synchronous_export_timeout_ns,
+        )?;
+        let core = BufferCore::spawn(runtime, exporter, config, |exporter, discarding| {
+            Box::new(SpanExportV1 {
+                exporter,
+                discarding,
+            })
+        })?;
+        Ok(Self { core })
+    }
+
+    /// Project `spans` into one v1 trace chunk and enqueue it. The chunk carries the trace-level
+    /// `dd_origin` at its own level. The rest of the contract matches `TraceBuffer.write`.
+    #[pyo3(signature = (spans, dd_origin = None))]
+    fn write(
+        &self,
+        py: Python<'_>,
+        spans: &Bound<'_, PyAny>,
+        dd_origin: Option<&Bound<'_, PyAny>>,
+    ) -> Option<String> {
+        let dd_origin = extract_origin(dd_origin);
+        let (spans, skipped) = match collect_finished_spans(spans) {
+            Ok(collected) => collected,
+            Err(reason) => return Some(reason),
+        };
+        let chunk = build_wire_chunk_v1(py, &spans, dd_origin.as_ref());
+        self.core.write_chunk(py, chunk, skipped)
+    }
+
+    /// Ask the worker to export what is buffered. Returns before the export completes.
+    fn force_flush(&self, py: Python<'_>) -> PyResult<()> {
+        self.core.force_flush(py)
+    }
+
+    /// Flush what is buffered and block until the worker exports it, or until `timeout_ns`
+    /// elapses. See `TraceBuffer.flush` for the full contract.
+    fn flush(&self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
+        self.core.flush(py, timeout_ns)
+    }
+
+    /// Flush what is buffered, stop the worker, and shut the exporter down, within `timeout_ns`.
+    /// See `TraceBuffer.shutdown` for the full contract.
+    fn shutdown(&self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
+        self.core.shutdown(py, timeout_ns)
+    }
+
+    /// Stop the worker and drop whatever the buffer still queues, without exporting it. See
+    /// `TraceBuffer.discard` for the full contract.
+    fn discard(&self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
+        self.core.discard(py, timeout_ns)
+    }
+
+    /// Replace the custom resource attributes of subsequent OTLP trace exports. See
+    /// `TraceBuffer.set_otlp_resource_attributes` for the full contract.
+    fn set_otlp_resource_attributes(&self, attributes: BTreeMap<String, String>) {
+        self.core.set_otlp_resource_attributes(attributes)
+    }
+
+    /// Report the exporter's `trace_api.*` health metrics through an externally-owned telemetry
+    /// worker. See `TraceBuffer.set_telemetry_handle` for the full contract.
     #[pyo3(signature = (worker=None))]
     fn set_telemetry_handle(
         &self,

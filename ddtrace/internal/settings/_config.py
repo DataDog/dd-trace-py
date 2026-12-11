@@ -549,6 +549,10 @@ class Config:
         # Opt in to NativeTraceBuffer, which hands buffering and flush scheduling to libdatadog
         # instead of running them from a Python periodic thread. Internal while it is under test.
         self._trace_native_buffer_enabled = _get_config("_DD_TRACE_NATIVE_BUFFER_ENABLED", False, asbool)
+        # Toggle the v1 wire format of the native trace buffer that
+        # _DD_TRACE_NATIVE_BUFFER_ENABLED selects. Inert unless that buffer is on. Internal while
+        # the feature is under test.
+        self._trace_native_buffer_v1_spans = _get_config("_DD_TRACE_NATIVE_BUFFER_V1_SPANS", False, asbool)
 
         # TODO: Remove the configurations below. ddtrace.internal.agent.config should be used instead.
         self._trace_agent_url = _get_config("DD_TRACE_AGENT_URL")

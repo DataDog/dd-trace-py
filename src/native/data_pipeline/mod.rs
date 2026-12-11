@@ -12,7 +12,7 @@ mod exceptions;
 mod trace_buffer;
 use crate::shared_runtime::SharedRuntimePy;
 use exceptions::TraceExporterErrorPy;
-use trace_buffer::TraceBufferPy;
+use trace_buffer::{TraceBufferPy, TraceBufferV1Py};
 
 /// A wrapper around [TraceExporterBuilder]
 ///
@@ -148,6 +148,7 @@ impl TraceExporterBuilderPy {
         let output_format = match output_format {
             "v0.4" => Ok(TraceExporterOutputFormat::V04),
             "v0.5" => Ok(TraceExporterOutputFormat::V05),
+            "v1" => Ok(TraceExporterOutputFormat::V1),
             _ => Err(PyValueError::new_err("Invalid trace format")),
         }?;
         slf.try_as_mut()?.set_output_format(output_format);
@@ -406,6 +407,7 @@ pub fn register_data_pipeline(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<TraceExporterBuilderPy>()?;
     m.add_class::<TraceExporterPy>()?;
     m.add_class::<TraceBufferPy>()?;
+    m.add_class::<TraceBufferV1Py>()?;
     exceptions::register_exceptions(m)?;
     agent_response::register_agent_response(m)?;
 

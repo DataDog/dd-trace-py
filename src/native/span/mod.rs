@@ -6,6 +6,7 @@ mod span_event;
 mod span_link;
 pub mod utils;
 pub(crate) mod wire;
+pub(crate) mod wire_v1;
 
 pub use span_data::SpanData;
 pub use span_event::SpanEvent;

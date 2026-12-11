@@ -44,7 +44,7 @@ const MAX_EXACT_F64_INT: u64 = 1 << 53;
 /// The oversized branch allocates a `PyString` to hold text that is already Rust-owned. Holding it
 /// as a Rust string instead needs a third state on `PyBackedString::storage`, which every reader of
 /// every span field would then have to discriminate. Truncation is rare, so the allocation stays.
-fn wire_str(py: Python<'_>, s: PyBackedString) -> PyBackedString {
+pub(crate) fn wire_str(py: Python<'_>, s: PyBackedString) -> PyBackedString {
     if s.len() <= MAX_SPAN_META_VALUE_LEN || s.chars().count() <= MAX_SPAN_META_VALUE_LEN {
         return s;
     }
