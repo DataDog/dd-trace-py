@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes a possible crash when the stack profiler sampling thread takes longer than 3 seconds to stop and
+    native frames are enabled. The profiler no longer frees data that the sampling thread still reads, and does not
+    start a second sampling thread until the previous one has exited.
