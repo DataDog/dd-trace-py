@@ -473,4 +473,8 @@ def client_session_server(session: Any) -> Optional[MCPServer]:
         return None
     server = getattr(_tagged_stream(stream), _SERVER_ATTR, None)
     # A mock or proxy synthesizes any attribute: only a recorded entry counts.
-    return server if isinstance(server, dict) else None
+    if isinstance(server, dict):
+        from typing import cast
+
+        return cast(MCPServer, server)
+    return None
