@@ -1,0 +1,4 @@
+fixes:
+  - |
+    tracing: Fixes shutdown timeouts and stalled Python threads when pending trace
+    metrics are exported during application shutdown.

@@ -233,6 +233,8 @@ class SharedRuntime:
     def shutdown(self, timeout_ms: Optional[int] = None) -> None:
         """Gracefully shut down the shared runtime.
 
+        Other Python threads can run while waiting, unless the interpreter is finalizing.
+
         Args:
             timeout_ms: Maximum time in milliseconds to wait for shutdown.
                 If None, waits indefinitely.
@@ -241,6 +243,8 @@ class SharedRuntime:
     def shutdown_in_thread(self, timeout_ms: Optional[int] = None) -> None:
         """Gracefully shut down the shared runtime.
         The code is run in a separate thread to bypass a stale thread local storage.
+
+        Other Python threads can run while waiting, unless the interpreter is finalizing.
 
         Args:
             timeout_ms: Maximum time in milliseconds to wait for shutdown.
@@ -603,6 +607,7 @@ class TraceExporter:
         """
         Shutdown the TraceExporter, releasing any resources and ensuring all pending stats are sent.
         This method should be called before the application exits to ensure proper cleanup.
+        Other Python threads can run while waiting, unless the interpreter is finalizing.
         :param timeout_ns: The maximum time to wait for shutdown in nanoseconds.
         """
         ...

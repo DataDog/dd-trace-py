@@ -28,6 +28,7 @@ mod rand;
 mod rc_shm;
 mod remote_config;
 mod shared_runtime;
+mod shutdown;
 mod span;
 mod symdb;
 mod telemetry;
