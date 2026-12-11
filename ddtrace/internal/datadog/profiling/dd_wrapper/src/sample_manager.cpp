@@ -25,7 +25,7 @@ Datadog::SampleManager::set_timeline(bool enable)
     ProfilerState::get().timeline_enabled = enable;
 }
 
-void
+bool
 Datadog::SampleManager::add_type(unsigned int type)
 {
     auto& state = ProfilerState::get();
@@ -33,10 +33,11 @@ Datadog::SampleManager::add_type(unsigned int type)
     // leaves the new ValueIndex slots at 0, so GC writes land in the CPU-time
     // column. Refuse late additions; enable GC on the first start instead.
     if (state.is_initialized()) {
-        return;
+        return (state.type_mask & static_cast<SampleType>(type)) == static_cast<SampleType>(type);
     }
     // Clamp with Known, not All — All would clear an enabled GC bit.
     state.type_mask = static_cast<SampleType>((state.type_mask | type) & SampleType::Known);
+    return true;
 }
 
 void
