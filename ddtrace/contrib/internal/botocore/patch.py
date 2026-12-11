@@ -52,8 +52,10 @@ from .services.sqs import patched_sqs_api_call
 from .services.sqs import update_messages as inject_trace_to_sqs_or_sns_message
 from .services.stepfunctions import patched_stepfunction_api_call
 from .services.stepfunctions import update_stepfunction_input
+from .utils import record_eventbridgev2_dsm_checkpoints
 from .utils import update_client_context
 from .utils import update_eventbridge_detail
+from .utils import update_eventbridgev2_entries
 
 
 _PATCHED_SUBMODULES: set[str] = set()
@@ -246,6 +248,9 @@ config._add(
     {
         "_default_service": env.get("DD_BOTOCORE_SERVICE", default="aws"),
         "distributed_tracing": asbool(env.get("DD_BOTOCORE_DISTRIBUTED_TRACING", default=True)),
+        "eventbridgev2_inject_datadog_attribute_enabled": asbool(
+            env.get("DD_TRACE_EVENTBRIDGEV2_INJECT_DATADOG_ATTRIBUTE_ENABLED", default=True)
+        ),
         "disabled_services": _load_disabled_services(),
         "invoke_with_legacy_context": asbool(env.get("DD_BOTOCORE_INVOKE_WITH_LEGACY_CONTEXT", default=False)),
         "operations": collections.defaultdict(Config._HTTPServerConfig),
@@ -429,6 +434,13 @@ def prep_context_injection(ctx, endpoint_name, operation, trace_operation, param
     if endpoint_name == "events" and operation == "PutEvents":
         injection_function = update_eventbridge_detail
         cloud_service = "events"
+    if (
+        endpoint_name == "eventsv2"
+        and operation in ("PutEvents", "PutRawEvents")
+        and config.botocore["eventbridgev2_inject_datadog_attribute_enabled"]
+    ):
+        injection_function = update_eventbridgev2_entries
+        cloud_service = "eventsv2"
     if endpoint_name == "sns" and "Publish" in operation:
         injection_function = inject_trace_to_sqs_or_sns_message
         cloud_service = "sns"
@@ -467,6 +479,17 @@ def patched_api_call_fallback(original_func, instance, args, kwargs, function_va
         core.dispatch("botocore.patched_api_call.started", (ctx,))
         if args and config.botocore["distributed_tracing"]:
             prep_context_injection(ctx, endpoint_name, operation, trace_operation, params)
+        if (
+            args
+            and config._data_streams_enabled
+            and endpoint_name == "eventsv2"
+            and operation in ("PutEvents", "PutRawEvents")
+            and (
+                not config.botocore["distributed_tracing"]
+                or not config.botocore["eventbridgev2_inject_datadog_attribute_enabled"]
+            )
+        ):
+            record_eventbridgev2_dsm_checkpoints(ctx)
 
         try:
             result = original_func(*args, **kwargs)

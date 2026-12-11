@@ -260,6 +260,15 @@ Traces
       version_added:
          v2.17.0:
 
+   DD_TRACE_EVENTBRIDGEV2_INJECT_DATADOG_ATTRIBUTE_ENABLED:
+      type: Boolean
+      default: True
+      description: |
+         Enables injecting the ``datadog`` trace context attribute into AWS EventBridgeV2
+         ``PutEvents`` and ``PutRawEvents`` requests when distributed tracing is enabled.
+         Set to ``False`` to disable EventBridgeV2 payload and metadata injection while
+         keeping client spans and Data Streams Monitoring produce checkpoints active.
+
    DD_TRACE_HEADER_TAGS:
      description: |
          A map of case-insensitive http headers to tag names. Automatically applies matching header values as tags on request and response spans. For example if
