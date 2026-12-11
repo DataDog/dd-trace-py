@@ -129,6 +129,10 @@ configure_stack_internal_test(test_task_links)
 dd_wrapper_add_test(test_task_unwind test_task_unwind.cpp)
 configure_stack_internal_test(test_task_unwind)
 
+dd_wrapper_add_test(test_sampler test_sampler.cpp)
+target_link_libraries(test_sampler PRIVATE dd_wrapper)
+configure_stack_internal_test(test_sampler)
+
 dd_wrapper_add_test(test_alt_stack_ownership test_alt_stack_ownership.cpp)
 # ThreadAltStack lives in the vendored echion header tree.
 target_include_directories(test_alt_stack_ownership PRIVATE ../echion)
