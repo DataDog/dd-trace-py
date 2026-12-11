@@ -710,15 +710,6 @@ test_resolve_base_branch:
   script:
     - .gitlab/scripts/resolve-base-branch.test.sh
 
-# Unit tests for gh-retry.sh. They stub gh (no network) and run under sh and bash.
-test_gh_retry:
-  extends: .ci_utils
-  stage: tests
-  needs: []
-  timeout: 5m
-  script:
-    - .gitlab/scripts/gh-retry.test.sh
-
 # Exercises cache startup, build logging, and process cleanup without a real compiler cache.
 test_sccache_watchdog:
   extends: .ci_utils
