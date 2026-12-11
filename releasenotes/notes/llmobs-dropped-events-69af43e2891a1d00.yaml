@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    LLM Observability: Adds ``LLMObs.dropped_events()``, which returns how many events the process dropped
+    instead of sending them directly to LLM Observability, by event type and reason. Use it to export the
+    counts as metrics and alert on lost data.

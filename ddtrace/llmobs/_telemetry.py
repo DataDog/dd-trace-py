@@ -1,7 +1,9 @@
+from collections import deque
 import time
 from typing import Any
 from typing import Optional
 
+from ddtrace.internal import forksafe
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.telemetry import telemetry_writer
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
@@ -157,7 +159,46 @@ def record_span_event_size(event: LLMObsSpanEvent, event_size: int) -> None:
     )
 
 
+# Drop counts for LLMObs.dropped_events(), by (event type, reason). Each update takes a table from
+# _free_dropped_counts and puts it back, so no two updates share one: the threads that drop events take
+# no lock, a GC callback that drops events in the middle of an update adds to another table, and there
+# are never more tables than updates in progress at once. A forked child starts from zero.
+_dropped_counts: list[dict[tuple[str, str], int]] = []
+_free_dropped_counts: deque[dict[tuple[str, str], int]] = deque()
+
+
+def _reset_dropped_events() -> None:
+    global _dropped_counts, _free_dropped_counts
+    _dropped_counts = []
+    _free_dropped_counts = deque()
+
+
+forksafe.register(_reset_dropped_events)
+
+
+def dropped_events() -> dict[str, dict[str, int]]:
+    by_type: dict[str, dict[str, int]] = {}
+    # Each copy is one C call, so it sees a table before or after an update, never in the middle.
+    for counts in _dropped_counts.copy():
+        for (event_type, error), count in counts.copy().items():
+            errors = by_type.setdefault(event_type, {})
+            errors[error] = errors.get(error, 0) + count
+    return by_type
+
+
 def record_dropped_payload(num_events: int, event_type: str, error: str) -> None:
+    # Bound once, so the table goes back to the pool it came from even if a reset replaces both meanwhile.
+    tables, free_tables = _dropped_counts, _free_dropped_counts
+    try:
+        counts = free_tables.popleft()
+    except IndexError:
+        counts = {}
+        tables.append(counts)
+    try:
+        key = (event_type, error)
+        counts[key] = counts.get(key, 0) + num_events
+    finally:
+        free_tables.append(counts)
     name = (
         LLMObsTelemetryMetrics.DROPPED_EVAL_EVENTS
         if event_type == "evaluation_metric"
