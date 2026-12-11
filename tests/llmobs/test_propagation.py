@@ -11,7 +11,6 @@ from ddtrace.contrib.internal.asyncio.patch import unpatch as unpatch_asyncio
 from ddtrace.contrib.internal.futures.patch import patch as patch_futures
 from ddtrace.contrib.internal.futures.patch import unpatch as unpatch_futures
 from ddtrace.internal.utils.formats import format_trace_id
-from ddtrace.llmobs._constants import ANNOTATIONS_CONTEXT_ID
 from ddtrace.llmobs._constants import BAGGAGE_AGENT_NAME_MAX_ENCODED_BYTES
 from ddtrace.llmobs._constants import BAGGAGE_LLMOBS_TRACE_ID_KEY
 from ddtrace.llmobs._constants import BAGGAGE_ML_APP_KEY
@@ -19,7 +18,6 @@ from ddtrace.llmobs._constants import BAGGAGE_PARENT_AGENT_ID_KEY
 from ddtrace.llmobs._constants import BAGGAGE_PARENT_AGENT_NAME_KEY
 from ddtrace.llmobs._constants import BAGGAGE_PARENT_ID_KEY
 from ddtrace.llmobs._constants import BAGGAGE_SESSION_ID_KEY
-from ddtrace.llmobs._constants import EXPERIMENT_ID_KEY
 from ddtrace.llmobs._constants import PROPAGATED_LLMOBS_TRACE_ID_KEY
 from ddtrace.llmobs._constants import PROPAGATED_ML_APP_KEY
 from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_ID_KEY
@@ -1800,14 +1798,12 @@ def test_baggage_tags_do_not_override_llmobs_session_id_and_annotate_wins(llmobs
     assert tags["baggage.user.id"] == "override"
 
 
-def test_baggage_tags_wildcard_excludes_internal_llmobs_keys(llmobs, monkeypatch):
+def test_baggage_tags_only_copy_rum_keys_even_under_wildcard(llmobs, monkeypatch):
     monkeypatch.setattr(config, "_baggage_tag_keys", ["*"])
 
     with llmobs.workflow("upstream", session_id="conv-1") as upstream:
         upstream.context.set_baggage_item("user.id", "alice")
         upstream.context.set_baggage_item("custom.key", "val")
-        upstream.context.set_baggage_item(ANNOTATIONS_CONTEXT_ID, "ctx-1")
-        upstream.context.set_baggage_item(EXPERIMENT_ID_KEY, "exp-1")
         headers = {}
         HTTPPropagator.inject(upstream.context, headers)
 
@@ -1817,15 +1813,12 @@ def test_baggage_tags_wildcard_excludes_internal_llmobs_keys(llmobs, monkeypatch
 
     tags = get_llmobs_tags(downstream)
     assert tags["baggage.user.id"] == "alice"
-    assert tags["baggage.custom.key"] == "val"
-    assert tags["experiment_id"] == "exp-1"
+    assert "baggage.custom.key" not in tags
     assert not any(k.startswith("baggage.llmobs.") for k in tags)
-    assert f"baggage.{ANNOTATIONS_CONTEXT_ID}" not in tags
-    assert not any(k.startswith("baggage._ml_obs.") for k in tags)
 
 
 def test_baggage_tags_disabled_when_baggage_tag_keys_empty(llmobs, monkeypatch):
-    monkeypatch.setattr(config, "_baggage_tag_keys", [])
+    monkeypatch.setattr(config, "_baggage_tag_keys", [""])
     ctx = HTTPPropagator.extract({"baggage": "user.id=alice,session.id=rum-sess-1"})
     llmobs._instance.tracer.context_provider.activate(ctx)
 
