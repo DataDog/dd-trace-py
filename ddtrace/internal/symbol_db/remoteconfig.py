@@ -53,9 +53,12 @@ else:
 
 
 def _slot_path(prefix: str, role: str) -> str:
-    # Hashed because service names need not be valid file names.
+    # Hashed because service names need not be valid file names. surrogatepass
+    # because values read from the environment can hold surrogate-escaped bytes.
     key = hashlib.sha256(
-        "\x00".join((config.service or DEFAULT_SERVICE_NAME, config.env or "", config.version or "")).encode()
+        "\x00".join((config.service or DEFAULT_SERVICE_NAME, config.env or "", config.version or "")).encode(
+            errors="surrogatepass"
+        )
     ).hexdigest()[:16]
     return f"{prefix}-{key}-{role}-slot"
 

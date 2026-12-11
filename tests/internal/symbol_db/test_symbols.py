@@ -1160,6 +1160,17 @@ def test_symbols_slot_is_free_once_its_holder_exits(symdb_slots):
             holder.wait()
 
 
+def test_symbols_slot_path_accepts_surrogate_escaped_service(symdb_slots):
+    """A service read from an environment variable that is not valid UTF-8
+    holds surrogate-escaped bytes, and must still map to a slot.
+    """
+    from ddtrace import config
+    from ddtrace.internal.symbol_db import remoteconfig
+
+    with mock.patch.object(config, "service", "svc\udcff"):
+        assert remoteconfig._slot_path(symdb_slots, "parent") != remoteconfig._slot_path(symdb_slots, "child")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the slot holder uses fcntl")
 def test_symbols_sibling_services_get_their_own_uploader_slots(tmp_path):
     """Processes that share a parent but run different services must not
