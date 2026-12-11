@@ -40,7 +40,11 @@ parse_fields(const std::string& json)
 std::map<std::string, std::string>
 fresh_fields()
 {
-    std::map<std::string, std::string> fields = { { "serialize_failed_count", "0" } };
+    std::map<std::string, std::string> fields = {
+        { "serialize_failed_count", "0" },
+        { "memalloc_walk_ns", "0" },
+        { "frame_truncation", "{}" },
+    };
     for (const auto& info : Datadog::ProfilerStats::counter_info) {
         fields[std::string(info.name)] = "0";
     }
@@ -138,6 +142,8 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
         { "fast_copy_memory_syscall_fallback", "false" },
         { "fast_copy_memory_user_disabled", "false" },
         { "asyncio_loop_tracked", "true" },
+        { "memalloc_walk_ns", "0" },
+        { "frame_truncation", "{}" },
     };
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)), expected);
 }

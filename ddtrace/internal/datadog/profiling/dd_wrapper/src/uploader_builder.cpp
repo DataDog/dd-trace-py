@@ -226,7 +226,8 @@ Datadog::UploaderBuilder::build()
         internal_metadata_json = borrowed.stats().take_internal_metadata_json(state.process_stats);
     }
 
-    // Telemetry reports the same stats as the upload. If allocation fails, proceed without telemetry.
+    // Telemetry reports the same stats as the upload, frame truncation included (no separate take
+    // handoff). If allocation fails, proceed without telemetry.
     try {
         state.last_upload_stats_json = internal_metadata_json;
     } catch (const std::bad_alloc&) {

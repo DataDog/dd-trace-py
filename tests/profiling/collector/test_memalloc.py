@@ -954,7 +954,8 @@ def _make_probe_sites() -> list[Callable[[int], bytes]]:
     for index in range(_PROBE_SITE_COUNT):
         name = f"_probe_alloc_{index}"
         if PY_311_OR_ABOVE:
-            code = _probe_alloc.__code__.replace(co_name=name, co_qualname=name)
+            # co_qualname exists on 3.11+; the lint venv stubs are 3.10.
+            code = _probe_alloc.__code__.replace(co_name=name, co_qualname=name)  # type: ignore[call-arg]
         else:
             code = _probe_alloc.__code__.replace(co_name=name)
         sites.append(cast(Callable[[int], bytes], FunctionType(code, _probe_alloc.__globals__, name)))
@@ -1828,6 +1829,24 @@ def test_memory_collector_reports_true_omitted_frame_count(tmp_path: Path) -> No
         omitted_counts.add(int(match.group(1)))
 
     assert omitted_counts == {expected_omitted}
+
+    # pytest's own frames sit above the recursion, so pick the bucket from the measured depth
+    bucket_edges: tuple[int, ...] = (64, 128, 256, 599)
+    expected_bucket: int = next((i for i, edge in enumerate(bucket_edges) if stack_depth <= edge), len(bucket_edges))
+    bucket_name: str = (
+        f"le_{bucket_edges[expected_bucket]}" if expected_bucket < len(bucket_edges) else f"gt_{bucket_edges[-1]}"
+    )
+
+    metadata_files: list[str] = pprof_utils.get_internal_metadata_files(output_filename)
+    with open(metadata_files[-1]) as fp:
+        metadata: dict[str, Any] = json.load(fp)
+    for collector in ("alloc", "heap"):
+        stats: dict[str, Any] = metadata["frame_truncation"][collector]
+        assert stats["max_frames"] == max_frames
+        assert stats["samples_truncated"] > 0
+        assert stats["max_depth"] >= stack_depth
+        assert stats["depth_buckets"][bucket_name] > 0
+    assert metadata["memalloc_walk_ns"] > 0
 
     del held
 
