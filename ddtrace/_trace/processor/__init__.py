@@ -542,12 +542,11 @@ class SpanAggregator(SpanProcessor):
             _SPANS_DROPPED_TRACE_PROCESSOR.add(num_dropped)
 
         if spans:
-            # Get sampling information from the root span
-            root_span = spans[0]._local_root
-            sampling_priority = root_span.context.sampling_priority
-            sampling_mechanism = root_span.context._meta.get(SAMPLING_DECISION_TRACE_TAG_KEY, "None")
-
             if log.isEnabledFor(logging.DEBUG):
+                # Get sampling information from the root span
+                root_span = spans[0]._local_root
+                sampling_priority = root_span.context.sampling_priority
+                sampling_mechanism = root_span.context._meta.get(SAMPLING_DECISION_TRACE_TAG_KEY, "None")
                 log.debug(
                     self.SPAN_FINISH_DEBUG_MESSAGE,
                     len(spans),
