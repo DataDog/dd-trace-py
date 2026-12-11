@@ -6,6 +6,7 @@ from typing import cast
 
 from ddtrace import config
 from ddtrace.internal.native._native import Context
+from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.llmobs._context import _DD_LLMOBS_CONTEXTVAR
 from ddtrace.llmobs._integration_api import get_llmobs_service
 from ddtrace.llmobs._integration_api import is_enabled
@@ -19,6 +20,10 @@ from ddtrace.llmobs._utils import get_llmobs_trace_id
 
 class ElevenLabsIntegration(BaseLLMIntegration):
     _integration_name = "elevenlabs"
+
+    def __init__(self, integration_config: IntegrationConfig) -> None:
+        super().__init__(integration_config)
+        self._estimated_cost_enabled = integration_config.get("estimated_cost_enabled", False) is True
 
     def capture_context(self) -> Optional[Context]:
         # Use the import-safe service registry rather than importing the service
@@ -86,6 +91,10 @@ class ElevenLabsIntegration(BaseLLMIntegration):
             # Context usage identifies a configured underlying model, not per-response
             # model attribution or token usage. ElevenLabs is the hosted agent provider.
             kwargs["model_provider"] = "elevenlabs"
+            tags = dict(kwargs.pop("tags", None) or {})
+            tags["elevenlabs_agents_billing"] = "conversation"
+            tags["elevenlabs_agents_estimates"] = str(self._estimated_cost_enabled).lower()
+            kwargs["tags"] = tags
         _annotate_llmobs_span_data(
             span,
             kind=kind,
