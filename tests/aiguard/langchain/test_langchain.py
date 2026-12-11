@@ -1441,10 +1441,12 @@ def test_langchain_kill_switch_enabled_registers_listeners():
         with (
             patch.object(_listener.core, "on") as mock_on,
             patch.object(_listener, "install_langchain_mcp") as mock_mcp,
+            patch.object(_listener, "install_langchain_fastmcp") as mock_fastmcp,
         ):
             _listener._langchain_listen(Mock())
             assert mock_on.call_count > 0
             mock_mcp.assert_called_once()
+            mock_fastmcp.assert_called_once()
 
 
 def test_langchain_kill_switch_disabled_skips_listeners():
@@ -1457,10 +1459,12 @@ def test_langchain_kill_switch_disabled_skips_listeners():
         with (
             patch.object(_listener.core, "on") as mock_on,
             patch.object(_listener, "install_langchain_mcp") as mock_mcp,
+            patch.object(_listener, "install_langchain_fastmcp") as mock_fastmcp,
         ):
             _listener._langchain_listen(Mock())
             mock_on.assert_not_called()
             mock_mcp.assert_not_called()
+            mock_fastmcp.assert_not_called()
 
 
 def _langchain_span(test_spans):
