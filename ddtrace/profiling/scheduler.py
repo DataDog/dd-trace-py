@@ -64,7 +64,7 @@ class Scheduler(periodic.PeriodicService):
 
         upload_start_ns = time.monotonic_ns()
         # upload() returns the ProfilerStats JSON captured at the swap boundary,
-        # bundled with the upload that produced it. No separate read step needed.
+        # including frame truncation. No separate take step.
         stats_json: str = ""
         try:
             stats_json = ddup.upload(self._tracer, self._enable_code_provenance)
