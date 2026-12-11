@@ -555,19 +555,41 @@ def test_grpc_proxy_exclusions(monkeypatch, grpc_exclusion, http_exclusion, dire
     assert_exported(received[0], "logs")
 
 
-@pytest.mark.parametrize("export_in_child", [False, True])
-@pytest.mark.parametrize("tls", [False, True])
-def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_in_child, tls):
+@pytest.mark.parametrize(
+    "export_in_child, tls, handshake_pending",
+    [
+        (False, False, False),
+        (True, False, False),
+        (False, True, False),
+        (True, True, False),
+        (False, True, True),
+    ],
+)
+def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_in_child, tls, handshake_pending):
     import ssl
 
     import trustme
 
+    started = tmp_path / "handshake-started"
+    released = tmp_path / "handshake-released"
     context = None
     if tls:
         ca = trustme.CA()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ca.issue_cert("127.0.0.1").configure_cert(context)
         context.set_alpn_protocols(["h2"])
+        if handshake_pending:
+
+            def pause_handshake(*args):
+                from time import monotonic
+
+                started.touch()
+                deadline = monotonic() + 10
+                while not released.exists():
+                    assert monotonic() < deadline, "Timed out waiting for fork"
+                    Event().wait(0.01)
+
+            context.sni_callback = pause_handshake
         ca.cert_pem.write_to_path(tmp_path / "ca.pem")
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", str(tmp_path / "ca.pem"))
     with receiver("grpc", "logs", tls=context) as (endpoint, received):
@@ -578,6 +600,9 @@ def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_i
             import os
             import socket
             import stat
+            from pathlib import Path
+            from threading import Event, Thread
+            from time import monotonic
             from urllib.parse import urlparse
             from tests.opentelemetry.test_upstream_exporters import exporter_type, export_payload
 
@@ -604,7 +629,16 @@ def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_i
 
             with export_payload("logs") as payload:
                 exporter = exporter_type("logs", "grpc")(endpoint=endpoint, timeout=2)
-                assert exporter.export(payload).name == "SUCCESS"
+                results = []
+                if {handshake_pending!r}:
+                    worker = Thread(target=lambda: results.append(exporter.export(payload).name), daemon=True)
+                    worker.start()
+                    deadline = monotonic() + 5
+                    while not Path({str(started)!r}).exists():
+                        assert monotonic() < deadline, "TLS handshake did not start"
+                        Event().wait(0.01)
+                else:
+                    assert exporter.export(payload).name == "SUCCESS"
                 gc.disable()
                 pid = os.fork()
                 if pid == 0:
@@ -623,6 +657,11 @@ def test_grpc_fork_disposes_inherited_connection(tmp_path, monkeypatch, export_i
                         os._exit(1)
                     os._exit(0)
                 _, status = os.waitpid(pid, 0)
+                if {handshake_pending!r}:
+                    Path({str(released)!r}).touch()
+                    worker.join(5)
+                    assert not worker.is_alive()
+                    assert results == ["SUCCESS"], results
                 assert os.waitstatus_to_exitcode(status) == 0
                 assert exporter.export(payload).name == "SUCCESS"
                 exporter.shutdown()
