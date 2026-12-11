@@ -78,8 +78,9 @@ fn encode_pathway(hash: u64, pathway_start_ms: i64, edge_start_ms: i64) -> Strin
 }
 
 fn decode_pathway(encoded: &[u8]) -> Option<(u64, f64, f64)> {
-    let decoded = STANDARD.decode(encoded).ok()?;
-    let (hash_bytes, mut rest) = decoded.split_first_chunk::<8>()?;
+    let mut decoded = [0u8; MAX_PATHWAY_LEN.next_multiple_of(3)];
+    let decoded_len = STANDARD.decode_slice(encoded, &mut decoded).ok()?;
+    let (hash_bytes, mut rest) = decoded[..decoded_len].split_first_chunk::<8>()?;
     let pathway_start_ms = take_var_int_64(&mut rest)?;
     let edge_start_ms = take_var_int_64(&mut rest)?;
     Some((
@@ -110,7 +111,7 @@ pub fn encode_pathway_b64(
 pub fn decode_pathway_b64(data: &Bound<'_, PyAny>) -> Option<(u64, f64, f64)> {
     if let Ok(bytes) = data.cast::<PyBytes>() {
         decode_pathway(bytes.as_bytes())
-    } else if let Ok(string) = data.cast::<PyString>() {
+    } else if let Ok(string) = data.cast_exact::<PyString>() {
         decode_pathway(string.to_str().ok()?.as_bytes())
     } else {
         None
@@ -181,6 +182,27 @@ mod tests {
             decode_pathway(STANDARD.encode([1, 1, 1, 1, 1, 1, 1, 1, 0x80]).as_bytes()),
             None
         );
+    }
+
+    #[test]
+    fn test_decode_pathway_rejects_oversized_input() {
+        let mut at_limit = vec![0u8; MAX_PATHWAY_LEN.next_multiple_of(3)];
+        at_limit[..8].copy_from_slice(&42u64.to_le_bytes());
+        assert_eq!(
+            decode_pathway(STANDARD.encode(&at_limit).as_bytes()),
+            Some((42, 0.0, 0.0))
+        );
+
+        let mut over_limit = at_limit;
+        over_limit.push(0);
+        assert_eq!(
+            decode_pathway(STANDARD.encode(&over_limit).as_bytes()),
+            None
+        );
+
+        let mut large = vec![0u8; 1024];
+        large[..8].copy_from_slice(&42u64.to_le_bytes());
+        assert_eq!(decode_pathway(STANDARD.encode(&large).as_bytes()), None);
     }
 
     #[test]

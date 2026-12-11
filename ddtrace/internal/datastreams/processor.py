@@ -506,7 +506,8 @@ class DataStreamsCtx:
         return data_streams_context
 
     def _compute_hash(self, tags, parent_hash):
-        return _compute_pathway_hash(self.service, self.env, process_tags.base_hash_bytes, tuple(tags), parent_hash)[0]
+        tag_key = tuple(map(str.__str__, tags))
+        return _compute_pathway_hash(self.service, self.env, process_tags.base_hash_bytes, tag_key, parent_hash)[0]
 
     def set_checkpoint(
         self,
@@ -552,8 +553,9 @@ class DataStreamsCtx:
             self.pathway_start_sec = pathway_start_sec_override
 
         parent_hash = self.hash
+        tag_key = tuple(map(str.__str__, tags))
         hash_value, hash_tag = _compute_pathway_hash(
-            self.service, self.env, process_tags.base_hash_bytes, tuple(tags), parent_hash
+            self.service, self.env, process_tags.base_hash_bytes, tag_key, parent_hash
         )
         if span:
             span._set_attribute("pathway.hash", hash_tag)

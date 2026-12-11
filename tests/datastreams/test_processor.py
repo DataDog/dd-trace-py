@@ -231,11 +231,35 @@ def test_compute_hash_cache_tracks_every_input():
     assert ctx._compute_hash(tags, 7) == base
     _assert_hit(before)
 
-    ctx.service = "other-service"
+    service = ctx.service
+    ctx.service = service + "-other"
     assert ctx._compute_hash(tags, 7) != base
-    ctx.service = processor.new_pathway().service
-    ctx.env = "other-env"
+    ctx.service = service
+    ctx.env += "-other"
     assert ctx._compute_hash(tags, 7) != base
+
+
+def test_compute_hash_normalizes_str_subclass_tags():
+    class UnhashableStr(str):
+        __hash__ = None  # type: ignore[assignment]
+
+    class CustomEncodeStr(str):
+        def encode(self, encoding="utf-8", errors="strict"):
+            return b"custom-encoded"
+
+    _compute_pathway_hash.cache_clear()
+    ctx = processor.new_pathway()
+    plain_tags = ["direction:out", "topic:topicA", "type:kafka"]
+    subclass_tags = [UnhashableStr("direction:out"), CustomEncodeStr("topic:topicA"), "type:kafka"]
+    expected = _reference_pathway_hash(ctx.service, ctx.env, process_tags.base_hash_bytes, subclass_tags, 7)
+
+    before = _cache_counts()
+    assert ctx._compute_hash(subclass_tags, 7) == expected
+    _assert_miss(before)
+
+    before = _cache_counts()
+    assert ctx._compute_hash(plain_tags, 7) == expected
+    _assert_hit(before)
 
 
 def test_data_streams_loop_protection():
