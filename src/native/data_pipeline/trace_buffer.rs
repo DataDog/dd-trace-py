@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use libdd_capabilities_impl::NativeCapabilities;
 use libdd_data_pipeline::trace_buffer::{
-    Export, ResponseHandler, TraceBuffer, TraceBufferConfig, TraceBufferError,
+    BufferChunk, Export, ResponseHandler, TraceBuffer, TraceBufferConfig, TraceBufferError,
 };
 use libdd_data_pipeline::trace_exporter::{
     agent_response::AgentResponse,
@@ -106,10 +106,11 @@ impl Export<PyChunk> for SpanExport {
     }
 }
 
-/// A bounded queue of trace chunks drained by a libdatadog worker.
-#[pyclass(name = "TraceBuffer", frozen, module = "ddtrace.internal._native")]
-pub struct TraceBufferPy {
-    buffer: TraceBuffer<PyChunk>,
+/// The state and the lifecycle a trace buffer pyclass shares: the bounded queue, its worker,
+/// the exporter the worker sends through, and the flags around them. A pyclass differs only in
+/// its chunk type `C` and the export hook, so it keeps this core and delegates to it.
+struct BufferCore<C> {
+    buffer: TraceBuffer<C>,
     /// Drives the worker. `shutdown` needs it to block on the worker's async stop.
     runtime: Arc<ForkSafeRuntime>,
     /// Taken by `shutdown`. While it is `Some` the worker stays registered on the runtime, so a
@@ -137,11 +138,14 @@ pub struct TraceBufferPy {
     discarding: Arc<AtomicBool>,
 }
 
-impl TraceBufferPy {
+impl<C: BufferChunk + Debug + Send + 'static> BufferCore<C> {
+    /// Build the worker and its queue around `exporter`, with the format-specific `new_export`
+    /// hook built from the weak reference and the discarding flag.
     fn spawn(
         runtime: Arc<ForkSafeRuntime>,
         exporter: Exporter,
         config: TraceBufferConfig,
+        new_export: impl FnOnce(Weak<Exporter>, Arc<AtomicBool>) -> Box<dyn Export<C> + Send + Sync>,
     ) -> PyResult<Self> {
         let agent_response = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&agent_response);
@@ -162,14 +166,8 @@ impl TraceBufferPy {
 
         let exporter = Arc::new(exporter);
         let discarding = Arc::new(AtomicBool::new(false));
-        let (buffer, worker) = TraceBuffer::new(
-            config,
-            handler,
-            Box::new(SpanExport {
-                exporter: Arc::downgrade(&exporter),
-                discarding: Arc::clone(&discarding),
-            }),
-        );
+        let export = new_export(Arc::downgrade(&exporter), Arc::clone(&discarding));
+        let (buffer, worker) = TraceBuffer::new(config, handler, export);
         // restart_on_fork is false because libdatadog's restart path calls `worker.reset()`, which
         // takes the buffer state mutex with nothing holding off the threads that may own it. The
         // child therefore drops the worker without a shutdown, and every span still buffered at the
@@ -189,160 +187,13 @@ impl TraceBufferPy {
         })
     }
 
-    /// Shut the exporter down, reclaiming the workers it owns.
+    /// Queue one chunk.
     ///
-    /// An export in flight holds a strong reference until it ends, so this waits up to half of
-    /// `timeout` for that reference to go. If the export runs longer, this releases the reference and
-    /// returns. The workers of the exporter then stay registered until the runtime shuts down. See
-    /// [`SpanExport`].
-    fn shutdown_exporter(exporter: Option<Arc<Exporter>>, timeout: Duration) -> PyResult<()> {
-        let Some(mut shared) = exporter else {
-            return Ok(());
-        };
-        let start = Instant::now();
-        let exporter = loop {
-            match Arc::try_unwrap(shared) {
-                Ok(exporter) => break exporter,
-                Err(still_shared) if start.elapsed() < timeout / 2 => {
-                    shared = still_shared;
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        "native trace buffer exporter is still in use, so its workers stay \
-                         registered until the runtime shuts down"
-                    );
-                    return Ok(());
-                }
-            }
-        };
-        exporter
-            .shutdown(Some(timeout.saturating_sub(start.elapsed())))
-            .map_err(|err| PyRuntimeError::new_err(format!("{err}")))
-    }
-}
-
-#[pymethods]
-impl TraceBufferPy {
-    /// Consume `builder` and start a buffer with its own worker.
-    ///
-    /// `builder` carries the exporter configuration only. The buffer owns the flush cadence, the byte
-    /// bounds and the drop policy, so `TraceBufferConfig` carries those instead. Pass None for any of
-    /// them to keep libdatadog's default.
-    ///
-    /// The builder cannot be reused, the same as after `build`.
-    #[new]
-    #[pyo3(signature = (
-        builder,
-        shared_runtime,
-        max_buffered_bytes = None,
-        flush_threshold_bytes = None,
-        max_flush_interval_ns = None,
-        synchronous_export = false,
-        synchronous_export_timeout_ns = None,
-    ))]
-    fn new(
-        mut builder: PyRefMut<'_, TraceExporterBuilderPy>,
-        shared_runtime: PyRef<'_, SharedRuntimePy>,
-        max_buffered_bytes: Option<usize>,
-        flush_threshold_bytes: Option<usize>,
-        max_flush_interval_ns: Option<u64>,
-        synchronous_export: bool,
-        synchronous_export_timeout_ns: Option<u64>,
-    ) -> PyResult<Self> {
-        let runtime = shared_runtime.as_arc()?.clone();
-        let inner = builder
-            .builder
-            .take()
-            .ok_or_else(|| PyValueError::new_err("Builder has already been consumed"))?;
-        let exporter = {
-            let mut inner = inner;
-            inner.set_shared_runtime(runtime.clone());
-            // The exporter's own workers must not restart in a forked child. dd-trace-py rebuilds
-            // this buffer, and the exporter with it, from the post-fork hook, so a restart here would
-            // duplicate workers and run libdatadog's reset path for nothing. See APMSP-3846.
-            inner.set_restart_after_fork(false);
-            inner
-                .build::<NativeCapabilities>()
-                .map_err(|err| PyValueError::new_err(format!("Builder {err}")))?
-        };
-
-        let mut config = TraceBufferConfig::new();
-        if let Some(max) = max_buffered_bytes {
-            config = config.max_buffered_bytes(max);
-        }
-        if let Some(threshold) = flush_threshold_bytes {
-            config = config.flush_threshold_bytes(threshold);
-        }
-        if let Some(interval) = max_flush_interval_ns {
-            config = config.max_flush_interval(Duration::from_nanos(interval));
-        }
-        // Synchronous export makes `send_chunk` block until the worker has exported the batch. A
-        // caller that can be frozen or killed right after a span finishes needs it, because nothing
-        // else guarantees delivery: serverless hosts stop the process between requests.
-        if synchronous_export {
-            config = config.synchronous_export(true).synchronous_export_timeout(
-                synchronous_export_timeout_ns.map(Duration::from_nanos),
-            );
-        }
-
-        Self::spawn(runtime, exporter, config)
-    }
-
-    /// Project `spans` into wire spans and enqueue them as one trace chunk.
-    ///
-    /// Returns None when the buffer accepted every span, and otherwise a reason. This method never
-    /// raises: `Span.finish()` calls it on an application thread inside a `with tracer.trace(...)`
-    /// block, where an exception would escape into user code.
-    ///
-    /// `dd_origin` is the trace-level origin, injected into every span of the chunk.
-    ///
-    /// `spans` is any iterable. A typed parameter would make PyO3 raise from the argument layer, and
-    /// the caller has no list to promise: `SpanAggregator.on_span_finish` forwards whatever a user's
-    /// `TraceProcessor.process_trace` returned.
-    #[pyo3(signature = (spans, dd_origin = None))]
-    fn write(
-        &self,
-        py: Python<'_>,
-        spans: &Bound<'_, PyAny>,
-        dd_origin: Option<&Bound<'_, PyAny>>,
-    ) -> Option<String> {
-        // Extract leniently. `Context.dd_origin` does not validate what it stores, so it can hold any
-        // object, and a typed parameter would make PyO3 raise from the argument layer before this
-        // body runs. Drop a non-string origin instead.
-        let dd_origin: Option<PyBackedString> = dd_origin
-            .filter(|o| !o.is_none())
-            .and_then(|o| o.extract::<PyBackedString>().ok());
-        let Ok(items) = spans.try_iter() else {
-            return Some("spans is not iterable".to_string());
-        };
-        // `len` fails on a generator, and the chunk then grows by reallocation.
-        let mut chunk: Vec<PySpan> = Vec::with_capacity(spans.len().unwrap_or(0));
-        let mut skipped: usize = 0;
-        for item in items {
-            // An iterable that raises part way through leaves the rest of the trace behind. Stop
-            // there and send what is already built, rather than lose the whole chunk.
-            let Ok(item) = item else {
-                skipped += 1;
-                break;
-            };
-            let Ok(span) = item.cast::<SpanData>() else {
-                skipped += 1;
-                continue;
-            };
-            // A span that some other frame still borrows mutably would make `borrow` panic, and a
-            // panic reaches Python as a PanicException that `except Exception` does not catch.
-            let Ok(span) = span.try_borrow() else {
-                skipped += 1;
-                continue;
-            };
-            chunk.push(build_wire_span(py, &span, dd_origin.as_ref()));
-        }
-
-        // In synchronous mode `send_chunk` blocks until the worker has exported the batch, which is
-        // the point: a serverless host can freeze the process the moment a request ends, so the
-        // request must not finish before the trace is on the wire. Release the GIL for that wait,
-        // otherwise one blocking write stalls every other thread in the interpreter.
+    /// In synchronous mode `send_chunk` blocks until the worker has exported the batch, which is
+    /// the point: a serverless host can freeze the process the moment a request ends, so the
+    /// request must not finish before the trace is on the wire. Release the GIL for that wait,
+    /// otherwise one blocking write stalls every other thread in the interpreter.
+    fn write_chunk(&self, py: Python<'_>, chunk: C, skipped: usize) -> Option<String> {
         if let Err(err) = py.detach(|| self.buffer.send_chunk(chunk)) {
             return Some(format!("{err:?}"));
         }
@@ -361,19 +212,7 @@ impl TraceBufferPy {
     }
 
     /// Flush what is buffered and block until the worker exports it, or until `timeout_ns`
-    /// elapses.
-    ///
-    /// `timeout_ns` of 0 only triggers the flush, the same as `force_flush`: libdatadog's own
-    /// zero-timeout wait would report `TimedOut` for a flush that a moment later still succeeds,
-    /// which a caller could mistake for lost data.
-    ///
-    /// This leaves the buffer usable: a later call can flush again.
-    ///
-    /// # Errors
-    /// * `TimedOut` -- the export did not finish in time. The data is still queued, and the
-    ///   worker keeps trying to export it.
-    /// * `AlreadyClosed` -- the buffer no longer accepts chunks, or a concurrent close ended
-    ///   the wait. The shutdown drain can still export the data that was buffered.
+    /// elapses. `timeout_ns` of 0 only triggers the flush.
     fn flush(&self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
         py.detach(|| {
             if timeout_ns == 0 {
@@ -387,15 +226,6 @@ impl TraceBufferPy {
     }
 
     /// Flush what is buffered, stop the worker, and shut the exporter down, within `timeout_ns`.
-    ///
-    /// The budget splits across three network-bound steps: flushing the current batch, stopping
-    /// the worker (which waits out an export already in flight), and shutting the exporter's own
-    /// workers down. A step that runs over gives up only its own wait, not the caller's whole
-    /// budget, so this returns close to `timeout_ns` even against an agent that never answers.
-    ///
-    /// A second call is a no-op. It returns at once, even while the first call still flushes. A caller
-    /// that races another shutdown, for example atexit against recreate, can therefore see the
-    /// shutdown as done before the final export ends.
     fn shutdown(&self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
         let taken = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
         let Some(worker) = taken else {
@@ -456,15 +286,6 @@ impl TraceBufferPy {
     }
 
     /// Stop the worker and drop whatever the buffer still queues, without exporting it.
-    ///
-    /// The worker drains and exports its queue when it stops, and `TraceExporter::shutdown` sends
-    /// the client-side stats a final time, so neither may run when the queued data must never reach
-    /// the intake. The export hook drops its chunks once `discarding` is set, and the exporter is
-    /// dropped without that call, which leaves its workers registered on the runtime until the
-    /// runtime shuts down.
-    ///
-    /// A batch the worker already took, and an export in flight, still complete: stopping the worker
-    /// waits for them.
     fn discard(&self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
         self.discarding.store(true, Ordering::Release);
         let taken = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -496,8 +317,6 @@ impl TraceBufferPy {
     }
 
     /// Replace the custom resource attributes of subsequent OTLP trace exports.
-    ///
-    /// Does nothing after `shutdown` or `discard`: the exporter no longer exists then.
     fn set_otlp_resource_attributes(&self, attributes: BTreeMap<String, String>) {
         let exporter = self.exporter.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(exporter) = exporter.as_ref() {
@@ -507,10 +326,6 @@ impl TraceBufferPy {
 
     /// Report the exporter's `trace_api.*` health metrics through an externally-owned telemetry
     /// worker.
-    ///
-    /// The telemetry writer can announce a worker change after `shutdown`. The exporter no longer
-    /// exists then, so this method does nothing.
-    #[pyo3(signature = (worker=None))]
     fn set_telemetry_handle(
         &self,
         worker: Option<PyRef<'_, crate::telemetry::TelemetryWorkerPy>>,
@@ -527,5 +342,293 @@ impl TraceBufferPy {
     fn take_agent_response(&self) -> Option<String> {
         let mut slot = self.agent_response.lock().ok()?;
         slot.take()
+    }
+
+    /// Shut the exporter down, reclaiming the workers it owns.
+    ///
+    /// An export in flight holds a strong reference until it ends, so this waits up to half of
+    /// `timeout` for that reference to go. If the export runs longer, this releases the reference and
+    /// returns. The workers of the exporter then stay registered until the runtime shuts down. See
+    /// [`SpanExport`].
+    fn shutdown_exporter(exporter: Option<Arc<Exporter>>, timeout: Duration) -> PyResult<()> {
+        let Some(mut shared) = exporter else {
+            return Ok(());
+        };
+        let start = Instant::now();
+        let exporter = loop {
+            match Arc::try_unwrap(shared) {
+                Ok(exporter) => break exporter,
+                Err(still_shared) if start.elapsed() < timeout / 2 => {
+                    shared = still_shared;
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "native trace buffer exporter is still in use, so its workers stay \
+                         registered until the runtime shuts down"
+                    );
+                    return Ok(());
+                }
+            }
+        };
+        exporter
+            .shutdown(Some(timeout.saturating_sub(start.elapsed())))
+            .map_err(|err| PyRuntimeError::new_err(format!("{err}")))
+    }
+}
+
+/// Consume `builder` and pair its exporter with the buffer config.
+///
+/// `builder` carries the exporter configuration only. The buffer owns the flush cadence, the byte
+/// bounds and the drop policy, so `TraceBufferConfig` carries those instead. Pass None for any of
+/// them to keep libdatadog's default.
+#[allow(clippy::too_many_arguments)]
+fn build_exporter_and_config(
+    mut builder: PyRefMut<'_, TraceExporterBuilderPy>,
+    shared_runtime: &PyRef<'_, SharedRuntimePy>,
+    max_buffered_bytes: Option<usize>,
+    flush_threshold_bytes: Option<usize>,
+    max_flush_interval_ns: Option<u64>,
+    synchronous_export: bool,
+    synchronous_export_timeout_ns: Option<u64>,
+) -> PyResult<(Arc<ForkSafeRuntime>, Exporter, TraceBufferConfig)> {
+    let runtime = shared_runtime.as_arc()?.clone();
+    let inner = builder
+        .builder
+        .take()
+        .ok_or_else(|| PyValueError::new_err("Builder has already been consumed"))?;
+    let exporter = {
+        let mut inner = inner;
+        inner.set_shared_runtime(runtime.clone());
+        // The exporter's own workers must not restart in a forked child. dd-trace-py rebuilds
+        // this buffer, and the exporter with it, from the post-fork hook, so a restart here would
+        // duplicate workers and run libdatadog's reset path for nothing. See APMSP-3846.
+        inner.set_restart_after_fork(false);
+        inner
+            .build::<NativeCapabilities>()
+            .map_err(|err| PyValueError::new_err(format!("Builder {err}")))?
+    };
+
+    let mut config = TraceBufferConfig::new();
+    if let Some(max) = max_buffered_bytes {
+        config = config.max_buffered_bytes(max);
+    }
+    if let Some(threshold) = flush_threshold_bytes {
+        config = config.flush_threshold_bytes(threshold);
+    }
+    if let Some(interval) = max_flush_interval_ns {
+        config = config.max_flush_interval(Duration::from_nanos(interval));
+    }
+    // Synchronous export makes `send_chunk` block until the worker has exported the batch. A
+    // caller that can be frozen or killed right after a span finishes needs it, because nothing
+    // else guarantees delivery: serverless hosts stop the process between requests.
+    if synchronous_export {
+        config = config
+            .synchronous_export(true)
+            .synchronous_export_timeout(synchronous_export_timeout_ns.map(Duration::from_nanos));
+    }
+    Ok((runtime, exporter, config))
+}
+
+/// Collect the finished spans of the Python iterable, leniently.
+///
+/// `spans` is any iterable: `SpanAggregator.on_span_finish` forwards whatever a user's
+/// `TraceProcessor.process_trace` returned. A non-`SpanData` item and a span some other frame
+/// still borrows are skipped and counted, and an iterable that raises part way through stops the
+/// collection with what is already read, so the rest of the trace is not lost with the whole
+/// chunk. A non-iterable is an error.
+fn collect_finished_spans<'py>(
+    spans: &Bound<'py, PyAny>,
+) -> Result<(Vec<PyRef<'py, SpanData>>, usize), String> {
+    let Ok(items) = spans.try_iter() else {
+        return Err("spans is not iterable".to_string());
+    };
+    // `len` fails on a generator, and the trace then grows by reallocation.
+    let mut out: Vec<PyRef<'_, SpanData>> = Vec::with_capacity(spans.len().unwrap_or(0));
+    let mut skipped: usize = 0;
+    for item in items {
+        let Ok(item) = item else {
+            skipped += 1;
+            break;
+        };
+        let Ok(span) = item.cast::<SpanData>() else {
+            skipped += 1;
+            continue;
+        };
+        // A span that some other frame still borrows mutably would make `borrow` panic, and a
+        // panic reaches Python as a PanicException that `except Exception` does not catch.
+        let Ok(span) = span.try_borrow() else {
+            skipped += 1;
+            continue;
+        };
+        out.push(span);
+    }
+    Ok((out, skipped))
+}
+
+/// Extract the trace-level origin, leniently.
+///
+/// `Context.dd_origin` does not validate what it stores, so it can hold any object, and a typed
+/// parameter would make PyO3 raise from the argument layer before the write body runs. Drop a
+/// non-string origin instead.
+fn extract_origin(dd_origin: Option<&Bound<'_, PyAny>>) -> Option<PyBackedString> {
+    dd_origin
+        .filter(|o| !o.is_none())
+        .and_then(|o| o.extract::<PyBackedString>().ok())
+}
+
+/// A bounded queue of trace chunks drained by a libdatadog worker.
+#[pyclass(name = "TraceBuffer", frozen, module = "ddtrace.internal._native")]
+pub struct TraceBufferPy {
+    core: BufferCore<PyChunk>,
+}
+
+#[pymethods]
+impl TraceBufferPy {
+    /// Consume `builder` and start a buffer with its own worker.
+    ///
+    /// The builder cannot be reused, the same as after `build`.
+    #[new]
+    #[pyo3(signature = (
+        builder,
+        shared_runtime,
+        max_buffered_bytes = None,
+        flush_threshold_bytes = None,
+        max_flush_interval_ns = None,
+        synchronous_export = false,
+        synchronous_export_timeout_ns = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        builder: PyRefMut<'_, TraceExporterBuilderPy>,
+        shared_runtime: PyRef<'_, SharedRuntimePy>,
+        max_buffered_bytes: Option<usize>,
+        flush_threshold_bytes: Option<usize>,
+        max_flush_interval_ns: Option<u64>,
+        synchronous_export: bool,
+        synchronous_export_timeout_ns: Option<u64>,
+    ) -> PyResult<Self> {
+        let (runtime, exporter, config) = build_exporter_and_config(
+            builder,
+            &shared_runtime,
+            max_buffered_bytes,
+            flush_threshold_bytes,
+            max_flush_interval_ns,
+            synchronous_export,
+            synchronous_export_timeout_ns,
+        )?;
+        let core = BufferCore::spawn(runtime, exporter, config, |exporter, discarding| {
+            Box::new(SpanExport {
+                exporter,
+                discarding,
+            })
+        })?;
+        Ok(Self { core })
+    }
+
+    /// Project `spans` into wire spans and enqueue them as one trace chunk.
+    ///
+    /// Returns None when the buffer accepted every span, and otherwise a reason. This method never
+    /// raises: `Span.finish()` calls it on an application thread inside a `with tracer.trace(...)`
+    /// block, where an exception would escape into user code.
+    ///
+    /// `dd_origin` is the trace-level origin, injected into every span of the chunk.
+    ///
+    /// `spans` is any iterable. A typed parameter would make PyO3 raise from the argument layer, and
+    /// the caller has no list to promise: `SpanAggregator.on_span_finish` forwards whatever a user's
+    /// `TraceProcessor.process_trace` returned.
+    #[pyo3(signature = (spans, dd_origin = None))]
+    fn write(
+        &self,
+        py: Python<'_>,
+        spans: &Bound<'_, PyAny>,
+        dd_origin: Option<&Bound<'_, PyAny>>,
+    ) -> Option<String> {
+        let dd_origin = extract_origin(dd_origin);
+        let (spans, skipped) = match collect_finished_spans(spans) {
+            Ok(collected) => collected,
+            Err(reason) => return Some(reason),
+        };
+        let chunk: PyChunk = spans
+            .iter()
+            .map(|span| build_wire_span(py, span, dd_origin.as_ref()))
+            .collect();
+        self.core.write_chunk(py, chunk, skipped)
+    }
+
+    /// Ask the worker to export what is buffered. Returns before the export completes.
+    fn force_flush(&self, py: Python<'_>) -> PyResult<()> {
+        self.core.force_flush(py)
+    }
+
+    /// Flush what is buffered and block until the worker exports it, or until `timeout_ns`
+    /// elapses.
+    ///
+    /// `timeout_ns` of 0 only triggers the flush, the same as `force_flush`: libdatadog's own
+    /// zero-timeout wait would report `TimedOut` for a flush that a moment later still succeeds,
+    /// which a caller could mistake for lost data.
+    ///
+    /// This leaves the buffer usable: a later call can flush again.
+    ///
+    /// # Errors
+    /// * `TimedOut` -- the export did not finish in time. The data is still queued, and the
+    ///   worker keeps trying to export it.
+    /// * `AlreadyClosed` -- the buffer no longer accepts chunks, or a concurrent close ended
+    ///   the wait. The shutdown drain can still export the data that was buffered.
+    fn flush(&self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
+        self.core.flush(py, timeout_ns)
+    }
+
+    /// Flush what is buffered, stop the worker, and shut the exporter down, within `timeout_ns`.
+    ///
+    /// The budget splits across three network-bound steps: flushing the current batch, stopping
+    /// the worker (which waits out an export already in flight), and shutting the exporter's own
+    /// workers down. A step that runs over gives up only its own wait, not the caller's whole
+    /// budget, so this returns close to `timeout_ns` even against an agent that never answers.
+    ///
+    /// A second call is a no-op. It returns at once, even while the first call still flushes. A caller
+    /// that races another shutdown, for example atexit against recreate, can therefore see the
+    /// shutdown as done before the final export ends.
+    fn shutdown(&self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
+        self.core.shutdown(py, timeout_ns)
+    }
+
+    /// Stop the worker and drop whatever the buffer still queues, without exporting it.
+    ///
+    /// The worker drains and exports its queue when it stops, and `TraceExporter::shutdown` sends
+    /// the client-side stats a final time, so neither may run when the queued data must never reach
+    /// the intake. The export hook drops its chunks once `discarding` is set, and the exporter is
+    /// dropped without that call, which leaves its workers registered on the runtime until the
+    /// runtime shuts down.
+    ///
+    /// A batch the worker already took, and an export in flight, still complete: stopping the worker
+    /// waits for them.
+    fn discard(&self, py: Python<'_>, timeout_ns: u64) -> PyResult<()> {
+        self.core.discard(py, timeout_ns)
+    }
+
+    /// Replace the custom resource attributes of subsequent OTLP trace exports.
+    ///
+    /// Does nothing after `shutdown` or `discard`: the exporter no longer exists then.
+    fn set_otlp_resource_attributes(&self, attributes: BTreeMap<String, String>) {
+        self.core.set_otlp_resource_attributes(attributes)
+    }
+
+    /// Report the exporter's `trace_api.*` health metrics through an externally-owned telemetry
+    /// worker.
+    ///
+    /// The telemetry writer can announce a worker change after `shutdown`. The exporter no longer
+    /// exists then, so this method does nothing.
+    #[pyo3(signature = (worker=None))]
+    fn set_telemetry_handle(
+        &self,
+        worker: Option<PyRef<'_, crate::telemetry::TelemetryWorkerPy>>,
+    ) -> PyResult<()> {
+        self.core.set_telemetry_handle(worker)
+    }
+
+    /// Take the body of the most recent changed agent response, leaving the slot empty.
+    fn take_agent_response(&self) -> Option<String> {
+        self.core.take_agent_response()
     }
 }
