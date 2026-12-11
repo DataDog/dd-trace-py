@@ -112,9 +112,10 @@ else
             ;;
     esac
     CACHE_DIR_CHECKSUM=$(printf '%s' "$CACHE_DIR" | cksum | cut -d ' ' -f 1)
-    # Above every port docker-compose publishes (the testrunner uses host networking) and below the
-    # ephemeral range.
-    SCCACHE_PORT_BASE=$((12000 + CACHE_DIR_CHECKSUM % 1000 * 16))
+    # Slot ports (20000-25599) avoid every host port that the compose services listen on (the testrunner uses
+    # host networking, and so does every service in Podman mode); the nearest are Kafka's 19092-19093 below and
+    # RabbitMQ's 25672 above. They also stay below the Linux ephemeral range (32768).
+    SCCACHE_PORT_BASE=$((20000 + CACHE_DIR_CHECKSUM % 350 * 16))
     mkdir -p "$CACHE_DIR/sccache-slots"
     DD_SCCACHE_SLOT=""
     SLOT_WAIT_REPORTED=0
