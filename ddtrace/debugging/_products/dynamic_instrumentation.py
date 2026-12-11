@@ -35,8 +35,11 @@ def before_fork() -> None:
 
 
 def restart(join: bool = False) -> None:
-    # Nothing to do
-    pass
+    # Products are restarted in a forked child.
+    if enabled():
+        from ddtrace.debugging._debugger import Debugger
+
+        Debugger.after_fork()
 
 
 def stop(join: bool = False) -> None:

@@ -3,11 +3,17 @@ import threading
 from time import monotonic
 from unittest import mock
 
+from ddtrace.debugging._budget import BudgetSpec
+from ddtrace.debugging._budget import BudgetUnit
 from ddtrace.debugging._expressions import DDExpression
+from ddtrace.debugging._expressions import DDExpressionEvaluationError
 from ddtrace.debugging._expressions import dd_compile
+from ddtrace.debugging._probe.model import ProbeEvalTiming
+from ddtrace.debugging._session import Session
 from ddtrace.debugging._signal.model import Signal
 from ddtrace.debugging._signal.model import SignalState
 from tests.debugging.utils import create_log_function_probe
+from tests.debugging.utils import create_log_line_probe
 from tests.debugging.utils import create_snapshot_line_probe
 
 
@@ -186,3 +192,109 @@ def test_repeated_eval_errors_set_throttle():
     s2._eval_condition({})
     assert s2.state is SignalState.SKIP_COND_ERROR
     assert probe._error_throttled_until > monotonic()
+
+
+# ---------------------------------------------------------------------------
+# Probe event budget
+# ---------------------------------------------------------------------------
+
+
+def test_spent_budget_skips_the_condition():
+    probe = create_log_line_probe(
+        probe_id="test",
+        source_file="test.py",
+        line=1,
+        template="",
+        segments=[],
+        condition=DDExpression(dsl="True", callable=dd_compile(True)),
+        budget_spec=BudgetSpec(1, BudgetUnit.TOTAL),
+        rate=float("inf"),
+    )
+    assert probe.budget is not None
+
+    signal = _make_signal(probe)
+    signal.do_line()
+    assert signal.state is SignalState.DONE
+
+    # Once spent, the budget turns firings away before their condition.
+    signal = _make_signal(probe)
+    with mock.patch.object(probe.condition, "callable", side_effect=AssertionError("condition evaluated")):
+        signal.do_line()
+    assert signal.state is SignalState.SKIP_PROBE_BUDGET
+
+
+def test_condition_errors_are_charged_to_the_budget():
+    def condition(scope):
+        raise DDExpressionEvaluationError("x", ValueError("boom"))
+
+    probe = create_log_line_probe(
+        probe_id="test",
+        source_file="test.py",
+        line=1,
+        template="",
+        segments=[],
+        condition=DDExpression(dsl="x", callable=condition),
+        condition_error_rate=float("inf"),
+        budget_spec=BudgetSpec(1, BudgetUnit.TOTAL),
+        rate=float("inf"),
+    )
+
+    # The error is emitted, as an event of the probe.
+    signal = _make_signal(probe)
+    signal.do_line()
+    assert signal.state is SignalState.COND_ERROR
+
+    # And so it spent the budget.
+    signal = _make_signal(probe)
+    signal.do_line()
+    assert signal.state is SignalState.SKIP_PROBE_BUDGET
+
+
+def test_condition_errors_in_a_session_are_capped_by_the_session_budget():
+    def condition(scope):
+        raise DDExpressionEvaluationError("x", ValueError("boom"))
+
+    probe = create_log_line_probe(
+        probe_id="test",
+        source_file="test.py",
+        line=1,
+        template="",
+        segments=[],
+        condition=DDExpression(dsl="x", callable=condition),
+        condition_error_rate=float("inf"),
+        budget_spec=BudgetSpec(1000, BudgetUnit.TOTAL),
+        rate=float("inf"),
+        tags={"session_id": "session"},
+    )
+    session = Session("session", 1)
+    for _ in range(probe.__session_budget__):
+        session.count_probe(probe.probe_id)
+
+    signal = _make_signal(probe)
+    with mock.patch.object(Session, "lookup", return_value=session):
+        signal._eval_condition({})
+
+    # Over the session budget, the error is not emitted, nor charged to the
+    # probe budget.
+    assert signal.state is SignalState.SKIP_SESSION_BUDGET
+    assert all(probe.budget.try_acquire() for _ in range(1000))
+
+
+def test_exit_probe_records_the_version_it_fires_at():
+    probe = create_log_function_probe(
+        probe_id="test",
+        module="tests.submod.stuff",
+        func_qname="foo",
+        evaluate_at=ProbeEvalTiming.EXIT,
+        template="",
+        segments=[],
+        rate=float("inf"),
+    )
+    signal = _make_signal(probe)
+    assert signal.probe_version == 0
+
+    # Updated in place while the function runs.
+    probe.version = 1
+    signal.do_exit(None, (None, None, None), 0)
+
+    assert signal.probe_version == 1

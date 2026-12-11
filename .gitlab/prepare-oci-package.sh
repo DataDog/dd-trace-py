@@ -21,8 +21,7 @@ if [ -z "$PYTHON_PACKAGE_VERSION" ]; then
   #everything before -
   WITHOUT_BEGINNING=${FIRST_WHEEL#*-}
 
-  #strip after -
-  PYTHON_PACKAGE_VERSION=${WITHOUT_BEGINNING%%-*}
+  PYTHON_PACKAGE_VERSION="${WITHOUT_BEGINNING%%-*}${CI_VERSION_SUFFIX:-}"
 fi
 
 mkdir -p sources/ddtrace_pkgs

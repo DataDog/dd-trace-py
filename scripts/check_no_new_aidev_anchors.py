@@ -31,6 +31,7 @@ TRIPLE_STRING_RE: re.Pattern[str] = re.compile(r'^\s*[rRuUbBfF]{0,2}(?:\'\'\'|""
 EXCLUDED_PATHS: frozenset[str] = frozenset(
     {
         "AGENTS.md",
+        "docs/contributing.rst",
         "scripts/check_no_new_aidev_anchors.py",
         "tests/internal/test_check_no_new_aidev_anchors.py",
     }
@@ -117,7 +118,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     for path, content in violations:
         print(f"  - {path}: {content}", file=sys.stderr)
     print(
-        "\nUse a plain inline comment instead (see AGENTS.md — Docstrings and Comments).",
+        "\nUse a plain inline comment instead (see 'Docstrings and Comments' in docs/contributing.rst).",
         file=sys.stderr,
     )
     return 1
