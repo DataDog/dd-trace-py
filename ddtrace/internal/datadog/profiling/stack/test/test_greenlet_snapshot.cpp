@@ -179,7 +179,9 @@ TEST(GreenletSnapshot, UncappedSnapshotKeepsEveryLeafAndStopsChainsAtUnwindableP
 
 TEST(GreenletSnapshot, ParentChainStopsAtSampleFrameLimit)
 {
-    // Rendering cuts the stack at the sample's frame limit, not at the per-stack unwind limit.
+    // Rendering cuts the stack at the sample's frame limit, not at the per-stack unwind limit. Each parent adds at
+    // least one frame, so one parent past the limit makes the stack exceed it, and be marked truncated, even when the
+    // leaf adds no frames.
     constexpr size_t max_nframes = 4;
     const ScopedSampleFrameLimit frame_limit(max_nframes);
     EchionSampler echion;
@@ -190,11 +192,11 @@ TEST(GreenletSnapshot, ParentChainStopsAtSampleFrameLimit)
 
     ASSERT_EQ(snapshots.selected.size(), 1);
     const auto& chain = snapshots.selected[0].parent_chain;
-    ASSERT_EQ(chain.size(), max_nframes);
-    for (size_t i = 0; i < max_nframes; i++) {
+    ASSERT_EQ(chain.size(), max_nframes + 1);
+    for (size_t i = 0; i < chain.size(); i++) {
         EXPECT_EQ(name_of(chain[i].first), literal_name(i + 1));
     }
-    EXPECT_EQ(snapshots.copied_names, max_nframes + 1);
+    EXPECT_EQ(snapshots.copied_names, max_nframes + 2);
 }
 
 TEST(GreenletSnapshot, ParentChainStopsAt512)

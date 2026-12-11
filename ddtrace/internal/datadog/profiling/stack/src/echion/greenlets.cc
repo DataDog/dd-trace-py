@@ -126,9 +126,11 @@ snapshot_greenlets(EchionSampler& echion, unsigned long native_id)
     }
 
     // Each parent adds at least one frame to the stack, and rendering cuts it at the sample's frame limit keeping the
-    // leaf side, so deeper parents would not be shown. For chains cut here, "<N frames omitted>" is a lower bound.
+    // leaf side, so deeper parents would not be shown. The walk goes one parent past the limit because the leaf may
+    // add no frames (if its frame cannot be read): a chain cut here then still exceeds the limit, so the renderer
+    // marks the stack truncated. For such chains, "<N frames omitted>" is a lower bound.
     const size_t max_parent_depth =
-      std::min<size_t>(Datadog::ProfilerState::get().max_nframes, MAX_GREENLET_PARENT_DEPTH);
+      std::min<size_t>(Datadog::ProfilerState::get().max_nframes, MAX_GREENLET_PARENT_DEPTH - 1) + 1;
     // Reuse visited set for cycle detection across all leaf greenlets to minimize allocations
     std::unordered_set<GreenletInfo::ID> visited;
 
