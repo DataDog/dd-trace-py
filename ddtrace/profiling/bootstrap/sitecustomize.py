@@ -47,12 +47,9 @@ def start_profiler() -> None:
             LOG.debug("[profiling] No collector is enabled, not starting the profiler")
             return
 
-        # Export the profiler so we can introspect it if needed. Only override GC when
-        # remote all-off suppressed the env opt-in; otherwise Profiler reads profiling_config.
-        if remoteconfig._GC_BOOTSTRAP_SUPPRESSED:
-            new_profiler = profiler.Profiler(_gc_collector_enabled=False)
-        else:
-            new_profiler = profiler.Profiler()
+        # Pass the effective GC flag so remote suppress cannot leave the instance
+        # advertising gctime while the collector is off.
+        new_profiler = profiler.Profiler(_gc_collector_enabled=gc_enabled)
         lifecycle.set_profiler(new_profiler)
         new_profiler.start()
 

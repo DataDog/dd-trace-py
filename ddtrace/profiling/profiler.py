@@ -288,8 +288,13 @@ class _ProfilerInstance(service.Service):
         if self._lambda_function_name is not None:
             self.tags.update({"functionname": self._lambda_function_name})
 
-        # Build the list of enabled Profiling features and send along as a tag
-        profiler_config = config_str(profiling_config)
+        # Build the list of enabled Profiling features and send along as a tag.
+        # Reflect this instance's GC choice: remote all-off can suppress bootstrap GC
+        # without clearing the env opt-in that config_str reads.
+        profiler_config: str = config_str(profiling_config)
+        if not self._gc_collector_enabled:
+            features: list[str] = [f for f in profiler_config.split("_") if f != "gctime"]
+            profiler_config = "_".join(features)
         self.tags.update({"profiler_config": profiler_config})
 
         if self.endpoint_collection_enabled:

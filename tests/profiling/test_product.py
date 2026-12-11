@@ -663,9 +663,14 @@ def created_profilers(monkeypatch: pytest.MonkeyPatch) -> t.Iterator[list[dict[s
     for path in [*(path for path, _ in remoteconfig._SETTINGS.values()), *remoteconfig._COLLECTOR_ARGUMENTS.values()]:
         owner, name = remoteconfig._setting_owner(path)
         monkeypatch.setattr(owner, name, getattr(owner, name))
-    yield created
-    if hasattr(bootstrap, "profiler"):
-        del bootstrap.profiler
+    try:
+        yield created
+    finally:
+        # _restart_profiler may set the module flag after monkeypatch; force-clear so a
+        # later GC-only bootstrap test cannot see a leaked suppress under random order.
+        remoteconfig._GC_BOOTSTRAP_SUPPRESSED = False
+        if hasattr(bootstrap, "profiler"):
+            del bootstrap.profiler
 
 
 def test_stop_profiler_stops_and_removes_profiler(created_profilers: list[dict[str, bool]]) -> None:
@@ -810,7 +815,7 @@ def test_start_profiler_waits_for_lifecycle_lock(created_profilers: list[dict[st
         assert created_profilers == []
 
     thread.join()
-    assert created_profilers == [{}]
+    assert created_profilers == [{"_gc_collector_enabled": remoteconfig.gc_bootstrap_enabled()}]
     assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
 
 
@@ -826,10 +831,10 @@ def test_start_profiler_after_remote_config_disabled_all_collectors(
 
     monkeypatch.setattr(profiling_config.pytorch, "enabled", False)
     monkeypatch.setattr(profiling_config.native_heap, "enabled", False)
-    # GC Time is env-only; remote all-off must still clear it so bootstrap cannot
-    # start a GC-only profiler after the remote disablement.
+    # GC Time is env-only; remote all-off suppresses bootstrap without clearing the opt-in.
     monkeypatch.setattr(profiling_config.gc_time, "enabled", True)
     monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
+    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
     # The remote config payload arrives before post_preload imports ddtrace.profiling.auto.
     with lifecycle.lock:
         remoteconfig._restart_profiler(
@@ -876,10 +881,13 @@ def test_start_profiler_with_only_native_heap_or_gc_enabled(
         monkeypatch.setattr(setting, "enabled", False)
     # Native heap profiling has no collector, but the Profiler arms it when it starts.
     monkeypatch.setattr(getattr(profiling_config, only_enabled), "enabled", True)
+    monkeypatch.setattr(remoteconfig, "_GC_BOOTSTRAP_SUPPRESSED", False)
+    if only_enabled == "gc_time":
+        monkeypatch.setattr(remoteconfig, "_GC_TIME_FROM_ENV", True)
 
     sitecustomize.start_profiler()
 
-    assert created_profilers == [{}]
+    assert created_profilers == [{"_gc_collector_enabled": only_enabled == "gc_time"}]
     assert bootstrap.profiler._profiler.status == ServiceStatus.RUNNING
 
 
