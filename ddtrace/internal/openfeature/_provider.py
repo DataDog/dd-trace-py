@@ -17,7 +17,6 @@ import weakref
 if typing.TYPE_CHECKING:
     from ddtrace.internal.openfeature._agentless_source import AgentlessConfigurationSource
 
-from openfeature import api
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.event import ProviderEventDetails
 from openfeature.exception import ErrorCode
@@ -1464,16 +1463,50 @@ def _apply_agentless_configuration(configuration: "dict[str, typing.Any]") -> No
         raise ValueError("Feature Flagging configuration was rejected by the evaluator")
 
 
-def set_domain_provider(provider: DataDogProvider, domain: str) -> None:
-    """Register provider for domain so its first evaluation can use configuration that is already local.
+_DOMAIN_PROVIDER_LOCK = forksafe.RLock()
+_domain_providers: "weakref.WeakValueDictionary[str, DataDogProvider]" = weakref.WeakValueDictionary()
+
+
+def set_domain_provider(domain: str, initialization_timeout: float = 0) -> None:
+    """Register a DataDogProvider for domain, reusing the one this function already registered there.
+
+    Replacing a registered provider shuts it down, and DataDogProvider.shutdown() stops the exposure
+    writer that every DataDogProvider in the process shares. Reusing the registered provider avoids
+    that. Only a provider this function registered is reused: an unregistered domain resolves to the
+    application's default provider, which must not be taken over.
 
     openfeature-sdk 0.10+ runs initialize() on a background thread in set_provider(), so an evaluation
     made right after registration sees PROVIDER_NOT_READY even when configuration has been delivered.
     When configuration is already local, finish initialization before returning. This does not wait
-    for configuration delivery: initialize() is bounded by the provider's own initialization timeout.
-    Older SDK versions without set_provider_and_wait() initialize inline in set_provider().
+    for configuration delivery: initialize() is bounded by initialization_timeout. Older SDK versions
+    without set_provider_and_wait() initialize inline in set_provider().
     """
-    register = api.set_provider
-    if _get_ffe_snapshot() is not None:
-        register = getattr(api, "set_provider_and_wait", register)
-    register(provider, domain)
+    from openfeature import api
+
+    with _DOMAIN_PROVIDER_LOCK:
+        client = api.get_client(domain)
+        registered = _domain_providers.get(domain)
+        set_provider_and_wait = getattr(api, "set_provider_and_wait", None)
+        has_config = _get_ffe_snapshot() is not None
+
+        if registered is not None and client.provider is registered:
+            # If the provider is still initializing on a background thread (SDK 0.10+) and
+            # configuration is now local, finish initialization synchronously without replacing it.
+            if not has_config or set_provider_and_wait is None or client.get_provider_status() == ProviderStatus.READY:
+                return
+            provider = registered
+            register = set_provider_and_wait
+        else:
+            provider = DataDogProvider(initialization_timeout=initialization_timeout)
+            # Record before registering: set_provider_and_wait() raises if initialization fails, but the
+            # provider is already bound to the domain by then and must be reused rather than replaced.
+            _domain_providers[domain] = provider
+            register = set_provider_and_wait if has_config and set_provider_and_wait is not None else api.set_provider
+
+        try:
+            register(provider, domain)
+        except ProviderNotReadyError:
+            # set_provider_and_wait() raises when initialization times out, but the provider is
+            # already bound to the domain and will recover once configuration arrives.
+            if client.provider is not provider:
+                raise
