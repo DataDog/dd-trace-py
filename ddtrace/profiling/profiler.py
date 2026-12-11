@@ -308,7 +308,17 @@ class _ProfilerInstance(service.Service):
             process_tags=self.process_tags,
         )
         if self._gc_collector_enabled:
-            ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
+            # Profile columns are fixed on the first ddup.start(). A later profiler
+            # that turns GC on after a non-GC start cannot add gc-time columns; skip
+            # the collector so the tracker does not drain pauses that never export.
+            gc_sample_types_ready: bool = ddup.config_sample_type(ddup.SAMPLE_TYPE_GC)
+            if not gc_sample_types_ready:
+                LOG.warning(
+                    "[profiling] GC Time sample types were rejected after the exporter "
+                    "schema was fixed; disabling the GC collector for this profiler"
+                )
+                self._gc_collector_enabled = False
+                self._collectors = [col for col in self._collectors if not isinstance(col, gc_collector.GCCollector)]
         ddup.start()
 
         # Surface the effective profiler configuration on each uploaded profile

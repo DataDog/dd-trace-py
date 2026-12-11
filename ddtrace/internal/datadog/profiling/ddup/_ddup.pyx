@@ -81,7 +81,7 @@ cdef extern from "sample_manager.hpp" namespace "Datadog":
         void set_sample_pool_capacity(size_t capacity)
 
         @staticmethod
-        void add_type(unsigned int type)
+        bint add_type(unsigned int type)
 
         @staticmethod
         Sample* start_sample()
@@ -450,8 +450,9 @@ def config(
 SAMPLE_TYPE_GC: int = 1 << 10
 
 
-def config_sample_type(sample_type: int) -> None:
-    SampleManager.add_type(sample_type)
+def config_sample_type(sample_type: int) -> bool:
+    # False when the exporter schema is already fixed without this type.
+    return bool(SampleManager.add_type(sample_type))
 
 
 def start() -> None:
