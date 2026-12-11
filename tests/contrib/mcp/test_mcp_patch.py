@@ -61,13 +61,16 @@ import sys
 from ddtrace._monkey import patch
 
 patch(raise_errors=False, mcp=True)
+triggered = False
 
 
 class ImportMCPWhileExperimentInitializes:
     def find_spec(self, fullname, path=None, target=None):
-        if fullname != "pydantic_evals":
+        global triggered
+        if fullname != "ddtrace.llmobs._event_types":
             return None
 
+        triggered = True
         sys.meta_path.remove(self)
         import mcp
 
@@ -76,13 +79,8 @@ class ImportMCPWhileExperimentInitializes:
 
 
 sys.meta_path.insert(0, ImportMCPWhileExperimentInitializes())
-try:
-    import ddtrace.llmobs._experiment
-except ModuleNotFoundError as error:
-    # The MCP suite does not require pydantic-evals. Its import is only used to
-    # pause experiment initialization at the point that exposes this cycle.
-    if error.name != "pydantic_evals":
-        raise
+import ddtrace.llmobs._experiment
+assert triggered is True
 """
 
     _, stderr, status, _ = run_python_code_in_subprocess(code)

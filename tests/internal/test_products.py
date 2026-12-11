@@ -434,6 +434,57 @@ def test_product_manager_activated_failure_does_not_fail_product():
     telemetry_writer.product_activated.assert_called_once_with("dependent", True)
 
 
+def _make_panic_exception():
+    PanicException = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+    return PanicException("rust panic")
+
+
+def test_load_products_isolates_rust_panic():
+    """A Rust panic during product plugin import must isolate that plugin rather than aborting startup."""
+    good = BaseProduct()
+    good_ep = _make_entry_point("tracer", "ddtrace", "ddtrace._trace.product", good)
+    panicking_ep = _make_entry_point("broken", "ddtrace", "ddtrace.llmobs._product", None)
+    panicking_ep.load.side_effect = _make_panic_exception()
+
+    manager = ProductManager()
+    manager.__products__ = {}
+    with patch("ddtrace.internal.products.get_product_entry_points", return_value=_pairs(panicking_ep, good_ep)):
+        manager._load_products()
+
+    assert "broken" in manager._failed
+    assert "broken" not in manager.__products__
+    assert "tracer" in manager.__products__
+
+
+def test_start_products_isolates_rust_panic_and_propagates_keyboard_interrupt():
+    """ProductManager isolates pyo3_runtime.PanicException in start(), while KeyboardInterrupt still propagates."""
+
+    class PanickingProduct(BaseProduct):
+        def start(self) -> None:
+            raise _make_panic_exception()
+
+    class DependentProduct(BaseProduct):
+        requires = ["panicking"]
+
+    panicking = PanickingProduct()
+    dependent = DependentProduct()
+    independent = BaseProduct()
+    manager = ProductManagerTest({"panicking": panicking, "dependent": dependent, "independent": independent})
+    manager.start_products()
+
+    assert not panicking.started
+    assert not dependent.started
+    assert independent.started
+
+    class InterruptingProduct(BaseProduct):
+        def start(self) -> None:
+            raise KeyboardInterrupt()
+
+    interrupt_manager = ProductManagerTest({"interrupt": InterruptingProduct()})
+    with pytest.raises(KeyboardInterrupt):
+        interrupt_manager.start_products()
+
+
 def _remotely_startable_products():
     """The products that remote configuration can start, via their apm_tracing_rc handler."""
     names = set()
