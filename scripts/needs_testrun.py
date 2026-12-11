@@ -333,29 +333,39 @@ def _branch_merge_base(branch_base: str, *, base_sha: t.Optional[str] = None) ->
     remote_base = f"refs/remotes/origin/{branch_base}"
     target = base_sha if base_sha and re.fullmatch(r"[0-9a-f]{40}", base_sha) else remote_base
     merge_base = ["git", "merge-base", "HEAD"]
+    is_shallow = ["git", "rev-parse", "--is-shallow-repository"]
+
+    def checked_merge_base(target_ref: str) -> str:
+        base = check_output([*merge_base, target_ref], text=True, stderr=DEVNULL).strip()
+        if check_output(is_shallow, text=True).strip() == "true":
+            # A shallow boundary outside this base can hide a newer common ancestor.
+            roots = check_output(["git", "rev-list", "--max-parents=0", "HEAD", target_ref, f"^{base}"])
+            if roots.strip():
+                raise ValueError("Shallow history may hide a newer merge base")
+        return base
+
     if target != remote_base:
         try:
-            return check_output([*merge_base, target], text=True, stderr=DEVNULL).strip()
-        except CalledProcessError:
+            return checked_merge_base(target)
+        except (CalledProcessError, ValueError):
             pass
 
     # Refresh the target ref before using it as a base. The checkout may also be shallow.
     options = ["--no-tags"]
     refs = [f"+refs/heads/{branch_base}:{remote_base}"]
-    is_shallow = ["git", "rev-parse", "--is-shallow-repository"]
     if check_output(is_shallow, text=True).strip() == "true":
         options.append("--deepen=50")
         refs.append(check_output(["git", "rev-parse", "HEAD"], text=True).strip())
     target = _fetch_merge_base_target(["git", "fetch", *options, "origin", *refs], target, remote_base)
     try:
-        return check_output([*merge_base, target], text=True, stderr=DEVNULL).strip()
-    except CalledProcessError:
+        return checked_merge_base(target)
+    except (CalledProcessError, ValueError):
         if check_output(is_shallow, text=True).strip() != "true":
             raise
         target = _fetch_merge_base_target(
             ["git", "fetch", "--no-tags", "--unshallow", "origin", *refs], target, remote_base
         )
-        return check_output([*merge_base, target], text=True).strip()
+        return checked_merge_base(target)
 
 
 def get_file_at_commit(path: str, base: str) -> t.Optional[str]:

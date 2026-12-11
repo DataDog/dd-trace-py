@@ -1,4 +1,5 @@
 include:
+  - local: ".gitlab/benchmarks/microbenchmarks-image.yml"
   - local: ".gitlab/retry-policies.yml"
 
 workflow:
@@ -9,7 +10,7 @@ workflow:
   stage: test
   extends: .retry_on_infrastructure_failure
   # Use the same image as the performance jobs to support their dependency wheels.
-  image: registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-152974475
+  image: $MICROBENCHMARKS_CI_IMAGE
   tags: [ "arch:amd64" ]
   needs: []
   interruptible: true
