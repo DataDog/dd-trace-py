@@ -712,6 +712,8 @@ def install_langchain_mcp(client: AIGuardClient) -> None:
     Registered before the app imports anything, so the module is complete when the hook runs, even when the app
     imports langchain_mcp_adapters.tools before LangChain.
     """
+    if not aiguard_config._ai_guard_mcp_enabled:
+        return
     ModuleWatchdog.register_module_hook(_MCP_ADAPTER_MODULE, partial(_wrap_mcp_adapter, client))
 
 

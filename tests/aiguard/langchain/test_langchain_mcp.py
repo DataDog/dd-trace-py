@@ -7,6 +7,7 @@ import os
 import sys
 from typing import Any
 from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 import pytest
@@ -331,6 +332,62 @@ async def test_mcp_disabled_leaves_tools_untouched(mock_execute_request, langcha
 
     assert mock_execute_request.call_count == 0
     assert session.calls == [("search", {"query": "aiguard"})]
+
+
+@pytest.mark.parametrize(
+    "mcp,anthropic,langchain_enabled,captured",
+    [
+        (True, True, True, True),
+        (True, False, True, True),
+        (True, True, False, True),
+        (True, False, False, False),
+        (False, True, True, False),
+    ],
+)
+def test_listener_captures_mcp_transports_only_for_session_integrations(mcp, anthropic, langchain_enabled, captured):
+    from ddtrace.aiguard import _listener
+
+    listeners = ["_langchain_listen", "_litellm_listen", "_openai_listen", "_openai_agents_listen", "_anthropic_listen"]
+    config = dict(
+        _ai_guard_mcp_enabled=mcp,
+        _ai_guard_anthropic_enabled=anthropic,
+        _ai_guard_langchain_enabled=langchain_enabled,
+    )
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(override_ai_guard_config(config))
+        stack.enter_context(patch.object(_listener, "new_ai_guard_client"))
+        stack.enter_context(patch.object(_listener.core, "on"))
+        for listener in listeners:
+            stack.enter_context(patch.object(_listener, listener))
+        capture = stack.enter_context(patch.object(_listener, "capture_mcp_transports"))
+        _listener.ai_guard_listen()
+
+    assert capture.call_count == (1 if captured else 0)
+
+
+@pytest.mark.parametrize("mcp", [True, False])
+def test_install_langchain_mcp_registers_the_hook_only_with_mcp(mcp):
+    from ddtrace.aiguard.integrations import _langchain
+
+    with override_ai_guard_config(dict(_ai_guard_mcp_enabled=mcp)):
+        with patch.object(_langchain.ModuleWatchdog, "register_module_hook") as register:
+            _langchain.install_langchain_mcp(object())
+
+    assert register.call_count == (1 if mcp else 0)
+
+
+@pytest.mark.parametrize("session_type", [MagicMock, AsyncMock])
+def test_mock_session_has_no_recorded_server(session_type):
+    """A mock synthesizes the stream attribute: the tool keeps the server name alone."""
+    from ddtrace.aiguard._constants import AI_GUARD
+    from ddtrace.aiguard.integrations._langchain import _session_server
+    from ddtrace.aiguard.integrations._mcp import client_mcp_server
+    from ddtrace.aiguard.integrations._mcp import client_session_server
+
+    session = session_type()
+
+    assert client_session_server(session) is None
+    assert _session_server(session, "docs") == client_mcp_server(AI_GUARD.MCP_TRANSPORT_UNKNOWN, name="docs")
 
 
 @pytest.mark.asyncio

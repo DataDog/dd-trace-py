@@ -471,4 +471,6 @@ def client_session_server(session: Any) -> Optional[MCPServer]:
         stream = getattr(getattr(session, "_dispatcher", None), "_read_stream", None)
     if stream is None:
         return None
-    return getattr(_tagged_stream(stream), _SERVER_ATTR, None)
+    server = getattr(_tagged_stream(stream), _SERVER_ATTR, None)
+    # A mock or proxy synthesizes any attribute: only a recorded entry counts.
+    return server if isinstance(server, dict) else None
