@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    celery: Fixes an issue where custom headers passed to ``apply_async(headers=...)`` were missing
+    from ``task.request.headers`` and were dropped when the task was retried, when distributed
+    tracing is enabled with ``celery>=5.3``.
