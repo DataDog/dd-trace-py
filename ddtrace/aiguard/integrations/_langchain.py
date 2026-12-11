@@ -801,10 +801,14 @@ def install_langchain_fastmcp(client: AIGuardClient) -> None:
 
     Nothing is imported here: importing langchain.mcp loads fastmcp and prints a beta warning.
     """
-    ModuleWatchdog.register_module_hook(_LANGCHAIN_MCP_TOOLS_MODULE, partial(_wrap_fastmcp_converter, client))
+    if not aiguard_config._ai_guard_mcp_enabled:
+        return
+    # One wrapper object, so is_wrapped_with finds it if the hook runs again.
+    wrapper = partial(_langchain_fastmcp_convert_tool, client)
+    ModuleWatchdog.register_module_hook(_LANGCHAIN_MCP_TOOLS_MODULE, partial(_wrap_fastmcp_converter, wrapper))
 
 
-def _wrap_fastmcp_converter(client: AIGuardClient, module: ModuleType) -> None:
+def _wrap_fastmcp_converter(wrapper: Callable[..., Any], module: ModuleType) -> None:
     """Wrap as_langchain_tool in place, which also covers the names langchain.mcp and its adapter import."""
     try:
         function = getattr(module, "as_langchain_tool", None)
@@ -812,8 +816,8 @@ def _wrap_fastmcp_converter(client: AIGuardClient, module: ModuleType) -> None:
         if not (inspect.iscoroutinefunction(function) and isinstance(function, FunctionType)):
             logger.debug("AI Guard langchain: no coroutine function %s.as_langchain_tool", _LANGCHAIN_MCP_TOOLS_MODULE)
             return
-        if not wrapping.is_wrapped(function):
-            wrapping.wrap(function, partial(_langchain_fastmcp_convert_tool, client))
+        if not wrapping.is_wrapped_with(function, wrapper):
+            wrapping.wrap(function, wrapper)
     except Exception:
         logger.debug(
             "AI Guard langchain: failed to wrap %s.as_langchain_tool", _LANGCHAIN_MCP_TOOLS_MODULE, exc_info=True

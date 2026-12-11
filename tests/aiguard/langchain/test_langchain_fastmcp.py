@@ -933,3 +933,48 @@ async def test_tool_fields_and_results_are_unchanged(mock_execute_request, langc
 
     assert runs == [("alpha", "aiguard"), ("alpha", "aiguard")]
     assert len(mcp_requests(mock_execute_request)) == 2
+
+
+@pytest.mark.asyncio
+async def test_converter_wrap_ignores_other_wrappers_and_runs_once():
+    """Another ddtrace wrapper does not stop AI Guard's wrap, and a second hook run adds no second layer."""
+    import types
+
+    from ddtrace.aiguard.integrations import _langchain
+    from ddtrace.internal import wrapping
+
+    async def as_langchain_tool(tool, client):
+        return tool
+
+    async def other(f, args, kwargs):
+        return await f(*args, **kwargs)
+
+    calls = []
+
+    async def guard(f, args, kwargs):
+        calls.append(args)
+        return await f(*args, **kwargs)
+
+    module = types.ModuleType("fake_langchain_mcp_tools")
+    module.as_langchain_tool = as_langchain_tool
+    wrapping.wrap(as_langchain_tool, other)
+
+    _langchain._wrap_fastmcp_converter(guard, module)
+    _langchain._wrap_fastmcp_converter(guard, module)
+
+    assert wrapping.is_wrapped_with(as_langchain_tool, guard)
+    assert await as_langchain_tool("t", "c") == "t"
+    assert calls == [("t", "c")]
+
+
+def test_mcp_disabled_registers_no_converter_hook():
+    """With DD_AI_GUARD_MCP_ENABLED false at start, langchain.mcp.tools gets no import hook and no wrapper."""
+    from ddtrace.aiguard.integrations import _langchain
+    from ddtrace.internal.module import ModuleWatchdog
+
+    hooks = ModuleWatchdog._instance._hook_map.get("langchain.mcp.tools", ())
+    before = len(hooks)
+    with override_ai_guard_config(dict(_ai_guard_mcp_enabled=False)):
+        _langchain.install_langchain_fastmcp(object())
+
+    assert len(ModuleWatchdog._instance._hook_map.get("langchain.mcp.tools", ())) == before
