@@ -14,11 +14,14 @@ from urllib.parse import urlparse
 
 from ddtrace import config
 from ddtrace.internal import agent
+from ddtrace.internal import forksafe
+from ddtrace.internal._unpatched import _threading as ddtrace_threading
 from ddtrace.internal.evp_proxy.constants import EVP_NEEDS_APP_KEY_HEADER_NAME
 from ddtrace.internal.evp_proxy.constants import EVP_NEEDS_APP_KEY_HEADER_VALUE
 from ddtrace.internal.evp_proxy.constants import EVP_PROXY_AGENT_BASE_PATH
 from ddtrace.internal.evp_proxy.constants import EVP_SUBDOMAIN_HEADER_NAME
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native._threads import periodic_threads
 from ddtrace.internal.periodic import PeriodicService
 from ddtrace.internal.settings import env
 from ddtrace.internal.settings._agent import config as agent_config
@@ -68,6 +71,9 @@ logger = get_logger(__name__)
 _SHOULD_USE_AGENTLESS: Optional[bool] = None
 
 _WriterT = TypeVar("_WriterT", bound="BaseLLMObsWriter")
+
+# Events taken from a buffer, and the org they go to (None: the default one).
+_Batch = tuple[Optional[RoutingTarget], list[Union[LLMObsSpanEvent, LLMObsEvaluationMetricEvent]]]
 
 
 def should_use_agentless(user_defined_agentless_enabled: Optional[bool] = None) -> bool:
@@ -134,6 +140,10 @@ class BaseLLMObsWriter(PeriodicService):
     ) -> None:
         super().__init__(interval=interval)
         self._lock = RLock()
+        # Held by periodic() from taking the buffered events until they are sent, so that a flush can wait for a
+        # send in progress on another thread. Enqueueing never takes it. Reset in a forked child, where the
+        # thread that held it does not exist.
+        self._run_lock = forksafe.RLock()
         self._buffer: list[Union[LLMObsSpanEvent, LLMObsEvaluationMetricEvent]] = []
         self._buffer_size: int = 0
         # One buffer per routed org, created on demand and reaped once idle.
@@ -242,8 +252,8 @@ class BaseLLMObsWriter(PeriodicService):
                 logger.debug(
                     "manually flushing routed buffer because queueing next event will exceed EVP payload limit"
                 )
-                self.periodic()
-                # periodic() reaps drained buffers, so re-fetch rather than append into a detached one.
+                self._send_buffered()
+                # _send_buffered() reaps drained buffers, so re-fetch rather than append into a detached one.
                 buffer = self._get_tenant_buffer(target)
             buffer.events.append(event)
             buffer.size += event_size
@@ -267,7 +277,7 @@ class BaseLLMObsWriter(PeriodicService):
                 return
             if self._buffer_size + event_size > config._llmobs_payload_size_limit:
                 logger.debug("manually flushing buffer because queueing next event will exceed EVP payload limit")
-                self.periodic()
+                self._send_buffered()
             self._buffer.append(event)
             self._buffer_size += event_size
 
@@ -282,23 +292,52 @@ class BaseLLMObsWriter(PeriodicService):
             return None
 
     def periodic(self) -> None:
-        with self._lock:
-            events = self._buffer
-            self._buffer = []
-            self._buffer_size = 0
-            routed_batches: list[tuple[RoutingTarget, list[Union[LLMObsSpanEvent, LLMObsEvaluationMetricEvent]]]] = []
-            for key, buffer in list(self._tenant_buffers.items()):
-                if not buffer.events:
-                    # Reap idle tenants so a long-lived multi-tenant process does not grow buffers forever.
-                    del self._tenant_buffers[key]
-                    continue
-                routed_batches.append((buffer.target, buffer.events))
-                buffer.clear()
+        # Returns once a batch another thread was sending is sent too, so that LLMObs.flush() and the exit
+        # handler return once everything enqueued before them is sent.
+        waits = ddtrace_threading.get_ident() not in periodic_threads
+        running = False
+        try:
+            while True:
+                with self._lock:
+                    # The run lock is taken only here, under the buffer lock and without waiting, so its holder
+                    # never waits for the buffer lock: a flush on a thread that holds the buffer lock (a signal
+                    # handler that interrupts an enqueue) cannot deadlock with it.
+                    running = self._run_lock.acquire(blocking=False)
+                    if running:
+                        batches = self._take_buffered()
+                        break
+                if not waits:
+                    # A ddtrace thread does not wait (FS-6, FS-7): what this run does not take, the next one sends.
+                    return
+                with self._run_lock:  # until the batch in flight is sent
+                    pass
+            self._send_batches(batches)
+        finally:
+            if running:
+                self._run_lock.release()
 
-        if events:
-            self._flush_batch(events)
-        for target, routed_events in routed_batches:
-            self._flush_batch(routed_events, target)
+    def _send_buffered(self) -> None:
+        # Enqueueing sends from here when the next event would not fit, under the buffer lock and without the run
+        # lock: a periodic() waits for this send to take the buffer.
+        self._send_batches(self._take_buffered())
+
+    def _take_buffered(self) -> list[_Batch]:
+        # Under the buffer lock.
+        batches: list[_Batch] = [(None, self._buffer)] if self._buffer else []
+        self._buffer = []
+        self._buffer_size = 0
+        for key, buffer in list(self._tenant_buffers.items()):
+            if not buffer.events:
+                # Reap idle tenants so a long-lived multi-tenant process does not grow buffers forever.
+                del self._tenant_buffers[key]
+                continue
+            batches.append((buffer.target, buffer.events))
+            buffer.clear()
+        return batches
+
+    def _send_batches(self, batches: list[_Batch]) -> None:
+        for target, events in batches:
+            self._flush_batch(events, target)
 
     def _flush_batch(
         self,

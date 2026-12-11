@@ -2,10 +2,12 @@ from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
 import os
 import threading
+import time
 from unittest import mock
 
 import pytest
 
+from ddtrace.internal import threads as ddtrace_threads
 from ddtrace.internal.utils.http import Response
 from ddtrace.llmobs._constants import AGENTLESS_SPAN_BASE_URL
 from ddtrace.llmobs._constants import SPAN_ENDPOINT
@@ -316,6 +318,123 @@ def test_send_timed_events(mock_send_payload, mock_writer_logs):
         llmobs_span_writer.enqueue(_chat_completion_event())
         assert payload_sent.wait(timeout=5)
         mock_writer_logs.debug.assert_has_calls([mock.call("encoded %d LLMObs %s events to be sent", 1, "span")])
+    finally:
+        llmobs_span_writer.stop()
+
+
+@mock.patch("ddtrace.llmobs._writer.LLMObsSpanWriter._send_payload")
+def test_periodic_waits_for_the_batch_the_writer_thread_is_sending(mock_send_payload):
+    """LLMObs.flush() returns once the batch the writer's thread was sending when it was called is sent too."""
+    sending = threading.Event()
+    release = threading.Event()
+    sent = []
+
+    def send_payload(payload, num_events, *args):
+        if not sending.is_set():
+            sending.set()
+            release.wait(timeout=5)
+        sent.append(num_events)
+        return Response(status=200)
+
+    mock_send_payload.side_effect = send_payload
+    llmobs_span_writer = LLMObsSpanWriter(0.01, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)
+    llmobs_span_writer.start()
+    try:
+        llmobs_span_writer.enqueue(_completion_event())
+        assert sending.wait(timeout=5)
+        llmobs_span_writer.enqueue(_chat_completion_event())
+        # Ends the writer thread's send once this thread's periodic() would have sent the second event and
+        # returned, had it not waited.
+        threading.Timer(0.5, release.set).start()
+        llmobs_span_writer.periodic()
+        assert sent == [1, 1]
+    finally:
+        release.set()
+        llmobs_span_writer.stop()
+
+
+@mock.patch("ddtrace.llmobs._writer.LLMObsSpanWriter._send_payload")
+def test_periodic_on_a_ddtrace_thread_does_not_wait_for_a_send(mock_send_payload):
+    """A ddtrace thread leaves what it cannot take to the next run, rather than wait for another thread's send."""
+    sending = threading.Event()
+    release = threading.Event()
+    sent = []
+
+    def send_payload(payload, num_events, *args):
+        if not sending.is_set():
+            sending.set()
+            release.wait(timeout=10)
+        sent.append(num_events)
+        return Response(status=200)
+
+    mock_send_payload.side_effect = send_payload
+    llmobs_span_writer = LLMObsSpanWriter(1, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)
+    llmobs_span_writer.enqueue(_completion_event())
+    flush = threading.Thread(target=llmobs_span_writer.periodic)
+    flush.start()
+    try:
+        assert sending.wait(timeout=5)
+        llmobs_span_writer.enqueue(_chat_completion_event())
+        returned = threading.Event()
+        run = ddtrace_threads.Thread(target=lambda: llmobs_span_writer.periodic() or returned.set())
+        run.start()
+        assert returned.wait(timeout=5)
+        run.join(timeout=5)
+    finally:
+        release.set()
+        flush.join(timeout=5)
+    assert sent == [1]
+    llmobs_span_writer.periodic()
+    assert sent == [1, 1]
+
+
+@mock.patch("ddtrace.llmobs._writer.LLMObsSpanWriter._send_payload")
+def test_periodic_during_the_send_of_an_enqueue_does_not_deadlock(mock_send_payload):
+    """A flush that interrupts the send an enqueue makes when its event does not fit, as a signal handler can,
+    returns while another thread waits to flush.
+    """
+    sent = []
+
+    def send_payload(payload, num_events, *args):
+        sent.append(num_events)
+        if len(sent) == 1:
+            other_flush.start()
+            time.sleep(0.2)  # lets it wait for this send, which holds the buffer
+            llmobs_span_writer.periodic()
+        return Response(status=200)
+
+    mock_send_payload.side_effect = send_payload
+    with override_global_config(dict(_llmobs_payload_size_limit=100)):
+        llmobs_span_writer = LLMObsSpanWriter(1, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)
+        other_flush = threading.Thread(target=llmobs_span_writer.periodic, daemon=True)
+        llmobs_span_writer.enqueue(_completion_event())
+        # Every event is over the limit, so this enqueue sends the first one before adding its own.
+        enqueue = threading.Thread(target=llmobs_span_writer.enqueue, args=(_chat_completion_event(),), daemon=True)
+        enqueue.start()
+        enqueue.join(timeout=5)
+        assert not enqueue.is_alive()
+    other_flush.join(timeout=5)
+    assert not other_flush.is_alive()
+    assert sent == [1, 1]
+
+
+@mock.patch("ddtrace.llmobs._writer.LLMObsSpanWriter._send_payload")
+def test_periodic_during_a_send_of_the_writer_thread_returns(mock_send_payload):
+    """A flush on the writer's own thread, from inside its send (a log handler, say), does not wait for itself."""
+    flushed = threading.Event()
+
+    def send_payload(payload, num_events, *args):
+        if not flushed.is_set():
+            llmobs_span_writer.periodic()
+            flushed.set()
+        return Response(status=200)
+
+    mock_send_payload.side_effect = send_payload
+    llmobs_span_writer = LLMObsSpanWriter(0.01, 1, is_agentless=True, _site=DD_SITE, _api_key=DD_API_KEY)
+    llmobs_span_writer.start()
+    try:
+        llmobs_span_writer.enqueue(_completion_event())
+        assert flushed.wait(timeout=5)
     finally:
         llmobs_span_writer.stop()
 
