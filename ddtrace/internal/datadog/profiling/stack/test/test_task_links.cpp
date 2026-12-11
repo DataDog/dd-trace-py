@@ -1,3 +1,4 @@
+#include "dd_wrapper/include/profiler_stats.hpp"
 #include "echion/echion_sampler.h"
 
 #include <gtest/gtest.h>
@@ -8,6 +9,21 @@
 #include <cstdint>
 #include <unordered_set>
 #include <vector>
+
+namespace {
+
+// Takes the asyncio task link cap drops counted since the last call. The count is process-wide, so a test calls this
+// before its first link to drop the counts of earlier tests.
+size_t
+take_task_link_cap_drops()
+{
+    using Datadog::ProfilerStats;
+    ProfilerStats stats;
+    stats.collect_pending();
+    return stats.get(ProfilerStats::Counter::asyncio_task_link_cap_drops);
+}
+
+} // namespace
 
 TEST(TaskLinks, LinkSurvivesOneSnapshotWithoutChild)
 {
@@ -141,6 +157,7 @@ TEST(TaskLinks, LinksBeyondCapAreDroppedAndCounted)
     constexpr size_t extra = 10;
     auto fake_child = [](size_t i) { return reinterpret_cast<PyObject*>(uintptr_t{ 0x100000 } + i * sizeof(void*)); };
 
+    take_task_link_cap_drops();
     for (size_t i = 0; i < MAX_TASK_LINKS + extra; i++) {
         echion.link_task(&parent, fake_child(i));
     }
@@ -151,16 +168,17 @@ TEST(TaskLinks, LinksBeyondCapAreDroppedAndCounted)
     echion.weak_link_task(&parent, fake_child(0));
     EXPECT_EQ(echion.task_link_map().at(fake_child(0)).parent, &new_parent);
     EXPECT_EQ(echion.weak_task_link_map().size(), 1u);
-    EXPECT_EQ(echion.task_link_cap_drops(), extra);
+    EXPECT_EQ(take_task_link_cap_drops(), extra);
 
     echion.with_detached_task_links([&](TaskLinkMap&, TaskLinkMap&) {
         echion.link_task(&parent, fake_child(MAX_TASK_LINKS + extra));
-        EXPECT_EQ(echion.task_link_cap_drops(), extra + 1) << "the cap does not count detached links";
+        EXPECT_EQ(take_task_link_cap_drops(), 1u) << "the cap does not count detached links";
 
-        // A fork while the links are detached abandons them with the sampling thread.
+        // A fork while the links are detached abandons them with the sampling thread, so the child has room again.
         echion.reset_task_links_after_fork();
         echion.link_task(&parent, fake_child(MAX_TASK_LINKS + extra));
-        EXPECT_EQ(echion.task_link_cap_drops(), 0u);
+        EXPECT_EQ(echion.task_link_map().count(fake_child(MAX_TASK_LINKS + extra)), 1u);
+        EXPECT_EQ(take_task_link_cap_drops(), 0u);
     });
 }
 

@@ -121,9 +121,11 @@ dd_wrapper_add_test(test_task_traversal test_task_traversal.cpp)
 configure_stack_internal_test(test_task_traversal)
 
 dd_wrapper_add_test(test_weak_task_links test_weak_task_links.cpp)
+target_link_libraries(test_weak_task_links PRIVATE dd_wrapper)
 configure_stack_internal_test(test_weak_task_links)
 
 dd_wrapper_add_test(test_task_links test_task_links.cpp)
+target_link_libraries(test_task_links PRIVATE dd_wrapper)
 configure_stack_internal_test(test_task_links)
 
 dd_wrapper_add_test(test_alt_stack_ownership test_alt_stack_ownership.cpp)

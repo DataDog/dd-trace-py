@@ -25,6 +25,7 @@
 #include <echion/vm.h>
 
 #include "constants.hpp"
+#include "dd_wrapper/include/profiler_stats.hpp"
 #include "stack_renderer.hpp"
 
 // Forward declaration
@@ -71,8 +72,6 @@ class EchionSampler
     // task_link_map_lock_.
     size_t detached_task_link_count_ = 0;
     size_t detached_weak_task_link_count_ = 0;
-    // Links not made because their map was at MAX_TASK_LINKS, since the sampler was created or the process forked.
-    std::atomic<size_t> task_link_cap_drops_{ 0 };
     // Next bucket of each map for erase_done_task_links. Only accessed from the sampling thread.
     size_t task_link_sweep_bucket_ = 0;
     size_t weak_task_link_sweep_bucket_ = 0;
@@ -174,7 +173,6 @@ class EchionSampler
     TaskLinkMap& task_link_map() { return task_link_map_; }
     TaskLinkMap& weak_task_link_map() { return weak_task_link_map_; }
     std::mutex& task_link_map_lock() { return task_link_map_lock_; }
-    size_t task_link_cap_drops() const { return task_link_cap_drops_.load(std::memory_order_relaxed); }
 
   private:
     // Remove the links of children that are missing from two Task snapshots in a row. A child can be
@@ -241,7 +239,7 @@ class EchionSampler
             return;
         }
         if (links.size() + detached_count >= MAX_TASK_LINKS) {
-            task_link_cap_drops_.fetch_add(1, std::memory_order_relaxed);
+            Datadog::ProfilerStats::add_lock_free(Datadog::ProfilerStats::Counter::asyncio_task_link_cap_drops);
             return;
         }
         links.emplace(child, TaskLink{ parent });
@@ -474,7 +472,6 @@ class EchionSampler
         // Maps detached by the sampling thread at fork are abandoned with it.
         detached_task_link_count_ = 0;
         detached_weak_task_link_count_ = 0;
-        task_link_cap_drops_.store(0, std::memory_order_relaxed);
         task_link_sweep_bucket_ = 0;
         weak_task_link_sweep_bucket_ = 0;
     }

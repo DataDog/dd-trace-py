@@ -549,7 +549,6 @@ Sampler::sampling_thread(const uint64_t seq_num)
                 borrow.stats().set(ProfilerStats::Flag::asyncio_initialized, echion->asyncio_initialized());
                 borrow.stats().set_asyncio_loop_tracked(echion->asyncio_loop_tracked());
                 borrow.stats().set_asyncio_task_count(echion->asyncio_task_count());
-                borrow.stats().set_asyncio_task_link_cap_drops(echion->task_link_cap_drops());
 #if PY_VERSION_HEX >= 0x030e0000
                 const size_t asyncio_interpreter_offset = echion->asyncio_interpreter_tasks_head_offset();
                 const size_t asyncio_thread_offset = echion->asyncio_thread_tasks_head_offset();

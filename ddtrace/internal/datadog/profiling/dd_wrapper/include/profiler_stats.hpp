@@ -55,6 +55,9 @@ class ProfilerStats
     // always includes them.
     enum class Counter : std::uint8_t
     {
+        // Asyncio task links not made because their map was full. Lock-free: links are made on the event loop
+        // thread, under the task link lock rather than the profile lock.
+        asyncio_task_link_cap_drops,
         // copy_memory errors. Lock-free: copy_memory runs without the profile lock.
         copy_memory_error_count,
         // Frames left out of a sample because interning the name or function failed. Lock-free: the
@@ -88,6 +91,7 @@ class ProfilerStats
         bool lock_free;
     };
     static constexpr std::array<CounterInfo, static_cast<size_t>(Counter::Length_)> counter_info{ {
+      { Counter::asyncio_task_link_cap_drops, "asyncio_task_link_cap_drops", true },
       { Counter::copy_memory_error_count, "copy_memory_error_count", true },
       { Counter::intern_failed_count, "intern_failed_count", true },
       { Counter::interpreter_walk_cycle_count, "interpreter_walk_cycle_count", true },
