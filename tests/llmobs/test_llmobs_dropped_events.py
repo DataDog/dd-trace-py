@@ -16,6 +16,7 @@ from ddtrace.llmobs import _telemetry as telemetry
 from ddtrace.llmobs._writer import LLMObsEvalMetricWriter
 from ddtrace.llmobs._writer import LLMObsSpanWriter
 from tests.llmobs._utils import _completion_event
+from tests.utils import override_global_config
 
 
 @pytest.fixture(autouse=True)
@@ -85,6 +86,16 @@ def test_the_span_writer_counts_the_events_the_intake_did_not_take(send_payload,
         writer.periodic()
     send.assert_called()
     assert LLMObs.dropped_events() == {"span": {reason: 2}}
+
+
+@pytest.mark.usefixtures("mock_writer_logs")
+def test_the_agentless_span_writer_counts_the_events_it_discards_without_an_api_key():
+    with override_global_config(dict(_dd_api_key="")):
+        writer = LLMObsSpanWriter(0, 1, is_agentless=True, _site="datad0g.com", _api_key="")
+        writer.enqueue(_completion_event())
+        writer.enqueue(_completion_event())
+        writer.periodic()
+    assert LLMObs.dropped_events() == {"span": {"missing_api_key": 2}}
 
 
 def test_drops_from_threads_at_once_are_all_counted_while_they_are_read():
