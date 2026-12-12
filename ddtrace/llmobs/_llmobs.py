@@ -37,6 +37,7 @@ from ddtrace.internal import atexit
 from ddtrace.internal import core
 from ddtrace.internal import forksafe
 from ddtrace.internal.constants import _PROPAGATION_BEHAVIOR_RESTART
+from ddtrace.internal.constants import BAGGAGE_TAG_PREFIX
 from ddtrace.internal.constants import MAX_UINT_64BITS
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import generate_128bit_trace_id
@@ -268,6 +269,12 @@ _F = TypeVar("_F", bound=Callable[..., None])
 # Product start and the Remote Config handler can both call LLMObs.enable() at boot, on different threads.
 # Without this lock both pass the enabled check, and the second instance registers a second set of span hooks.
 _LIFECYCLE_LOCK = forksafe.RLock()
+
+_RUM_BAGGAGE_TAG_KEYS = (
+    BAGGAGE_TAG_PREFIX + "user.id",
+    BAGGAGE_TAG_PREFIX + "account.id",
+    BAGGAGE_TAG_PREFIX + "session.id",
+)
 
 
 def _serialized(func: _F) -> _F:
@@ -2942,6 +2949,10 @@ class LLMObs(Service):
             val = span.context.get_baggage_item(baggage_key)
             if val:
                 initial_tags[tag_key] = str(val)
+        for meta_key in _RUM_BAGGAGE_TAG_KEYS:
+            meta_val = span.context._meta.get(meta_key)
+            if meta_val:
+                initial_tags[meta_key] = str(meta_val)
 
         # child spans created under an `LLMObs._experiment` need to set experiment scope at activation time.
         dd_scope = "experiments" if span.context.get_baggage_item(EXPERIMENT_ID_KEY) else None
