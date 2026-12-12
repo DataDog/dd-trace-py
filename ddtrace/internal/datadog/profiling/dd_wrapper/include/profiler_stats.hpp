@@ -95,10 +95,31 @@ its own.
 class ProcessStats
 {
   public:
-    // Latest sampling interval in microseconds, as set at start or by adaptive sampling. The JSON
-    // includes it only once set.
-    void set_sampling_interval_us(size_t interval_us);
-    std::optional<size_t> get_sampling_interval_us() const;
+    // Latest values: set() overwrites and the JSON includes them only once set. One X(name) per Value.
+#define DD_PROCESS_STATS_VALUES(X)                                                                                     \
+    /* Latest sampling interval in microseconds, as set at start or by adaptive sampling */                            \
+    X(sampling_interval_us)
+#define DD_PROCESS_STATS_ENUMERATOR(name) name,
+    enum class Value : std::uint8_t
+    {
+        DD_PROCESS_STATS_VALUES(DD_PROCESS_STATS_ENUMERATOR) Length_
+    };
+#undef DD_PROCESS_STATS_ENUMERATOR
+    struct ValueInfo
+    {
+        Value id;
+        std::string_view name;
+    };
+#define DD_PROCESS_STATS_VALUE_INFO(name) ValueInfo{ Value::name, #name },
+    static constexpr std::array value_info{ DD_PROCESS_STATS_VALUES(DD_PROCESS_STATS_VALUE_INFO) };
+#undef DD_PROCESS_STATS_VALUE_INFO
+#undef DD_PROCESS_STATS_VALUES
+    static_assert(names_sorted(value_info), "Value entries must be in alphabetical order");
+
+    ProcessStats();
+
+    void set(Value id, size_t value);
+    std::optional<size_t> get(Value id) const;
 
     // Latest values: set() overwrites and the JSON includes them only once set. One X(name) per Flag.
 #define DD_PROCESS_STATS_FLAGS(X)                                                                                      \
@@ -136,8 +157,6 @@ class ProcessStats
     void record_serialize_failure();
     // Returns the profiles dropped since the last call, for the next profile that serializes to report.
     size_t take_serialize_failures();
-    // Returns the profiles dropped since the last take_serialize_failures(), without taking them.
-    size_t get_serialize_failures() const;
 
     // In the child after a fork, drops the parent's serialize failures, which the parent reports.
     void postfork_child();
@@ -146,8 +165,8 @@ class ProcessStats
     std::atomic<size_t> serialize_failed_count{ 0 };
 
     // Unset is not 0: Sampler::set_interval does not clamp, so an interval below 1us stores 0.
-    static constexpr size_t sampling_interval_unset = std::numeric_limits<size_t>::max();
-    std::atomic<size_t> sampling_interval_us{ sampling_interval_unset };
+    static constexpr size_t value_unset = std::numeric_limits<size_t>::max();
+    std::array<std::atomic<size_t>, value_info.size()> values;
 
     static constexpr std::uint8_t unset = 0;
     static constexpr std::uint8_t false_value = 1;
@@ -276,7 +295,8 @@ class ProfilerStats
   private:
     static void add_pending(Counter counter, size_t count);
 
-    std::string build_internal_metadata_json(const ProcessStats& process_stats, size_t serialize_failed_count) const;
+    std::string build_internal_metadata_json(const ProcessStats& process_stats,
+                                             std::optional<size_t> serialize_failed_count) const;
 
     std::array<size_t, counter_info.size()> counters{};
     std::array<std::optional<size_t>, gauge_info.size()> gauges{};
@@ -344,8 +364,9 @@ class ProfilerStats
     // stats with the pending lock-free counts, the process_stats and the serialize failures taken
     // from it. Then resets these stats for the next profile.
     std::string take_internal_metadata_json(ProcessStats& process_stats);
-    // Returns the same JSON without taking or resetting anything, for the telemetry of a profile that
-    // failed to serialize. Call collect_pending() first to include the pending lock-free counts.
+    // Returns the same JSON without serialize_failed_count, and without taking or resetting anything, for
+    // the telemetry of a profile that failed to serialize. Call collect_pending() first to include the
+    // pending lock-free counts.
     std::string get_internal_metadata_json(const ProcessStats& process_stats) const;
 
     void reset_state();

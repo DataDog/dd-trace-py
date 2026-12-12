@@ -141,20 +141,27 @@ Datadog::FrameTruncationStats::record(size_t kept_frames, size_t dropped_frames,
     ++depth_buckets[bucket];
 }
 
-void
-Datadog::ProcessStats::set_sampling_interval_us(size_t interval_us)
+Datadog::ProcessStats::ProcessStats()
 {
-    sampling_interval_us.store(interval_us, std::memory_order_relaxed);
+    for (auto& value : values) {
+        value.store(value_unset, std::memory_order_relaxed);
+    }
+}
+
+void
+Datadog::ProcessStats::set(Value id, size_t value)
+{
+    values[static_cast<size_t>(id)].store(value, std::memory_order_relaxed);
 }
 
 std::optional<size_t>
-Datadog::ProcessStats::get_sampling_interval_us() const
+Datadog::ProcessStats::get(Value id) const
 {
-    const size_t interval_us = sampling_interval_us.load(std::memory_order_relaxed);
-    if (interval_us == sampling_interval_unset) {
+    const size_t value = values[static_cast<size_t>(id)].load(std::memory_order_relaxed);
+    if (value == value_unset) {
         return std::nullopt;
     }
-    return interval_us;
+    return value;
 }
 
 void
@@ -183,12 +190,6 @@ size_t
 Datadog::ProcessStats::take_serialize_failures()
 {
     return serialize_failed_count.exchange(0, std::memory_order_relaxed);
-}
-
-size_t
-Datadog::ProcessStats::get_serialize_failures() const
-{
-    return serialize_failed_count.load(std::memory_order_relaxed);
 }
 
 void
@@ -322,12 +323,13 @@ Datadog::ProfilerStats::take_internal_metadata_json(ProcessStats& process_stats)
 std::string
 Datadog::ProfilerStats::get_internal_metadata_json(const ProcessStats& process_stats) const
 {
-    return build_internal_metadata_json(process_stats, process_stats.get_serialize_failures());
+    // Only the uploaded profile reports serialize failures; telemetry skips the key anyway (_SKIPPED_KEYS).
+    return build_internal_metadata_json(process_stats, std::nullopt);
 }
 
 std::string
 Datadog::ProfilerStats::build_internal_metadata_json(const ProcessStats& process_stats,
-                                                     size_t serialize_failed_count) const
+                                                     std::optional<size_t> serialize_failed_count) const
 {
     std::string internal_metadata_json;
 
@@ -341,7 +343,11 @@ Datadog::ProfilerStats::build_internal_metadata_json(const ProcessStats& process
     for (size_t i = 0; i < gauges.size(); ++i) {
         append_field(internal_metadata_json, gauge_info[i].name, gauges[i]);
     }
-    append_field(internal_metadata_json, "sampling_interval_us", process_stats.get_sampling_interval_us());
+    for (size_t i = 0; i < ProcessStats::value_info.size(); ++i) {
+        append_field(internal_metadata_json,
+                     ProcessStats::value_info[i].name,
+                     process_stats.get(static_cast<ProcessStats::Value>(i)));
+    }
     append_field(internal_metadata_json, "asyncio_task_count", asyncio_task_count);
 
     for (size_t i = 0; i < flags.size(); ++i) {

@@ -264,7 +264,7 @@ Sampler::adapt_sampling_interval()
     }
 
     sample_interval_us.store(new_interval);
-    ProfilerState::get().process_stats.set_sampling_interval_us(new_interval);
+    ProfilerState::get().process_stats.set(ProcessStats::Value::sampling_interval_us, new_interval);
 
     // Update the counters for the next iteration
     process_count = new_process_count;
@@ -618,7 +618,7 @@ Sampler::set_interval(double new_interval_s)
                                                   static_cast<double>(g_max_sampling_period_us));
     const auto new_interval_us = static_cast<microsecond_t>(clamped_interval_us);
     sample_interval_us.store(new_interval_us);
-    ProfilerState::get().process_stats.set_sampling_interval_us(new_interval_us);
+    ProfilerState::get().process_stats.set(ProcessStats::Value::sampling_interval_us, new_interval_us);
 }
 
 bool

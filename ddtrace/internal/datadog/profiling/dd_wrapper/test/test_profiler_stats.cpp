@@ -9,6 +9,7 @@ using Counter = Datadog::ProfilerStats::Counter;
 using Flag = Datadog::ProfilerStats::Flag;
 using Gauge = Datadog::ProfilerStats::Gauge;
 using ProcessFlag = Datadog::ProcessStats::Flag;
+using ProcessValue = Datadog::ProcessStats::Value;
 
 namespace {
 
@@ -102,8 +103,8 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
     stats.set(Gauge::heap_tracker_count, 102);
     stats.set(Gauge::heap_tracker_failed_drops, 104);
     stats.set(Gauge::string_table_count, 101);
-    process_stats.set_sampling_interval_us(1);
-    process_stats.set_sampling_interval_us(100);
+    process_stats.set(ProcessValue::sampling_interval_us, 1);
+    process_stats.set(ProcessValue::sampling_interval_us, 100);
     stats.set_asyncio_task_count(8);
     stats.set(Flag::asyncio_initialized, true);
     stats.set(Flag::asyncio_initialized, false);
@@ -164,7 +165,7 @@ TEST_F(ProfilerStatsTest, ResetStateAndTakeInternalMetadataJsonLeaveFreshStats)
 TEST_F(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
 {
     Datadog::ProcessStats process_stats;
-    process_stats.set_sampling_interval_us(100);
+    process_stats.set(ProcessValue::sampling_interval_us, 100);
     process_stats.set(ProcessFlag::fast_copy_memory_enabled, true);
     Datadog::ProfilerStats stats;
     (void)stats.take_internal_metadata_json(process_stats);
@@ -175,7 +176,7 @@ TEST_F(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
     EXPECT_EQ(fields.at("fast_copy_memory_enabled"), "true");
 
     // 0 is a set interval, not unset.
-    process_stats.set_sampling_interval_us(0);
+    process_stats.set(ProcessValue::sampling_interval_us, 0);
     EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("sampling_interval_us"), "0");
 }
 
@@ -221,7 +222,7 @@ TEST_F(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
 TEST_F(ProfilerStatsTest, SerializeFailuresReportedOnceByNextProfile)
 {
     Datadog::ProcessStats process_stats;
-    process_stats.set_sampling_interval_us(10000);
+    process_stats.set(ProcessValue::sampling_interval_us, 10000);
     process_stats.set(ProcessFlag::fast_copy_memory_capable, true);
     Datadog::ProfilerStats stats;
     process_stats.record_serialize_failure();
@@ -246,9 +247,10 @@ TEST_F(ProfilerStatsTest, GetInternalMetadataJsonTakesNothing)
     process_stats.record_serialize_failure();
     Datadog::ProfilerStats stats;
     stats.add(Counter::sample_count, 3);
-    const std::string json = stats.get_internal_metadata_json(process_stats);
-    const auto fields = parse_fields(json);
+    const auto fields = parse_fields(stats.get_internal_metadata_json(process_stats));
     EXPECT_EQ(fields.at("sample_count"), "3");
-    EXPECT_EQ(fields.at("serialize_failed_count"), "1");
-    EXPECT_EQ(stats.take_internal_metadata_json(process_stats), json);
+    EXPECT_EQ(fields.count("serialize_failed_count"), 0u);
+    const auto taken_fields = parse_fields(stats.take_internal_metadata_json(process_stats));
+    EXPECT_EQ(taken_fields.at("sample_count"), "3");
+    EXPECT_EQ(taken_fields.at("serialize_failed_count"), "1");
 }
