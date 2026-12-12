@@ -39,6 +39,28 @@ wait_for_sampling_thread_exit(std::chrono::seconds timeout)
     return true;
 }
 
+// Waits until the thread info map lock has been held continuously for a while, which means that the sampling thread
+// is blocked in a sample. Candidate collection holds the lock only briefly, while a blocked first sample holds it
+// continuously.
+bool
+wait_for_blocked_sample(std::mutex& thread_info_map_lock, std::chrono::seconds timeout)
+{
+    constexpr auto held_duration = std::chrono::milliseconds(200);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    auto held_since = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - held_since < held_duration) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        if (thread_info_map_lock.try_lock()) {
+            thread_info_map_lock.unlock();
+            held_since = std::chrono::steady_clock::now();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
 class SamplerStopDuringCycle : public ::testing::Test
 {
   protected:
@@ -109,15 +131,9 @@ class SamplerStopDuringCycle : public ::testing::Test
             sampling_event_count = borrow.stats().get(ProfilerStats::Counter::sampling_event_count);
             sampler.resume();
 
-            // The sampling thread takes the thread info map lock only to sample the threads, and keeps it while it
-            // waits for the profile: failing to take it means that the cycle has started.
-            while (echion.thread_info_map_lock().try_lock()) {
-                echion.thread_info_map_lock().unlock();
-                std::this_thread::yield();
-            }
+            ASSERT_TRUE(wait_for_blocked_sample(echion.thread_info_map_lock(), std::chrono::seconds(10)));
 
-            // Times out, since the sampling thread waits for the profile.
-            sampler.stop();
+            EXPECT_FALSE(sampler.stop()) << "stop() did not time out while the sampling thread waits for the profile";
         }
         ASSERT_TRUE(wait_for_sampling_thread_exit(std::chrono::seconds(10)));
 
