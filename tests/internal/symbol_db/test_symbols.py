@@ -1123,7 +1123,7 @@ def test_symbols_slot_is_free_once_its_holder_exits(symdb_slots):
             "fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); "
             "print('locked', flush=True); "
             "sys.stdin.read()",
-            f"{symdb_slots}-parent-slot",
+            remoteconfig._slot_path(symdb_slots, "parent"),
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -1158,6 +1158,78 @@ def test_symbols_slot_is_free_once_its_holder_exits(symdb_slots):
         if holder.poll() is None:
             holder.kill()
             holder.wait()
+
+
+def test_symbols_slot_path_accepts_surrogate_escaped_service(symdb_slots):
+    """A service read from an environment variable that is not valid UTF-8
+    holds surrogate-escaped bytes, and must still map to a slot.
+    """
+    from ddtrace import config
+    from ddtrace.internal.symbol_db import remoteconfig
+
+    with mock.patch.object(config, "service", "svc\udcff"):
+        assert remoteconfig._slot_path(symdb_slots, "parent") != remoteconfig._slot_path(symdb_slots, "child")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the slot holder uses fcntl")
+def test_symbols_sibling_services_get_their_own_uploader_slots(tmp_path):
+    """Processes that share a parent but run different services must not
+    compete for the same slot, e.g. the Python agents and workers that Ray's
+    native raylet spawns. Each service still gets a single uploader.
+    """
+    import select
+
+    child = (
+        "import sys\n"
+        "from unittest import mock\n"
+        "from ddtrace.internal.remoteconfig import ConfigMetadata\n"
+        "from ddtrace.internal.remoteconfig import Payload\n"
+        "from ddtrace.internal.symbol_db import remoteconfig\n"
+        "installed = []\n"
+        "with mock.patch.object(remoteconfig.SymbolDatabaseUploader, 'is_installed', return_value=False), "
+        "mock.patch.object(remoteconfig.SymbolDatabaseUploader, 'install', side_effect=lambda: installed.append(1)), "
+        "mock.patch.object(remoteconfig.SymbolDatabaseUploader, 'uninstall'):\n"
+        "    remoteconfig._rc_callback("
+        "[Payload(ConfigMetadata('test', 'symdb', 'hash', 0, 0), 'test', {'upload_symbols': True})])\n"
+        "print(int(bool(installed)), flush=True)\n"
+        # The slot of a process that has exited is free again, so stay alive
+        # until every process has decided.
+        "sys.stdin.read()\n"
+    )
+
+    def decision(p: subprocess.Popen) -> int:
+        stdout = t.cast(t.IO[bytes], p.stdout)
+        if not select.select([stdout], [], [], 30)[0]:
+            return -1
+        return int(stdout.readline() or b"-1")
+
+    services = ["agent", "worker"]
+    procs: dict[str, list[subprocess.Popen]] = {service: [] for service in services}
+    try:
+        for _ in range(3):
+            for service in services:
+                procs[service].append(
+                    subprocess.Popen(
+                        [sys.executable, "-c", child],
+                        # The slot files are created in the temp directory.
+                        env=dict(os.environ, DD_SERVICE=service, TMPDIR=str(tmp_path)),
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                    )
+                )
+
+        decisions = {service: [decision(p) for p in ps] for service, ps in procs.items()}
+    finally:
+        for ps in procs.values():
+            for p in ps:
+                try:
+                    p.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.communicate()
+
+    # One uploader per service.
+    assert all(sorted(d) == [0, 0, 1] for d in decisions.values()), decisions
 
 
 @pytest.mark.subprocess(
