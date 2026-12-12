@@ -6,7 +6,6 @@ from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.asm import config as asm_config
 
 from .._taint_tracking import OriginType
-from .._utils import _get_source_index
 from ..constants import MAX_REDACTION_VALUE_LENGTH
 from ..constants import VULN_CMDI
 from ..constants import VULN_CODE_INJECTION
@@ -37,6 +36,43 @@ def get_redacted_source(length):
     return result
 
 
+def _normalize_sensitive(ranges, max_end):
+    """Clip and merge analyzer-sensitive intervals, and collect standalone empty markers."""
+    non_empty = []
+    empty_at = set()
+    for r in ranges or ():
+        start, end = r["start"], r["end"]
+        if start > end or end < 0 or start > max_end:
+            continue
+        if start == end:
+            if 0 <= start < max_end:
+                empty_at.add(start)
+        else:
+            a, b = max(0, start), min(max_end, end)
+            if a < b:
+                non_empty.append((a, b))
+
+    non_empty.sort()
+    merged = []
+    for a, b in non_empty:
+        if merged and a <= merged[-1][1]:
+            if b > merged[-1][1]:
+                merged[-1] = (merged[-1][0], b)
+        else:
+            merged.append((a, b))
+
+    if empty_at and merged:
+        filtered = set()
+        mi = 0
+        for p in sorted(empty_at):
+            while mi < len(merged) and merged[mi][1] <= p:
+                mi += 1
+            if mi >= len(merged) or p < merged[mi][0]:
+                filtered.add(p)
+        empty_at = filtered
+    return merged, empty_at
+
+
 class SensitiveHandler:
     """
     Class responsible for handling sensitive information.
@@ -58,67 +94,6 @@ class SensitiveHandler:
             VULN_CODE_INJECTION: default_sensitive_analyzer,
             VULN_UNTRUSTED_SERIALIZATION: default_sensitive_analyzer,
         }
-
-    @staticmethod
-    def _contains(range_container, range_contained):
-        """
-        Checks if a range_container contains another range_contained.
-
-        Args:
-        - range_container (dict): The container range.
-        - range_contained (dict): The contained range.
-
-        Returns:
-        - bool: True if range_container contains range_contained, False otherwise.
-        """
-        if range_container["start"] > range_contained["start"]:
-            return False
-        return range_container["end"] >= range_contained["end"]
-
-    @staticmethod
-    def _intersects(range_a, range_b):
-        """
-        Checks if two ranges intersect.
-
-        Args:
-        - range_a (dict): First range.
-        - range_b (dict): Second range.
-
-        Returns:
-        - bool: True if the ranges intersect, False otherwise.
-        """
-        return range_b["start"] < range_a["end"] and range_b["end"] > range_a["start"]
-
-    def _remove(self, range_, range_to_remove):
-        """
-        Removes a range_to_remove from a range_.
-
-        Args:
-        - range_ (dict): The range to remove from.
-        - range_to_remove (dict): The range to remove.
-
-        Returns:
-        - list: List containing the remaining parts after removing the range_to_remove.
-        """
-        if not self._intersects(range_, range_to_remove):
-            return [range_]
-        elif self._contains(range_to_remove, range_):
-            return []
-        else:
-            result = []
-            if range_to_remove["start"] > range_["start"]:
-                offset = range_to_remove["start"] - range_["start"]
-                result.append({"start": range_["start"], "end": range_["start"] + offset})
-            if range_to_remove["end"] < range_["end"]:
-                offset = range_["end"] - range_to_remove["end"]
-                result.append({"start": range_to_remove["end"], "end": range_to_remove["end"] + offset})
-            return result
-
-    @staticmethod
-    def _requeue_sensitive(sensitive, entries):
-        for extra in entries:
-            idx = next((k for k, s in enumerate(sensitive) if s["start"] > extra["start"]), len(sensitive))
-            sensitive.insert(idx, extra)
 
     def is_sensible_name(self, name):
         """
@@ -169,7 +144,13 @@ class SensitiveHandler:
         Returns:
         - bool: True if the source is sensible, False otherwise.
         """
-        if source is None or source.value is None:
+        if source is None:
+            return False
+
+        if source.name is not None and self.is_sensible_name(source.name):
+            return True
+
+        if source.value is None:
             return False
 
         # For query string sources, check against the query string obfuscation pattern
@@ -184,7 +165,7 @@ class SensitiveHandler:
                 log.debug("Error checking query string pattern against source", exc_info=True)
 
         # Standard IAST redaction patterns
-        return self.is_sensible_name(source.name) or self.is_sensible_value(source.value)
+        return self.is_sensible_value(source.value)
 
     def scrub_evidence(self, vulnerability_type, evidence, tainted_ranges, sources):
         """
@@ -212,144 +193,125 @@ class SensitiveHandler:
                 return self.to_redacted_json(evidence.value, sensitive_ranges, tainted_ranges, sources)
         return None
 
+    @staticmethod
+    def _redact_source(source, source_index, redacted):
+        redacted.add(source_index)
+        if not source.redacted:
+            if source.value is not None:
+                source.pattern = get_redacted_source(len(source.value))
+            source.redacted = True
+
+    @staticmethod
+    def _pattern_for(chunk, source):
+        if isinstance(source.value, str) and source.pattern:
+            idx = source.value.find(chunk)
+            if idx > -1 and idx + len(chunk) <= len(source.pattern):
+                return source.pattern[idx : idx + len(chunk)]
+        return "*" * len(chunk)
+
     def to_redacted_json(self, evidence_value, sensitive, tainted_ranges, sources):
-        """
-        Converts evidence value to redacted JSON format.
+        """Convert evidence_value into redacted valueParts and redacted source indices."""
+        n = len(evidence_value)
+        sens, empty_at = _normalize_sensitive(sensitive, n)
 
-        Args:
-        - evidence_value (str): The evidence value.
-        - sensitive (list): List of sensitive ranges.
-        - tainted_ranges (list): List of tainted ranges.
-        - sources (list): List of sources.
+        # Index canonical sources once (O(1) lookup, preferring exact (origin, name, value) match).
+        by_exact = {}
+        by_hash = {}
+        for idx, src in enumerate(sources):
+            by_exact.setdefault((src.origin, src.name, src.value), idx)
+            by_hash.setdefault(hash(src), idx)
 
-        Returns:
-        - dict: The redacted JSON.
-        """
-        value_parts = []
-        redacted_sources = []
-        redacted_sources_context = dict()
+        # Resolve and classify every tainted range's source (including zero-length/clipped ranges),
+        # caching is_sensible_source per canonical index.
+        # Priority: 0 = sensitive source, 1 = unresolved (fail closed), 2 = ordinary source.
+        sensible_by_idx = {}
+        redacted = set()
+        tainted = []
+        for order, r in enumerate(tainted_ranges or ()):
+            src = r["source"]
+            src_idx = by_exact.get((src.origin, src.name, src.value), -1)
+            if src_idx == -1:
+                candidate = by_hash.get(hash(src), -1)
+                if candidate != -1 and (src.value is None or sources[candidate].value is None):
+                    src_idx = candidate
 
-        start = 0
-        next_tainted_index = 0
-        source_index = None
+            if 0 <= src_idx < len(sources):
+                is_sens = sensible_by_idx.get(src_idx)
+                if is_sens is None:
+                    is_sens = self.is_sensible_source(sources[src_idx])
+                    sensible_by_idx[src_idx] = is_sens
+                if sources[src_idx].value is None and not is_sens and self.is_sensible_source(src):
+                    is_sens = True
+                if is_sens:
+                    self._redact_source(sources[src_idx], src_idx, redacted)
+                prio = 0 if is_sens else 2
+            else:
+                src_idx, prio = -1, 1
 
-        next_tainted = tainted_ranges.pop(0) if tainted_ranges else None
-        next_sensitive = sensitive.pop(0) if sensitive else None
-        i = 0
-        while i < len(evidence_value):
-            if next_tainted and next_tainted["start"] == i:
-                self.write_value_part(value_parts, evidence_value[start:i], source_index)
+            a, b = max(0, r["start"]), min(n, r["end"])
+            if a < b:
+                tainted.append((a, b, prio, order, src_idx))
+        tainted.sort(key=lambda t: (t[0], t[2], t[1], t[3]))
 
-                source_index = _get_source_index(sources, next_tainted["source"])
+        # Collect every boundary where a range starts or ends; between consecutive cuts the active set is fixed.
+        cuts = sorted(
+            {0, n} | empty_at | {p for a, b in sens for p in (a, b)} | {p for a, b, *_ in tainted for p in (a, b)}
+        )
 
-                while next_sensitive and self._contains(next_tainted, next_sensitive):
-                    redaction_start = next_sensitive["start"] - next_tainted["start"]
-                    redaction_end = next_sensitive["end"] - next_tainted["start"]
-                    if redaction_start == redaction_end:
-                        self.write_redacted_value_part(value_parts, 0)
-                    else:
-                        self.redact_source(
-                            sources,
-                            redacted_sources,
-                            redacted_sources_context,
-                            source_index,
-                            redaction_start,
-                            redaction_end,
-                        )
-                    next_sensitive = sensitive.pop(0) if sensitive else None
+        # One left-to-right pass producing coalesced runs: (start, end, kind, src_idx, owner_order).
+        runs = []
+        active = []
+        ti = si = 0
+        for a, b in zip(cuts, cuts[1:]):
+            while si < len(sens) and sens[si][1] <= a:
+                si += 1
+            while ti < len(tainted) and tainted[ti][0] == a:
+                active.append(tainted[ti])
+                ti += 1
+            active = [t for t in active if t[1] > a]
 
-                if next_sensitive and self._intersects(next_sensitive, next_tainted):
-                    redaction_start = next_sensitive["start"] - next_tainted["start"]
-                    redaction_end = next_sensitive["end"] - next_tainted["start"]
+            in_sens = si < len(sens) and sens[si][0] <= a
+            winner = min(active, key=lambda t: (t[2], t[0], t[3])) if active else None
 
-                    self.redact_source(
-                        sources,
-                        redacted_sources,
-                        redacted_sources_context,
-                        source_index,
-                        redaction_start,
-                        redaction_end,
-                    )
+            if a in empty_at and (winner is None or winner[2] == 2):
+                runs.append((a, a, "marker", None, None))
 
-                    entries = self._remove(next_sensitive, next_tainted)
-                    next_sensitive = entries[0] if entries else None
-                    self._requeue_sensitive(sensitive, entries[1:])
-
-                if source_index < len(sources):
-                    if not sources[source_index].redacted and self.is_sensible_source(sources[source_index]):
-                        redacted_sources.append(source_index)
-                        sources[source_index].pattern = get_redacted_source(len(sources[source_index].value))
-                        sources[source_index].redacted = True
-
-                if source_index in redacted_sources:
-                    part_value = evidence_value[i : i + (next_tainted["end"] - next_tainted["start"])]
-
-                    self.write_redacted_value_part(
-                        value_parts,
-                        len(part_value),
-                        source_index,
-                        part_value,
-                        sources[source_index],
-                        redacted_sources_context.get(source_index),
-                        self.is_sensible_source(sources[source_index]),
-                    )
-                    redacted_sources_context[source_index] = []
+            if winner is None:
+                kind, src_idx, owner = ("untainted_redacted" if in_sens else "untainted_plain"), None, None
+            else:
+                # Mark every covering source whenever the slice is masked (analyzer hit or sensitive/unresolved winner).
+                if in_sens or winner[2] < 2:
+                    for t in active:
+                        if t[4] != -1:
+                            self._redact_source(sources[t[4]], t[4], redacted)
+                src_idx, owner = winner[4], winner[3]
+                if src_idx == -1:
+                    kind, owner = "unresolved", None
+                elif in_sens or winner[2] == 0:
+                    kind = "tainted_redacted"
                 else:
-                    substring_end = min(next_tainted["end"], len(evidence_value))
-                    self.write_value_part(
-                        value_parts, evidence_value[next_tainted["start"] : substring_end], source_index
-                    )
+                    kind = "tainted_plain"
 
-                start = i + (next_tainted["end"] - next_tainted["start"])
-                i = start - 1
-                next_tainted = tainted_ranges.pop(0) if tainted_ranges else None
-                next_tainted_index += 1
-                source_index = None
-                continue
-            elif next_sensitive and next_sensitive["start"] == i:
-                self.write_value_part(value_parts, evidence_value[start:i], source_index)
-                if next_tainted and self._intersects(next_sensitive, next_tainted):
-                    source_index = next_tainted_index
+            if runs and runs[-1][1] == a and runs[-1][2:] == (kind, src_idx, owner):
+                runs[-1] = (runs[-1][0], b, kind, src_idx, owner)
+            else:
+                runs.append((a, b, kind, src_idx, owner))
 
-                    redaction_start = next_sensitive["start"] - next_tainted["start"]
-                    redaction_end = next_sensitive["end"] - next_tainted["start"]
-                    self.redact_source(
-                        sources,
-                        redacted_sources,
-                        redacted_sources_context,
-                        next_tainted_index,
-                        redaction_start,
-                        redaction_end,
-                    )
+        value_parts = []
+        for a, b, kind, src_idx, _ in runs:
+            if kind in ("marker", "untainted_redacted", "unresolved"):
+                value_parts.append({"redacted": True})
+            elif kind == "untainted_plain":
+                self.write_value_part(value_parts, evidence_value[a:b])
+            elif kind == "tainted_redacted":
+                chunk = evidence_value[a:b]
+                value_parts.append(
+                    {"redacted": True, "source": src_idx, "pattern": self._pattern_for(chunk, sources[src_idx])}
+                )
+            else:
+                self.write_value_part(value_parts, evidence_value[a:b], src_idx)
 
-                    entries = self._remove(next_sensitive, next_tainted)
-                    next_sensitive = entries[0] if entries else None
-                    self._requeue_sensitive(sensitive, entries[1:])
-
-                length = next_sensitive["end"] - next_sensitive["start"]
-                self.write_redacted_value_part(value_parts, length)
-
-                start = i + length
-                i = start - 1
-                next_sensitive = sensitive.pop(0) if sensitive else None
-                continue
-            i += 1
-        if start < len(evidence_value):
-            self.write_value_part(value_parts, evidence_value[start:])
-
-        return {"redacted_value_parts": value_parts, "redacted_sources": redacted_sources}
-
-    def redact_source(self, sources, redacted_sources, redacted_sources_context, source_index, start, end):
-        if source_index is not None and source_index < len(sources):
-            if not sources[source_index].redacted:
-                redacted_sources.append(source_index)
-                sources[source_index].pattern = get_redacted_source(len(sources[source_index].value))
-                sources[source_index].redacted = True
-
-            if source_index not in redacted_sources_context.keys():
-                redacted_sources_context[source_index] = []
-
-            redacted_sources_context[source_index].append({"start": start, "end": end})
+        return {"redacted_value_parts": value_parts, "redacted_sources": sorted(redacted)}
 
     def write_value_part(self, value_parts, value, source_index=None):
         if value:
@@ -359,58 +321,6 @@ class SensitiveHandler:
                 value_parts.append({"value": value})
             else:
                 value_parts.append({"redacted": True})
-
-    def write_redacted_value_part(
-        self,
-        value_parts,
-        length,
-        source_index=None,
-        part_value=None,
-        source=None,
-        source_redaction_context=None,
-        is_sensible_source=False,
-    ):
-        if source_index is not None:
-            placeholder = source.pattern if part_value and part_value in source.value else "*" * length
-
-            if is_sensible_source:
-                value_parts.append({"redacted": True, "source": source_index, "pattern": placeholder})
-            else:
-                _value = part_value
-                deduped_source_redaction_contexts = []
-
-                for _source_redaction_context in source_redaction_context:
-                    if _source_redaction_context not in deduped_source_redaction_contexts:
-                        deduped_source_redaction_contexts.append(_source_redaction_context)
-
-                offset = 0
-                for _source_redaction_context in deduped_source_redaction_contexts:
-                    if _source_redaction_context["start"] > 0:
-                        value_parts.append(
-                            {"source": source_index, "value": _value[: _source_redaction_context["start"] - offset]}
-                        )
-                        _value = _value[_source_redaction_context["start"] - offset :]
-                        offset = _source_redaction_context["start"]
-
-                    sensitive_start = _source_redaction_context["start"] - offset
-                    if sensitive_start < 0:
-                        sensitive_start = 0
-                    sensitive = _value[sensitive_start : _source_redaction_context["end"] - offset]
-                    index_of_part_value_in_pattern = source.value.find(sensitive)
-
-                    pattern = (
-                        placeholder[index_of_part_value_in_pattern : index_of_part_value_in_pattern + len(sensitive)]
-                        if index_of_part_value_in_pattern > -1
-                        else placeholder[_source_redaction_context["start"] : _source_redaction_context["end"]]
-                    )
-                    value_parts.append({"redacted": True, "source": source_index, "pattern": pattern})
-                    _value = _value[len(pattern) :]
-                    offset += len(pattern)
-                if _value:
-                    value_parts.append({"source": source_index, "value": _value})
-
-        else:
-            value_parts.append({"redacted": True})
 
     def set_redaction_patterns(self, redaction_name_pattern=None, redaction_value_pattern=None):
         if redaction_name_pattern:
