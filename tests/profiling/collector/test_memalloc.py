@@ -1262,7 +1262,7 @@ def test_memory_collector_allocation_during_shutdown() -> None:
 
 
 @pytest.mark.subprocess(err=None)
-def test_m_free_uninstalls_hooks_deterministic() -> None:
+def test_m_free_disables_tracking_deterministic() -> None:
     """Deterministic regression for the m_free fix.
 
     Forcing module collection from Python is unreliable: importlib machinery,
@@ -1295,11 +1295,11 @@ def test_m_free_uninstalls_hooks_deterministic() -> None:
     # module deallocation during interpreter shutdown).
     _memalloc._test_invoke_module_free()
 
-    # Post-condition: memalloc_enabled must be false and hooks must be gone.
+    # Post-condition: memalloc_enabled must be false. The hooks were on top, so they are uninstalled.
     with pytest.raises(RuntimeError, match="not started"):
         _memalloc.heap()
 
-    # Allocations must not crash (OBJ/MEM domain restored to original allocator).
+    # Allocations must not crash.
     _ = ["post-free alloc" + str(i) for i in range(500)]
 
 
@@ -1498,35 +1498,6 @@ def test_start_stop(mem_domain_cycles: tuple[bool, ...]) -> None:
         _memalloc.stop()
 
 
-@pytest.mark.subprocess(err=None, timeout=30)
-def test_memalloc_survives_tracemalloc_reinstalling_stopped_hooks() -> None:
-    import os
-    import resource
-    import tracemalloc
-
-    from ddtrace.profiling.collector import _memalloc
-
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the child crashes
-    _memalloc.start(32, 512, True)
-    tracemalloc.start()
-    _memalloc.stop()
-    tracemalloc.stop()  # reinstalls the memalloc hooks it saved
-    try:
-        bytes(1000)
-        bytearray(1000)  # MEM domain on 3.13 and 3.14
-        [None] * 1000  # MEM domain on 3.12 and 3.15+
-    except MemoryError:
-        # If nothing can allocate, write a constant and fail without running more Python.
-        os.write(1, b"allocating after tracemalloc.stop() raised MemoryError\n")
-        os._exit(1)
-
-    # Restarting must not save the reinstalled hooks as the allocator to forward to.
-    _memalloc.start(32, 512, True)
-    objects = [bytes(100) for _ in range(1000)]
-    del objects
-    _memalloc.stop()
-
-
 @pytest.mark.skipif(not PY_312_OR_ABOVE, reason="the MEM domain hooks require Python 3.12+")
 def test_obj_only_stop_keeps_third_party_mem_allocator() -> None:
     import tracemalloc
@@ -1549,14 +1520,8 @@ def test_obj_only_stop_keeps_third_party_mem_allocator() -> None:
     assert traced >= 1 << 20, f"tracemalloc traced only {traced} bytes for a 1 MiB MEM-domain allocation"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(),
-    reason="_memalloc.stop() restores its saved allocator over tracemalloc's hook, so tracemalloc stops tracing",
-)
-@pytest.mark.subprocess(out=None, err=None)
+@pytest.mark.subprocess(err=None, timeout=30)
 def test_stop_keeps_tracemalloc_tracing() -> None:
-    import os
     import tracemalloc
 
     from ddtrace.profiling.collector import _memalloc
@@ -1568,8 +1533,437 @@ def test_stop_keeps_tracemalloc_tracing() -> None:
     before = tracemalloc.get_traced_memory()[0]
     objects = [bytes(200) for _ in range(100_000)]
     traced = tracemalloc.get_traced_memory()[0] - before
-    print(f"tracemalloc traced {traced} bytes for {len(objects)} new bytes(200) objects", flush=True)
-    os._exit(0 if traced >= 200 * len(objects) else 78)  # skip finalization, which would reinstall memalloc's hooks
+    assert traced >= 200 * len(objects), f"tracemalloc traced {traced} bytes for {len(objects)} bytes(200) objects"
+
+
+@pytest.mark.subprocess(err=None, timeout=30)
+def test_start_uninstalls_hooks_when_building_result_fails() -> None:
+    import ctypes
+
+    from ddtrace.profiling.collector import _memalloc
+
+    class PyMemAllocatorEx(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_void_p) for name in ("ctx", "malloc", "calloc", "realloc", "free")]
+
+    def current_allocators() -> list[tuple[int, ...]]:
+        allocators: list[tuple[int, ...]] = []
+        for domain in (1, 2):  # PYMEM_DOMAIN_MEM, PYMEM_DOMAIN_OBJ
+            allocator = PyMemAllocatorEx()
+            ctypes.pythonapi.PyMem_GetAllocator(domain, ctypes.byref(allocator))
+            allocators.append((allocator.ctx, allocator.malloc, allocator.calloc, allocator.realloc, allocator.free))
+        return allocators
+
+    before = current_allocators()
+    _memalloc._test_fail_next_start_result()
+    try:
+        _memalloc.start(32, 512, True)
+    except MemoryError:
+        pass
+    else:
+        raise AssertionError("start() did not fail")
+    assert current_allocators() == before
+    assert not _memalloc.is_started()
+    _memalloc.start(32, 512, True)
+    _memalloc.stop()
+
+
+# An OBJ-domain allocator wrapper that counts its mallocs, standing in for a third-party PEP 445 hook.
+# PyMemAllocatorEx is declared here so it builds without the Python headers.
+_PYMEM_WRAPPER_SOURCE = """
+#include <stddef.h>
+#include <stdlib.h>
+
+typedef struct
+{
+    void* ctx;
+    void* (*malloc)(void* ctx, size_t size);
+    void* (*calloc)(void* ctx, size_t nelem, size_t elsize);
+    void* (*realloc)(void* ctx, void* ptr, size_t new_size);
+    void (*free)(void* ctx, void* ptr);
+} allocator_t;
+
+enum { PYMEM_DOMAIN_OBJ = 2 };
+extern void PyMem_GetAllocator(int domain, allocator_t* allocator);
+extern void PyMem_SetAllocator(int domain, allocator_t* allocator);
+
+static allocator_t saved;
+static allocator_t bypassed;
+static long mallocs = 0;
+/* Mallocs of at least 1 MiB, the size of memalloc's large probe. */
+static long large_mallocs = 0;
+/* Whether to fail 1- and 2-byte requests without forwarding them. */
+static int reject_tiny = 0;
+
+static int rejects(size_t size) { return reject_tiny && size >= 1 && size <= 2; }
+static void count_malloc(size_t size)
+{
+    ++mallocs;
+    large_mallocs += size >= 1 << 20;
+}
+static void* wrapper_malloc(void* ctx, size_t size)
+{
+    count_malloc(size);
+    return rejects(size) ? NULL : saved.malloc(saved.ctx, size);
+}
+static void* wrapper_calloc(void* ctx, size_t nelem, size_t elsize)
+{
+    return rejects(nelem * elsize) ? NULL : saved.calloc(saved.ctx, nelem, elsize);
+}
+static void* wrapper_realloc(void* ctx, void* ptr, size_t size)
+{
+    return rejects(size) ? NULL : saved.realloc(saved.ctx, ptr, size);
+}
+static void wrapper_free(void* ctx, void* ptr) { saved.free(saved.ctx, ptr); }
+
+void wrapper_start(int reject_tiny_requests)
+{
+    allocator_t hooks = { NULL, wrapper_malloc, wrapper_calloc, wrapper_realloc, wrapper_free };
+    reject_tiny = reject_tiny_requests;
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &saved);
+    PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
+}
+/* Allocate through the allocator wrapper_start() saved, past the current one, and free through the current one. */
+void wrapper_bypass_allocs(void)
+{
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &bypassed);
+    allocator_t hooks = { bypassed.ctx, wrapper_malloc, wrapper_calloc, wrapper_realloc, bypassed.free };
+    PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
+}
+/* Like a pooling allocator: serve requests below 64 KiB from the allocator wrapper_start() saved, past the current
+ * one, and forward larger ones to the current one.  Every block is reallocated and freed through the allocator that
+ * allocated it. */
+static int pools(size_t size) { return size < 64 * 1024; }
+/* The live blocks forwarded to the current allocator.  They are at least 64 KiB each, so the table only fills up
+ * with 4 GiB of them. */
+static void* forwarded[1 << 16];
+static size_t nforwarded = 0;
+static void* forward(void* ptr)
+{
+    if (ptr) {
+        if (nforwarded == sizeof(forwarded) / sizeof(*forwarded))
+            abort();
+        forwarded[nforwarded++] = ptr;
+    }
+    return ptr;
+}
+/* Return the index of ptr in forwarded, or nforwarded if the block was not forwarded. */
+static size_t find_forwarded(void* ptr)
+{
+    size_t i = 0;
+    while (i < nforwarded && forwarded[i] != ptr)
+        ++i;
+    return i;
+}
+static void* pooling_malloc(void* ctx, size_t size)
+{
+    count_malloc(size);
+    return pools(size) ? saved.malloc(saved.ctx, size) : forward(bypassed.malloc(bypassed.ctx, size));
+}
+static void* pooling_calloc(void* ctx, size_t nelem, size_t elsize)
+{
+    return pools(nelem * elsize) ? saved.calloc(saved.ctx, nelem, elsize)
+                                 : forward(bypassed.calloc(bypassed.ctx, nelem, elsize));
+}
+static void* pooling_realloc(void* ctx, void* ptr, size_t size)
+{
+    if (!ptr)
+        return pools(size) ? saved.realloc(saved.ctx, ptr, size) : forward(bypassed.realloc(bypassed.ctx, ptr, size));
+    size_t i = find_forwarded(ptr);
+    if (i == nforwarded)
+        return saved.realloc(saved.ctx, ptr, size);
+    void* resized = bypassed.realloc(bypassed.ctx, ptr, size);
+    if (resized)
+        forwarded[i] = resized;
+    return resized;
+}
+static void pooling_free(void* ctx, void* ptr)
+{
+    size_t i = find_forwarded(ptr);
+    if (i == nforwarded) {
+        saved.free(saved.ctx, ptr);
+        return;
+    }
+    forwarded[i] = forwarded[--nforwarded];
+    bypassed.free(bypassed.ctx, ptr);
+}
+void wrapper_pool_small_allocs(void)
+{
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &bypassed);
+    allocator_t hooks = { NULL, pooling_malloc, pooling_calloc, pooling_realloc, pooling_free };
+    PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
+}
+/* Replace only the malloc of the current allocator, forwarding to it, and keep its other functions and ctx. */
+static void* replacing_malloc(void* ctx, size_t size)
+{
+    count_malloc(size);
+    return bypassed.malloc(bypassed.ctx, size);
+}
+void wrapper_replace_malloc(void)
+{
+    PyMem_GetAllocator(PYMEM_DOMAIN_OBJ, &bypassed);
+    allocator_t hooks = bypassed;
+    hooks.malloc = replacing_malloc;
+    PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &hooks);
+}
+/* Restore the allocator wrapper_replace_malloc() replaced the malloc of. */
+void wrapper_restore_malloc(void) { PyMem_SetAllocator(PYMEM_DOMAIN_OBJ, &bypassed); }
+long wrapper_mallocs(void) { return mallocs; }
+long wrapper_large_mallocs(void) { return large_mallocs; }
+"""
+
+
+def _compile_pymem_wrapper(tmp_path: Path) -> str:
+    if not shutil.which("gcc"):
+        pytest.skip("gcc required to compile the allocator wrapper")
+    source = tmp_path / "pymem_wrapper.c"
+    source.write_text(_PYMEM_WRAPPER_SOURCE)
+    wrapper = str(tmp_path / "pymem_wrapper.so")
+    # The Python symbols resolve when the process loads the wrapper.
+    linker_flags = ["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []
+    subprocess.run(
+        ["gcc", "-shared", "-fPIC", "-O1", *linker_flags, "-o", wrapper, str(source)], check=True, timeout=120
+    )
+    return wrapper
+
+
+# Runs the start/stop steps given as arguments, then allocates and reports what saw the allocations.
+_ALLOCATOR_CHAIN_SCENARIO = """
+import ctypes
+import os
+import resource
+import sys
+import tracemalloc
+
+from ddtrace.internal.datadog.profiling import ddup
+from ddtrace.profiling.collector import _memalloc
+
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the child crashes
+ddup.config(service="test", output_filename=os.environ["PPROF_PREFIX"])
+ddup.start()
+wrapper = ctypes.PyDLL(os.environ["PYMEM_WRAPPER"]) if "PYMEM_WRAPPER" in os.environ else None
+if wrapper:
+    wrapper.wrapper_mallocs.restype = ctypes.c_long
+steps = {
+    "memalloc.start": lambda: _memalloc.start(32, 1024, True),
+    "memalloc.stop": _memalloc.stop,
+    "tracemalloc.start": tracemalloc.start,
+    "tracemalloc.stop": tracemalloc.stop,
+    "wrapper.start": lambda: wrapper.wrapper_start(0),
+    "wrapper.start-rejecting-tiny": lambda: wrapper.wrapper_start(1),
+    "wrapper.bypass-allocs": lambda: wrapper.wrapper_bypass_allocs(),
+    "wrapper.pool-small-allocs": lambda: wrapper.wrapper_pool_small_allocs(),
+    "wrapper.replace-malloc": lambda: wrapper.wrapper_replace_malloc(),
+    "wrapper.restore-malloc": lambda: wrapper.wrapper_restore_malloc(),
+    "pymem.setup-debug-hooks": ctypes.pythonapi.PyMem_SetupDebugHooks,
+    "allocate": lambda: (bytes(1000), bytearray(1000), [None] * 1000),
+}
+for step in sys.argv[1:]:
+    steps[step]()
+
+
+def allocate_after_scenario():
+    # bytearray and list item arrays also exercise the MEM domain on 3.12+.  The large bytes object is an OBJ-domain
+    # allocation that pooling allocators forward.
+    return [(bytes(200), bytearray(100), [None] * 10) for _ in range(10_000)], bytes(1 << 20)
+
+
+wrapper_mallocs = wrapper.wrapper_mallocs() if wrapper else 0
+traced = tracemalloc.get_traced_memory()[0]
+objects = allocate_after_scenario()
+traced = tracemalloc.get_traced_memory()[0] - traced
+wrapper_mallocs = (wrapper.wrapper_mallocs() if wrapper else 0) - wrapper_mallocs
+if not _memalloc.is_started():
+    _memalloc.start(32, 1024, True)  # a new heap tracker, which must not have seen the objects
+_memalloc.heap()
+ddup.upload()
+print(traced, wrapper_mallocs)
+"""
+
+
+@pytest.mark.parametrize(
+    "steps,tracemalloc_traces,memalloc_samples,wrapper_wraps",
+    (
+        pytest.param("tracemalloc.start memalloc.start", True, True, False, id="tracemalloc-first"),
+        pytest.param("memalloc.start tracemalloc.start", True, True, False, id="memalloc-first"),
+        pytest.param(
+            "memalloc.start tracemalloc.start tracemalloc.stop", False, True, False, id="tracemalloc-stopped-on-top"
+        ),
+        pytest.param("memalloc.start tracemalloc.start memalloc.stop", True, False, False, id="memalloc-stopped-under"),
+        pytest.param(
+            "memalloc.start tracemalloc.start memalloc.stop memalloc.start",
+            True,
+            True,
+            False,
+            id="memalloc-restarted-under",
+        ),
+        # tracemalloc.stop() reinstalls the stopped memalloc hooks it saved, which must keep forwarding allocations, and
+        # the restart must not save them as the allocator to forward to.
+        pytest.param(
+            "memalloc.start tracemalloc.start memalloc.stop tracemalloc.stop allocate memalloc.start",
+            False,
+            True,
+            False,
+            id="tracemalloc-stopped-while-memalloc-stopped",
+        ),
+        # tracemalloc.stop() restores the allocator from before tracemalloc.start(), which drops the memalloc
+        # hooks installed on top of tracemalloc's until memalloc restarts.
+        pytest.param(
+            "tracemalloc.start memalloc.start tracemalloc.stop", False, False, False, id="tracemalloc-stopped-under"
+        ),
+        pytest.param(
+            "tracemalloc.start memalloc.start tracemalloc.stop memalloc.stop memalloc.start",
+            False,
+            True,
+            False,
+            id="memalloc-restarted-after-tracemalloc-stopped-under",
+        ),
+        pytest.param(
+            "memalloc.start wrapper.start tracemalloc.start memalloc.stop memalloc.start",
+            True,
+            True,
+            True,
+            id="memalloc-restarted-under-two-wrappers",
+        ),
+        # The restart must not find the memalloc hooks unreachable because the probe allocations fail or skip them.
+        pytest.param(
+            "memalloc.start wrapper.start-rejecting-tiny memalloc.stop memalloc.start",
+            False,
+            True,
+            True,
+            id="memalloc-restarted-under-wrapper-rejecting-probe",
+        ),
+        # Only the MEM-domain allocations reach memalloc past a wrapper bypassing its OBJ-domain hooks.
+        pytest.param(
+            "wrapper.start memalloc.start wrapper.bypass-allocs memalloc.stop memalloc.start",
+            False,
+            PY_312_OR_ABOVE,
+            True,
+            id="memalloc-restarted-under-allocs-bypassing-it",
+        ),
+        # The restart must not find the memalloc hooks unreachable because the small probe allocations skip them.
+        pytest.param(
+            "wrapper.start memalloc.start wrapper.pool-small-allocs memalloc.stop memalloc.start",
+            False,
+            True,
+            True,
+            id="memalloc-restarted-under-wrapper-pooling-small-allocs",
+        ),
+        # tracemalloc saves the wrapper replacing the malloc of the memalloc hooks, then restores it after the
+        # wrapper's out-of-order stop let memalloc's stop() uninstall the hooks.  The restart must not save it.
+        pytest.param(
+            "memalloc.start wrapper.replace-malloc tracemalloc.start wrapper.restore-malloc memalloc.stop "
+            "tracemalloc.stop memalloc.start",
+            False,
+            True,
+            True,
+            id="memalloc-restarted-over-partially-replaced-hooks-restored-after-stop",
+        ),
+        # PyMem_SetupDebugHooks() wraps the current allocator unless the debug hooks of PYTHONMALLOC=debug are on top.
+        pytest.param(
+            "memalloc.start memalloc.stop pymem.setup-debug-hooks",
+            False,
+            False,
+            False,
+            id="debug-hooks-set-up-after-memalloc-stopped",
+        ),
+    ),
+)
+def test_allocator_chain_start_stop_orderings(
+    steps: str,
+    tracemalloc_traces: bool,
+    memalloc_samples: bool,
+    wrapper_wraps: bool,
+    tmp_path: Path,
+    python_process: PythonProcess,
+) -> None:
+    env = {**os.environ, "PPROF_PREFIX": str(tmp_path / "profile")}
+    if "wrapper." in steps:
+        env["PYMEM_WRAPPER"] = _compile_pymem_wrapper(tmp_path)
+    if "pymem.setup-debug-hooks" in steps:
+        env["PYTHONMALLOC"] = "debug"
+
+    result = python_process(_ALLOCATOR_CHAIN_SCENARIO, args=tuple(steps.split()), env=env, timeout=60)
+
+    assert result.returncode == 0, f"the process exited with {result.returncode}: {result.stderr[-2000:]!r}"
+    traced, wrapper_mallocs = map(int, result.stdout.split())
+    assert (traced >= 200 * 10_000) == tracemalloc_traces, f"tracemalloc traced {traced} bytes"
+    assert (wrapper_mallocs >= 10_000) == wrapper_wraps, f"the wrapper saw {wrapper_mallocs} mallocs"
+    profile = pprof_utils.parse_newest_profile(f"{env['PPROF_PREFIX']}.{result.pid}", assert_samples=False)
+    heap_samples = pprof_utils.get_samples_with_value_type(profile, "heap-space")
+    sampled = len(pprof_utils.get_samples_with_function(profile, heap_samples, "allocate_after_scenario"))
+    assert (sampled > 0) == memalloc_samples, f"memalloc sampled {sampled} live allocations"
+
+
+# Runs the steps given as arguments, then reports whether the wrapper saw a malloc of at least 1 MiB during the last
+# one, a memalloc.start, after the collector's log messages.
+_HOOKS_STATUS_SCENARIO = """
+import ctypes
+import logging
+import os
+import resource
+import sys
+
+from ddtrace.profiling.collector import memalloc
+
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no core dump if the child crashes
+memalloc.LOG.addHandler(logging.StreamHandler(sys.stdout))
+memalloc.LOG.setLevel(logging.DEBUG)
+wrapper = ctypes.PyDLL(os.environ["PYMEM_WRAPPER"])
+wrapper.wrapper_large_mallocs.restype = ctypes.c_long
+collector = memalloc.MemoryCollector(heap_sample_size=1024)
+steps = {
+    "memalloc.start": collector.start,
+    "memalloc.stop": collector.stop,
+    "wrapper.start": lambda: wrapper.wrapper_start(0),
+    "wrapper.start-rejecting-tiny": lambda: wrapper.wrapper_start(1),
+    "wrapper.pool-small-allocs": lambda: wrapper.wrapper_pool_small_allocs(),
+    "wrapper.replace-malloc": lambda: wrapper.wrapper_replace_malloc(),
+}
+for step in sys.argv[1:-1]:
+    steps[step]()
+large_mallocs = wrapper.wrapper_large_mallocs()
+steps[sys.argv[-1]]()
+print(wrapper.wrapper_large_mallocs() > large_mallocs)
+objects = [object() for _ in range(10_000)]
+collector.stop()
+"""
+
+
+@pytest.mark.parametrize(
+    "steps,message,large_probe_ran",
+    (
+        # The small probe allocations reach the hooks, so the restart skips the large one.
+        pytest.param("memalloc.start wrapper.start memalloc.stop memalloc.start", None, False, id="reached"),
+        pytest.param(
+            "wrapper.start memalloc.start wrapper.pool-small-allocs memalloc.stop memalloc.start",
+            None,
+            True,
+            id="reached-by-large-probe",
+        ),
+        pytest.param(
+            "memalloc.start wrapper.replace-malloc memalloc.stop memalloc.start",
+            "[profiling] memalloc hooks for the OBJ allocator domain were partially replaced by another allocator; "
+            "the memory profile may be incomplete",
+            False,
+            id="partially-replaced",
+        ),
+        pytest.param(
+            "memalloc.start wrapper.start-rejecting-tiny memalloc.stop memalloc.start",
+            "[profiling] memalloc could not check whether its hooks for the OBJ allocator domain are still installed; "
+            "they were not reinstalled and the memory profile may be incomplete",
+            False,
+            id="unverified",
+        ),
+    ),
+)
+def test_memory_collector_start_checks_installed_hooks(
+    steps: str, message: Optional[str], large_probe_ran: bool, tmp_path: Path, python_process: PythonProcess
+) -> None:
+    env = {**os.environ, "PYMEM_WRAPPER": _compile_pymem_wrapper(tmp_path)}
+    result = python_process(_HOOKS_STATUS_SCENARIO, args=tuple(steps.split()), env=env, timeout=60, text=True)
+
+    assert result.returncode == 0, f"the process exited with {result.returncode}: {result.stderr[-2000:]!r}"
+    assert result.stdout.splitlines() == [*([message] if message else []), str(large_probe_ran)]
 
 
 def test_heap_stress() -> None:
@@ -2262,6 +2656,44 @@ def test_allocator_domain_label_obj_when_mem_domain_disabled() -> None:
 
 
 @pytest.mark.skipif(not PY_312_OR_ABOVE, reason="MEM-domain hooks are only installed on Python 3.12+")
+@pytest.mark.subprocess()
+def test_mem_domain_not_tracked_after_restart_without_it() -> None:
+    from pathlib import Path
+    import tempfile
+    import tracemalloc
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling.collector import _memalloc
+    from ddtrace.profiling.collector import memalloc
+    from tests.profiling.collector import pprof_utils
+    from tests.profiling.collector.test_memalloc import ALLOCATOR_DOMAIN_KEY
+    from tests.profiling.collector.test_memalloc import ALLOCATOR_DOMAIN_OBJ
+    from tests.profiling.collector.test_memalloc import _make_mem_domain_object
+    from tests.profiling.collector.test_memalloc import _make_obj_domain_objects
+    from tests.profiling.collector.test_memalloc import _setup_profiling_prelude
+
+    output_filename = _setup_profiling_prelude(Path(tempfile.mkdtemp()), "test_mem_domain_not_tracked_after_restart")
+
+    _memalloc.start(32, 1024, True)  # installs the MEM hooks
+    tracemalloc.start()  # on top of the MEM hooks, so they stay installed after stop()
+    _memalloc.stop()
+    mc = memalloc.MemoryCollector(heap_sample_size=1024, mem_domain_enabled=False)
+    with mc:
+        mem_obj = _make_mem_domain_object(16 * 1024 * 1024)
+        obj = _make_obj_domain_objects(50_000)
+        mc.snapshot()
+
+    ddup.upload()
+
+    profile = pprof_utils.parse_newest_profile(output_filename)
+    samples = pprof_utils.get_samples_with_value_type(profile, "alloc-space")
+    values = pprof_utils.get_label_str_values(profile, samples, ALLOCATOR_DOMAIN_KEY)
+    assert set(values) == {ALLOCATOR_DOMAIN_OBJ}, f"Expected only OBJ-domain samples, got {sorted(set(values))}"
+
+    del mem_obj, obj
+
+
+@pytest.mark.skipif(not PY_312_OR_ABOVE, reason="MEM-domain hooks are only installed on Python 3.12+")
 def test_allocator_domain_label_distinguishes_obj_and_mem(tmp_path: Path) -> None:
     """With mem_domain on, MEM allocations are labelled "mem" and OBJ ones "obj"."""
     output_filename: str = _setup_profiling_prelude(tmp_path, "test_allocator_domain_obj_and_mem")
@@ -2439,9 +2871,9 @@ def test_memalloc_does_not_accumulate_after_stop() -> None:
     with open(metadata_files[-1]) as fp:
         assert json.load(fp)["heap_tracker_count"] > 0
 
-    # Stop uninstalls the allocation hooks, destroys the heap tracker and clears the enabled
-    # flag in one go, and heap() is the flag's only Python-visible probe. Its refusal to run
-    # means a leaked hook would have had no tracker to write into.
+    # Stop disables tracking, destroys the heap tracker and clears the enabled flag in one go,
+    # and heap() is the flag's only Python-visible probe. Its refusal to run means any hooks
+    # left installed have no tracker to write into.
     with pytest.raises(RuntimeError, match="the memalloc module was not started"):
         _memalloc.heap()
 
