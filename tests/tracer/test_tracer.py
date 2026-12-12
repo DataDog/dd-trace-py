@@ -31,6 +31,7 @@ from ddtrace.contrib.internal.trace_utils import set_user
 from ddtrace.ext import user
 from ddtrace.internal.constants import _SERVICE_SOURCE
 from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.constants import SPAN_API_DATADOG
 from ddtrace.internal.settings._config import Config
 from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.appsec_telemetry import config as appsec_telemetry_config
@@ -42,6 +43,30 @@ from tests.utils import TracerTestCase
 from tests.utils import override_global_config
 
 from ..utils import override_env
+
+
+def test_start_span_creation_attributes(tracer):
+    attributes = {"customer.tier": "premium", "attempts": 2, "sample.rate": 0.5}
+    with tracer.start_span("operation", attributes=attributes) as span:
+        assert span.get_tag("customer.tier") == "premium"
+        assert span.get_metric("attempts") == 2
+        assert span.get_metric("sample.rate") == 0.5
+    assert attributes == {"customer.tier": "premium", "attempts": 2, "sample.rate": 0.5}
+
+
+@pytest.mark.parametrize("key, priority", [(MANUAL_KEEP_KEY, USER_KEEP), (MANUAL_DROP_KEY, USER_REJECT)])
+def test_start_span_creation_attributes_sampling(tracer, key, priority):
+    with tracer.start_span("operation", attributes={key: ""}) as span:
+        assert span.context.sampling_priority == priority
+        assert span.get_tag(key) is None
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_start_span_creation_attributes_positional(tracer, shutdown):
+    if shutdown:
+        tracer.shutdown()
+    with tracer.start_span("request", None, None, None, None, False, SPAN_API_DATADOG, {"initial": "ready"}) as span:
+        assert span.get_tag("initial") == "ready"
 
 
 class TracerTestCases(TracerTestCase):
