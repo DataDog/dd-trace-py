@@ -15,6 +15,7 @@ from ddtrace.internal.packages import is_stdlib  # noqa: F401
 from ddtrace.internal.packages import is_third_party  # noqa: F401
 from ddtrace.internal.packages import is_user_code  # noqa: F401
 from ddtrace.internal.settings.errortracking import config
+from ddtrace.internal.utils.entry_points import FIRST_PARTY_DISTRIBUTIONS
 
 
 log = get_logger(__name__)
@@ -40,7 +41,7 @@ def create_should_report_exception_optimized(checks: set[str | None]) -> Callabl
 
             def should_report(file_name: str, file_path: Path) -> bool:
                 return file_name in INSTRUMENTED_FILE_PATHS or (
-                    is_third_party(file_path) and filename_to_package(file_path).name != "ddtrace"  # type: ignore
+                    is_third_party(file_path) and filename_to_package(file_path).name not in FIRST_PARTY_DISTRIBUTIONS  # type: ignore
                 )
 
         else:
@@ -57,7 +58,7 @@ def create_should_report_exception_optimized(checks: set[str | None]) -> Callabl
         # Third party package
         def should_report(file_name: str, file_path: Path) -> bool:
             # if the second part of the condition is eval it means filename_to_package does not return none
-            return is_third_party(file_path) and filename_to_package(file_path).name != "ddtrace"  # type: ignore
+            return is_third_party(file_path) and filename_to_package(file_path).name not in FIRST_PARTY_DISTRIBUTIONS  # type: ignore
 
     else:
         # It means that all exceptions should be reported. We still want to exclude python internals and ddtrace

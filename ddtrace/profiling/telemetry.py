@@ -54,6 +54,7 @@ _GAUGE_METRICS: list[tuple[str, str]] = [
 # Flags are boolean diagnostics, not numeric overhead metrics.
 # serialize_failed_count is a backend-only diagnostic.
 # asyncio offsets are internal implementation details.
+# frame_truncation / memalloc_walk_ns are emitted specially below (tagged metrics).
 _SKIPPED_KEYS: frozenset[str] = frozenset(
     {
         # Flags (boolean diagnostics)
@@ -70,6 +71,9 @@ _SKIPPED_KEYS: frozenset[str] = frozenset(
         "asyncio_thread_tasks_head_offset",
         # Backend-only diagnostic
         "serialize_failed_count",
+        # Tagged metrics: see _emit_frame_truncation()
+        "frame_truncation",
+        "memalloc_walk_ns",
     }
 )
 
@@ -88,7 +92,8 @@ def emit_profiler_telemetry(
     :param snapshot_wall_time_ns: Wall-clock duration of the snapshot phase in nanoseconds.
     :param upload_wall_time_ns: Wall-clock duration of the upload phase in nanoseconds.
     :param stats_json: JSON string returned by ``ddup.upload()``, captured at
-        the swap boundary so it reflects the exact completed period.
+        the swap boundary so it reflects the exact completed period. Frame
+        truncation (``frame_truncation`` / ``memalloc_walk_ns``) is included.
     """
     telemetry_writer.add_distribution_metric(_NS, "flush.wall_time_ms", flush_wall_time_ns / 1e6)
     telemetry_writer.add_distribution_metric(_NS, "flush.snapshot_wall_time_ms", snapshot_wall_time_ns / 1e6)
@@ -96,15 +101,55 @@ def emit_profiler_telemetry(
 
     if stats_json:
         try:
-            stats = json.loads(stats_json)
+            stats: dict[str, Any] = json.loads(stats_json)
         except (json.JSONDecodeError, TypeError):
             LOG.debug("[profiling] Failed to parse profiler stats JSON: %s", stats_json, exc_info=True)
         else:
             _emit_native_stats(stats)
+            _emit_frame_truncation(stats)
 
     _emit_lock_metrics()
     _emit_exception_metrics()
     _emit_memalloc_metrics()
+
+
+def _emit_frame_truncation(stats: dict[str, Any]) -> None:
+    """Emit per-collector stack truncation counts from ProfilerStats JSON."""
+    frame_truncation: Any = stats.get("frame_truncation")
+    if not isinstance(frame_truncation, dict):
+        return
+
+    for collector, collector_stats in frame_truncation.items():
+        if not isinstance(collector_stats, dict):
+            continue
+        max_frames: Any = collector_stats.get("max_frames")
+        samples: Any = collector_stats.get("samples")
+        samples_truncated: Any = collector_stats.get("samples_truncated")
+        max_depth: Any = collector_stats.get("max_depth")
+        depth_buckets: Any = collector_stats.get("depth_buckets")
+        if not isinstance(samples, int) or not isinstance(samples_truncated, int):
+            continue
+        if not isinstance(max_frames, int) or not isinstance(max_depth, int):
+            continue
+        if not isinstance(depth_buckets, dict):
+            continue
+
+        tags: tuple[tuple[str, str], ...] = (("collector", str(collector)), ("max_frames", str(max_frames)))
+        telemetry_writer.add_count_metric(_NS, "frames.samples", samples, tags)
+        telemetry_writer.add_count_metric(_NS, "frames.samples_truncated", samples_truncated, tags)
+        # frames_dropped stays in profile metadata; intake registers
+        # frames.samples_truncated, not a frames.dropped metric.
+        telemetry_writer.add_distribution_metric(_NS, "frames.max_depth", max_depth, tags)
+        for bucket, count in depth_buckets.items():
+            if isinstance(count, int) and count:
+                telemetry_writer.add_count_metric(_NS, "frames.stack_depth", count, tags + (("depth", str(bucket)),))
+
+    walk_ns: Any = stats.get("memalloc_walk_ns", 0)
+    if isinstance(walk_ns, int) and walk_ns and "alloc" in frame_truncation:
+        alloc_stats: Any = frame_truncation["alloc"]
+        if isinstance(alloc_stats, dict) and isinstance(alloc_stats.get("max_frames"), int):
+            memalloc_tags: tuple[tuple[str, str], ...] = (("max_frames", str(alloc_stats["max_frames"])),)
+            telemetry_writer.add_distribution_metric(_NS, "memalloc.walk_ns", walk_ns, memalloc_tags)
 
 
 def _emit_native_stats(stats: dict[str, Any]) -> None:

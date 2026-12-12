@@ -27,6 +27,8 @@ Frame::create(EchionSampler& echion, PyCodeObject* code, int lasti)
     }
 
     auto frame = std::make_unique<Frame>(*maybe_filename, *maybe_name);
+    frame->is_generator =
+      (code->co_flags & (CO_GENERATOR | CO_COROUTINE | CO_ITERABLE_COROUTINE | CO_ASYNC_GENERATOR)) != 0;
     auto infer_location_success = frame->infer_location(code, lasti);
     if (!infer_location_success) {
         return ErrorKind::LocationError;

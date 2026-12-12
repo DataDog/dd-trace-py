@@ -17,6 +17,8 @@
 #include "echion/threads.h"
 #include "echion/vm.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -600,12 +602,26 @@ Sampler::sampling_thread(const uint64_t seq_num)
         thread_running.store(false);
     }
     thread_exit_cv.notify_all();
+
+    // Wake pause() too: it also waits for !thread_running. Taking pause_mutex_ orders the store
+    // above before a waiter's predicate check, so the wakeup cannot be lost.
+    {
+        std::lock_guard<std::mutex> lock(pause_mutex_);
+    }
+    pause_cv_.notify_all();
 }
 
 void
 Sampler::set_interval(double new_interval_s)
 {
-    microsecond_t new_interval_us = static_cast<microsecond_t>(new_interval_s * 1e6);
+    if (!std::isfinite(new_interval_s)) {
+        new_interval_s = g_default_sampling_period_s;
+    }
+    // Clamp before the cast, which is undefined for out-of-range values.
+    const double clamped_interval_us = std::clamp(new_interval_s * 1e6,
+                                                  static_cast<double>(g_min_sampling_period_us),
+                                                  static_cast<double>(g_max_sampling_period_us));
+    const auto new_interval_us = static_cast<microsecond_t>(clamped_interval_us);
     sample_interval_us.store(new_interval_us);
     Sample::profile_borrow().stats().set(ProfilerStats::Gauge::sampling_interval_us, new_interval_us);
 }
@@ -619,8 +635,9 @@ Sampler::set_max_frames(uint64_t value)
         return false;
     }
 
-    // Setting to 0 uses the default limit.
-    const size_t requested = value == 0 ? g_default_max_nframes : static_cast<size_t>(value);
+    // Setting to 0 uses the default limit. Unwinding never goes deeper than MAX_STACK_UNWIND_SAFETY_LIMIT.
+    const size_t requested = value == 0 ? g_default_max_nframes
+                                        : static_cast<size_t>(std::min<uint64_t>(value, MAX_STACK_UNWIND_SAFETY_LIMIT));
     echion->set_max_frames(requested);
     return true;
 }
@@ -902,11 +919,25 @@ Sampler::start()
     }
 #endif
 
-    sampler_active_.store(true);
-
     // Mark the thread as running before it is launched, not from the thread itself: otherwise an
     // immediate stop() would early exit and the sampling thread would keep running indefinitely.
-    thread_running.store(true);
+    // The flag is still set while a sampling thread that outlived a stop() timeout finishes its cycle:
+    // refuse to launch a second thread, which would share its unsynchronized state.
+    bool previous_thread_running = false;
+    if (!thread_running.compare_exchange_strong(previous_thread_running, true)) {
+        std::cerr << "ddtrace stack profiler: not starting the sampling thread because the previous one is still "
+                     "running."
+                  << std::endl;
+        return false;
+    }
+
+    // Clear the registry here rather than before the reservation: the previous sampling thread has published its
+    // exit after its last registry read, and the next one is not launched yet.
+    if (native_call_registry_reset_pending_.exchange(false)) {
+        ProfilerState::get().native_call_registry.reset();
+    }
+
+    sampler_active_.store(true);
 
     // Launch the sampling thread.
     // Thread lifetime is bounded by the value of the sequence number.  When it is changed from the value the thread was
@@ -940,14 +971,18 @@ Sampler::start()
     return true;
 }
 
-void
+bool
 Sampler::stop()
 {
     sampler_active_.store(false);
 
     // Modifying the thread sequence number will cause the sampling thread to exit when it completes
-    // a sampling loop.
-    ++thread_seq_num;
+    // a sampling loop. Change it under pause_mutex_ so a sampling thread that is about to wait for
+    // resume() cannot miss the notification below and stay paused.
+    {
+        std::lock_guard<std::mutex> lock(pause_mutex_);
+        ++thread_seq_num;
+    }
 
     // Wake the sampling thread if it's paused, so it can observe the seq_num
     // change and exit.
@@ -958,8 +993,10 @@ Sampler::stop()
     constexpr auto timeout = std::chrono::seconds(3);
     bool exited = thread_exit_cv.wait_for(lock, timeout, [this]() { return !thread_running.load(); });
     if (!exited) {
-        std::cerr << "Failed to stop sampling thread after timeout, exiting forcefully." << std::endl;
+        std::cerr << "ddtrace stack profiler: the sampling thread did not stop within " << timeout.count()
+                  << " seconds; it will exit after its current sampling cycle." << std::endl;
     }
+    return exited;
 }
 
 PauseResult

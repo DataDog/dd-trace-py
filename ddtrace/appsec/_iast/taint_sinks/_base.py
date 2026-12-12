@@ -2,6 +2,7 @@ from typing import Optional
 from typing import Union
 
 from ddtrace.appsec._iast._taint_tracking import OriginType
+from ddtrace.appsec._iast._taint_tracking import VulnerabilityType
 from ddtrace.appsec._iast._taint_tracking import get_ranges
 from ddtrace.appsec._iast.sampling.vulnerability_detection import rollback_quota
 from ddtrace.appsec._iast.sampling.vulnerability_detection import should_process_vulnerability
@@ -40,7 +41,7 @@ class taint_sink_deduplication(deduplication[bool]):
 
 class VulnerabilityBase:
     vulnerability_type = ""
-    secure_mark = 0
+    secure_mark: Optional[VulnerabilityType] = None
 
     @staticmethod
     def has_quota() -> bool:
@@ -174,7 +175,7 @@ class VulnerabilityBase:
         secure_mark = cls.secure_mark
         has_unsecured_range = False
         for taint_range in ranges:
-            if taint_range.has_secure_mark(secure_mark):
+            if secure_mark is not None and taint_range.has_secure_mark(secure_mark):
                 continue
             if not origins_to_exclude or taint_range.source.origin not in origins_to_exclude:
                 return True

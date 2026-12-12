@@ -9,20 +9,6 @@
 
 namespace Datadog {
 
-// True when table[i].id is the enum value i for every row, so each row describes the value its
-// position stands for. A row left out at the end is value-initialized to id 0 and fails this too.
-template<typename Table>
-constexpr bool
-covers_every_value_in_order(const Table& table)
-{
-    for (size_t i = 0; i < table.size(); ++i) {
-        if (static_cast<size_t>(table[i].id) != i) {
-            return false;
-        }
-    }
-    return true;
-}
-
 // True when the name of every row sorts strictly after the name of the row before, so the rows are in
 // alphabetical order of JSON key and no key appears twice.
 template<typename Table>
@@ -37,12 +23,71 @@ names_sorted(const Table& table)
     return true;
 }
 
+// Memory collector sample kinds whose stack truncation we track. The order
+// matches the names returned by frame_collector_name() and the Python telemetry code.
+enum class FrameCollector : std::uint8_t
+{
+    alloc = 0,
+    heap,
+    count_,
+};
+
+inline constexpr std::size_t kFrameCollectorCount = static_cast<std::size_t>(FrameCollector::count_);
+
+const char*
+frame_collector_name(FrameCollector collector);
+
+// Upper edges (inclusive) of the stack depth buckets. A last bucket holds
+// everything deeper than the final edge. 599 is the deepest stack the
+// backend accepts, so the buckets show what share each candidate limit covers.
+// JSON / telemetry tags are le_<edge> for each edge, then gt_<last edge>.
+inline constexpr std::size_t kFrameDepthBucketEdges[] = { 64, 128, 256, 599 };
+inline constexpr std::size_t kFrameDepthBucketCount =
+  sizeof(kFrameDepthBucketEdges) / sizeof(kFrameDepthBucketEdges[0]) + 1;
+
+// Builds the telemetry depth tag for bucket index from kFrameDepthBucketEdges.
+inline std::string
+frame_depth_bucket_name(std::size_t bucket)
+{
+    if (bucket >= kFrameDepthBucketCount) {
+        return "unknown";
+    }
+    if (bucket == kFrameDepthBucketCount - 1) {
+        return "gt_" + std::to_string(kFrameDepthBucketEdges[kFrameDepthBucketCount - 2]);
+    }
+    return "le_" + std::to_string(kFrameDepthBucketEdges[bucket]);
+}
+
+// Per-collector stack truncation counters for one profile.
+// "Depth" is kept frames plus omitted frames.
+struct FrameTruncationStats
+{
+    unsigned int max_frames = 0;
+    std::size_t samples = 0;
+    std::size_t samples_truncated = 0;
+    std::size_t frames_dropped = 0;
+    std::size_t max_depth = 0;
+    std::size_t depth_buckets[kFrameDepthBucketCount] = {};
+
+    void record(std::size_t kept_frames, std::size_t dropped_frames, unsigned int sample_max_frames);
+};
+
+// Frame truncation + memalloc walk time for one profile. Serialized into
+// ProfilerStats JSON (frame_truncation / memalloc_walk_ns) for metadata and
+// Python telemetry; there is no separate take API.
+struct FrameStats
+{
+    FrameTruncationStats collectors[kFrameCollectorCount] = {};
+    std::uint64_t memalloc_walk_ns = 0;
+};
+
 /*
 ProfilerStats holds statistics around Profiling to be sent along
 with the actual Profiles.
 
-Most statistics belong to one of three groups, each indexed by an enum with a matching metadata
-table (JSON key, and for flags the reset rule). Each enum and its table are in alphabetical order
+Most statistics belong to one of three groups, each declared once in an X-macro list that expands to
+both the group's enum and its metadata table (JSON key, and for counters and flags the lock-free or
+reset rule), so row i of a table always describes enum value i. Each list is in alphabetical order
 of JSON key. Statistics whose update or reset rule differs from their group's stay named fields.
 
 Apart from the static add_lock_free(), none of its methods are thread-safe and it should typically used
@@ -51,34 +96,35 @@ with a mutex to protect access to the data.
 class ProfilerStats
 {
   public:
+#define DD_PROFILER_STATS_ENUMERATOR(name, ...) name,
+
     // Totals for the current profile: add() accumulates, reset_state() zeroes, and the JSON
-    // always includes them.
+    // always includes them. One X(name, lock_free) per Counter (see CounterInfo::lock_free).
+#define DD_PROFILER_STATS_COUNTERS(X)                                                                                  \
+    /* Asyncio task links not made because their map was full. Lock-free: linking runs without the profile lock. */    \
+    X(asyncio_task_link_cap_drops, true)                                                                               \
+    /* copy_memory errors. Lock-free: copy_memory runs without the profile lock. */                                    \
+    X(copy_memory_error_count, true)                                                                                   \
+    /* Frames left out of a sample because interning the name or function failed. Lock-free: the skip can happen       \
+       on a thread that does not hold the profile lock. */                                                             \
+    X(intern_failed_count, true)                                                                                       \
+    /* Interpreter list walks that stopped at an id not below the previous one (a cycle or corrupted list).            \
+       Lock-free, like the other interpreter_walk_* counters: the walk runs without the profile lock. */               \
+    X(interpreter_walk_cycle_count, true)                                                                              \
+    /* Interpreter list walks that stopped at the interpreter limit with interpreters left in the list */              \
+    X(interpreter_walk_limit_count, true)                                                                              \
+    /* Interpreters skipped because they were still being initialised */                                               \
+    X(interpreter_walk_uninitialised_count, true)                                                                      \
+    /* CPU time (in microseconds) spent by the sampler thread capturing samples */                                     \
+    X(sample_capture_cpu_time_us, false)                                                                               \
+    /* Threads sampled successfully, summed over sampling cycles. A thread counts once per cycle even when it          \
+       pushes one sample per asyncio task or greenlet. */                                                              \
+    X(sample_count, false)                                                                                             \
+    /* Sampling events (one per collection cycle) */                                                                   \
+    X(sampling_event_count, false)
     enum class Counter : std::uint8_t
     {
-        // Asyncio task links not made because their map was full. Lock-free: links are made on the event loop
-        // thread, under the task link lock rather than the profile lock.
-        asyncio_task_link_cap_drops,
-        // copy_memory errors. Lock-free: copy_memory runs without the profile lock.
-        copy_memory_error_count,
-        // Frames left out of a sample because interning the name or function failed. Lock-free: the
-        // skip can happen on a thread that does not hold the profile lock.
-        intern_failed_count,
-        // Interpreter list walks that stopped at an id not below the previous one (a cycle or
-        // corrupted list). Lock-free, like the other interpreter_walk_* counters: the walk runs
-        // without the profile lock.
-        interpreter_walk_cycle_count,
-        // Interpreter list walks that stopped at the interpreter limit with interpreters left in the list
-        interpreter_walk_limit_count,
-        // Interpreters skipped because they were still being initialised
-        interpreter_walk_uninitialised_count,
-        // CPU time (in microseconds) spent by the sampler thread capturing samples
-        sample_capture_cpu_time_us,
-        // Threads sampled successfully, summed over sampling cycles. A thread counts once per cycle even
-        // when it pushes one sample per asyncio task or greenlet.
-        sample_count,
-        // Sampling events (one per collection cycle)
-        sampling_event_count,
-        Length_
+        DD_PROFILER_STATS_COUNTERS(DD_PROFILER_STATS_ENUMERATOR) Length_
     };
     struct CounterInfo
     {
@@ -90,78 +136,69 @@ class ProfilerStats
         // pending counts onto this object, and reset_state() drops them with the discarded profile.
         bool lock_free;
     };
-    static constexpr std::array<CounterInfo, static_cast<size_t>(Counter::Length_)> counter_info{ {
-      { Counter::asyncio_task_link_cap_drops, "asyncio_task_link_cap_drops", true },
-      { Counter::copy_memory_error_count, "copy_memory_error_count", true },
-      { Counter::intern_failed_count, "intern_failed_count", true },
-      { Counter::interpreter_walk_cycle_count, "interpreter_walk_cycle_count", true },
-      { Counter::interpreter_walk_limit_count, "interpreter_walk_limit_count", true },
-      { Counter::interpreter_walk_uninitialised_count, "interpreter_walk_uninitialised_count", true },
-      { Counter::sample_capture_cpu_time_us, "sample_capture_cpu_time_us", false },
-      { Counter::sample_count, "sample_count", false },
-      { Counter::sampling_event_count, "sampling_event_count", false },
-    } };
-    static_assert(covers_every_value_in_order(counter_info),
-                  "counter_info must list every Counter once, in enum order");
-    static_assert(names_sorted(counter_info), "counter_info names must be in alphabetical order");
+#define DD_PROFILER_STATS_COUNTER_INFO(name, lock_free) CounterInfo{ Counter::name, #name, lock_free },
+    static constexpr std::array counter_info{ DD_PROFILER_STATS_COUNTERS(DD_PROFILER_STATS_COUNTER_INFO) };
+#undef DD_PROFILER_STATS_COUNTER_INFO
+#undef DD_PROFILER_STATS_COUNTERS
+    static_assert(names_sorted(counter_info), "Counter entries must be in alphabetical order");
 
     // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
+    // One X(name) per Gauge.
+#define DD_PROFILER_STATS_GAUGES(X)                                                                                    \
+    /* Discovered asyncio runtime offset of the interpreter's task list head */                                        \
+    X(asyncio_interpreter_tasks_head_offset)                                                                           \
+    /* Discovered asyncio runtime offset of the thread's task list head */                                             \
+    X(asyncio_thread_tasks_head_offset)                                                                                \
+    /* Greenlets currently tracked by the stack profiler */                                                            \
+    X(greenlet_count)                                                                                                  \
+    /* Heap samples dropped because the cap was reached (cumulative over tracker lifetime) */                          \
+    X(heap_tracker_cap_drops)                                                                                          \
+    /* Allocations currently tracked by the heap tracker */                                                            \
+    X(heap_tracker_count)                                                                                              \
+    /* Heap samples dropped because building or exporting them threw, e.g. out of memory (cumulative over tracker      \
+       lifetime) */                                                                                                    \
+    X(heap_tracker_failed_drops)                                                                                       \
+    /* Latest sampling interval (in microseconds) as determined by adaptive sampling */                                \
+    X(sampling_interval_us)                                                                                            \
+    /* Entries in the echion StringTable */                                                                            \
+    X(string_table_count)
     enum class Gauge : std::uint8_t
     {
-        // Discovered asyncio runtime offsets
-        asyncio_interpreter_tasks_head_offset,
-        asyncio_thread_tasks_head_offset,
-        // Greenlets currently tracked by the stack profiler
-        greenlet_count,
-        // Heap samples dropped because the cap was reached (cumulative over tracker lifetime)
-        heap_tracker_cap_drops,
-        // Allocations currently tracked by the heap tracker
-        heap_tracker_count,
-        // Heap samples dropped because building or exporting them threw, e.g. out of memory
-        // (cumulative over tracker lifetime)
-        heap_tracker_failed_drops,
-        // Latest sampling interval (in microseconds) as determined by adaptive sampling
-        sampling_interval_us,
-        // Entries in the echion StringTable
-        string_table_count,
-        Length_
+        DD_PROFILER_STATS_GAUGES(DD_PROFILER_STATS_ENUMERATOR) Length_
     };
     struct GaugeInfo
     {
         Gauge id;
         std::string_view name;
     };
-    static constexpr std::array<GaugeInfo, static_cast<size_t>(Gauge::Length_)> gauge_info{ {
-      { Gauge::asyncio_interpreter_tasks_head_offset, "asyncio_interpreter_tasks_head_offset" },
-      { Gauge::asyncio_thread_tasks_head_offset, "asyncio_thread_tasks_head_offset" },
-      { Gauge::greenlet_count, "greenlet_count" },
-      { Gauge::heap_tracker_cap_drops, "heap_tracker_cap_drops" },
-      { Gauge::heap_tracker_count, "heap_tracker_count" },
-      { Gauge::heap_tracker_failed_drops, "heap_tracker_failed_drops" },
-      { Gauge::sampling_interval_us, "sampling_interval_us" },
-      { Gauge::string_table_count, "string_table_count" },
-    } };
-    static_assert(covers_every_value_in_order(gauge_info), "gauge_info must list every Gauge once, in enum order");
-    static_assert(names_sorted(gauge_info), "gauge_info names must be in alphabetical order");
+#define DD_PROFILER_STATS_GAUGE_INFO(name) GaugeInfo{ Gauge::name, #name },
+    static constexpr std::array gauge_info{ DD_PROFILER_STATS_GAUGES(DD_PROFILER_STATS_GAUGE_INFO) };
+#undef DD_PROFILER_STATS_GAUGE_INFO
+#undef DD_PROFILER_STATS_GAUGES
+    static_assert(names_sorted(gauge_info), "Gauge entries must be in alphabetical order");
 
     // Latest values: set() overwrites and the JSON includes them only once set. reset_state() unsets
-    // them, except the fast_copy_memory_* flags (see FlagInfo::survives_reset).
+    // them, except the fast_copy_memory_* flags (see FlagInfo::survives_reset). One X(name, survives_reset)
+    // per Flag.
+#define DD_PROFILER_STATS_FLAGS(X)                                                                                     \
+    /* Asyncio diagnostic: whether the asyncio hooks initialized. With asyncio_runtime_offsets_discovered, tells       \
+       hook, offset discovery, and task traversal failures apart. */                                                   \
+    X(asyncio_initialized, false)                                                                                      \
+    /* Asyncio diagnostic: whether the asyncio runtime offsets were discovered (see asyncio_initialized) */            \
+    X(asyncio_runtime_offsets_discovered, false)                                                                       \
+    /* Whether safe_memcpy initialized at startup; static per process */                                               \
+    X(fast_copy_memory_capable, true)                                                                                  \
+    /* Desired: reclaim intent surviving warmup (active is cleared) */                                                 \
+    X(fast_copy_memory_desired, true)                                                                                  \
+    /* Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts */                            \
+    X(fast_copy_memory_enabled, true)                                                                                  \
+    /* Sticky: fell back to syscall copy (init failure, foreign handler, etc.) */                                      \
+    X(fast_copy_memory_syscall_fallback, true)                                                                         \
+    /* User opted out of fast copy (env var or set_fast_copy(false)); static per process */                            \
+    X(fast_copy_memory_user_disabled, true)
     enum class Flag : std::uint8_t
     {
-        // Asyncio diagnostics used to distinguish hook, offset discovery, and task traversal failures
-        asyncio_initialized,
-        asyncio_runtime_offsets_discovered,
-        // Whether safe_memcpy initialized at startup; static per process
-        fast_copy_memory_capable,
-        // Desired: reclaim intent surviving warmup (active is cleared)
-        fast_copy_memory_desired,
-        // Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts
-        fast_copy_memory_enabled,
-        // Sticky: fell back to syscall copy (init failure, foreign handler, etc.)
-        fast_copy_memory_syscall_fallback,
-        // User opted out of fast copy (env var or set_fast_copy(false)); static per process
-        fast_copy_memory_user_disabled,
-        Length_
+        DD_PROFILER_STATS_FLAGS(DD_PROFILER_STATS_ENUMERATOR) Length_
     };
     struct FlagInfo
     {
@@ -171,17 +208,13 @@ class ProfilerStats
         // reset_state() keeps them and copy_fast_copy_metadata_from() carries them across swaps.
         bool survives_reset;
     };
-    static constexpr std::array<FlagInfo, static_cast<size_t>(Flag::Length_)> flag_info{ {
-      { Flag::asyncio_initialized, "asyncio_initialized", false },
-      { Flag::asyncio_runtime_offsets_discovered, "asyncio_runtime_offsets_discovered", false },
-      { Flag::fast_copy_memory_capable, "fast_copy_memory_capable", true },
-      { Flag::fast_copy_memory_desired, "fast_copy_memory_desired", true },
-      { Flag::fast_copy_memory_enabled, "fast_copy_memory_enabled", true },
-      { Flag::fast_copy_memory_syscall_fallback, "fast_copy_memory_syscall_fallback", true },
-      { Flag::fast_copy_memory_user_disabled, "fast_copy_memory_user_disabled", true },
-    } };
-    static_assert(covers_every_value_in_order(flag_info), "flag_info must list every Flag once, in enum order");
-    static_assert(names_sorted(flag_info), "flag_info names must be in alphabetical order");
+#define DD_PROFILER_STATS_FLAG_INFO(name, survives_reset) FlagInfo{ Flag::name, #name, survives_reset },
+    static constexpr std::array flag_info{ DD_PROFILER_STATS_FLAGS(DD_PROFILER_STATS_FLAG_INFO) };
+#undef DD_PROFILER_STATS_FLAG_INFO
+#undef DD_PROFILER_STATS_FLAGS
+    static_assert(names_sorted(flag_info), "Flag entries must be in alphabetical order");
+
+#undef DD_PROFILER_STATS_ENUMERATOR
 
   private:
     static void add_pending(Counter counter, size_t count);
@@ -202,6 +235,10 @@ class ProfilerStats
     // Peak number of asyncio tasks seen across sampled threads in any single sampling
     // cycle during the current profile period (see set_asyncio_task_count).
     std::optional<size_t> asyncio_task_count;
+
+    // Stack truncation counters for alloc and heap samples, plus the time memalloc spent walking stacks.
+    // Nested JSON and per-collector recording, so it stays a named field rather than a table row.
+    FrameStats frame_stats{};
 
   public:
     ProfilerStats() = default;
@@ -247,6 +284,13 @@ class ProfilerStats
     void set_asyncio_loop_tracked(bool tracked);
 
     void set_asyncio_task_count(size_t count);
+
+    void record_frame_truncation(FrameCollector collector,
+                                 size_t kept_frames,
+                                 size_t dropped_frames,
+                                 unsigned int max_frames);
+    void add_memalloc_walk_ns(uint64_t walk_ns);
+    const FrameStats& get_frame_stats() const;
 
     // Returns a JSON string containing relevant Profiler Stats to be included
     // in the libdatadog payload.
