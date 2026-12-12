@@ -1075,23 +1075,35 @@ Sampler::weak_link_tasks(PyObject* parent, PyObject* child)
     echion->weak_link_task(parent, child);
 }
 
+// Drops one tracked greenlet from the count of native_id, so that the thread leaves the greenlet
+// sampling path once it has no tracked greenlets left.
+static void
+release_greenlet_thread(std::unordered_map<uintptr_t, size_t>& greenlet_thread_map, unsigned long native_id)
+{
+    auto it = greenlet_thread_map.find(native_id);
+    if (it != greenlet_thread_map.end() && --it->second == 0) {
+        greenlet_thread_map.erase(it);
+    }
+}
+
 void
 Sampler::track_greenlet(uintptr_t greenlet_id, TaskName name, PyObject* frame)
 {
     const std::lock_guard<std::mutex> guard(echion->greenlet_info_map_lock());
 
+    auto info = std::make_unique<GreenletInfo>(greenlet_id, frame, std::move(name));
+    info->native_id = PyThread_get_thread_native_id();
+    echion->greenlet_thread_map()[info->native_id]++;
+
     auto& greenlet_info_map = echion->greenlet_info_map();
     auto entry = greenlet_info_map.find(greenlet_id);
     if (entry != greenlet_info_map.end()) {
         // Greenlet is already tracked so we update its info
-        entry->second = std::make_unique<GreenletInfo>(greenlet_id, frame, std::move(name));
+        release_greenlet_thread(echion->greenlet_thread_map(), entry->second->native_id);
+        entry->second = std::move(info);
     } else {
-        greenlet_info_map.emplace(greenlet_id, std::make_unique<GreenletInfo>(greenlet_id, frame, std::move(name)));
+        greenlet_info_map.emplace(greenlet_id, std::move(info));
     }
-
-    // Update the thread map
-    auto native_id = PyThread_get_thread_native_id();
-    echion->greenlet_thread_map()[native_id] = greenlet_id;
 }
 
 void
@@ -1102,11 +1114,11 @@ Sampler::untrack_greenlet(uintptr_t greenlet_id)
     auto& greenlet_info_map = echion->greenlet_info_map();
     auto entry = greenlet_info_map.find(greenlet_id);
     if (entry != greenlet_info_map.end()) {
+        release_greenlet_thread(echion->greenlet_thread_map(), entry->second->native_id);
         greenlet_info_map.erase(entry);
     }
 
     echion->greenlet_parent_map().erase(greenlet_id);
-    echion->greenlet_thread_map().erase(greenlet_id);
 }
 
 void

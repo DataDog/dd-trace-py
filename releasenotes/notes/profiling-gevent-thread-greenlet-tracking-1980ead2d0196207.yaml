@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Fixes an issue in gevent applications where a thread kept being profiled as a
+    greenlet thread after all of its greenlets had finished, which added stack-sampling overhead
+    for the rest of the process.
