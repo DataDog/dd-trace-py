@@ -547,32 +547,47 @@ def test_debug_logs_drop_after_rejected_delivery(caplog, sample_exposure_event):
     assert "Feature Flags: 1 exposure event(s) not delivered (HTTP 400); dropping them" in _writer_messages(caplog)
 
 
-def test_shutdown_does_not_wait_for_in_flight_delivery(caplog, sample_exposure_event):
+@pytest.mark.parametrize("other_writer_shutdown", [False, True])
+def test_shutdown_does_not_wait_for_in_flight_delivery(caplog, sample_exposure_event, other_writer_shutdown):
     sending = threading.Event()
     release = threading.Event()
+    delivery_thread = []
 
     def send(*args):
+        delivery_thread.append(threading.get_ident())
         sending.set()
         assert release.wait(5)
         return mock.Mock(status=200)
+
+    def shutdown_messages():
+        return [
+            record.getMessage()
+            for record in caplog.records
+            if record.thread == delivery_thread[0] and "exposure writer shutdown flush outcome" in record.getMessage()
+        ]
 
     writer = ExposureWriter(interval=0.01, enabled=True, route_selector=_route_selector())
     with (
         caplog.at_level("DEBUG", logger=WRITER_LOGGER),
         mock.patch.object(writer, "_send_payload_with_retry", send),
         mock.patch.object(writer, "join", wraps=writer.join) as join,
+        mock.patch.object(writer, "on_shutdown", wraps=writer.on_shutdown) as shutdown,
     ):
         writer.enqueue(sample_exposure_event)
         writer.start()
         try:
             assert sending.wait(5)
+            if other_writer_shutdown:
+                ExposureWriter(interval=60.0, route_selector=_route_selector()).on_shutdown()
             writer.stop()
             join.assert_not_called()
-            assert "exposure writer shutdown flush outcome" not in caplog.text
+            shutdown.assert_not_called()
+            assert shutdown_messages() == []
         finally:
             release.set()
             writer.join(timeout=5)
-    assert "exposure writer shutdown flush outcome" in caplog.text
+    shutdown.assert_called_once_with()
+    assert len(shutdown_messages()) == 1
 
 
 def test_shutdown_logs_pending_exposure_outcome_in_background(caplog, sample_exposure_event):
