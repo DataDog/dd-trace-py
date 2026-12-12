@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -82,12 +84,104 @@ struct FrameStats
 };
 
 /*
+ProcessStats holds statistics that describe the process rather than the current profile, reported
+with every profile. ProfilerState owns the process's instance, so taking or resetting the
+ProfilerStats of a profile leaves them as they are. A forked child keeps the parent's interval and
+flags, but not its serialize failures, which the parent reports (see postfork_child).
+
+Lock-free: the stack sampler sets them and the uploader reads them. Each value is read and written on
+its own.
+*/
+class ProcessStats
+{
+  public:
+    // Latest values: set() overwrites and the JSON includes them only once set. One X(name) per Value.
+#define DD_PROCESS_STATS_VALUES(X)                                                                                     \
+    /* Latest sampling interval in microseconds, as set at start or by adaptive sampling */                            \
+    X(sampling_interval_us)
+#define DD_PROCESS_STATS_ENUMERATOR(name) name,
+    enum class Value : std::uint8_t
+    {
+        DD_PROCESS_STATS_VALUES(DD_PROCESS_STATS_ENUMERATOR) Length_
+    };
+#undef DD_PROCESS_STATS_ENUMERATOR
+    struct ValueInfo
+    {
+        Value id;
+        std::string_view name;
+    };
+#define DD_PROCESS_STATS_VALUE_INFO(name) ValueInfo{ Value::name, #name },
+    static constexpr std::array value_info{ DD_PROCESS_STATS_VALUES(DD_PROCESS_STATS_VALUE_INFO) };
+#undef DD_PROCESS_STATS_VALUE_INFO
+#undef DD_PROCESS_STATS_VALUES
+    static_assert(names_sorted(value_info), "Value entries must be in alphabetical order");
+
+    ProcessStats();
+
+    void set(Value id, size_t value);
+    std::optional<size_t> get(Value id) const;
+
+    // Latest values: set() overwrites and the JSON includes them only once set. One X(name) per Flag.
+#define DD_PROCESS_STATS_FLAGS(X)                                                                                      \
+    /* Whether safe_memcpy initialized at startup; static per process */                                               \
+    X(fast_copy_memory_capable)                                                                                        \
+    /* Desired: reclaim intent surviving warmup (active is cleared) */                                                 \
+    X(fast_copy_memory_desired)                                                                                        \
+    /* Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts */                            \
+    X(fast_copy_memory_enabled)                                                                                        \
+    /* Sticky: fell back to syscall copy (init failure, foreign handler, etc.) */                                      \
+    X(fast_copy_memory_syscall_fallback)                                                                               \
+    /* User opted out of fast copy (env var or set_fast_copy(false)); static per process */                            \
+    X(fast_copy_memory_user_disabled)
+#define DD_PROCESS_STATS_ENUMERATOR(name) name,
+    enum class Flag : std::uint8_t
+    {
+        DD_PROCESS_STATS_FLAGS(DD_PROCESS_STATS_ENUMERATOR) Length_
+    };
+#undef DD_PROCESS_STATS_ENUMERATOR
+    struct FlagInfo
+    {
+        Flag id;
+        std::string_view name;
+    };
+#define DD_PROCESS_STATS_FLAG_INFO(name) FlagInfo{ Flag::name, #name },
+    static constexpr std::array flag_info{ DD_PROCESS_STATS_FLAGS(DD_PROCESS_STATS_FLAG_INFO) };
+#undef DD_PROCESS_STATS_FLAG_INFO
+#undef DD_PROCESS_STATS_FLAGS
+    static_assert(names_sorted(flag_info), "Flag entries must be in alphabetical order");
+
+    void set(Flag flag, bool value);
+    std::optional<bool> get(Flag flag) const;
+
+    // Counts a profile dropped because it failed to serialize.
+    void record_serialize_failure();
+    // Returns the profiles dropped since the last call, for the next profile that serializes to report.
+    size_t take_serialize_failures();
+
+    // In the child after a fork, drops the parent's serialize failures, which the parent reports.
+    void postfork_child();
+
+  private:
+    std::atomic<size_t> serialize_failed_count{ 0 };
+
+    // Unset is not 0: Sampler::set_interval does not clamp, so an interval below 1us stores 0.
+    static constexpr size_t value_unset = std::numeric_limits<size_t>::max();
+    std::array<std::atomic<size_t>, value_info.size()> values;
+
+    static constexpr std::uint8_t unset = 0;
+    static constexpr std::uint8_t false_value = 1;
+    static constexpr std::uint8_t true_value = 2;
+    std::array<std::atomic<std::uint8_t>, flag_info.size()> flags{};
+};
+
+/*
 ProfilerStats holds statistics around Profiling to be sent along
 with the actual Profiles.
+Statistics that describe the process rather than the current profile are in ProcessStats.
 
 Most statistics belong to one of three groups, each declared once in an X-macro list that expands to
-both the group's enum and its metadata table (JSON key, and for counters and flags the lock-free or
-reset rule), so row i of a table always describes enum value i. Each list is in alphabetical order
+both the group's enum and its metadata table (JSON key, and for counters whether they are counted
+lock-free), so row i of a table always describes enum value i. Each list is in alphabetical order
 of JSON key. Statistics whose update or reset rule differs from their group's stay named fields.
 
 Apart from the static add_lock_free(), none of its methods are thread-safe and it should typically used
@@ -130,8 +224,8 @@ class ProfilerStats
         std::string_view name;
         // Counted lock-free, then folded under the profile lock: code that does not hold the profile
         // lock calls add_lock_free(counter) from any thread, which adds to a process-wide pending count.
-        // collect_pending(), called under the profile lock when the profile is snapshotted, moves the
-        // pending counts onto this object, and reset_state() drops them with the discarded profile.
+        // take_internal_metadata_json(), called under the profile lock once the profile serialized, moves
+        // the pending counts onto this object, and reset_state() drops them with the discarded profile.
         bool lock_free;
     };
 #define DD_PROFILER_STATS_COUNTER_INFO(name, lock_free) CounterInfo{ Counter::name, #name, lock_free },
@@ -156,8 +250,6 @@ class ProfilerStats
     /* Heap samples dropped because building or exporting them threw, e.g. out of memory (cumulative over tracker      \
        lifetime) */                                                                                                    \
     X(heap_tracker_failed_drops)                                                                                       \
-    /* Latest sampling interval (in microseconds) as determined by adaptive sampling */                                \
-    X(sampling_interval_us)                                                                                            \
     /* Entries in the echion StringTable */                                                                            \
     X(string_table_count)
     enum class Gauge : std::uint8_t
@@ -175,25 +267,14 @@ class ProfilerStats
 #undef DD_PROFILER_STATS_GAUGES
     static_assert(names_sorted(gauge_info), "Gauge entries must be in alphabetical order");
 
-    // Latest values: set() overwrites and the JSON includes them only once set. reset_state() unsets
-    // them, except the fast_copy_memory_* flags (see FlagInfo::survives_reset). One X(name, survives_reset)
-    // per Flag.
+    // Latest values: set() overwrites, reset_state() unsets, and the JSON includes them only once set.
+    // One X(name) per Flag.
 #define DD_PROFILER_STATS_FLAGS(X)                                                                                     \
     /* Asyncio diagnostic: whether the asyncio hooks initialized. With asyncio_runtime_offsets_discovered, tells       \
        hook, offset discovery, and task traversal failures apart. */                                                   \
-    X(asyncio_initialized, false)                                                                                      \
+    X(asyncio_initialized)                                                                                             \
     /* Asyncio diagnostic: whether the asyncio runtime offsets were discovered (see asyncio_initialized) */            \
-    X(asyncio_runtime_offsets_discovered, false)                                                                       \
-    /* Whether safe_memcpy initialized at startup; static per process */                                               \
-    X(fast_copy_memory_capable, true)                                                                                  \
-    /* Desired: reclaim intent surviving warmup (active is cleared) */                                                 \
-    X(fast_copy_memory_desired, true)                                                                                  \
-    /* Whether fast_copy_memory (safe_memcpy) is enabled; unset until the sampler starts */                            \
-    X(fast_copy_memory_enabled, true)                                                                                  \
-    /* Sticky: fell back to syscall copy (init failure, foreign handler, etc.) */                                      \
-    X(fast_copy_memory_syscall_fallback, true)                                                                         \
-    /* User opted out of fast copy (env var or set_fast_copy(false)); static per process */                            \
-    X(fast_copy_memory_user_disabled, true)
+    X(asyncio_runtime_offsets_discovered)
     enum class Flag : std::uint8_t
     {
         DD_PROFILER_STATS_FLAGS(DD_PROFILER_STATS_ENUMERATOR) Length_
@@ -202,11 +283,8 @@ class ProfilerStats
     {
         Flag id;
         std::string_view name;
-        // The fast_copy_memory_* flags describe process-wide state rather than the current profile, so
-        // reset_state() keeps them and copy_fast_copy_metadata_from() carries them across swaps.
-        bool survives_reset;
     };
-#define DD_PROFILER_STATS_FLAG_INFO(name, survives_reset) FlagInfo{ Flag::name, #name, survives_reset },
+#define DD_PROFILER_STATS_FLAG_INFO(name) FlagInfo{ Flag::name, #name },
     static constexpr std::array flag_info{ DD_PROFILER_STATS_FLAGS(DD_PROFILER_STATS_FLAG_INFO) };
 #undef DD_PROFILER_STATS_FLAG_INFO
 #undef DD_PROFILER_STATS_FLAGS
@@ -217,14 +295,12 @@ class ProfilerStats
   private:
     static void add_pending(Counter counter, size_t count);
 
+    std::string build_internal_metadata_json(const ProcessStats& process_stats,
+                                             std::optional<size_t> serialize_failed_count) const;
+
     std::array<size_t, counter_info.size()> counters{};
     std::array<std::optional<size_t>, gauge_info.size()> gauges{};
     std::array<std::optional<bool>, flag_info.size()> flags{};
-
-    // Earlier profiles that failed to serialize, and so were dropped, since the last profile that
-    // serialized. Reported with the next profile that serializes. reset_state() keeps it, because the
-    // failed attempts it counts are not part of the profile being discarded.
-    size_t serialize_failed_count = 0;
 
     // Whether any sampled thread had a tracked asyncio loop during the current profile period.
     // Stays true once set (see set_asyncio_loop_tracked).
@@ -241,6 +317,8 @@ class ProfilerStats
   public:
     ProfilerStats() = default;
     ~ProfilerStats() = default;
+    ProfilerStats(const ProfilerStats&) = delete;
+    ProfilerStats& operator=(const ProfilerStats&) = delete;
 
     void add(Counter counter, size_t count = 1);
     size_t get(Counter counter) const;
@@ -250,9 +328,6 @@ class ProfilerStats
 
     void set(Flag flag, bool value);
     std::optional<bool> get(Flag flag) const;
-
-    // fast_copy_memory_* are process-static; carry them across ProfilerStats swaps.
-    void copy_fast_copy_metadata_from(const ProfilerStats& other);
 
     // A Counter checked at compile time to be lock-free (see CounterInfo::lock_free).
     struct LockFreeCounter
@@ -271,13 +346,8 @@ class ProfilerStats
     // Adds to the pending count of a lock-free counter. Safe to call from any thread.
     static void add_lock_free(LockFreeCounter counter, size_t count = 1) { add_pending(counter.counter, count); }
 
-    // Moves the counts recorded since the last call onto the lock-free counters of this object.
+    // Moves the counts added since the last call onto the lock-free counters of this object.
     void collect_pending();
-
-    void add_serialize_failed_count(size_t count);
-    size_t get_serialize_failed_count() const;
-    // For a process that must not report the failures of another one (the child after a fork).
-    void clear_serialize_failed_count();
 
     void set_asyncio_loop_tracked(bool tracked);
 
@@ -290,9 +360,14 @@ class ProfilerStats
     void add_memalloc_walk_ns(uint64_t walk_ns);
     const FrameStats& get_frame_stats() const;
 
-    // Returns a JSON string containing relevant Profiler Stats to be included
-    // in the libdatadog payload.
-    std::string get_internal_metadata_json() const;
+    // Returns the JSON included in the libdatadog payload of the profile that just serialized: these
+    // stats with the pending lock-free counts, the process_stats and the serialize failures taken
+    // from it. Then resets these stats for the next profile.
+    std::string take_internal_metadata_json(ProcessStats& process_stats);
+    // Returns the same JSON without serialize_failed_count, and without taking or resetting anything, for
+    // the telemetry of a profile that failed to serialize. Call collect_pending() first to include the
+    // pending lock-free counts.
+    std::string get_internal_metadata_json(const ProcessStats& process_stats) const;
 
     void reset_state();
 };

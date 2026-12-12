@@ -1,6 +1,6 @@
 #include "sampler.hpp"
 
-#include "dd_wrapper/include/sample.hpp"
+#include "dd_wrapper/include/profiler_state.hpp"
 
 #include <gtest/gtest.h>
 
@@ -13,7 +13,7 @@ size_t
 effective_interval_after_set(double interval_s)
 {
     Datadog::Sampler::get().set_interval(interval_s);
-    return Datadog::Sample::profile_borrow().stats().get(Datadog::ProfilerStats::Gauge::sampling_interval_us).value();
+    return Datadog::ProfilerState::get().process_stats.get(Datadog::ProcessStats::Value::sampling_interval_us).value();
 }
 
 } // namespace

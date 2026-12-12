@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: With adaptive sampling disabled, the sampling interval is now reported with every profile
+    rather than only the first. Changing the sampling interval no longer waits for a profile upload in
+    progress.

@@ -4,6 +4,7 @@
 #include "profiler_state.hpp"
 #include "sample.hpp"
 
+#include <new>
 #include <numeric>
 #include <string>
 #include <string_view>
@@ -195,56 +196,53 @@ Datadog::UploaderBuilder::build()
     auto* ddog_exporter = &res.ok;
 
     // Perform profile encoding before creating the Uploader
-    // Also take the Profiler Stats and reset the one being written to
+    // Also take the internal metadata of the profile and reset the Profiler Stats being written to
     ddog_prof_Profile_SerializeResult encoded;
-    Datadog::ProfilerStats stats;
+    std::string internal_metadata_json;
     {
         // Only keep the lock for the duration of the encoding operation.
         auto borrowed = state.profile_state.borrow();
 
-        // Swap the ProfilerStats (which replaces the one being written to with an empty state).
-        // We do this first as we still want to reset ProfilerStats if the serialization fails.
-        std::swap(stats, borrowed.stats());
-        borrowed.stats().copy_fast_copy_metadata_from(stats);
-        // Lock-free counts since the last snapshot belong to this profile. If serialize fails,
-        // this object is destroyed and the counts go with it.
-        stats.collect_pending();
-
-        // Save the telemetry snapshot now, at the swap boundary, so it survives a
-        // serialization failure that returns before the Uploader is created.
-        // Frame truncation rides in this JSON (no separate take handoff).
-        // If allocation fails, proceed without telemetry rather than crashing.
-        try {
-            state.last_upload_stats_json = stats.get_internal_metadata_json();
-        } catch (const std::bad_alloc&) {
-            state.last_upload_stats_json.clear();
-        }
-
         // Try to encode the Profile (which will also reset it)
         encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);
         if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
-            // The profile is dropped. Count it, with the earlier failures that the swapped-out stats
-            // were holding, in the stats of the next profile so that its upload reports them.
-            borrowed.stats().add_serialize_failed_count(stats.get_serialize_failed_count() + 1);
+            // The profile is dropped with its stats. Keep them for telemetry, which reports the
+            // profiler's overhead whether or not the profile is uploaded. If allocation fails,
+            // proceed without telemetry rather than crashing.
+            borrowed.stats().collect_pending();
+            try {
+                state.last_upload_stats_json = borrowed.stats().get_internal_metadata_json(state.process_stats);
+            } catch (const std::bad_alloc&) {
+                state.last_upload_stats_json.clear();
+            }
+            borrowed.stats().reset_state();
+            state.process_stats.record_serialize_failure();
             auto err = encoded.err;
             std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
             ddog_Error_drop(&err);
             ddog_prof_Exporter_drop(ddog_exporter);
             return errmsg;
         }
+        internal_metadata_json = borrowed.stats().take_internal_metadata_json(state.process_stats);
+    }
+
+    // Telemetry reports the same stats as the upload, frame truncation included (no separate take
+    // handoff). If allocation fails, proceed without telemetry.
+    try {
+        state.last_upload_stats_json = internal_metadata_json;
+    } catch (const std::bad_alloc&) {
+        state.last_upload_stats_json.clear();
     }
 
     // We create a std::variant here instead of creating a temporary Uploader object.
-    // i.e. return Datadog::Uploader{ output_filename, *ddog_exporter, encoded.ok, std::move(stats) }
+    // i.e. return Datadog::Uploader{ output_filename, *ddog_exporter, encoded.ok, std::move(internal_metadata_json) }
     // because above code creates a temporary Uploader object, moves it into the
     // variant, and then the destructor of the temporary Uploader object is called
     // when the temporary Uploader object goes out of scope.
     // This was necessary to avoid double-free from calling ddog_prof_Exporter_drop()
     // in the destructor of Uploader. See comments in uploader.hpp for more details.
-    return std::variant<Datadog::Uploader, std::string>{ std::in_place_type<Datadog::Uploader>,
-                                                         state.output_filename,
-                                                         *ddog_exporter,
-                                                         encoded.ok,
-                                                         stats,
-                                                         state.process_tags };
+    return std::variant<Datadog::Uploader, std::string>{
+        std::in_place_type<Datadog::Uploader>, state.output_filename, *ddog_exporter, encoded.ok,
+        std::move(internal_metadata_json),     state.process_tags
+    };
 }

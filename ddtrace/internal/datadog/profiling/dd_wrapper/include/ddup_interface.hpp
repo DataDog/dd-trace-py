@@ -34,9 +34,9 @@ extern "C"
 } // extern "C"
 #endif
 
-// Uploads the profile and returns the ProfilerStats JSON captured at the swap
-// boundary inside UploaderBuilder::build(). The stats reflect the exact
-// completed period. Returns an empty string when the upload is not initialized
-// or when the stats snapshot cannot be allocated.
+// Uploads the profile and returns the ProfilerStats JSON of the profile that
+// UploaderBuilder::build() took, or dropped on a serialization failure. The stats
+// reflect the exact completed period. Returns an empty string when the upload is
+// not initialized or when the stats snapshot cannot be allocated.
 std::string
 ddup_upload();

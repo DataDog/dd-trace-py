@@ -141,6 +141,63 @@ Datadog::FrameTruncationStats::record(size_t kept_frames, size_t dropped_frames,
     ++depth_buckets[bucket];
 }
 
+Datadog::ProcessStats::ProcessStats()
+{
+    for (auto& value : values) {
+        value.store(value_unset, std::memory_order_relaxed);
+    }
+}
+
+void
+Datadog::ProcessStats::set(Value id, size_t value)
+{
+    values[static_cast<size_t>(id)].store(value, std::memory_order_relaxed);
+}
+
+std::optional<size_t>
+Datadog::ProcessStats::get(Value id) const
+{
+    const size_t value = values[static_cast<size_t>(id)].load(std::memory_order_relaxed);
+    if (value == value_unset) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+void
+Datadog::ProcessStats::set(Flag flag, bool value)
+{
+    flags[static_cast<size_t>(flag)].store(value ? true_value : false_value, std::memory_order_relaxed);
+}
+
+std::optional<bool>
+Datadog::ProcessStats::get(Flag flag) const
+{
+    const std::uint8_t value = flags[static_cast<size_t>(flag)].load(std::memory_order_relaxed);
+    if (value == unset) {
+        return std::nullopt;
+    }
+    return value == true_value;
+}
+
+void
+Datadog::ProcessStats::record_serialize_failure()
+{
+    serialize_failed_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+size_t
+Datadog::ProcessStats::take_serialize_failures()
+{
+    return serialize_failed_count.exchange(0, std::memory_order_relaxed);
+}
+
+void
+Datadog::ProcessStats::postfork_child()
+{
+    serialize_failed_count.store(0, std::memory_order_relaxed);
+}
+
 void
 Datadog::ProfilerStats::add(Counter counter, size_t count)
 {
@@ -188,25 +245,10 @@ Datadog::ProfilerStats::reset_state()
         }
     }
     gauges.fill(std::nullopt);
-    for (size_t i = 0; i < flags.size(); ++i) {
-        if (!flag_info[i].survives_reset) {
-            flags[i] = std::nullopt;
-        }
-    }
+    flags.fill(std::nullopt);
     asyncio_loop_tracked = std::nullopt;
     asyncio_task_count = std::nullopt;
     frame_stats = FrameStats{};
-    // serialize_failed_count is not reset: it counts earlier profiles, not this one.
-}
-
-void
-Datadog::ProfilerStats::copy_fast_copy_metadata_from(const ProfilerStats& other)
-{
-    for (size_t i = 0; i < flags.size(); ++i) {
-        if (flag_info[i].survives_reset && other.flags[i].has_value()) {
-            flags[i] = other.flags[i];
-        }
-    }
 }
 
 void
@@ -223,24 +265,6 @@ Datadog::ProfilerStats::collect_pending()
             counters[i] += take_pending(i);
         }
     }
-}
-
-void
-Datadog::ProfilerStats::add_serialize_failed_count(size_t count)
-{
-    serialize_failed_count += count;
-}
-
-size_t
-Datadog::ProfilerStats::get_serialize_failed_count() const
-{
-    return serialize_failed_count;
-}
-
-void
-Datadog::ProfilerStats::clear_serialize_failed_count()
-{
-    serialize_failed_count = 0;
 }
 
 void
@@ -288,7 +312,24 @@ Datadog::ProfilerStats::get_frame_stats() const
 }
 
 std::string
-Datadog::ProfilerStats::get_internal_metadata_json() const
+Datadog::ProfilerStats::take_internal_metadata_json(ProcessStats& process_stats)
+{
+    collect_pending();
+    std::string json = build_internal_metadata_json(process_stats, process_stats.take_serialize_failures());
+    reset_state();
+    return json;
+}
+
+std::string
+Datadog::ProfilerStats::get_internal_metadata_json(const ProcessStats& process_stats) const
+{
+    // Only the uploaded profile reports serialize failures; telemetry skips the key anyway (_SKIPPED_KEYS).
+    return build_internal_metadata_json(process_stats, std::nullopt);
+}
+
+std::string
+Datadog::ProfilerStats::build_internal_metadata_json(const ProcessStats& process_stats,
+                                                     std::optional<size_t> serialize_failed_count) const
 {
     std::string internal_metadata_json;
 
@@ -302,10 +343,20 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
     for (size_t i = 0; i < gauges.size(); ++i) {
         append_field(internal_metadata_json, gauge_info[i].name, gauges[i]);
     }
+    for (size_t i = 0; i < ProcessStats::value_info.size(); ++i) {
+        append_field(internal_metadata_json,
+                     ProcessStats::value_info[i].name,
+                     process_stats.get(static_cast<ProcessStats::Value>(i)));
+    }
     append_field(internal_metadata_json, "asyncio_task_count", asyncio_task_count);
 
     for (size_t i = 0; i < flags.size(); ++i) {
         append_field(internal_metadata_json, flag_info[i].name, flags[i]);
+    }
+    for (size_t i = 0; i < ProcessStats::flag_info.size(); ++i) {
+        append_field(internal_metadata_json,
+                     ProcessStats::flag_info[i].name,
+                     process_stats.get(static_cast<ProcessStats::Flag>(i)));
     }
     append_field(internal_metadata_json, "asyncio_loop_tracked", asyncio_loop_tracked);
 

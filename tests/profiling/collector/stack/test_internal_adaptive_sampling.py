@@ -99,3 +99,37 @@ def test_internal_adaptive_sampling() -> None:
     assert found_at_least_one_with_more_samples_than_sampling_events, (
         "Expected at least one file with more samples than sampling events"
     )
+
+
+@pytest.mark.subprocess(
+    env=dict(
+        DD_PROFILING_OUTPUT_PPROF="/tmp/test_sampling_interval_without_adaptive_sampling",
+        DD_PROFILING_UPLOAD_INTERVAL="1",
+        _DD_PROFILING_STACK_ADAPTIVE_SAMPLING_ENABLED="0",
+    ),
+    err=None,
+    timeout=60,
+)
+def test_sampling_interval_in_every_upload_without_adaptive_sampling() -> None:
+    """Without adaptive sampling the interval is set once, at start, and every upload reports it."""
+    import json
+    import os
+    import time
+
+    from ddtrace.profiling import profiler
+    from ddtrace.trace import tracer
+    from tests.profiling.collector import pprof_utils
+
+    p = profiler.Profiler(tracer=tracer)
+    p.start()
+    time.sleep(3)
+    p.stop()
+
+    output_filename = os.environ["DD_PROFILING_OUTPUT_PPROF"] + "." + str(os.getpid())
+    files = pprof_utils.get_internal_metadata_files(output_filename)
+    assert len(files) >= 2, files
+
+    for f in files:
+        with open(f) as fp:
+            metadata = json.load(fp)
+        assert metadata.get("sampling_interval_us", 0) > 0, f"{f}: {metadata}"
