@@ -5,6 +5,11 @@ from typing import Optional
 import opentelemetry.version
 
 from ddtrace import config
+from ddtrace.internal.constants import LOG_ATTR_ENV
+from ddtrace.internal.constants import LOG_ATTR_SERVICE
+from ddtrace.internal.constants import LOG_ATTR_SPAN_ID
+from ddtrace.internal.constants import LOG_ATTR_TRACE_ID
+from ddtrace.internal.constants import LOG_ATTR_VERSION
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.opentelemetry.utils import get_sdk_compression
 from ddtrace.internal.opentelemetry.utils import set_http_exporter_marker
@@ -23,6 +28,11 @@ API_VERSION = tuple(int(x) for x in opentelemetry.version.__version__.split(".")
 
 DEFAULT_PROTOCOL = "grpc"
 DD_LOGS_PROVIDER_CONFIGURED = False
+# Trace correlation fields that log injection adds to every logging.LogRecord. The OTLP log record already
+# carries the trace context (trace_id, span_id) and the service, env and version (resource attributes).
+LOG_CORRELATION_ATTRIBUTES = frozenset(
+    (LOG_ATTR_TRACE_ID, LOG_ATTR_SPAN_ID, LOG_ATTR_SERVICE, LOG_ATTR_ENV, LOG_ATTR_VERSION)
+)
 
 
 def set_otel_logs_provider() -> None:
@@ -44,8 +54,6 @@ def set_otel_logs_provider() -> None:
 
     global DD_LOGS_PROVIDER_CONFIGURED
     DD_LOGS_PROVIDER_CONFIGURED = True
-    # Disable log injection to prevent duplicate log attributes from being sent.
-    config._logs_injection = False
 
 
 def _should_configure_logs_exporter() -> bool:
@@ -182,8 +190,35 @@ class _SelfTelemetryLogFilter(logging.Filter):
         return not any(name == namespace or name.startswith(namespace + ".") for namespace in self._EXCLUDED_NAMESPACES)
 
 
-def _exclude_self_telemetry_from_otlp_handler(preexisting_handler_ids: set[int]) -> None:
-    """Attach the self-telemetry filter to the OTLP logs handler that ``_init_logging`` just added.
+def _exclude_log_correlation_attributes(handler: logging.Handler) -> None:
+    """Keep the log injection fields out of the OTLP log record built by the handler.
+
+    The LogRecord is shared with the application's other handlers, so the fields are dropped from the
+    attributes the handler builds rather than from the record: stdout handlers still format them.
+    The SDK's LoggingHandler has built its attributes with _get_attributes since 1.15. If a later version drops
+    it, the fields are exported again as extra attributes next to the record's own trace context.
+    """
+    get_attributes = getattr(handler, "_get_attributes", None)
+    if get_attributes is None:
+        log.debug("OpenTelemetry LoggingHandler has no _get_attributes, log injection fields stay in OTLP records")
+        return
+
+    def _get_attributes(record: logging.LogRecord) -> dict[str, Any]:
+        # The SDK builds a new dict for every record, so it can be changed in place.
+        attributes: dict[str, Any] = get_attributes(record)
+        # Only drop the fields when log injection set them. With injection off, any dd.* field on the record
+        # was supplied by the application (for example through ``extra``) and is exported as is.
+        if config._logs_injection:
+            for key in LOG_CORRELATION_ATTRIBUTES:
+                attributes.pop(key, None)
+        return attributes
+
+    handler._get_attributes = _get_attributes  # type: ignore[attr-defined]
+
+
+def _configure_otlp_handler(preexisting_handler_ids: set[int]) -> None:
+    """Configure the OTLP logs handler that ``_init_logging`` just added: attach the self-telemetry filter and keep
+    the log injection fields out of the records it exports.
 
     Only the newly added handler is filtered (found by diffing against ``preexisting_handler_ids``),
     leaving application-configured handlers untouched. The filter binds to the handler instance, so it
@@ -199,6 +234,7 @@ def _exclude_self_telemetry_from_otlp_handler(preexisting_handler_ids: set[int])
     for handler in logging.getLogger().handlers:
         if isinstance(handler, LoggingHandler) and id(handler) not in preexisting_handler_ids:
             handler.addFilter(telemetry_filter)
+            _exclude_log_correlation_attributes(handler)
 
 
 def _prepare_agentless_export(endpoint_env_var: str, headers_env_var: str, protocol: str, signal: str) -> None:
@@ -242,8 +278,9 @@ def _initialize_logging(exporter_class, protocol, resource):
         preexisting_handler_ids = {id(handler) for handler in logging.getLogger().handlers}
         _init_logging({protocol: exporter_class}, resource=resource)
         # Stop the OTLP logs handler ddtrace just installed from capturing and re-exporting ddtrace's
-        # own log records (and the OpenTelemetry exporter's), which would create a self-amplifying loop.
-        _exclude_self_telemetry_from_otlp_handler(preexisting_handler_ids)
+        # own log records (and the OpenTelemetry exporter's), which would create a self-amplifying loop,
+        # and from repeating the log injection fields the OTLP record already carries.
+        _configure_otlp_handler(preexisting_handler_ids)
         return True
     except ImportError as e:
         log.warning(
