@@ -57,6 +57,10 @@ class Sampler
     // stopped or started in a straightforward manner without finer-grained control (locks)
     std::atomic<uint64_t> thread_seq_num{ 0 };
 
+    // Sampling cycles started: counted at the top of the sampling loop, after its thread_seq_num check.
+    // Read only by tests.
+    std::atomic<uint64_t> sampling_cycles_started_{ 0 };
+
     // Thread exit synchronization - allows stop() to wait for the sampling thread to exit.
     // The mutex + condition variable pair is used to avoid the "lost wake-up" race condition
     // where stop() could miss the notification and hang forever (or until timeout).
@@ -71,6 +75,10 @@ class Sampler
     std::atomic<bool> sampler_active_{ false };
     std::mutex thread_exit_mutex;
     std::condition_variable thread_exit_cv;
+
+    // Set when stop() timed out and left the native call registry to the sampling thread that was still running.
+    // A forked child inherits it: its registry holds the same entries and its next start() clears them.
+    std::atomic<bool> native_call_registry_reset_pending_{ false };
 
     // Pause synchronization — allows the faulthandler wrapper to temporarily
     // suspend sampling so signal handlers can be safely swapped without racing
@@ -154,8 +162,11 @@ class Sampler
     // Accessor for EchionSampler
     EchionSampler& get_echion() { return *echion; }
 
+    // Returns false without launching a thread if the previous sampling thread is still running.
     bool start();
-    void stop();
+    // Returns false if the sampling thread did not exit within the timeout. It keeps running until its
+    // current cycle ends, so the caller must not free state that the thread reads.
+    [[nodiscard]] bool stop();
     PauseResult pause();
     void resume();
     void register_fork_cleanup();
@@ -185,6 +196,13 @@ class Sampler
     [[nodiscard]] size_t max_frames() const;
     [[nodiscard]] size_t frame_cache_capacity() const;
     bool is_running() const { return thread_running.load(); }
+    // Test-only. Once it has grown, the sampling thread is in a cycle that takes the profile lock before it
+    // checks thread_seq_num again, unless the cycle ends early (pause, error, or no safe memory copy).
+    uint64_t sampling_cycles_started_for_test() const
+    {
+        return sampling_cycles_started_.load(std::memory_order_relaxed);
+    }
+    void set_native_call_registry_reset_pending(bool value) { native_call_registry_reset_pending_.store(value); }
 
     // Returns the error that terminated the sampling thread, clearing it so it is
     // reported at most once.
@@ -194,8 +212,11 @@ class Sampler
     void set_target_overhead(double value) { target_overhead = value; }
     void set_max_sampling_period(microsecond_t max_interval_us)
     {
-        max_sampling_period_us = std::max(max_interval_us, static_cast<microsecond_t>(g_min_sampling_period_us));
+        max_sampling_period_us = std::clamp(max_interval_us,
+                                            static_cast<microsecond_t>(g_min_sampling_period_us),
+                                            static_cast<microsecond_t>(g_max_sampling_period_us));
     }
+    [[nodiscard]] microsecond_t max_sampling_period() const { return max_sampling_period_us; }
     void set_max_threads_per_sample(unsigned int value) { max_threads_per_sample = value; }
     void set_max_tasks_per_sample(unsigned int value);
     void set_gc_enabled(bool value) { gc_tracking_enabled_ = value; }

@@ -1,8 +1,12 @@
 from functools import partial
+import sys
 from typing import Any
+from typing import Optional
 
 import anthropic
 
+from ddtrace.internal import core
+from ddtrace.internal.core.exception import ContextExceptionEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.span_bus import span_from_context
 from ddtrace.internal.utils.formats import _get_attr
@@ -71,10 +75,20 @@ def handle_streamed_response(resp, args, kwargs, ctx):
 
 
 class BaseAnthropicStreamHandler:
-    def finalize_stream(self, exception=None):
+    options: dict[str, Any]
+    chunks: list[Any]
+
+    def handle_exception(self, exception: Optional[BaseException]) -> None:
+        # Shared callers only pass _RECORDED_STREAM_ERRORS here, always before finalize_stream,
+        # so GeneratorExit, KeyboardInterrupt and SystemExit do not mark the span as an error.
+        exc_info = (type(exception), exception, exception.__traceback__) if exception is not None else sys.exc_info()
+        core.dispatch_event(ContextExceptionEvent(context=self.options["ctx"], exc_info=exc_info))
+
+    def finalize_stream(self, exception: Optional[BaseException] = None) -> None:
         """Build the response from chunks, then dispatch the deferred ended event.
 
-        The TracingSubscriber's _on_context_ended will finish the span automatically.
+        Errors are recorded earlier by handle_exception. The TracingSubscriber's
+        _on_context_ended will finish the span automatically.
         """
         ctx = self.options["ctx"]
         try:
@@ -82,10 +96,7 @@ class BaseAnthropicStreamHandler:
             ctx.event.response = resp_message
         except Exception:
             log.warning("Error processing streamed completion/chat response.", exc_info=True)
-        if exception:
-            ctx.dispatch_ended_event(type(exception), exception, exception.__traceback__)
-        else:
-            ctx.dispatch_ended_event()
+        ctx.dispatch_ended_event()
 
 
 class AnthropicStreamHandler(BaseAnthropicStreamHandler, StreamHandler):
