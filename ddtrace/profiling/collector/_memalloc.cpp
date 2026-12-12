@@ -65,8 +65,10 @@ static bool g_test_fail_next_start_result = false;
  * restoring the allocator it saved before memalloc started.
  *
  * Only the OBJ and MEM domains are hooked, and CPython calls their allocators
- * with the GIL held, as it does start() and stop().  The GIL serializes the
- * updates of calls; the heap tracker relies on the GIL in the same way.
+ * with the GIL held, as it does start() and stop(); the heap tracker relies on
+ * the GIL.  calls is atomic all the same: on 3.12+ an interpreter with its own
+ * GIL runs the hooks in parallel, and its GIL does not serialize with the
+ * owner's.
  *
  * The saved allocator is published through a two-slot buffer instead: on 3.12+
  * a hook can run under another interpreter's GIL while start() saves a new
@@ -94,7 +96,7 @@ typedef struct memalloc_domain_hooks_t
      * them.
      * TODO: report the per-domain call counts in internal metadata, optionally
      * split by operation, so that a hook a third party bypasses is visible. */
-    uint64_t calls;
+    std::atomic<uint64_t> calls{ 0 };
 } memalloc_domain_hooks_t;
 
 static memalloc_domain_hooks_t g_obj_hooks;
@@ -149,7 +151,7 @@ typedef enum
 static memalloc_probe_result_t
 memalloc_probe_hooks(PyMemAllocatorDomain domain, const memalloc_domain_hooks_t& hooks)
 {
-    const uint64_t calls_before = hooks.calls;
+    const uint64_t calls_before = hooks.calls.load(std::memory_order_relaxed);
     bool failed;
     if (domain == PYMEM_DOMAIN_OBJ) {
         void* ptr = PyObject_Malloc(1);
@@ -167,7 +169,7 @@ memalloc_probe_hooks(PyMemAllocatorDomain domain, const memalloc_domain_hooks_t&
         PyMem_Free(zeroed);
         failed = !ptr || !resized || !zeroed;
     }
-    if (hooks.calls != calls_before)
+    if (hooks.calls.load(std::memory_order_relaxed) != calls_before)
         return MEMALLOC_PROBE_REACHED_HOOKS;
     if (failed)
         return MEMALLOC_PROBE_FAILED;
@@ -180,7 +182,7 @@ memalloc_probe_hooks(PyMemAllocatorDomain domain, const memalloc_domain_hooks_t&
         large = PyMem_Malloc(MEMALLOC_LARGE_PROBE_SIZE);
         PyMem_Free(large);
     }
-    if (hooks.calls != calls_before)
+    if (hooks.calls.load(std::memory_order_relaxed) != calls_before)
         return MEMALLOC_PROBE_REACHED_HOOKS;
     return large ? MEMALLOC_PROBE_MISSED_HOOKS : MEMALLOC_PROBE_FAILED;
 }
@@ -308,7 +310,7 @@ memalloc_free(void* Py_UNUSED(ctx), void* ptr)
 {
     if (ptr == NULL)
         return;
-    g_obj_hooks.calls++;
+    g_obj_hooks.calls.fetch_add(1, std::memory_order_relaxed);
 
 #ifdef MEMALLOC_ASSERT_ON_REENTRY
     /* Abort in test builds if we're re-entering from the malloc hook.
@@ -329,7 +331,7 @@ memalloc_free(void* Py_UNUSED(ctx), void* ptr)
 static void*
 memalloc_alloc(int use_calloc, void* ctx, size_t nelem, size_t elsize)
 {
-    g_obj_hooks.calls++;
+    g_obj_hooks.calls.fetch_add(1, std::memory_order_relaxed);
     void* ptr;
     memalloc_context_t* memalloc_ctx = (memalloc_context_t*)ctx;
 
@@ -362,7 +364,7 @@ memalloc_calloc(void* ctx, size_t nelem, size_t elsize)
 static void*
 memalloc_realloc(void* ctx, void* ptr, size_t new_size)
 {
-    g_obj_hooks.calls++;
+    g_obj_hooks.calls.fetch_add(1, std::memory_order_relaxed);
     memalloc_context_t* memalloc_ctx = (memalloc_context_t*)ctx;
     const PyMemAllocatorEx alloc = *g_obj_hooks.saved.load(std::memory_order_acquire);
     void* ptr2 = alloc.realloc(alloc.ctx, ptr, new_size);
@@ -400,7 +402,7 @@ memalloc_free_mem(void* Py_UNUSED(ctx), void* ptr)
 {
     if (ptr == NULL)
         return;
-    g_mem_hooks.calls++;
+    g_mem_hooks.calls.fetch_add(1, std::memory_order_relaxed);
 
 #ifdef MEMALLOC_ASSERT_ON_REENTRY
     if (MEMALLOC_ON_THREAD) {
@@ -419,7 +421,7 @@ memalloc_free_mem(void* Py_UNUSED(ctx), void* ptr)
 static void*
 memalloc_alloc_mem(int use_calloc, void* ctx, size_t nelem, size_t elsize)
 {
-    g_mem_hooks.calls++;
+    g_mem_hooks.calls.fetch_add(1, std::memory_order_relaxed);
     void* ptr;
     memalloc_context_t* memalloc_ctx = (memalloc_context_t*)ctx;
 
@@ -452,7 +454,7 @@ memalloc_calloc_mem(void* ctx, size_t nelem, size_t elsize)
 static void*
 memalloc_realloc_mem(void* ctx, void* ptr, size_t new_size)
 {
-    g_mem_hooks.calls++;
+    g_mem_hooks.calls.fetch_add(1, std::memory_order_relaxed);
     memalloc_context_t* memalloc_ctx = (memalloc_context_t*)ctx;
     const PyMemAllocatorEx alloc = *g_mem_hooks.saved.load(std::memory_order_acquire);
     void* ptr2 = alloc.realloc(alloc.ctx, ptr, new_size);
