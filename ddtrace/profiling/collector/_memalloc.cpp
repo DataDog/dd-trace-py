@@ -78,7 +78,7 @@ static bool g_test_fail_next_start_result = false;
  * fields themselves.  saved is published before the hooks are first installed
  * and is never cleared, so a hook that runs after stop() always forwards to a
  * valid allocator. */
-typedef struct
+typedef struct memalloc_domain_hooks_t
 {
     /* The two slots saved points into. */
     PyMemAllocatorEx saved_slots[2];
