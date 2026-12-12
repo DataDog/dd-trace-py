@@ -131,6 +131,28 @@ Traces
       version_added:
          v2.6.0:
 
+   DD_TRACE_GRAPHQL_ERROR_MESSAGES_ENABLED:
+      type: Boolean
+      default: True
+
+      description: |
+         Records the messages and stack traces of GraphQL errors and resolver exceptions on spans. graphql-core writes
+         a rejected input value into some of its error messages. When set to ``False``, errored spans keep the error
+         type, locations, path and configured extensions, but no message or stack trace, and these errors are not
+         reported to Exception Replay or Error Tracking. Handled-error reporting (``DD_ERROR_TRACKING_HANDLED_ERRORS``)
+         does not follow this option: when it covers third-party packages, it reports the exceptions graphql-core
+         handles with their messages.
+
+   DD_TRACE_GRAPHQL_SOURCE_ENABLED:
+      type: Boolean
+      default: True
+
+      description: |
+         Records the GraphQL query text in the ``graphql.source`` tag and uses it as the resource name of
+         ``graphql.execute`` and ``graphql.request`` spans. When set to ``False``, the resource is the operation type
+         and name, such as ``query GetUser``. Error messages still quote the query lines around an error; set
+         ``DD_TRACE_GRAPHQL_ERROR_MESSAGES_ENABLED`` to ``False`` as well to keep all query text off spans.
+
    DD_TRACE_RAY_ARGS_KWARGS:
       type: Boolean
       default: False

@@ -1,0 +1,87 @@
+[[
+  {
+    "name": "graphql.request",
+    "service": "graphql",
+    "resource": "query HELLO",
+    "trace_id": 0,
+    "span_id": 1,
+    "parent_id": 0,
+    "type": "graphql",
+    "error": 0,
+    "meta": {
+      "_dd.base_service": "tests.contrib.graphql",
+      "_dd.p.dm": "-0",
+      "_dd.p.tid": "6b13433b00000000",
+      "_dd.sdk.otlp_export": "false",
+      "_dd.svc_src": "graphql",
+      "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.graphql",
+      "component": "graphql",
+      "language": "python",
+      "runtime-id": "a824a56f75c142ee9781a4b5c101e1c0"
+    },
+    "metrics": {
+      "_dd.measured": 1.0,
+      "_dd.top_level": 1.0,
+      "_dd.tracer_kr": 1.0,
+      "_sampling_priority_v1": 1.0,
+      "process_id": 1.0
+    },
+    "duration": 575333,
+    "start": 1796424507906667964
+  },
+     {
+       "name": "graphql.parse",
+       "service": "graphql",
+       "resource": "graphql.parse",
+       "trace_id": 0,
+       "span_id": 2,
+       "parent_id": 1,
+       "type": "graphql",
+       "error": 0,
+       "meta": {
+         "_dd.base_service": "tests.contrib.graphql",
+         "_dd.svc_src": "graphql",
+         "component": "graphql"
+       },
+       "duration": 77750,
+       "start": 1796424507906769755
+     },
+     {
+       "name": "graphql.validate",
+       "service": "graphql",
+       "resource": "graphql.validate",
+       "trace_id": 0,
+       "span_id": 3,
+       "parent_id": 1,
+       "type": "graphql",
+       "error": 0,
+       "meta": {
+         "_dd.base_service": "tests.contrib.graphql",
+         "_dd.svc_src": "graphql",
+         "component": "graphql"
+       },
+       "duration": 321916,
+       "start": 1796424507906870589
+     },
+     {
+       "name": "graphql.execute",
+       "service": "graphql",
+       "resource": "query HELLO",
+       "trace_id": 0,
+       "span_id": 4,
+       "parent_id": 1,
+       "type": "graphql",
+       "error": 0,
+       "meta": {
+         "_dd.base_service": "tests.contrib.graphql",
+         "_dd.svc_src": "graphql",
+         "component": "graphql",
+         "graphql.operation.name": "HELLO",
+         "graphql.operation.type": "query"
+       },
+       "metrics": {
+         "_dd.measured": 1.0
+       },
+       "duration": 27708,
+       "start": 1796424507907211172
+     }]]

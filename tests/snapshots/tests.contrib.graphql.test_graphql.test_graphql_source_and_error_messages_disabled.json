@@ -1,0 +1,109 @@
+[[
+  {
+    "name": "graphql.request",
+    "service": "graphql",
+    "resource": "query COUNT",
+    "trace_id": 0,
+    "span_id": 1,
+    "parent_id": 0,
+    "type": "graphql",
+    "error": 1,
+    "meta": {
+      "_dd.base_service": "tests.contrib.graphql",
+      "_dd.p.dm": "-0",
+      "_dd.p.tid": "6b13433b00000000",
+      "_dd.sdk.otlp_export": "false",
+      "_dd.svc_src": "graphql",
+      "_dd.tags.process": "entrypoint.name:pytest,entrypoint.type:script,entrypoint.workdir:project,svc.auto:tests.contrib.graphql",
+      "component": "graphql",
+      "error.type": "graphql.error.graphql_error.GraphQLError",
+      "events": "[{\"name\": \"dd.graphql.query.error\",\"time_unix_nano\": 1796424507912937339,\"attributes\": {\"locations\": [\"1:15\"],\"path\": \"count\",\"type\": \"graphql.error.graphql_error.GraphQLError\"}}]",
+      "language": "python",
+      "runtime-id": "a824a56f75c142ee9781a4b5c101e1c0"
+    },
+    "metrics": {
+      "_dd.measured": 1.0,
+      "_dd.top_level": 1.0,
+      "_dd.tracer_kr": 1.0,
+      "_sampling_priority_v1": 1.0,
+      "process_id": 1.0
+    },
+    "duration": 689584,
+    "start": 1796424507912250255
+  },
+     {
+       "name": "graphql.parse",
+       "service": "graphql",
+       "resource": "graphql.parse",
+       "trace_id": 0,
+       "span_id": 2,
+       "parent_id": 1,
+       "type": "graphql",
+       "error": 0,
+       "meta": {
+         "_dd.base_service": "tests.contrib.graphql",
+         "_dd.svc_src": "graphql",
+         "component": "graphql"
+       },
+       "duration": 66084,
+       "start": 1796424507912301630
+     },
+     {
+       "name": "graphql.validate",
+       "service": "graphql",
+       "resource": "graphql.validate",
+       "trace_id": 0,
+       "span_id": 3,
+       "parent_id": 1,
+       "type": "graphql",
+       "error": 0,
+       "meta": {
+         "_dd.base_service": "tests.contrib.graphql",
+         "_dd.svc_src": "graphql",
+         "component": "graphql"
+       },
+       "duration": 449417,
+       "start": 1796424507912379922
+     },
+     {
+       "name": "graphql.execute",
+       "service": "graphql",
+       "resource": "query COUNT",
+       "trace_id": 0,
+       "span_id": 4,
+       "parent_id": 1,
+       "type": "graphql",
+       "error": 1,
+       "meta": {
+         "_dd.base_service": "tests.contrib.graphql",
+         "_dd.svc_src": "graphql",
+         "component": "graphql",
+         "error.type": "graphql.error.graphql_error.GraphQLError",
+         "events": "[{\"name\": \"dd.graphql.query.error\",\"time_unix_nano\": 1796424507912909922,\"attributes\": {\"locations\": [\"1:15\"],\"path\": \"count\",\"type\": \"graphql.error.graphql_error.GraphQLError\"}}]",
+         "graphql.operation.name": "COUNT",
+         "graphql.operation.type": "query"
+       },
+       "metrics": {
+         "_dd.measured": 1.0
+       },
+       "duration": 76875,
+       "start": 1796424507912848214
+     },
+        {
+          "name": "graphql.resolve",
+          "service": "graphql",
+          "resource": "count",
+          "trace_id": 0,
+          "span_id": 5,
+          "parent_id": 4,
+          "type": "graphql",
+          "error": 1,
+          "meta": {
+            "_dd.base_service": "tests.contrib.graphql",
+            "_dd.svc_src": "graphql",
+            "component": "graphql",
+            "error.type": "builtins.ValueError"
+          },
+          "duration": 8792,
+          "start": 1796424507912878922
+        }]]
