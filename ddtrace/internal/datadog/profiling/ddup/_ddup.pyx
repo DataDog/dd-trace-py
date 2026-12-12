@@ -132,13 +132,27 @@ cdef extern from "<string>" namespace "std" nogil:
         size_t size()
 
 cdef extern from "ddup_interface.hpp":
+    # This module is cythonized in C mode, which cannot declare the C++ enum class, so name its values.
+    ctypedef enum UploadResult:
+        UploadResult_Ok "UploadResult::Ok"
+        UploadResult_NotStarted "UploadResult::NotStarted"
+        UploadResult_BuildFailed "UploadResult::BuildFailed"
+        UploadResult_SerializeFailed "UploadResult::SerializeFailed"
+        UploadResult_ExportFailed "UploadResult::ExportFailed"
+        UploadResult_ExportRejected "UploadResult::ExportRejected"
+
     void ddup_set_profiler_settings_json(string_view settings_json)
 
     bint ddup_is_initialized()
     void ddup_start()
     void ddup_profile_set_endpoints(unordered_map[int64_t, string_view] span_ids_to_endpoints)
     void ddup_profile_add_endpoint_counts(unordered_map[string_view, int64_t] trace_endpoints_to_counts)
-    cpp_string ddup_upload() nogil
+    cdef cppclass UploadOutcome:
+        UploadResult result
+        cpp_string stats_json
+
+    UploadOutcome ddup_upload() nogil
+    const char* upload_failure_reason(UploadResult result)
     bint ddup_reset() nogil
 
 
@@ -460,13 +474,18 @@ def _get_endpoint(tracer: Tracer) -> str:
     return endpoint
 
 
-def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None) -> str:
-    """Upload the profile and return the ProfilerStats JSON for the completed period.
+def upload(
+    tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Optional[bool] = None
+) -> tuple[str, Optional[str]]:
+    """Upload the profile and return the ProfilerStats JSON for the completed period and the failure reason.
 
     The stats are captured at the swap boundary inside the native uploader,
     so the returned JSON reflects the exact period with no gap between read
-    and reset. Returns an empty string when the upload is not initialized or
-    the stats snapshot cannot be allocated.
+    and reset. The JSON is empty when the upload is not initialized or the
+    stats snapshot cannot be allocated.
+
+    The failure reason is None unless the profile was dropped, and then one of
+    "build", "serialize", "export" or "rejected".
     """
     global _code_provenance_set
 
@@ -492,10 +511,12 @@ def upload(tracer: Optional[Tracer] = ddtrace.tracer, enable_code_provenance: Op
             call_code_provenance_set_file_path(code_provenance_file)
             _code_provenance_set = True
 
-    cdef cpp_string result
+    cdef UploadOutcome outcome
     with nogil:
-        result = ddup_upload()
-    return result.c_str()[:result.size()].decode("utf-8")
+        outcome = ddup_upload()
+    stats_json = outcome.stats_json.c_str()[:outcome.stats_json.size()].decode("utf-8")
+    cdef const char* reason = upload_failure_reason(outcome.result)
+    return stats_json, (reason.decode() if reason != NULL else None)
 
 
 def reset(tracer: Optional[Tracer] = ddtrace.tracer) -> None:

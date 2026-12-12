@@ -66,8 +66,11 @@ class Scheduler(periodic.PeriodicService):
         # upload() returns the ProfilerStats JSON captured at the swap boundary,
         # including frame truncation. No separate take step.
         stats_json: str = ""
+        # No reason is reported when upload() raises: it raises before the native upload,
+        # which keeps the samples for the next profile, so no profile was dropped.
+        upload_failure_reason: Optional[str] = None
         try:
-            stats_json = ddup.upload(self._tracer, self._enable_code_provenance)
+            stats_json, upload_failure_reason = ddup.upload(self._tracer, self._enable_code_provenance)
         except Exception:
             LOG.error("[profiling] Failed to upload profile", exc_info=True)
         finally:
@@ -83,6 +86,7 @@ class Scheduler(periodic.PeriodicService):
                     snapshot_wall_time_ns=snapshot_end_ns - flush_start_ns,
                     upload_wall_time_ns=upload_end_ns - upload_start_ns,
                     stats_json=stats_json,
+                    upload_failure_reason=upload_failure_reason,
                 )
             except Exception:
                 LOG.error("[profiling] Failed to emit profiler telemetry", exc_info=True)
