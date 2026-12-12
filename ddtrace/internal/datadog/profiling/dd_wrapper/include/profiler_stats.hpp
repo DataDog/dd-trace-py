@@ -101,6 +101,8 @@ class ProfilerStats
     // Totals for the current profile: add() accumulates, reset_state() zeroes, and the JSON
     // always includes them. One X(name, lock_free) per Counter (see CounterInfo::lock_free).
 #define DD_PROFILER_STATS_COUNTERS(X)                                                                                  \
+    /* Asyncio task links not made because their map was full. Lock-free: linking runs without the profile lock. */    \
+    X(asyncio_task_link_cap_drops, true)                                                                               \
     /* copy_memory errors. Lock-free: copy_memory runs without the profile lock. */                                    \
     X(copy_memory_error_count, true)                                                                                   \
     /* Frames left out of a sample because interning the name or function failed. Lock-free: the skip can happen       \

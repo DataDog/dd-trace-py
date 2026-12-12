@@ -513,6 +513,9 @@ Sampler::sampling_thread(const uint64_t seq_num)
         try {
             const size_t sampled_thread_count = capture_samples(wall_time_us);
 
+            // Task snapshots only prune the links of the Tasks of tracked event loops, and only when they succeed.
+            echion->erase_done_task_links();
+
             // Collect greenlet count before acquiring the profile lock to avoid
             // holding two locks simultaneously (greenlet lock then profile lock).
             size_t greenlet_count;

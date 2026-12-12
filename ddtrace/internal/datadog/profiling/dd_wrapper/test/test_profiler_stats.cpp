@@ -87,6 +87,7 @@ class ProfilerStatsTest : public ::testing::Test
 TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
 {
     Datadog::ProfilerStats stats;
+    stats.add(Counter::asyncio_task_link_cap_drops, 19);
     stats.add(Counter::copy_memory_error_count, 13);
     stats.add(Counter::intern_failed_count, 17);
     stats.add(Counter::interpreter_walk_cycle_count, 14);
@@ -118,6 +119,7 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
     stats.set_asyncio_loop_tracked(true);
 
     const std::map<std::string, std::string> expected = {
+        { "asyncio_task_link_cap_drops", "19" },
         { "copy_memory_error_count", "13" },
         { "intern_failed_count", "17" },
         { "interpreter_walk_cycle_count", "14" },

@@ -29,6 +29,7 @@ _NS = TELEMETRY_NAMESPACE.PROFILER
 # "count" metrics accumulate over the period and reset on swap.
 # "gauge" metrics are point-in-time snapshots (last value wins).
 _COUNTER_METRICS: list[tuple[str, str]] = [
+    ("asyncio_task_link_cap_drops", "stack.asyncio_task_link_cap_drops"),
     ("copy_memory_error_count", "stack.copy_memory_error_count"),
     ("intern_failed_count", "stack.intern_failed_count"),
     ("interpreter_walk_cycle_count", "stack.interpreter_walk_cycle_count"),
