@@ -306,10 +306,11 @@ def _instrument_message(messages, start_ns, instance, err):
         cluster_id = None
 
         for message in messages:
-            if message is not None and first_message is not None:
-                cluster_id = _get_cluster_id(instance, str(first_message.topic()))
+            if message is not None:
+                message_topic = str(message.topic())
+                cluster_id = _get_cluster_id(instance, message_topic)
                 core.set_item("kafka_cluster_id", cluster_id)
-                core.set_item("kafka_topic", str(first_message.topic()))
+                core.set_item("kafka_topic", message_topic)
                 core.dispatch("kafka.consume.start", (instance, message, span))
 
         event.cluster_id = cluster_id
