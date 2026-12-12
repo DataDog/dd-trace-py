@@ -21,6 +21,8 @@ class AI_GUARD(metaclass=Constant_Class):
     # The policy that decided a policy evaluation, when the service identifies it.
     POLICY_ID_TAG: str = TAG + ".policy.id"
     POLICY_VERSION_TAG: str = TAG + ".policy.version"
+    # Set on the local root span when the approval of an MCP tool call without an AI Guard verdict passes the check.
+    MCP_UNCHECKED_APPROVAL_TAG: str = TAG + ".mcp.unchecked_approval"
     # OpenAI hosted MCP and the Anthropic MCP connector run MCP tools themselves and do not report whether
     # they reached the server over streamable HTTP or SSE, so their servers carry the unknown transport.
     MCP_TRANSPORT_UNKNOWN: Literal["unknown"] = "unknown"
