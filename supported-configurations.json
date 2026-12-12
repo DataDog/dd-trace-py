@@ -2294,7 +2294,7 @@
       {
         "implementation": "E",
         "type": "array",
-        "default": "md5,sha1"
+        "default": "md2,md4,md5,sha1"
       }
     ],
     "DD_INJECTION_ENABLED": [

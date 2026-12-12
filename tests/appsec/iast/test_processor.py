@@ -44,6 +44,7 @@ def traced_function(tracer, sampling_rate="100"):
     with tracer.trace("test", span_type=SpanTypes.WEB) as span:
         import hashlib
 
+        hashlib.new("sha1", usedforsecurity=False)
         m = hashlib.new("md5")
         m.update(b"Nobody inspects")
         m.update(b" the spammish repetition")

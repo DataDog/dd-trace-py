@@ -1148,8 +1148,35 @@ Code Security
 
    DD_IAST_WEAK_HASH_ALGORITHMS:
      type: String
-     default: "MD5,SHA1"
-     description: Weak hashing algorithms that should be reported, comma separated.
+     default: "MD2,MD4,MD5,SHA1"
+     description: |
+         Weak hashing algorithms that should be reported, comma separated. Names are case insensitive and
+         surrounding whitespace is ignored. A value replaces the default list, so to keep the defaults and add
+         an algorithm, list them all, for example ``DD_IAST_WEAK_HASH_ALGORITHMS="MD2,MD4,MD5,SHA1,SHA256"``.
+
+         Supported names, with their accepted aliases in parentheses: ``md2``, ``md4``, ``md5``, ``sha1``
+         (``sha``, ``sha-1``), ``ripemd128`` (``ripemd-128``), ``ripemd160`` (``ripemd-160``, ``rmd160``,
+         ``ripemd``), ``sha224`` (``sha-224``), ``sha256`` (``sha-256``), ``sha512_224`` (``sha-512/224``,
+         ``sha512-224``), ``sha512_256`` (``sha-512/256``, ``sha512-256``), ``sha3_224`` (``sha3-224``) and
+         ``sha3_256`` (``sha3-256``).
+
+         ``ripemd160``, ``sha224``, ``sha256``, ``sha512_224``, ``sha512_256``, ``sha3_224`` and ``sha3_256``
+         are not reported by default. Once one of them is listed, every digest of that algorithm computed
+         during a request is reported at the first application frame of the stack, including digests that a
+         third-party library or the tracer itself computes (for example SHA-256 identifiers). These findings
+         count toward ``DD_IAST_VULNERABILITIES_PER_REQUEST``, the limit that all vulnerability types share.
+
+         Detection covers ``hashlib`` hash objects (``digest`` and ``hexdigest``), including the CPython
+         built-in implementations; PyCryptodome hash objects (``Crypto.Hash``); and the ``cryptography``
+         package (``hashes.Hash.finalize``, and the one-shot ``hashes.Hash.hash`` in ``cryptography`` 47.0.0 and
+         later). ``hashlib`` objects created with ``usedforsecurity=False`` during a request are not reported.
+         MD2 is detected only through PyCryptodome. MD4 is detected through PyCryptodome, and through
+         ``hashlib`` when OpenSSL provides it (with OpenSSL 3, only when the application loads the legacy
+         provider). No supported library implements RIPEMD-128. Digests that ``cryptography`` computes
+         inside its compiled code, such as X.509 certificate fingerprints, are not detected.
+
+         This setting covers hash digests only. It does not detect TLS, signature or key-exchange
+         algorithms, and it is not a complete inventory of the cryptography that the application uses.
 
    DD_IAST_WEAK_CIPHER_ALGORITHMS:
      type: String
