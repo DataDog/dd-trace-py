@@ -6,19 +6,22 @@ from confluent_kafka import TopicPartition
 
 from ddtrace.internal import core
 from ddtrace.internal import datastreams as _datastreams
+from ddtrace.internal.datastreams.processor import PROPAGATION_KEY
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
-from ddtrace.internal.utils import set_argument_value
 
 
 INT_TYPES = (int,)
 MESSAGE_ARG_POSITION = 1
 KEY_ARG_POSITION = 2
 KEY_KWARG_NAME = "key"
+ON_DELIVERY_ARG_POSITION = 5
+ON_DELIVERY_KWARG_NAME = "on_delivery"
+CALLBACK_ARG_POSITION = 4
+CALLBACK_KWARG_NAME = "callback"
 
 disable_header_injection = False
 
@@ -32,6 +35,21 @@ def _headers_byte_size(headers: Any, exclude: Optional[str] = None) -> int:
         return sum(_calculate_byte_size(key) + _calculate_byte_size(value) for key, value in entries if key != exclude)
     except (TypeError, ValueError):
         return 0
+
+
+def _consumed_headers_size_and_pathway(header_list: Any) -> tuple[int, dict[Any, Any]]:
+    """Size of consumed headers and the DSM pathway headers among them, in one pass. Repeated keys: last wins."""
+    size = 0
+    pathway_headers: dict[Any, Any] = {}
+    entries = header_list.items() if isinstance(header_list, dict) else header_list
+    try:
+        for key, value in entries:
+            size += _calculate_byte_size(key) + _calculate_byte_size(value)
+            if key == PROPAGATION_KEY_BASE_64 or key == PROPAGATION_KEY:
+                pathway_headers[key] = value
+    except (TypeError, ValueError):
+        size = 0
+    return size, pathway_headers
 
 
 def _with_pathway_header(headers: Any, ctx: Any) -> list[tuple[Any, Any]]:
@@ -51,8 +69,15 @@ def dsm_kafka_message_produce(
 
     topic = core.find_item("kafka_topic")
     cluster_id = core.find_item("kafka_cluster_id")
-    message = get_argument_value(args, kwargs, MESSAGE_ARG_POSITION, "value", optional=True)
-    key = get_argument_value(args, kwargs, KEY_ARG_POSITION, KEY_KWARG_NAME, optional=True)
+    # Membership and length checks instead of get_argument_value: positional values would raise and catch.
+    if "value" in kwargs:
+        message = kwargs["value"]
+    else:
+        message = args[MESSAGE_ARG_POSITION] if len(args) > MESSAGE_ARG_POSITION else None
+    if KEY_KWARG_NAME in kwargs:
+        key = kwargs[KEY_KWARG_NAME]
+    else:
+        key = args[KEY_ARG_POSITION] if len(args) > KEY_ARG_POSITION else None
     headers = kwargs.get("headers")
     if headers is None:
         headers = {}
@@ -75,16 +100,21 @@ def dsm_kafka_message_produce(
         elif isinstance(headers, (list, tuple)):
             kwargs["headers"] = _with_pathway_header(headers, ctx)
 
-    on_delivery_kwarg = "on_delivery"
-    on_delivery_arg = 5
-    on_delivery = None
-    try:
-        on_delivery = get_argument_value(args, kwargs, on_delivery_arg, on_delivery_kwarg)
-    except ArgumentError:
-        if not is_serializing:
-            on_delivery_kwarg = "callback"
-            on_delivery_arg = 4
-            on_delivery = get_argument_value(args, kwargs, on_delivery_arg, on_delivery_kwarg, optional=True)
+    on_delivery_kwarg = ON_DELIVERY_KWARG_NAME
+    on_delivery_arg = ON_DELIVERY_ARG_POSITION
+    if on_delivery_kwarg in kwargs:
+        on_delivery = kwargs[on_delivery_kwarg]
+    elif len(args) > on_delivery_arg:
+        on_delivery = args[on_delivery_arg]
+    elif is_serializing:
+        on_delivery = None
+    else:
+        on_delivery_kwarg = CALLBACK_KWARG_NAME
+        on_delivery_arg = CALLBACK_ARG_POSITION
+        if on_delivery_kwarg in kwargs:
+            on_delivery = kwargs[on_delivery_kwarg]
+        else:
+            on_delivery = args[on_delivery_arg] if len(args) > on_delivery_arg else None
 
     def wrapped_callback(err, msg):
         global disable_header_injection
@@ -101,10 +131,9 @@ def dsm_kafka_message_produce(
         if on_delivery is not None:
             on_delivery(err, msg)
 
-    try:
-        args, kwargs = set_argument_value(args, kwargs, on_delivery_arg, on_delivery_kwarg, wrapped_callback)
-    except ArgumentError:
-        # we set the callback even if it's not set by the client, to track produce calls correctly.
+    # A positional callback stays unwrapped: the hook cannot rebind the caller's args tuple.
+    # Otherwise set it even if the client did not, to track produce calls correctly.
+    if len(args) <= on_delivery_arg:
         kwargs[on_delivery_kwarg] = wrapped_callback
 
 
@@ -117,22 +146,17 @@ def dsm_kafka_message_consume(instance, message, span):
         return
 
     header_list = message.headers() or []
-    headers = dict(header_list)
     topic = core.find_item("kafka_topic")
     cluster_id = core.find_item("kafka_cluster_id")
     group = instance._group_id
 
-    payload_size = 0
-    if hasattr(message, "len"):
-        # message.len() is only supported for some versions of confluent_kafka
-        payload_size += message.len()
-    else:
-        payload_size += _calculate_byte_size(message.value())
-
+    # confluent_kafka.Message has no len() method (only __len__), so the value is always measured.
+    payload_size = _calculate_byte_size(message.value())
     payload_size += _calculate_byte_size(message.key())
-    payload_size += _headers_byte_size(header_list)
+    headers_size, pathway_headers = _consumed_headers_size_and_pathway(header_list)
+    payload_size += headers_size
 
-    ctx = DsmPathwayCodec.decode(headers, p)
+    ctx = DsmPathwayCodec.decode(pathway_headers, p)
 
     edge_tags = ["direction:in", "group:" + group, "topic:" + topic, "type:kafka"]
     if cluster_id:

@@ -1,0 +1,5 @@
+---
+other:
+  - |
+    kafka: Reduces the CPU overhead of Data Streams Monitoring on Kafka produce and consume paths.
+    Malformed consumed message headers now record a header size of 0 instead of raising ``ValueError``.
