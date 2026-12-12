@@ -1169,6 +1169,8 @@ class HTTPPropagator:
                 context = propagator._extract(normalized_headers)  # type: ignore
                 if context:
                     _record_http_telemetry("context_header_style.extracted", prop_style)
+                    if config._propagation_extract_first:
+                        return [context], [prop_style]
                     contexts.append(context)
                     styles_w_ctx.append(prop_style)
         return contexts, styles_w_ctx
@@ -1336,30 +1338,14 @@ class HTTPPropagator:
         try:
             style = ""
             normalized_headers = {name.lower(): v for name, v in headers.items()}
-            # tracer configured to extract first only
-            if config._propagation_extract_first:
-                # loop through the extract propagation styles specified in order, return whatever context we get first
-                for prop_style in config._propagation_style_extract:
-                    propagator = _PROP_STYLES[prop_style]
-                    context = propagator._extract(normalized_headers)
-                    style = prop_style
-                    if context:
-                        _record_http_telemetry("context_header_style.extracted", prop_style)
-                    if config._propagation_http_baggage_enabled is True:
-                        _attach_baggage_to_context(normalized_headers, context)
-                    break
+            contexts, styles_w_ctx = HTTPPropagator._extract_configured_contexts_avail(normalized_headers)
+            if styles_w_ctx:
+                style = styles_w_ctx[0]
 
-            # loop through all extract propagation styles
-            else:
-                contexts, styles_w_ctx = HTTPPropagator._extract_configured_contexts_avail(normalized_headers)
-                # check that styles_w_ctx is not empty
-                if styles_w_ctx:
-                    style = styles_w_ctx[0]
-
-                if contexts:
-                    context = HTTPPropagator._resolve_contexts(contexts, styles_w_ctx)
-                    if config._propagation_http_baggage_enabled is True:
-                        _attach_baggage_to_context(normalized_headers, context)
+            if contexts:
+                context = HTTPPropagator._resolve_contexts(contexts, styles_w_ctx)
+                if config._propagation_http_baggage_enabled is True:
+                    _attach_baggage_to_context(normalized_headers, context)
 
             # baggage headers are handled separately from the other propagation styles
             if _PROPAGATION_STYLE_BAGGAGE in config._propagation_style_extract:
