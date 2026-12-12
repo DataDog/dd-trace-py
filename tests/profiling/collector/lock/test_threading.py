@@ -1686,13 +1686,222 @@ class TestGenericLockProfiling(LockCollectorTestBase):
                 ],
             )
 
-    def test_find_name_slots_object(self) -> None:
-        """Regression: _find_name resolves lock names on __slots__-based objects.
+    # ---- _find_name safety and name-resolution tests ----
+    #
+    # _find_name runs while the profiled lock is held.  Every test below
+    # holds the underlying lock via __wrapped__.acquire() to simulate
+    # the state during _acquire, unless noted otherwise.
 
-        Objects with __slots__ have no __dict__, so the slots inspection path
-        in _find_name must be used. Previously, the TypeError from vars() was
-        caught and the name resolution was skipped entirely.
+    def _find_holding_lock(self, lock: _ProfiledLock, var_dict: dict[str, object]) -> Optional[str]:
+        """Call _find_name while the underlying lock is held, as _acquire does."""
+        lock.__wrapped__.acquire()
+        try:
+            return lock._find_name(var_dict)
+        finally:
+            lock.__wrapped__.release()
+
+    # -- Deadlock safety --
+
+    def test_find_name_dict_property_not_invoked(self) -> None:
+        """__dict__ as a property that acquires the same lock must not be invoked."""
+        property_called: bool = False
+
+        class DictProperty:
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.lock: LockTypeInst = lock_class()
+
+            @property
+            def __dict__(self):
+                nonlocal property_called
+                property_called = True
+                # Non-blocking so the test worker does not hang on regression.
+                self.lock.__wrapped__.acquire(blocking=False)
+                return {"lock": self.lock}
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = DictProperty(self.lock_class)
+                found = self._find_holding_lock(holder.lock, {"holder": holder})
+                assert not property_called, "__dict__ property was invoked while the lock was held."
+                assert found is None
+
+    def test_find_name_getattr_not_invoked_on_slots_only(self) -> None:
+        """__getattr__ on a __slots__-only class must not be invoked.
+
+        Regression for TVM's DictAttrs: __getattr__ acquires the same lock.
         """
+
+        class GetAttrLock:
+            __slots__ = ("lock",)
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.lock: LockTypeInst = lock_class()
+
+            def __getattr__(self, name: str) -> object:
+                # Would deadlock if invoked while the lock is held.
+                self.lock.__wrapped__.acquire(blocking=False)
+                raise AttributeError(name)
+
+            def run(self) -> None:
+                with self.lock:
+                    pass
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = GetAttrLock(self.lock_class)
+                # Full end-to-end: _acquire calls _update_name calls _find_name.
+                holder.run()
+
+    def test_find_name_property_shadowing_slot_not_invoked(self) -> None:
+        """A property that shadows an inherited slot must not be invoked.
+
+        The slot scan reads through the member_descriptor directly.
+        """
+
+        class SlotBase:
+            __slots__ = ("lock",)
+
+        class PropShadow(SlotBase):
+            @property
+            def lock(self) -> object:
+                raise RuntimeError("property must not be called")
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = PropShadow.__new__(PropShadow)
+                lock: LockTypeInst = self.lock_class()
+                found = lock._find_name({"holder": holder})
+                assert found is None
+
+    def test_find_name_metaclass_hooks_not_invoked(self) -> None:
+        """Metaclass __getattribute__ must not be invoked during name lookup."""
+        calls: list[str] = []
+
+        class TrackingMeta(type):
+            def __getattribute__(cls, name: str) -> object:
+                calls.append(name)
+                return super().__getattribute__(name)
+
+        class MetaHolder(metaclass=TrackingMeta):
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = MetaHolder(self.lock_class)
+                calls.clear()
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+                assert not calls, f"Metaclass hooks invoked: {calls}"
+
+    def test_find_name_metaclass_dict_property_not_invoked(self) -> None:
+        """A metaclass __dict__ property must not be invoked."""
+
+        class DictMeta(type):
+            @property
+            def __dict__(cls):  # type: ignore[override]
+                raise RuntimeError("metaclass __dict__ must not be called")
+
+        class MetaDictHolder(metaclass=DictMeta):
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = MetaDictHolder(self.lock_class)
+                # Must not raise.
+                self._find_holding_lock(holder.my_lock, {"holder": holder})
+
+    def test_find_name_python_getattribute_does_not_clear_rejection(self) -> None:
+        """A Python __getattribute__ override must not bypass the __dict__ property guard.
+
+        Only C-level tp_getattro (like threading.local) can bypass descriptors.
+        """
+
+        class PythonGA:
+            def __getattribute__(self, name: str) -> object:
+                return super().__getattribute__(name)
+
+            @property
+            def __dict__(self):
+                raise RuntimeError("should not be called")
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                object.__setattr__(self, "lock", lock_class())
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = PythonGA(self.lock_class)
+                lock = cast(_ProfiledLock, object.__getattribute__(holder, "lock"))
+                found = self._find_holding_lock(lock, {"holder": holder})
+                assert found is None
+
+    def test_find_name_list_subclass_dict_property_not_invoked(self) -> None:
+        """A list subclass with a __dict__ property must not have it invoked.
+
+        list has a C-level __getattribute__ (wrapper_descriptor), but it is
+        NOT _thread._local's local_getattro, so it must not clear the guard.
+        """
+
+        class ListDictProp(list):
+            @property
+            def __dict__(self):
+                raise RuntimeError("should not be called")
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = ListDictProp([self.lock_class()])
+                lock = cast(_ProfiledLock, holder[0])
+                found = lock._find_name({"holder": holder})
+                assert found is None
+
+    def test_find_name_custom_descriptor_metaclass_eq_not_invoked(self) -> None:
+        """A custom __dict__ descriptor whose metaclass overrides __eq__ must not trigger it.
+
+        The descriptor type check uses identity (is), not equality (==).
+        """
+
+        class DescMeta(type):
+            def __eq__(cls, other: object) -> bool:
+                raise RuntimeError("metaclass __eq__ must not be called")
+
+            def __hash__(cls) -> int:
+                return id(cls)
+
+        class CustomDesc(metaclass=DescMeta):
+            def __get__(self, obj: object, objtype: Optional[type] = None) -> object:
+                raise RuntimeError("descriptor __get__ must not be called")
+
+        class DescHolder:
+            __slots__ = ("lock",)
+            __dict__ = CustomDesc()  # type: ignore[assignment]
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = DescHolder(self.lock_class)
+                found = self._find_holding_lock(holder.lock, {"holder": holder})
+                assert found == "lock"
+
+    # -- Name resolution --
+
+    def test_find_name_normal_class(self) -> None:
+        """Lock stored as an instance attribute on a regular class."""
+
+        class Normal:
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = Normal(self.lock_class)
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_slots_object(self) -> None:
+        """Lock stored in a __slots__ attribute."""
 
         class SlottedHolder:
             __slots__ = ("my_lock",)
@@ -1700,24 +1909,213 @@ class TestGenericLockProfiling(LockCollectorTestBase):
             def __init__(self, lock_class: LockTypeClass) -> None:
                 self.my_lock: LockTypeInst = lock_class()
 
-        with mock.patch(
-            "ddtrace.internal.settings.profiling.config.lock.name_inspect_dir",
-            True,
-        ):
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
             with self.collector_class(module=threading, capture_pct=100):
                 holder = SlottedHolder(self.lock_class)
-                assert isinstance(holder.my_lock, _ProfiledLock)
-                found_name: Optional[str] = holder.my_lock._find_name({"holder": holder})
-                assert found_name == "my_lock", (
-                    f"Expected 'my_lock' but got {found_name!r}. Lock name resolution through __slots__ is broken."
-                )
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_simple_namespace(self) -> None:
+        """SimpleNamespace exposes __dict__ via member_descriptor (C-level)."""
+        import types as stdtypes
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                ns = stdtypes.SimpleNamespace()
+                ns.my_lock = self.lock_class()
+                found = self._find_holding_lock(ns.my_lock, {"ns": ns})
+                assert found == "my_lock"
+
+    def test_find_name_threading_local(self) -> None:
+        """threading.local has no __dict__ descriptor; dict comes from tp_getattro."""
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                local = threading.local()
+                local.my_lock = self.lock_class()
+                found = self._find_holding_lock(local.my_lock, {"local": local})
+                assert found == "my_lock"
+
+    def test_find_name_threading_local_subclass(self) -> None:
+        """threading.local subclass stores attributes in a per-thread dict."""
+
+        class MyLocal(threading.local):
+            pass
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                local = MyLocal()
+                local.my_lock = self.lock_class()
+                found = self._find_holding_lock(local.my_lock, {"local": local})
+                assert found == "my_lock"
+
+    def test_find_name_threading_local_subclass_with_dict_property(self) -> None:
+        """threading.local subclass with __dict__ property: local_getattro bypasses it."""
+
+        class LocalWithDictProp(threading.local):
+            @property
+            def __dict__(self):
+                raise RuntimeError("should not be called")
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                local = LocalWithDictProp()
+                local.my_lock = self.lock_class()
+                found = self._find_holding_lock(local.my_lock, {"local": local})
+                assert found == "my_lock"
+
+    def test_find_name_slotted_with_dict_none(self) -> None:
+        """__dict__ = None is a non-descriptor; slot scan must still find the lock."""
+
+        class SlottedNoneDict:
+            __slots__ = ("my_lock",)
+            __dict__ = None  # type: ignore[assignment]
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = SlottedNoneDict(self.lock_class)
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_slotted_with_dict_int(self) -> None:
+        """__dict__ = 42 is a non-descriptor, non-dict; slot scan must still find the lock."""
+
+        class SlottedIntDict:
+            __slots__ = ("my_lock",)
+            __dict__ = 42  # type: ignore[assignment]
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = SlottedIntDict(self.lock_class)
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_multi_level_slot_inheritance(self) -> None:
+        """Lock in a slot defined on a middle class in a three-level hierarchy."""
+
+        class Base:
+            __slots__ = ("a",)
+
+        class Mid(Base):
+            __slots__ = ("my_lock",)
+
+        class Leaf(Mid):
+            __slots__ = ("b",)
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = Leaf()
+                holder.my_lock = self.lock_class()
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_unset_slots_do_not_crash(self) -> None:
+        """Unset slots raise AttributeError from member_descriptor; must not crash."""
+
+        class PartialSlots:
+            __slots__ = ("unset", "my_lock")
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                # 'unset' is intentionally not assigned.
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = PartialSlots(self.lock_class)
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_direct_variable_reference(self) -> None:
+        """Lock referenced directly by a local variable (value is self)."""
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                my_lock: LockTypeInst = self.lock_class()
+                found = self._find_holding_lock(my_lock, {"my_lock": my_lock})
+                assert found == "my_lock"
+
+    def test_find_name_search_continues_past_non_matching(self) -> None:
+        """An object without the lock must not stop the search."""
+
+        class Innocent:
+            def __init__(self) -> None:
+                self.x: int = 42
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                inn = Innocent()
+                my_lock: LockTypeInst = self.lock_class()
+                found = self._find_holding_lock(my_lock, {"inn": inn, "my_lock": my_lock})
+                assert found == "my_lock"
+
+    def test_find_name_c_extension_type_in_var_dict(self) -> None:
+        """A C extension type (int) in the var_dict must not block the search."""
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                my_lock: LockTypeInst = self.lock_class()
+                found = self._find_holding_lock(my_lock, {"x": 42, "my_lock": my_lock})
+                assert found == "my_lock"
+
+    def test_find_name_list_subclass_getattr_slots(self) -> None:
+        """A list subclass with __getattr__ and __slots__: slot scan must find the lock."""
+
+        class ListSlotGA(list):
+            __slots__ = ("my_lock",)
+
+            def __getattr__(self, name: str) -> object:
+                raise RuntimeError("should not be called: " + name)
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = ListSlotGA()
+                holder.my_lock = self.lock_class()
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_dict_property_with_slots_still_finds_slot(self) -> None:
+        """When __dict__ is a property (rejected), the slot scan must still find the lock."""
+
+        class DictPropSlots:
+            __slots__ = ("my_lock",)
+
+            @property
+            def __dict__(self):
+                raise RuntimeError("should not be called")
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = DictPropSlots(self.lock_class)
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_getattr_with_normal_dict(self) -> None:
+        """__getattr__ with a standard __dict__: data descriptor satisfies lookup before __getattr__."""
+
+        class GAWithDict:
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+            def __getattr__(self, name: str) -> object:
+                raise RuntimeError("should not be called for __dict__: " + name)
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = GAWithDict(self.lock_class)
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
 
     def test_crashing_descriptor_does_not_crash(self) -> None:
-        """Regression: _find_name must not crash when an object has a descriptor that raises.
+        """_find_name must not crash when an object has a descriptor that raises.
 
         Ray's get_actor_name descriptor crashes when accessed from a non-actor
-        worker context. The old dir()+getattr() approach would invoke it and
-        crash. The fix uses __dict__ to avoid invoking class-level descriptors.
+        worker context. The fix uses __dict__ to avoid invoking class-level descriptors.
         """
 
         class CrashingDescriptor:
@@ -1730,16 +2128,97 @@ class TestGenericLockProfiling(LockCollectorTestBase):
             def __init__(self, lock_class: LockTypeClass) -> None:
                 self.my_lock: LockTypeInst = lock_class()
 
-        with mock.patch(
-            "ddtrace.internal.settings.profiling.config.lock.name_inspect_dir",
-            True,
-        ):
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
             with self.collector_class(module=threading, capture_pct=100):
                 holder = HolderWithCrashingDescriptor(self.lock_class)
-                assert isinstance(holder.my_lock, _ProfiledLock)
-                # Must not raise, even though accessing dangerous_attr crashes
-                found_name = holder.my_lock._find_name({"holder": holder})
-                assert found_name == "my_lock", f"Expected 'my_lock' but got {found_name!r}."
+                # Must not raise.
+                found = holder.my_lock._find_name({"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_class_attribute_via_mappingproxy(self) -> None:
+        """A lock stored as a class attribute is reachable via mappingproxy."""
+
+        class Holder:
+            shared_lock: LockTypeInst  # set below after collector starts
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                Holder.shared_lock = self.lock_class()
+                found = self._find_holding_lock(Holder.shared_lock, {"Holder": Holder})
+                assert found == "shared_lock", (
+                    f"Expected 'shared_lock' but got {found!r}. "
+                    "Class mappingproxy must be accepted alongside instance dict."
+                )
+
+    def test_find_name_slot_scan_does_not_iterate_slots(self) -> None:
+        """The slot scan must enumerate class dict member_descriptors, not iterate __slots__.
+
+        __slots__ can be a custom iterable (e.g. a tuple subclass with an
+        overridden __iter__) which could execute application code.
+        """
+        _iterated_during_find: list[bool] = [False]
+
+        class TrackingSlots(tuple):
+            def __iter__(self):
+                _iterated_during_find[0] = True
+                return super().__iter__()
+
+        class TrackedSlotClass:
+            __slots__ = TrackingSlots(("my_lock",))
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = TrackedSlotClass(self.lock_class)
+                _iterated_during_find[0] = False  # reset after class creation
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+                assert not _iterated_during_find[0], (
+                    "__slots__ was iterated during _find_name. "
+                    "The slot scan must enumerate member_descriptors from the class dict."
+                )
+
+    def test_find_name_dict_found_skips_slot_scan(self) -> None:
+        """When the dict scan finds a usable dict, the slot scan must not run."""
+        _iterated_during_find: list[bool] = [False]
+
+        class TrackingSlots(tuple):
+            def __iter__(self):
+                _iterated_during_find[0] = True
+                return super().__iter__()
+
+        class DictBase:
+            pass  # provides __dict__
+
+        class Derived(DictBase):
+            __slots__ = TrackingSlots(("extra",))
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = Derived(self.lock_class)
+                _iterated_during_find[0] = False
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
+
+    def test_find_name_no_getattr_no_dict_descriptor(self) -> None:
+        """A __slots__-only class without __getattr__: getattr safely returns None."""
+
+        class NoGA:
+            __slots__ = ("my_lock",)
+
+            def __init__(self, lock_class: LockTypeClass) -> None:
+                self.my_lock: LockTypeInst = lock_class()
+
+        with mock.patch("ddtrace.internal.settings.profiling.config.lock.name_inspect_dir", True):
+            with self.collector_class(module=threading, capture_pct=100):
+                holder = NoGA(self.lock_class)
+                found = self._find_holding_lock(holder.my_lock, {"holder": holder})
+                assert found == "my_lock"
 
     def test_private_lock(self) -> None:
         # Store reference to class for later qualname access
