@@ -1,0 +1,23 @@
+include:
+  - local: ".gitlab/benchmarks/microbenchmarks-image.yml"
+  - local: ".gitlab/retry-policies.yml"
+
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+
+.release-baseline-smoke:
+  stage: test
+  extends: .retry_on_infrastructure_failure
+  # Use the same image as the performance jobs to support their dependency wheels.
+  image: $MICROBENCHMARKS_CI_IMAGE
+  tags: [ "arch:amd64" ]
+  needs: []
+  interruptible: true
+  timeout: 10m
+  variables:
+    PYENV_VERSION: "3.12.10"
+    PIP_DEFAULT_TIMEOUT: "120"
+    PIP_RETRIES: "10"
+  script:
+    - .gitlab/benchmarks/steps/smoke-release-baseline.sh

@@ -10,17 +10,22 @@
 # ///
 
 from argparse import ArgumentParser
+from base64 import b64decode
 import fnmatch
 from functools import cache
+from http.client import HTTPException
 from itertools import count
 import json
 import logging
 import os
 from pathlib import Path
 import re
+from subprocess import DEVNULL
+from subprocess import CalledProcessError
 from subprocess import check_output
 import sys
 import typing as t
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request
 from urllib.request import urlopen
@@ -105,14 +110,47 @@ else:
     LOGGER.info("GitHub token retrieved from environment")
 
 
-def github_api(path: str, query: t.Optional[dict] = None) -> t.Any:
+def github_api(path: str, query: t.Optional[dict] = None, *, timeout: t.Optional[float] = None) -> t.Any:
     url = f"https://api.github.com/repos/datadog/dd-trace-py{path}"
     headers = {"Accept": "application/vnd.github+json"}
     if GITHUB_TOKEN:
         headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
     if query is not None:
         url += "?" + urlencode(query)
-    return json.load(urlopen(Request(url, headers=headers)))
+    request = Request(url, headers=headers)
+    response = urlopen(request) if timeout is None else urlopen(request, timeout=timeout)
+    return json.load(response)
+
+
+def _git_changed_paths(base: str, head: str) -> set[str]:
+    # Show renames as a deletion and an addition so both paths can select tests.
+    changed = check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"])
+    return set(changed.decode("utf-8", "surrogateescape").split("\0")) - {""}
+
+
+def _github_changed_paths(entries: list[dict]) -> set[str]:
+    paths = {entry["filename"] for entry in entries}
+    paths.update(entry["previous_filename"] for entry in entries if entry.get("previous_filename"))
+    return paths
+
+
+@cache
+def _get_github_changed_files(pr_number: int) -> set[str]:
+    files = set()
+    for page in count(1):
+        result = github_api(f"/pulls/{pr_number}/files", {"page": page})
+        if not result:
+            return files
+        files.update(_github_changed_paths(result))
+
+
+def _compare_github_changes(base: str, head: str) -> tuple[set[str], str]:
+    comparison = github_api(f"/compare/{base}...{head}", {"per_page": 1}, timeout=10)
+    files = comparison["files"]
+    # GitHub caps this list at 300 files, even when paginating commits.
+    if len(files) >= 300:
+        raise ValueError("GitHub commit comparison may have omitted changed files")
+    return _github_changed_paths(files), comparison["merge_base_commit"]["sha"]
 
 
 @cache
@@ -134,19 +172,14 @@ def get_changed_files(pr_number: int, sha: t.Optional[str] = None) -> set[str]:
     'tests/debugging/test_expressions.py']
     """
     if sha is None:
-        files = set()
         try:
-            for page in count(1):
-                result = {_["filename"] for _ in github_api(f"/pulls/{pr_number}/files", {"page": page})}
-                if not result:
-                    return files
-                files |= result
+            return _get_github_changed_files(pr_number)
         except Exception:
             LOGGER.warning("Failed to get changed files from GitHub API", exc_info=True)
 
     diff_base = sha or get_merge_base(pr_number)
     LOGGER.info("Checking changed files against commit %s", diff_base)
-    return set(check_output(["git", "diff", "--name-only", "HEAD", diff_base]).decode("utf-8").strip().splitlines())
+    return _git_changed_paths(diff_base, "HEAD")
 
 
 @cache
@@ -209,13 +242,20 @@ def needs_testrun(suite: str, pr_number: int, sha: t.Optional[str] = None) -> bo
 
 
 @cache
-def _get_pr_number() -> int:
+def _get_open_prs(target_branch: t.Optional[str]) -> list[dict]:
     # GitLab
     ref_name = os.environ.get("CI_COMMIT_REF_NAME")
     if ref_name is not None:
-        return int(github_api("/pulls", {"head": f"datadog:{ref_name}"})[0]["number"])
+        query = {"head": f"datadog:{ref_name}"}
+        if target_branch:
+            query["base"] = target_branch
+        return github_api("/pulls", query, timeout=10)
+    return []
 
-    raise RuntimeError("Could not determine PR number")
+
+def _get_pr_number() -> t.Optional[int]:
+    pulls = _get_open_prs(None)
+    return int(pulls[0]["number"]) if pulls else None
 
 
 def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], git_selections: set[str]):
@@ -234,6 +274,119 @@ def for_each_testrun_needed(suites: list[str], action: t.Callable[[str], None], 
 
 # Can be set externally to override changed file detection (used for local testing via --file)
 _changed_files_override: t.Optional[set[str]] = None
+
+
+def get_pr_changed_files() -> set[str]:
+    """Return paths changed in the open PR."""
+    if _changed_files_override is not None:
+        return _changed_files_override
+    pr_number = _get_pr_number()
+    if pr_number is None:
+        raise RuntimeError("Could not determine PR number")
+    return get_changed_files(pr_number)
+
+
+def get_checkout_changes(
+    *,
+    branch_base: t.Optional[str] = None,
+    target_branch: t.Optional[str] = None,
+) -> tuple[set[str], str, t.Optional[str]]:
+    """Return changed paths, their comparison base, and the resolved target branch."""
+    branch_base = target_branch or branch_base
+    if _changed_files_override is not None:
+        return _changed_files_override, "HEAD", branch_base
+    base_sha = None
+    try:
+        pulls = _get_open_prs(target_branch)
+        if pulls:
+            pr = next((pull for pull in pulls if pull.get("base", {}).get("ref") == branch_base), pulls[0])
+            pr_base = pr.get("base", {})
+            branch_base = pr_base.get("ref") or branch_base
+            base_sha = pr_base.get("sha")
+            if base_sha and re.fullmatch(r"[0-9a-f]{40}", base_sha):
+                # The open PR's head can advance while GitLab is testing an earlier commit.
+                checkout = check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+                paths, base = _compare_github_changes(base_sha, checkout)
+                return paths, base, branch_base
+    except (OSError, HTTPException, CalledProcessError, KeyError, ValueError):
+        if not branch_base:
+            raise
+        LOGGER.warning("PR diff unavailable. Trying the Git diff against %s.", branch_base)
+    if not branch_base:
+        raise RuntimeError("Could not determine the base branch")
+    base = _branch_merge_base(branch_base, base_sha=base_sha)
+    return _git_changed_paths(base, "HEAD"), base, branch_base
+
+
+def _fetch_merge_base_target(fetch: list[str], target: str, remote_base: str) -> str:
+    if target != remote_base:
+        try:
+            check_output([*fetch, target], timeout=30)
+            return target
+        except CalledProcessError:
+            LOGGER.warning("Could not fetch target commit %s. Trying the target branch.", target)
+    check_output(fetch, timeout=30)
+    return remote_base
+
+
+@cache
+def _branch_merge_base(branch_base: str, *, base_sha: t.Optional[str] = None) -> str:
+    remote_base = f"refs/remotes/origin/{branch_base}"
+    target = base_sha if base_sha and re.fullmatch(r"[0-9a-f]{40}", base_sha) else remote_base
+    merge_base = ["git", "merge-base", "HEAD"]
+    is_shallow = ["git", "rev-parse", "--is-shallow-repository"]
+
+    def checked_merge_base(target_ref: str) -> str:
+        base = check_output([*merge_base, target_ref], text=True, stderr=DEVNULL).strip()
+        if check_output(is_shallow, text=True).strip() == "true":
+            # A shallow boundary outside this base can hide a newer common ancestor.
+            roots = check_output(["git", "rev-list", "--max-parents=0", "HEAD", target_ref, f"^{base}"])
+            if roots.strip():
+                raise ValueError("Shallow history may hide a newer merge base")
+        return base
+
+    if target != remote_base:
+        try:
+            return checked_merge_base(target)
+        except (CalledProcessError, ValueError):
+            pass
+
+    # Refresh the target ref before using it as a base. The checkout may also be shallow.
+    options = ["--no-tags"]
+    refs = [f"+refs/heads/{branch_base}:{remote_base}"]
+    if check_output(is_shallow, text=True).strip() == "true":
+        options.append("--deepen=50")
+        refs.append(check_output(["git", "rev-parse", "HEAD"], text=True).strip())
+    target = _fetch_merge_base_target(["git", "fetch", *options, "origin", *refs], target, remote_base)
+    try:
+        return checked_merge_base(target)
+    except (CalledProcessError, ValueError):
+        if check_output(is_shallow, text=True).strip() != "true":
+            raise
+        target = _fetch_merge_base_target(
+            ["git", "fetch", "--no-tags", "--unshallow", "origin", *refs], target, remote_base
+        )
+        return checked_merge_base(target)
+
+
+def get_file_at_commit(path: str, base: str) -> t.Optional[str]:
+    """Read a file at the comparison base, including commits missing from the CI mirror."""
+    try:
+        exists = check_output(["git", "ls-tree", "--full-tree", "--name-only", base, "--", path], stderr=DEVNULL)
+    except CalledProcessError:
+        if not re.fullmatch(r"[0-9a-f]{40}", base):
+            raise
+        try:
+            file = github_api(f"/contents/{path}", {"ref": base}, timeout=10)
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise
+            return None
+        return b64decode(file["content"]).decode("utf-8")
+
+    if not exists:
+        return None
+    return check_output(["git", "show", f"{base}:{path}"], text=True)
 
 
 @cache
@@ -256,24 +409,24 @@ def _merge_queue_changes() -> tuple[set[str], str]:
     if is_shallow and check_output(["git", "rev-list", "--max-parents=0", commit_range]).strip():
         raise ValueError("Merge queue commit history may be incomplete")
 
-    # Include both sides of renames so a file moved out of a suite still selects it.
-    changed = check_output(["git", "diff", "--name-only", "--no-renames", "-z", base, head, "--"])
     messages = check_output(["git", "log", "--format=%B", commit_range])
-    return set(changed.decode("utf-8", "surrogateescape").split("\0")) - {""}, messages.decode("utf-8", "replace")
+    return _git_changed_paths(base, head), messages.decode("utf-8", "replace")
 
 
 def pr_matches_patterns(patterns: set[str], *, merge_queue_suite: t.Optional[str] = None) -> bool:
-    if _changed_files_override is not None:
-        return bool([_ for p in patterns for _ in fnmatch.filter(_changed_files_override, p)])
     try:
         ref = os.environ.get("CI_COMMIT_REF_NAME", "")
-        if merge_queue_suite and ref.startswith(("mq-working-branch-", "gh-readonly-queue/")):
+        if (
+            _changed_files_override is None
+            and merge_queue_suite
+            and ref.startswith(("mq-working-branch-", "gh-readonly-queue/"))
+        ):
             changed_files, messages = _merge_queue_changes()
             # The synthetic commit's message may omit the source PR's CI selections.
             if "itr:noskip" in messages.lower() or extract_git_commit_selections(messages) & {"all", merge_queue_suite}:
                 return True
         else:
-            changed_files = get_changed_files(_get_pr_number())
+            changed_files = get_pr_changed_files()
     except Exception:
         LOGGER.error("Failed to get changed files. Assuming the PR matches for precaution.")
         return True

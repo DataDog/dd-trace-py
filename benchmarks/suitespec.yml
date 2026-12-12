@@ -1,4 +1,7 @@
 components:
+  benchmark_scenario:
+    - benchmarks/bm/__init__.py
+    - benchmarks/bm/_scenario.py
   bootstrap:
     - ddtrace_commands/*
     - ddtrace/bootstrap/*
@@ -109,24 +112,29 @@ components:
 suites:
   span:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
       - benchmarks/span/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
   tracer:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
       - benchmarks/tracer/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
   core_api:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -136,6 +144,7 @@ suites:
     type: 'microbenchmark'
   datastreams_hooks:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@datastreams'
@@ -145,6 +154,7 @@ suites:
     type: 'microbenchmark'
   wsgi_traced_iterable:
     paths:
+      - '@benchmark_scenario'
       - ddtrace/_trace/trace_handlers.py
       - benchmarks/wsgi_traced_iterable/*
       - benchmarks/suitespec.yml
@@ -152,6 +162,7 @@ suites:
     type: 'microbenchmark'
   encoder_v05:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -162,6 +173,7 @@ suites:
   trace_buffer:
     # Final span finish through the tracer's selected trace buffer, including meta_struct packing.
     paths:
+      - '@benchmark_scenario'
       - '@tracing'
       - ddtrace/internal/native/*
       - src/native/lib.rs
@@ -181,14 +193,17 @@ suites:
   #   type: 'microbenchmark'
   set_http_meta:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
       - benchmarks/set_http_meta/*
+      - benchmarks/bm/utils.py
     cpus_per_run: 1
     type: 'microbenchmark'
   telemetry_add_metric:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -200,35 +215,42 @@ suites:
     type: 'microbenchmark'
   otel_span:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
       - '@opentelemetry'
       - benchmarks/otel_span/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
   otel_sdk_span:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
       - '@opentelemetry'
       - benchmarks/otel_sdk_span/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
   recursive_computation:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
       - benchmarks/recursive_computation/*
+      - benchmarks/bm/utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
   sampling_rule_matches:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -238,6 +260,7 @@ suites:
     type: 'microbenchmark'
   http_propagation_extract:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -247,6 +270,7 @@ suites:
     type: 'microbenchmark'
   http_propagation_inject:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -256,6 +280,7 @@ suites:
     type: 'microbenchmark'
   rate_limiter:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -265,41 +290,54 @@ suites:
     type: 'microbenchmark'
   appsec_iast_aspects:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - benchmarks/appsec_iast_aspects/*
+      - benchmarks/bm/utils.py
+      - benchmarks/bm/iast_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
   appsec_iast_aspects_ospath:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@appsec_iast'
       - benchmarks/appsec_iast_aspects_ospath/*
+      - benchmarks/bm/utils.py
+      - benchmarks/bm/iast_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
   appsec_iast_aspects_re_module:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@appsec_iast'
       - benchmarks/appsec_iast_aspects_re_module/*
+      - benchmarks/bm/utils.py
+      - benchmarks/bm/iast_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
   appsec_iast_aspects_split:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@appsec_iast'
       - benchmarks/appsec_iast_aspects_split/*
+      - benchmarks/bm/utils.py
+      - benchmarks/bm/iast_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 1
     type: 'microbenchmark'
   appsec_iast_propagation:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@appsec_iast'
@@ -309,6 +347,7 @@ suites:
     type: 'microbenchmark'
   packages_package_for_root_module_mapping:
     paths:
+      - '@benchmark_scenario'
       - '@core'
       - benchmarks/packages_package_for_root_module_mapping/*
       - benchmarks/suitespec.yml
@@ -316,6 +355,7 @@ suites:
     type: 'microbenchmark'
   packages_update_imported_dependencies:
     paths:
+      - '@benchmark_scenario'
       - '@core'
       - benchmarks/packages_update_imported_dependencies/*
       - benchmarks/suitespec.yml
@@ -323,6 +363,7 @@ suites:
     type: 'microbenchmark'
   fork_time:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -333,6 +374,7 @@ suites:
     type: 'microbenchmark'
   django_simple:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -343,16 +385,20 @@ suites:
     type: 'microbenchmark'
   flask_simple:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@tracing'
       - '@core'
       - '@flask'
       - benchmarks/flask_simple/*
+      - benchmarks/bm/utils.py
+      - benchmarks/bm/flask_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 2
     type: 'microbenchmark'
   flask_streaming:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@tracing'
       - '@core'
@@ -365,16 +411,19 @@ suites:
     type: 'microbenchmark'
   flask_sqli:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
       - '@flask'
       - benchmarks/flask_sqli/*
+      - benchmarks/bm/flask_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 2
     type: 'microbenchmark'
   errortracking_monitoring:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@errortracking'
@@ -384,6 +433,7 @@ suites:
     type: 'microbenchmark'
   exception_profiler_monitoring:
     paths:
+      - '@benchmark_scenario'
       - ddtrace/internal/monitoring.py
       - ddtrace/internal/datadog/profiling/ddup/*
       - ddtrace/internal/datadog/profiling/dd_wrapper/*
@@ -398,6 +448,7 @@ suites:
     type: 'microbenchmark'
   gc_pause_callback:
     paths:
+      - '@benchmark_scenario'
       - ddtrace/internal/datadog/profiling/gc_pause/*
       - benchmarks/gc_pause_callback/*
       - benchmarks/suitespec.yml
@@ -405,6 +456,7 @@ suites:
     type: 'microbenchmark'
   errortracking_django_simple:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -416,17 +468,20 @@ suites:
     type: 'microbenchmark'
   errortracking_flask_sqli:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
       - '@errortracking'
       - '@flask'
       - benchmarks/errortracking_flask_sqli/*
+      - benchmarks/bm/flask_utils.py
       - benchmarks/suitespec.yml
     cpus_per_run: 2
     type: 'microbenchmark'
   startup:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -444,12 +499,14 @@ suites:
     type: 'microbenchmark'
   code_provenance:
     paths:
+      - '@benchmark_scenario'
       - '@core'
       - ddtrace/internal/datadog/profiling/code_provenance.py
     cpus_per_run: 1
     type: 'microbenchmark'
   rand:
     paths:
+      - '@benchmark_scenario'
       - 'src/native/rand.rs'
       - benchmarks/rand/*
       - benchmarks/suitespec.yml
@@ -457,6 +514,7 @@ suites:
     type: 'microbenchmark'
   telemetry_dependencies:
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@core'
       - '@tracing'
@@ -469,6 +527,7 @@ suites:
   coverage_monitoring:
     # Python 3.12+ line- and file-level coverage costs with a no-coverage control.
     paths:
+      - '@benchmark_scenario'
       - '@ci_visibility_benchmark'
       - ddtrace/internal/monitoring.py
       - benchmarks/coverage_monitoring/*
@@ -479,6 +538,7 @@ suites:
     # Whole-session overhead of the ddtrace pytest plugin on a trivial-test corpus.
     # Subprocess-based (like `startup`); cProfile is disabled for this scenario.
     paths:
+      - '@benchmark_scenario'
       - '@bootstrap'
       - '@tracing'
       - '@ci_visibility_benchmark'
@@ -488,6 +548,7 @@ suites:
     type: 'microbenchmark'
   openfeature_resolution:
     paths:
+      - '@benchmark_scenario'
       - ddtrace/internal/native/*
       - ddtrace/internal/openfeature/*
       - ddtrace/openfeature/*
@@ -499,6 +560,7 @@ suites:
     type: 'microbenchmark'
   openfeature_flagevaluation:
     paths:
+      - '@benchmark_scenario'
       - ddtrace/internal/openfeature/_flageval_pii.py
       - ddtrace/internal/openfeature/_flag_eval_evp_hook.py
       - ddtrace/internal/openfeature/_flagevaluation_writer.py

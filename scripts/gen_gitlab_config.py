@@ -18,6 +18,7 @@ file. The function will be called automatically when this script is run.
 
 from collections import defaultdict
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 import importlib
 import json
 import os
@@ -388,11 +389,19 @@ def _apply_pr_paths(
     return sorted(selected)
 
 
-def _gen_benchmarks(suites: dict, required_suites: list[str]) -> None:
-    suites = {k: v for k, v in suites.items() if "benchmark" in v.get("type", "test")}
-    required_suites = [a for a in required_suites if a in list(suites.keys())]
+def _is_enabled_benchmark(config: dict) -> bool:
+    return "benchmark" in config.get("type", "test") and not config.get("skip")
 
-    if not required_suites:
+
+def _gen_benchmarks(suites: dict, required_suites: list[str]) -> None:
+    suites = {name: config for name, config in suites.items() if _is_enabled_benchmark(config)}
+    required_suites = [suite for suite in required_suites if suite in suites]
+    smoke_scenarios = _release_baseline_smoke_scenarios(suites)
+    _gen_release_baseline_smoke(smoke_scenarios)
+
+    if required_suites:
+        _gen_benchmark_matrix(suites, required_suites)
+    else:
         MICROBENCHMARKS_GEN.write_text(
             """
 microbenchmark-noop:
@@ -401,28 +410,45 @@ microbenchmark-noop:
     echo "noop"
 """
         )
-        return
 
+
+def _gen_release_baseline_smoke(scenarios: list[str]) -> None:
+    if scenarios:
+        RELEASE_BASELINE_SMOKE_GEN.write_text(
+            'include:\n  - local: ".gitlab/benchmarks/release-baseline-smoke.yml"\n\n'
+            "release-baseline-smoke:\n"
+            "  extends: .release-baseline-smoke\n"
+            "  variables:\n"
+            f"    SCENARIOS: {json.dumps(' '.join(scenarios))}\n"
+        )
+    else:
+        # An optional manual job keeps the child config valid without requesting a runner.
+        RELEASE_BASELINE_SMOKE_GEN.write_text(
+            """
+release-baseline-smoke-noop:
+  tags: [ "arch:amd64" ]
+  when: manual
+  allow_failure: true
+  interruptible: true
+  variables:
+    GIT_STRATEGY: none
+  script: echo "No affected benchmark scenarios"
+"""
+        )
+
+
+def _gen_benchmark_matrix(suites: dict, required_suites: list[str]) -> None:
     MICROBENCHMARKS_GEN.write_text((GITLAB / "benchmarks/microbenchmarks.yml").read_text())
-
-    for suite_name, suite_config in suites.items():
-        clean_name = suite_name.split("::")[-1]
-        suite_config["_clean_name"] = clean_name
 
     groups = defaultdict(list)
 
     benchmark_classnames = []
 
     for suite in required_suites:
-        suite_config = suites[suite].copy()
-        clean_name = suite_config.pop("_clean_name", suite)
+        clean_name = suite.split("::")[-1]
         benchmark_classnames.append(_get_benchmark_class_name(clean_name))
 
-        jobspec = BenchmarkSpec(clean_name, **suite_config)
-        if jobspec.skip:
-            LOGGER.debug("Skipping suite %s", suite)
-            continue
-
+        jobspec = BenchmarkSpec(clean_name, **suites[suite])
         groups[jobspec.cpus_per_run].append(jobspec)
 
     with MICROBENCHMARKS_GEN.open("a") as f:
@@ -439,6 +465,71 @@ microbenchmark-noop:
                 print(group_spec, file=f)
 
     _filter_benchmarks_slos_file(benchmark_classnames)
+
+
+def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
+    from needs_testrun import get_checkout_changes
+
+    # The smoke trigger in .gitlab-ci.yml must cover every ref where CI can select scenarios.
+    ref = os.getenv("CI_COMMIT_REF_NAME", "")
+    if args.suites or (
+        not args.files
+        and (
+            ref in ("", "main", "staging")
+            or os.getenv("CI_COMMIT_TAG")
+            or _get_bool_env("NIGHTLY_BUILD") == "true"
+            or re.fullmatch(r"[0-9]+\.[0-9]+", ref)
+            or ref.startswith(("mq-working-branch-", "gh-readonly-queue/"))
+        )
+    ):
+        return []
+
+    target_branch = os.getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME") or os.getenv("GITHUB_BASE_REF")
+    if target_branch and target_branch != "main" and not args.files:
+        return []
+    default_branch = os.getenv("CI_DEFAULT_BRANCH")
+    try:
+        changed_files, base, target = get_checkout_changes(branch_base=default_branch, target_branch=target_branch)
+    except Exception:
+        LOGGER.warning("Skipping release-baseline-smoke because the changed files are unavailable.")
+        return []
+
+    # Release branches use their own release-series baseline.
+    if target != "main" and not args.files:
+        return []
+
+    newly_enabled = set()
+    if "benchmarks/suitespec.yml" in changed_files:
+        newly_enabled = _newly_enabled_benchmark_suites(suites, base)
+
+    changed_helpers = {path for path in changed_files if path.startswith("benchmarks/bm/")}
+    scenarios = []
+    for suite, config in suites.items():
+        name = suite.split("::")[-1]
+        if (
+            suite in newly_enabled
+            or any(path.startswith(f"benchmarks/{name}/") for path in changed_files)
+            or any(fnmatchcase(path, pattern) for path in changed_helpers for pattern in config.get("paths", ()))
+        ):
+            scenarios.append(name)
+    return sorted(scenarios)
+
+
+def _newly_enabled_benchmark_suites(suites: dict, base: str) -> set[str]:
+    from needs_testrun import get_file_at_commit
+    from ruamel.yaml import YAML
+
+    try:
+        base_spec = get_file_at_commit("benchmarks/suitespec.yml", base)
+        with YAML(typ="safe") as yaml:
+            old_suites = yaml.load(base_spec)["suites"] if base_spec is not None else {}
+        previously_enabled = {
+            f"benchmarks::{name}" for name, config in old_suites.items() if _is_enabled_benchmark(config)
+        }
+    except Exception:
+        LOGGER.warning("Cannot compare benchmark suite registrations against the merge base.")
+        return set()
+    return {suite for suite in suites if suite.rpartition("::")[0] == "benchmarks"} - previously_enabled
 
 
 def _filter_benchmarks_slos_file(classnames: list) -> None:
@@ -891,6 +982,7 @@ GITLAB = ROOT / ".gitlab"
 TESTS = ROOT / "tests"
 TESTS_GEN = GITLAB / "tests-gen.yml"
 MICROBENCHMARKS_GEN = GITLAB / "benchmarks/microbenchmarks-gen.yml"
+RELEASE_BASELINE_SMOKE_GEN = GITLAB / "benchmarks/release-baseline-smoke-gen.yml"
 MICROBENCHMARKS_SLOS = GITLAB / "benchmarks/bp-runner.microbenchmarks.fail-on-breach.yml"
 # Source-of-truth SLO thresholds live in one per-team file under slos/, each
 # owned by its team via .github/CODEOWNERS. gen_gitlab_config merges these into

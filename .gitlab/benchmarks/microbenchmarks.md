@@ -15,7 +15,8 @@ Four things define the suite:
 **`benchmarks/suitespec.yml`** — Declares each scenario: which paths it is relevant to, and how many
 CPUs one run needs. This is what decides whether your commit runs a given scenario at all.
 
-**`microbenchmarks.yml`** — The child pipeline template — job definitions and image pins. Its
+**`microbenchmarks.yml`** — The child pipeline template. It uses the benchmark image pin from
+`microbenchmarks-image.yml`, shared with the release smoke pipeline. Its
 `microbenchmarks` job has an intentionally empty `parallel:matrix`.
 
 **`bp-runner.yml`** — `bp-runner` experiment used only by scenarios named `flask_*` or `django_*`,
@@ -40,6 +41,18 @@ Execution, once per pipeline:
    then S3 — waiting for the upload if the merge-base is fresh on main — and only as a last
    resort a biased from-source build, whose wheel is never cached), and `candidate` takes the
    `cp312` wheel from the parent pipeline.
+   When a PR targeting `main` changes a scenario or one of its declared helpers under
+   `benchmarks/bm/`, or enables a scenario in `benchmarks/suitespec.yml`,
+   `release-baseline-smoke` loads that scenario against the latest published ddtrace wheel.
+   This catches import and argument registration failures before the scenario reaches
+   `main`, where the performance run uses a release baseline. The smoke child pipeline
+   starts after `tests-gen` and uses the published wheel without waiting for the candidate build.
+   The smoke job uses the scenario's own dependencies and does not collect timing data.
+   When CI specifies a target branch, it uses the GitHub PR for that target. It compares
+   the checked-out commit with the target so retries test the commit they actually build.
+   Before a PR opens or if the GitHub comparison is unavailable, CI tries the Git diff from
+   the target branch's merge base, using the repository default when no target is available.
+   If CI cannot determine the changed files, it skips the smoke job.
 3. Each `microbenchmarks` matrix job runs its scenarios against both wheels and uploads results.
 4. `check-slo-breaches` scores the results against the filtered SLO file;
    `benchmarks-upload` sends them to the Benchmarking API and `benchmarks-pr-comment` posts the
@@ -178,7 +191,7 @@ a `suitespec.yml` entry — those are read from your checkout at run time.
 2. On the branch's pipeline, trigger the manual `build-benchmark-ci-images` job and wait for it
    to finish. Its log shows the tag it pushed:
    `registry.ddbuild.io/ci/benchmarking-platform:dd-trace-py-<pipeline id>`.
-3. In `microbenchmarks.yml`, repin `MICROBENCHMARKS_CI_IMAGE` to that tag and push.
+3. In `microbenchmarks-image.yml`, repin `MICROBENCHMARKS_CI_IMAGE` to that tag and push.
 4. Confirm a green `microbenchmarks` child pipeline before merging.
 
 The image's base layer (`INTERMEDIATE_CI_IMAGE` in the Dockerfile) is built from this
