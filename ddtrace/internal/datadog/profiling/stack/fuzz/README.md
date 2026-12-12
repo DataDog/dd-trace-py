@@ -18,7 +18,7 @@ and orchestrated by [fuzzydog](https://datadoghq.atlassian.net/wiki/spaces/fuzzi
 | `fuzz_echion_stacks` | Full frame/stack unwinding: `unwind_frame` (chain walk) and `unwind_python_stack` (from PyThreadState) |
 | `fuzz_echion_strings` | `StringTable::key()` (PyUnicode) and `pybytes_to_bytes_and_size()` (PyBytes) |
 | `fuzz_echion_task_unwind` | `TaskInfo::unwind` — coroutine/await chain walk, including uvloop wrapper frame detection |
-| `fuzz_echion_tasks` | `GenInfo::create` (coroutine await chains) and `TaskInfo::create` (task headers, name resolution, waiter chains) |
+| `fuzz_echion_tasks` | `GenInfo::create` (coroutine await chains) and `TaskInfo::create` (task headers, name resolution) |
 | `fuzz_echion_thread_unwind` | `ThreadInfo::unwind` — thread stack path only (no asyncio or greenlets) |
 | `fuzz_echion_thread_unwind_tasks` | `ThreadInfo::unwind` with an asyncio loop attached, exercising task unwinding |
 

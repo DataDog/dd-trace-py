@@ -3,6 +3,9 @@
 
 #include <gtest/gtest.h>
 
+#include <unordered_map>
+#include <vector>
+
 class ThreadInfoTaskTraversalTest : public ::testing::Test
 {
   protected:
@@ -253,5 +256,158 @@ loop.run_forever()
     ASSERT_EQ(thread->current_tasks.size(), 1);
     EXPECT_EQ(thread->current_tasks[0]->task_id, reinterpret_cast<uintptr_t>(valid_task));
     EXPECT_FALSE(thread->current_tasks[0]->on_cpu);
+}
+
+namespace {
+// Link the given Tasks into a per-thread task list headed by remote_tstate. Returns their original links.
+std::vector<llist_node>
+link_thread_tasks(_PyThreadStateImpl& remote_tstate, const std::vector<TaskObj*>& tasks)
+{
+    std::vector<llist_node> original_nodes;
+    llist_node* prev = &remote_tstate.asyncio_tasks_head;
+    for (TaskObj* linked_task : tasks) {
+        original_nodes.push_back(linked_task->task_node);
+        prev->next = &linked_task->task_node;
+        linked_task->task_node.prev = prev;
+        prev = &linked_task->task_node;
+    }
+    prev->next = &remote_tstate.asyncio_tasks_head;
+    remote_tstate.asyncio_tasks_head.prev = prev;
+    return original_nodes;
+}
+
+void
+restore_thread_tasks(const std::vector<TaskObj*>& tasks, const std::vector<llist_node>& original_nodes)
+{
+    for (size_t i = 0; i < tasks.size(); i++) {
+        tasks[i]->task_node = original_nodes[i];
+    }
+}
+
+bool
+function_name_interned(EchionSampler& echion, PyObject* globals, const char* function_name)
+{
+    PyObject* function = PyDict_GetItemString(globals, function_name);
+    if (function == nullptr) {
+        return false;
+    }
+    auto* code = reinterpret_cast<PyCodeObject*>(PyFunction_GetCode(function));
+    auto key = StringTable::make_tagged_key(reinterpret_cast<uintptr_t>(code->co_qualname), StringTag::FuncName);
+    return static_cast<bool>(echion.string_table().lookup(key));
+}
+} // namespace
+
+TEST_F(ThreadInfoTaskTraversalTest, UnwindsCoroutinesOfSelectedTasksOnly)
+{
+    // Two leaf Tasks of this loop with distinct coroutine functions.
+    PyObject* stepped = PyRun_String(R"(
+async def coro_alpha():
+    await asyncio.Event().wait()
+async def coro_beta():
+    await asyncio.Event().wait()
+alpha = loop.create_task(coro_alpha())
+beta = loop.create_task(coro_beta())
+loop.call_soon(loop.stop)
+loop.run_forever()
+)",
+                                     Py_file_input,
+                                     globals,
+                                     globals);
+    ASSERT_NE(stepped, nullptr);
+    Py_DECREF(stepped);
+
+    std::vector<TaskObj*> tasks{ reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "alpha")),
+                                 reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "beta")) };
+    _PyThreadStateImpl remote_tstate{};
+    const auto original_nodes = link_thread_tasks(remote_tstate, tasks);
+    thread->tstate_addr = reinterpret_cast<uintptr_t>(&remote_tstate);
+    echion.set_max_tasks_per_sample(1);
+    PyThreadState local_tstate{};
+
+    auto res = unwind_tasks(*thread, echion, &local_tstate, 10000);
+
+    // Restore CPython's real links before assertions or object destruction can inspect them.
+    restore_thread_tasks(tasks, original_nodes);
+    const bool alpha_unwound = function_name_interned(echion, globals, "coro_alpha");
+    const bool beta_unwound = function_name_interned(echion, globals, "coro_beta");
+
+    PyObject* cleanup = PyRun_String(R"(
+for pending in (alpha, beta):
+    pending.cancel()
+    try:
+        loop.run_until_complete(pending)
+    except asyncio.CancelledError:
+        pass
+)",
+                                     Py_file_input,
+                                     globals,
+                                     globals);
+    EXPECT_NE(cleanup, nullptr);
+    Py_XDECREF(cleanup);
+
+    ASSERT_TRUE(res);
+    ASSERT_EQ(thread->current_tasks.size(), 1);
+    // Only the Task kept by the per-sample cap has its coroutine unwound.
+    EXPECT_NE(alpha_unwound, beta_unwound);
+}
+
+TEST_F(ThreadInfoTaskTraversalTest, ResolvesTaskWaitersWithinSample)
+{
+    // first and second await each other, third awaits first, fourth awaits outside, a Task left out of this sample,
+    // and valid_task awaits a plain Future.
+    PyObject* stepped = PyRun_String(R"(
+awaited = {}
+async def await_named(name):
+    await awaited[name]
+first = loop.create_task(await_named("second"))
+second = loop.create_task(await_named("first"))
+third = loop.create_task(await_named("first"))
+outside = loop.create_task(wait_forever())
+fourth = loop.create_task(await_named("outside"))
+awaited.update(first=first, second=second, outside=outside)
+loop.call_soon(loop.stop)
+loop.run_forever()
+)",
+                                     Py_file_input,
+                                     globals,
+                                     globals);
+    ASSERT_NE(stepped, nullptr);
+    Py_DECREF(stepped);
+
+    auto* first = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "first"));
+    auto* second = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "second"));
+    auto* third = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "third"));
+    auto* outside = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "outside"));
+    auto* fourth = reinterpret_cast<TaskObj*>(PyDict_GetItemString(globals, "fourth"));
+    std::vector<TaskObj*> tasks{ first, second, third, fourth, valid_task };
+    _PyThreadStateImpl remote_tstate{};
+    const auto original_nodes = link_thread_tasks(remote_tstate, tasks);
+    thread->tstate_addr = reinterpret_cast<uintptr_t>(&remote_tstate);
+    PyThreadState local_tstate{};
+
+    auto all_tasks = get_all_tasks(*thread, echion, &local_tstate);
+    auto res = unwind_tasks(*thread, echion, &local_tstate, 10000);
+
+    // Restore CPython's real links before assertions or object destruction can inspect them.
+    restore_thread_tasks(tasks, original_nodes);
+
+    // The new Tasks stay pending: cancelling first, second or third would recurse through the cycle without end.
+
+    ASSERT_TRUE(all_tasks);
+    std::unordered_map<PyObject*, PyObject*> waiters;
+    for (const auto& task_info : *all_tasks) {
+        waiters.emplace(task_info->origin, task_info->waiter);
+    }
+    ASSERT_EQ(waiters.size(), 5);
+    EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(first)], reinterpret_cast<PyObject*>(second));
+    EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(second)], reinterpret_cast<PyObject*>(first));
+    EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(third)], reinterpret_cast<PyObject*>(first));
+    EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(fourth)], reinterpret_cast<PyObject*>(outside));
+    EXPECT_EQ(waiters[reinterpret_cast<PyObject*>(valid_task)], nullptr);
+
+    // The cycle has no leaf and outside is not in this sample, so only the Task awaiting a Future is sampled.
+    ASSERT_TRUE(res);
+    ASSERT_EQ(thread->current_tasks.size(), 1);
+    EXPECT_EQ(thread->current_tasks[0]->task_id, reinterpret_cast<uintptr_t>(valid_task));
 }
 #endif

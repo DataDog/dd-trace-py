@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Reduces the stack profiler's CPU overhead in asyncio applications that run many tasks, several event
+    loops, or long chains of tasks awaiting each other. Tasks of other event loops are skipped before their coroutines
+    are read, each task is read once per sample, and coroutine frames are read only for the tasks that are reported.

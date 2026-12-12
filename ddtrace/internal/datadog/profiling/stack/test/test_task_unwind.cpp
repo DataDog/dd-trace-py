@@ -61,8 +61,7 @@ coro.send(None)
     {
         auto maybe_coro = GenInfo::create(coro);
         EXPECT_TRUE(maybe_coro);
-        return TaskInfo(
-          coro, nullptr, maybe_coro ? std::move(*maybe_coro) : nullptr, TaskName::from_literal("task"), nullptr);
+        return TaskInfo(coro, nullptr, maybe_coro ? std::move(*maybe_coro) : nullptr, TaskName::from_literal("task"));
     }
 
     PyObject* globals = nullptr;
@@ -196,7 +195,7 @@ TEST_P(TaskUnwindChainLimitTest, ReportsChainLongerThanTheRecursionLimit)
         {
             auto maybe_coro = GenInfo::create(chain);
             ASSERT_TRUE(maybe_coro);
-            TaskInfo task(chain, nullptr, std::move(*maybe_coro), TaskName::from_literal("task"), nullptr);
+            TaskInfo task(chain, nullptr, std::move(*maybe_coro), TaskName::from_literal("task"));
 
             FrameStack stack;
             auto result = task.unwind(echion, stack, false, MAX_RECURSION_DEPTH);
