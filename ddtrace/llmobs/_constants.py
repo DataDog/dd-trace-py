@@ -34,6 +34,8 @@ CACHED_LLMOBS_TRACE_ID_CTX_KEY = "_llmobs.trace_id"
 SESSION_ID = "_ml_obs.session_id"
 # Span tag the backend turns into the Subject (@usr.id) of evaluations, so they join to experiment exposures.
 SUBJECT_IDENTIFIER_TAG = "subject_identifier"
+# The user of one span, set by integrations that know it. It is sent as the span's user instead of the APM usr.id.
+LLMOBS_USER_ID = "_ml_obs.user_id"
 ML_APP = "_ml_obs.meta.ml_app"
 ML_APP_DEFAULT = "unnamed-ml-app"
 PROPAGATED_PARENT_ID_KEY = "_dd.p.llmobs_parent_id"

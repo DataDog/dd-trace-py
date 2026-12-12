@@ -23,3 +23,6 @@ CLIENT_SESSION_SERVER_INFO_EVENT = "mcp.client_session.server_info"
 # Dispatched with (span, result) before a server returns a tool call result, when DD_MCP_ENRICHMENT_ENABLED is
 # enabled, so LLMObs can give the agent the conversation ID to send on later calls. The result is modified in place.
 TOOL_RESULT_EVENT = "mcp.tool_result"
+# Dispatched with (span, http_request, tool_name) before a server tool call runs, when DD_MCP_CAPTURE_USER is
+# enabled, so LLMObs can record the user. http_request is None on transports without HTTP.
+TOOL_CALL_USER_EVENT = "mcp.tool_call_user"

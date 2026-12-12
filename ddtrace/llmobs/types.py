@@ -1,3 +1,4 @@
+from dataclasses import dataclass as _dataclass
 from typing import Any
 from typing import Callable
 from typing import Literal
@@ -362,3 +363,27 @@ class PromptServerError(PromptAPIError):
     """Raised on 5xx server errors."""
 
     pass
+
+
+class MCPUser(TypedDict, total=False):
+    """The user of an MCP server tool call. ``id`` is hashed before it is recorded."""
+
+    id: str
+    role: str
+    scope: str
+
+
+@_dataclass(frozen=True)
+class MCPIdentifyRequest:
+    """What an MCP identify callback gets for each server tool call.
+
+    ``access_token`` is the token the MCP SDK's auth verified, or ``None``. ``headers`` are the HTTP request headers,
+    or ``None`` on transports without HTTP.
+    """
+
+    access_token: Any
+    headers: Any
+    tool_name: Optional[str]
+
+
+MCPIdentifyCallback = Callable[[MCPIdentifyRequest], Optional[MCPUser]]

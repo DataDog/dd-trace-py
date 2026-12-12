@@ -110,6 +110,7 @@ from ddtrace.llmobs._constants import LLMOBS_SAMPLING
 from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._constants import LLMOBS_SUBMITTED_TAG_KEY
 from ddtrace.llmobs._constants import LLMOBS_TRACE_ID_HEX_CTX_KEY
+from ddtrace.llmobs._constants import LLMOBS_USER_ID
 from ddtrace.llmobs._constants import ML_APP
 from ddtrace.llmobs._constants import PARENT_AGENT_VERSION
 from ddtrace.llmobs._constants import PROMPT_TRACKING_INSTRUMENTATION_METHOD
@@ -171,6 +172,7 @@ from ddtrace.llmobs._integration_api import register_llmobs_service
 from ddtrace.llmobs._integrations.agent_manifest import build_manual_agent_manifest
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime import on_bidirectional_stream
 from ddtrace.llmobs._integrations.elevenlabs import create_conversation_state
+from ddtrace.llmobs._mcp_identity import set_identify_callback as set_mcp_identify_callback
 from ddtrace.llmobs._model_ab import resolve as model_ab_resolve
 from ddtrace.llmobs._processor import LLMObsProcessor
 from ddtrace.llmobs._prompt_optimization import PromptOptimization
@@ -235,6 +237,7 @@ from ddtrace.llmobs.types import DeletedPromptResponse
 from ddtrace.llmobs.types import ExportedLLMObsSpan
 from ddtrace.llmobs.types import FeedbackSubmitter
 from ddtrace.llmobs.types import JSONType as PromptJSONType
+from ddtrace.llmobs.types import MCPIdentifyCallback
 from ddtrace.llmobs.types import Message
 from ddtrace.llmobs.types import Prompt
 from ddtrace.llmobs.types import PromptFallback
@@ -976,9 +979,11 @@ class LLMObs(Service):
         config = llmobs_data.get(LLMOBS_STRUCT.CONFIG)
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
-        # Read at finish: set_user writes usr.id on the local root, often after this span started.
-        user_id = (span._local_root or span).get_tag(user.ID)
-        if user_id:
+        # Read at finish: set_user writes usr.id on the local root, often after this span started. Integrations that
+        # know the user of one span, such as MCP server tool calls, set it for that span only.
+        user_attribute = span._get_ctx_item(LLMOBS_USER_ID) or (span._local_root or span).get_tag(user.ID)
+        if user_attribute:
+            user_id = str(user_attribute)
             llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
             # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
             llmobs_data.setdefault(LLMOBS_STRUCT.TAGS, {}).setdefault(SUBJECT_IDENTIFIER_TAG, user_id)
@@ -1393,6 +1398,20 @@ class LLMObs(Service):
         llmobs_ctx = task_data.get("llmobs_ctx")
         if llmobs_ctx is not None:
             self._llmobs_context_provider.activate(llmobs_ctx)
+
+    @classmethod
+    def register_mcp_identify(cls, callback: Optional[MCPIdentifyCallback]) -> None:
+        """Register a function that identifies the user of each MCP server tool call.
+
+        The MCP integration records the user that the MCP SDK's auth verified. The callback adds to it or replaces it,
+        for servers that authenticate users themselves. It runs on every server tool call, before the tool, and
+        returns a dict with any of ``id``, ``role`` and ``scope``, or ``None`` to keep the SDK auth user. Returned
+        fields replace the same fields from SDK auth. ``id`` is hashed before it is recorded. If the callback raises,
+        the tool call keeps the SDK auth user.
+
+        :param callback: Called with an :class:`ddtrace.llmobs.types.MCPIdentifyRequest`. ``None`` removes it.
+        """
+        set_mcp_identify_callback(callback)
 
     @classmethod
     def publish_evaluator(

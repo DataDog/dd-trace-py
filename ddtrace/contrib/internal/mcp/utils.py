@@ -30,6 +30,7 @@ from ddtrace.contrib.internal.mcp._constants import SERVER_REQUEST_OPERATION_NAM
 from ddtrace.contrib.internal.mcp._constants import SERVER_TOOL_CALL_OPERATION_NAME
 from ddtrace.contrib.internal.mcp._constants import TELEMETRY_ARGUMENT_EVENT
 from ddtrace.contrib.internal.mcp._constants import TELEMETRY_KEY
+from ddtrace.contrib.internal.mcp._constants import TOOL_CALL_USER_EVENT
 from ddtrace.contrib.internal.mcp._constants import TOOL_RESULT_EVENT
 from ddtrace.contrib.internal.mcp._constants import TOOLS_LIST_RESPONSE_EVENT
 from ddtrace.contrib.internal.mcp._tool_result import DEFAULT_TOOL_ERROR_MESSAGE
@@ -224,7 +225,10 @@ def start_server_request(method: str, ctx: Any) -> tuple[core.ExecutionContext[L
 
     if method == "tools/call":
         try:
-            ctx = strip_telemetry_argument(span_from_context(request_ctx), ctx)
+            span = span_from_context(request_ctx)
+            if config.mcp.capture_user:
+                core.dispatch(TOOL_CALL_USER_EVENT, (span, ctx.request, (ctx.params or {}).get("name")))
+            ctx = strip_telemetry_argument(span, ctx)
         except Exception:
             finish_request(request_ctx)
             raise
