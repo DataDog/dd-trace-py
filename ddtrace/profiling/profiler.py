@@ -582,6 +582,11 @@ class _ProfilerInstance(service.Service):
         endpoint_processor = getattr(self.tracer, "_endpoint_call_counter_span_processor", None)
         if endpoint_processor is not None:
             locks.append(endpoint_processor._endpoint_counts_lock)
+        # The scheduler's flush registers profiler metrics under it, so joining the scheduler would
+        # wait forever if the main thread holds it.
+        metric_lock = getattr(telemetry_writer, "_metric_lock", None)
+        if metric_lock is not None:
+            locks.append(metric_lock)
 
         for lock in locks:
             if not lock.acquire(blocking=False):

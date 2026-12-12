@@ -1389,6 +1389,44 @@ def test_profiler_flushes_at_exit_after_sigterm_while_main_thread_holds_stop_loc
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
+@pytest.mark.subprocess(
+    env=dict(DD_PROFILING_UPLOAD_INTERVAL="0.1"),
+    timeout=10,  # a stop that joins the blocked scheduler hangs until then
+    # Once the lock is released, another periodic flush may run before the one at exit.
+    out=lambda s: s.startswith("flushed\napp handler\nflushed\n"),
+    err=None,
+)
+def test_profiler_flushes_at_exit_after_sigterm_while_main_thread_holds_telemetry_metric_lock() -> None:
+    """A SIGTERM while the main thread holds the lock the scheduler's flush needs for telemetry must not hang."""
+    import os
+    import signal
+    import threading
+    from unittest import mock
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.telemetry import telemetry_writer
+    from ddtrace.profiling import profiler
+
+    signal.signal(signal.SIGTERM, lambda sig, frame: print("app handler", flush=True))
+
+    uploaded = threading.Event()
+
+    def upload(*args, **kwargs):
+        print("flushed", flush=True)
+        uploaded.set()
+
+    # Not a context manager: the patch must still be active when atexit runs.
+    mock.patch.object(ddup, "upload", upload).start()
+
+    with telemetry_writer._metric_lock:
+        p = profiler.Profiler()
+        p.start()
+        # The periodic flush has uploaded and now waits on the lock to register its telemetry metrics.
+        assert uploaded.wait(timeout=5)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
 @pytest.mark.subprocess(out="flushed\napp handler\n", err=None)
 def test_restart_registers_again_after_app_replaces_sigterm_handler() -> None:
     """A restart must register the exit signal handler again if the application replaced it."""
