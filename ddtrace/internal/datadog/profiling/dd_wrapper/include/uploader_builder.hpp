@@ -30,6 +30,9 @@ class UploaderBuilder
     static void set_process_tags(std::string_view p_tags);
     static void set_output_filename(std::string_view _output_filename);
     static void set_max_timeout_ms(uint64_t _max_timeout_ms);
+    // Clears the env, service, version, user tags, output filename and process tags, so that a new
+    // configuration replaces the previous one. The setters ignore empty values, so they cannot unset them.
+    static void reset_config();
 
     static std::variant<Uploader, std::string> build();
 };

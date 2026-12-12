@@ -112,6 +112,18 @@ Datadog::UploaderBuilder::set_max_timeout_ms(uint64_t _max_timeout_ms)
     ProfilerState::get().max_timeout_ms = _max_timeout_ms;
 }
 
+void
+Datadog::UploaderBuilder::reset_config()
+{
+    auto& state = ProfilerState::get();
+    state.dd_env.clear();
+    state.service.clear();
+    state.version.clear();
+    state.user_tags.clear();
+    state.output_filename.clear();
+    state.process_tags.clear();
+}
+
 std::string
 join(const std::vector<std::string>& vec, const std::string& delim)
 {

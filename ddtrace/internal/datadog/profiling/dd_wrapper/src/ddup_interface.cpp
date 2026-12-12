@@ -46,6 +46,31 @@ ddup_cleanup()
     Datadog::ProfilerState::get().cleanup();
 }
 
+namespace {
+
+// Drops all samples and sets the profile start time to now. The caller holds the upload lock.
+bool
+discard_profile()
+{
+    auto borrowed = Datadog::ProfilerState::get().profile_state.borrow();
+    borrowed.stats().reset_state();
+
+    auto res = ddog_prof_Profile_reset(&borrowed.profile());
+    if (res.tag != DDOG_PROF_PROFILE_RESULT_OK) {
+        static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
+        auto err = res.err;
+        if (!already_warned) {
+            already_warned = true;
+            std::cerr << Datadog::err_to_msg(&err, "Error resetting profile") << std::endl;
+        }
+        ddog_Error_drop(&err);
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
 std::string
 ddup_upload() // cppcheck-suppress unusedFunction
 {
@@ -81,10 +106,11 @@ ddup_upload() // cppcheck-suppress unusedFunction
     state.last_upload_stats_json.clear();
 
     if (std::holds_alternative<std::string>(uploader_or_err)) {
-        if (!already_warned) {
-            already_warned = true;
-            std::cerr << "Failed to create uploader: " << std::get<std::string>(uploader_or_err) << std::endl;
-        }
+        // Report every failure: uploads are periodic, and a failure that persists must stay visible.
+        std::cerr << "Failed to create uploader: " << std::get<std::string>(uploader_or_err) << std::endl;
+        // build() can fail before serializing (and so resetting) the profile. Drop it, so that a
+        // failing upload does not carry its samples into the next one.
+        discard_profile();
         return stats_json;
     }
 
@@ -113,22 +139,7 @@ ddup_reset() // cppcheck-suppress unusedFunction
         Datadog::Uploader::unlock();
     };
 
-    auto borrowed = Datadog::ProfilerState::get().profile_state.borrow();
-    borrowed.stats().reset_state();
-
-    // Drops all samples and sets the profile start time to now.
-    auto res = ddog_prof_Profile_reset(&borrowed.profile());
-    if (res.tag != DDOG_PROF_PROFILE_RESULT_OK) {
-        static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
-        auto err = res.err;
-        if (!already_warned) {
-            already_warned = true;
-            std::cerr << Datadog::err_to_msg(&err, "Error resetting profile") << std::endl;
-        }
-        ddog_Error_drop(&err);
-        return false;
-    }
-    return true;
+    return discard_profile();
 }
 
 // Pass by value is intentional: the map may be modified concurrently by other threads,

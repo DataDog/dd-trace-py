@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    profiling: A profile upload that fails before the profile is encoded, for example because of an invalid tag,
+    now discards the collected samples instead of keeping them for the next upload, which grew memory use on every
+    upload interval. Every such failure is now reported with its reason, not only the first one, and restarting
+    the profiler replaces the previously configured tags instead of keeping them.
