@@ -56,8 +56,10 @@ class OwnerSurface:
     def external_symbols(self) -> set[str]:
         return set(self.symbols)
 
-    def consumer_zones(self, symbol: str, zones: dict[str, str]) -> set[str]:
-        return {zone_of(consumer, zones) for consumer in self.consumers_of(symbol)}
+    def consumer_zones(
+        self, symbol: str, zones: dict[str, str], module_zones: dict[str, str] | None = None
+    ) -> set[str]:
+        return {zone_of(consumer, zones, module_zones) for consumer in self.consumers_of(symbol)}
 
 
 @dataclass
@@ -65,6 +67,7 @@ class ApiSurfaceReport:
     roots: list[str]
     zones: dict[str, str]
     owners: dict[str, OwnerSurface] = field(default_factory=dict)
+    module_zones: dict[str, str] = field(default_factory=dict)
     files_scanned: int = 0
     unparsed: list[str] = field(default_factory=list)
     raw_usages: list[Usage] = field(default_factory=list)
@@ -89,8 +92,13 @@ class ApiSurfaceReport:
         }
 
 
-def zone_of(module: str, zones: dict[str, str]) -> str:
-    """Longest-prefix zone lookup; unclassified modules are foundation."""
+def zone_of(module: str, zones: dict[str, str], module_zones: dict[str, str] | None = None) -> str:
+    """Longest-prefix zone lookup; unclassified modules are foundation.
+
+    Exact entries in module_zones win over prefixes, as in layers.json.
+    """
+    if module_zones and module in module_zones:
+        return module_zones[module]
     best: tuple[int, str] | None = None
     for prefix, zone in zones.items():
         if module == prefix or module.startswith(prefix + "."):
@@ -126,6 +134,7 @@ def analyze_api_surfaces(
     source_paths: Iterable[Path],
     import_roots: list[str],
     zones: dict[str, str] | None = None,
+    module_zones: dict[str, str] | None = None,
 ) -> ApiSurfaceReport:
     """Single static pass computing per-owner consumed-symbol surfaces."""
     module_paths = module_names_for(root, source_paths)
@@ -133,6 +142,7 @@ def analyze_api_surfaces(
     report = ApiSurfaceReport(
         roots=list(import_roots),
         zones=zones if zones is not None else _default_zones(import_roots),
+        module_zones=dict(module_zones or {}),
     )
     report.files_scanned = len(modules)
 
@@ -259,7 +269,7 @@ def bundling_suggestions(
     """
     suggestions: list[BundlingSuggestion] = []
     for owner, surface in sorted(report.owners.items()):
-        owner_zone = zone_of(owner, report.zones)
+        owner_zone = zone_of(owner, report.zones, report.module_zones)
         # Consumers within the owner's own package move with it during
         # extraction and therefore do not block bundling.
         package_root = report.package_roots.get(owner, owner)
@@ -270,13 +280,14 @@ def bundling_suggestions(
             consumers = [
                 consumer
                 for consumer in surface.consumers_of(symbol)
-                if not _is_within(consumer, package_root) or zone_of(consumer, report.zones) != owner_zone
+                if not _is_within(consumer, package_root)
+                or zone_of(consumer, report.zones, report.module_zones) != owner_zone
             ]
             if not consumers:
                 # No external consumers: the symbol can stay private to the
                 # owner's package.
                 continue
-            consumer_zones = {zone_of(consumer, report.zones) for consumer in consumers}
+            consumer_zones = {zone_of(consumer, report.zones, report.module_zones) for consumer in consumers}
             if len(consumer_zones) == 1:
                 zone = next(iter(consumer_zones))
                 if zone != owner_zone:

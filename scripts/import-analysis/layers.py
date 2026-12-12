@@ -8,6 +8,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from typing import NamedTuple
 from typing import TypedDict
 
 from betsy import DependencyGraph
@@ -40,6 +41,10 @@ _CONFIG_PATH = Path(__file__).with_name("layers.json")
 _RULE_WEIGHTS = {
     "internal-core": 3,
     "contrib": 2,
+    # A contract zone is meant to sit below everything that consumes it, so a
+    # contract reaching out to anything but its primitives is as bad as core
+    # reaching into a product.
+    "contracts": 3,
 }
 _PRODUCT_PRODUCT_WEIGHT = 1
 
@@ -50,13 +55,37 @@ _PRODUCT_PRODUCT_WEIGHT = 1
 _CYCLE_BONUS = 5
 
 
-def _load_zones(config_path: Path) -> tuple[dict[str, str], set[str], set[tuple[str, str]], set[str]]:
+class _ContractZone(NamedTuple):
+    # The only classified modules the zone may import; unclassified (foundation) modules are always allowed.
+    may_import: frozenset[str]
+    # Zones whose modules may not import the zone at all.
+    forbidden_importers: frozenset[str]
+
+
+class _Config(NamedTuple):
+    zones: dict[str, str]
+    module_zones: dict[str, str]
+    forbid_from: set[str]
+    exceptions: set[tuple[str, str]]
+    contract_zones: dict[str, _ContractZone]
+    foundation_top_level: set[str]
+
+
+def _load_zones(config_path: Path) -> _Config:
     config = json.loads(config_path.read_text())
-    zones: dict[str, str] = config["zones"]
-    forbid_from: set[str] = set(config["rules"]["forbid_from_zones_into_products"])
-    exceptions: set[tuple[str, str]] = {(e["from_zone"], e["to_zone"]) for e in config["rules"]["exceptions"]}
-    foundation_top_level: set[str] = set(config["foundation"]["top_level"])
-    return zones, forbid_from, exceptions, foundation_top_level
+    rules = config["rules"]
+    return _Config(
+        zones=config["zones"],
+        module_zones={k: v for k, v in config.get("module_zones", {}).items() if k != "//"},
+        forbid_from=set(rules["forbid_from_zones_into_products"]),
+        exceptions={(e["from_zone"], e["to_zone"]) for e in rules["exceptions"]},
+        contract_zones={
+            zone: _ContractZone(frozenset(spec["may_import"]), frozenset(spec["forbidden_importers"]))
+            for zone, spec in rules.get("contract_zones", {}).items()
+            if zone != "//"
+        },
+        foundation_top_level=set(config["foundation"]["top_level"]),
+    )
 
 
 def _uncovered_top_level(root: Path, zones: dict[str, str], foundation_top_level: set[str]) -> list[str]:
@@ -81,18 +110,27 @@ def _uncovered_top_level(root: Path, zones: dict[str, str], foundation_top_level
     return uncovered
 
 
-def _zone_of(module: str, zones: dict[str, str], prefixes: list[str]) -> str | None:
+def _zone_of(module: str, zones: dict[str, str], prefixes: list[str], module_zones: dict[str, str]) -> str | None:
+    # Exact module entries win over prefixes, so a package can sit in a different zone than its submodules.
+    if module in module_zones:
+        return module_zones[module]
     for prefix in prefixes:
         if module == prefix or module.startswith(prefix + "."):
             return zones[prefix]
     return None
 
 
-def _violates(from_zone: str, to_zone: str, forbid_from: set[str], exceptions: set[tuple[str, str]]) -> bool:
-    if from_zone == to_zone or (from_zone, to_zone) in exceptions:
+def _violates(from_zone: str, to_zone: str, imported: str, config: _Config) -> bool:
+    if from_zone == to_zone or (from_zone, to_zone) in config.exceptions:
         return False
+    target_contract = config.contract_zones.get(to_zone)
+    if target_contract is not None and from_zone in target_contract.forbidden_importers:
+        return True
+    source_contract = config.contract_zones.get(from_zone)
+    if source_contract is not None:
+        return imported not in source_contract.may_import
     is_product = to_zone.startswith("product:")
-    if from_zone in forbid_from:
+    if from_zone in config.forbid_from:
         return is_product
     return from_zone.startswith("product:") and is_product
 
@@ -109,18 +147,19 @@ def analyze(args: argparse.Namespace) -> None:
     root = args.root if args.root is not None else Path(__file__).parents[2] / "ddtrace"
     root = root.resolve()
     graph = DependencyGraph(root=root, include={"ddtrace"}, exclude=_EXCLUDED_PREFIXES)
-    zones, forbid_from, exceptions, foundation_top_level = _load_zones(_CONFIG_PATH)
+    config = _load_zones(_CONFIG_PATH)
+    zones, module_zones = config.zones, config.module_zones
     prefixes = sorted(zones, key=len, reverse=True)
     metrics = compute_metrics(graph)
 
     violations: list[_Violation] = []
     for importer, imports in graph.data.items():
-        from_zone = _zone_of(importer, zones, prefixes)
+        from_zone = _zone_of(importer, zones, prefixes, module_zones)
         if from_zone is None:
             continue
         for imported in imports:
-            to_zone = _zone_of(imported, zones, prefixes)
-            if to_zone is None or not _violates(from_zone, to_zone, forbid_from, exceptions):
+            to_zone = _zone_of(imported, zones, prefixes, module_zones)
+            if to_zone is None or not _violates(from_zone, to_zone, imported, config):
                 continue
             target = metrics.get(imported)
             violations.append(
@@ -135,7 +174,7 @@ def analyze(args: argparse.Namespace) -> None:
             )
 
     violations.sort(key=lambda v: (-v["score"], v["from"], v["to"]))
-    uncovered = _uncovered_top_level(root, zones, foundation_top_level)
+    uncovered = _uncovered_top_level(root, zones, config.foundation_top_level)
 
     args.output.write_text(json.dumps({"violations": violations, "uncovered": uncovered}, indent=2) + "\n")
 

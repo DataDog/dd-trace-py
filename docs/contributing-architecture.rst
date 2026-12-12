@@ -268,6 +268,8 @@ LA-1 Dependencies point from products to shared code
   ``ddtrace/_trace/trace_handlers.py`` predates this rule; do not add imports to it.
 - Modules not covered by any zone are foundation code, exempt from both rules. That exemption is
   not a place to move code to so that the detector stops reporting it.
+- The event contracts under ``ddtrace/internal/core/events/`` form the ``contracts`` zone, with
+  stricter rules of their own (`LA-10`_).
 
 When shared code needs product behavior, invert the dependency: the shared side defines a
 narrow ``Protocol``, callback or core event, and the product registers its implementation from
@@ -361,3 +363,26 @@ something, the owning team adds it in its own code and reviews the change; a con
 widen the owner's internals for its own use, or add a ``layers.json`` exception to reach them.
 Tests may use another product's internals only to set up or reset its state, such as delivering a
 flag configuration.
+
+.. _LA-10:
+
+LA-10 Event contracts are an API boundary
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The event classes in the submodules of ``ddtrace/internal/core/events/`` are the contracts between
+integrations and the products that subscribe to them. ``layers.json`` gives them their own
+``contracts`` zone, kept as narrow as an API module:
+
+- A contract imports only the Event primitives and foundation code. The primitives stay in core:
+  ``Event`` and ``event_field`` in ``ddtrace/internal/core/events/__init__.py``, and
+  ``ExecutionContext`` in ``ddtrace/internal/core/__init__.py``. A contract does not use the rest
+  of core (``dispatch``, the context data helpers), settings or any product. ``layers.py`` checks
+  modules rather than names, so it cannot tell ``ExecutionContext`` from the rest of
+  ``ddtrace.internal.core``; review catches that.
+- Core machinery (``internal-core``) does not import a contract. Core works with ``Event`` and
+  the event hub, never with a specific event's fields.
+- Integrations and products may import contracts.
+
+A new field on a contract is an API change for every subscriber, so ``.github/CODEOWNERS``
+routes these modules to their own reviewers. The zone's existing violations are listed by
+``layers.py``; do not add new ones.
