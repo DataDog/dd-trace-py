@@ -615,7 +615,10 @@ stack_set_uvloop_mode(PyObject* Py_UNUSED(self), PyObject* args)
         return nullptr;
     }
 
+    // The sampling thread holds the thread info map lock across each whole thread sample.
+    Py_BEGIN_ALLOW_THREADS;
     Sampler::get().set_uvloop_mode(thread_id, static_cast<bool>(uvloop_mode));
+    Py_END_ALLOW_THREADS;
 
     Py_RETURN_NONE;
 }

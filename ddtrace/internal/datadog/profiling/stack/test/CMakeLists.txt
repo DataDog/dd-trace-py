@@ -114,6 +114,9 @@ dd_wrapper_add_test(test_sampler_stop_timeout test_sampler_stop_timeout.cpp)
 target_link_libraries(test_sampler_stop_timeout PRIVATE dd_wrapper)
 configure_stack_internal_test(test_sampler_stop_timeout)
 
+dd_wrapper_add_test(test_set_uvloop_mode test_set_uvloop_mode.cpp)
+configure_stack_internal_test(test_set_uvloop_mode)
+
 dd_wrapper_add_test(test_sampling_cycle_state test_sampling_cycle_state.cpp)
 target_link_libraries(test_sampling_cycle_state PRIVATE dd_wrapper)
 configure_stack_internal_test(test_sampling_cycle_state)
