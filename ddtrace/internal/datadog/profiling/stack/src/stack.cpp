@@ -35,6 +35,14 @@ stack_start_impl(PyObject* self, PyObject* args, PyObject* kwargs)
         return nullptr; // If an error occurs during argument parsing
     }
 
+    // Samples are sized from the profile that ProfilerState::start creates. The Profiler starts it before its
+    // collectors; start it here too so the stack sampler can be started on its own, like memalloc. It runs only once,
+    // and must run before Sampler::start so that its fork handlers run before the sampler's in the child.
+    ProfilerState::get().start();
+    if (!ProfilerState::get().is_initialized()) {
+        Py_RETURN_FALSE;
+    }
+
     Sampler::get().set_interval(min_interval_s);
 
     if (Sampler::get().gc_enabled() && !GCFrameTracker::get().install_current_interpreter()) {
