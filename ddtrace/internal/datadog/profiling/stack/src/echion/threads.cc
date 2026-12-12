@@ -54,12 +54,9 @@ ThreadInfo::unwind(EchionSampler& echion, PyThreadState* tstate, microsecond_t w
 }
 
 // ----------------------------------------------------------------------------
-size_t
+std::optional<size_t>
 ThreadInfo::find_upper_python_stack_size(EchionSampler& echion) const
 {
-    // Defaults to the full Python stack size (and updated if we find the boundary frame)
-    size_t upper_python_stack_size = python_stack.size();
-
     // Check if the Python stack contains the asyncio boundary frame.
     // For regular asyncio, this is "Handle._run" from asyncio/events.py.
     // For uvloop, this is "Runner.run" from asyncio/runners.py (uvloop uses asyncio.Runner internally).
@@ -134,20 +131,31 @@ ThreadInfo::find_upper_python_stack_size(EchionSampler& echion) const
         }
 
         if (is_boundary_frame) {
-            upper_python_stack_size = python_stack.size() - i;
-            break;
+            return python_stack.size() - i;
         }
     }
 
-    return upper_python_stack_size;
+    return std::nullopt;
 }
 
 // ----------------------------------------------------------------------------
 Result<void>
 ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microsecond_t wall_time_us)
 {
+    const auto boundary_python_stack_size = find_upper_python_stack_size(echion);
+
     // The size of the "pure Python" stack (before asyncio Frames).
-    const size_t upper_python_stack_size = find_upper_python_stack_size(echion);
+    const size_t upper_python_stack_size = boundary_python_stack_size.value_or(python_stack.size());
+
+    // Without the boundary frame, no Task is running and the whole thread stack is the event loop waiting for
+    // events. The thread keeps running while its stack is read, though, so a Task can suspend or return during
+    // the walk. The walk then ends at its coroutine, or follows a stale link into frames the loop pushed since,
+    // and either way misses the boundary frame. Such a stack holds frames of the Task that was running, which
+    // belong to none of the Tasks read below. An idle event loop runs no coroutine, so only use a stack without
+    // the boundary frame when the walk reached its end and found no coroutine frame.
+    const bool use_upper_python_stack = boundary_python_stack_size.has_value() ||
+                                        (python_stack_unwind_result.truncation == TruncationStatus::NotTruncated &&
+                                         !python_stack_unwind_result.has_generator_frame);
 
 #if PY_VERSION_HEX >= 0x030e0000
     // Read before the Task snapshots, to stay close to the thread stack.
@@ -227,11 +235,18 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
     // that limit, and tasks are stitched leaf first, so deeper frames would be dropped anyway.
     // The on-CPU task stays complete because its depth is needed to split the thread stack.
     const size_t max_frames = echion.stack_max_frames();
-    std::unordered_map<PyObject*, FrameStack> task_coro_stacks;
-    auto get_task_coro_stack = [&](TaskInfo& task) -> const FrameStack& {
+    struct TaskCoroStack
+    {
+        FrameStack frames;
+        TruncationStatus truncation = TruncationStatus::Unknown;
+    };
+    std::unordered_map<PyObject*, TaskCoroStack> task_coro_stacks;
+    auto get_task_coro_stack = [&](TaskInfo& task) -> const TaskCoroStack& {
         auto [it, inserted] = task_coro_stacks.try_emplace(task.origin);
         if (inserted) {
-            task.unwind(echion, it->second, using_uvloop, task.is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
+            auto unwind_result =
+              task.unwind(echion, it->second.frames, using_uvloop, task.is_on_cpu ? MAX_RECURSION_DEPTH : max_frames);
+            it->second.truncation = unwind_result.truncation;
         }
         return it->second;
     };
@@ -343,11 +358,17 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
             // python_stack must be appended before coroutine frames.
             // Decide how many coroutine frames to keep before appending the on-CPU sync frames below.
             // This preserves the previous task-stack truncation behavior while avoiding front insertion.
-            const FrameStack& task_stack = get_task_coro_stack(task);
+            const TaskCoroStack& task_coro_stack = get_task_coro_stack(task);
+            const FrameStack& task_stack = task_coro_stack.frames;
             const size_t task_stack_size = task_stack.size();
             size_t task_frames_to_push = 0;
             if (stack.size() < MAX_STACK_UNWIND_SAFETY_LIMIT) {
                 task_frames_to_push = std::min(task_stack_size, MAX_STACK_UNWIND_SAFETY_LIMIT - stack.size());
+            }
+            // Rendering can only tell frames are missing when the stack goes past the frame limit, which it
+            // need not do without event loop or parent Task frames after these.
+            if (task_coro_stack.truncation == TruncationStatus::Truncated || task_frames_to_push < task_stack_size) {
+                stack_info->truncation = TruncationStatus::Truncated;
             }
             if (task.is_on_cpu) {
                 // Get the "bottom" part of the Python synchronous Stack, that is to say the
@@ -422,21 +443,23 @@ ThreadInfo::unwind_tasks(EchionSampler& echion, PyThreadState* tstate, microseco
         // Finish off with the remaining thread stack
         // If we have seen an on-CPU Task, then upper_python_stack_size will be set and will include the sync entry
         // point and the asyncio machinery Frames. Otherwise, we are in `select` (idle) and we should push all the
-        // Frames.
+        // Frames, unless that stack was read while a Task ran (see use_upper_python_stack).
 
         // There could be a race condition where relevant partial Python Thread Stack ends up being different from the
         // one we saw in TaskInfo::unwind. This is extremely unlikely, I believe, but failing to account for it would
         // cause an underflow, so let's be conservative.
-        size_t start_index = 0;
-        if (python_stack.size() >= upper_python_stack_size) {
-            start_index = python_stack.size() - upper_python_stack_size;
-        }
-        for (size_t i = start_index; i < python_stack.size(); i++) {
-            auto python_frame = python_stack[i];
-            if (!stack_info->on_cpu) {
-                python_frame.is_in_gc = false;
+        if (use_upper_python_stack) {
+            size_t start_index = 0;
+            if (python_stack.size() >= upper_python_stack_size) {
+                start_index = python_stack.size() - upper_python_stack_size;
             }
-            stack.push_back(python_frame);
+            for (size_t i = start_index; i < python_stack.size(); i++) {
+                auto python_frame = python_stack[i];
+                if (!stack_info->on_cpu) {
+                    python_frame.is_in_gc = false;
+                }
+                stack.push_back(python_frame);
+            }
         }
 
         current_tasks.push_back(std::move(stack_info));
@@ -951,7 +974,7 @@ ThreadInfo::render_unwound_stacks(EchionSampler& echion)
                   task_name, task_stack_info->on_cpu, task_stack_info->task_id, task_stack_info->walltime_ns);
             });
 
-            task_stack_info->stack.render(echion, TruncationStatus::Unknown);
+            task_stack_info->stack.render(echion, task_stack_info->truncation);
 
             renderer.render_stack_end();
         }

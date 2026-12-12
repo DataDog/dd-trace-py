@@ -59,9 +59,12 @@ GenInfo::create_impl(PyObject* gen_addr)
                   "Node array too large (max 10KB)");
     std::array<Node, MAX_RECURSION_DEPTH> chain;
     size_t chain_size = 0;
+    bool chain_cut = false;
 
     PyObject* cur = gen_addr;
-    for (size_t depth = 0; depth < MAX_RECURSION_DEPTH; ++depth) {
+    // Each coroutine can be reached through one PyAsyncGenASend wrapper, and one more coroutine is looked at to
+    // tell a chain that fills the array from one that does not fit.
+    for (size_t step = 0; step < 2 * (MAX_RECURSION_DEPTH + 1); ++step) {
         PyGenObject gen;
         if (copy_type(cur, gen)) {
             break;
@@ -93,6 +96,11 @@ GenInfo::create_impl(PyObject* gen_addr)
 
         PyFrameObject f;
         if (copy_type(gen_frame, f)) {
+            break;
+        }
+
+        if (chain_size == MAX_RECURSION_DEPTH) {
+            chain_cut = true;
             break;
         }
 
@@ -141,6 +149,7 @@ GenInfo::create_impl(PyObject* gen_addr)
         const auto& node = chain[i - 1];
         result = std::make_unique<GenInfo>(node.origin, node.frame, std::move(result), chain_is_running);
     }
+    result->chain_cut = chain_cut;
 
     return result;
 }
@@ -209,7 +218,7 @@ is_uvloop_wrapper_frame(EchionSampler& echion, bool using_uvloop, const Frame& f
 #endif
 }
 
-size_t
+UnwindResult
 TaskInfo::unwind(EchionSampler& echion, FrameStack& stack, bool using_uvloop, size_t max_depth)
 {
     // TODO: Check for running task.
@@ -233,6 +242,7 @@ TaskInfo::unwind(EchionSampler& echion, FrameStack& stack, bool using_uvloop, si
 
     // Total number of frames added to the Stack
     size_t count = 0;
+    const size_t initial_stack_size = stack.size();
 
     // Unwind the coro frames
     while (!coro_frames.empty() && count < max_depth) {
@@ -251,10 +261,13 @@ TaskInfo::unwind(EchionSampler& echion, FrameStack& stack, bool using_uvloop, si
         assert(frame_unwind_result.frames_added <= 1 &&
                "expected exactly 1 frame to be unwound (or 0 in case of an error)");
 
-        // If we failed to unwind the Frame, stop unwinding the coroutine chain; otherwise we could
-        // end up with Stacks with missing Frames between two coroutines Frames.
+        // The coroutine chain was read before its frames, so a frame that can't be read means the chain changed in
+        // between, for example because the Task resumed and its inner coroutines completed. The frames read so far
+        // no longer belong to a consistent stack, so leave out all of this Task's coroutine frames rather than
+        // report a partial chain.
         if (frame_unwind_result.frames_added == 0) {
-            break;
+            stack.erase(stack.begin() + static_cast<std::ptrdiff_t>(initial_stack_size), stack.end());
+            return UnwindResult::Unknown();
         }
 
         // Skip the uvloop wrapper frame if present (only at the outermost level of the top-level Task)
@@ -266,5 +279,7 @@ TaskInfo::unwind(EchionSampler& echion, FrameStack& stack, bool using_uvloop, si
         count += 1;
     }
 
-    return count;
+    // The frames left over are not read, so a uvloop wrapper frame among them still counts as an omitted frame.
+    const bool truncated = !coro_frames.empty() || (this->coro != nullptr && this->coro->chain_cut);
+    return UnwindResult{ count, truncated ? TruncationStatus::Truncated : TruncationStatus::NotTruncated };
 }

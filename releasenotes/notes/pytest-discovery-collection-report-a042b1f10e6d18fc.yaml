@@ -1,0 +1,7 @@
+---
+features:
+  - |
+    CI Visibility: In pytest test discovery mode (``DD_TEST_OPTIMIZATION_DISCOVERY_ENABLED``), each test now
+    reports whether it carries the ``datadog_itr_unskippable`` marker, including markers that ``conftest.py`` hooks
+    add. Discovery also writes ``<discovery file>.collection.json``, which lists the files that failed to collect,
+    the files tests were collected from, and the tests that are always skipped.
