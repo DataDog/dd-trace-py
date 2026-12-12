@@ -181,12 +181,13 @@ class Sample
     // released by this function.
     void push_pyframes(PyFrameObject* frame);
 
-    // Flushes the current buffer, clearing it
-    bool flush_sample();
+    // Flushes the current buffer, clearing it. collector, when given, is the collector whose stack truncation
+    // stats the sample counts towards; memory samples are recognised from their values instead.
+    bool flush_sample(std::optional<FrameCollector> collector = std::nullopt);
 
-    // Exports the sample data to the profile without clearing buffers
+    // Exports the sample data to the profile without clearing buffers (collector as for flush_sample)
     // This is useful when the Sample object is embedded and will be destroyed later
-    bool export_sample();
+    bool export_sample(std::optional<FrameCollector> collector = std::nullopt);
 
     static ProfileBorrow profile_borrow();
     static void postfork_child();

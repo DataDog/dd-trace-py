@@ -70,6 +70,7 @@ def func5() -> None:
     )
 )
 def test_collect_truncate() -> None:
+    import json
     import os
 
     from ddtrace.internal.datadog.profiling import ddup
@@ -110,6 +111,11 @@ def test_collect_truncate() -> None:
             assert locations[-1].function_name == "<1 frame omitted>"
 
     assert found_func1_stack
+
+    with open(pprof_utils.get_internal_metadata_files(output_filename)[-1]) as fp:
+        stack_frames = json.load(fp)["frame_truncation"]["stack"]
+    assert stack_frames["samples_truncated"] > 0, stack_frames
+    assert stack_frames["max_frames"] == 64, stack_frames
 
 
 @pytest.mark.subprocess

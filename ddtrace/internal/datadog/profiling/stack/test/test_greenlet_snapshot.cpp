@@ -87,6 +87,7 @@ TEST(GreenletSnapshot, CappedSnapshotCopiesOnlySelectedLeaves)
     EXPECT_EQ(snapshots.copied_names, max_tasks * (depth + 1));
     EXPECT_EQ(snapshots.n_leaves, n_leaves + 1);
     ASSERT_EQ(snapshots.selected.size(), max_tasks);
+    EXPECT_EQ(echion.task_cap_skipped_count(), n_leaves + 1 - max_tasks);
     EXPECT_EQ(snapshots.selected[0].greenlet_id, ON_CPU_LEAF_ID);
     EXPECT_EQ(snapshots.selected[0].frame, Py_None);
 
@@ -137,6 +138,7 @@ TEST(GreenletSnapshot, UncappedSnapshotKeepsEveryLeafAndStopsChainsAtUnwindableP
 
     EXPECT_EQ(snapshots.n_leaves, 5);
     ASSERT_EQ(snapshots.selected.size(), 5);
+    EXPECT_EQ(echion.task_cap_skipped_count(), 0);
     EXPECT_EQ(snapshots.selected[0].frame, Py_None);
 
     std::map<GreenletInfo::ID, std::vector<std::pair<std::string, PyObject*>>> chains;

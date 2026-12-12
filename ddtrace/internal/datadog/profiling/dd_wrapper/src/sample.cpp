@@ -355,10 +355,10 @@ Datadog::Sample::clear()
 }
 
 bool
-Datadog::Sample::flush_sample()
+Datadog::Sample::flush_sample(std::optional<FrameCollector> collector)
 {
     // Export the sample data (export_sample handles dropped frames)
-    auto ret = export_sample();
+    auto ret = export_sample(collector);
 
     // Clear buffers after exporting
     clear();
@@ -380,7 +380,7 @@ Datadog::Sample::frame_collector() const
 }
 
 bool
-Datadog::Sample::export_sample()
+Datadog::Sample::export_sample(std::optional<FrameCollector> collector)
 {
     const size_t kept_frames = locations.size() - (has_dropped_frames_indicator && !locations.empty() ? 1 : 0);
 
@@ -403,7 +403,10 @@ Datadog::Sample::export_sample()
     };
 
     std::optional<Profile::FrameRecord> frames;
-    if (auto collector = frame_collector()) {
+    if (!collector) {
+        collector = frame_collector();
+    }
+    if (collector) {
         frames = Profile::FrameRecord{
             .collector = *collector,
             .kept_frames = kept_frames,

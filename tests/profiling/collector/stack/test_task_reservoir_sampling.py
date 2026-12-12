@@ -38,6 +38,7 @@ def test_task_reservoir_sampling_bounded_count() -> None:
     """No sampling tick emits more than MAX_TASKS task samples, and the cap does engage."""
     import asyncio
     from collections import defaultdict
+    import json
     import os
 
     from ddtrace.internal.datadog.profiling import stack
@@ -95,6 +96,11 @@ def test_task_reservoir_sampling_bounded_count() -> None:
         f"Reservoir cap never engaged: the busiest tick had {max_in_one_tick} task samples, "
         f"expected {MAX_TASKS} with {N_TASKS} concurrent tasks"
     )
+
+    # Each tick leaves out at most the N_TASKS workers and the main task beyond the cap.
+    with open(pprof_utils.get_internal_metadata_files(output_filename)[-1]) as fp:
+        skipped: int = json.load(fp)["task_cap_skipped_count"]
+    assert 0 < skipped <= len(samples_per_tick) * (N_TASKS + 1 - MAX_TASKS)
 
 
 @pytest.mark.subprocess(

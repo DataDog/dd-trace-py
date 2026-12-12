@@ -29,14 +29,19 @@ _NS = TELEMETRY_NAMESPACE.PROFILER
 # "count" metrics accumulate over the period and reset on swap.
 # "gauge" metrics are point-in-time snapshots (last value wins).
 _COUNTER_METRICS: list[tuple[str, str]] = [
+    ("asyncio_task_unwind_failed_count", "stack.asyncio_task_unwind_failed_count"),
     ("copy_memory_error_count", "stack.copy_memory_error_count"),
     ("intern_failed_count", "stack.intern_failed_count"),
     ("interpreter_walk_cycle_count", "stack.interpreter_walk_cycle_count"),
     ("interpreter_walk_limit_count", "stack.interpreter_walk_limit_count"),
     ("interpreter_walk_uninitialised_count", "stack.interpreter_walk_uninitialised_count"),
+    ("sample_add_failed_count", "profile.sample_add_failed_count"),
     ("sample_capture_cpu_time_us", "stack.capture_cpu_time_us"),
     ("sample_count", "stack.sample_count"),
     ("sampling_event_count", "stack.sampling_event_count"),
+    ("task_cap_skipped_count", "stack.task_cap_skipped_count"),
+    ("thread_cap_skipped_count", "stack.thread_cap_skipped_count"),
+    ("thread_sample_failed_count", "stack.thread_sample_failed_count"),
 ]
 
 _GAUGE_METRICS: list[tuple[str, str]] = [
@@ -47,6 +52,7 @@ _GAUGE_METRICS: list[tuple[str, str]] = [
     ("heap_tracker_failed_drops", "memalloc.heap.failed_drops"),
     ("sampling_interval_us", "stack.sampling_interval_us"),
     ("string_table_count", "stack.string_table_count"),
+    ("thread_count", "stack.thread_count"),
 ]
 
 # JSON keys from ProfilerStats that are intentionally not emitted as telemetry metrics.

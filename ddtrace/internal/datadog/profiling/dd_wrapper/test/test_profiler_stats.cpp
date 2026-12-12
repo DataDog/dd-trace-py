@@ -87,15 +87,20 @@ class ProfilerStatsTest : public ::testing::Test
 TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
 {
     Datadog::ProfilerStats stats;
+    stats.add(Counter::asyncio_task_unwind_failed_count, 19);
     stats.add(Counter::copy_memory_error_count, 13);
     stats.add(Counter::intern_failed_count, 17);
     stats.add(Counter::interpreter_walk_cycle_count, 14);
     stats.add(Counter::interpreter_walk_limit_count, 16);
     stats.add(Counter::interpreter_walk_uninitialised_count, 15);
+    stats.add(Counter::sample_add_failed_count, 20);
     stats.add(Counter::sample_capture_cpu_time_us, 18);
     stats.add(Counter::sample_count);
     stats.add(Counter::sample_count, 10);
     stats.add(Counter::sampling_event_count, 12);
+    stats.add(Counter::task_cap_skipped_count, 21);
+    stats.add(Counter::thread_cap_skipped_count, 22);
+    stats.add(Counter::thread_sample_failed_count, 23);
     stats.add_serialize_failed_count(7);
     stats.set(Gauge::asyncio_interpreter_tasks_head_offset, 105);
     stats.set(Gauge::asyncio_thread_tasks_head_offset, 106);
@@ -106,6 +111,7 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
     stats.set(Gauge::sampling_interval_us, 1);
     stats.set(Gauge::sampling_interval_us, 100);
     stats.set(Gauge::string_table_count, 101);
+    stats.set(Gauge::thread_count, 108);
     stats.set_asyncio_task_count(8);
     stats.set(Flag::asyncio_initialized, true);
     stats.set(Flag::asyncio_initialized, false);
@@ -118,14 +124,19 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
     stats.set_asyncio_loop_tracked(true);
 
     const std::map<std::string, std::string> expected = {
+        { "asyncio_task_unwind_failed_count", "19" },
         { "copy_memory_error_count", "13" },
         { "intern_failed_count", "17" },
         { "interpreter_walk_cycle_count", "14" },
         { "interpreter_walk_limit_count", "16" },
         { "interpreter_walk_uninitialised_count", "15" },
+        { "sample_add_failed_count", "20" },
         { "sample_capture_cpu_time_us", "18" },
         { "sample_count", "11" },
         { "sampling_event_count", "12" },
+        { "task_cap_skipped_count", "21" },
+        { "thread_cap_skipped_count", "22" },
+        { "thread_sample_failed_count", "23" },
         { "serialize_failed_count", "7" },
         { "asyncio_interpreter_tasks_head_offset", "105" },
         { "asyncio_thread_tasks_head_offset", "106" },
@@ -135,6 +146,7 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
         { "heap_tracker_failed_drops", "104" },
         { "sampling_interval_us", "100" },
         { "string_table_count", "101" },
+        { "thread_count", "108" },
         { "asyncio_task_count", "8" },
         { "asyncio_initialized", "false" },
         { "asyncio_runtime_offsets_discovered", "true" },

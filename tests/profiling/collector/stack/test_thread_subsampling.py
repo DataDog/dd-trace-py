@@ -50,7 +50,9 @@ def test_thread_subsampling_cap_respected() -> None:
         t.start()
 
     with stack.StackCollector():
-        time.sleep(2)
+        time.sleep(0.5)
+        ddup.upload()  # drop the first cycles, which can run before every thread is registered
+        time.sleep(1.5)
 
     stop_event.set()
     for t in threads:
@@ -77,6 +79,13 @@ def test_thread_subsampling_cap_respected() -> None:
             f"> sampling_event_count={sampling_event_count} * max_threads={max_threads}. "
             f"Full metadata: {metadata}"
         )
+
+    # Every cycle of the last upload saw all threads, and left out all but the one it sampled or failed to sample.
+    with open(files[-1]) as fp:
+        metadata = json.load(fp)
+    assert metadata["thread_count"] == N_THREADS + 1, metadata
+    sampled_or_failed: int = metadata["sample_count"] + metadata["thread_sample_failed_count"]
+    assert metadata["thread_cap_skipped_count"] == sampled_or_failed * N_THREADS, metadata
 
 
 @pytest.mark.subprocess(
