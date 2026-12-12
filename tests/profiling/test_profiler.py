@@ -1,7 +1,6 @@
 import logging
 import os
 from pathlib import Path
-import signal
 import socketserver
 import subprocess
 import sys
@@ -1355,48 +1354,76 @@ def test_profiler_flushes_on_sigterm() -> None:
         # (unreachable: _raise_default re-raises SIGTERM with SIG_DFL, killing the process)
 
 
-def _returncode_after_sigterm_while_holding(python_process: PythonProcess, lock: str) -> Optional[int]:
-    """Return the exit status of a profiled process sent SIGTERM while holding lock, or None if it hung."""
-    code = (
-        "import os, signal\n"
-        "from ddtrace.profiling import profiler\n"
-        "prof = profiler.Profiler()\n"
-        "prof.start()\n"
-        "assert profiler.Profiler._exit_signal_handler is not None, 'the exit signal handler is not installed'\n"
-        f"with {lock}:\n"
-        "    os.kill(os.getpid(), signal.SIGTERM)\n"
-    )
-    env = dict(
-        os.environ,
-        DD_TRACE_AGENT_URL="http://127.0.0.1:9",  # the final flush fails fast
-        DD_INSTRUMENTATION_TELEMETRY_ENABLED="false",
-        DD_REMOTE_CONFIGURATION_ENABLED="false",
-    )
-    try:
-        # A healthy child exits in under 0.5 s, and under 1.5 s on a 2x oversubscribed host.
-        return python_process(code, env=env, timeout=5).returncode
-    except subprocess.TimeoutExpired:
-        return None
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
+@pytest.mark.subprocess(
+    parametrize={"LOCK": ["service", "endpoint_counts", "forking"]},
+    timeout=10,  # a stop that waits on the held lock hangs until then
+    out="app handler\nflushed\n",
+    err=None,
+)
+def test_profiler_flushes_at_exit_after_sigterm_while_main_thread_holds_stop_lock() -> None:
+    """A SIGTERM while the main thread holds a lock stop needs must not hang, and the profiler must flush at exit."""
+    import os
+    import signal
+    from unittest import mock
+
+    from ddtrace.internal import threads
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.profiling import profiler
+
+    signal.signal(signal.SIGTERM, lambda sig, frame: print("app handler", flush=True))
+
+    # Not a context manager: the patch must still be active when atexit runs.
+    mock.patch.object(ddup, "upload", lambda *a, **kw: print("flushed", flush=True)).start()
+
+    p = profiler.Profiler()
+    p.start()
+    lock = {
+        "service": p._profiler._service_lock,
+        "endpoint_counts": p._profiler.tracer._endpoint_call_counter_span_processor._endpoint_counts_lock,
+        # The main thread holds it whenever it starts a periodic thread.
+        "forking": threads._forking_lock,
+    }[os.environ["LOCK"]]
+    with lock:
+        os.kill(os.getpid(), signal.SIGTERM)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
-@pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the service lock")
-def test_sigterm_terminates_while_main_thread_holds_service_lock(python_process: PythonProcess) -> None:
-    returncode = _returncode_after_sigterm_while_holding(python_process, "prof._profiler._service_lock")
-    if returncode is None:
-        pytest.xfail("the process was still running 5 s after SIGTERM while holding the service lock")
-    assert returncode == -signal.SIGTERM, f"exit status {returncode}"
+@pytest.mark.subprocess(
+    env=dict(DD_PROFILING_UPLOAD_INTERVAL="0.1"),
+    timeout=10,  # a stop that joins the blocked scheduler hangs until then
+    # Once the lock is released, another periodic flush may run before the one at exit.
+    out=lambda s: s.startswith("flushed\napp handler\nflushed\n"),
+    err=None,
+)
+def test_profiler_flushes_at_exit_after_sigterm_while_main_thread_holds_telemetry_metric_lock() -> None:
+    """A SIGTERM while the main thread holds the lock the scheduler's flush needs for telemetry must not hang."""
+    import os
+    import signal
+    import threading
+    from unittest import mock
 
+    from ddtrace.internal.datadog.profiling import ddup
+    from ddtrace.internal.telemetry import telemetry_writer
+    from ddtrace.profiling import profiler
 
-@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
-@pytest.mark.xfail(strict=True, raises=(), reason="the SIGTERM handler deadlocks on the endpoint counter lock")
-def test_sigterm_terminates_while_main_thread_holds_endpoint_counts_lock(python_process: PythonProcess) -> None:
-    returncode = _returncode_after_sigterm_while_holding(
-        python_process, "prof._profiler.tracer._endpoint_call_counter_span_processor._endpoint_counts_lock"
-    )
-    if returncode is None:
-        pytest.xfail("the process was still running 5 s after SIGTERM while holding the endpoint counter lock")
-    assert returncode == -signal.SIGTERM, f"exit status {returncode}"
+    signal.signal(signal.SIGTERM, lambda sig, frame: print("app handler", flush=True))
+
+    uploaded = threading.Event()
+
+    def upload(*args, **kwargs):
+        print("flushed", flush=True)
+        uploaded.set()
+
+    # Not a context manager: the patch must still be active when atexit runs.
+    mock.patch.object(ddup, "upload", upload).start()
+
+    with telemetry_writer._metric_lock:
+        p = profiler.Profiler()
+        p.start()
+        # The periodic flush has uploaded and now waits on the lock to register its telemetry metrics.
+        assert uploaded.wait(timeout=5)
+        os.kill(os.getpid(), signal.SIGTERM)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM not supported on Windows")
