@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    profiling: Fixes a segmentation fault when a ``ddtrace.profiling.collector.stack.StackCollector`` is started on
+    its own, without a ``Profiler``.
