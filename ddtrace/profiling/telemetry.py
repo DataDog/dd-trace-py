@@ -36,6 +36,8 @@ _COUNTER_METRICS: list[tuple[str, str]] = [
     ("interpreter_walk_uninitialised_count", "stack.interpreter_walk_uninitialised_count"),
     ("sample_capture_cpu_time_us", "stack.capture_cpu_time_us"),
     ("sample_count", "stack.sample_count"),
+    # Reported by the next profile that uploads, so a timeout at the final stop is never sent.
+    ("sampler_stop_timeout_count", "stack.sampler_stop_timeout_count"),
     ("sampling_event_count", "stack.sampling_event_count"),
 ]
 
@@ -65,6 +67,8 @@ _SKIPPED_KEYS: frozenset[str] = frozenset(
         "fast_copy_memory_enabled",
         "fast_copy_memory_syscall_fallback",
         "fast_copy_memory_user_disabled",
+        "native_call_registry_full",
+        "stack_sampler_stopped",
         # Internal offsets
         "asyncio_interpreter_tasks_head_offset",
         "asyncio_thread_tasks_head_offset",

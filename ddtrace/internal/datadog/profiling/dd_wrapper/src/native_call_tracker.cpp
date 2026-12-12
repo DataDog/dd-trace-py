@@ -19,6 +19,7 @@ NativeCallRegistry::register_call_site(uintptr_t code_ptr,
     auto it = call_sites.find(key);
     if (it == call_sites.end()) {
         if (call_sites.size() >= max_call_sites) {
+            process_stats_.set(ProcessStats::Flag::native_call_registry_full, true);
             return;
         }
         call_sites.emplace(key, NativeCallEntry{ std::move(name), std::move(module) });
@@ -44,6 +45,7 @@ NativeCallRegistry::reset()
 {
     std::unique_lock lock(mtx);
     call_sites.clear();
+    process_stats_.set(ProcessStats::Flag::native_call_registry_full, false);
 }
 
 void

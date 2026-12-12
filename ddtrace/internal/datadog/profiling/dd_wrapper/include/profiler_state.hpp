@@ -91,7 +91,7 @@ class ProfilerState
     // ========================================================================
     // Native call tracking state
     // ========================================================================
-    NativeCallRegistry native_call_registry{};
+    NativeCallRegistry native_call_registry{ process_stats };
 
     // ========================================================================
     // Telemetry: stats JSON of the profile that build() last took or dropped.

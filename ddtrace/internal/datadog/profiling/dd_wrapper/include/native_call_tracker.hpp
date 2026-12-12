@@ -1,5 +1,7 @@
 #pragma once
 
+#include "profiler_stats.hpp"
+
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -45,7 +47,11 @@ class NativeCallRegistry
     // objects, so stop registering new sites once the registry reaches its cap.
     static constexpr size_t max_call_sites = 4096;
 
-    NativeCallRegistry() = default;
+    // Sets the native_call_registry_full flag of process_stats, which must outlive the registry.
+    explicit NativeCallRegistry(ProcessStats& process_stats)
+      : process_stats_(process_stats)
+    {
+    }
     ~NativeCallRegistry() = default;
 
     NativeCallRegistry(NativeCallRegistry const&) = delete;
@@ -69,7 +75,7 @@ class NativeCallRegistry
                                                                   int offset_bytes,
                                                                   int first_lineno);
 
-    // Clears the registry.
+    // Clears the registry and the native_call_registry_full flag.
     // Note: this frees the NativeCallEntry's, meaning any reference to a NativeCallEntry from
     // the map is invalid after calling reset.
     // Ensure reset is only ever called after users of lookup (and its return values) have been
@@ -81,6 +87,7 @@ class NativeCallRegistry
     size_t size() const;
 
   private:
+    ProcessStats& process_stats_;
     mutable std::shared_mutex mtx;
     std::unordered_map<CallSiteKey, NativeCallEntry, CallSiteKeyHash> call_sites;
 };

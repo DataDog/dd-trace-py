@@ -93,6 +93,9 @@ TEST(SamplerStopTimeout, StuckSamplingThreadKeepsItsStateAndBlocksRestart)
     registry.register_call_site(0x1234, 2, 1, "native_function", "native_module");
     ASSERT_EQ(registry.size(), 1);
 
+    auto& process_stats = ProfilerState::get().process_stats;
+    ASSERT_EQ(process_stats.take(ProcessStats::Counter::sampler_stop_timeout_count), 0u);
+
     {
         // Each sampling cycle takes the profile lock before it checks for a stop request, so holding the
         // borrow keeps the thread from observing the stop request until the borrow is released. Wait until
@@ -104,14 +107,17 @@ TEST(SamplerStopTimeout, StuckSamplingThreadKeepsItsStateAndBlocksRestart)
 
         call_stack_stop(stack_module);
         EXPECT_TRUE(sampler.is_running());
+        EXPECT_EQ(process_stats.take(ProcessStats::Counter::sampler_stop_timeout_count), 1u);
         EXPECT_EQ(registry.size(), 1) << "stop() cleared the native call registry under a running sampling thread";
         EXPECT_FALSE(sampler.start()) << "start() launched a second sampling thread";
+        EXPECT_EQ(process_stats.get(ProcessStats::Flag::stack_sampler_stopped), true);
     }
 
     ASSERT_TRUE(wait_for_sampling_thread_exit(std::chrono::seconds(10)));
 
     // Once the thread has exited, the next start() clears the registry that the timed out stop() left.
     ASSERT_TRUE(call_stack_start(stack_module));
+    EXPECT_EQ(process_stats.get(ProcessStats::Flag::stack_sampler_stopped), false);
     EXPECT_EQ(registry.size(), 0) << "start() kept the native call registry of the previous run";
     call_stack_stop(stack_module);
     EXPECT_FALSE(sampler.is_running());
