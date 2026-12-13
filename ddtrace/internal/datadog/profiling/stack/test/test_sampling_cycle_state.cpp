@@ -5,11 +5,15 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <thread>
 #include <tuple>
 
 #include <sys/mman.h>
@@ -819,4 +823,109 @@ TEST(SamplingCycleState, GreenletSwitchPreservesLinkedParentFrame)
         echion.greenlet_info_map().erase(parent_id);
         echion.greenlet_parent_map().erase(child_id);
     }
+}
+
+namespace {
+
+constexpr auto THREAD_HOOK_TIMEOUT = std::chrono::seconds(5);
+
+// Samples a fake interpreter whose only thread is thread_id with for_each_thread on another thread. The callback
+// signals started, waits for finish (called by the destructor at the latest), then runs sample.
+class BlockedThreadSample
+{
+  public:
+    BlockedThreadSample(EchionSampler& echion,
+                        uintptr_t thread_id,
+                        std::function<void(PyThreadState*, ThreadInfo&)> sample)
+    {
+        tstate_.thread_id = thread_id;
+        interp_.tstate_head = &tstate_;
+        auto started = started_.get_future();
+        auto finish = finish_.get_future().share();
+        sampling_thread_ = std::thread([this, &echion, finish, sample = std::move(sample)] {
+            for_each_thread(echion, interp_, [&](PyThreadState* tstate, ThreadInfo& thread) {
+                started_.set_value();
+                finish.wait();
+                sample(tstate, thread);
+            });
+        });
+        is_started_ = started.wait_for(THREAD_HOOK_TIMEOUT) == std::future_status::ready;
+    }
+
+    ~BlockedThreadSample() { finish(); }
+
+    bool is_started() const { return is_started_; }
+
+    void finish()
+    {
+        if (sampling_thread_.joinable()) {
+            finish_.set_value();
+            sampling_thread_.join();
+        }
+    }
+
+  private:
+    PyThreadState tstate_{};
+    InterpreterInfo interp_{};
+    std::promise<void> started_;
+    std::promise<void> finish_;
+    bool is_started_ = false;
+    std::thread sampling_thread_;
+};
+
+} // namespace
+
+TEST(ThreadInfoMapLock, ThreadHooksDoNotWaitForThreadSample)
+{
+    _set_pid(getpid());
+    constexpr uintptr_t sampled_thread_id = 0x5a0001;
+    constexpr uintptr_t new_thread_id = 0x5a0002;
+    Datadog::Sampler& sampler = Datadog::Sampler::get();
+    sampler.register_thread(sampled_thread_id, getpid(), "sampled");
+
+    bool sampled_using_uvloop = true;
+    BlockedThreadSample sample(sampler.get_echion(), sampled_thread_id, [&](PyThreadState*, ThreadInfo& thread) {
+        sampled_using_uvloop = thread.using_uvloop;
+    });
+    ASSERT_TRUE(sample.is_started());
+
+    auto hooks = std::async(std::launch::async, [&] {
+        sampler.set_uvloop_mode(sampled_thread_id, true);
+        sampler.register_thread(new_thread_id, getpid(), "new");
+    });
+    EXPECT_EQ(hooks.wait_for(THREAD_HOOK_TIMEOUT), std::future_status::ready)
+      << "the thread hooks waited for the thread sample to end";
+    sample.finish();
+    hooks.wait();
+
+    // The sample uses the value set before it started.
+    EXPECT_FALSE(sampled_using_uvloop);
+    sampler.unregister_thread(sampled_thread_id);
+    sampler.unregister_thread(new_thread_id);
+}
+
+TEST(ThreadInfoMapLock, UnregisterDuringThreadSample)
+{
+    _set_pid(getpid());
+    constexpr uintptr_t sampled_thread_id = 0x5a0003;
+    Datadog::Sampler& sampler = Datadog::Sampler::get();
+    EchionSampler& echion = sampler.get_echion();
+    sampler.register_thread(sampled_thread_id, getpid(), "sampled");
+
+    std::optional<uintptr_t> sampled_id;
+    BlockedThreadSample sample(echion, sampled_thread_id, [&](PyThreadState* tstate, ThreadInfo& thread) {
+        (void)thread.unwind(echion, tstate, 0);
+        sampled_id = thread.thread_id;
+    });
+    ASSERT_TRUE(sample.is_started());
+
+    auto unregister = std::async(std::launch::async, [&] { sampler.unregister_thread(sampled_thread_id); });
+    EXPECT_EQ(unregister.wait_for(THREAD_HOOK_TIMEOUT), std::future_status::ready)
+      << "unregister_thread waited for the thread sample to end";
+    sample.finish();
+    unregister.wait();
+
+    EXPECT_EQ(sampled_id, sampled_thread_id);
+    const std::lock_guard<std::mutex> guard(echion.thread_info_map_lock());
+    EXPECT_EQ(echion.thread_info_map().count(sampled_thread_id), 0u);
 }

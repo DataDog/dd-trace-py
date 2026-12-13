@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    profiling: Starting or stopping a thread, or setting an asyncio event loop, no longer waits while the stack profiler
+    samples a thread. With many asyncio tasks, that wait could last hundreds of milliseconds, and with uvloop it also
+    blocked the other Python threads.

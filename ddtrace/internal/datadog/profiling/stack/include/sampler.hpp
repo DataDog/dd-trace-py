@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -24,6 +25,7 @@
 #include "echion/timing.h"
 
 class EchionSampler;
+class ThreadInfo;
 
 namespace Datadog {
 
@@ -112,6 +114,8 @@ class Sampler
     {
         PyThreadState tstate;
         PyObject* gc_frame;
+        // Set for the selected threads, from the lookup in thread_info_map.
+        std::shared_ptr<ThreadInfo> thread_info;
     };
     std::vector<ThreadCandidate> thread_candidates;
     void adapt_sampling_interval();

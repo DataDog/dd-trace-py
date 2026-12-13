@@ -985,6 +985,7 @@ for_each_thread(EchionSampler& echion, InterpreterInfo& interp, const PyThreadSt
         if (tstate.prev != NULL && seen_threads.find(tstate.prev) == seen_threads.end())
             threads.insert(tstate.prev);
 
+        ThreadInfo::Ptr thread_info;
         {
             const std::lock_guard<std::mutex> guard(echion.thread_info_map_lock());
 
@@ -998,11 +999,13 @@ for_each_thread(EchionSampler& echion, InterpreterInfo& interp, const PyThreadSt
             // Update the tstate_addr for thread info, so we can access
             // asyncio_tasks_head field from `_PyThreadStateImpl` struct
             // later when we unwind tasks.
-            auto thread_info = it->second.get();
+            thread_info = it->second;
             thread_info->tstate_addr = reinterpret_cast<uintptr_t>(tstate_addr);
-
-            // Call back with the copied thread state
-            callback(&tstate, *thread_info);
+            thread_info->copy_tracked_asyncio_state();
         }
+
+        // Call back with the copied thread state. The callback can sample the thread, so it runs without the lock:
+        // the thread hooks do not wait for a thread sample.
+        callback(&tstate, *thread_info);
     }
 }

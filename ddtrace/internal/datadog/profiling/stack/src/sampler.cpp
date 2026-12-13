@@ -315,7 +315,7 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
         for (auto& interp : interpreter_candidates) {
             PyObject* gc_frame = gc_tracking_enabled_ ? GCFrameTracker::get().capture(interp.interp) : nullptr;
             for_each_thread(*echion, interp, [&](PyThreadState* tstate, ThreadInfo& /*thread*/) {
-                thread_candidates.push_back({ *tstate, gc_frame });
+                thread_candidates.push_back({ *tstate, gc_frame, nullptr });
             });
         }
 
@@ -352,38 +352,50 @@ Sampler::capture_samples(const microsecond_t wall_time_us)
             ? wall_time_us * static_cast<microsecond_t>(n_total) / static_cast<microsecond_t>(sample_count)
             : wall_time_us;
 
-        size_t fallback_idx = sample_count;
-        for (size_t i = 0; i < sample_count; i++) {
-            // The lock is acquired per iteration rather than for the whole loop so that new
-            // threads can register (which also needs this lock) between stack unwinds. Holding
-            // it for the entire loop would block thread registration for the full sampling cycle.
+        {
+            // The lock covers only the lookups of the selected threads, which are sampled after the unlock, so the
+            // thread hooks (which also need this lock) do not wait for a thread sample.
             const std::lock_guard<std::mutex> guard(echion->thread_info_map_lock());
 
-            // The tstate is a snapshot captured earlier, and thread_info_map is re-looked up
-            // here by thread_id. Under extreme thread churn a pthread_t could theoretically
-            // be reused between snapshot collection and this lookup (old thread exits, new
-            // thread registers with same ID), causing the new ThreadInfo to be paired with
-            // the old tstate. This window is a few microseconds and pthread_t reuse within
-            // it is unlikely.
-            auto it = echion->thread_info_map().find(thread_candidates[i].tstate.thread_id);
-            if (it == echion->thread_info_map().end()) {
-                // Thread was unregistered; try to fill from overflow
-                for (; fallback_idx < thread_candidates.size(); ++fallback_idx) {
-                    auto fb_it = echion->thread_info_map().find(thread_candidates[fallback_idx].tstate.thread_id);
-                    if (fb_it != echion->thread_info_map().end()) {
-                        thread_candidates[i] = thread_candidates[fallback_idx];
-                        it = fb_it;
-                        // Advance so this candidate isn't reused on the next fallback search
-                        fallback_idx++;
-                        break;
+            size_t fallback_idx = sample_count;
+            for (size_t i = 0; i < sample_count; i++) {
+                // The tstate is a snapshot captured earlier, and thread_info_map is re-looked up
+                // here by thread_id. Under extreme thread churn a pthread_t could theoretically
+                // be reused between snapshot collection and this lookup (old thread exits, new
+                // thread registers with same ID), causing the new ThreadInfo to be paired with
+                // the old tstate. This window is a few microseconds and pthread_t reuse within
+                // it is unlikely.
+                auto it = echion->thread_info_map().find(thread_candidates[i].tstate.thread_id);
+                if (it == echion->thread_info_map().end()) {
+                    // Thread was unregistered; try to fill from overflow
+                    for (; fallback_idx < thread_candidates.size(); ++fallback_idx) {
+                        auto fb_it = echion->thread_info_map().find(thread_candidates[fallback_idx].tstate.thread_id);
+                        if (fb_it != echion->thread_info_map().end()) {
+                            thread_candidates[i] = thread_candidates[fallback_idx];
+                            it = fb_it;
+                            // Advance so this candidate isn't reused on the next fallback search
+                            fallback_idx++;
+                            break;
+                        }
+                    }
+                    if (it == echion->thread_info_map().end()) {
+                        continue;
                     }
                 }
-                if (it == echion->thread_info_map().end()) {
-                    continue;
-                }
+                thread_candidates[i].thread_info = it->second;
+                it->second->copy_tracked_asyncio_state();
             }
-            auto gc_frame_scope = echion->use_gc_frame(thread_candidates[i].gc_frame);
-            auto success = it->second->sample(*echion, &thread_candidates[i].tstate, effective_wall_time_us);
+        }
+
+        for (size_t i = 0; i < sample_count; i++) {
+            auto& candidate = thread_candidates[i];
+            if (candidate.thread_info == nullptr) {
+                continue;
+            }
+            auto gc_frame_scope = echion->use_gc_frame(candidate.gc_frame);
+            auto success = candidate.thread_info->sample(*echion, &candidate.tstate, effective_wall_time_us);
+            // Do not keep the ThreadInfo of a thread that has been unregistered until the next cycle.
+            candidate.thread_info.reset();
             if (success) {
                 sampled_thread_count++;
             }
@@ -881,8 +893,8 @@ Sampler::register_thread(uint64_t id, uint64_t native_id, const char* name)
             // The living threads are registered again on each profiler start: keep the asyncio loop that was linked
             // to the thread before, unless the thread id now belongs to another thread.
             if (it->second->native_id == native_id) {
-                (*maybe_thread_info)->asyncio_loop = it->second->asyncio_loop;
-                (*maybe_thread_info)->using_uvloop = it->second->using_uvloop;
+                (*maybe_thread_info)->tracked_asyncio_loop = it->second->tracked_asyncio_loop;
+                (*maybe_thread_info)->tracked_using_uvloop = it->second->tracked_using_uvloop;
             }
             it->second = std::move(*maybe_thread_info);
         } else {
@@ -1042,7 +1054,7 @@ Sampler::track_asyncio_loop(uintptr_t thread_id, PyObject* loop)
     // Holds echion's global lock
     std::lock_guard<std::mutex> guard(echion->thread_info_map_lock());
     if (auto it = echion->thread_info_map().find(thread_id); it != echion->thread_info_map().end()) {
-        it->second->asyncio_loop = (loop != Py_None) ? reinterpret_cast<uintptr_t>(loop) : 0;
+        it->second->tracked_asyncio_loop = (loop != Py_None) ? reinterpret_cast<uintptr_t>(loop) : 0;
     }
 }
 
@@ -1142,6 +1154,6 @@ Sampler::set_uvloop_mode(uintptr_t thread_id, bool value)
 {
     std::lock_guard<std::mutex> guard(echion->thread_info_map_lock());
     if (auto it = echion->thread_info_map().find(thread_id); it != echion->thread_info_map().end()) {
-        it->second->using_uvloop = value;
+        it->second->tracked_using_uvloop = value;
     }
 }

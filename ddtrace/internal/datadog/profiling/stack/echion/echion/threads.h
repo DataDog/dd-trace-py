@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -39,7 +40,9 @@ class ThreadInfoTaskTraversalTest;
 class ThreadInfo
 {
   public:
-    using Ptr = std::unique_ptr<ThreadInfo>;
+    // Shared, so that the sampler keeps a thread's ThreadInfo alive while it samples the thread without
+    // thread_info_map_lock, even if the thread is unregistered meanwhile.
+    using Ptr = std::shared_ptr<ThreadInfo>;
 
     uintptr_t thread_id;
     unsigned long native_id;
@@ -57,9 +60,22 @@ class ThreadInfo
 #endif
     microsecond_t cpu_time = 0;
 
+    // Set by the track_asyncio_loop and set_uvloop_mode hooks, with thread_info_map_lock held.
+    uintptr_t tracked_asyncio_loop = 0;
+    bool tracked_using_uvloop = false;
+
+    // The sample's copies of tracked_asyncio_loop and tracked_using_uvloop, taken by copy_tracked_asyncio_state.
+    // Only the sampling thread touches them, so it reads them without the lock.
     uintptr_t asyncio_loop = 0;
     uintptr_t tstate_addr = 0; // Remote address of PyThreadState for accessing asyncio_tasks_head
     bool using_uvloop = false; // Whether this thread is using uvloop instead of asyncio
+
+    // Called by the sampler with thread_info_map_lock held, before it samples the thread without the lock.
+    void copy_tracked_asyncio_state()
+    {
+        asyncio_loop = tracked_asyncio_loop;
+        using_uvloop = tracked_using_uvloop;
+    }
 
     [[nodiscard]] Result<void> update_cpu_time();
 
