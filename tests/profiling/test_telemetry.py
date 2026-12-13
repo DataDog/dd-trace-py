@@ -181,12 +181,12 @@ class TestUploadReturnsStats:
         ddup.start()
 
     def test_returns_valid_json(self):
-        stats_json = ddup.upload()
+        stats_json, _ = ddup.upload()
         stats = json.loads(stats_json)
         assert isinstance(stats, dict)
 
     def test_contains_required_keys(self):
-        stats = json.loads(ddup.upload())
+        stats = json.loads(ddup.upload()[0])
         assert "sample_count" in stats
         assert "sampling_event_count" in stats
         assert "sample_capture_cpu_time_us" in stats
@@ -196,7 +196,7 @@ class TestUploadReturnsStats:
         handle.push_walltime(1, 1)
         handle.flush_sample()
 
-        stats = json.loads(ddup.upload())
+        stats = json.loads(ddup.upload()[0])
         assert isinstance(stats["sample_count"], int)
         assert isinstance(stats["sample_capture_cpu_time_us"], int)
 
@@ -226,7 +226,7 @@ class TestProfilerStatsTelemetrySync:
         finally:
             p.stop(flush=False)
 
-        stats_json = ddup.upload()
+        stats_json, _ = ddup.upload()
         assert stats_json, "upload returned empty stats JSON"
         stats = json.loads(stats_json)
 
@@ -280,6 +280,63 @@ class TestEmitProfilerTelemetryEdgeCases:
         assert "stack.sampling_interval_us" not in gauge_names
         assert "stack.string_table_count" not in gauge_names
         assert "memalloc.heap.tracker_size" not in gauge_names
+
+    def test_upload_failure_reason_is_counted(self, mock_tw):
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, "", upload_failure_reason="export")
+
+        upload_failed = mock.call(_NS, "upload_failed", 1, (("reason", "export"),))
+        assert mock_tw.add_count_metric.call_args_list.count(upload_failed) == 1
+
+    def test_successful_upload_is_not_counted_as_failed(self, mock_tw):
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, "")
+
+        assert "upload_failed" not in {c.args[1] for c in mock_tw.add_count_metric.call_args_list}
+
+    def test_stats_json_emits_frame_truncation_metrics(self, mock_tw) -> None:
+        """Named depth_buckets in upload stats_json drive frames.* telemetry alone."""
+        stats_json: str = json.dumps(
+            {
+                "frame_truncation": {
+                    "alloc": {
+                        "max_frames": 64,
+                        "samples": 10,
+                        "samples_truncated": 4,
+                        "frames_dropped": 144,
+                        "max_depth": 100,
+                        "depth_buckets": {"le_64": 6, "le_128": 4, "le_256": 0, "le_599": 0, "gt_599": 0},
+                    },
+                },
+                "memalloc_walk_ns": 5000,
+            }
+        )
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, stats_json)
+
+        tags: tuple[tuple[str, str], ...] = (("collector", "alloc"), ("max_frames", "64"))
+        frame_count_calls = [
+            call for call in mock_tw.add_count_metric.call_args_list if call.args[1].startswith("frames.")
+        ]
+        assert frame_count_calls == [
+            mock.call(_NS, "frames.samples", 10, tags),
+            mock.call(_NS, "frames.samples_truncated", 4, tags),
+            mock.call(_NS, "frames.stack_depth", 6, tags + (("depth", "le_64"),)),
+            mock.call(_NS, "frames.stack_depth", 4, tags + (("depth", "le_128"),)),
+        ]
+        # Flush timings are always emitted; frame depth / walk follow.
+        assert mock.call(_NS, "frames.max_depth", 100, tags) in mock_tw.add_distribution_metric.call_args_list
+        assert (
+            mock.call(_NS, "memalloc.walk_ns", 5000, (("max_frames", "64"),))
+            in mock_tw.add_distribution_metric.call_args_list
+        )
+
+    def test_missing_frame_truncation_skips_truncation_metrics(self, mock_tw) -> None:
+        emit_profiler_telemetry(1_000_000, 500_000, 500_000, json.dumps({"sample_count": 1}))
+
+        metric_names: set[str] = {c.args[1] for c in mock_tw.add_count_metric.call_args_list} | {
+            c.args[1] for c in mock_tw.add_distribution_metric.call_args_list
+        }
+        assert "frames.samples" not in metric_names
+        assert "frames.max_depth" not in metric_names
+        assert "memalloc.walk_ns" not in metric_names
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup native extension not available")

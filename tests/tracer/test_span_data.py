@@ -1125,11 +1125,11 @@ def test_remove_meta_struct_returns_the_value_and_keeps_the_order():
     span._set_meta_struct("a", b"\x01")
     span._set_meta_struct("b", b"\x02")
     span._set_meta_struct("c", b"\x03")
-    assert span._remove_meta_struct("b") == b"\x02"
-    assert span._remove_meta_struct("b") is None
-    assert span._remove_meta_struct("missing") is None
-    assert list(span._get_meta_structs().items()) == [("a", b"\x01"), ("c", b"\x03")]
     assert span._remove_meta_struct("a") == b"\x01"
+    assert span._remove_meta_struct("a") is None
+    assert span._remove_meta_struct("missing") is None
+    assert list(span._get_meta_structs().items()) == [("b", b"\x02"), ("c", b"\x03")]
+    assert span._remove_meta_struct("b") == b"\x02"
     assert span._remove_meta_struct("c") == b"\x03"
     assert not span._has_meta_structs()
 

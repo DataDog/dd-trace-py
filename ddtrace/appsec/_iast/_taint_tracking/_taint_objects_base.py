@@ -1,4 +1,7 @@
-from typing import Any
+from typing import Optional
+from typing import TypeVar
+from typing import Union
+from typing import overload
 
 from ddtrace.appsec._iast._constants import IAST
 from ddtrace.appsec._iast._logs import iast_propagation_debug_log
@@ -8,10 +11,41 @@ from ddtrace.appsec._iast._taint_tracking import get_ranges
 from ddtrace.appsec._iast._taint_tracking import origin_to_str
 from ddtrace.appsec._iast._taint_tracking import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking._context import is_in_taint_map
+from ddtrace.appsec._iast._taint_tracking._native.taint_tracking import TaintRange_
 from ddtrace.appsec._iast_context import _get_iast_context_id
 
 
-def _taint_pyobject_base(pyobject: Any, source_name: Any, source_value: Any, source_origin=None, contextid=None) -> Any:
+_SourceText = Union[str, bytes, bytearray]
+_Text = TypeVar("_Text", str, bytes, bytearray)
+
+
+@overload
+def _taint_pyobject_base(
+    pyobject: _Text,
+    source_name: Union[_SourceText, OriginType],
+    source_value: _SourceText,
+    source_origin: Optional[OriginType],
+    contextid: int,
+) -> _Text: ...
+
+
+@overload
+def _taint_pyobject_base(
+    pyobject: object,
+    source_name: Union[_SourceText, OriginType],
+    source_value: _SourceText,
+    source_origin: Optional[OriginType],
+    contextid: int,
+) -> object: ...
+
+
+def _taint_pyobject_base(
+    pyobject: object,
+    source_name: Union[_SourceText, OriginType],
+    source_value: _SourceText,
+    source_origin: Optional[OriginType],
+    contextid: int,
+) -> object:
     """Mark a Python object as tainted with information about its origin.
 
     This function is the base for marking objects as tainted, setting their origin and range.
@@ -28,13 +62,14 @@ def _taint_pyobject_base(pyobject: Any, source_name: Any, source_value: Any, sou
     - Minimized object allocations and method calls
 
     Args:
-        pyobject (Any): The object to mark as tainted. Must be a taintable type.
-        source_name (Any): Name of the taint source (e.g., parameter name).
-        source_value (Any): Original value that caused the taint.
-        source_origin (Optional[OriginType]): Origin of the taint. Defaults to PARAMETER.
+        pyobject: The object to mark as tainted. Non-taintable objects are returned unchanged.
+        source_name: Name of the taint source (e.g., parameter name).
+        source_value: Original value that caused the taint.
+        source_origin: Origin of the taint. Pass None to use PARAMETER.
+        contextid: ID of the active taint context.
 
     Returns:
-        Any: The tainted object if operation was successful, original object if failed.
+        The tainted object if the operation was successful, the original object otherwise.
 
     Note:
         - Only applies to taintable types defined in IAST.TAINTEABLE_TYPES
@@ -63,17 +98,17 @@ def _taint_pyobject_base(pyobject: Any, source_name: Any, source_value: Any, sou
         return pyobject
 
 
-def get_tainted_ranges(pyobject: Any) -> tuple:
+def get_tainted_ranges(pyobject: object) -> Union[list[TaintRange_], tuple[()]]:
     context_id = _get_iast_context_id()
     if context_id is None:
-        return tuple()
+        return ()
     if not isinstance(pyobject, IAST.TAINTEABLE_TYPES):
-        return tuple()
+        return ()
     try:
         return get_ranges(pyobject, context_id)
     except ValueError as e:
-        iast_propagation_error_log(f"get_tainted_ranges error (pyobject type {type(pyobject)})", exc=e)
-    return tuple()
+        iast_propagation_error_log("get_tainted_ranges error", exc=e)
+    return ()
 
 
 def is_pyobject_tainted(pyobject: object) -> bool:

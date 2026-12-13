@@ -71,7 +71,7 @@ discard_profile()
 
 } // namespace
 
-std::string
+UploadOutcome
 ddup_upload() // cppcheck-suppress unusedFunction
 {
     static bool already_warned = false; // cppcheck-suppress threadsafety-threadsafety
@@ -80,7 +80,7 @@ ddup_upload() // cppcheck-suppress unusedFunction
             already_warned = true;
             std::cerr << "ddup_upload() called before ddup_start()" << std::endl;
         }
-        return {};
+        return { UploadResult::NotStarted, {} };
     }
 
     // Acquire the upload lock before building the uploader.
@@ -105,13 +105,17 @@ ddup_upload() // cppcheck-suppress unusedFunction
     std::string stats_json = std::move(state.last_upload_stats_json);
     state.last_upload_stats_json.clear();
 
-    if (std::holds_alternative<std::string>(uploader_or_err)) {
+    if (const auto* build_error = std::get_if<Datadog::UploaderBuildError>(&uploader_or_err)) {
         // Report every failure: uploads are periodic, and a failure that persists must stay visible.
-        std::cerr << "Failed to create uploader: " << std::get<std::string>(uploader_or_err) << std::endl;
-        // build() can fail before serializing (and so resetting) the profile. Drop it, so that a
+        std::cerr << "Failed to create uploader: " << build_error->message << std::endl;
+        if (build_error->kind == Datadog::UploaderBuildError::Kind::Serialize) {
+            // Serializing has already reset the profile.
+            return { UploadResult::SerializeFailed, std::move(stats_json) };
+        }
+        // build() failed before serializing (and so resetting) the profile. Drop it, so that a
         // failing upload does not carry its samples into the next one.
         discard_profile();
-        return stats_json;
+        return { UploadResult::BuildFailed, std::move(stats_json) };
     }
 
     // Get the reference to the uploader
@@ -120,9 +124,9 @@ ddup_upload() // cppcheck-suppress unusedFunction
     // Upload while holding the lock (encoding has already been done in UploaderBuilder::build)
     // This also cancels inflight uploads. There are better ways to do this, but this is what
     // we have for now.
-    uploader.upload_unlocked();
+    auto result = uploader.upload_unlocked();
 
-    return stats_json;
+    return { result, std::move(stats_json) };
 }
 
 bool

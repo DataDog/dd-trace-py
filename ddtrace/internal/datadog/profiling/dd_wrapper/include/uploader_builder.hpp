@@ -3,11 +3,24 @@
 #include "constants.hpp"
 #include "uploader.hpp"
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <variant>
 
 namespace Datadog {
+
+// Returned by UploaderBuilder::build when no upload can be made.
+struct UploaderBuildError
+{
+    enum class Kind : std::uint8_t
+    {
+        Config,    // the exporter couldn't be created (bad tag, Exporter_new error, ...)
+        Serialize, // the profile couldn't be serialized and was dropped
+    };
+    Kind kind;
+    std::string message;
+};
 
 // UploaderBuilder provides static methods to configure and build an Uploader.
 // Configuration state is stored in the ProfilerState singleton.
@@ -34,7 +47,7 @@ class UploaderBuilder
     // configuration replaces the previous one. The setters ignore empty values, so they cannot unset them.
     static void reset_config();
 
-    static std::variant<Uploader, std::string> build();
+    static std::variant<Uploader, UploaderBuildError> build();
 };
 
 } // namespace Datadog

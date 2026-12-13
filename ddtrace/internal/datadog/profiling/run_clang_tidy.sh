@@ -64,11 +64,22 @@ cmake \
     "${MEMALLOC_DIR}"
 popd
 
+# run-clang-tidy only checks files in the merged compile commands, so without this it skips _gc_pause.cpp.
+echo "Configuring cmake for gc_pause..."
+mkdir -p "${BUILD_DIR}/gc_pause"
+pushd "${BUILD_DIR}/gc_pause"
+cmake \
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+    -DCMAKE_BUILD_TYPE=Debug \
+    -DPython3_ROOT_DIR=$(python3 -c "import sys; print(sys.prefix)") \
+    "${SCRIPT_DIR}/gc_pause"
+popd
+
 # Merge compile_commands.json from all build directories
 MERGED_COMPILE_COMMANDS="${BUILD_DIR}/compile_commands.json"
 echo "Merging compile_commands.json files..."
 COMPILE_COMMANDS_FILES=()
-for subdir in dd_wrapper stack memalloc ddup; do
+for subdir in dd_wrapper stack memalloc ddup gc_pause; do
     if [[ -f "${BUILD_DIR}/${subdir}/compile_commands.json" ]]; then
         COMPILE_COMMANDS_FILES+=("${BUILD_DIR}/${subdir}/compile_commands.json")
     fi
