@@ -428,6 +428,8 @@ memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
     bool hooks_on_top = true;
     if (memalloc_allocator_calls_hooks(current, alloc)) {
         g_obj_hooks_installed = true;
+        /* Another allocator may have replaced some of the hooks. */
+        hooks_on_top = memalloc_hooks_are_current(PYMEM_DOMAIN_OBJ, alloc);
     } else if (g_obj_hooks_installed) {
         hooks_on_top = false;
     } else {
@@ -452,6 +454,7 @@ memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
         PyMem_GetAllocator(PYMEM_DOMAIN_MEM, &current_mem);
         if (memalloc_allocator_calls_hooks(current_mem, alloc_mem)) {
             g_mem_hooks_installed = true;
+            hooks_on_top = hooks_on_top && memalloc_hooks_are_current(PYMEM_DOMAIN_MEM, alloc_mem);
         } else if (g_mem_hooks_installed) {
             hooks_on_top = false;
         } else {
