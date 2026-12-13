@@ -1,7 +1,6 @@
 ---
 fixes:
   - |
-    profiling: Stopping the memory profiler no longer stops ``tracemalloc``, or another tool that wraps the Python
-    allocator, from tracing when that tool was started after the memory profiler. While stopped, the memory profiler
-    now keeps its allocator hooks installed under such a tool, so starting and stopping it in any order with the tool
-    no longer crashes or hangs.
+    profiling: Stopping the memory profiler no longer removes ``tracemalloc``, or another tool that wraps the Python
+    allocator, when that tool was installed on top of the memory profiler. The memory profiler now keeps its allocator
+    hooks installed under such a tool while stopped.
