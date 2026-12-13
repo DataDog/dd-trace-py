@@ -131,7 +131,7 @@ join(const std::vector<std::string>& vec, const std::string& delim)
                            });
 }
 
-std::variant<Datadog::Uploader, std::string>
+std::variant<Datadog::Uploader, Datadog::UploaderBuildError>
 Datadog::UploaderBuilder::build()
 {
     auto& state = ProfilerState::get();
@@ -174,7 +174,9 @@ Datadog::UploaderBuilder::build()
 
     if (!reasons.empty()) {
         ddog_Vec_Tag_drop(tags);
-        return "Error initializing exporter, missing or bad configuration: " + join(reasons, ", ");
+        return UploaderBuildError{ UploaderBuildError::Kind::Config,
+                                   "Error initializing exporter, missing or bad configuration: " +
+                                     join(reasons, ", ") };
     }
 
     // If we're here, the tags are good, so we can initialize the exporter
@@ -190,7 +192,7 @@ Datadog::UploaderBuilder::build()
         auto& err = res.err;
         std::string errmsg = Datadog::err_to_msg(&err, "Error initializing exporter");
         ddog_Error_drop(&err); // errmsg contains a copy of err.message
-        return errmsg;
+        return UploaderBuildError{ UploaderBuildError::Kind::Config, std::move(errmsg) };
     }
 
     auto* ddog_exporter = &res.ok;
@@ -221,7 +223,7 @@ Datadog::UploaderBuilder::build()
             std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
             ddog_Error_drop(&err);
             ddog_prof_Exporter_drop(ddog_exporter);
-            return errmsg;
+            return UploaderBuildError{ UploaderBuildError::Kind::Serialize, std::move(errmsg) };
         }
         internal_metadata_json = borrowed.stats().take_internal_metadata_json(state.process_stats);
     }
@@ -241,7 +243,7 @@ Datadog::UploaderBuilder::build()
     // when the temporary Uploader object goes out of scope.
     // This was necessary to avoid double-free from calling ddog_prof_Exporter_drop()
     // in the destructor of Uploader. See comments in uploader.hpp for more details.
-    return std::variant<Datadog::Uploader, std::string>{
+    return std::variant<Datadog::Uploader, UploaderBuildError>{
         std::in_place_type<Datadog::Uploader>, state.output_filename, *ddog_exporter, encoded.ok,
         std::move(internal_metadata_json),     state.process_tags
     };
