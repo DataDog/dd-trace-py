@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -409,5 +410,11 @@ loop.run_forever()
     ASSERT_TRUE(res);
     ASSERT_EQ(thread->current_tasks.size(), 1);
     EXPECT_EQ(thread->current_tasks[0]->task_id, reinterpret_cast<uintptr_t>(valid_task));
+    std::vector<std::string> frame_names;
+    for (const auto& frame : thread->current_tasks[0]->stack) {
+        auto maybe_name = echion.string_table().lookup(frame.name);
+        frame_names.push_back(maybe_name ? maybe_name->get() : "<unknown>");
+    }
+    EXPECT_EQ(frame_names, (std::vector<std::string>{ "Event.wait", "wait_forever" }));
 }
 #endif

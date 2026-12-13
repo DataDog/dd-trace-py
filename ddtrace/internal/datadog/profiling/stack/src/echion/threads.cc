@@ -727,6 +727,8 @@ ThreadInfo::get_all_tasks(EchionSampler& echion, PyThreadState* tstate)
     // The task sources are shared by every event loop of the interpreter. Copy only the TaskObj of each candidate to
     // check its event loop, and snapshot the coroutine chain and name only for this thread's Tasks.
     std::unordered_map<PyObject*, TaskInfo::Ref> tasks_by_origin;
+    // The types of this loop's Tasks, usually only one.
+    std::vector<PyTypeObject*> task_types;
     auto result = for_each_task_address(echion, tstate, [&](TaskObj* task_addr) -> Result<void> {
         // Individual unreadable Tasks are expected in a lock-free snapshot and remain best effort.
         TaskObj task;
@@ -747,6 +749,9 @@ ThreadInfo::get_all_tasks(EchionSampler& echion, PyThreadState* tstate)
             tasks_by_origin.emplace((*maybe_task_info)->origin, std::ref(**maybe_task_info));
             tasks.push_back(std::move(*maybe_task_info));
             fut_waiters.push_back(task.task_fut_waiter);
+            if (std::find(task_types.begin(), task_types.end(), task.ob_base.ob_type) == task_types.end()) {
+                task_types.push_back(task.ob_base.ob_type);
+            }
         }
         return Result<void>::ok();
     });
@@ -757,6 +762,10 @@ ThreadInfo::get_all_tasks(EchionSampler& echion, PyThreadState* tstate)
     // A Task awaits another Task when its awaited object can be snapshotted as a Task. Most Tasks await plain Futures,
     // and Tasks of this loop are already snapshotted, so check every other awaited object once per sample. Waiters are
     // not followed further, so a cycle of Tasks awaiting each other cannot make this loop revisit a Task.
+    // An awaited Task can be missing from this lock-free snapshot, for example while it moves between task sources,
+    // so not being in tasks_by_origin does not make an awaited object a Future. Its type tells them apart cheaply: only
+    // an object with the type of one of this loop's Tasks gets a full snapshot, any other, such as a plain Future, is
+    // not a Task.
     std::unordered_map<PyObject*, bool> fut_waiter_is_task;
     for (size_t i = 0; i < tasks.size(); i++) {
         PyObject* fut_waiter = fut_waiters[i];
@@ -765,7 +774,10 @@ ThreadInfo::get_all_tasks(EchionSampler& echion, PyThreadState* tstate)
         }
         auto [it, inserted] = fut_waiter_is_task.try_emplace(fut_waiter, true);
         if (inserted && tasks_by_origin.find(fut_waiter) == tasks_by_origin.end()) {
-            it->second = static_cast<bool>(TaskInfo::create(echion, reinterpret_cast<TaskObj*>(fut_waiter)));
+            PyObject fut_waiter_head;
+            it->second = !copy_type(fut_waiter, fut_waiter_head) &&
+                         std::find(task_types.begin(), task_types.end(), fut_waiter_head.ob_type) != task_types.end() &&
+                         static_cast<bool>(TaskInfo::create(echion, reinterpret_cast<TaskObj*>(fut_waiter)));
         }
         if (it->second) {
             tasks[i]->waiter = fut_waiter;
