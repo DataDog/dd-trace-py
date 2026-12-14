@@ -1,7 +1,11 @@
 from contextlib import contextmanager
+from dataclasses import dataclass
+from types import ModuleType
+from typing import Any
 from typing import Optional
 from typing import Union
 
+from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib.internal import trace_utils
 from ddtrace.ext import SpanKind
@@ -11,6 +15,7 @@ from ddtrace.ext import net
 from ddtrace.ext import redis as redisx
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
+from ddtrace.internal.core.events.database import DatabaseResultEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_cache_operation
 from ddtrace.internal.span_bus import span_from_context
@@ -78,17 +83,17 @@ async def _run_redis_command_async(ctx: core.ExecutionContext, func, args, kwarg
         core.dispatch("redis.async_command.post", (ctx, rowcount))
 
 
-def _extract_conn_tags(conn_kwargs) -> dict[str, str]:
+def _extract_conn_tags(conn_kwargs, ext: ModuleType = redisx) -> dict[str, str]:
     try:
         conn_tags = {
             net.TARGET_HOST: conn_kwargs["host"],
             net.TARGET_PORT: conn_kwargs["port"],
             net.SERVER_ADDRESS: conn_kwargs["host"],
-            redisx.DB: conn_kwargs.get("db") or 0,
+            ext.DB: conn_kwargs.get("db") or 0,
         }
         client_name = conn_kwargs.get("client_name")
         if client_name:
-            conn_tags[redisx.CLIENT_NAME] = client_name
+            conn_tags[ext.CLIENT_NAME] = client_name
         return conn_tags
     except Exception:
         return {}
@@ -214,3 +219,152 @@ def _instrument_redis_cmd(config_integration, instance, args):
     ) as ctx:
         core.dispatch("redis.execute_pipeline", (ctx, config_integration, args, instance, query))
         yield ctx
+
+
+# TODO: move redis, aredis, yaaredis and rediscluster onto the event-based helpers below, then delete
+# _instrument_redis_cmd, _instrument_redis_execute_pipeline and _run_redis_command_async.
+@dataclass(frozen=True)
+class _RedisFamily:
+    """What differs between client libraries that share the event-based helpers below."""
+
+    ext: ModuleType  # ddtrace.ext.redis or ddtrace.ext.valkey: tag names and the db.system value
+    event_class: type[DatabaseOperationEvent]
+
+
+def _conn_tag_value(key: str, value: Any) -> Any:
+    # Match Span.set_tag: the subscriber writes tags as given, so coerce the port to int and bytes/bool to str.
+    if key == net.TARGET_PORT:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return value
+    if isinstance(value, (bool, bytes)):
+        return str(value)
+    return value
+
+
+def _family_tags(family: _RedisFamily, query: str, instance: Any) -> dict[str, Any]:
+    tags: dict[str, Any] = {
+        db.SYSTEM: family.ext.APP,
+        schematize_cache_operation(family.ext.RAWCMD, cache_provider=family.ext.APP): query,
+    }
+    # some clients have no connection_pool attribute (cluster clients, aiovalkey v1.3)
+    if hasattr(instance, "connection_pool"):
+        for key, value in _extract_conn_tags(instance.connection_pool.connection_kwargs, family.ext).items():
+            tags[key] = _conn_tag_value(key, value)
+    return tags
+
+
+def _command_event(family: _RedisFamily, config_integration, resource: str, tags: dict[str, Any]):
+    return family.event_class(
+        component=config_integration.integration_name,
+        integration_config=config_integration,
+        operation_name=schematize_cache_operation(family.ext.CMD, cache_provider=family.ext.APP),
+        service=trace_utils.ext_service(None, config_integration),
+        resource=resource,
+        tags=tags,
+    )
+
+
+@contextmanager
+def _instrument_command(family: _RedisFamily, config_integration, instance, args):
+    query = stringify_cache_args(args, cmd_max_len=config_integration.cmd_max_length)
+    tags = _family_tags(family, query, instance)
+    tags[family.ext.ARGS_LEN] = len(args)
+    resource = query.split(" ")[0] if config_integration.resource_only_command else query
+    with core.context_with_event(_command_event(family, config_integration, resource, tags)) as ctx:
+        yield ctx
+
+
+@contextmanager
+def _instrument_pipeline(family: _RedisFamily, config_integration, cmds: list[str], instance):
+    cmd_string = resource = "\n".join(cmds)
+    if config_integration.resource_only_command:
+        resource = "\n".join([cmd.split(" ")[0] for cmd in cmds])
+    tags = _family_tags(family, cmd_string, instance)
+    tags[family.ext.PIPELINE_LEN] = len(cmds)
+    with core.context_with_event(_command_event(family, config_integration, resource, tags)) as ctx:
+        yield ctx
+
+
+def _command_name(args) -> str:
+    return stringify_cache_args(args).split(" ")[0]
+
+
+def _record_row_count(ctx: core.ExecutionContext, command: str, result: Any, failed: bool) -> None:
+    if command not in ROW_RETURNING_COMMANDS:
+        return
+    row_count = 0 if failed else determine_row_count(redis_command=command, result=result)
+    ctx.event.result = DatabaseResultEvent(context=ctx, row_count=row_count)
+
+
+def _run_command(ctx: core.ExecutionContext, func, args, kwargs):
+    command = _command_name(args)
+    result = None
+    failed = False
+    try:
+        result = func(*args, **kwargs)
+        return result
+    except Exception:
+        failed = True
+        raise
+    finally:
+        _record_row_count(ctx, command, result, failed)
+
+
+async def _run_command_async(ctx: core.ExecutionContext, func, args, kwargs):
+    command = _command_name(args)
+    result = None
+    failed = False
+    try:
+        result = await func(*args, **kwargs)
+        return result
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        _record_row_count(ctx, command, result, failed)
+
+
+def _execute_command_wrapper(family: _RedisFamily, config_integration):
+    def _traced_execute_command(func, instance, args, kwargs):
+        with _instrument_command(family, config_integration, instance, args) as ctx:
+            return _run_command(ctx, func, args, kwargs)
+
+    return _traced_execute_command
+
+
+def _async_execute_command_wrapper(family: _RedisFamily, config_integration):
+    async def _traced_execute_command(func, instance, args, kwargs):
+        with _instrument_command(family, config_integration, instance, args) as ctx:
+            return await _run_command_async(ctx, func, args, kwargs)
+
+    return _traced_execute_command
+
+
+def _stack_commands(config_integration, stack) -> list[str]:
+    """Stringify a pipeline stack of (args, options) tuples."""
+    return [stringify_cache_args(c, cmd_max_len=config_integration.cmd_max_length) for c, _ in stack]
+
+
+def _cluster_stack_commands(config_integration, stack) -> list[str]:
+    """Stringify a cluster pipeline stack of command objects carrying .args."""
+    return [stringify_cache_args(c.args, cmd_max_len=config_integration.cmd_max_length) for c in stack]
+
+
+def _execute_pipeline_wrapper(family: _RedisFamily, config_integration, get_commands):
+    """get_commands(config_integration, instance) returns the stringified queued commands."""
+
+    def _traced_execute_pipeline(func, instance, args, kwargs):
+        with _instrument_pipeline(family, config_integration, get_commands(config_integration, instance), instance):
+            return func(*args, **kwargs)
+
+    return _traced_execute_pipeline
+
+
+def _async_execute_pipeline_wrapper(family: _RedisFamily, config_integration, get_commands):
+    async def _traced_execute_pipeline(func, instance, args, kwargs):
+        with _instrument_pipeline(family, config_integration, get_commands(config_integration, instance), instance):
+            return await func(*args, **kwargs)
+
+    return _traced_execute_pipeline

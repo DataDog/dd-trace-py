@@ -225,8 +225,7 @@ components:
     - ddtrace/contrib/internal/urllib3/*
   valkey:
     - ddtrace/contrib/internal/valkey/*
-    - ddtrace/contrib/internal/valkey_utils.py
-    - ddtrace/_trace/utils_valkey.py
+    - ddtrace/contrib/internal/redis_utils.py
     - ddtrace/ext/valkey.py
   vertica:
     - ddtrace/contrib/internal/vertica/*

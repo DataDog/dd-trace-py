@@ -970,11 +970,6 @@ def _on_redis_execute_pipeline(ctx: core.ExecutionContext, config_integration, a
         span._set_attribute(redisx.ARGS_LEN, len(args))
 
 
-def _on_valkey_command_post(ctx: core.ExecutionContext, rowcount):
-    if rowcount is not None:
-        span_from_context(ctx)._set_attribute(db.ROWCOUNT, rowcount)
-
-
 def _set_span_pointer(span: "Span", span_pointer_description: _SpanPointerDescription) -> None:
     span._add_span_pointer(
         pointer_kind=span_pointer_description.pointer_kind,
@@ -1814,8 +1809,6 @@ def listen():
     core.on("redis.async_command.post", _on_redis_command_post)
     core.on("redis.command.post", _on_redis_command_post)
     core.on("redis.execute_pipeline", _on_redis_execute_pipeline)
-    core.on("valkey.async_command.post", _on_valkey_command_post)
-    core.on("valkey.command.post", _on_valkey_command_post)
     core.on("context.started.azure_cosmos.request", _on_azure_cosmos_request_start)
     core.on("azure.eventhubs.message_modifier", _on_azure_message_modifier)
     core.on("azure.durable_functions.trigger_call_modifier", _on_azure_functions_trigger_span_modifier)
@@ -1897,7 +1890,6 @@ def listen():
         "botocore.patched_stepfunctions_api_call",
         "redis.command",
         "redis.execute_pipeline",
-        "valkey.command",
         "rq.queue.enqueue_job",
         "rq.traced_queue_fetch_job",
         "rq.worker.perform_job",

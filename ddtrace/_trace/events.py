@@ -100,7 +100,7 @@ class TracingEvent(Event):
 
 @dataclass
 class DatabaseOperationEvent(DatabaseOperationBaseEvent, TracingEvent):
-    """A traced SQL query, connection, or transaction operation."""
+    """A traced database operation: a SQL query, connection or transaction, or a cache command."""
 
     event_name = "database.operation"
     span_kind = SpanKind.CLIENT
