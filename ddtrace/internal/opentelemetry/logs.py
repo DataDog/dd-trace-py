@@ -206,9 +206,11 @@ def _exclude_log_correlation_attributes(handler: logging.Handler) -> None:
     def _get_attributes(record: logging.LogRecord) -> dict[str, Any]:
         # The SDK builds a new dict for every record, so it can be changed in place.
         attributes: dict[str, Any] = get_attributes(record)
-        # Only drop the fields when log injection set them. With injection off, any dd.* field on the record
-        # was supplied by the application (for example through ``extra``) and is exported as is.
-        if config._logs_injection:
+        # Only drop the fields when log injection set them: injection is on and ddtrace patched logging (the
+        # logging integration sets logging._datadog_patch). Otherwise, for example with DD_LOGS_INJECTION=false or
+        # DD_PATCH_MODULES=logging:false, any dd.* field was supplied by the application (for example through
+        # ``extra``) and is exported as is.
+        if config._logs_injection and getattr(logging, "_datadog_patch", False):
             for key in LOG_CORRELATION_ATTRIBUTES:
                 attributes.pop(key, None)
         return attributes

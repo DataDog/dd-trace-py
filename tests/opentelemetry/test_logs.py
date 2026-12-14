@@ -541,11 +541,55 @@ def test_ddtrace_log_injection_disabled_otlp_enabled():
     assert exported == {"dd.trace_id": "1234", "dd.span_id": "5678"}, exported
 
 
-def test_exclude_log_correlation_attributes():
-    """With log injection on, the OTLP handler's attributes lose the injected fields; with it off, dd.* fields are
-    kept; a handler without the SDK hook is left as is.
+@pytest.mark.skipif(
+    EXPORTER_VERSION < MINIMUM_SUPPORTED_VERSION,
+    reason=f"OpenTelemetry exporter version {MINIMUM_SUPPORTED_VERSION} is required to export logs",
+)
+@pytest.mark.subprocess(
+    ddtrace_run=True,
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+        "DD_PATCH_MODULES": "logging:false",
+    },
+)
+def test_app_supplied_correlation_kept_when_logging_unpatched():
+    """With the logging integration disabled, ddtrace injects nothing, so dd.* fields the application sets itself are
+    exported as is.
     """
     import logging
+
+    from opentelemetry._logs import get_logger_provider
+
+    from tests.opentelemetry.test_logs import create_mock_grpc_server
+    from tests.opentelemetry.test_logs import find_log_record_by_message
+
+    assert not getattr(logging, "_datadog_patch", False)
+    mock_service, server = create_mock_grpc_server()
+    try:
+        server.start()
+        logging.getLogger().error("test_unpatched_correlation", extra={"dd.trace_id": "1234", "dd.span_id": "5678"})
+        get_logger_provider().force_flush()
+    finally:
+        server.stop(2)
+
+    for request in mock_service.received_requests:
+        log_record, _ = find_log_record_by_message(request, "test_unpatched_correlation")
+        if log_record:
+            break
+    else:
+        assert False, "No OTLP log record with message 'test_unpatched_correlation' was exported"
+    exported = {attr.key: attr.value.string_value for attr in log_record.attributes if attr.key.startswith("dd.")}
+    assert exported == {"dd.trace_id": "1234", "dd.span_id": "5678"}, exported
+
+
+def test_exclude_log_correlation_attributes():
+    """With log injection on and logging patched, the OTLP handler's attributes lose the injected fields; with
+    injection off or logging unpatched, dd.* fields are kept; a handler without the SDK hook is left as is.
+    """
+    import logging
+    from unittest import mock
 
     from ddtrace.internal.opentelemetry.logs import _exclude_log_correlation_attributes
     from tests.utils import override_global_config
@@ -559,15 +603,30 @@ def test_exclude_log_correlation_attributes():
     _exclude_log_correlation_attributes(handler)
     record = logging.LogRecord("test", logging.INFO, __file__, 1, "message", None, None)
     record.__dict__.update({"dd.trace_id": "1", "dd.span_id": "2", "dd.service": "s", "dd.env": "e", "dd.version": "v"})
-    with override_global_config(dict(_logs_injection=True)):
+    with (
+        override_global_config(dict(_logs_injection=True)),
+        mock.patch.object(logging, "_datadog_patch", True, create=True),
+    ):
         attributes = handler._get_attributes(record)
     assert not [key for key in attributes if key.startswith("dd.")], attributes
     assert attributes["msg"] == "message"
     assert getattr(record, "dd.trace_id") == "1", "The shared LogRecord must keep the injected fields"
 
-    with override_global_config(dict(_logs_injection=False)):
+    with (
+        override_global_config(dict(_logs_injection=False)),
+        mock.patch.object(logging, "_datadog_patch", True, create=True),
+    ):
         attributes = handler._get_attributes(record)
     assert attributes["dd.trace_id"] == "1", "Fields the application set itself must be exported when injection is off"
+
+    with (
+        override_global_config(dict(_logs_injection=True)),
+        mock.patch.object(logging, "_datadog_patch", False, create=True),
+    ):
+        attributes = handler._get_attributes(record)
+    assert attributes["dd.trace_id"] == "1", (
+        "Fields the application set itself must be exported when logging is unpatched"
+    )
 
     plain_handler = logging.Handler()
     _exclude_log_correlation_attributes(plain_handler)
