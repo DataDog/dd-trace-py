@@ -200,7 +200,9 @@ def test_memory_collector_realloc_growth_is_charged_once(tmp_path: Path) -> None
         result = _grow_by_realloc(3_000_000)
         profile = mc.snapshot_and_parse_pprof(output_filename)
 
-    charged = _charged_alloc_space(profile, "_grow_by_realloc")
+    # Match this test's own frame: samples from earlier tests stay in the profile, and the realloc speed benchmark
+    # grows buffers in _grow_by_realloc too.
+    charged = _charged_alloc_space(profile, "test_memory_collector_realloc_growth_is_charged_once")
 
     # The output buffer grows to about sys.getsizeof(result) bytes in ~1.6M reallocs. Charged with its full size at
     # each one, the reported allocations come to terabytes; charged with the growth, they stay near the buffer size.
@@ -232,7 +234,7 @@ def test_memory_collector_realloc_growth_of_two_buffers_in_turn(tmp_path: Path) 
         size = _grow_two_in_turn(300_000)
         profile = mc.snapshot_and_parse_pprof(output_filename)
 
-    charged = _charged_alloc_space(profile, "_grow_two_in_turn.<locals>.grow" if PY_311_OR_ABOVE else "grow")
+    charged = _charged_alloc_space(profile, "test_memory_collector_realloc_growth_of_two_buffers_in_turn")
 
     # Charged with its full size at each of its 300K reallocs, each string comes to tens of GB of allocations.
     assert 0 < charged < 50 * size, charged
@@ -267,31 +269,37 @@ def test_memory_collector_realloc_live_heap_is_the_whole_block(tmp_path: Path) -
         kept = _grow_one(4_000_000)
         size = sys.getsizeof("\u00e9" * 4_000_000)
         profile = mc.snapshot_and_parse_pprof(output_filename)
-        live = _live_heap_space(profile, "_grow_one.<locals>.grow" if PY_311_OR_ABOVE else "grow")
+        live = _live_heap_space(profile, "test_memory_collector_realloc_live_heap_is_the_whole_block")
         del kept
 
     assert size / 2 < live < size * 2, (live, size)
 
 
-def _shrink_after_alloc(nbytes: int) -> bytearray:
+def _shrink_after_alloc(nbytes: int, keep: int) -> bytearray:
     b = bytearray(nbytes)
-    del b[16:]
+    del b[keep:]
     return b
 
 
-def test_memory_collector_realloc_shrink_drops_stale_live_sample(tmp_path: Path) -> None:
-    """A sampled block that a realloc shrinks is not reported live at its old size."""
-    output_filename = _setup_profiling_prelude(tmp_path, "test_memory_collector_realloc_shrink_drops_stale_live_sample")
+@pytest.mark.parametrize("keep", [16, 3 * 1024 * 1024])
+def test_memory_collector_realloc_shrink_reweighs_live_sample(tmp_path: Path, keep: int) -> None:
+    """A sampled block that a realloc shrinks is reported live at its new size, not its old one, and not dropped."""
+    output_filename = _setup_profiling_prelude(
+        tmp_path, "test_memory_collector_realloc_shrink_reweighs_live_sample_%d" % keep
+    )
 
     mc = memalloc.MemoryCollector(heap_sample_size=1024)
     with mc:
-        kept = _shrink_after_alloc(8 * 1024 * 1024)
+        kept = _shrink_after_alloc(8 * 1024 * 1024, keep)
         profile = mc.snapshot_and_parse_pprof(output_filename)
-        live = _live_heap_space(profile, "_shrink_after_alloc")
+        live = _live_heap_space(profile, "test_memory_collector_realloc_shrink_reweighs_live_sample")
         del kept
 
-    # The 8 MiB buffer is sampled when allocated; after the shrink nothing near that size is still live.
-    assert live < 1024 * 1024, live
+    # The 8 MiB buffer is sampled when allocated, so the shrunk block is still sampled, at about its new size.
+    if keep < 1024 * 1024:
+        assert live < 1024 * 1024, live
+    else:
+        assert keep / 2 < live < keep * 2, live
 
 
 def test_memory_collector_ignore_profiler(tmp_path: Path) -> None:
