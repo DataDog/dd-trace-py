@@ -44,7 +44,7 @@ AUTO = (("source", AI_GUARD.SOURCE_AUTO), ("integration", AI_GUARD.INTEGRATION_O
 SDK = (("source", AI_GUARD.SOURCE_SDK), ("integration", AI_GUARD.INTEGRATION_NONE))
 META = {"service": config.service, "env": config.env}
 # A valid top-level verdict, for the responses whose results are malformed.
-ALLOWED = {"action": "ALLOW", "is_blocking_enabled": True}
+_ALLOWED = {"action": "ALLOW", "is_blocking_enabled": True}
 
 
 def _response(status=200, body=None, json_error=None):
@@ -321,23 +321,25 @@ def test_transport_failures_are_classified_as_in_evaluate(
             None,
             id="no results",
         ),
-        pytest.param(_results(**ALLOWED), AI_GUARD.ERROR_BAD_RESPONSE, None, id="empty results"),
+        pytest.param(_results(**_ALLOWED), AI_GUARD.ERROR_BAD_RESPONSE, None, id="empty results"),
         pytest.param(
-            _response(200, {"data": {"attributes": {**ALLOWED, "results": {"action": "ALLOW"}}}}),
+            _response(200, {"data": {"attributes": {**_ALLOWED, "results": {"action": "ALLOW"}}}}),
             AI_GUARD.ERROR_BAD_RESPONSE,
             None,
             id="results not a list",
         ),
-        pytest.param(_results("not a result", **ALLOWED), AI_GUARD.ERROR_BAD_RESPONSE, None, id="result not an object"),
-        pytest.param(_results({}, **ALLOWED), AI_GUARD.ERROR_BAD_RESPONSE, None, id="result without an action"),
         pytest.param(
-            _results({"action": "UNKNOWN", "reason": "x"}, **ALLOWED),
+            _results("not a result", **_ALLOWED), AI_GUARD.ERROR_BAD_RESPONSE, None, id="result not an object"
+        ),
+        pytest.param(_results({}, **_ALLOWED), AI_GUARD.ERROR_BAD_RESPONSE, None, id="result without an action"),
+        pytest.param(
+            _results({"action": "UNKNOWN", "reason": "x"}, **_ALLOWED),
             AI_GUARD.ERROR_BAD_RESPONSE,
             None,
             id="unknown result action",
         ),
         pytest.param(
-            _results({"action": "ALLOW"}, {"action": "ALLOW"}, **ALLOWED),
+            _results({"action": "ALLOW"}, {"action": "ALLOW"}, **_ALLOWED),
             AI_GUARD.ERROR_BAD_RESPONSE,
             None,
             id="two results for one target",
