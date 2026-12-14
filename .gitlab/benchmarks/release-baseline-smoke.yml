@@ -3,17 +3,23 @@ include:
   - local: ".gitlab/benchmarks/baseline-wheel.yml"
   - local: ".gitlab/retry-policies.yml"
 
+variables:
+  PIP_DEFAULT_TIMEOUT: "120"
+  PIP_RETRIES: "10"
+
 workflow:
   auto_cancel:
     on_new_commit: interruptible
 
 baseline:detect:
+  extends: .retry_on_infrastructure_failure
   interruptible: true
   variables:
     # Select the release baseline that a performance run on main would use.
     UPSTREAM_BRANCH: main
 
 baseline:build:
+  extends: .retry_on_infrastructure_failure
   interruptible: true
   cache: []
   before_script:
@@ -31,7 +37,5 @@ baseline:build:
   timeout: 10m
   variables:
     PYENV_VERSION: "3.12.10"
-    PIP_DEFAULT_TIMEOUT: "120"
-    PIP_RETRIES: "10"
   script:
     - .gitlab/benchmarks/steps/smoke-release-baseline.sh
