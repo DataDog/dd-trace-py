@@ -155,3 +155,21 @@ def test_database_hooks_are_registered(integration):
     plugins = integration_hooks.get_entry_points(integration_hooks.GROUP)
     matches = [p for p, dist in plugins if p.name == integration and integration_hooks.is_trusted(p, dist)]
     assert any(p.value == f"ddtrace.propagation._database_monitoring:{integration}_hooks" for p in matches)
+
+
+def test_discovery_failure_does_not_abort_patch():
+    hooks = MagicMock()
+    ep = _make_entry_point("pymysql", "ddtrace", "ddtrace.propagation._database_monitoring", hooks)
+
+    def entry_points(group):
+        # Broken metadata in an unrelated distribution fails partway through discovery.
+        yield ep, ep.dist
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    with patch("ddtrace.internal.integration_hooks.get_entry_points", side_effect=entry_points):
+        integration_hooks.on_patch("pymysql")
+        integration_hooks.on_unpatch("pymysql")
+
+    # A partial registry is discarded rather than activating some hooks and not others.
+    assert integration_hooks._entry_points == {}
+    hooks.listen.assert_not_called()

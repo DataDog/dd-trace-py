@@ -1011,3 +1011,39 @@ def test_explicit_none_config_propagator_disables_adapter(dbm_hooks, tracer, tes
     dbm_hooks.pymysql_hooks.listen()
     cursor.execute("SELECT 1")
     raw.execute.assert_called_once_with("SELECT 1")
+
+
+def test_listener_teardown_is_serialized_with_concurrent_patch(dbm_hooks, tracer, test_spans):
+    import threading
+
+    dbm_hooks.pymysql_hooks.listen()
+    teardown_started = threading.Event()
+    patcher = threading.Thread(target=dbm_hooks.mysql_hooks.listen)
+    unregister = dbm_hooks._unregister_listeners
+
+    def unregister_while_another_driver_patches():
+        teardown_started.set()
+        patcher.start()
+        # The concurrent patch must wait for this teardown rather than register listeners it then removes.
+        patcher.join(0.2)
+        assert patcher.is_alive()
+        unregister()
+
+    with mock.patch.object(dbm_hooks, "_unregister_listeners", unregister_while_another_driver_patches):
+        dbm_hooks.pymysql_hooks.unlisten()
+    patcher.join(5)
+    assert teardown_started.is_set() and not patcher.is_alive()
+
+    cursor, raw = configured_cursor("mysql")
+    cursor.execute("SELECT 1")
+    assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
+
+
+def test_unsupported_query_type_warns_without_traceback(dbm_hooks, tracer, test_spans):
+    cursor, raw = configured_cursor("pymysql")
+    dbm_hooks.pymysql_hooks.listen()
+    query = object()
+    with mock.patch.object(dbm_hooks.log, "warning") as warning:
+        cursor.execute(query)
+    raw.execute.assert_called_once_with(query)
+    warning.assert_called_once_with("Unable to apply Database Monitoring query comment")

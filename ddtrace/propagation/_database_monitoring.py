@@ -9,6 +9,7 @@ from typing import Union
 import ddtrace
 from ddtrace import config as dd_config
 from ddtrace.internal import core
+from ddtrace.internal import forksafe
 from ddtrace.internal import process_tags
 from ddtrace.internal.constants import PROPAGATED_HASH
 from ddtrace.internal.core.events.database import DatabaseIntegrationConfigEvent
@@ -113,7 +114,7 @@ class _DBM_Propagator:
                 query = adapter.inject(dbm_comment, get_argument_value(args, kwargs, adapter.position, adapter.keyword))
                 return set_argument_value(args, kwargs, adapter.position, adapter.keyword, query)
             except (TypeError, ValueError):
-                log.warning("Unable to apply Database Monitoring query comment", exc_info=True)
+                log.warning("Unable to apply Database Monitoring query comment")
                 return args, kwargs
 
         original_sql_statement = get_argument_value(args, kwargs, self.sql_pos, self.sql_kw)
@@ -203,6 +204,9 @@ def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
 
 _active_integrations: set[str] = set()
 _legacy_listening = False
+# Serializes ownership updates with listener registration, so unpatching one driver cannot remove the listeners a
+# concurrently patched driver just registered.
+_listeners_lock = forksafe.RLock()
 # Propagators built from integration adapters. Owned here rather than stored on the integration config, so the
 # configure event carries only data. Adapters are frozen, and equal adapters share one stateless propagator.
 _propagators: dict[DatabaseQueryAdapter, _DBM_Propagator] = {}
@@ -259,18 +263,20 @@ def _unregister_listeners() -> None:
 
 def listen() -> None:
     global _legacy_listening
-    _legacy_listening = dbm_config.propagation_mode in _DBM_INJECTION_MODES
-    _register_listeners()
+    with _listeners_lock:
+        _legacy_listening = dbm_config.propagation_mode in _DBM_INJECTION_MODES
+        _register_listeners()
 
 
 def unlisten() -> None:
     global _legacy_listening
-    _legacy_listening = False
-    # Preserve explicit legacy teardown, even when the caller restored the propagation mode first.
-    _unregister_listeners()
-    if _active_integrations:
-        # Patched integrations still own the listeners; re-register them under the current propagation mode.
-        _register_listeners()
+    with _listeners_lock:
+        _legacy_listening = False
+        # Preserve explicit legacy teardown, even when the caller restored the propagation mode first.
+        _unregister_listeners()
+        if _active_integrations:
+            # Patched integrations still own the listeners; re-register them under the current propagation mode.
+            _register_listeners()
 
 
 class _IntegrationHooks:
@@ -278,13 +284,15 @@ class _IntegrationHooks:
         self.integration = integration
 
     def listen(self) -> None:
-        _active_integrations.add(self.integration)
-        _register_listeners()
+        with _listeners_lock:
+            _active_integrations.add(self.integration)
+            _register_listeners()
 
     def unlisten(self) -> None:
-        _active_integrations.discard(self.integration)
-        if not _active_integrations and not _legacy_listening:
-            _unregister_listeners()
+        with _listeners_lock:
+            _active_integrations.discard(self.integration)
+            if not _active_integrations and not _legacy_listening:
+                _unregister_listeners()
 
 
 aiomysql_hooks = _IntegrationHooks("aiomysql")

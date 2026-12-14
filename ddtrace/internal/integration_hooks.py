@@ -37,9 +37,14 @@ def _hooks_for(integration: str) -> list[IntegrationHooks]:
         # Publish the registry only once it is complete: a concurrent patch reading a partial one
         # would cache an empty hook list for its integration.
         entry_points: dict[str, list[t.Any]] = defaultdict(list)
-        for plugin, dist in get_entry_points(GROUP):
-            if is_trusted(plugin, dist):
-                entry_points[plugin.name].append(plugin)
+        try:
+            for plugin, dist in get_entry_points(GROUP):
+                if is_trusted(plugin, dist):
+                    entry_points[plugin.name].append(plugin)
+        except Exception:
+            # Unrelated broken metadata (e.g. an undecodable entry_points.txt) must not abort the caller's patch().
+            log.error("Failed to discover integration hooks", exc_info=True)
+            entry_points.clear()
         _entry_points = entry_points
 
     # Hook modules are only imported once their integration is patched, so applications
