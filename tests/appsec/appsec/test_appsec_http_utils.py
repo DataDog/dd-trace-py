@@ -132,18 +132,23 @@ def test_extract_cookies_from_headers(input_headers, expected):
 
 
 @pytest.mark.parametrize(
-    "body, expected",
+    "body, is_base64, expected",
     [
-        (None, None),
-        ("", 0),
-        ("OK", 2),
-        ("héllo", 6),
-        ("🚀", 4),
-        ("\ud800", None),
-        ({"ok": True}, None),
-        ([1, 2, 3], None),
-        (object(), None),
+        (None, False, None),
+        ("", False, 0),
+        ("OK", False, 2),
+        ("héllo", False, 6),
+        ("🚀", False, 4),
+        ("\ud800", False, None),
+        ("aGk=", True, 2),
+        ("aGVsbG8=", True, 5),
+        ("", True, 0),
+        ("invalid_base64_string", True, None),
+        ("not!a", True, None),
+        ({"ok": True}, False, None),
+        ([1, 2, 3], False, None),
+        (object(), False, None),
     ],
 )
-def test_compute_content_length(body, expected):
-    assert _http_utils.compute_content_length(body) == expected
+def test_compute_content_length(body, is_base64, expected):
+    assert _http_utils.compute_content_length(body, is_base64) == expected

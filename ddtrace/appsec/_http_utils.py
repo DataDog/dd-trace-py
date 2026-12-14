@@ -59,10 +59,15 @@ def parse_http_body(
         return None
 
 
-def compute_content_length(body: Any) -> Optional[int]:
-    """Return the UTF-8 byte length for a string body, or None if not a valid UTF-8 string."""
+def compute_content_length(body: Any, is_body_base64: bool = False) -> Optional[int]:
+    """Return the HTTP payload byte length for a string body, or None if not measurable."""
     if not isinstance(body, str):
         return None
+    if is_body_base64:
+        try:
+            return len(base64.b64decode(body, validate=True))
+        except (ValueError, TypeError):
+            return None
     if body.isascii():
         return len(body)
     try:

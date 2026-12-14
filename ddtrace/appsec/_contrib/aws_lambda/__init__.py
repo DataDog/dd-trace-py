@@ -89,13 +89,15 @@ def _on_lambda_start_response(
 
 def _on_lambda_parse_body(
     response_body: Optional[Union[str, dict[str, Any]]],
+    is_body_base64: bool = False,
+    is_proxy_response: bool = True,
 ) -> None:
-    if asm_config._asm_enabled and not is_blocked():
+    if asm_config._asm_enabled and is_proxy_response and not is_blocked():
         # Runs after aws_lambda.start_response (after WAF evaluation) and mutates the
         # normalized copy stored at RESPONSE_HEADERS_NO_COOKIES so finalize_asm_env sets the tag.
         res_headers = get_waf_address(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)
         if isinstance(res_headers, dict) and "content-length" not in res_headers:
-            content_length = compute_content_length(response_body)
+            content_length = compute_content_length(response_body, is_body_base64)
             if content_length is not None:
                 res_headers["content-length"] = str(content_length)
 

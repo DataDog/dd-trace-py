@@ -36,19 +36,22 @@ def test_lambda_response_synthesizes_content_length_without_mutating_caller_head
 
 
 @pytest.mark.parametrize(
-    "body, expected_tag",
+    "args, expected_tag",
     [
-        ("héllo", "6"),
-        ("", "0"),
-        (None, None),
-        ("\ud800", None),
-        ({"message": "hello"}, None),
+        (("héllo",), "6"),
+        (("",), "0"),
+        ((None,), None),
+        (("\ud800",), None),
+        (({"message": "hello"},), None),
+        (("aGk=", True, True), "2"),
+        (("invalid_base64_string", True, True), None),
+        (("Hello, world!", False, False), None),
     ],
 )
-def test_lambda_response_body_variants(tracer, body, expected_tag):
+def test_lambda_response_body_variants(tracer, args, expected_tag):
     with asm_context(tracer=tracer, span_type=SpanTypes.SERVERLESS, config=CONFIG_ASM) as span:
         core.dispatch("aws_lambda.start_response", (span, "200", {"Content-Type": "text/plain"}))
-        core.dispatch("aws_lambda.parse_body", (body,))
+        core.dispatch("aws_lambda.parse_body", args)
 
     assert span.get_tag("http.response.headers.content-length") == expected_tag
 
@@ -59,7 +62,7 @@ def test_lambda_response_preserves_explicit_content_length(tracer):
             "aws_lambda.start_response",
             (span, "200", {"Content-Type": "text/plain", "Content-Length": "42"}),
         )
-        core.dispatch("aws_lambda.parse_body", ("OK",))
+        core.dispatch("aws_lambda.parse_body", ("OK", False, True))
 
     assert span.get_tag("http.response.headers.content-length") == "42"
 
@@ -68,7 +71,7 @@ def test_lambda_response_blocked_skips_content_length_synthesis(tracer):
     with asm_context(tracer=tracer, span_type=SpanTypes.SERVERLESS, config=CONFIG_ASM) as span:
         core.dispatch("aws_lambda.start_response", (span, "200", {"Content-Type": "text/plain"}))
         set_blocked(Block_config(status_code=403, type="auto"))
-        core.dispatch("aws_lambda.parse_body", ("OK",))
+        core.dispatch("aws_lambda.parse_body", ("OK", False, True))
 
     assert span.get_tag("http.response.headers.content-length") is None
 
@@ -76,7 +79,7 @@ def test_lambda_response_blocked_skips_content_length_synthesis(tracer):
 def test_lambda_response_asm_disabled(tracer):
     with asm_context(tracer=tracer, span_type=SpanTypes.SERVERLESS, config=CONFIG_ASM_DISABLED) as span:
         core.dispatch("aws_lambda.start_response", (span, "200", {"Content-Type": "text/plain"}))
-        core.dispatch("aws_lambda.parse_body", ("OK",))
+        core.dispatch("aws_lambda.parse_body", ("OK", False, True))
 
     assert span.get_tag("http.response.headers.content-length") is None
 
@@ -84,13 +87,13 @@ def test_lambda_response_asm_disabled(tracer):
 def test_lambda_response_non_http_span_type(tracer):
     with asm_context(tracer=tracer, span_type=SpanTypes.SQL, config=CONFIG_ASM) as span:
         core.dispatch("aws_lambda.start_response", (span, "200", {"Content-Type": "text/plain"}))
-        core.dispatch("aws_lambda.parse_body", ("OK",))
+        core.dispatch("aws_lambda.parse_body", ("OK", False, True))
 
     assert span.get_tag("http.response.headers.content-length") is None
 
 
 def test_lambda_parse_body_without_start_response(tracer):
     with asm_context(tracer=tracer, span_type=SpanTypes.SERVERLESS, config=CONFIG_ASM) as span:
-        core.dispatch("aws_lambda.parse_body", ("OK",))
+        core.dispatch("aws_lambda.parse_body", ("OK", False, True))
 
     assert span.get_tag("http.response.headers.content-length") is None
