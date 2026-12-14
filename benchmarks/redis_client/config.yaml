@@ -1,0 +1,191 @@
+redis-uninstrumented-get:
+  client: redis
+  command: get
+  size: 1
+  is_async: false
+  instrumented: false
+  resource_only_command: true
+
+redis-uninstrumented-pipeline-10:
+  client: redis
+  command: pipeline
+  size: 10
+  is_async: false
+  instrumented: false
+  resource_only_command: true
+
+redis-uninstrumented-async-get:
+  client: redis
+  command: get
+  size: 1
+  is_async: true
+  instrumented: false
+  resource_only_command: true
+
+redis-get:
+  client: redis
+  command: get
+  size: 1
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+redis-set:
+  client: redis
+  command: set
+  size: 1
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+redis-mget-50:
+  client: redis
+  command: mget
+  size: 50
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+redis-long-args:
+  client: redis
+  command: long-args
+  size: 1024
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+redis-pipeline-10:
+  client: redis
+  command: pipeline
+  size: 10
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+redis-pipeline-100:
+  client: redis
+  command: pipeline
+  size: 100
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+redis-resource-full:
+  client: redis
+  command: mget
+  size: 50
+  is_async: false
+  instrumented: true
+  resource_only_command: false
+
+redis-async-get:
+  client: redis
+  command: get
+  size: 1
+  is_async: true
+  instrumented: true
+  resource_only_command: true
+
+redis-async-pipeline-10:
+  client: redis
+  command: pipeline
+  size: 10
+  is_async: true
+  instrumented: true
+  resource_only_command: true
+
+valkey-uninstrumented-get:
+  client: valkey
+  command: get
+  size: 1
+  is_async: false
+  instrumented: false
+  resource_only_command: true
+
+valkey-uninstrumented-pipeline-10:
+  client: valkey
+  command: pipeline
+  size: 10
+  is_async: false
+  instrumented: false
+  resource_only_command: true
+
+valkey-uninstrumented-async-get:
+  client: valkey
+  command: get
+  size: 1
+  is_async: true
+  instrumented: false
+  resource_only_command: true
+
+valkey-get:
+  client: valkey
+  command: get
+  size: 1
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+valkey-set:
+  client: valkey
+  command: set
+  size: 1
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+valkey-mget-50:
+  client: valkey
+  command: mget
+  size: 50
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+valkey-long-args:
+  client: valkey
+  command: long-args
+  size: 1024
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+valkey-pipeline-10:
+  client: valkey
+  command: pipeline
+  size: 10
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+valkey-pipeline-100:
+  client: valkey
+  command: pipeline
+  size: 100
+  is_async: false
+  instrumented: true
+  resource_only_command: true
+
+valkey-resource-full:
+  client: valkey
+  command: mget
+  size: 50
+  is_async: false
+  instrumented: true
+  resource_only_command: false
+
+valkey-async-get:
+  client: valkey
+  command: get
+  size: 1
+  is_async: true
+  instrumented: true
+  resource_only_command: true
+
+valkey-async-pipeline-10:
+  client: valkey
+  command: pipeline
+  size: 10
+  is_async: true
+  instrumented: true
+  resource_only_command: true
