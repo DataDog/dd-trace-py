@@ -3405,14 +3405,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/psycopg/async_cursor.py": [
-      {
-        "rule": "parameter-already-assigned",
-        "startColumn": 42,
-        "endColumn": 47,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/psycopg/patch.py": [
       {
         "rule": "no-matching-overload",
@@ -3424,12 +3416,6 @@
         "rule": "no-matching-overload",
         "startColumn": 29,
         "endColumn": 79,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 27,
         "lineCount": 1
       }
     ],
@@ -4026,12 +4012,6 @@
         "rule": "missing-attribute",
         "startColumn": 8,
         "endColumn": 36,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-type-form",
-        "startColumn": 24,
-        "endColumn": 38,
         "lineCount": 1
       },
       {
@@ -5747,51 +5727,11 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/internal/opentelemetry/trace.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 9,
-        "endColumn": 24,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/internal/packages.py": [
       {
         "rule": "missing-union-attribute",
         "startColumn": 8,
         "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
-    "ddtrace/internal/process_tags/__init__.py": [
-      {
-        "rule": "unresolved-global",
-        "startColumn": 11,
-        "endColumn": 23,
-        "lineCount": 1
-      },
-      {
-        "rule": "unresolved-global",
-        "startColumn": 11,
-        "endColumn": 28,
-        "lineCount": 1
-      },
-      {
-        "rule": "unused-type-ignore-comment",
-        "startColumn": 63,
-        "endColumn": 77,
-        "lineCount": 1
-      },
-      {
-        "rule": "unused-type-ignore-comment",
-        "startColumn": 33,
-        "endColumn": 47,
-        "lineCount": 1
-      },
-      {
-        "rule": "unused-type-ignore-comment",
-        "startColumn": 34,
-        "endColumn": 48,
         "lineCount": 1
       }
     ],
@@ -7489,39 +7429,9 @@
         "lineCount": 1
       },
       {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 44,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 55,
-        "endColumn": 67,
-        "lineCount": 1
-      },
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 30,
-        "endColumn": 42,
-        "lineCount": 1
-      },
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 27,
-        "endColumn": 39,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-assignment",
         "startColumn": 29,
         "endColumn": 58,
-        "lineCount": 1
-      },
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 54,
-        "endColumn": 66,
         "lineCount": 1
       }
     ],
