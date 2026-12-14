@@ -9,12 +9,14 @@ import pytest
 from ddtrace.appsec import _asm_request_context
 from ddtrace.appsec._constants import APPSEC
 from ddtrace.appsec._constants import DEFAULT
+from ddtrace.appsec._constants import EXPLOIT_PREVENTION
 from ddtrace.appsec._constants import FINGERPRINTING
 from ddtrace.appsec._constants import WAF_DATA_NAMES
 from ddtrace.appsec._ddwaf import DDWaf
 from ddtrace.appsec._ddwaf.waf import py_ddwaf_builder_get_config_paths
 from ddtrace.appsec._metrics import log_waf_error
 from ddtrace.appsec._processor import AppSecSpanProcessor
+from ddtrace.appsec._processor import _serialize_address_values
 from ddtrace.appsec._processor import _transform_headers
 from ddtrace.appsec._utils import get_triggers
 from ddtrace.constants import USER_KEEP
@@ -53,6 +55,100 @@ def test_transform_headers():
     assert transformed["hello"] == "world"
     assert transformed["bar"] == "baz"
     assert set(transformed["foo"]) == {"bar1", "bar2", "bar3"}
+
+
+def test_transform_headers_merges_lists_without_nesting_or_mutating():
+    first = ["a", "b"]
+    second = ["c", "d"]
+
+    assert _transform_headers({"X-Foo": "a", "x-foo": ["b", "c"]}) == {"x-foo": ["a", "b", "c"]}
+    assert _transform_headers({"X-Foo": first, "x-foo": "c"}) == {"x-foo": ["a", "b", "c"]}
+    assert _transform_headers({"X-Foo": first, "x-foo": second}) == {"x-foo": ["a", "b", "c", "d"]}
+    assert first == ["a", "b"]
+    assert second == ["c", "d"]
+
+
+def test_transform_headers_handles_bytes_and_non_string_keys():
+    raw = {b"Location": b"/a", "location": "/b", b"Cookie": b"s=1", b"Set-Cookie": b"t=2", 123: "ignored"}
+
+    assert _transform_headers(raw, strip_cookies=True) == {"location": [b"/a", "/b"]}
+    assert _transform_headers(raw, strip_cookies=False) == {
+        "location": [b"/a", "/b"],
+        "cookie": b"s=1",
+        "set-cookie": b"t=2",
+    }
+
+
+def test_transform_headers_handles_none_non_mappings_and_items_objects():
+    class _ItemsOnly:
+        def items(self):
+            return [("Location", "/next"), ("X-Dup", "1"), ("x-dup", "2")]
+
+    for invalid in (None, {}, [], (), 123, "not-headers", object()):
+        assert _transform_headers(invalid) == {}
+
+    assert _transform_headers([("X-Ok", "1"), ("only-one",), "bad"]) == {"x-ok": "1"}
+    assert _transform_headers(_ItemsOnly()) == {"location": "/next", "x-dup": ["1", "2"]}
+
+
+@pytest.mark.parametrize(
+    ("waf_name", "expect_cookies"),
+    [
+        (WAF_DATA_NAMES.REQUEST_HEADERS_NO_COOKIES, False),
+        (WAF_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES, False),
+        (WAF_DATA_NAMES.DOWN_REQ_HEADERS, True),
+        (WAF_DATA_NAMES.DOWN_RES_HEADERS, True),
+    ],
+)
+def test_serialize_address_values_cookie_stripping_depends_on_address(waf_name, expect_cookies):
+    raw = {"Content-Type": "application/json", "Cookie": "a=1", "Set-Cookie": "b=2"}
+    serialized = _serialize_address_values(waf_name, raw)
+
+    assert serialized["content-type"] == "application/json"
+    if expect_cookies:
+        assert serialized["cookie"] == "a=1"
+        assert serialized["set-cookie"] == "b=2"
+    else:
+        assert "cookie" not in serialized
+        assert "set-cookie" not in serialized
+
+
+def test_waf_action_normalizes_downstream_headers_and_none(tracer):
+    seen_data = []
+    real_run = DDWaf.run
+
+    def spy_run(self, target, data, timeout_ms=DEFAULT.WAF_TIMEOUT):
+        seen_data.append(data)
+        return real_run(self, target, data, timeout_ms=timeout_ms)
+
+    with (
+        mock.patch.object(DDWaf, "run", spy_run),
+        asm_context(tracer=tracer, config=config_asm),
+    ):
+        _asm_request_context.call_waf_callback(
+            {
+                "DOWN_REQ_HEADERS": {"X-Custom": "1", "Cookie": "sid=1", b"Authorization": "Bearer tok"},
+                "DOWN_RES_HEADERS": {"Location": "/target", "Set-Cookie": ["a=1"], "set-cookie": "b=2"},
+            },
+            rule_type=EXPLOIT_PREVENTION.TYPE.SSRF_REQ,
+        )
+        _asm_request_context.call_waf_callback(
+            {"DOWN_RES_STATUS": "502", "DOWN_RES_HEADERS": None},
+            rule_type=EXPLOIT_PREVENTION.TYPE.SSRF_RES,
+        )
+
+        assert len(seen_data) == 2
+        assert seen_data[0][WAF_DATA_NAMES.DOWN_REQ_HEADERS] == {
+            "x-custom": "1",
+            "cookie": "sid=1",
+            "authorization": "Bearer tok",
+        }
+        assert seen_data[0][WAF_DATA_NAMES.DOWN_RES_HEADERS] == {
+            "location": "/target",
+            "set-cookie": ["a=1", "b=2"],
+        }
+        assert seen_data[1][WAF_DATA_NAMES.DOWN_RES_STATUS] == "502"
+        assert seen_data[1][WAF_DATA_NAMES.DOWN_RES_HEADERS] == {}
 
 
 def test_enable(tracer):
