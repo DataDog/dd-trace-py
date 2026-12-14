@@ -71,8 +71,8 @@ def traced_amqp_celery_app(instrument_celery, tracer):
     # Other tests start workers on the broker's default queue. Give each
     # attempt its own queue so those workers cannot consume this test's task.
     queue_name = f"ddtrace-test-tagging-{uuid4().hex}"
-    exchange = Exchange(queue_name, auto_delete=True, durable=False)
-    queue = Queue(queue_name, exchange, routing_key=queue_name, auto_delete=True, durable=False)
+    exchange = Exchange(queue_name, auto_delete=True, durable=True)
+    queue = Queue(queue_name, exchange, routing_key=queue_name, auto_delete=True, durable=True)
     with Celery("add_celery", broker=AMQP_BROKER_URL, backend=BACKEND_URL, set_as_current=False) as app:
         app.conf.update(task_default_queue=queue_name, task_queues=(queue,))
 
