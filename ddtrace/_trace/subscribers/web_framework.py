@@ -91,8 +91,9 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
             set_instrumentation_resource(span, f"{method} {status_code}")
 
         if event.tag_http_meta_on_end:
-            # Response metadata tagged when the response started is not tagged again either.
-            response_tagged = event.tag_response_on_start
+            # Response metadata tagged when the response started is not tagged again either. Paths that
+            # skip the response-start event (errors, fallbacks) are tagged here from the final values.
+            response_tagged = event.response_tagged_on_start
             res_headers = None if response_tagged else event.response_headers
             try:
                 response_headers = dict(res_headers) if res_headers is not None else None
@@ -122,13 +123,15 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
             except Exception:
                 log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
 
-            if request_tagged and method and config._otel_trace_semantics_enabled:
-                # set_http_meta derives the OTel resource from the method, which is not passed again
-                # here, so reapply it over the instrumentation resource set above.
-                route = (
-                    event.request_route or span.get_tag(http.ROUTE) or span._get_ctx_item(INSTRUMENTATION_HTTP_ROUTE)
-                )
-                set_otel_resource_for_method(span, method, route)
+        if (
+            method
+            and config._otel_trace_semantics_enabled
+            and (event.tag_request_on_start or not event.tag_http_meta_on_end)
+        ):
+            # set_http_meta derives the OTel resource from the method. When completion does not pass
+            # the method to it, reapply that resource over the instrumentation resource set above.
+            route = event.request_route or span.get_tag(http.ROUTE) or span._get_ctx_item(INSTRUMENTATION_HTTP_ROUTE)
+            set_otel_resource_for_method(span, method, route)
 
         _set_inferred_proxy_tags(span, status_code)
         for tk, tv in event.additional_tags.items():
@@ -148,11 +151,16 @@ class WebFrameworkResponseStartedSubscriber(Subscriber):
         if span is None:
             return
         try:
-            set_http_meta(
-                span=span,
-                integration_config=event.integration_config,
-                status_code=event.response_status_code,
-                response_headers=event.response_headers,
-            )
+            # The response may start while another request's context is current (deferred or
+            # interleaved responses). Tag in the owning context so client IP lookup and AppSec
+            # listeners see this request's state, without restarting its lifecycle.
+            with core.activate_context(ctx):
+                set_http_meta(
+                    span=span,
+                    integration_config=event.integration_config,
+                    status_code=event.response_status_code,
+                    response_headers=event.response_headers,
+                )
+            event.response_tagged_on_start = True
         except Exception:
             log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
