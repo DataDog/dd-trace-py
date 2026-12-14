@@ -1,6 +1,6 @@
 ---
 fixes:
   - |
-    CI visibility: Fixes an issue where file-level Test Impact Analysis coverage on Python 3.12 and later treated
+    CI Visibility: Fixes an issue where file-level Test Impact Analysis coverage on Python 3.12 and later treated
     unexecuted module-level conditional imports (such as ``typing.TYPE_CHECKING`` guards, ``if``/``else`` branches,
     and untaken ``except`` handlers) as runtime dependencies.
