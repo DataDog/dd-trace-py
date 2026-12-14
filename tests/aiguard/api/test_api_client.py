@@ -1170,7 +1170,7 @@ def test_endpoint_override_is_not_evidence_of_agent_support(recording_connection
 
 @pytest.mark.parametrize("api_key, app_key", [("only-api", ""), ("", "only-app")])
 def test_one_key_still_sends_that_credential_header(api_key, app_key):
-    """Direct construction with a single key keeps sending the header it always sent."""
+    """Direct construction sends each supplied credential independently."""
     client = AIGuardClient("https://api.example.com/ai-guard", api_key, app_key)
 
     assert client._transport._headers.get("DD-API-KEY") == (api_key or None)

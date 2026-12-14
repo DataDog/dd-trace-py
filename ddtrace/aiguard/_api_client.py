@@ -299,7 +299,7 @@ class _DirectTransport:
         self.endpoint = endpoint
         self._timeout = aiguard_config._ai_guard_timeout // 1000
         self._headers = _request_headers()
-        # Each key is sent on its own, so a caller passing only one keeps the header it used to send.
+        # Each supplied credential is sent independently; a missing one sends no header.
         if api_key:
             self._headers["DD-API-KEY"] = api_key
         if app_key:
@@ -1097,8 +1097,9 @@ class _AgentRouteDiscovery:
                     outcome = (True, None, "the Agent does not advertise the AI Guard proxy route")
         except agent.AgentInfoNotFoundError:
             outcome = (True, None, "the Agent does not expose the /info endpoint")
-        except Exception:
-            logger.debug("Could not read the Agent /info endpoint", exc_info=True)
+        except Exception as e:
+            # No traceback: it can quote the Agent URL, credentials included.
+            logger.debug("Could not read the Agent /info endpoint (%s)", type(e).__name__)
         finally:
             unsupported, base_url, reason = outcome
             with self._lock:

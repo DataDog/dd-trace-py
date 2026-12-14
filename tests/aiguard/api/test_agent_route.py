@@ -1,3 +1,4 @@
+import logging
 import os
 from unittest.mock import Mock
 from unittest.mock import patch
@@ -169,6 +170,20 @@ def test_transient_discovery_failure_is_retried_by_next_evaluation(failure):
         assert _agent_route.resolve() == ("http://agent:8126", "")
 
     assert mock_info.call_count == 2
+
+
+def test_discovery_failure_logs_no_agent_url(caplog):
+    secret_url = "http://user:s3cret-token@agent:8126"
+    with (
+        caplog.at_level(logging.DEBUG, logger="ddtrace.aiguard._api_client"),
+        patch("ddtrace.internal.agent.info", side_effect=ConnectionFailedError(f"cannot reach {secret_url}")),
+        patch.object(agent_config, "trace_agent_url", secret_url),
+    ):
+        assert _agent_route.resolve()[0] is None
+
+    assert "Could not read the Agent /info endpoint (ConnectionFailedError)" in caplog.text
+    assert "s3cret-token" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 @pytest.mark.parametrize("status, expected_probes", [(404, 1), (503, 2)])
