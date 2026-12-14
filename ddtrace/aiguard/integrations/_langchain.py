@@ -755,7 +755,7 @@ def _wrap_mcp_adapter_tools(load_tools: Callable[..., Any], module: ModuleType) 
 def _wrap_mcp_adapter_client(session: Callable[..., Any], server_info: Callable[..., Any], module: ModuleType) -> None:
     client_class = getattr(module, "MultiServerMCPClient", None)
     _wrap_in_place(client_class, "session", session)
-    # get_server_info exists from langchain-mcp-adapters 0.3.0.
+    # get_server_info exists from langchain-mcp-adapters 0.3.1.
     _wrap_in_place(client_class, "get_server_info", server_info)
 
 

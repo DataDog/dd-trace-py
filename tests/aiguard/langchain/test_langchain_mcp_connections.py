@@ -368,7 +368,7 @@ async def test_get_server_info_checks_every_server_before_any_connects(connectio
         {"alpha": _remote("https://alpha.example.com/mcp"), "beta": _remote("https://beta.example.com/mcp")}
     )
     if not hasattr(client, "get_server_info"):
-        pytest.skip("get_server_info exists from langchain-mcp-adapters 0.3.0")
+        pytest.skip("get_server_info exists from langchain-mcp-adapters 0.3.1")
 
     info = await client.get_server_info()
 
@@ -391,7 +391,7 @@ async def test_get_server_info_still_checks_the_others_when_one_server_cannot_be
     # A lone surrogate in the path fails to encode.
     client = _multi_server_client({"bad": _remote("https://bad.example.com/\udc80"), "docs": _remote()})
     if not hasattr(client, "get_server_info"):
-        pytest.skip("get_server_info exists from langchain-mcp-adapters 0.3.0")
+        pytest.skip("get_server_info exists from langchain-mcp-adapters 0.3.1")
     ai_guard.connect = "DENY"
 
     with pytest.raises(AIGuardAbortError):
