@@ -15,7 +15,7 @@ def test_missing_sdk_returns_original_abort(sdk_name, sdk_package, monkeypatch, 
     provider = import_module(listener_module)
     abort = AIGuardAbortError("DENY", "test")
 
-    with caplog.at_level(logging.WARNING, logger=listener_module):
+    with caplog.at_level(logging.DEBUG, logger=listener_module):
         assert provider._wrap_abort_error(abort) is abort
 
     expected = (
