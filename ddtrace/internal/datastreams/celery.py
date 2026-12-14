@@ -10,6 +10,7 @@ from kombu.transport import get_transport_cls
 from ddtrace.internal import core
 from ddtrace.internal import datastreams as _datastreams
 from ddtrace.internal import forksafe
+from ddtrace.internal.datastreams.kombu import register_celery_state
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 
@@ -170,5 +171,6 @@ def dsm_celery_task_prerun(task: Any, span: Optional[Any]) -> None:
     ctx.set_checkpoint(tags, payload_size=payload_size, span=span)
 
 
+register_celery_state(instrumented, checkpointed_publish_hash)
 core.on("celery.task.publish.pre", dsm_celery_task_publish)
 core.on("celery.task.prerun", dsm_celery_task_prerun)
