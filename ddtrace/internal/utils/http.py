@@ -150,6 +150,27 @@ def classify_media_type(content_type: Optional[str]) -> MediaType:
     return MediaType.UNKNOWN
 
 
+def get_content_type(headers: Any) -> Optional[str]:
+    """Return the ``Content-Type`` value from a header mapping, matching the name case-insensitively.
+
+    Header names and values may be ``str`` or ``bytes`` (as accepted by ``http.client``); a ``bytes``
+    value is decoded as latin-1. Returns ``None`` when ``headers`` is not a mapping, when the header is
+    missing, or when its value is neither ``str`` nor ``bytes``.
+    """
+    if not isinstance(headers, Mapping):
+        return None
+    for key, value in headers.items():
+        if (isinstance(key, str) and key.lower() == "content-type") or (
+            isinstance(key, bytes) and key.lower() == b"content-type"
+        ):
+            if isinstance(value, str):
+                return value
+            if isinstance(value, bytes):
+                return value.decode("latin-1")
+            return None
+    return None
+
+
 Connector = Callable[[], ContextManager[HTTPConnection]]
 
 

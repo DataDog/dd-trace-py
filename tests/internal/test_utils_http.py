@@ -5,6 +5,7 @@ import pytest
 from ddtrace.internal.http import HTTPResponse
 from ddtrace.internal.http import NativeHTTPConnection
 from ddtrace.internal.utils.http import connector
+from ddtrace.internal.utils.http import get_content_type
 from ddtrace.internal.utils.http import inspectable_charset
 from ddtrace.internal.utils.http import is_punycode_charset
 from ddtrace.internal.utils.http import is_slow_charset
@@ -130,3 +131,19 @@ def test_parse_json_bytes(data, charset, punycode, expected) -> None:
 def test_parse_json_bytes_invalid(data, charset, punycode) -> None:
     with pytest.raises(ValueError):
         parse_json_bytes(data, charset, punycode)
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Content-Type": "application/json"}, "application/json"),
+        ({"CONTENT-TYPE": "application/json; charset=utf-8"}, "application/json; charset=utf-8"),
+        ({b"Content-Type": b"application/json"}, "application/json"),
+        ({b"CONTENT-TYPE": "application/json"}, "application/json"),
+        ({"Accept": "application/json"}, None),
+        (None, None),
+        ("not-a-mapping", None),
+    ],
+)
+def test_get_content_type_matches_any_casing_and_bytes(headers, expected) -> None:
+    assert get_content_type(headers) == expected

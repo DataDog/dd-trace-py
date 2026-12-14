@@ -1449,22 +1449,6 @@ def test_urllib3_traceback_frames_come_only_from_the_tracing_contrib():
         unpatch_common_modules()
 
 
-@pytest.mark.parametrize(
-    ("headers", "expected"),
-    [
-        ({"Content-Type": "application/json"}, "application/json"),
-        ({"CONTENT-TYPE": "application/json; charset=utf-8"}, "application/json; charset=utf-8"),
-        ({b"Content-Type": b"application/json"}, "application/json"),
-        ({b"CONTENT-TYPE": "application/json"}, "application/json"),
-        ({"Accept": "application/json"}, None),
-        (None, None),
-        ("not-a-mapping", None),
-    ],
-)
-def test_get_content_type_matches_any_casing_and_bytes(headers, expected):
-    assert cmp._get_content_type(headers) == expected
-
-
 @contextlib.contextmanager
 def _wrap_ssrf_hook(ctx_cls, target, *, extra_patches=()):
     ctx = ctx_cls(target)
