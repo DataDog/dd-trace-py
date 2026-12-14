@@ -1,10 +1,24 @@
 include:
   - local: ".gitlab/benchmarks/microbenchmarks-image.yml"
+  - local: ".gitlab/benchmarks/baseline-wheel.yml"
   - local: ".gitlab/retry-policies.yml"
 
 workflow:
   auto_cancel:
     on_new_commit: interruptible
+
+baseline:detect:
+  interruptible: true
+  variables:
+    # Select the release baseline that a performance run on main would use.
+    UPSTREAM_BRANCH: main
+
+baseline:build:
+  interruptible: true
+  cache: []
+  before_script:
+    # Stage only wheels obtained by this job in the PR checkout.
+    - rm -rf -- baseline-wheel scratch-wheel ./*.whl
 
 .release-baseline-smoke:
   stage: test
@@ -12,7 +26,7 @@ workflow:
   # Use the same image as the performance jobs to support their dependency wheels.
   image: $MICROBENCHMARKS_CI_IMAGE
   tags: [ "arch:amd64" ]
-  needs: []
+  needs: [ "baseline:build" ]
   interruptible: true
   timeout: 10m
   variables:

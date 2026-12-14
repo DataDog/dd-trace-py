@@ -2,7 +2,7 @@
 set -e -o pipefail
 
 # Obtains the baseline wheel, in order of preference:
-#   1. PyPI, when the baseline is a tag (e.g. v2.21.1).
+#   1. PyPI, when a compatible wheel exists for the baseline tag.
 #   2. The dd-trace-py-builds S3 bucket by commit SHA, waiting for the upload
 #      if the merge-base is fresh on main (up to BASELINE_S3_WAIT_MAX_SECONDS).
 #   3. A from-scratch build. Last resort: unstripped wheels with different
@@ -50,6 +50,10 @@ build_from_source() {
   else
     echo "Rust toolchain already available, skipping rustup install"
   fi
+  if [[ -n "${BASELINE_TAG}" ]] && ! git cat-file -e "${BASELINE_COMMIT_SHA}^{commit}"; then
+    # The release tag may be newer than the checkout mirrored to GitLab.
+    git fetch --no-tags https://github.com/DataDog/dd-trace-py.git tag "${BASELINE_TAG}"
+  fi
   git checkout "${BASELINE_COMMIT_SHA}"
   mkdir ./tmp
   PYO3_PYTHON=python3.12 CIBW_BUILD=1 python3.12 -m pip wheel --no-deps -w ./tmp/ ./
@@ -60,7 +64,7 @@ build_from_source() {
 
 # A tag can exist on GitHub before its wheels are on PyPI, so a failed PyPI
 # download also falls back to S3 / building from source.
-if [[ -n "${BASELINE_TAG}" ]] && python3.12 -m pip download --no-deps "ddtrace==${BASELINE_TAG:1}"; then
+if [[ -n "${BASELINE_TAG}" ]] && python3.12 -m pip download --only-binary=:all: --no-deps "ddtrace==${BASELINE_TAG:1}"; then
   echo "Successfully downloaded ${BASELINE_TAG} from PyPI"
   echo "pypi" > wheel-source.txt
 else

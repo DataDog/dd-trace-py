@@ -69,7 +69,7 @@ fi
 
 echo "BASELINE_TAG=${BASELINE_TAG}" | tee -a baseline.env
 if [ -n "${BASELINE_TAG}" ]; then
-    BASELINE_COMMIT_SHA=$(git show-ref -s "${BASELINE_TAG}")
+    BASELINE_COMMIT_SHA=$(git rev-parse "refs/tags/${BASELINE_TAG}^{commit}")
 elif [ "${USES_TAG_BASELINE}" == "true" ]; then
     echo "No baseline release tag found for '${UPSTREAM_BRANCH}' (checked minor '${BASELINE_BRANCH}')." >&2
     exit 1

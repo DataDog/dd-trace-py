@@ -1,0 +1,74 @@
+variables:
+  PACKAGE_IMAGE: registry.ddbuild.io/images/mirror/pypa/manylinux2014_x86_64:2025-04-12-5990e2d
+
+baseline:detect:
+  image: ${CI_UTILS_IMAGE}
+  tags: [ "arch:amd64" ]
+  stage: build
+  variables:
+    UPSTREAM_BRANCH: $CI_COMMIT_REF_NAME
+  script: |
+    GITHUB_REPO_URL="https://github.com/DataDog/dd-trace-py.git"
+    git config --global --add safe.directory "${GITHUB_REPO_URL}"
+    git config --global --add safe.directory ${CI_PROJECT_DIR}
+    git remote set-url origin "${GITHUB_REPO_URL}"
+
+    if [ -n "${DDOCTOSTS_ID_TOKEN:-}" ] && [ -z "${GH_TOKEN:-}" ]; then
+      # gh reads GH_TOKEN. Unlike gh auth login, this does not call the GitHub API.
+      GH_TOKEN="$(dd-octo-sts token --scope DataDog/dd-trace-py --policy gitlab.github-access.read)"
+      export GH_TOKEN
+    fi
+
+    # Determine baseline to test against and save env variables into `baseline.env`
+    .gitlab/benchmarks/steps/detect-baseline.sh
+  artifacts:
+    reports:
+      dotenv: baseline.env
+    paths:
+      - "baseline.env"
+
+baseline:build:
+  image: $PACKAGE_IMAGE
+  tags: [ "arch:amd64" ]
+  needs: [ "baseline:detect" ]
+  stage: build
+  variables:
+    CMAKE_BUILD_PARALLEL_LEVEL: 12
+    CARGO_BUILD_JOBS: 12
+    KUBERNETES_CPU_REQUEST: "6"
+    KUBERNETES_MEMORY_REQUEST: "10Gi"
+    KUBERNETES_MEMORY_LIMIT: "10Gi"
+    # DD_DISABLE_VPA is required: without it VPA overrides KUBERNETES_MEMORY_*
+    # and clamps the build container, causing OOMKills during parallel compilation.
+    DD_DISABLE_VPA: "true"
+  script: |
+    mkdir -p baseline-wheel
+    CACHED_WHL=$(ls baseline-wheel/*.whl | head -n 1) 2>/dev/null || echo ""
+    if [ ! -f "${CACHED_WHL}" ];
+    then
+      .gitlab/benchmarks/steps/build-baseline.sh
+      if [ "$(cat wheel-source.txt)" = "source" ];
+      then
+        # From-scratch wheels are biased: keep them out of the cache but still
+        # pass them to the benchmark jobs as artifacts.
+        mkdir -p scratch-wheel
+        mv *.whl scratch-wheel/
+      else
+        mv *.whl baseline-wheel/
+      fi
+    else
+      echo "Using wheel from cache for ${BASELINE_BRANCH}:${BASELINE_COMMIT_SHA}:${CACHED_WHL}"
+    fi
+
+    echo "BASELINE_WHL=$(ls baseline-wheel/*.whl scratch-wheel/*.whl 2>/dev/null | head -n 1)" | tee -a baseline.env
+  # Bump the v<N>- prefix to flush wheels cached by an older baseline:build scheme.
+  cache:
+    - key: v2-microbenchmarks-baseline-build-${BASELINE_COMMIT_SHA}
+      paths:
+        - "baseline-wheel/*.whl"
+  artifacts:
+    reports:
+      dotenv: baseline.env
+    paths:
+      - "baseline-wheel/*.whl"
+      - "scratch-wheel/*.whl"

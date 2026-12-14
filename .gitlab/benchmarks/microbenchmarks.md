@@ -43,11 +43,13 @@ Execution, once per pipeline:
    `cp312` wheel from the parent pipeline.
    When a PR targeting `main` changes a scenario or one of its declared helpers under
    `benchmarks/bm/`, or enables a scenario in `benchmarks/suitespec.yml`,
-   `release-baseline-smoke` loads that scenario against the latest published ddtrace wheel.
+   `release-baseline-smoke` checks that the scenario imports and registers its arguments
+   against the same release baseline as the performance run on `main`.
    A change to `benchmarks/base/requirements.txt` selects every enabled scenario.
-   This catches import and argument registration failures before the scenario reaches
-   `main`, where the performance run uses a release baseline. The smoke child pipeline
-   starts after `tests-gen` and uses the published wheel without waiting for the candidate build.
+   The smoke child pipeline starts after `tests-gen` and shares the baseline jobs with
+   the performance pipeline. The smoke check and performance runs on `main` select the
+   latest final release tag and obtain its wheel from PyPI, S3, or a source build.
+   The smoke pipeline runs independently of the candidate build.
    The smoke job uses the scenario's own dependencies and does not collect timing data.
    When CI specifies a target branch, it uses the GitHub PR for that target. It compares
    the checked-out commit with the target so retries test the commit they actually build.

@@ -21,6 +21,10 @@ results. Runs on every pipeline, but only for the scenarios whose paths your com
 a *template*: the `microbenchmarks` job's `parallel:matrix` is empty here and is appended by
 `scripts/gen_gitlab_config.py` (see [How it fits together](#how-it-fits-together)).
 
+**`release-baseline-smoke.yml`** — Child pipeline that checks affected scenarios against
+the same release baseline as `main`. Both microbenchmark child pipelines include
+`baseline-wheel.yml` to resolve and obtain their baseline wheels.
+
 **`macrobenchmarks.yml`** — Child pipeline for the macrobenchmark suite: runs Flask and Django
 applications under load with various product configurations (tracing, appsec, IAST, profiling) and
 measures request latency, throughput, CPU, and RSS. Runs automatically on `main`, on release
@@ -55,8 +59,9 @@ repository by the manual `build-benchmark-ci-images` job (see
 **`steps/`** — Shell steps called from the microbenchmark jobs.
 
 * `detect-baseline.sh` — decides which commit to compare against and writes `baseline.env`.
-  On `main` and on release branches or tags it picks the latest non-rc tag; on a pull request
-  branch it picks the merge base with the base branch.
+  On `main` and in the release smoke pipeline it picks the latest final release tag.
+  For release branches and tags it picks the preceding release baseline. For PR performance
+  runs it picks the merge base with the target branch.
 * `build-baseline.sh` — obtains the baseline wheel: from PyPI when the baseline is a released
   tag that is already published there, otherwise from the `dd-trace-py-builds` S3 bucket by
   commit SHA, and only failing that builds it from source. A fresh merge-base's wheel may not

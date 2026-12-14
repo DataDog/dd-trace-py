@@ -4,10 +4,11 @@ set -euo pipefail
 work_dir=$(mktemp -d)
 trap 'rm -rf -- "$work_dir"' EXIT
 
-# Resolve once so every scenario checks the same published release.
-python3.12 -m pip download --only-binary=:all: --no-deps --dest "$work_dir" ddtrace
-release_wheels=("$work_dir"/ddtrace-*.whl)
-release_wheel=${release_wheels[0]}
+release_wheel="$CI_PROJECT_DIR/${BASELINE_WHL:?Missing baseline wheel path}"
+if [[ ! -f "$release_wheel" ]]; then
+    echo "Missing baseline wheel artifact: $release_wheel" >&2
+    exit 1
+fi
 
 benchmarks_dir="$CI_PROJECT_DIR/benchmarks"
 read -r -a scenarios <<< "$SCENARIOS"
