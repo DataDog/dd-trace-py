@@ -16,6 +16,8 @@ log = get_logger(__name__)
 MCP_AUTH_TAG = "mcp_auth"
 MCP_USER_SOURCE_TAG = "mcp_user_source"
 MCP_USER_TAG_PREFIX = "mcp_user_"
+# The OAuth client the token was issued to: a client app, or with some verifiers the user. Never used as the user ID.
+MCP_CLIENT_ID_TAG = "mcp_auth_client_id"
 # The id is recorded only as a hash. Like AppSec's anonymized users, emails and names are not recorded.
 PLAIN_FIELDS = ("role", "scope")
 USER_FIELDS = ("id",) + PLAIN_FIELDS
@@ -40,14 +42,33 @@ def _token_user(token: Any) -> dict[str, Any]:
     claims = claims if isinstance(claims, dict) else {}
     scopes = _get_attr(token, "scopes", None)
     return {
-        # mcp<1.28 tokens have no subject, and FastMCP tokens always carry the JWT claims
-        "id": _get_attr(token, "subject", None) or claims.get("sub"),
+        # mcp<1.28 tokens have no subject, FastMCP tokens always carry the JWT claims, and some servers' own token
+        # classes name it sub
+        "id": _get_attr(token, "subject", None) or _get_attr(token, "sub", None) or claims.get("sub"),
         "scope": " ".join(s for s in scopes if isinstance(s, str)) if isinstance(scopes, (list, tuple)) else None,
     }
 
 
 def _clean(value: Any) -> Optional[str]:
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _middleware_user_id(user: Any) -> Optional[str]:
+    """The ID of a user that the server's own Starlette authentication backend authenticated."""
+    try:
+        if not getattr(user, "is_authenticated", False):
+            return None
+    except Exception:
+        return None
+    for attr in ("identity", "username", "display_name"):
+        try:
+            value = _clean(getattr(user, attr, None))
+        except Exception:
+            # Starlette's BaseUser.identity raises NotImplementedError
+            continue
+        if value:
+            return value
+    return None
 
 
 def user_tags(http_request: Any, tool_name: Optional[str]) -> tuple[Optional[str], dict[str, str]]:
@@ -57,13 +78,28 @@ def user_tags(http_request: Any, tool_name: Optional[str]) -> tuple[Optional[str
     user = scope.get("user") if isinstance(scope, dict) else None
     # Read from the request, since the SDK's context variable can keep a token from before a refresh
     token = _get_attr(user, "access_token", None)
+    middleware_user_id = _middleware_user_id(user) if token is None else None
     headers = _get_attr(http_request, "headers", None)
     if http_request is not None:
         has_header = headers is not None and bool(headers.get("authorization"))
-        tags[MCP_AUTH_TAG] = "sdk" if token is not None else "header_only" if has_header else "none"
+        tags[MCP_AUTH_TAG] = (
+            "sdk"
+            if token is not None
+            else "middleware"
+            if middleware_user_id
+            else "header_only"
+            if has_header
+            else "none"
+        )
 
-    fields = _token_user(token) if token is not None else {}
-    source = "sdk_auth" if _clean(fields.get("id")) else None
+    if token is not None:
+        fields = _token_user(token)
+        client_id = _clean(_get_attr(token, "client_id", None))
+        if client_id:
+            tags[MCP_CLIENT_ID_TAG] = hash_user_value(client_id)
+    else:
+        fields = {"id": middleware_user_id} if middleware_user_id else {}
+    source = ("sdk_auth" if token is not None else "auth_middleware") if _clean(fields.get("id")) else None
     if _identify is not None:
         try:
             result = _identify(MCPIdentifyRequest(token, headers, tool_name))

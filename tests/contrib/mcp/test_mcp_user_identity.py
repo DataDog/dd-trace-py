@@ -26,8 +26,11 @@ def _token(**fields):
     return SimpleNamespace(token=RAW_TOKEN, client_id="claude-code", scopes=["read", "write"], **fields)
 
 
-def _http_request(token=None, authorization=None):
-    scope = {"user": SimpleNamespace(access_token=token)} if token is not None else {}
+CLIENT_ID_HASH = hash_user_value("claude-code")
+
+
+def _http_request(token=None, authorization=None, user=None):
+    scope = {"user": SimpleNamespace(access_token=token) if token is not None else user} if token or user else {}
     headers = {"authorization": authorization} if authorization else {}
     return SimpleNamespace(scope=scope, headers=headers)
 
@@ -58,15 +61,17 @@ def test_sdk_auth_user_is_hashed(mcp_llmobs):
         "usr.id": hash_user_value("alice-sub"),
         "mcp_user_scope": "read write",
         "mcp_auth": "sdk",
+        "mcp_auth_client_id": CLIENT_ID_HASH,
         "mcp_user_source": "sdk_auth",
     }
     recorded = json.dumps([_get_llmobs_data_metastruct(span), span.get_tags()], default=str)
-    for raw in (RAW_TOKEN, "alice-sub", "alice@example.com", "Alice", "acme"):
+    for raw in (RAW_TOKEN, "alice-sub", "alice@example.com", "Alice", "acme", "claude-code"):
         assert raw not in recorded
 
 
-def test_sub_claim_used_without_subject(mcp_llmobs):
-    tags, _ = _user_tags(_http_request(_token(claims={"sub": "bob-sub"})))
+@pytest.mark.parametrize("fields", [{"claims": {"sub": "bob-sub"}}, {"sub": "bob-sub"}])
+def test_sub_used_without_subject(mcp_llmobs, fields):
+    tags, _ = _user_tags(_http_request(_token(**fields)))
 
     assert tags["usr.id"] == hash_user_value("bob-sub")
 
@@ -74,7 +79,7 @@ def test_sub_claim_used_without_subject(mcp_llmobs):
 def test_client_id_is_not_a_user(mcp_llmobs):
     tags, _ = _user_tags(_http_request(_token()))
 
-    assert tags == {"mcp_user_scope": "read write", "mcp_auth": "sdk"}
+    assert tags == {"mcp_user_scope": "read write", "mcp_auth": "sdk", "mcp_auth_client_id": CLIENT_ID_HASH}
 
 
 @pytest.mark.parametrize(
@@ -107,11 +112,28 @@ def test_identify_callback_replaces_fields(mcp_llmobs):
         "mcp_user_role": "admin",
         "mcp_user_scope": "read write",
         "mcp_auth": "sdk",
+        "mcp_auth_client_id": CLIENT_ID_HASH,
         "mcp_user_source": "callback",
     }
     assert requests[0].access_token is token
     assert requests[0].headers == {"authorization": "Bearer x"}
     assert requests[0].tool_name == "get_weather"
+
+
+def test_auth_middleware_user(mcp_llmobs):
+    from starlette.authentication import SimpleUser
+
+    tags, _ = _user_tags(_http_request(user=SimpleUser("bob"), authorization="Bearer x"))
+
+    assert tags == {"usr.id": hash_user_value("bob"), "mcp_auth": "middleware", "mcp_user_source": "auth_middleware"}
+
+
+def test_unauthenticated_middleware_user_is_not_a_user(mcp_llmobs):
+    from starlette.authentication import UnauthenticatedUser
+
+    tags, _ = _user_tags(_http_request(user=UnauthenticatedUser(), authorization="Bearer x"))
+
+    assert tags == {"mcp_auth": "header_only"}
 
 
 @pytest.mark.parametrize("result", [None, "not-a-dict", {"id": "  "}])
