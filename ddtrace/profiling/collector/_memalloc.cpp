@@ -61,15 +61,11 @@ static PyMemAllocatorEx g_saved_alloc_buf[2];
 static int g_saved_alloc_slot = 0;
 static std::atomic<const PyMemAllocatorEx*> g_saved_alloc_pub{ nullptr };
 
-/* PEP 445 allocator hooks form a chain: each forwards to the allocator that
- * was current when it was installed.  Restoring an allocator out of order drops
- * the wrappers installed after it, such as a tracemalloc started after
- * memalloc.  So stop() restores the saved allocator only while the hooks are
- * the current allocator, and otherwise leaves them installed, forwarding to the
- * saved allocator.  A later start() doesn't install them again while they are
- * left installed: the allocator on top of them may still call them, so saving
- * it could make them call themselves.  CPython never unloads extension modules,
- * so hooks left installed stay valid after the module object is freed. */
+/* Whether the OBJ hooks are installed.  stop() only uninstalls them while they
+ * are the current allocator, and start() doesn't reinstall hooks left installed
+ * (see "Allocator hooks are uninstalled only while they are on top" in
+ * docs/Architecture.md).  CPython never unloads extension modules, so hooks left
+ * installed stay valid after the module object is freed. */
 static bool g_obj_hooks_installed = false;
 /* The OBJ hooks start() installs, so stop() can tell whether they are current. */
 static PyMemAllocatorEx g_alloc_obj;
@@ -344,9 +340,10 @@ PyDoc_STRVAR(memalloc_start_doc,
              "If heap_sample_interval is set to 0, it is disabled entirely.\n"
              "Enables profiling of PyMem_Malloc/Calloc/Realloc events (allocations in the Mem domain).\n"
              "Requires Python 3.12 or later.\n"
-             "Returns False if another allocator was installed on top of the hooks memalloc\n"
-             "left installed, which it doesn't install again, so the memory profile may be\n"
-             "incomplete, and True otherwise.\n");
+             "Returns True if memalloc's hooks are the current allocator afterwards.\n"
+             "Returns False if they were left installed under another allocator, or another\n"
+             "allocator replaced some of them: they aren't installed again, so the memory\n"
+             "profile may be incomplete.\n");
 static PyObject*
 memalloc_start(PyObject* Py_UNUSED(module), PyObject* args)
 {
