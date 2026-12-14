@@ -168,6 +168,7 @@ def git_command(monkeypatch):
 
     def fake_run_command(args, **kwargs):
         captured["args"] = args
+        captured["timeout"] = kwargs["timeout"]
         return 0, b"", b""
 
     monkeypatch.setattr(git, "run_command", fake_run_command)
@@ -231,6 +232,38 @@ def test_git_safe_directory_override_uses_bare_repo_root(git_command, tmp_path):
     git._git_subprocess_cmd_with_details("status", cwd=str(subdir))
 
     assert git_command["args"][:3] == ["/usr/bin/git", "-c", f"safe.directory={str(repo)}"]
+
+
+def test_git_command_timeout_is_a_failure(monkeypatch):
+    def timed_out(args, **kwargs):
+        raise TimeoutError("command timed out after 30s")
+
+    monkeypatch.setattr(git, "run_command", timed_out)
+    monkeypatch.setattr(git, "_get_executable_path", lambda name, mode=None: "/usr/bin/git")
+
+    details = git._git_subprocess_cmd_with_details("status")
+
+    assert details.returncode == -1
+    assert details.stderr == "command timed out after 30s"
+
+
+def test_git_commands_use_the_default_timeout(git_command, tmp_path):
+    git._git_subprocess_cmd_with_details("rev-parse", "HEAD", cwd=str(tmp_path))
+
+    assert git_command["timeout"] == git._GIT_TIMEOUT
+
+
+def test_git_fetch_uses_the_long_timeout(git_command, tmp_path):
+    git._unshallow_repository_with_details(cwd=str(tmp_path))
+
+    assert git_command["timeout"] == git._GIT_LONG_TIMEOUT
+
+
+def test_git_pack_objects_uses_the_long_timeout(git_command, tmp_path):
+    with git._build_git_packfiles_with_details("HEAD", cwd=str(tmp_path)):
+        pass
+
+    assert git_command["timeout"] == git._GIT_LONG_TIMEOUT
 
 
 def test_extract_git_user_provided_metadata_overwrites_ci(git_repo):
@@ -366,6 +399,7 @@ def test_get_rev_list_no_args_git_ge_223(git_repo):
             "--no-object-names",
             "HEAD",
             cwd=git_repo,
+            timeout=git._GIT_LONG_TIMEOUT,
         )
 
 
@@ -395,6 +429,7 @@ def test_get_rev_list_git_lt_223(git_repo):
             "include1",
             "include2",
             cwd=git_repo,
+            timeout=git._GIT_LONG_TIMEOUT,
         )
 
 
@@ -451,6 +486,7 @@ def test_unshallow_repository_bare(git_repo):
             "--recurse-submodules=no",
             "--no-tags",
             cwd=git_repo,
+            timeout=git._GIT_LONG_TIMEOUT,
         )
 
 
@@ -468,6 +504,7 @@ def test_unshallow_repository_bare_repo(git_repo):
             "--no-tags",
             "myremote",
             cwd=git_repo,
+            timeout=git._GIT_LONG_TIMEOUT,
         )
 
 
@@ -486,6 +523,7 @@ def test_unshallow_repository_bare_repo_refspec(git_repo):
             "myremote",
             "mycommitshaaaaaaaaaaaa123",
             cwd=git_repo,
+            timeout=git._GIT_LONG_TIMEOUT,
         )
 
 

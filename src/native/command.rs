@@ -1,11 +1,17 @@
 use crate::boundary::{detach_unless_finalizing, panic_error};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyModule};
 use std::collections::HashMap;
-use std::io::{self, Write};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const MAX_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 fn returncode(status: ExitStatus) -> i32 {
     #[cfg(unix)]
@@ -18,77 +24,155 @@ fn returncode(status: ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
 }
 
+#[cfg(target_os = "linux")]
+fn memfd() -> io::Result<File> {
+    use std::os::fd::FromRawFd;
+    // The raw syscall, not the libc wrapper, which glibc only has since 2.27.
+    // SAFETY: the name is NUL-terminated, and the flags are valid.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_memfd_create,
+            c"ddtrace-command".as_ptr(),
+            libc::MFD_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor was just created and nothing else owns it.
+    Ok(unsafe { File::from_raw_fd(fd as i32) })
+}
+
+fn scratch_file() -> io::Result<File> {
+    #[cfg(target_os = "linux")]
+    if let Ok(file) = memfd() {
+        return Ok(file);
+    }
+    tempfile::tempfile()
+}
+
+fn read_back(mut file: File) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    file.seek(SeekFrom::Start(0))?;
+    file.read_to_end(&mut data)?;
+    Ok(data)
+}
+
+struct Running {
+    child: Child,
+    stdout: File,
+    stderr: File,
+}
+
 fn spawn(
-    args: &[String],
+    args: &[OsString],
     cwd: Option<&PathBuf>,
-    piped_stdin: bool,
-    env: &HashMap<String, String>,
-) -> io::Result<Child> {
+    input: Option<&[u8]>,
+    env: &HashMap<OsString, OsString>,
+) -> io::Result<Running> {
     let (program, rest) = args
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty command"))?;
+    let stdin = match input {
+        Some(input) => {
+            let mut file = scratch_file()?;
+            file.write_all(input)?;
+            file.seek(SeekFrom::Start(0))?;
+            Stdio::from(file)
+        }
+        None => Stdio::null(),
+    };
+    let stdout = scratch_file()?;
+    let stderr = scratch_file()?;
     let mut command = Command::new(program);
     command
         .args(rest)
         .envs(env)
-        .stdin(if piped_stdin {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdin(stdin)
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?);
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    command.spawn()
-}
-
-fn communicate(mut child: Child, input: Option<&[u8]>) -> io::Result<Output> {
-    let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) else {
-        return child.wait_with_output();
-    };
-    std::thread::scope(|scope| {
-        let writer = scope.spawn(move || match stdin.write_all(input) {
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-            result => result,
-        });
-        let output = child.wait_with_output();
-        let written = writer
-            .join()
-            .unwrap_or_else(|payload| panic::resume_unwind(payload));
-        written.and(output)
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    Ok(Running {
+        child: command.spawn()?,
+        stdout,
+        stderr,
     })
 }
 
+fn kill(child: &mut Child) {
+    #[cfg(unix)]
+    // SAFETY: the child leads its own process group, and it is not reaped yet,
+    // so its id cannot have been reused.
+    unsafe {
+        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    let _ = child.kill();
+}
+
+fn wait(child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    let mut interval = Duration::from_millis(1);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            kill(child);
+            child.wait()?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("command timed out after {}s", timeout.as_secs_f64()),
+            ));
+        }
+        std::thread::sleep(interval.min(deadline - now));
+        interval = (interval * 2).min(MAX_POLL_INTERVAL);
+    }
+}
+
+fn finish(mut running: Running, timeout: Duration) -> io::Result<(i32, Vec<u8>, Vec<u8>)> {
+    let status = wait(&mut running.child, timeout)?;
+    Ok((
+        returncode(status),
+        read_back(running.stdout)?,
+        read_back(running.stderr)?,
+    ))
+}
+
 #[pyfunction]
-#[pyo3(signature = (args, cwd=None, input=None, env=None))]
+#[pyo3(signature = (args, *, timeout, cwd=None, input=None, env=None))]
 fn run_command<'py>(
     py: Python<'py>,
-    args: Vec<String>,
+    args: Vec<OsString>,
+    timeout: f64,
     cwd: Option<PathBuf>,
     input: Option<Vec<u8>>,
-    env: Option<HashMap<String, String>>,
+    env: Option<HashMap<OsString, OsString>>,
 ) -> PyResult<(i32, Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+    let timeout = Duration::try_from_secs_f64(timeout)
+        .map_err(|e| PyValueError::new_err(format!("invalid timeout: {e}")))?;
     // Spawned with the GIL held, so that Python code cannot change the environment while it is read.
-    let child = panic::catch_unwind(AssertUnwindSafe(|| {
+    let running = panic::catch_unwind(AssertUnwindSafe(|| {
         spawn(
             &args,
             cwd.as_ref(),
-            input.is_some(),
+            input.as_deref(),
             &env.unwrap_or_default(),
         )
     }))
     .map_err(|payload| panic_error(payload, "command"))??;
-    let work =
-        move || panic::catch_unwind(AssertUnwindSafe(|| communicate(child, input.as_deref())));
-    let output =
+    let work = move || panic::catch_unwind(AssertUnwindSafe(|| finish(running, timeout)));
+    let (code, stdout, stderr) =
         detach_unless_finalizing(py, work).map_err(|payload| panic_error(payload, "command"))??;
-    Ok((
-        returncode(output.status),
-        PyBytes::new(py, &output.stdout),
-        PyBytes::new(py, &output.stderr),
-    ))
+    Ok((code, PyBytes::new(py, &stdout), PyBytes::new(py, &stderr)))
 }
 
 pub fn register_command(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -100,69 +184,82 @@ pub fn register_command(m: &Bound<'_, PyModule>) -> PyResult<()> {
 mod tests {
     use super::*;
 
+    const TIMEOUT: Duration = Duration::from_secs(30);
+
     fn run(
-        args: &[String],
+        args: &[OsString],
         input: Option<&[u8]>,
-        env: &HashMap<String, String>,
-    ) -> io::Result<Output> {
-        communicate(spawn(args, None, input.is_some(), env)?, input)
+        env: &HashMap<OsString, OsString>,
+        timeout: Duration,
+    ) -> io::Result<(i32, Vec<u8>, Vec<u8>)> {
+        finish(spawn(args, None, input, env)?, timeout)
     }
 
-    fn sh(script: &str, input: Option<&[u8]>, env: &[(&str, &str)]) -> Output {
-        let args = ["sh", "-c", script].map(String::from);
+    fn sh(script: &str, input: Option<&[u8]>, env: &[(&str, &str)]) -> (i32, Vec<u8>, Vec<u8>) {
+        let args = ["sh", "-c", script].map(OsString::from);
         let env = env
             .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
             .collect();
-        run(&args, input, &env).unwrap()
+        run(&args, input, &env, TIMEOUT).unwrap()
     }
 
     #[test]
     fn captures_output_and_exit_code() {
-        let output = sh("printf out; printf err >&2; exit 3", None, &[]);
-        assert_eq!(output.stdout, b"out");
-        assert_eq!(output.stderr, b"err");
-        assert_eq!(returncode(output.status), 3);
+        assert_eq!(
+            sh("printf out; printf err >&2; exit 3", None, &[]),
+            (3, b"out".to_vec(), b"err".to_vec())
+        );
     }
 
     #[test]
     fn stdin_is_empty_without_input() {
-        assert_eq!(sh("wc -c", None, &[]).stdout.trim_ascii(), b"0");
+        assert_eq!(sh("wc -c", None, &[]).1.trim_ascii(), b"0");
     }
 
     #[test]
-    fn writes_large_input_while_reading_output() {
+    fn passes_large_input_and_output() {
         let input = vec![b'x'; 1 << 20];
-        let output = sh("cat", Some(&input), &[]);
-        assert_eq!(output.stdout, input);
-    }
-
-    #[test]
-    fn child_exiting_before_reading_input_is_not_an_error() {
-        let input = vec![b'x'; 1 << 20];
-        assert_eq!(returncode(sh("exit 0", Some(&input), &[]).status), 0);
+        let (_, stdout, _) = sh("cat; head -c 1048576 /dev/zero >&2", Some(&input), &[]);
+        assert_eq!(stdout, input);
     }
 
     #[test]
     fn adds_env_on_top_of_inherited_environment() {
-        let output = sh(
+        let (_, stdout, _) = sh(
             "printf %s:%s \"$DD_TEST_RUN_COMMAND\" \"$PATH\"",
             None,
             &[("DD_TEST_RUN_COMMAND", "1")],
         );
         let path = std::env::var("PATH").unwrap();
-        assert_eq!(output.stdout, format!("1:{path}").into_bytes());
+        assert_eq!(stdout, format!("1:{path}").into_bytes());
     }
 
     #[test]
     fn reports_signals_as_negative_codes() {
-        assert_eq!(returncode(sh("kill -9 $$", None, &[]).status), -9);
+        assert_eq!(sh("kill -9 $$", None, &[]).0, -9);
     }
 
     #[test]
     fn missing_program_is_not_found() {
-        let args = ["/nonexistent/program".to_string()];
-        let error = run(&args, None, &HashMap::new()).unwrap_err();
+        let args = [OsString::from("/nonexistent/program")];
+        let error = run(&args, None, &HashMap::new(), TIMEOUT).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn timeout_kills_the_process_group() {
+        let marker = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        std::fs::remove_file(&marker).unwrap();
+        let script = format!("(sleep 1; touch {}) & sleep 30", marker.display());
+        let args = ["sh", "-c", &script].map(OsString::from);
+
+        let start = Instant::now();
+        let error = run(&args, None, &HashMap::new(), Duration::from_millis(200)).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!marker.exists());
     }
 }

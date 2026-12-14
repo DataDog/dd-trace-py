@@ -72,6 +72,7 @@ native-proc-macro = { path = "native_proc_macro" }
 strum = { version = "0.26", default-features = false }
 percent-encoding = "2.3"
 pyo3 = { version = "0.30", features = ["extension-module", "anyhow"] }
+tempfile = "3"
 tracing = { version = "0.1", default-features = false }
 # used to read distributions from zip archives on sys.path. bzip2 has a pure
 # Rust backend (libbz2-rs-sys); LZMA would need liblzma, a C library.
