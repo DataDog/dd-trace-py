@@ -150,7 +150,7 @@ def classify_media_type(content_type: Optional[str]) -> MediaType:
     return MediaType.UNKNOWN
 
 
-def get_content_type(headers: Optional[Mapping[Any, object]]) -> Optional[str]:
+def get_content_type(headers: object) -> Optional[str]:
     """Return the Content-Type value of a header mapping, matching the name case-insensitively.
 
     Header names and values may be str or bytes, as http.client accepts both; a bytes value is
