@@ -1,9 +1,11 @@
 """AI Guard evaluation of the MCP calls that OpenAI or Anthropic run for a LangChain chat model (provider-managed)."""
 
+import asyncio
 import json
 from typing import Any
 from unittest.mock import patch
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage
 from langchain_core.messages import HumanMessage
 import pytest
@@ -80,7 +82,11 @@ def _responses_chat(langchain_openai, output: list[dict[str, Any]], output_versi
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
     kwargs = {} if output_version is None else {"output_version": output_version}
     return langchain_openai.ChatOpenAI(
-        api_key="<not-a-real-key>", use_responses_api=True, http_client=httpx.Client(transport=transport), **kwargs
+        api_key="<not-a-real-key>",
+        use_responses_api=True,
+        http_client=httpx.Client(transport=transport),
+        http_async_client=httpx.AsyncClient(transport=transport),
+        **kwargs,
     )
 
 
@@ -139,6 +145,56 @@ def test_openai_mcp_approval_request_is_checked_before_the_application_gets_it(
             chat.invoke([HumanMessage(content="what is ddtrace?")])
 
     response = evaluate_requests(mock_execute_request)[1]
+    approval = {
+        "id": "mcpr_1",
+        "function": {"name": "ask_question", "arguments": APPROVAL_REQUEST["arguments"]},
+        "mcp": {"server_id": "mcp_1"},
+    }
+    assert response["messages"][-1] == {"role": "assistant", "tool_calls": [approval]}
+    assert response["mcp_servers"] == [DEEPWIKI]
+
+
+class _LLMEndRecorder(BaseCallbackHandler):
+    """An application callback: records each reply it gets and how many AI Guard evaluations had run by then."""
+
+    def __init__(self, mock_execute_request):
+        self.mock_execute_request = mock_execute_request
+        self.ends = []
+
+    def on_llm_end(self, response, **kwargs):
+        self.ends.append((self.mock_execute_request.call_count, response.generations[0][0].message))
+
+
+@pytest.mark.parametrize("method", ["generate", "agenerate"])
+@pytest.mark.parametrize("decision", ["DENY", "ABORT"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_batch_approval_requests_reach_callbacks_before_the_response_evaluation(
+    mock_execute_request, langchain_openai, decision, method
+):
+    """With several prompts the run end does not evaluate, so callbacks get the approval requests before AI Guard."""
+    # Known gap, tracked in APPSEC-72050: runs cannot be paired with prompts at on_llm_end, so only
+    # .generate.after evaluates the replies; it still blocks the return value.
+    mock_execute_request.side_effect = [
+        mock_evaluate_response("ALLOW"),
+        mock_evaluate_response("ALLOW"),
+        mock_evaluate_response(decision),
+    ]
+    chat = _responses_chat(langchain_openai, [MCP_LIST_TOOLS, APPROVAL_REQUEST], "responses/v1")
+    recorder = _LLMEndRecorder(mock_execute_request)
+    prompts = [[HumanMessage(content="what is ddtrace?")], [HumanMessage(content="what is dd-trace-py?")]]
+
+    with override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=True)):
+        with pytest.raises(AIGuardAbortError):
+            if method == "generate":
+                chat.generate(prompts, callbacks=[recorder])
+            else:
+                asyncio.run(chat.agenerate(prompts, callbacks=[recorder]))
+
+    # Both replies reached the callback after the two prompt evaluations, before any response evaluation.
+    assert [count for count, _ in recorder.ends] == [2, 2]
+    for _, message in recorder.ends:
+        assert [block["id"] for block in message.content if block["type"] == "mcp_approval_request"] == ["mcpr_1"]
+    response = evaluate_requests(mock_execute_request)[2]
     approval = {
         "id": "mcpr_1",
         "function": {"name": "ask_question", "arguments": APPROVAL_REQUEST["arguments"]},
