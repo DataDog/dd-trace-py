@@ -15,7 +15,6 @@ from typing import Optional
 from unittest import mock
 
 import pytest
-from tests.profiling.collector.gc_utils import busy_cyclic_collection
 
 from ddtrace.internal import forksafe
 from ddtrace.internal.datadog.profiling import gc_pause
@@ -26,6 +25,7 @@ from ddtrace.internal.settings.profiling import ProfilingConfig
 from ddtrace.internal.settings.profiling import config as profiling_config
 import ddtrace.profiling.collector.gc as gc_collector
 from ddtrace.profiling.collector.gc import GCCollector
+from tests.profiling.collector.stack.gc_utils import busy_cyclic_collection
 
 
 def _pause_callbacks() -> list[Any]:
