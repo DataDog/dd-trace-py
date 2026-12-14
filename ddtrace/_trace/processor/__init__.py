@@ -2,9 +2,11 @@ import abc
 from collections import defaultdict
 from itertools import chain
 import logging
+from time import perf_counter_ns as _perf_counter_ns
 from typing import Optional
 from typing import Union
 from typing import cast
+import weakref
 
 from ddtrace._trace.context import _set_runtime_identity_generation
 from ddtrace._trace.sampler import DatadogSampler
@@ -35,6 +37,8 @@ from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.standalone import standalone_config
 from ddtrace.internal.span_processor import SpanProcessor as _SpanProcessorBase
 from ddtrace.internal.telemetry.constants import TELEMETRY_NAMESPACE
+from ddtrace.internal.telemetry.hotpath import register_gauge_provider
+from ddtrace.internal.telemetry.hotpath import span_finish_timer as _span_finish_timer
 from ddtrace.internal.telemetry.metrics import MetricRecorder
 from ddtrace.internal.telemetry.metrics import get_metric_recorder
 from ddtrace.internal.threads import RLock
@@ -346,6 +350,16 @@ class SpanAggregator(SpanProcessor):
         self._pending_sync_flush = local()
         # Keep detached writers visible until their services have been stopped.
         self._retired_writers: dict[Union[NativeWriter, NativeTraceBuffer], _RetiredWriter] = {}
+        agg_ref = weakref.ref(self)
+
+        def _sampler_rule_count() -> Optional[float]:
+            agg = agg_ref()
+            if agg is None:
+                return None
+            rules = getattr(agg.sampling_processor.sampler, "rules", None)
+            return float(len(rules)) if rules is not None else 0.0
+
+        register_gauge_provider("tracer.sampler.rule_count", _sampler_rule_count)
         super().__init__()
 
     def __repr__(self) -> str:
@@ -446,124 +460,137 @@ class SpanAggregator(SpanProcessor):
         log.debug(self.SPAN_START_DEBUG_MESSAGE, span, len(trace.spans))
 
     def on_span_finish(self, span: Span) -> None:
-        # PERF: cache trace_id to avoid repeated Rust property calls (each call allocates a new Python int)
-        trace_id = span.trace_id
-        integration_name = span._get_str_attribute(COMPONENT) or span._span_api
-        recorder = _SPANS_FINISHED_RECORDERS.get(integration_name)
-        if recorder is None:
-            recorder = _SPANS_FINISHED_RECORDERS[integration_name] = get_metric_recorder(
-                TELEMETRY_NAMESPACE.TRACERS, "spans_finished", tags=(("integration_name", integration_name),)
-            )
-        recorder.add()
-        # Acquire lock to get finished and update trace.spans
-        with self._lock:
-            if trace_id not in self._traces:
-                return
-
-            trace = self._traces[trace_id]
-            identity = self._runtime_identity
-            identity_generation = identity[0] if identity is not None else None
-            if (
-                identity_generation is not None
-                and span._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) != identity_generation
-            ):
-                return
-            trace.num_finished += 1
-            num_buffered = len(trace.spans)
-            is_trace_complete = trace.num_finished >= num_buffered
-            num_finished = trace.num_finished
-            should_partial_flush = False
-            if is_trace_complete:
-                finished = trace.spans
-                del self._traces[trace_id]
-            elif self.partial_flush_enabled and num_finished >= self.partial_flush_min_spans:
-                should_partial_flush = True
-                finished = trace.remove_finished()
-                if finished:
-                    finished[0]._set_attribute("_dd.py.partial_flush", num_finished)
-                else:
-                    # num_finished was out of sync with the actual finished spans, skip partial flush
-                    return
-            else:
-                return
-            # Capture the generation before processing so an identity refresh can invalidate this trace.
-            if identity_generation is not None and any(
-                finished_span._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) != identity_generation
-                for finished_span in finished
-            ):
-                return
-
-        # The aggregation lock is released before processor execution; recheck the generation
-        # so a refresh that wins this gap cannot send the stale trace through the chain.
-        if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
-            return
-
-        # perf: Process spans outside of the span aggregator lock
-        if trace.discarded:
-            spans: list[Span] = []
-        else:
-            spans = finished
-            sampling_discarded = False
-            for tp in chain(
-                self.dd_processors,
-                self.user_processors,
-                [
-                    self.sampling_processor,
-                    self.llmobs_processor,
-                    self.tags_processor,
-                    self.service_name_processor,
-                ],
-            ):
-                if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
-                    return
-                try:
-                    result = tp.process_trace(spans) or []
-                except Exception:
-                    log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
-                    continue
-                if not result and tp is self.sampling_processor:
-                    # TraceSamplingProcessor only ever returns an empty result for a discard=True
-                    # rule rejecting the chunk. However, we must not actually discard them until the
-                    # llmobs_processor has run to allow them to rescue spans.
-                    sampling_discarded = True
-                    if not is_trace_complete:
-                        # Remember this so later partial-flush chunks of the same trace are dropped
-                        # too, instead of being kept with the (already-set) reject priority.
-                        trace.discarded = True
-                    continue
-                spans = result
-                if not spans or (tp is self.llmobs_processor and sampling_discarded):
-                    # If llmobs does not rescue the span, we still discard it.
-                    spans = []
-                    break
-
-        num_dropped = len(finished) - len(spans)
-        if num_dropped > 0:
-            _SPANS_DROPPED_TRACE_PROCESSOR.add(num_dropped)
-
-        if spans:
-            # Get sampling information from the root span
-            root_span = spans[0]._local_root
-            sampling_priority = root_span.context.sampling_priority
-            sampling_mechanism = root_span.context._meta.get(SAMPLING_DECISION_TRACE_TAG_KEY, "None")
-
-            if log.isEnabledFor(logging.DEBUG):
-                log.debug(
-                    self.SPAN_FINISH_DEBUG_MESSAGE,
-                    len(spans),
-                    num_buffered,
-                    num_dropped,
-                    num_buffered - num_finished,
-                    spans[0].trace_id,
-                    spans[0].name,
-                    sampling_priority,
-                    sampling_mechanism,
-                    should_partial_flush,
+        timer = _span_finish_timer
+        c = timer._counter
+        timer._counter = c + 1
+        sampled = not (c & timer._mask) and timer._enabled
+        if sampled:
+            t0 = _perf_counter_ns()
+        try:
+            # PERF: cache trace_id to avoid repeated Rust property calls (each call allocates a new Python int)
+            trace_id = span.trace_id
+            integration_name = span._get_str_attribute(COMPONENT) or span._span_api
+            recorder = _SPANS_FINISHED_RECORDERS.get(integration_name)
+            if recorder is None:
+                recorder = _SPANS_FINISHED_RECORDERS[integration_name] = get_metric_recorder(
+                    TELEMETRY_NAMESPACE.TRACERS, "spans_finished", tags=(("integration_name", integration_name),)
                 )
-            if identity_generation is None:
-                self.writer.write(spans)
+            recorder.add()
+            # Acquire lock to get finished and update trace.spans
+            with self._lock:
+                if trace_id not in self._traces:
+                    return
+
+                trace = self._traces[trace_id]
+                identity = self._runtime_identity
+                identity_generation = identity[0] if identity is not None else None
+                if (
+                    identity_generation is not None
+                    and span._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) != identity_generation
+                ):
+                    return
+                trace.num_finished += 1
+                num_buffered = len(trace.spans)
+                is_trace_complete = trace.num_finished >= num_buffered
+                num_finished = trace.num_finished
+                should_partial_flush = False
+                if is_trace_complete:
+                    finished = trace.spans
+                    del self._traces[trace_id]
+                elif self.partial_flush_enabled and num_finished >= self.partial_flush_min_spans:
+                    should_partial_flush = True
+                    finished = trace.remove_finished()
+                    if finished:
+                        finished[0]._set_attribute("_dd.py.partial_flush", num_finished)
+                    else:
+                        # num_finished was out of sync with the actual finished spans, skip partial flush
+                        return
+                else:
+                    return
+                # Capture the generation before processing so an identity refresh can invalidate this trace.
+                if identity_generation is not None and any(
+                    finished_span._get_ctx_item(_RUNTIME_IDENTITY_GENERATION_KEY) != identity_generation
+                    for finished_span in finished
+                ):
+                    return
+
+            # The aggregation lock is released before processor execution; recheck the generation
+            # so a refresh that wins this gap cannot send the stale trace through the chain.
+            if identity_generation is not None and not self._identity_generation_is_current(identity_generation):
+                return
+
+            # perf: Process spans outside of the span aggregator lock
+            if trace.discarded:
+                spans: list[Span] = []
             else:
-                self._write_if_identity_generation_is_current(identity_generation, spans)
+                spans = finished
+                sampling_discarded = False
+                for tp in chain(
+                    self.dd_processors,
+                    self.user_processors,
+                    [
+                        self.sampling_processor,
+                        self.llmobs_processor,
+                        self.tags_processor,
+                        self.service_name_processor,
+                    ],
+                ):
+                    if identity_generation is not None and not self._identity_generation_is_current(
+                        identity_generation
+                    ):
+                        return
+                    try:
+                        result = tp.process_trace(spans) or []
+                    except Exception:
+                        log.error("error applying processor %r to trace %d", tp, span.trace_id, exc_info=True)
+                        continue
+                    if not result and tp is self.sampling_processor:
+                        # TraceSamplingProcessor only ever returns an empty result for a discard=True
+                        # rule rejecting the chunk. However, we must not actually discard them until the
+                        # llmobs_processor has run to allow them to rescue spans.
+                        sampling_discarded = True
+                        if not is_trace_complete:
+                            # Remember this so later partial-flush chunks of the same trace are dropped
+                            # too, instead of being kept with the (already-set) reject priority.
+                            trace.discarded = True
+                        continue
+                    spans = result
+                    if not spans or (tp is self.llmobs_processor and sampling_discarded):
+                        # If llmobs does not rescue the span, we still discard it.
+                        spans = []
+                        break
+
+            num_dropped = len(finished) - len(spans)
+            if num_dropped > 0:
+                _SPANS_DROPPED_TRACE_PROCESSOR.add(num_dropped)
+
+            if spans:
+                # Get sampling information from the root span
+                root_span = spans[0]._local_root
+                sampling_priority = root_span.context.sampling_priority
+                sampling_mechanism = root_span.context._meta.get(SAMPLING_DECISION_TRACE_TAG_KEY, "None")
+
+                if log.isEnabledFor(logging.DEBUG):
+                    log.debug(
+                        self.SPAN_FINISH_DEBUG_MESSAGE,
+                        len(spans),
+                        num_buffered,
+                        num_dropped,
+                        num_buffered - num_finished,
+                        spans[0].trace_id,
+                        spans[0].name,
+                        sampling_priority,
+                        sampling_mechanism,
+                        should_partial_flush,
+                    )
+                if identity_generation is None:
+                    self.writer.write(spans)
+                else:
+                    self._write_if_identity_generation_is_current(identity_generation, spans)
+        finally:
+            if sampled:
+                timer._sample_count += 1
+                timer._total_sampled_ns += _perf_counter_ns() - t0
 
     def _agent_response_callback(self, resp: AgentResponse) -> None:
         """Handle the response from the agent.
