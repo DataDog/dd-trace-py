@@ -9,6 +9,7 @@ import json
 import os
 import sys
 from typing import Any
+from typing import Optional
 from unittest.mock import Mock
 from unittest.mock import patch
 
@@ -1212,8 +1213,10 @@ def _mcp_server_manager() -> Any:
 
 
 @pytest.fixture
-async def mcp_tool_calls():
+async def mcp_tool_calls(monkeypatch):
     """Add the echo server to the MCP gateway, and record the tools/call requests that the gateway sends."""
+    # Recent litellm versions run stdio MCP servers only with this setting.
+    monkeypatch.setenv("LITELLM_ENABLE_MCP_STDIO", "true")
     manager = _mcp_server_manager()
     # The loading starts a task that lists the tools in the background. List them here instead, like at proxy startup.
     with patch.object(manager, "initialize_tool_name_to_mcp_server_name_mapping"):
@@ -1239,11 +1242,13 @@ async def mcp_tool_calls():
                 del manager.config_mcp_servers[server_id]
 
 
-async def _call_echo_tool(text: str) -> Any:
+async def _call_echo_tool(text: str, auth: Optional[UserAPIKeyAuth] = None) -> Any:
     """Call the echo tool through the gateway, like its /mcp and REST routes and the tools that litellm runs."""
     manager = _mcp_server_manager()
     kwargs = dict(
-        arguments={"text": text}, user_api_key_auth=UserAPIKeyAuth(), proxy_logging_obj=proxy_server.proxy_logging_obj
+        arguments={"text": text},
+        user_api_key_auth=auth or UserAPIKeyAuth(),
+        proxy_logging_obj=proxy_server.proxy_logging_obj,
     )
     # litellm 1.78 takes the tool name with its server prefix. Later versions take the server name separately.
     if "server_name" in inspect.signature(manager.call_tool).parameters:
@@ -1259,7 +1264,12 @@ async def test_mcp_gateway_tool_call(litellm_proxy, mcp_tool_calls, evaluated_pa
     assert result.content[0].text == "hi"
     assert mcp_tool_calls == [("echo", {"text": "hi"})]
     # One check of the tool call alone: the synthetic prompt that litellm makes for the hooks is not evaluated.
-    [attributes] = [payload["data"]["attributes"] for payload in evaluated_payloads]
+    # Recent litellm versions also check the listed tool before the call (list_mcp_tools), as a prompt.
+    [attributes] = [
+        payload["data"]["attributes"]
+        for payload in evaluated_payloads
+        if any(message.get("tool_calls") for message in payload["data"]["attributes"]["messages"])
+    ]
     [message] = attributes["messages"]
     assert message["role"] == "assistant"
     [tool_call] = message["tool_calls"]
@@ -1287,7 +1297,8 @@ async def test_mcp_gateway_blocked_tool_call(litellm_proxy, mcp_tool_calls, eval
     with pytest.raises(GuardrailRaisedException, match="Datadog AI Guard: request blocked"):
         await _call_echo_tool("hi")
 
-    assert evaluations == [("litellm", "answer")]
+    # Recent litellm versions also check the listed tool before the call (list_mcp_tools), as a prompt.
+    assert [evaluation for evaluation in evaluations if evaluation[1] == "answer"] == [("litellm", "answer")]
     assert mcp_tool_calls == []
 
 
@@ -1301,10 +1312,24 @@ async def test_mcp_gateway_tool_call_without_pre_mcp_call_mode(litellm_proxy, mc
 
 
 async def test_mcp_gateway_tool_call_without_default_on(litellm_proxy, mcp_tool_calls, evaluations, monkeypatch):
-    """The check does not run for the guardrails that a key, a team or a request picks."""
+    """A guardrail without default_on runs only when a key, a team or the request picks it, and none does here."""
     monkeypatch.setattr(litellm_proxy(("pre_call", "pre_mcp_call")), "default_on", False)
 
     result = await _call_echo_tool("hi")
+
+    assert result.content[0].text == "hi"
+    assert evaluations == []
+
+
+async def test_mcp_gateway_tool_call_of_a_key_that_opted_out(litellm_proxy, mcp_tool_calls, evaluations):
+    """With the request context of the call, a key that opted out of the guardrail skips the check of its calls."""
+    manager = type(_mcp_server_manager())
+    if "guardrail_context" not in manager.pre_call_tool_check.__code__.co_varnames:
+        pytest.skip("The MCP gateway hooks of this litellm version get no request context.")
+    guardrail = litellm_proxy(("pre_call", "pre_mcp_call"))
+    auth = UserAPIKeyAuth(metadata={"opted_out_global_guardrails": [guardrail.guardrail_name]})
+
+    result = await _call_echo_tool("hi", auth)
 
     assert result.content[0].text == "hi"
     assert evaluations == []
