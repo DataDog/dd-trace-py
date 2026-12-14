@@ -41,6 +41,7 @@ def test_web_response_contract_does_not_import_contrib() -> None:
     assert "ddtrace._trace.subscribers" not in sys.modules
     assert "ddtrace.trace" not in sys.modules
     assert not core.has_listeners("context.started.web.response.wsgi")
+    assert not core.has_listeners("web.response.started")
     assert not core.has_listeners("context.started.web.request")
 
 
@@ -180,6 +181,7 @@ def test_deferred_global_initialization_preserves_manual_tracing() -> None:
     assert core.has_listeners("context.started.web.request")
     assert core.has_listeners("context.ended.web.request")
     assert core.has_listeners("context.started.web.response.wsgi")
+    assert core.has_listeners("web.response.started")
     assert core.has_listeners("context.exception")
     assert tracer is not None
 

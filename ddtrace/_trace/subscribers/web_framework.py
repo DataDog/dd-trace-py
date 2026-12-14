@@ -6,6 +6,7 @@ from ddtrace._trace._inferred_proxy import _set_inferred_proxy_tags
 from ddtrace._trace.http_meta import set_http_meta
 from ddtrace._trace.http_tags import is_otel_non_error_status
 from ddtrace._trace.http_tags import set_instrumentation_resource
+from ddtrace._trace.otel.http.resource import INSTRUMENTATION_HTTP_ROUTE
 from ddtrace._trace.otel.http.resource import record_initial_instrumentation_resource
 from ddtrace._trace.otel.http.tags import set_method_tag
 from ddtrace._trace.otel.http.tags import set_otel_resource_for_method
@@ -15,6 +16,7 @@ from ddtrace._trace.web_framework import WebFrameworkRequestEvent
 from ddtrace._trace.web_framework import WebFrameworkResponseStartedEvent
 from ddtrace._trace.web_framework import WSGIRequestEvent
 from ddtrace._trace.web_framework import WSGIResponseEvent
+from ddtrace.ext import http
 from ddtrace.internal import core
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core.subscriber import ContextSubscriber
@@ -125,6 +127,14 @@ class WebFrameworkRequestSubscriber(TracingSubscriber[WebFrameworkRequestEvent])
                 )
             except Exception:
                 log.debug("%s: error adding response tags", event.integration_config.integration_name, exc_info=True)
+
+            if request_tagged and method and config._otel_trace_semantics_enabled:
+                # set_http_meta derives the OTel resource from the method, which is not passed again
+                # here, so reapply it over the instrumentation resource set above.
+                route = (
+                    event.request_route or span.get_tag(http.ROUTE) or span._get_ctx_item(INSTRUMENTATION_HTTP_ROUTE)
+                )
+                set_otel_resource_for_method(span, method, route)
 
         _set_inferred_proxy_tags(span, status_code)
         for tk, tv in event.additional_tags.items():
