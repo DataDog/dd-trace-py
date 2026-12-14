@@ -76,6 +76,7 @@ datadog = "ddtrace.contrib.internal.mlflow.auth_plugin:DatadogHeaderProvider"
 
 [project.entry-points.'ddtrace.integration_hooks']
 anthropic = "ddtrace.llmobs._contrib.anthropic"
+elevenlabs = "ddtrace.llmobs._contrib.elevenlabs"
 botocore = "ddtrace.llmobs._contrib.botocore"
 crewai = "ddtrace.llmobs._contrib.crewai"
 google_adk = "ddtrace.llmobs._contrib.google_adk"

@@ -2,6 +2,8 @@
 components:
   elevenlabs:
     - ddtrace/contrib/internal/elevenlabs/*
+    - ddtrace/llmobs/_contrib/elevenlabs/*
+    - ddtrace/llmobs/_integrations/elevenlabs*.py
   aws_sdk_bedrock_runtime:
     - ddtrace/contrib/internal/aws_sdk_bedrock_runtime/*
     - ddtrace/llmobs/_integrations/aws_sdk_bedrock_runtime.py

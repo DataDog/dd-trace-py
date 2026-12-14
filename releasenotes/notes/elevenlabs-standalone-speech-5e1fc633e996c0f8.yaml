@@ -1,0 +1,5 @@
+---
+features:
+  - |
+    elevenlabs: Adds LLM Observability support for standalone speech-to-text and text-to-speech
+    calls made through the ElevenLabs Python SDK, including HTTP streaming and realtime sessions.
