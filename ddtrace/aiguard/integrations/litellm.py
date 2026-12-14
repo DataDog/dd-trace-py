@@ -199,7 +199,7 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
 
         kwargs.setdefault("guardrail_name", GUARDRAIL_NAME)
         super().__init__(**kwargs)
-        # Without the gateway check, the hooks evaluate the synthetic prompt of each gateway tool call, as before.
+        # Without the gateway check, the hooks evaluate the synthetic prompt of each gateway tool call.
         self._mcp_gateway_checked = aiguard_config._ai_guard_mcp_enabled and _wrap_mcp_gateway()
 
     @staticmethod
@@ -404,12 +404,24 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
             # The gateway sends a guardrail exception to the client as a guardrail error, also on the REST route.
             raise GuardrailRaisedException(guardrail_name=self.guardrail_name, message=e.message) from e
 
+    def _runs_in_mcp_gateway(self) -> bool:
+        """Return True if _check_gateway_tool_call evaluates the gateway tool calls for this guardrail.
+
+        Without the hook data of the call, only a default_on guardrail with the pre_mcp_call mode runs there.
+        """
+        return (
+            self._mcp_gateway_checked
+            and aiguard_config._ai_guard_mcp_enabled
+            and self.should_run_guardrail(data={}, event_type=GuardrailEventHooks.pre_mcp_call)
+        )
+
     def _checked_by_mcp_gateway(self, call_type: Any) -> bool:
         """Return True for a tool call of the MCP gateway, which _check_gateway_tool_call evaluates with its MCP server.
 
         The hook data of this call only has the synthetic prompt that litellm makes from the tool name and arguments.
+        Other guardrails still evaluate that prompt in the hooks.
         """
-        return self._mcp_gateway_checked and call_type in _MCP_TOOL_CALL_TYPES and aiguard_config._ai_guard_mcp_enabled
+        return call_type in _MCP_TOOL_CALL_TYPES and self._runs_in_mcp_gateway()
 
     async def _on_request(
         self, data: dict[str, Any], call_type: CallTypesLiteral, claim: bool = False
@@ -711,7 +723,8 @@ def _wrap_mcp_gateway() -> bool:
 async def _check_gateway_tool_call(f: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     """Run the litellm checks of a gateway tool call, then evaluate it for each Datadog guardrail of pre_mcp_call.
 
-    Without the hook data of the call, only the guardrails with default_on run, not those of a key, team or request.
+    Without the hook data of the call, only the guardrails with default_on run. The guardrails of a key, team or
+    request evaluate the synthetic prompt of the call in the hooks instead.
     """
     result = await f(*args, **kwargs)
     # args has every parameter: self, name, arguments, server_name, user_api_key_auth, proxy_logging_obj, server.
@@ -721,9 +734,7 @@ async def _check_gateway_tool_call(f: Any, args: tuple[Any, ...], kwargs: dict[s
     guardrails = [
         callback
         for callback in litellm.callbacks
-        if isinstance(callback, DatadogAIGuardGuardrail)
-        and callback._mcp_gateway_checked
-        and callback.should_run_guardrail(data={}, event_type=GuardrailEventHooks.pre_mcp_call)
+        if isinstance(callback, DatadogAIGuardGuardrail) and callback._runs_in_mcp_gateway()
     ]
     if not guardrails:
         return result

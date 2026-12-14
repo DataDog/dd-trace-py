@@ -151,6 +151,7 @@ suites:
       - '@openai'
       - tests/aiguard/litellm_guardrail/*
       - tests/aiguard/litellm/*
+      - tests/aiguard/anthropic/mcp_echo_server.py
       - tests/aiguard/utils.py
       - tests/aiguard/suitespec.yml
     retry: 2

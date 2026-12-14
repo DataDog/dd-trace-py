@@ -2229,12 +2229,39 @@ class TestMCPGatewayToolCall:
         assert messages[0]["tool_calls"][0]["function"]["arguments"] == '{"q": "cats"}'
 
     @staticmethod
-    def _guardrail(gateway_checked):
+    def _guardrail(gateway_checked, event_hook=("pre_call", "during_call", "pre_mcp_call"), default_on=True):
         with override_ai_guard_config(_AI_GUARD_CONFIG):
             with patch("ddtrace.aiguard.integrations.litellm._wrap_mcp_gateway", return_value=gateway_checked):
-                return DatadogAIGuardGuardrail(
-                    block=True, event_hook=["pre_call", "during_call", "pre_mcp_call"], default_on=True
-                )
+                return DatadogAIGuardGuardrail(block=True, event_hook=list(event_hook), default_on=default_on)
+
+    @pytest.mark.parametrize(
+        "event_hook, default_on",
+        [
+            pytest.param(("pre_call", "during_call", "pre_mcp_call"), False, id="selected_by_a_key"),
+            pytest.param(("pre_call", "during_call"), True, id="without_pre_mcp_call"),
+        ],
+    )
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hooks_check_the_synthetic_prompt_of_guardrails_outside_the_gateway_check(
+        self, mock_req, event_hook, default_on
+    ):
+        """The gateway check runs only default_on guardrails of pre_mcp_call; the others keep the hook evaluation."""
+        mock_req.return_value = mock_evaluate_response("ALLOW")
+        messages = [user_msg("Tool: search\nArguments: {'q': 'dogs'}")]
+        guardrail = self._guardrail(gateway_checked=True, event_hook=event_hook, default_on=default_on)
+        # A key, team or request selects the guardrail through the request metadata.
+        data = make_request_data(messages, metadata={"guardrails": [guardrail.guardrail_name]})
+        data["guardrails"] = [guardrail.guardrail_name]
+
+        async def hooks():
+            await _pre_call(guardrail, data, call_type="call_mcp_tool")
+            await guardrail.async_moderation_hook(data=data, user_api_key_dict=Mock(), call_type="call_mcp_tool")
+
+        assert not guardrail._runs_in_mcp_gateway()
+        with patch.object(guardrail, "get_guardrails_messages_for_call_type", return_value=messages):
+            asyncio.run(hooks())
+
+        assert mock_req.call_count == 2
 
     @pytest.mark.parametrize("call_type", ["mcp_call", "call_mcp_tool"])
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")

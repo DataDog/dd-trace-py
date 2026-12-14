@@ -1317,7 +1317,7 @@ async def test_mcp_gateway_tool_call_with_mcp_disabled(litellm_proxy, mcp_tool_c
         result = await _call_echo_tool("hi")
 
     assert result.content[0].text == "hi"
-    # As before the gateway check: some litellm versions evaluate their synthetic prompt, never the tool call.
+    # Some litellm versions evaluate their synthetic prompt in the hooks, but the tool call is never evaluated.
     for payload in evaluated_payloads:
         assert "mcp_servers" not in payload["data"]["attributes"]
         assert not any(message.get("tool_calls") for message in payload["data"]["attributes"]["messages"])
