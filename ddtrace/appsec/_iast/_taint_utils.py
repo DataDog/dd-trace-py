@@ -404,7 +404,13 @@ class LazyTaintList:
         return self._obj.reverse(*args)
 
     def sort(self, *args, **kwargs):
-        # list.sort() only accepts keyword arguments (key=, reverse=).
+        key = kwargs.get("key")
+        if callable(key):
+
+            def tainted_key(value):
+                return key(self._taint(value))
+
+            kwargs["key"] = tainted_key
         return self._obj.sort(*args, **kwargs)
 
     # psycopg2 support
