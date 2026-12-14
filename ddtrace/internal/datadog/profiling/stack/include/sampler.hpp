@@ -72,6 +72,10 @@ class Sampler
     std::mutex thread_exit_mutex;
     std::condition_variable thread_exit_cv;
 
+    // Set when stop() timed out and left the native call registry to the sampling thread that was still running.
+    // A forked child inherits it: its registry holds the same entries and its next start() clears them.
+    std::atomic<bool> native_call_registry_reset_pending_{ false };
+
     // Pause synchronization — allows the faulthandler wrapper to temporarily
     // suspend sampling so signal handlers can be safely swapped without racing
     // with in-flight safe_memcpy calls.
@@ -154,8 +158,11 @@ class Sampler
     // Accessor for EchionSampler
     EchionSampler& get_echion() { return *echion; }
 
+    // Returns false without launching a thread if the previous sampling thread is still running.
     bool start();
-    void stop();
+    // Returns false if the sampling thread did not exit within the timeout. It keeps running until its
+    // current cycle ends, so the caller must not free state that the thread reads.
+    [[nodiscard]] bool stop();
     PauseResult pause();
     void resume();
     void register_fork_cleanup();
@@ -185,6 +192,7 @@ class Sampler
     [[nodiscard]] size_t max_frames() const;
     [[nodiscard]] size_t frame_cache_capacity() const;
     bool is_running() const { return thread_running.load(); }
+    void set_native_call_registry_reset_pending(bool value) { native_call_registry_reset_pending_.store(value); }
 
     // Returns the error that terminated the sampling thread, clearing it so it is
     // reported at most once.

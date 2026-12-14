@@ -1084,8 +1084,14 @@ class SessionManager:
     def override_settings_with_env_vars(self) -> None:
         # Kill switches.
         # These variables default to true, and if explicitly given a false value, disable a feature.
+        coverage_override = env.get("DD_CIVISIBILITY_CODE_COVERAGE_ENABLED")
         ITR_FORCE_ENABLE_COVERAGE = asbool(env.get("_DD_CIVISIBILITY_ITR_FORCE_ENABLE_COVERAGE", "false"))
-        if ITR_FORCE_ENABLE_COVERAGE:
+        if coverage_override is not None:
+            self.settings.coverage_enabled = asbool(coverage_override)
+            log.debug(
+                "TIA code coverage collection is set to %s by environment variable", self.settings.coverage_enabled
+            )
+        elif ITR_FORCE_ENABLE_COVERAGE:
             log.debug("TIA code coverage collection is enabled by environment variable")
             self.settings.coverage_enabled = True
 
