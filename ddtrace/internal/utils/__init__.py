@@ -1,7 +1,6 @@
 from typing import Any
 from typing import Optional
 from typing import Protocol
-from typing import Sequence
 from typing import Union
 from typing import cast
 

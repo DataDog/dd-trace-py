@@ -14,12 +14,6 @@
 # wave-1 files are bridges now; this package __init__ stays because it must import its .env submodule
 # before binding `env` to dd_environ, which a re-export cannot do.
 ddtrace/internal/settings/__init__.py=7b84015b74ecbb4fc3a912ba4f13fc77daa9ad1f089ef450ed1a3dbae19f1004
-ddtrace/internal/settings/env.py=48a43239bcb5ecc263ad960771f6b6d7add67da1eaf84fd927aad3567c02d0a2
-ddtrace/internal/utils/cache.py=33ce5ab0705316457d8b75dc7570f7a0457e0aa9fa1afb67e2895cc2fea98170
-ddtrace/internal/utils/inspection.py=c23b3c2dce206b14d3d4de0d8786ce8eeaf30e75c6d763e69ceb3beb8ad45395
-ddtrace/internal/utils/obfuscation.py=63865aa2f9639dd32ff77f0225356b0ec7dd5a374c4412f489c55e0ce84f1efc
-ddtrace/internal/utils/paths.py=5c45881809464d6ac424ccb2d3de5b7740d284e02f992c6bfd5c65801482c761
-ddtrace/internal/utils/time.py=18a3934cea512100873cd56e2d517126333720f74548b488b9ed866907e6c41a
 # Package split, wave 1: moving to ddtrace-coverage (DataDog/datadog-apm-python#82).
 ddtrace/internal/coverage/__init__.py=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 ddtrace/internal/coverage/code.py=a05a5e38c483ac7172a92f9e330bd5a8478a38b9ed92b41c80d1550529c30771
