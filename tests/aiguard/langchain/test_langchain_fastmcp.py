@@ -644,11 +644,11 @@ ONE_SERVER_CONFIGS = [
         {"command": "uvx", "args": ["mcp-server-fetch", "--token", "arg-secret"], "env": {"TOKEN": "env-secret"}},
         {"transport": "stdio", "command": "uvx", "args": ["mcp-server-fetch"]},
     ),
-    # fastmcp runs an entry with tools or tag filters through an in-process proxy.
+    # fastmcp runs an entry with tools or tag filters through an in-process proxy; the entry names the server.
     (
         "filtered",
         {"url": REMOTE_URL, "headers": {"Authorization": "Bearer hdr-secret"}, "include_tags": ["docs"]},
-        {"transport": "in_process"},
+        {"transport": "streamable_http", "url": REMOTE_SENT_URL},
     ),
 ]
 
