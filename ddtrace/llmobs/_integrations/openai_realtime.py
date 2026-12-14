@@ -342,7 +342,13 @@ class _ReconnectOrigin:
         self.tool_results = len(pending.tool_results)
         self.audio = _InputAudioAccumulator()
         self.audio_at_ns: Optional[int] = None
+        self.microphone_bytes = 0
         self.audio_delivery_uncertain = False
+
+
+class _TransportEpoch:
+    def __init__(self) -> None:
+        self.end_ns: Optional[int] = None
 
 
 class _ResponseTurn:
@@ -419,14 +425,13 @@ class _RealtimeState:
         # response. The next response or connection cleanup flushes any remaining hold.
         self._playing: list[Any] = []
         self._closed = False
-        self._transport_generation = 0
-        self._transport_lost_ns: Optional[int] = None
+        self._transport = _TransportEpoch()
         self._reconnect_origin: Optional[_ReconnectOrigin] = None
 
     def _reset_transport_locked(self, lost_ns: int) -> list[Any]:
         """Detach a replaced session while holding the state lock; callers finalize outside it."""
-        self._transport_generation += 1
-        self._transport_lost_ns = lost_ns
+        self._transport.end_ns = lost_ns
+        self._transport = _TransportEpoch()
         ready = self._open_turns()
         for turn in ready:
             # Freeze a format confirmed after the segment began before resetting the transport.
@@ -478,8 +483,10 @@ class _RealtimeState:
             return
         with self._state_lock:
             if self._reconnect_origin is not None:
-                self._reconnect_origin.audio_delivery_uncertain = True
-            else:
+                origin = self._reconnect_origin
+                if origin.audio.present or origin.microphone_bytes:
+                    origin.audio_delivery_uncertain = True
+            elif self._pending_input.audio.present or self._input_buffer_ms or self._pending_input_bytes:
                 self._pending_input.audio_alignment_unavailable = True
 
     def on_reconnect_target(self, *, session_persists: bool, session_is_call: bool) -> None:
@@ -507,14 +514,15 @@ class _RealtimeState:
             self._pending_input.text = text
             self._pending_input.transcript = transcript
             self._pending_input.tool_results = list(results)
-            if audio.present:
-                if not session_is_call and not origin.audio_delivery_uncertain:
-                    # All recovery appends reached a fresh model buffer, whose origin is zero.
-                    self._pending_input.audio = audio
-                    self._pending_input.audio_base_ms = 0.0
-                    self._pending_input_bytes = audio.microphone_bytes
-                    self._pending_input_bytes_at_ns = origin.audio_at_ns
-                else:
+            if not session_is_call and not origin.audio_delivery_uncertain:
+                # Cleared appends still advance the replacement session's VAD clock.
+                self._pending_input.audio = audio
+                self._pending_input_bytes = origin.microphone_bytes
+                self._pending_input_bytes_at_ns = origin.audio_at_ns
+            else:
+                if origin.microphone_bytes:
+                    self._pending_input.audio_alignment_unavailable = True
+                if audio.present:
                     # Attached calls and failed queue flushes have no reliable media origin.
                     self._pending_input.audio.present = True
                     self._pending_input.audio.start_ns = audio.start_ns
@@ -673,6 +681,7 @@ class _RealtimeState:
             self._advance_input_buffer_clock(_decoded_b64_len(b64))
             if self._reconnect_origin is not None:
                 self._reconnect_origin.audio.append(b64)
+                self._reconnect_origin.microphone_bytes += _decoded_b64_len(b64)
                 self._reconnect_origin.audio_at_ns = time.time_ns()
             self._align_pending_input()
 
@@ -691,18 +700,21 @@ class _RealtimeState:
             self._pending_input_bytes_at_ns = time.time_ns()
         self._pending_input_bytes += decoded_bytes
         bytes_per_second = _bytes_per_second(self._input_audio_mime, self._input_audio_rate)
-        if not bytes_per_second or not self._pending_input_bytes:
+        if not bytes_per_second:
             return
-        self._input_buffer_ms += self._pending_input_bytes / bytes_per_second * 1000
-        self._pending_input_bytes = 0
-        self._input_buffer_ms_at_ns = self._pending_input_bytes_at_ns
+        if self._pending_input_bytes:
+            self._input_buffer_ms += self._pending_input_bytes / bytes_per_second * 1000
+            self._pending_input_bytes = 0
+            self._input_buffer_ms_at_ns = self._pending_input_bytes_at_ns
         pending = self._pending_input
-        if pending.audio_base_ms is None and pending.audio.start_ns is not None:
-            # The first format confirmation also describes the earlier buffered bytes. Recover
-            # this segment's origin even if it began before confirmation or after a buffer clear.
+        if pending.audio.start_ns is not None:
+            # Freeze the first confirmed codec even when the buffer origin is already known.
             mime, rate = _segment_format(pending.audio, self._input_audio_mime, self._input_audio_rate)
             if _bytes_per_second(mime, rate) == bytes_per_second:
-                pending.audio_base_ms = self._input_buffer_ms - pending.audio.microphone_bytes / bytes_per_second * 1000
+                if pending.audio_base_ms is None and self._input_buffer_ms_at_ns is not None:
+                    pending.audio_base_ms = (
+                        self._input_buffer_ms - pending.audio.microphone_bytes / bytes_per_second * 1000
+                    )
                 if not pending.audio.mime:
                     pending.audio.mime, pending.audio.rate = mime, rate
 
@@ -881,7 +893,7 @@ class _RealtimeState:
             self._align_pending_input(final=True)
             input_turn = self._pending_input
             self._pending_input = _InputTurn()
-            transport_generation = self._transport_generation
+            transport = self._transport
             response_start_ns = time.time_ns()
             session_metadata = dict(self._session_config)
             model = self._model
@@ -924,12 +936,12 @@ class _RealtimeState:
         except Exception:
             log.debug("error starting realtime response span", exc_info=True)
         with self._state_lock:
-            superseded = transport_generation != self._transport_generation
+            superseded = transport is not self._transport
             closed = self._closed or superseded
             if not closed:
                 self._responses[response_id] = turn
-            elif superseded:
-                turn.response_done_ns = self._transport_lost_ns
+            elif closed:
+                turn.response_done_ns = transport.end_ns
         if closed:
             self._finalize_turn(turn, force=True)
 
@@ -978,8 +990,8 @@ class _RealtimeState:
             self._closed = True
             end_ns = self._reconnect_origin.lost_ns if self._reconnect_origin is not None else time.time_ns()
             # Span-creation callbacks may still be returning on another thread.
-            self._transport_generation += 1
-            self._transport_lost_ns = end_ns
+            if self._transport.end_ns is None:
+                self._transport.end_ns = end_ns
             pending = list(self._responses.values())
             for turn in pending:
                 if turn.response_done_ns is None:
@@ -1265,6 +1277,7 @@ class _RealtimeState:
         with self._state_lock:
             if session is None:
                 return
+            self._advance_input_buffer_clock(0)
             model = _get_attr(session, "model", None)
             if isinstance(model, str) and model:
                 self._model = model
@@ -1308,6 +1321,7 @@ class _RealtimeState:
                     self._output_audio_rate = int(output_rate)
             if voice is not None:
                 self._session_config["voice"] = str(voice)
+            self._advance_input_buffer_clock(0)
 
     def _absorb_input_item(self, item: Any) -> None:
         with self._state_lock:

@@ -8,6 +8,7 @@ connection opens. Nothing is observed when no product attaches one.
 """
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar
 import importlib
 from types import ModuleType
@@ -305,30 +306,87 @@ def _reconnect_attempt(instance: Any, *, audio_delivery_uncertain: bool) -> None
         log.debug("error observing realtime reconnect attempt", exc_info=True)
 
 
+@contextmanager
+def _observe_recovery_send(instance: Any, *, asynchronous: bool = False) -> Iterator[bool]:
+    """Older SDKs swallow flush failures; observe the transport without changing its result."""
+    socket: Any = None
+    original_send: Any = None
+    installed = False
+    remove_override = False
+    try:
+        socket = instance._connection
+        original_send = socket.send
+        attributes = getattr(socket, "__dict__", {})
+        remove_override = isinstance(attributes, dict) and "send" not in attributes
+
+        def send(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return original_send(*args, **kwargs)
+            except BaseException:
+                _reconnect_attempt(instance, audio_delivery_uncertain=True)
+                raise
+
+        async def async_send(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await original_send(*args, **kwargs)
+            except BaseException:
+                _reconnect_attempt(instance, audio_delivery_uncertain=True)
+                raise
+
+        socket.send = async_send if asynchronous else send
+        installed = True
+    except Exception:
+        log.debug("unable to observe realtime recovery delivery", exc_info=True)
+    try:
+        yield installed
+    finally:
+        if installed:
+            try:
+                if remove_override:
+                    del socket.send
+                else:
+                    socket.send = original_send
+            except Exception:
+                log.debug("error restoring realtime recovery transport", exc_info=True)
+
+
 def patched_reconnect(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
     callback = getattr(instance, "_on_reconnecting", None)
     if getattr(instance, "_dd_realtime_state", None) is None or not callable(callback):
         return func(*args, **kwargs)
 
-    previous_connection = getattr(instance, "_connection", None)
+    original_flush: Any = getattr(instance, "_flush_send_queue", None)
+    attributes = getattr(instance, "__dict__", {})
+    remove_flush_override = isinstance(attributes, dict) and "_flush_send_queue" not in attributes
+    delivery_observable = callable(original_flush)
 
     def reconnecting(event: Any) -> Any:
-        nonlocal previous_connection
-        connection = getattr(instance, "_connection", None)
-        # A failed handshake leaves the old socket; a failed queue flush replaces it.
-        _reconnect_attempt(instance, audio_delivery_uncertain=connection is not previous_connection)
-        previous_connection = connection
+        _reconnect_attempt(instance, audio_delivery_uncertain=False)
         return callback(event)
 
+    def flush(*args: Any, **kwargs: Any) -> Any:
+        nonlocal delivery_observable
+        with _observe_recovery_send(instance) as observed:
+            delivery_observable &= observed
+            return original_flush(*args, **kwargs)
+
     instance._on_reconnecting = reconnecting
+    if callable(original_flush):
+        instance._flush_send_queue = flush
     try:
         recovered = func(*args, **kwargs)
         if recovered:
-            # A successful handshake alone is insufficient: queue delivery can still fail.
+            if not delivery_observable:
+                _reconnect_attempt(instance, audio_delivery_uncertain=True)
             _reconnect_target(instance, getattr(instance, "_extra_query", None))
         return recovered
     finally:
         instance._on_reconnecting = callback
+        if callable(original_flush):
+            if remove_flush_override:
+                del instance._flush_send_queue
+            else:
+                instance._flush_send_queue = original_flush
 
 
 async def patched_async_reconnect(
@@ -338,24 +396,38 @@ async def patched_async_reconnect(
     if getattr(instance, "_dd_realtime_state", None) is None or not callable(callback):
         return await func(*args, **kwargs)
 
-    previous_connection = getattr(instance, "_connection", None)
+    original_flush: Any = getattr(instance, "_flush_send_queue", None)
+    attributes = getattr(instance, "__dict__", {})
+    remove_flush_override = isinstance(attributes, dict) and "_flush_send_queue" not in attributes
+    delivery_observable = callable(original_flush)
 
     def reconnecting(event: Any) -> Any:
-        nonlocal previous_connection
-        connection = getattr(instance, "_connection", None)
-        # A failed handshake leaves the old socket; a failed queue flush replaces it.
-        _reconnect_attempt(instance, audio_delivery_uncertain=connection is not previous_connection)
-        previous_connection = connection
+        _reconnect_attempt(instance, audio_delivery_uncertain=False)
         return callback(event)
 
+    async def flush(*args: Any, **kwargs: Any) -> Any:
+        nonlocal delivery_observable
+        with _observe_recovery_send(instance, asynchronous=True) as observed:
+            delivery_observable &= observed
+            return await original_flush(*args, **kwargs)
+
     instance._on_reconnecting = reconnecting
+    if callable(original_flush):
+        instance._flush_send_queue = flush
     try:
         recovered = await func(*args, **kwargs)
         if recovered:
+            if not delivery_observable:
+                _reconnect_attempt(instance, audio_delivery_uncertain=True)
             _reconnect_target(instance, getattr(instance, "_extra_query", None))
         return recovered
     finally:
         instance._on_reconnecting = callback
+        if callable(original_flush):
+            if remove_flush_override:
+                del instance._flush_send_queue
+            else:
+                instance._flush_send_queue = original_flush
 
 
 def patched_recv(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
