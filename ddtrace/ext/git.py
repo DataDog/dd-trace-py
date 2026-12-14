@@ -10,7 +10,6 @@ import os
 import random
 import re
 from shutil import which
-import subprocess
 from tempfile import TemporaryDirectory
 from typing import NamedTuple  # noqa:F401
 from typing import Optional  # noqa:F401
@@ -19,6 +18,7 @@ from typing import Union  # noqa:F401
 
 from ddtrace.internal import compat
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.native import run_command
 from ddtrace.internal.settings import env
 from ddtrace.internal.utils.cache import cached
 from ddtrace.internal.utils.time import StopWatch
@@ -249,21 +249,18 @@ def _git_subprocess_cmd_with_details(
     log.debug("Executing git command: %s", git_cmd)
 
     with StopWatch() as stopwatch:
-        process = subprocess.Popen(
+        returncode, stdout, stderr = run_command(
             git_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE,
             cwd=cwd,
-            env={**env, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""} if local_only else None,
+            input=std_in,
+            env={"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""} if local_only else None,
         )
-        stdout, stderr = process.communicate(input=std_in)
 
     return _GitSubprocessDetails(
         compat.ensure_text(stdout).strip(),
         compat.ensure_text(stderr).strip(),
         stopwatch.elapsed() * 1000,  # StopWatch measures elapsed time in seconds
-        process.returncode,
+        returncode,
     )
 
 

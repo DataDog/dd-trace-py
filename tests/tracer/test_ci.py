@@ -162,48 +162,35 @@ def test_tag_metadata_ignores_forced_column_formatting(git_repo):
     assert "git.tag" not in git.extract_git_metadata(cwd=git_repo)
 
 
-def test_git_safe_directory_override_added_for_repo_root(tmp_path, monkeypatch):
+@pytest.fixture
+def git_command(monkeypatch):
+    captured = {}
+
+    def fake_run_command(args, **kwargs):
+        captured["args"] = args
+        return 0, b"", b""
+
+    monkeypatch.setattr(git, "run_command", fake_run_command)
+    monkeypatch.setattr(git, "_get_executable_path", lambda name, mode=None: "/usr/bin/git")
+    return captured
+
+
+def test_git_safe_directory_override_added_for_repo_root(tmp_path, git_command):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / ".git").mkdir()
     subdir = repo / "subdir"
     subdir.mkdir()
 
-    captured = {}
-
-    class FakePopen:
-        def __init__(self, args, **kwargs):
-            captured["args"] = args
-            self.returncode = 0
-
-        def communicate(self, input=None):  # noqa: A002
-            return b"", b""
-
-    monkeypatch.setattr(git.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(git, "_get_executable_path", lambda name, mode=None: "/usr/bin/git")
-
     git._git_subprocess_cmd_with_details("status", cwd=str(subdir))
 
-    assert captured["args"][:3] == ["/usr/bin/git", "-c", f"safe.directory={str(repo)}"]
+    assert git_command["args"][:3] == ["/usr/bin/git", "-c", f"safe.directory={str(repo)}"]
 
 
-def test_git_safe_directory_override_uses_start_dir_without_repo(monkeypatch, tmp_path):
-    captured = {}
-
-    class FakePopen:
-        def __init__(self, args, **kwargs):
-            captured["args"] = args
-            self.returncode = 0
-
-        def communicate(self, input=None):  # noqa: A002
-            return b"", b""
-
-    monkeypatch.setattr(git.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(git, "_get_executable_path", lambda name, mode=None: "/usr/bin/git")
-
+def test_git_safe_directory_override_uses_start_dir_without_repo(git_command, tmp_path):
     git._git_subprocess_cmd_with_details("status", cwd=str(tmp_path))
 
-    assert captured["args"] == [
+    assert git_command["args"] == [
         "/usr/bin/git",
         "-c",
         f"safe.directory={os.path.realpath(str(tmp_path))}",
@@ -211,7 +198,7 @@ def test_git_safe_directory_override_uses_start_dir_without_repo(monkeypatch, tm
     ]
 
 
-def test_git_safe_directory_override_uses_realpath_for_symlinked_repo(monkeypatch, tmp_path):
+def test_git_safe_directory_override_uses_realpath_for_symlinked_repo(git_command, tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / ".git").mkdir()
@@ -223,29 +210,16 @@ def test_git_safe_directory_override_uses_realpath_for_symlinked_repo(monkeypatc
     except OSError:
         pytest.skip("Symlinks not supported on this platform")
 
-    captured = {}
-
-    class FakePopen:
-        def __init__(self, args, **kwargs):
-            captured["args"] = args
-            self.returncode = 0
-
-        def communicate(self, input=None):  # noqa: A002
-            return b"", b""
-
-    monkeypatch.setattr(git.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(git, "_get_executable_path", lambda name, mode=None: "/usr/bin/git")
-
     git._git_subprocess_cmd_with_details("status", cwd=str(symlink / "subdir"))
 
-    assert captured["args"][:3] == [
+    assert git_command["args"][:3] == [
         "/usr/bin/git",
         "-c",
         f"safe.directory={os.path.realpath(str(repo))}",
     ]
 
 
-def test_git_safe_directory_override_uses_bare_repo_root(monkeypatch, tmp_path):
+def test_git_safe_directory_override_uses_bare_repo_root(git_command, tmp_path):
     repo = tmp_path / "repo.git"
     repo.mkdir()
     (repo / "objects").mkdir()
@@ -254,22 +228,9 @@ def test_git_safe_directory_override_uses_bare_repo_root(monkeypatch, tmp_path):
     subdir = repo / "objects" / "pack"
     subdir.mkdir(parents=True)
 
-    captured = {}
-
-    class FakePopen:
-        def __init__(self, args, **kwargs):
-            captured["args"] = args
-            self.returncode = 0
-
-        def communicate(self, input=None):  # noqa: A002
-            return b"", b""
-
-    monkeypatch.setattr(git.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(git, "_get_executable_path", lambda name, mode=None: "/usr/bin/git")
-
     git._git_subprocess_cmd_with_details("status", cwd=str(subdir))
 
-    assert captured["args"][:3] == ["/usr/bin/git", "-c", f"safe.directory={str(repo)}"]
+    assert git_command["args"][:3] == ["/usr/bin/git", "-c", f"safe.directory={str(repo)}"]
 
 
 def test_extract_git_user_provided_metadata_overwrites_ci(git_repo):
@@ -314,8 +275,7 @@ def test_extract_git_user_provided_metadata_overwrites_ci(git_repo):
 def test_git_executable_not_found_error(git_repo_empty):
     """If git executable not available, should raise internally, log, and not extract any tags."""
     with mock.patch("ddtrace.ext.ci.git.log") as log:
-        with mock.patch("ddtrace.ext.ci.git.subprocess.Popen") as mock_popen:
-            mock_popen.side_effect = FileNotFoundError()
+        with mock.patch("ddtrace.ext.git.run_command", side_effect=FileNotFoundError()):
             extracted_tags = git.extract_git_metadata(cwd=git_repo_empty)
         log.error.assert_called_with("Git executable not found, cannot extract git metadata.")
 

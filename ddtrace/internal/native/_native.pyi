@@ -1450,6 +1450,25 @@ def read_distribution(entry: str, directory: str) -> Optional[tuple[Optional[str
     """
     ...
 
+def run_command(
+    args: list[str],
+    cwd: Optional[str] = None,
+    input: Optional[bytes] = None,  # noqa: A002
+    env: Optional[dict[str, str]] = None,
+) -> tuple[int, bytes, bytes]:
+    """Run a command to completion and capture its output.
+
+    :param args: The program followed by its arguments.
+    :param cwd: The working directory of the command.
+    :param input: Written to the command's stdin, which is then closed. Without it, stdin is empty.
+    :param env: Variables added to the inherited environment.
+    :return: ``(returncode, stdout, stderr)``. As with ``subprocess``, the return code is the
+        negated signal number when a signal killed the command.
+    :raises OSError: If the command cannot be started, e.g. ``FileNotFoundError``.
+    :raises RuntimeError: If running the command fails unexpectedly; never ``PanicException``.
+    """
+    ...
+
 def scan_distributions(
     entry: str,
     module_suffixes: list[str],
