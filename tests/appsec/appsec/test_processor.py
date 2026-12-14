@@ -17,7 +17,6 @@ from ddtrace.appsec._ddwaf.waf import py_ddwaf_builder_get_config_paths
 from ddtrace.appsec._metrics import log_waf_error
 from ddtrace.appsec._processor import AppSecSpanProcessor
 from ddtrace.appsec._processor import _serialize_address_values
-from ddtrace.appsec._processor import _transform_headers
 from ddtrace.constants import USER_KEEP
 from ddtrace.contrib.internal.trace_utils import set_http_meta
 from ddtrace.ext import SpanTypes
@@ -38,57 +37,6 @@ config_asm = {"_asm_enabled": True}
 config_good_rules = {"_asm_static_rule_file": rules.RULES_GOOD_PATH, "_asm_enabled": True}
 config_bad_rules = {"_asm_static_rule_file": rules.RULES_BAD_PATH, "_asm_enabled": True, "_raise": True}
 EMPTY_HEADER_FINGERPRINT = "hdr-0000000000--0-"
-
-
-def test_transform_headers():
-    transformed = _transform_headers(
-        {
-            "hello": "world",
-            "Foo": "bar1",
-            "foo": "bar2",
-            "fOO": "bar3",
-            "BAR": "baz",
-            "COOKIE": "secret",
-        },
-    )
-    assert set(transformed.keys()) == {"hello", "bar", "foo"}
-    assert transformed["hello"] == "world"
-    assert transformed["bar"] == "baz"
-    assert set(transformed["foo"]) == {"bar1", "bar2", "bar3"}
-
-
-def test_transform_headers_merges_lists_without_nesting_or_mutating():
-    first = ["a", "b"]
-    second = ["c", "d"]
-
-    assert _transform_headers({"X-Foo": "a", "x-foo": ["b", "c"]}) == {"x-foo": ["a", "b", "c"]}
-    assert _transform_headers({"X-Foo": first, "x-foo": "c"}) == {"x-foo": ["a", "b", "c"]}
-    assert _transform_headers({"X-Foo": first, "x-foo": second}) == {"x-foo": ["a", "b", "c", "d"]}
-    assert first == ["a", "b"]
-    assert second == ["c", "d"]
-
-
-def test_transform_headers_handles_bytes_and_non_string_keys():
-    raw = {b"Location": b"/a", "location": "/b", b"Cookie": b"s=1", b"Set-Cookie": b"t=2", 123: "ignored"}
-
-    assert _transform_headers(raw, strip_cookies=True) == {"location": [b"/a", "/b"]}
-    assert _transform_headers(raw, strip_cookies=False) == {
-        "location": [b"/a", "/b"],
-        "cookie": b"s=1",
-        "set-cookie": b"t=2",
-    }
-
-
-def test_transform_headers_handles_none_non_mappings_and_items_objects():
-    class _ItemsOnly:
-        def items(self):
-            return [("Location", "/next"), ("X-Dup", "1"), ("x-dup", "2")]
-
-    for invalid in (None, {}, [], (), 123, "not-headers", object()):
-        assert _transform_headers(invalid) == {}
-
-    assert _transform_headers([("X-Ok", "1"), ("only-one",), "bad"]) == {"x-ok": "1"}
-    assert _transform_headers(_ItemsOnly()) == {"location": "/next", "x-dup": ["1", "2"]}
 
 
 @pytest.mark.parametrize(

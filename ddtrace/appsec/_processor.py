@@ -1,4 +1,3 @@
-from collections.abc import Iterable
 from collections.abc import Sequence
 import dataclasses
 import errno
@@ -27,6 +26,7 @@ from ddtrace.appsec._trace_utils import _asm_manual_keep
 from ddtrace.appsec._utils import Binding_error
 from ddtrace.appsec._utils import Block_config
 from ddtrace.appsec._utils import DDWaf_result
+from ddtrace.appsec._waf_headers import normalize_waf_headers
 from ddtrace.constants import _ORIGIN_KEY
 from ddtrace.constants import _RUNTIME_FAMILY
 from ddtrace.ext import SpanTypes
@@ -53,54 +53,9 @@ class _DDWafNotInitialized:
 _DDWAF_NOT_INITIALIZED = _DDWafNotInitialized()
 
 
-def _transform_headers(
-    data: Any,
-    *,
-    strip_cookies: bool = True,
-) -> dict[str, Any]:
-    if type(data) is dict:
-        # Fast path for the common dict case without a getattr lookup.
-        headers: Iterable[Any] = data.items()
-    elif isinstance(data, (list, tuple)):
-        headers = data
-    else:
-        items = getattr(data, "items", None)
-        if not callable(items):
-            return {}
-        headers = items()
-
-    normalized: dict[str, Any] = {}
-    for entry in headers:
-        try:
-            header, value = entry
-        except (TypeError, ValueError):
-            continue
-        if isinstance(header, str):
-            header = header.lower()
-        elif isinstance(header, bytes):
-            header = header.decode("latin-1").lower()
-        else:
-            continue
-        if strip_cookies and header in ("cookie", "set-cookie"):
-            continue
-        if header in normalized:  # if a header with the same lowercase name already exists, let's make it an array
-            existing = normalized[header]
-            if not isinstance(existing, list):
-                existing = [existing]
-                normalized[header] = existing
-            if isinstance(value, list):
-                existing.extend(value)
-            else:
-                existing.append(value)
-        else:
-            # Copy caller-owned lists once so later merges cannot mutate them in place.
-            normalized[header] = list(value) if isinstance(value, list) else value
-    return normalized
-
-
 def _serialize_address_values(waf_name: str, value: Any) -> Any:
     if waf_name in WAF_DATA_NAMES.HEADER_ADDRESSES:
-        return _transform_headers(value, strip_cookies=waf_name in WAF_DATA_NAMES.NO_COOKIES_HEADER_ADDRESSES)
+        return normalize_waf_headers(value, strip_cookies=waf_name in WAF_DATA_NAMES.NO_COOKIES_HEADER_ADDRESSES)
     return value
 
 
