@@ -304,13 +304,13 @@ def _instrument_message(messages, start_ns, instance, err):
         # reset span start time to before function call
         span.start_ns = start_ns
         cluster_id = None
+        if first_message is not None:
+            cluster_id = _get_cluster_id(instance, topic)
+            core.set_item("kafka_cluster_id", cluster_id)
 
         for message in messages:
             if message is not None:
-                message_topic = str(message.topic())
-                cluster_id = _get_cluster_id(instance, message_topic)
-                core.set_item("kafka_cluster_id", cluster_id)
-                core.set_item("kafka_topic", message_topic)
+                core.set_item("kafka_topic", str(message.topic()))
                 core.dispatch("kafka.consume.start", (instance, message, span))
 
         event.cluster_id = cluster_id
