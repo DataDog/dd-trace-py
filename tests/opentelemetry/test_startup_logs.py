@@ -54,9 +54,12 @@ def _startup_configurations(env_overrides):
             "DD_REMOTE_CONFIGURATION_ENABLED": "false",
             # Nothing listens there, so the tracer neither reaches an Agent nor waits on DNS.
             "DD_TRACE_AGENT_URL": "http://127.0.0.1:1",
+            # The configuration is an INFO record, which the default WARNING level filters out.
+            "DD_TRACE_LOG_LEVEL": "INFO",
         }
     )
     env.update(env_overrides)
+    env = {k: v for k, v in env.items() if v is not None}
     process = subprocess.run(
         [sys.executable, "-c", "import ddtrace.auto"], env=env, capture_output=True, text=True, timeout=60
     )
@@ -115,8 +118,7 @@ def test_startup_logs_report_otel_configuration():
     assert configuration["OTEL_EXPORTER_OTLP_METRICS_COMPRESSION"] == "gzip"
     assert configuration["OTEL_SERVICE_NAME"] == "otel-startup"
     assert configuration["OTEL_RESOURCE_ATTRIBUTES"]["service.name"] == "otel-startup"
-    # DD_TRACE_STARTUP_LOGS emits the configuration although the ddtrace logger only emits warnings.
-    assert configuration["OTEL_LOG_LEVEL"] == "warn"
+    assert configuration["OTEL_LOG_LEVEL"] == "info"
 
 
 def test_startup_logs_report_otel_defaults():
@@ -154,6 +156,12 @@ def test_startup_logs_debug_mode_reports_otel_log_level():
 
 def test_startup_logs_disabled():
     assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "false"}) == []
+
+
+def test_startup_logs_respect_default_log_level():
+    """Startup logs are not written when the ddtrace logger level filters out INFO records."""
+    assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "true", "DD_TRACE_LOG_LEVEL": None}) == []
+    assert _startup_configurations({"DD_TRACE_STARTUP_LOGS": "true", "DD_TRACE_LOG_LEVEL": "WARNING"}) == []
 
 
 def test_startup_logs_redact_otlp_credentials():

@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    tracing: Fixes an issue where the ``DATADOG TRACER CONFIGURATION`` startup log was written to stderr as
+    unformatted text when the ``ddtrace`` logger level was above ``INFO``, which is the default. Log pipelines
+    commonly classify such lines as errors. The startup log is now emitted only when the ``ddtrace`` logger
+    allows ``INFO`` records, for example with ``DD_TRACE_LOG_LEVEL=INFO`` or ``DD_TRACE_DEBUG=true``.

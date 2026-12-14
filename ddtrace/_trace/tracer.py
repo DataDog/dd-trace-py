@@ -420,12 +420,10 @@ class Tracer:
                 self._log_compat(logging.WARNING, "- DATADOG TRACER DIAGNOSTIC - %s" % msg)
             else:
                 msg = "- DATADOG TRACER CONFIGURATION - %s" % info_json
+                # Bypassing the logger level would send the record to ddtrace's default stderr handler
+                # as unformatted text, which log pipelines commonly classify as an error.
                 if log.isEnabledFor(logging.INFO):
                     self._log_compat(logging.INFO, msg)
-                elif config._startup_logs_enabled and log.manager.disable < logging.INFO:
-                    # DD_TRACE_STARTUP_LOGS asks for the configuration even when the ddtrace logger level,
-                    # which inherits the WARNING default of the root logger, filters out INFO records.
-                    log.handle(log.makeRecord(log.name, logging.INFO, __file__, 0, msg, (), None))
 
                 # Always log errors since we're either in debug_mode or start up logs
                 # are enabled.
