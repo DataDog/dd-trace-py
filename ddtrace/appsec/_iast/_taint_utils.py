@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from collections import abc
+from reprlib import recursive_repr
 from typing import Any
 from typing import Optional
 from typing import Union
@@ -426,15 +427,26 @@ class LazyTaintList:
 
 
 class _LazyTaintKeysView(abc.KeysView):
+    @recursive_repr()
+    def __repr__(self):
+        return f"{type(self).__name__}({list(self._mapping._obj.keys())!r})"
+
     def __reversed__(self):
         return reversed(self._mapping)
 
 
 class _LazyTaintItemsView(abc.ItemsView):
+    @recursive_repr()
+    def __repr__(self):
+        return f"{type(self).__name__}({list(self._mapping._obj.items())!r})"
+
     def __contains__(self, item):
         if not isinstance(item, tuple) or len(item) != 2:
             return False
-        return super().__contains__(item)
+        key, expected = item
+        missing = object()
+        value = self._mapping.get(key, missing)
+        return value is not missing and (value is expected or value == expected)
 
     def __reversed__(self):
         for k in reversed(self._mapping):
@@ -442,6 +454,10 @@ class _LazyTaintItemsView(abc.ItemsView):
 
 
 class _LazyTaintValuesView(abc.ValuesView):
+    @recursive_repr()
+    def __repr__(self):
+        return f"{type(self).__name__}({list(self._mapping._obj.values())!r})"
+
     def __reversed__(self):
         for k in reversed(self._mapping):
             yield self._mapping[k]

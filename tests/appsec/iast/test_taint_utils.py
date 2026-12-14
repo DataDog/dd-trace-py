@@ -1,3 +1,4 @@
+from collections import defaultdict
 import sys
 
 import pytest
@@ -384,8 +385,19 @@ def test_lazy_taint_list_sort_dict_elements_preserve_views_and_taint(iast_contex
     assert keys_view == {"name", "extra"}
     assert ("name", "second") in items_view
     assert "not-a-pair" not in items_view
+    assert "second" not in repr(keys_view)
+    assert "name" in repr(keys_view)
+    assert "name" not in repr(values_view)
+    assert "second" in repr(values_view)
     assert all(is_pyobject_tainted(k) for k in keys_view)
     assert all(is_pyobject_tainted(v) for v in values_view)
+
+    # Item membership checks must not invoke defaultdict.__missing__ or insert missing keys.
+    backing = defaultdict(list)
+    lazy_default = LazyTaintDict(backing, origins=(OriginType.PARAMETER_NAME, OriginType.PARAMETER))
+    assert ("missing", []) not in lazy_default.items()
+    assert len(backing) == 0
+    assert "missing" not in backing
 
     # Nested values accessed inside the sort key callback are lazily tainted.
     seen_nested_tainted = []
