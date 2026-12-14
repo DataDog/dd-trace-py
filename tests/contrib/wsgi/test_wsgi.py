@@ -1474,10 +1474,14 @@ def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, p
     roots: list[Span] = []
     responses: list[Span] = []
     finished: list[str] = []
+    closed: list[None] = []
 
     class Response:
         def __iter__(self) -> Iterator[bytes]:
             raise failure
+
+        def close(self) -> None:
+            closed.append(None)
 
     class Middleware(DDWSGIMiddleware):
         def _response_span_modifier(self, span: Span, response: Any) -> None:
@@ -1501,6 +1505,8 @@ def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, p
     assert roots[0].error == 1
     assert responses[0].error == 1
     assert finished == ["response", "request"]
+    # The server never receives the response, so the middleware closes it.
+    assert closed == [None]
     assert all(span.finished for span in test_spans.pop())
 
 
