@@ -425,6 +425,28 @@ class LazyTaintList:
         return value
 
 
+class _LazyTaintKeysView(abc.KeysView):
+    def __reversed__(self):
+        return reversed(self._mapping)
+
+
+class _LazyTaintItemsView(abc.ItemsView):
+    def __contains__(self, item):
+        if not isinstance(item, tuple) or len(item) != 2:
+            return False
+        return super().__contains__(item)
+
+    def __reversed__(self):
+        for k in reversed(self._mapping):
+            yield (k, self._mapping[k])
+
+
+class _LazyTaintValuesView(abc.ValuesView):
+    def __reversed__(self):
+        for k in reversed(self._mapping):
+            yield self._mapping[k]
+
+
 class LazyTaintDict:
     def __init__(self, original_dict, origins=(0, 0), override_pyobject_tainted=False):
         from ddtrace.appsec._iast._taint_tracking import OriginType
@@ -500,7 +522,8 @@ class LazyTaintDict:
         return self
 
     def __iter__(self):
-        return iter(self.keys())
+        for k in self._obj.keys():
+            yield self._taint(k, k, self._origin_key)
 
     def __le__(self, other):
         if _is_tainted_struct(other):
@@ -533,8 +556,7 @@ class LazyTaintDict:
         return repr(self._obj)
 
     def __reversed__(self):
-        # keys() is a generator, which reversed() cannot consume.
-        return reversed(list(self.keys()))
+        return reversed(list(self))
 
     def __ror__(self, other):
         return LazyTaintDict(
@@ -572,12 +594,10 @@ class LazyTaintDict:
         return self._taint(res, key)
 
     def items(self):
-        for k in self.keys():
-            yield (k, self[k])
+        return _LazyTaintItemsView(self)
 
     def keys(self):
-        for k in self._obj.keys():
-            yield self._taint(k, k, self._origin_key)
+        return _LazyTaintKeysView(self)
 
     def pop(self, key, /, *args):
         if len(args) == 1:
@@ -603,8 +623,7 @@ class LazyTaintDict:
         self._obj.update(*args, **kargs)
 
     def values(self):
-        for _, v in self.items():
-            yield v
+        return _LazyTaintValuesView(self)
 
     # Django Query Dict support
     def getlist(self, key, default=None):
