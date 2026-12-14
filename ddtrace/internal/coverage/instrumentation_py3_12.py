@@ -8,6 +8,8 @@ This module supports two modes:
 The mode is controlled by the _DD_COVERAGE_FILE_LEVEL environment variable.
 """
 
+from bisect import bisect_left
+from bisect import bisect_right
 import dis
 import sys
 from types import CodeType
@@ -49,9 +51,14 @@ POP_JUMP_IF_NONE = dis.opmap["POP_JUMP_IF_NONE"]
 POP_JUMP_IF_NOT_NONE = dis.opmap["POP_JUMP_IF_NOT_NONE"]
 # LOAD_SMALL_INT was added in 3.14, replacing LOAD_CONST for small integer literals.
 LOAD_SMALL_INT = dis.opmap.get("LOAD_SMALL_INT")
-_JUMP_OPCODES = frozenset(dis.hasjrel) | frozenset(dis.hasjabs)
+_BACKWARD_JUMP_OPCODES = frozenset(op for op in dis.hasjrel if "BACKWARD" in dis.opname[op])
+_FORWARD_JUMP_OPCODES = frozenset(op for op in dis.hasjrel if op not in _BACKWARD_JUMP_OPCODES)
+_ABS_JUMP_OPCODES = frozenset(dis.hasjabs)
 _CONDITIONAL_JUMP_OPCODES = frozenset((POP_JUMP_IF_FALSE, POP_JUMP_IF_TRUE, POP_JUMP_IF_NONE, POP_JUMP_IF_NOT_NONE))
 _RETURN_OPCODES = frozenset(op for name in ("RETURN_VALUE", "RETURN_CONST") if (op := dis.opmap.get(name)) is not None)
+# Hard bound on inner jump-target scans in _find_conditional_guard_regions so even adversarial
+# deeply-nested bytecode falls back conservatively instead of stalling module import.
+_MAX_BRANCH_ANALYSIS_STEPS = 50_000
 
 # In Python 3.15 (PEP 810 lazy imports), IMPORT_NAME's arg is bit-packed:
 # bits 2+ = name index into co_names, bits 0-1 = lazy/eager flags.
@@ -596,12 +603,65 @@ def _exception_handler_targets(code: CodeType) -> t.Optional[set[int]]:
 _GuardRegion = t.Tuple[int, int, int, bool, int]  # noqa: UP006
 
 
+def _decode_module_control_flow(
+    code: CodeType,
+) -> tuple[list[tuple[int, int, t.Optional[int]]], list[int]]:
+    """Decode instruction offsets, opcodes, jump targets, and IMPORT_NAME offsets directly from co_code.
+
+    Avoids dis.get_instructions() so constant formatting (for example repr() of large integers
+    under sys.int_max_str_digits) never runs and cannot fail valid module imports.
+    """
+    co_code = code.co_code
+    code_len = len(co_code)
+    instructions: list[tuple[int, int, t.Optional[int]]] = []
+    import_offsets: list[int] = []
+
+    ext = 0
+    i = 0
+    while i + 1 < code_len:
+        op = co_code[i]
+        arg = co_code[i + 1]
+        if op == CACHE:
+            i += 2
+            continue
+        if op == EXTENDED_ARG:
+            ext = (ext | arg) << 8
+            i += 2
+            continue
+
+        full_arg = ext | arg
+        ext = 0
+        nxt = i + 2
+        while nxt + 1 < code_len and co_code[nxt] == CACHE:
+            nxt += 2
+
+        target: t.Optional[int] = None
+        if op in _FORWARD_JUMP_OPCODES:
+            target = nxt + full_arg * 2
+        elif op in _BACKWARD_JUMP_OPCODES:
+            target = nxt - full_arg * 2
+        elif op in _ABS_JUMP_OPCODES:
+            target = full_arg * 2
+        elif op == IMPORT_NAME:
+            import_offsets.append(i)
+
+        instructions.append((i, op, target))
+        i = nxt
+
+    return instructions, import_offsets
+
+
+def _has_offset_in_range(sorted_offsets: list[int], lo: int, hi: int) -> bool:
+    idx = bisect_left(sorted_offsets, lo)
+    return idx < len(sorted_offsets) and sorted_offsets[idx] < hi
+
+
 def _find_conditional_guard_regions(code: CodeType) -> tuple[_GuardRegion, ...]:
     """Identify isolated module-level conditional branch regions directly from executing bytecode.
 
-    Returns ``(start, end, branch_offset, is_right_edge, jump_target)`` tuples for forward
-    conditional jumps (``POP_JUMP_IF_FALSE``, ``POP_JUMP_IF_TRUE``, ``POP_JUMP_IF_NONE``,
-    ``POP_JUMP_IF_NOT_NONE``):
+    Returns ``(start, end, branch_offset, is_right_edge, jump_target)`` tuples sorted by ``start``
+    for forward conditional jumps (``POP_JUMP_IF_FALSE``, ``POP_JUMP_IF_TRUE``,
+    ``POP_JUMP_IF_NONE``, ``POP_JUMP_IF_NOT_NONE``):
 
     - Fallthrough regions ``(branch_offset + 1, jump_target)`` with no incoming external jump or
       exception-handler target.
@@ -609,39 +669,57 @@ def _find_conditional_guard_regions(code: CodeType) -> tuple[_GuardRegion, ...]:
       cannot fall through (``JUMP_FORWARD`` or ``RETURN_*``) and ``branch_offset -> jump_target``
       is the only external entry into the region.
 
-    Only the executing code object is inspected; no source file is read.
+    Only the executing code object is inspected; no source file is read and constants are never
+    formatted. Only branches whose body contains at least one ``IMPORT_NAME`` are verified, and
+    incoming jumps are indexed by destination for bounded startup work.
     """
     exc_targets = _exception_handler_targets(code)
     if exc_targets is None:
         return ()
 
-    instructions = [ins for ins in dis.get_instructions(code) if ins.opcode != EXTENDED_ARG]
-    offset_to_index = {ins.offset: idx for idx, ins in enumerate(instructions)}
-    jumps: list[tuple[int, int]] = [
-        (ins.offset, ins.argval) for ins in instructions if ins.opcode in _JUMP_OPCODES and isinstance(ins.argval, int)
-    ]
+    instructions, import_offsets = _decode_module_control_flow(code)
+    if not import_offsets:
+        return ()
+
+    sorted_exc = sorted(exc_targets)
+    offset_to_index: dict[int, int] = {}
+    sources_by_dst: dict[int, list[int]] = {}
+    for idx, (offset, _op, target) in enumerate(instructions):
+        offset_to_index[offset] = idx
+        if target is not None:
+            sources_by_dst.setdefault(target, []).append(offset)
+
+    unique_dsts = sorted(sources_by_dst)
+    # sources_by_dst[d] is appended in ascending instruction offset order, so [0] is min and [-1] is max.
+    dst_min_src = [sources_by_dst[d][0] for d in unique_dsts]
+    dst_max_src = [sources_by_dst[d][-1] for d in unique_dsts]
 
     regions: list[_GuardRegion] = []
     code_len = len(code.co_code)
+    steps = 0
 
-    for ins in instructions:
-        if ins.opcode not in _CONDITIONAL_JUMP_OPCODES:
+    for branch_offset, op, jump_target in instructions:
+        if op not in _CONDITIONAL_JUMP_OPCODES:
             continue
-        jump_target = ins.argval
-        branch_offset = ins.offset
-        if not isinstance(jump_target, int) or jump_target <= branch_offset:
+        if jump_target is None or jump_target <= branch_offset:
             continue
 
         # 1. Fallthrough (positive) region: (branch_offset, jump_target).
-        # Reachable only by falling through branch_offset when no external jump or exception
-        # handler targets inside it (rejects e.g. `if cond or other:`).
-        has_external_left_jump = any(
-            (j_off <= branch_offset or j_off >= jump_target) and branch_offset < j_dst < jump_target
-            for j_off, j_dst in jumps
-        )
-        has_left_exc = any(branch_offset <= target < jump_target for target in exc_targets)
-        if not has_external_left_jump and not has_left_exc:
-            regions.append((branch_offset + 1, jump_target, branch_offset, False, jump_target))
+        # Skip branches containing no imports before doing any isolation scan.
+        if _has_offset_in_range(import_offsets, branch_offset + 1, jump_target):
+            if not _has_offset_in_range(sorted_exc, branch_offset, jump_target):
+                lo_idx = bisect_right(unique_dsts, branch_offset)
+                hi_idx = bisect_left(unique_dsts, jump_target)
+                steps += hi_idx - lo_idx
+                if steps > _MAX_BRANCH_ANALYSIS_STEPS:
+                    return ()
+                has_external_left_jump = False
+                for k in range(lo_idx, hi_idx):
+                    if dst_min_src[k] <= branch_offset or dst_max_src[k] >= jump_target:
+                        has_external_left_jump = True
+                        break
+                if not has_external_left_jump:
+                    regions.append((branch_offset + 1, jump_target, branch_offset, False, jump_target))
 
         # 2. Taken-jump (else) region: [jump_target, else_end).
         # Valid only when the instruction immediately before jump_target cannot fall through into
@@ -650,36 +728,61 @@ def _find_conditional_guard_regions(code: CodeType) -> tuple[_GuardRegion, ...]:
         if target_idx is None or target_idx == 0:
             continue
         prev_idx = target_idx - 1
-        while prev_idx >= 0 and instructions[prev_idx].opcode == NOP:
+        while prev_idx >= 0 and instructions[prev_idx][1] == NOP:
             prev_idx -= 1
         if prev_idx < 0:
             continue
 
-        prev_ins = instructions[prev_idx]
+        _, prev_op, prev_target = instructions[prev_idx]
         else_end: t.Optional[int] = None
-        if prev_ins.opcode == JUMP_FORWARD and isinstance(prev_ins.argval, int) and prev_ins.argval > jump_target:
-            else_end = prev_ins.argval
-        elif prev_ins.opcode in _RETURN_OPCODES:
+        if prev_op == JUMP_FORWARD and prev_target is not None and prev_target > jump_target:
+            else_end = prev_target
+        elif prev_op in _RETURN_OPCODES:
             # End-of-module else: stop before any cold exception handler or earlier external jump target.
-            delimiters = [target for target in exc_targets if target >= jump_target]
-            delimiters.extend(j_dst for j_off, j_dst in jumps if j_off < jump_target and j_dst > jump_target)
-            else_end = min(delimiters) if delimiters else code_len
+            exc_idx = bisect_left(sorted_exc, jump_target)
+            else_end = sorted_exc[exc_idx] if exc_idx < len(sorted_exc) else code_len
+            k = bisect_right(unique_dsts, jump_target)
+            while k < len(unique_dsts) and unique_dsts[k] < else_end:
+                steps += 1
+                if steps > _MAX_BRANCH_ANALYSIS_STEPS:
+                    return ()
+                if dst_min_src[k] < jump_target:
+                    else_end = unique_dsts[k]
+                    break
+                k += 1
 
-        if else_end is not None and else_end > jump_target:
+        if (
+            else_end is not None
+            and else_end > jump_target
+            and _has_offset_in_range(import_offsets, jump_target, else_end)
+            and not _has_offset_in_range(sorted_exc, jump_target, else_end)
+        ):
+            # At jump_target itself, only branch_offset -> jump_target may enter from outside.
+            target_sources = sources_by_dst.get(jump_target, ())
+            steps += len(target_sources)
+            if steps > _MAX_BRANCH_ANALYSIS_STEPS:
+                return ()
             has_other_external_jump = any(
-                (j_off < jump_target or j_off >= else_end)
-                and jump_target <= j_dst < else_end
-                and not (j_off == branch_offset and j_dst == jump_target)
-                for j_off, j_dst in jumps
+                (j_off < jump_target or j_off >= else_end) and j_off != branch_offset for j_off in target_sources
             )
-            has_right_exc = any(jump_target <= target < else_end for target in exc_targets)
-            if not has_other_external_jump and not has_right_exc:
+            if not has_other_external_jump:
+                lo_idx = bisect_right(unique_dsts, jump_target)
+                hi_idx = bisect_left(unique_dsts, else_end)
+                steps += hi_idx - lo_idx
+                if steps > _MAX_BRANCH_ANALYSIS_STEPS:
+                    return ()
+                for k in range(lo_idx, hi_idx):
+                    if dst_min_src[k] < jump_target or dst_max_src[k] >= else_end:
+                        has_other_external_jump = True
+                        break
+            if not has_other_external_jump:
                 regions.append((jump_target, else_end, branch_offset, True, jump_target))
 
+    regions.sort(key=lambda region: region[0])
     return tuple(regions)
 
 
-def _innermost_guard_for_offset(offset: int, guard_regions: tuple[_GuardRegion, ...]) -> t.Optional[_GuardRegion]:
+def _innermost_guard_for_offset(offset: int, guard_regions: t.Sequence[_GuardRegion]) -> t.Optional[_GuardRegion]:
     best: t.Optional[_GuardRegion] = None
     best_span = 0
     for region in guard_regions:
@@ -717,9 +820,8 @@ def _extract_lines_and_imports(
     """Extract executable line numbers, conservative import metadata, and guarded conditional imports.
 
     This intentionally avoids Bytecode.from_code()/dis.get_instructions() in the default path. Accurate import hook
-    injection needs richer bytecode objects, but conservative import metadata and line extraction can be decoded from
-    CPython wordcode directly with much lower overhead. Only <module> code objects containing both an import and a
-    conditional jump in file-level mode inspect bytecode branches via dis.get_instructions().
+    injection needs richer bytecode objects, but conservative import metadata, line extraction, and module-level
+    conditional import branch regions are all decoded directly from CPython wordcode with low overhead.
 
     This raw scanner handles CPython 3.12+ bytecode details that are easy to lose when editing:
     CACHE entries must not enter the argument history; 3.14+ LOAD_SMALL_INT stores the integer directly instead of
@@ -762,6 +864,9 @@ def _extract_lines_and_imports(
         if not track_lines and code.co_name == "<module>" and IMPORT_NAME in opcodes and has_conditional_jump
         else ()
     )
+    # Sweep-line state over start-sorted guard_regions as IMPORT_NAME offsets advance monotonically.
+    next_region_idx = 0
+    active_regions: list[_GuardRegion] = []
     # Keyed by (branch_offset, is_right_edge) -> (jump_target, {import_offset: ImportName})
     guarded_imports_by_edge: dict[tuple[int, bool], tuple[int, ImportNamesByLine]] = {}
 
@@ -818,7 +923,17 @@ def _extract_lines_and_imports(
                     ".".join(package.split(".")[: -import_depth + 1]) if import_depth > 1 else package
                 )
                 current_import_offset = offset
-                current_guard = _innermost_guard_for_offset(offset, guard_regions) if guard_regions else None
+                if guard_regions:
+                    while next_region_idx < len(guard_regions) and guard_regions[next_region_idx][0] <= offset:
+                        region = guard_regions[next_region_idx]
+                        if region[1] > offset:
+                            active_regions.append(region)
+                        next_region_idx += 1
+                    if active_regions:
+                        active_regions = [region for region in active_regions if region[1] > offset]
+                    current_guard = _innermost_guard_for_offset(offset, active_regions) if active_regions else None
+                else:
+                    current_guard = None
 
                 if current_guard is not None:
                     _, _, branch_offset, is_right_edge, jump_target = current_guard

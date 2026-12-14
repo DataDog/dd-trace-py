@@ -1149,6 +1149,89 @@ def test_file_level_coverage_conditional_imports_in_loops_and_reexec():
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
+@pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true"], "_DD_COVERAGE_ACCURATE_IMPORTS": [None]})
+def test_file_level_coverage_handles_large_integer_constants_and_many_branches():
+    """Large integer literals must not break module import and many top-level branches stay fast."""
+    import importlib
+    from pathlib import Path
+    import sys
+    import tempfile
+    import time
+    import uuid
+
+    from ddtrace.internal.coverage.code import ModuleCodeCollector
+    from ddtrace.internal.coverage.installer import install
+    import ddtrace.internal.coverage.instrumentation_py3_12 as instr
+
+    suffix = uuid.uuid4().hex
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir).resolve()
+        (workspace / f"hex_real_{suffix}.py").write_text("VALUE = 1\n")
+        (workspace / f"hex_skip_{suffix}.py").write_text("VALUE = 2\n")
+        # 4,000 hex digits (>4,800 decimal digits) exceeds CPython's default sys.int_max_str_digits=4300
+        # if dis.get_instructions() calls repr() on constants.
+        (workspace / f"hex_mod_{suffix}.py").write_text(
+            f"BIG_HEX = 0x{'f' * 4000}\n"
+            f"flag = bool(0)\n"
+            f"if flag:\n"
+            f"    import hex_skip_{suffix}\n"
+            f"import hex_real_{suffix}\n"
+            f"def touch():\n"
+            f"    return hex_real_{suffix}.VALUE\n"
+        )
+
+        sys.path.insert(0, str(workspace))
+        try:
+            install(include_paths=[workspace], collect_import_time_coverage=True)
+            importlib.import_module(f"hex_real_{suffix}")
+            importlib.import_module(f"hex_skip_{suffix}")
+
+            hex_mod = importlib.import_module(f"hex_mod_{suffix}")
+            with ModuleCodeCollector.CollectInContext() as ctx_hex:
+                assert hex_mod.touch() == 1
+                cov_hex = {Path(p).name for p in ctx_hex.get_covered_file_paths()}
+            assert {f"hex_mod_{suffix}.py", f"hex_real_{suffix}.py"} <= cov_hex
+            assert f"hex_skip_{suffix}.py" not in cov_hex
+        finally:
+            sys.path.remove(str(workspace))
+
+    # 1 unconditional import + 10,000 top-level conditionals must not go quadratic.
+    many_conds_src = "import sys\nx = 0\n" + "".join(f"if x:\n    y = {i}\n" for i in range(10_000))
+    many_conds_code = compile(many_conds_src, "<many_conds>", "exec")
+    t0 = time.perf_counter()
+    _, uncond_imports, guarded = instr._extract_lines_and_imports(
+        many_conds_code, "", track_lines=False, collect_imports=True
+    )
+    elapsed_conds = time.perf_counter() - t0
+    assert elapsed_conds < 1.0, f"Expected <1.0s for 10,000 conditionals, took {elapsed_conds:.3f}s"
+    assert guarded == {}
+    assert any("sys" in names for _, names in uncond_imports.values())
+
+    # 2,000 conditional imports must also stay linear/log-linear via destination indexing and sweep-line.
+    many_imp_src = "x = 0\n" + "".join(f"if x:\n    import mod_{i}\n" for i in range(2_000))
+    many_imp_code = compile(many_imp_src, "<many_cond_imports>", "exec")
+    t0 = time.perf_counter()
+    _, _, guarded_many = instr._extract_lines_and_imports(many_imp_code, "", track_lines=False, collect_imports=True)
+    elapsed_many = time.perf_counter() - t0
+    assert elapsed_many < 1.0, f"Expected <1.0s for 2,000 conditional imports, took {elapsed_many:.3f}s"
+    assert len(guarded_many) == 2_000
+
+    # Exceeding _MAX_BRANCH_ANALYSIS_STEPS must fall back conservatively without losing imports.
+    nested_src = "a = 0\nb = 0\nc = 0\nif a:\n    if b:\n        x = 1\n    if c:\n        x = 2\n    import os\n"
+    nested_code = compile(nested_src, "<budget_fallback>", "exec")
+    orig_budget = instr._MAX_BRANCH_ANALYSIS_STEPS
+    instr._MAX_BRANCH_ANALYSIS_STEPS = 1
+    try:
+        _, fallback_imports, fallback_guards = instr._extract_lines_and_imports(
+            nested_code, "", track_lines=False, collect_imports=True
+        )
+    finally:
+        instr._MAX_BRANCH_ANALYSIS_STEPS = orig_budget
+    assert fallback_guards == {}
+    assert any("os" in names for _, names in fallback_imports.values())
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
 @pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true", "false"]})
 def test_import_time_name_to_path_mapping():
     """
