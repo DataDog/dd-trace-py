@@ -11,7 +11,6 @@ import asyncpg
 
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
-from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.contrib.internal.trace_utils import ext_service
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.contrib.internal.trace_utils import iswrapped
@@ -20,7 +19,6 @@ from ddtrace.contrib.internal.trace_utils import wrap
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal import integration_hooks
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
@@ -186,8 +184,6 @@ def patch() -> None:
     _patch(asyncpg)
 
     asyncpg._datadog_patch = True
-    integration_hooks.on_patch("asyncpg")
-    configure_database(config.asyncpg)
 
 
 def _unpatch(asyncpg: ModuleType) -> None:
@@ -219,4 +215,3 @@ def unpatch() -> None:
     _unpatch(asyncpg)
 
     asyncpg._datadog_patch = False
-    integration_hooks.on_unpatch("asyncpg")

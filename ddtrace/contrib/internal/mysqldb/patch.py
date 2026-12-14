@@ -5,7 +5,6 @@ from ddtrace import config
 from ddtrace.constants import _SPAN_MEASURED_KEY
 from ddtrace.constants import SPAN_KIND
 from ddtrace.contrib.dbapi import TracedConnection
-from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.contrib.internal.mysqldb.cursor import MySQLdbFetchTracedCursor
 from ddtrace.contrib.internal.mysqldb.cursor import MySQLdbTracedCursor
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
@@ -17,7 +16,6 @@ from ddtrace.ext import SpanTypes
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal import integration_hooks
 from ddtrace.internal.constants import COMPONENT
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.schema import schematize_database_operation
@@ -71,15 +69,12 @@ def patch():
         _w("MySQLdb", "connect", _connect)
 
     core.dispatch("sql.patch", ())
-    integration_hooks.on_patch("mysqldb")
-    configure_database(config.mysqldb)
 
 
 def unpatch():
     if not getattr(MySQLdb, "_datadog_patch", False):
         return
     MySQLdb._datadog_patch = False
-    integration_hooks.on_unpatch("mysqldb")
 
     # unpatch MySQLdb
     _u(MySQLdb, "Connect")

@@ -169,49 +169,40 @@ def test_cached_database_config_supports_late_dbm_attachment():
     from ddtrace.contrib.internal.django.database import get_conn_config
     from ddtrace.propagation import _database_monitoring as dbm
 
+    dbm.DatabaseMonitoringSubscriber.unregister()
     cfg = get_conn_config("postgresql", "boundary-cache")
     raw = Mock(rowcount=1)
     cursor = TracedCursor(raw, cfg=cfg)
     cursor.execute("SELECT 1")
     raw.execute.assert_called_with("SELECT 1")
-    dbm.django_hooks.listen()
+    dbm.DatabaseMonitoringSubscriber.register()
     assert get_conn_config("postgresql", "boundary-cache") is cfg
     cursor.execute("SELECT 1")
     assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
-    dbm.django_hooks.unlisten()
+    dbm.DatabaseMonitoringSubscriber.unregister()
     cursor.execute("SELECT 1")
     raw.execute.assert_called_with("SELECT 1")
 
 
 @pytest.mark.skipif(not package_installed("psycopg"), reason="Psycopg3 not installed")
 @pytest.mark.subprocess(env={"DD_DBM_PROPAGATION_MODE": "full"})
-def test_dbm_stays_attached_until_both_psycopg_drivers_are_unpatched():
+def test_manual_psycopg_patch_gets_dbm_without_integration_activation():
     from unittest.mock import Mock
 
     import psycopg
-    import psycopg2
+    from psycopg.sql import SQL
 
     from ddtrace import config
     from ddtrace.contrib.dbapi import TracedCursor
     from ddtrace.contrib.internal.psycopg.patch import _patch
-    from ddtrace.contrib.internal.psycopg.patch import _unpatch
 
+    # Patching activates nothing itself; tracing activated DBM because propagation is enabled.
     _patch(psycopg)
-    _patch(psycopg2)
     raw = Mock(rowcount=1)
     cursor = TracedCursor(raw, cfg=config.psycopg)
-    from psycopg.sql import SQL
-
-    query = SQL("SELECT 1")
-    _unpatch(psycopg)
-    cursor.execute(query)
+    cursor.execute(SQL("SELECT 1"))
     rewritten = raw.execute.call_args.args[0]
     assert isinstance(rewritten, psycopg.sql.Composed)
     assert rewritten.as_string().endswith("*/ SELECT 1")
     cursor.execute("SELECT 1")
     assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
-    assert config.psycopg["_patched_modules"] == {psycopg2}
-    _unpatch(psycopg2)
-    cursor.execute("SELECT 1")
-    raw.execute.assert_called_with("SELECT 1")
-    assert config.psycopg["_patched_modules"] == set()

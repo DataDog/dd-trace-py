@@ -3,13 +3,11 @@ import wrapt
 
 from ddtrace import config
 from ddtrace.contrib.dbapi import TracedConnection
-from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.contrib.internal.pymysql.cursor import PyMySQLFetchTracedCursor
 from ddtrace.contrib.internal.pymysql.cursor import PyMySQLTracedCursor
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
 from ddtrace.ext import db
 from ddtrace.ext import net
-from ddtrace.internal import integration_hooks
 from ddtrace.internal.compat import is_wrapted
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.schema import schematize_database_operation
@@ -52,15 +50,12 @@ def patch():
         return
     wrapt.wrap_function_wrapper("pymysql", "connect", _connect)
     pymysql._datadog_patch = True
-    integration_hooks.on_patch("pymysql")
-    configure_database(config.pymysql)
 
 
 def unpatch():
     if is_wrapted(pymysql.connect):
         pymysql.connect = pymysql.connect.__wrapped__
     pymysql._datadog_patch = False
-    integration_hooks.on_unpatch("pymysql")
 
 
 def _connect(func, instance, args, kwargs):

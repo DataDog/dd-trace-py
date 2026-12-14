@@ -4,7 +4,6 @@ from wrapt import wrap_function_wrapper as _w
 from ddtrace import config
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi_async import TracedAsyncConnection
-from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.contrib.internal.mysql.cursor import MySQLFetchTracedAsyncCursor
 from ddtrace.contrib.internal.mysql.cursor import MySQLFetchTracedCursor
 from ddtrace.contrib.internal.mysql.cursor import MySQLTracedAsyncCursor
@@ -13,7 +12,6 @@ from ddtrace.contrib.internal.trace_utils import _convert_to_string
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal import integration_hooks
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.schema import schematize_database_operation
 from ddtrace.internal.schema import schematize_service_name
@@ -105,8 +103,6 @@ def patch():
         _w("mysql.connector.aio", "connect", _connect_async)
 
     core.dispatch("sql.patch", ())
-    integration_hooks.on_patch("mysql")
-    configure_database(config.mysql)
 
 
 def unpatch():
@@ -114,7 +110,6 @@ def unpatch():
         return
 
     mysql._datadog_patch = False
-    integration_hooks.on_unpatch("mysql")
     _u(mysql.connector, "connect")
     if hasattr(mysql.connector, "Connect"):
         _u(mysql.connector, "Connect")

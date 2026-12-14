@@ -114,11 +114,9 @@ connection and result metadata. DB-API cursor subclasses override
 
 `ddtrace.internal.core.events.database` holds event classes, `DatabaseQueryAdapter` and its default injector;
 dispatch helpers live with their callers.
-Declare driver query handling with `DatabaseQueryAdapter`, call `configure_database()` from
-`ddtrace.contrib.internal.database_utils` after patching, and notify
-`ddtrace.internal.integration_hooks` after patching and on unpatching.
-DBM owns comment rendering and propagation policy through optional hooks;
-integrations must work without those hooks.
+Declare driver query handling with a `DatabaseQueryAdapter` in the integration config (`_query_adapter`).
+Integrations do not activate DBM: tracing activates it once for all database integrations when propagation is
+enabled, and DBM owns comment rendering and propagation policy. Integrations must work without it.
 
 Emit `DbQueryEvent` for security subscribers before checking whether tracing is enabled.
 `DatabaseQueryPrepareEvent` exposes mutable query arguments after span metadata is ready.
@@ -255,7 +253,8 @@ initialization, when the subscriber package loads. With global tracer initializa
 importing the subscriber package alone does not activate the web request bundle.
 
 Tracing declares SDK-independent subscriber bundles in `ddtrace._trace._registration`.
-Its `register_subscribers()` helper activates every declared bundle. Product startup
+Its `register_subscribers()` helper activates every declared bundle, and also the Database
+Monitoring bundle whenever DBM propagation is enabled, whichever bundles it is passed. Product startup
 calls this helper directly. Normal `ddtrace` initialization activates the remaining
 bundles at the end of the subscriber package itself, which loads together with contrib.
 Registering there avoids registering against partially initialized subscriber bases

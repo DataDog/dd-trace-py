@@ -11,14 +11,12 @@ from ddtrace._trace.subscribers.database import DatabaseTracingSubscriber
 from ddtrace.contrib.dbapi import FetchTracedCursor
 from ddtrace.contrib.dbapi import TracedConnection
 from ddtrace.contrib.dbapi import TracedCursor
-from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.ext import SpanTypes
 from ddtrace.ext import db
 from ddtrace.ext.sql import _DEFAULT_DB_SYSTEM
 from ddtrace.internal import core
 from ddtrace.internal._exceptions import BlockingException
 from ddtrace.internal.core.events import event_field
-from ddtrace.internal.core.events.database import DatabaseIntegrationConfigEvent
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
@@ -847,20 +845,16 @@ def test_operation_tags_override_connection_tags(tracer, test_spans):
 
 
 @pytest.fixture
-def dbm_hooks(monkeypatch):
-    old_active = dbm._active_integrations
-    old_legacy = dbm._legacy_listening
+def dbm_state(monkeypatch):
+    was_activated = dbm._activated
     with monkeypatch.context() as state:
-        state.setattr(dbm, "_active_integrations", set())
         state.setattr(dbm, "_propagators", {})
         state.setattr(dbm.dbm_config, "propagation_mode", "full")
-        dbm.unlisten()
+        dbm.DatabaseMonitoringSubscriber.unregister()
         yield dbm
-        dbm._active_integrations.clear()
-        dbm.unlisten()
-    dbm._legacy_listening = old_legacy
-    if old_active or old_legacy:
-        dbm._register_listeners()
+        dbm.DatabaseMonitoringSubscriber.unregister()
+    if was_activated:
+        dbm.DatabaseMonitoringSubscriber.register()
 
 
 def configured_cursor(name="pymysql"):
@@ -870,16 +864,16 @@ def configured_cursor(name="pymysql"):
 
 
 @pytest.mark.parametrize("mode", ["disabled", "service", "full", "dynamic_service"])
-def test_optional_dbm_attachment_preserves_driver_calls_and_spans(dbm_hooks, tracer, test_spans, mode):
-    dbm_hooks.dbm_config.propagation_mode = mode
+def test_optional_dbm_attachment_preserves_driver_calls_and_spans(dbm_state, tracer, test_spans, mode):
+    dbm_state.dbm_config.propagation_mode = mode
     cursor, raw = configured_cursor()
     parameters = object()
     result = object()
     raw.execute.return_value = result
-    # The same cursor/config works before attachment and after it, including bytes and parameters.
+    # The same cursor/config works before activation and after it, including bytes and parameters.
     assert cursor.execute(b"SELECT 1", parameters) is result
     assert raw.execute.call_args.args == (b"SELECT 1", parameters)
-    dbm_hooks.pymysql_hooks.listen()
+    dbm_state.DatabaseMonitoringSubscriber.register()
     with tracer.trace("parent") as parent:
         assert cursor.execute(b"SELECT 1", parameters) is result
     query, actual_parameters = raw.execute.call_args.args
@@ -899,12 +893,12 @@ def test_optional_dbm_attachment_preserves_driver_calls_and_spans(dbm_hooks, tra
         assert attached.get_tag("_dd.dbm_trace_injected") == "true"
     else:
         assert attached.get_tag("_dd.dbm_trace_injected") is None
-    dbm_hooks.pymysql_hooks.unlisten()
+    dbm_state.DatabaseMonitoringSubscriber.unregister()
     assert cursor.execute(b"SELECT 1", parameters) is result
     assert raw.execute.call_args.args == (b"SELECT 1", parameters)
 
 
-def test_hook_ownership_is_idempotent_and_preserves_other_consumers(dbm_hooks, tracer, test_spans):
+def test_activation_is_idempotent_and_preserves_other_consumers(dbm_state, tracer, test_spans):
     first, raw_first = configured_cursor("pymysql")
     second, raw_second = configured_cursor("mysql")
     seen = []
@@ -914,51 +908,41 @@ def test_hook_ownership_is_idempotent_and_preserves_other_consumers(dbm_hooks, t
 
     core.on(DatabaseQueryPrepareEvent.event_name, observe)
     try:
-        dbm_hooks.pymysql_hooks.listen()
-        dbm_hooks.pymysql_hooks.listen()
-        dbm_hooks.mysql_hooks.listen()
+        dbm_state.DatabaseMonitoringSubscriber.register()
+        dbm_state.DatabaseMonitoringSubscriber.register()
+        # One activation covers every database integration.
+        for cursor, raw in ((first, raw_first), (second, raw_second)):
+            cursor.execute("SELECT 1")
+            assert raw.execute.call_args.args[0].startswith("/*")
+            assert raw.execute.call_args.args[0].count("/*") == 1
+        dbm_state.DatabaseMonitoringSubscriber.unregister()
         first.execute("SELECT 1")
-        second.execute("SELECT 1")
-        assert raw_first.execute.call_args.args[0].startswith("/*")
-        assert raw_first.execute.call_args.args[0].count("/*") == 1
-        dbm_hooks.pymysql_hooks.unlisten()
-        dbm_hooks.pymysql_hooks.unlisten()
-        first.execute("SELECT 1")
-        second.execute("SELECT 1")
         assert raw_first.execute.call_args.args == ("SELECT 1",)
-        assert raw_second.execute.call_args.args[0].startswith("/*")
-        assert raw_second.execute.call_args.args[0].count("/*") == 1
-        dbm_hooks.mysql_hooks.unlisten()
-        second.execute("SELECT 1")
-        assert raw_second.execute.call_args.args == ("SELECT 1",)
-        dbm_hooks.pymysql_hooks.listen()
-        first.execute("SELECT 1")
-        assert raw_first.execute.call_args.args[0].startswith("/*")
-        assert raw_first.execute.call_args.args[0].count("/*") == 1
-        assert len(seen) == 6
-        assert len(test_spans.spans) == 6
+        # Other consumers of the prepare event keep their listener.
+        assert len(seen) == 3
+        assert len(test_spans.spans) == 3
     finally:
         core.reset_listeners(DatabaseQueryPrepareEvent.event_name, observe)
 
 
-def test_legacy_unlisten_preserves_integration_hook_listeners(dbm_hooks, tracer, test_spans):
+def test_legacy_unlisten_preserves_activated_listeners(dbm_state, tracer, test_spans):
     cursor, raw = configured_cursor("pymysql")
-    dbm_hooks.pymysql_hooks.listen()
-    # Legacy listen/unlisten (e.g. tests.utils.override_dbm_config) must not tear down listeners that a
-    # still-patched integration owns; patch() is idempotent and would never re-register them.
-    dbm_hooks.listen()
-    dbm_hooks.unlisten()
+    dbm_state.DatabaseMonitoringSubscriber.register()
+    # Legacy listen/unlisten (e.g. tests.utils.override_dbm_config) must not tear down the listeners tracing
+    # activated; nothing would re-register them.
+    dbm_state.listen()
+    dbm_state.unlisten()
     cursor.execute("SELECT 1")
     assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
-    dbm_hooks.pymysql_hooks.unlisten()
+    dbm_state.DatabaseMonitoringSubscriber.unregister()
     cursor.execute("SELECT 1")
     assert raw.execute.call_args.args == ("SELECT 1",)
 
 
-def test_late_attachment_preserves_explicit_cursor_suppression(dbm_hooks, tracer, test_spans):
+def test_late_activation_preserves_explicit_cursor_suppression(dbm_state, tracer, test_spans):
     cursor, raw = configured_cursor("django-database")
     cursor._self_dbm_propagator = None
-    dbm_hooks.django_hooks.listen()
+    dbm_state.DatabaseMonitoringSubscriber.register()
     cursor.execute("SELECT 1")
     raw.execute.assert_called_once_with("SELECT 1")
     # DBM owns its propagator; the shared connection config stays free of consumer state.
@@ -970,32 +954,9 @@ def test_late_attachment_preserves_explicit_cursor_suppression(dbm_hooks, tracer
     assert len(test_spans.spans) == 2
 
 
-def test_configure_event_carries_only_name_and_adapter(dbm_hooks):
-    cfg = IntegrationConfig(Config(), "pymysql", _query_adapter=DatabaseQueryAdapter(0, "query"))
-    seen = []
-    core.on(DatabaseIntegrationConfigEvent.event_name, seen.append)
-    try:
-        dbm_hooks.pymysql_hooks.listen()
-        configure_database(cfg)
-    finally:
-        core.reset_listeners(DatabaseIntegrationConfigEvent.event_name, seen.append)
-    (event,) = seen
-    assert (event.integration_name, event.adapter) == ("pymysql", cfg._query_adapter)
-    # The event alone, with no query yet, builds DBM's propagator; the config carries no consumer state.
-    assert cfg._query_adapter in dbm_hooks._propagators
-    assert "_dbm_propagator" not in cfg
-
-
-def test_configure_event_ignored_for_inactive_integration(dbm_hooks):
-    dbm_hooks.mysql_hooks.listen()
-    cfg = IntegrationConfig(Config(), "pymysql", _query_adapter=DatabaseQueryAdapter(0, "query"))
-    configure_database(cfg)
-    assert dbm_hooks._propagators == {}
-
-
-def test_legacy_cursor_propagator_never_exposes_adapter(dbm_hooks, tracer, test_spans):
+def test_legacy_cursor_propagator_never_exposes_adapter(dbm_state, tracer, test_spans):
     cursor, raw = configured_cursor("pymysql")
-    dbm_hooks.pymysql_hooks.listen()
+    dbm_state.DatabaseMonitoringSubscriber.register()
     cursor.execute("SELECT 1")
     assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
     # Adapter-built propagators belong to DBM; the legacy attribute reports only explicit propagators.
@@ -1005,45 +966,71 @@ def test_legacy_cursor_propagator_never_exposes_adapter(dbm_hooks, tracer, test_
     assert cursor._self_dbm_propagator is explicit
 
 
-def test_explicit_none_config_propagator_disables_adapter(dbm_hooks, tracer, test_spans):
+def test_explicit_none_config_propagator_disables_adapter(dbm_state, tracer, test_spans):
     cursor, raw = configured_cursor("pymysql")
     cursor._self_config._dbm_propagator = None
-    dbm_hooks.pymysql_hooks.listen()
+    dbm_state.DatabaseMonitoringSubscriber.register()
     cursor.execute("SELECT 1")
     raw.execute.assert_called_once_with("SELECT 1")
 
 
-def test_listener_teardown_is_serialized_with_concurrent_patch(dbm_hooks, tracer, test_spans):
-    import threading
-
-    dbm_hooks.pymysql_hooks.listen()
-    teardown_started = threading.Event()
-    patcher = threading.Thread(target=dbm_hooks.mysql_hooks.listen)
-    unregister = dbm_hooks._unregister_listeners
-
-    def unregister_while_another_driver_patches():
-        teardown_started.set()
-        patcher.start()
-        # The concurrent patch must wait for this teardown rather than register listeners it then removes.
-        patcher.join(0.2)
-        assert patcher.is_alive()
-        unregister()
-
-    with mock.patch.object(dbm_hooks, "_unregister_listeners", unregister_while_another_driver_patches):
-        dbm_hooks.pymysql_hooks.unlisten()
-    patcher.join(5)
-    assert teardown_started.is_set() and not patcher.is_alive()
-
-    cursor, raw = configured_cursor("mysql")
-    cursor.execute("SELECT 1")
-    assert raw.execute.call_args.args[0].endswith("*/ SELECT 1")
-
-
-def test_unsupported_query_type_warns_without_traceback(dbm_hooks, tracer, test_spans):
+def test_unsupported_query_type_warns_without_traceback(dbm_state, tracer, test_spans):
     cursor, raw = configured_cursor("pymysql")
-    dbm_hooks.pymysql_hooks.listen()
+    dbm_state.DatabaseMonitoringSubscriber.register()
     query = object()
-    with mock.patch.object(dbm_hooks.log, "warning") as warning:
+    with mock.patch.object(dbm_state.log, "warning") as warning:
         cursor.execute(query)
     raw.execute.assert_called_once_with(query)
     warning.assert_called_once_with("Unable to apply Database Monitoring query comment")
+
+
+@pytest.mark.parametrize(
+    "mode,activated",
+    [
+        (None, False),
+        ("disabled", False),
+        ("invalid", False),
+        ("service", True),
+        ("dynamic_service", True),
+        ("full", True),
+    ],
+)
+@pytest.mark.parametrize("source", ["env", "local", "fleet"])
+def test_tracing_activates_dbm_only_when_propagation_is_enabled(dbm_state, monkeypatch, source, mode, activated):
+    from ddtrace._trace import _registration
+
+    monkeypatch.delenv("DD_DBM_PROPAGATION_MODE", raising=False)
+    for config in (_registration.FLEET_CONFIG, _registration.LOCAL_CONFIG):
+        monkeypatch.delitem(config, "DD_DBM_PROPAGATION_MODE", raising=False)
+    if mode is not None:
+        if source == "env":
+            monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", mode)
+        else:
+            config = _registration.LOCAL_CONFIG if source == "local" else _registration.FLEET_CONFIG
+            monkeypatch.setitem(config, "DD_DBM_PROPAGATION_MODE", mode)
+    with mock.patch.object(dbm_state.DatabaseMonitoringSubscriber, "register") as register:
+        _registration.register_subscribers(())
+    assert register.called is activated
+
+
+def test_fleet_config_takes_precedence_for_dbm_activation(dbm_state, monkeypatch):
+    from ddtrace._trace import _registration
+
+    monkeypatch.setenv("DD_DBM_PROPAGATION_MODE", "disabled")
+    monkeypatch.setitem(_registration.LOCAL_CONFIG, "DD_DBM_PROPAGATION_MODE", "disabled")
+    monkeypatch.setitem(_registration.FLEET_CONFIG, "DD_DBM_PROPAGATION_MODE", "full")
+    with mock.patch.object(dbm_state.DatabaseMonitoringSubscriber, "register") as register:
+        _registration.register_subscribers(())
+    register.assert_called_once_with()
+
+
+def test_activation_modes_match_dbm_config():
+    from ddtrace._trace._registration import _DBM_INJECTION_MODES
+    from ddtrace.internal.settings._database_monitoring import DatabaseMonitoringConfig
+
+    # Tracing gates activation without importing DBM; its mode list must not drift from DBM's own.
+    assert _DBM_INJECTION_MODES == frozenset(dbm._DBM_INJECTION_MODES)
+    with pytest.raises(ValueError, match="value must be one of") as exc:
+        DatabaseMonitoringConfig(source={"DD_DBM_PROPAGATION_MODE": "__invalid__"})
+    for mode in _DBM_INJECTION_MODES | {"disabled"}:
+        assert repr(mode) in str(exc.value)

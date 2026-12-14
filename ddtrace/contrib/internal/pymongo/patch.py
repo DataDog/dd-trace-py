@@ -1,8 +1,6 @@
 import pymongo
 
 from ddtrace import config
-from ddtrace.contrib.internal.database_utils import configure_database
-from ddtrace.internal import integration_hooks
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._config import _get_config
@@ -45,8 +43,6 @@ def patch():
 
         patch_pymongo_async_modules()
     pymongo._datadog_patch = True
-    integration_hooks.on_patch("pymongo")
-    configure_database(config.pymongo)
 
 
 def unpatch():
@@ -59,4 +55,3 @@ def unpatch():
 
         unpatch_pymongo_async_modules()
     pymongo._datadog_patch = False
-    integration_hooks.on_unpatch("pymongo")

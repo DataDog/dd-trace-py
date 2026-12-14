@@ -3,6 +3,9 @@
 import sys
 
 from ddtrace.internal.core.subscriber import SubscriberBundle
+from ddtrace.internal.settings import env
+from ddtrace.internal.settings._core import FLEET_CONFIG
+from ddtrace.internal.settings._core import LOCAL_CONFIG
 
 
 WEB_FRAMEWORK_SUBSCRIBERS = SubscriberBundle(
@@ -57,6 +60,29 @@ RAY_SUBSCRIBERS = SubscriberBundle(
 )
 
 
+# Database Monitoring comments every database integration's queries, so it is activated once here rather than by each
+# integration. Its module, and its validated config, load only when propagation is enabled; any other value of
+# DD_DBM_PROPAGATION_MODE, including an invalid one, leaves DBM off without failing tracing startup.
+# Like the other tracing bundles, DBM stays activated for the life of the process; unpatching does not remove it.
+_DBM_INJECTION_MODES = frozenset(("full", "service", "dynamic_service"))
+
+
+def _dbm_propagation_mode() -> str:
+    # The DBM config's sources, in DDConfig's order of precedence (fleet stable config, environment, local stable
+    # config), read without importing the config.
+    for source in (FLEET_CONFIG, env, LOCAL_CONFIG):
+        mode = source.get("DD_DBM_PROPAGATION_MODE")
+        if mode is not None:
+            return mode
+    return "disabled"
+
+
+DATABASE_MONITORING_SUBSCRIBERS = SubscriberBundle(
+    module="ddtrace.propagation._database_monitoring",
+    subscribers=("DatabaseMonitoringSubscriber",),
+)
+
+
 SPAN_EXCEPTION_SUBSCRIBERS = SubscriberBundle(
     module="ddtrace._trace.subscribers._base",
     subscribers=("SpanExceptionSubscriber",),
@@ -83,6 +109,9 @@ def register_subscribers(bundles: tuple[SubscriberBundle, ...] = subscriber_bund
     """Activate tracing listeners for manual initialization and product startup."""
     for bundle in bundles:
         bundle.register()
+
+    if _dbm_propagation_mode() in _DBM_INJECTION_MODES:
+        DATABASE_MONITORING_SUBSCRIBERS.register()
 
     # Restore SDK-dependent listeners only after the patch module finishes loading.
     # Modules appear in sys.modules before their SDK imports and configuration complete.

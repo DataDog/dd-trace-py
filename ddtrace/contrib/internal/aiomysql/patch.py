@@ -7,14 +7,12 @@ import wrapt
 from ddtrace import config
 from ddtrace._trace.events import DatabaseOperationEvent
 from ddtrace.contrib import trace_utils
-from ddtrace.contrib.internal.database_utils import configure_database
 from ddtrace.contrib.internal.trace_utils import _convert_to_string
 from ddtrace.contrib.internal.trace_utils import _normalize_db_tags
 from ddtrace.contrib.internal.trace_utils import is_tracing_enabled
 from ddtrace.ext import db
 from ddtrace.ext import net
 from ddtrace.internal import core
-from ddtrace.internal import integration_hooks
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import DatabaseResultEvent
@@ -175,12 +173,9 @@ def patch():
         return
     aiomysql.__datadog_patch = True
     wrapt.wrap_function_wrapper(aiomysql.connection, "_connect", patched_connect)
-    integration_hooks.on_patch("aiomysql")
-    configure_database(config.aiomysql)
 
 
 def unpatch():
     if getattr(aiomysql, "__datadog_patch", False):
         aiomysql.__datadog_patch = False
         unwrap(aiomysql.connection, "_connect")
-        integration_hooks.on_unpatch("aiomysql")

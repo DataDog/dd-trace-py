@@ -104,15 +104,6 @@ def test_registry_is_published_only_once_complete():
     hooks.listen.assert_called_once_with()
 
 
-@pytest.mark.parametrize(
-    "integration", ["aiomysql", "asyncpg", "django", "mysql", "mysqldb", "psycopg", "pymongo", "pymysql"]
-)
-def test_database_hooks_are_registered(integration):
-    plugins = first_party_entry_points(integration_hooks.GROUP)
-    matches = [p for p, _ in plugins if p.name == integration]
-    assert any(p.value == f"ddtrace.propagation._database_monitoring:{integration}_hooks" for p in matches)
-
-
 def test_unrelated_broken_metadata_does_not_hide_hooks():
     import importlib.metadata
 

@@ -74,13 +74,3 @@ class DatabaseQueryAdapter:
     keyword: str
     inject: Callable[[str, Any], Any] = prepend_query_comment
     comment_format: str = "sql"
-
-
-@dataclass
-class DatabaseIntegrationConfigEvent(Event):
-    """Publish a driver's query adapter to optional consumers."""
-
-    event_name = "database.integration.configure"
-
-    integration_name: str
-    adapter: DatabaseQueryAdapter

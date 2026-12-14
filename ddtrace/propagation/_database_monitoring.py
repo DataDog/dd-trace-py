@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from typing import Any
 from typing import Literal
 from typing import Optional
 from typing import Union
@@ -9,15 +8,12 @@ from typing import Union
 import ddtrace
 from ddtrace import config as dd_config
 from ddtrace.internal import core
-from ddtrace.internal import forksafe
 from ddtrace.internal import process_tags
 from ddtrace.internal.constants import PROPAGATED_HASH
-from ddtrace.internal.core.events.database import DatabaseIntegrationConfigEvent
 from ddtrace.internal.core.events.database import DatabaseQueryAdapter
 from ddtrace.internal.core.events.database import DatabaseQueryPrepareEvent
 from ddtrace.internal.core.events.database import prepend_query_comment
 from ddtrace.internal.logger import get_logger
-from ddtrace.internal.settings.integration import IntegrationConfig
 from ddtrace.internal.settings.peer_service import _ps_config
 from ddtrace.internal.span_bus import find_span_on_context
 from ddtrace.vendor.sqlcommenter import _generate_comment_from_metadata
@@ -193,7 +189,7 @@ def handle_dbm_injection(int_config, span, args, kwargs):
 
 
 def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
-    if not event.supports_query_rewriting or not _is_active(event.integration_config.integration_name):
+    if not event.supports_query_rewriting:
         return
     span = find_span_on_context(event.context)
     if span is None:
@@ -202,22 +198,11 @@ def handle_query_prepare_event(event: DatabaseQueryPrepareEvent) -> None:
     event.args, event.kwargs = args, kwargs
 
 
-_active_integrations: set[str] = set()
-_legacy_listening = False
-# Serializes ownership updates with listener registration, so unpatching one driver cannot remove the listeners a
-# concurrently patched driver just registered.
-_listeners_lock = forksafe.RLock()
-# Propagators built from integration adapters. Owned here rather than stored on the integration config, so the
-# configure event carries only data. Adapters are frozen, and equal adapters share one stateless propagator.
+# Propagators built from integration adapters, owned here rather than stored on the integration config. Adapters are
+# frozen, and equal adapters share one stateless propagator.
 _propagators: dict[DatabaseQueryAdapter, _DBM_Propagator] = {}
-
-
-def _is_active(name: str) -> bool:
-    return (
-        _legacy_listening
-        or name in _active_integrations
-        or (name == "django-database" and "django" in _active_integrations)
-    )
+# Set while tracing has DBM activated, so a legacy unlisten() restores its listeners instead of leaving DBM off.
+_activated = False
 
 
 def _propagator_for(adapter: DatabaseQueryAdapter) -> _DBM_Propagator:
@@ -235,71 +220,40 @@ def _propagator_for(adapter: DatabaseQueryAdapter) -> _DBM_Propagator:
     return propagator
 
 
-def _configure_integration(event: DatabaseIntegrationConfigEvent) -> None:
-    if _is_active(event.integration_name):
-        _propagator_for(event.adapter)
-
-
-def _handle_integration_injection(
-    int_config: IntegrationConfig, span: Span, args: tuple[Any, ...], kwargs: dict[str, Any]
-) -> tuple[Span, tuple[Any, ...], dict[str, Any]]:
-    if _is_active(int_config.integration_name):
-        return handle_dbm_injection(int_config, span, args, kwargs)
-    return span, args, kwargs
-
-
 def _register_listeners() -> None:
-    core.on(DatabaseIntegrationConfigEvent.event_name, _configure_integration)
     if dbm_config.propagation_mode in _DBM_INJECTION_MODES:
         core.on(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
-        core.on("pymongo.execute", _handle_integration_injection, "result")
+        core.on("pymongo.execute", handle_dbm_injection, "result")
 
 
 def _unregister_listeners() -> None:
-    core.reset_listeners(DatabaseIntegrationConfigEvent.event_name, _configure_integration)
     core.reset_listeners(DatabaseQueryPrepareEvent.event_name, handle_query_prepare_event)
-    core.reset_listeners("pymongo.execute", _handle_integration_injection)
+    core.reset_listeners("pymongo.execute", handle_dbm_injection)
 
 
 def listen() -> None:
-    global _legacy_listening
-    with _listeners_lock:
-        _legacy_listening = dbm_config.propagation_mode in _DBM_INJECTION_MODES
-        _register_listeners()
+    _register_listeners()
 
 
 def unlisten() -> None:
-    global _legacy_listening
-    with _listeners_lock:
-        _legacy_listening = False
-        # Preserve explicit legacy teardown, even when the caller restored the propagation mode first.
+    # Preserve explicit legacy teardown, even when the caller restored the propagation mode first.
+    _unregister_listeners()
+    if _activated:
+        # Tracing still has DBM activated; re-register under the current propagation mode.
+        _register_listeners()
+
+
+class DatabaseMonitoringSubscriber:
+    """DBM's query listeners, activated once by tracing for every database integration."""
+
+    @classmethod
+    def register(cls) -> None:
+        global _activated
+        _activated = True
+        _register_listeners()
+
+    @classmethod
+    def unregister(cls) -> None:
+        global _activated
+        _activated = False
         _unregister_listeners()
-        if _active_integrations:
-            # Patched integrations still own the listeners; re-register them under the current propagation mode.
-            _register_listeners()
-
-
-class _IntegrationHooks:
-    def __init__(self, integration: str) -> None:
-        self.integration = integration
-
-    def listen(self) -> None:
-        with _listeners_lock:
-            _active_integrations.add(self.integration)
-            _register_listeners()
-
-    def unlisten(self) -> None:
-        with _listeners_lock:
-            _active_integrations.discard(self.integration)
-            if not _active_integrations and not _legacy_listening:
-                _unregister_listeners()
-
-
-aiomysql_hooks = _IntegrationHooks("aiomysql")
-asyncpg_hooks = _IntegrationHooks("asyncpg")
-django_hooks = _IntegrationHooks("django")
-mysql_hooks = _IntegrationHooks("mysql")
-mysqldb_hooks = _IntegrationHooks("mysqldb")
-psycopg_hooks = _IntegrationHooks("psycopg")
-pymongo_hooks = _IntegrationHooks("pymongo")
-pymysql_hooks = _IntegrationHooks("pymysql")
