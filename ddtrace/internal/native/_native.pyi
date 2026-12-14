@@ -1461,7 +1461,7 @@ def run_command(
     """Run a command to completion and capture its output.
 
     :param args: The program followed by its arguments.
-    :param timeout: Seconds after which the command and its process group are killed.
+    :param timeout: Seconds after which the command is terminated, then killed if it does not exit.
     :param cwd: The working directory of the command.
     :param input: Written to the command's stdin, which is then closed. Without it, stdin is empty.
     :param env: Variables added to the inherited environment.

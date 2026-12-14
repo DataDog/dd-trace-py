@@ -12,6 +12,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const MAX_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const TERMINATION_GRACE: Duration = Duration::from_secs(1);
 
 fn returncode(status: ExitStatus) -> i32 {
     #[cfg(unix)]
@@ -49,6 +50,7 @@ fn scratch_file() -> io::Result<File> {
         return Ok(file);
     }
     tempfile::tempfile()
+        .map_err(|e| io::Error::other(format!("cannot create the command's output file: {e}")))
 }
 
 fn read_back(mut file: File) -> io::Result<Vec<u8>> {
@@ -94,11 +96,6 @@ fn spawn(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
     Ok(Running {
         child: command.spawn()?,
         stdout,
@@ -106,35 +103,46 @@ fn spawn(
     })
 }
 
-fn kill(child: &mut Child) {
-    #[cfg(unix)]
-    // SAFETY: the child leads its own process group, and it is not reaped yet,
-    // so its id cannot have been reused.
-    unsafe {
-        libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
-    }
-    #[cfg(not(unix))]
-    let _ = child.kill();
-}
-
-fn wait(child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
-    let deadline = Instant::now() + timeout;
+fn wait_until(child: &mut Child, deadline: Instant) -> io::Result<Option<ExitStatus>> {
     let mut interval = Duration::from_millis(1);
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(status);
+            return Ok(Some(status));
         }
         let now = Instant::now();
         if now >= deadline {
-            kill(child);
-            child.wait()?;
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("command timed out after {}s", timeout.as_secs_f64()),
-            ));
+            return Ok(None);
         }
         std::thread::sleep(interval.min(deadline - now));
         interval = (interval * 2).min(MAX_POLL_INTERVAL);
+    }
+}
+
+fn terminate(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // SAFETY: the child is not reaped yet, so its id cannot have been reused.
+        unsafe {
+            libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+        }
+        if let Ok(Some(_)) = wait_until(child, Instant::now() + TERMINATION_GRACE) {
+            return;
+        }
+    }
+    let _ = child.kill();
+    let _ = wait_until(child, Instant::now() + TERMINATION_GRACE);
+}
+
+fn wait(child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
+    match wait_until(child, Instant::now() + timeout)? {
+        Some(status) => Ok(status),
+        None => {
+            terminate(child);
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("command timed out after {}s", timeout.as_secs_f64()),
+            ))
+        }
     }
 }
 
@@ -247,19 +255,32 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
-    #[test]
-    fn timeout_kills_the_process_group() {
-        let marker = tempfile::NamedTempFile::new().unwrap().into_temp_path();
-        std::fs::remove_file(&marker).unwrap();
-        let script = format!("(sleep 1; touch {}) & sleep 30", marker.display());
-        let args = ["sh", "-c", &script].map(OsString::from);
-
+    fn timed_out(script: &str) -> Duration {
+        let args = ["sh", "-c", script].map(OsString::from);
         let start = Instant::now();
         let error = run(&args, None, &HashMap::new(), Duration::from_millis(200)).unwrap_err();
-
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(start.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(1500));
-        assert!(!marker.exists());
+        start.elapsed()
+    }
+
+    #[test]
+    fn timeout_lets_the_command_clean_up() {
+        let marker = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        std::fs::remove_file(&marker).unwrap();
+        let script = format!(
+            "trap 'touch {}; exit 1' TERM; while :; do sleep 0.05; done",
+            marker.display()
+        );
+
+        assert!(timed_out(&script) < TERMINATION_GRACE);
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn timeout_kills_a_command_that_ignores_termination() {
+        let elapsed = timed_out("trap '' TERM; while :; do sleep 0.05; done");
+
+        assert!(elapsed >= TERMINATION_GRACE);
+        assert!(elapsed < 2 * TERMINATION_GRACE + Duration::from_secs(1));
     }
 }
