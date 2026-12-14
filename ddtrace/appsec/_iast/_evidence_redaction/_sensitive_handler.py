@@ -29,7 +29,7 @@ log = get_logger(__name__)
 
 REDACTED_SOURCE_BUFFER = string.ascii_letters + string.digits
 LEN_SOURCE_BUFFER = len(REDACTED_SOURCE_BUFFER)
-VALUE_MAX_LENGHT = 45
+VALUE_MAX_LENGTH = 45
 
 # Priority order for overlapping tainted ranges (lower wins).
 _PRIO_SENSITIVE = 0
@@ -356,7 +356,7 @@ class SensitiveHandler:
         if value:
             if source_index is not None:
                 value_parts.append({"value": value, "source": source_index})
-            elif len(value) < VALUE_MAX_LENGHT:
+            elif len(value) < VALUE_MAX_LENGTH:
                 value_parts.append({"value": value})
             else:
                 value_parts.append({"redacted": True})
