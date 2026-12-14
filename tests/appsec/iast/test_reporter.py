@@ -4,11 +4,20 @@ import zlib
 import pytest
 
 from ddtrace.appsec._iast._report_types import Evidence
+from ddtrace.appsec._iast._taint_tracking import OriginType
+from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
+from ddtrace.appsec._iast._taint_tracking.aspects import add_aspect
+from ddtrace.appsec._iast._utils import _get_source_index
+from ddtrace.appsec._iast._utils import _SourceIndex
+from ddtrace.appsec._iast.constants import VULN_PATH_TRAVERSAL
+from ddtrace.appsec._iast.constants import VULN_SQL_INJECTION
+from ddtrace.appsec._iast.reporter import IastSpanReporter
 from ddtrace.appsec._iast.reporter import Location
 from ddtrace.appsec._iast.reporter import Source
 from ddtrace.appsec._iast.reporter import Vulnerability
 from ddtrace.appsec._iast.reporter import _truncate_evidence_value
 from ddtrace.internal.settings.asm import config as asm_config
+from tests.utils import override_global_config
 
 
 def _do_assert_hash(e, f, g, e2):
@@ -183,3 +192,55 @@ class TestEvidenceTruncation:
             assert max_length == int(env_value)
         else:
             assert max_length == 250
+
+
+class TestSourceIndexAndUnredactedAttribution:
+    """Tests for shared source lookup on unredacted evidence paths."""
+
+    def test_source_index_prefers_exact_match_and_falls_back_on_none(self):
+        s0 = Source(origin=OriginType.PARAMETER, name="id", value="x")
+        s1 = Source(origin=OriginType.PARAMETER, name="id", value="2")
+        s_cleared = Source(origin=OriginType.PARAMETER, name="cleared", value=None)
+        index = _SourceIndex([s0, s1, s_cleared])
+
+        assert index.find(Source(origin=OriginType.PARAMETER, name="id", value="x")) == 0
+        assert index.find(Source(origin=OriginType.PARAMETER, name="id", value="2")) == 1
+        assert index.find(Source(origin=OriginType.PARAMETER, name="id", value="other")) == -1
+        assert index.find(Source(origin=OriginType.PARAMETER, name="id", value=None)) == 0
+        assert index.find(Source(origin=OriginType.PARAMETER, name="cleared", value="any")) == 2
+        assert _get_source_index([s0, s1], Source(origin=OriginType.PARAMETER, name="id", value="2")) == 1
+
+    @pytest.mark.parametrize(
+        "vuln_type,redaction_enabled",
+        [
+            (VULN_PATH_TRAVERSAL, True),
+            (VULN_SQL_INJECTION, False),
+        ],
+        ids=["path-traversal", "redaction-disabled"],
+    )
+    def test_unredacted_path_attributes_same_name_distinct_value_sources(
+        self, iast_context_defaults, vuln_type, redaction_enabled
+    ):
+        t_first = taint_pyobject(pyobject="x", source_name="id", source_value="x", source_origin=OriginType.PARAMETER)
+        t_second = taint_pyobject(pyobject="2", source_name="id", source_value="2", source_origin=OriginType.PARAMETER)
+        v1 = Vulnerability(
+            type=vuln_type,
+            evidence=Evidence(value=add_aspect("/tmp/", t_first)),
+            location=Location(path="a.py", line=1, spanId=1),
+        )
+        v2 = Vulnerability(
+            type=vuln_type,
+            evidence=Evidence(value=add_aspect("/tmp/", t_second)),
+            location=Location(path="a.py", line=2, spanId=1),
+        )
+        report = IastSpanReporter(vulnerabilities={v1, v2})
+        report.add_ranges_to_evidence_and_extract_sources(v1)
+        report.add_ranges_to_evidence_and_extract_sources(v2)
+
+        with override_global_config(dict(_iast_redaction_enabled=redaction_enabled)):
+            result = report.build_and_scrub_value_parts()
+
+        assert [s["value"] for s in result["sources"]] == ["x", "2"]
+        by_line = {v["location"]["line"]: v["evidence"]["valueParts"] for v in result["vulnerabilities"]}
+        assert by_line[1] == [{"value": "/tmp/"}, {"value": "x", "source": 0}]
+        assert by_line[2] == [{"value": "/tmp/"}, {"value": "2", "source": 1}]

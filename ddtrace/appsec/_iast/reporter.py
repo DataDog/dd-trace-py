@@ -10,7 +10,7 @@ import zlib
 
 from ddtrace.appsec._iast import _report_types
 from ddtrace.appsec._iast._evidence_redaction._sensitive_handler import sensitive_handler
-from ddtrace.appsec._iast._utils import _get_source_index
+from ddtrace.appsec._iast._utils import _SourceIndex
 from ddtrace.appsec._iast.constants import VULN_INSECURE_HASHING_TYPE
 from ddtrace.appsec._iast.constants import VULN_UNTRUSTED_SERIALIZATION
 from ddtrace.appsec._iast.constants import VULN_WEAK_CIPHER_TYPE
@@ -274,12 +274,13 @@ class IastSpanReporter(_report_types.NotNoneDictable):
         """
         value_parts = []
         from_index = 0
+        source_index_lookup = _SourceIndex(sources)
 
         for range_ in ranges:
             if from_index < range_["start"]:
                 value_parts.append({"value": _truncate_evidence_value(evidence_value[from_index : range_["start"]])})
 
-            source_index = _get_source_index(sources, range_["source"])
+            source_index = source_index_lookup.find(range_["source"])
 
             value_parts.append(
                 {

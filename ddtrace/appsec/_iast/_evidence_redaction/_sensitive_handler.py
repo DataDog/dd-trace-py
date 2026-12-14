@@ -8,6 +8,7 @@ from ddtrace.internal.settings._config import config
 from ddtrace.internal.settings.asm import config as asm_config
 
 from .._taint_tracking import OriginType
+from .._utils import _SourceIndex
 from ..constants import MAX_REDACTION_VALUE_LENGTH
 from ..constants import VULN_CMDI
 from ..constants import VULN_CODE_INJECTION
@@ -34,6 +35,14 @@ VALUE_MAX_LENGHT = 45
 _PRIO_SENSITIVE = 0
 _PRIO_UNRESOLVED = 1
 _PRIO_ORDINARY = 2
+
+# Run kinds produced by the coordinate sweep.
+_KIND_MARKER = "marker"
+_KIND_UNTAINTED_REDACTED = "untainted_redacted"
+_KIND_UNTAINTED_PLAIN = "untainted_plain"
+_KIND_UNRESOLVED = "unresolved"
+_KIND_TAINTED_REDACTED = "tainted_redacted"
+_KIND_TAINTED_PLAIN = "tainted_plain"
 
 
 class _TaintedSpan(NamedTuple):
@@ -237,12 +246,7 @@ class SensitiveHandler:
         n = len(evidence_value)
         sens, empty_at = _normalize_sensitive(sensitive, n)
 
-        # Index canonical sources once (O(1) lookup, preferring exact (origin, name, value) match).
-        by_exact = {}
-        by_origin_name = {}
-        for idx, src in enumerate(sources):
-            by_exact.setdefault((src.origin, src.name, src.value), idx)
-            by_origin_name.setdefault((src.origin, src.name), idx)
+        source_index = _SourceIndex(sources)
 
         # Resolve and classify every tainted range's source (including zero-length/clipped ranges),
         # caching is_sensible_source per canonical index.
@@ -251,11 +255,7 @@ class SensitiveHandler:
         tainted = []
         for order, r in enumerate(tainted_ranges or ()):
             src = r["source"]
-            src_idx = by_exact.get((src.origin, src.name, src.value), -1)
-            if src_idx == -1:
-                candidate = by_origin_name.get((src.origin, src.name), -1)
-                if candidate != -1 and (src.value is None or sources[candidate].value is None):
-                    src_idx = candidate
+            src_idx = source_index.find(src)
 
             if 0 <= src_idx < len(sources):
                 is_sens = sensible_by_idx.get(src_idx)
@@ -299,10 +299,10 @@ class SensitiveHandler:
             winner = min(active, key=lambda span: (span.priority, span.start, span.order)) if active else None
 
             if a in empty_at and (winner is None or winner.priority == _PRIO_ORDINARY):
-                runs.append(_SweepRun(a, a, "marker", None, None))
+                runs.append(_SweepRun(a, a, _KIND_MARKER, None, None))
 
             if winner is None:
-                kind = "untainted_redacted" if in_sens else "untainted_plain"
+                kind = _KIND_UNTAINTED_REDACTED if in_sens else _KIND_UNTAINTED_PLAIN
                 src_idx, owner = None, None
             else:
                 # Mark every covering source whenever the slice is masked (analyzer hit or sensitive/unresolved winner).
@@ -312,11 +312,11 @@ class SensitiveHandler:
                             self._redact_source(sources[span.source_index], span.source_index, redacted)
                 src_idx, owner = winner.source_index, winner.order
                 if src_idx == -1:
-                    kind, owner = "unresolved", None
+                    kind, owner = _KIND_UNRESOLVED, None
                 elif in_sens or winner.priority == _PRIO_SENSITIVE:
-                    kind = "tainted_redacted"
+                    kind = _KIND_TAINTED_REDACTED
                 else:
-                    kind = "tainted_plain"
+                    kind = _KIND_TAINTED_PLAIN
 
             last = runs[-1] if runs else None
             if (
@@ -332,11 +332,11 @@ class SensitiveHandler:
 
         value_parts = []
         for run in runs:
-            if run.kind in ("marker", "untainted_redacted", "unresolved"):
+            if run.kind in (_KIND_MARKER, _KIND_UNTAINTED_REDACTED, _KIND_UNRESOLVED):
                 value_parts.append({"redacted": True})
-            elif run.kind == "untainted_plain":
+            elif run.kind == _KIND_UNTAINTED_PLAIN:
                 self.write_value_part(value_parts, evidence_value[run.start : run.end])
-            elif run.kind == "tainted_redacted":
+            elif run.kind == _KIND_TAINTED_REDACTED:
                 chunk = evidence_value[run.start : run.end]
                 value_parts.append(
                     {
@@ -345,8 +345,10 @@ class SensitiveHandler:
                         "pattern": self._pattern_for(chunk, sources[run.source_index]),
                     }
                 )
-            else:
+            elif run.kind == _KIND_TAINTED_PLAIN:
                 self.write_value_part(value_parts, evidence_value[run.start : run.end], run.source_index)
+            else:
+                value_parts.append({"redacted": True})
 
         return {"redacted_value_parts": value_parts, "redacted_sources": sorted(redacted)}
 

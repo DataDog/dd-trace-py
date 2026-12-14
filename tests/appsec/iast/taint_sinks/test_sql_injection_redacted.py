@@ -27,7 +27,7 @@ from tests.utils import override_global_config
 # Pre-existing sql_sensitive_analyzer dialect/escaping gaps (unrelated to SensitiveHandler):
 # - '' and MySQL \" escaped quotes, Oracle q'...' and Postgres dollar-quoted literals
 # - Default MySQL dialect treating double-quoted SQL identifiers ("super user id") as string literals
-_SQL_ANALYZER_EVIDENCE_SKIP_DESCRIPTIONS = frozenset(
+_SQL_ANALYZER_EVIDENCE_XFAIL_DESCRIPTIONS = frozenset(
     {
         "Query with escaped string literal",
         "$1 query with escaped string literal",
@@ -39,9 +39,23 @@ _SQL_ANALYZER_EVIDENCE_SKIP_DESCRIPTIONS = frozenset(
 )
 
 
+def _sqli_redaction_suite_params():
+    for case in get_parametrize(VULN_SQL_INJECTION):
+        if case[3]["description"] in _SQL_ANALYZER_EVIDENCE_XFAIL_DESCRIPTIONS:
+            yield pytest.param(
+                *case,
+                marks=pytest.mark.xfail(
+                    strict=True,
+                    reason="Pre-existing sql_sensitive_analyzer dialect/escaping gap",
+                ),
+            )
+        else:
+            yield case
+
+
 @pytest.mark.parametrize(
     "evidence_input,sources_expected,vulnerabilities_expected,element",
-    list(get_parametrize(VULN_SQL_INJECTION)),
+    list(_sqli_redaction_suite_params()),
 )
 def test_sqli_redaction_suite(
     evidence_input, sources_expected, vulnerabilities_expected, iast_context_defaults, element
@@ -71,9 +85,8 @@ def test_sqli_redaction_suite(
         source["origin"] = origin_to_str(source["origin"])
 
         assert vulnerability["type"] == VULN_SQL_INJECTION
-        if element["description"] not in _SQL_ANALYZER_EVIDENCE_SKIP_DESCRIPTIONS:
-            assert vulnerability["evidence"] == vulnerabilities_expected["evidence"]
         assert source == sources_expected
+        assert vulnerability["evidence"] == vulnerabilities_expected["evidence"]
 
 
 @pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
