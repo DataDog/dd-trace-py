@@ -428,6 +428,305 @@ def test_file_level_accurate_imports_disabled_by_default():
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
+@pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true"], "_DD_COVERAGE_ACCURATE_IMPORTS": [None]})
+def test_file_level_coverage_filters_typing_guards():
+    import os
+    from pathlib import Path
+    import sys
+
+    from ddtrace.internal.coverage.code import ModuleCodeCollector
+    from ddtrace.internal.coverage.installer import install
+    import ddtrace.internal.coverage.instrumentation_py3_12 as instr
+
+    workspace = Path(os.getcwd())
+    include_path = workspace / "tests" / "coverage" / "included_path"
+    install(include_paths=[include_path], collect_import_time_coverage=True)
+
+    # Cached targets only contribute to this test through the module's dependency edges.
+    from tests.coverage.included_path import import_time_lib  # noqa:F401
+    from tests.coverage.included_path import imported_in_function_lib  # noqa:F401
+    from tests.coverage.included_path import in_context_lib  # noqa:F401
+    from tests.coverage.included_path import layer2_dynamic  # noqa:F401
+    from tests.coverage.included_path import layer3_dynamic  # noqa:F401
+    from tests.coverage.included_path import preimported_dependency  # noqa:F401
+    from tests.coverage.included_path.type_checking_guards import called_after_import
+
+    with ModuleCodeCollector.CollectInContext() as context:
+        called_after_import()
+        covered = {Path(path).name for path in context.get_covered_file_paths()}
+
+    assert {
+        "type_checking_guards.py",
+        "import_time_lib.py",
+        "nested_import_time_lib.py",
+        "preimported_dependency.py",
+    } <= covered
+    assert {
+        "imported_in_function_lib.py",
+        "layer2_dynamic.py",
+        "layer3_dynamic.py",
+        "in_context_lib.py",
+    }.isdisjoint(covered)
+
+    # Ordinary functions must never get branch events enabled.
+    assert instr._DD_TOOL_ID is not None
+    assert sys.monitoring.get_local_events(instr._DD_TOOL_ID, called_after_import.__code__) == instr.EVENT
+    assert called_after_import.__code__ not in instr._BRANCH_HOOKS
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
+@pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true"], "_DD_COVERAGE_ACCURATE_IMPORTS": [None]})
+def test_file_level_coverage_tracks_runtime_mutated_typing_guards():
+    """Runtime mutation of typing.__dict__['TYPE_CHECKING'] or re-exec must still record taken imports."""
+    import importlib
+    from pathlib import Path
+    import sys
+    import tempfile
+    import typing
+    import uuid
+
+    from ddtrace.internal.coverage.code import ModuleCodeCollector
+    from ddtrace.internal.coverage.installer import install
+
+    suffix = uuid.uuid4().hex
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir).resolve()
+        (workspace / f"dep_a_{suffix}.py").write_text("VALUE = 1\n")
+        (workspace / f"dep_b_{suffix}.py").write_text("VALUE = 2\n")
+        (workspace / f"dep_c_{suffix}.py").write_text("VALUE = 3\n")
+        (workspace / f"dep_d_{suffix}.py").write_text("VALUE = 4\n")
+        (workspace / f"mutated_before_{suffix}.py").write_text(
+            f"import typing\n"
+            f"from typing import TYPE_CHECKING\n"
+            f"if typing.TYPE_CHECKING:\n"
+            f"    import dep_a_{suffix}\n"
+            f"if TYPE_CHECKING:\n"
+            f"    import dep_b_{suffix}\n"
+            f"def touch():\n"
+            f"    return 1\n"
+        )
+        (workspace / f"mutated_mid_{suffix}.py").write_text(
+            f"import typing\n"
+            f"if typing.TYPE_CHECKING:\n"
+            f"    import dep_c_{suffix}\n"
+            f"typing.__dict__['TYPE_CHECKING'] = True\n"
+            f"if typing.TYPE_CHECKING:\n"
+            f"    import dep_d_{suffix}\n"
+            f"def touch():\n"
+            f"    return 2\n"
+        )
+        (workspace / f"reexec_mod_{suffix}.py").write_text(
+            f"if TYPE_CHECKING:\n    import dep_c_{suffix}\ndef touch():\n    return 3\n"
+        )
+
+        sys.path.insert(0, str(workspace))
+        try:
+            install(include_paths=[workspace], collect_import_time_coverage=True)
+
+            # Pre-import targets so they can only be attributed via dependency edges.
+            importlib.import_module(f"dep_a_{suffix}")
+            importlib.import_module(f"dep_b_{suffix}")
+            importlib.import_module(f"dep_c_{suffix}")
+            importlib.import_module(f"dep_d_{suffix}")
+
+            # 1. Mutate typing.__dict__ before import: both guards execute and must be tracked.
+            typing.__dict__["TYPE_CHECKING"] = True
+            try:
+                mutated_before = importlib.import_module(f"mutated_before_{suffix}")
+            finally:
+                typing.__dict__["TYPE_CHECKING"] = False
+
+            with ModuleCodeCollector.CollectInContext() as ctx_before:
+                mutated_before.touch()
+                covered_before = {Path(p).name for p in ctx_before.get_covered_file_paths()}
+
+            assert {f"mutated_before_{suffix}.py", f"dep_a_{suffix}.py", f"dep_b_{suffix}.py"} <= covered_before
+
+            # 2. Mutate mid-module: first guard untaken (excluded), second guard taken (included).
+            try:
+                mutated_mid = importlib.import_module(f"mutated_mid_{suffix}")
+            finally:
+                typing.__dict__["TYPE_CHECKING"] = False
+
+            with ModuleCodeCollector.CollectInContext() as ctx_mid:
+                mutated_mid.touch()
+                covered_mid = {Path(p).name for p in ctx_mid.get_covered_file_paths()}
+
+            assert {f"mutated_mid_{suffix}.py", f"dep_d_{suffix}.py"} <= covered_mid
+            assert f"dep_c_{suffix}.py" not in covered_mid
+
+            # 3. Re-execute the same instrumented <module> code object: False first, then True.
+            reexec_path = workspace / f"reexec_mod_{suffix}.py"
+            reexec_code = compile(reexec_path.read_text(), str(reexec_path), "exec")
+            collector = ModuleCodeCollector._instance
+            assert collector is not None
+            dummy_mod = importlib.util.module_from_spec(
+                importlib.util.spec_from_file_location(f"reexec_mod_{suffix}", reexec_path)
+            )
+            instrumented = collector.transform(reexec_code, dummy_mod)
+            ns_false: dict[str, object] = {"TYPE_CHECKING": False}
+            exec(instrumented, ns_false)
+            collector.after_import(dummy_mod)
+
+            with ModuleCodeCollector.CollectInContext() as ctx_false:
+                ns_false["touch"]()
+                covered_false = {Path(p).name for p in ctx_false.get_covered_file_paths()}
+            assert f"dep_c_{suffix}.py" not in covered_false
+
+            ns_true: dict[str, object] = {"TYPE_CHECKING": True}
+            exec(instrumented, ns_true)
+            with ModuleCodeCollector.CollectInContext() as ctx_true:
+                ns_true["touch"]()
+                covered_true = {Path(p).name for p in ctx_true.get_covered_file_paths()}
+            assert f"dep_c_{suffix}.py" in covered_true
+        finally:
+            sys.path.remove(str(workspace))
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
+@pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true"], "_DD_COVERAGE_ACCURATE_IMPORTS": [None]})
+def test_file_level_coverage_uses_executing_bytecode_not_disk_source():
+    """Stale .pyc bytecode, transformed/compound guards, and non-regular co_filename must stay sound."""
+    import importlib
+    import importlib._bootstrap_external as bootstrap_external
+    import importlib.util
+    import os
+    from pathlib import Path
+    import sys
+    import tempfile
+    import uuid
+
+    from ddtrace.internal.coverage.code import ModuleCodeCollector
+    from ddtrace.internal.coverage.installer import install
+
+    suffix = uuid.uuid4().hex
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir).resolve()
+        (workspace / f"real_dep_{suffix}.py").write_text("VALUE = 1\n")
+        (workspace / f"skipped_dep_{suffix}.py").write_text("VALUE = 2\n")
+
+        # 1. Stale .pyc whose executing bytecode unconditionally imports real_dep, while the on-disk
+        # .py source claims the import is behind `if TYPE_CHECKING:`.
+        stale_py = workspace / f"stale_pyc_{suffix}.py"
+        stale_py.write_text(
+            f"from typing import TYPE_CHECKING\n"
+            f"if TYPE_CHECKING:\n"
+            f"    import real_dep_{suffix}\n"
+            f"def touch():\n"
+            f"    return 1\n"
+        )
+        stale_stat = stale_py.stat()
+        actual_code = compile(
+            f"import real_dep_{suffix}\ndef touch():\n    return real_dep_{suffix}.VALUE\n",
+            str(stale_py),
+            "exec",
+        )
+        pyc_path = Path(importlib.util.cache_from_source(str(stale_py)))
+        pyc_path.parent.mkdir(parents=True, exist_ok=True)
+        pyc_bytes = bootstrap_external._code_to_timestamp_pyc(actual_code, stale_stat.st_mtime, stale_stat.st_size)
+        pyc_path.write_bytes(pyc_bytes)
+
+        # 2. Transformed bytecode: on-disk source says `if TYPE_CHECKING: import real_dep`,
+        # while the executing code object has its POP_JUMP_IF_FALSE flipped to POP_JUMP_IF_TRUE
+        # so the body actually runs when TYPE_CHECKING is False.
+        transformed_py = workspace / f"transformed_{suffix}.py"
+        transformed_src = (
+            f"from typing import TYPE_CHECKING\n"
+            f"if TYPE_CHECKING:\n"
+            f"    import real_dep_{suffix}\n"
+            f"def touch():\n"
+            f"    return real_dep_{suffix}.VALUE\n"
+        )
+        transformed_py.write_text(transformed_src)
+        orig_transformed = compile(transformed_src, str(transformed_py), "exec")
+        import dis
+
+        raw_code = bytearray(orig_transformed.co_code)
+        pop_false = dis.opmap["POP_JUMP_IF_FALSE"]
+        pop_true = dis.opmap["POP_JUMP_IF_TRUE"]
+        jmp_ins = next(ins for ins in dis.get_instructions(orig_transformed) if ins.opcode == pop_false)
+        raw_code[jmp_ins.offset] = pop_true
+        flipped_code = orig_transformed.replace(co_code=bytes(raw_code))
+
+        # 3. Compound `if cond or TYPE_CHECKING:` where an external jump enters the positive body:
+        # CFG isolation must disqualify this guard and keep real_dep conservatively tracked.
+        compound_py = workspace / f"compound_or_{suffix}.py"
+        compound_py.write_text(
+            f"from typing import TYPE_CHECKING\n"
+            f"cond = True\n"
+            f"if cond or TYPE_CHECKING:\n"
+            f"    import real_dep_{suffix}\n"
+            f"def touch():\n"
+            f"    return real_dep_{suffix}.VALUE\n"
+        )
+
+        # 4. Non-regular co_filename (FIFO): opening it would block forever, so verifying that this
+        # completes proves the filesystem is never read.
+        fifo_path = workspace / f"fifo_mod_{suffix}.py"
+        os.mkfifo(fifo_path)
+
+        sys.path.insert(0, str(workspace))
+        try:
+            install(include_paths=[workspace], collect_import_time_coverage=True)
+
+            importlib.import_module(f"real_dep_{suffix}")
+            importlib.import_module(f"skipped_dep_{suffix}")
+
+            stale_mod = importlib.import_module(f"stale_pyc_{suffix}")
+            with ModuleCodeCollector.CollectInContext() as ctx_stale:
+                assert stale_mod.touch() == 1
+                covered_stale = {Path(p).name for p in ctx_stale.get_covered_file_paths()}
+            assert {f"stale_pyc_{suffix}.py", f"real_dep_{suffix}.py"} <= covered_stale
+
+            collector = ModuleCodeCollector._instance
+            assert collector is not None
+            transformed_mod = importlib.util.module_from_spec(
+                importlib.util.spec_from_file_location(f"transformed_{suffix}", transformed_py)
+            )
+            instrumented_transformed = collector.transform(flipped_code, transformed_mod)
+            transformed_ns: dict[str, object] = {}
+            exec(instrumented_transformed, transformed_ns)
+            collector.after_import(transformed_mod)
+            with ModuleCodeCollector.CollectInContext() as ctx_transformed:
+                assert transformed_ns["touch"]() == 1
+                covered_transformed = {Path(p).name for p in ctx_transformed.get_covered_file_paths()}
+            assert {f"transformed_{suffix}.py", f"real_dep_{suffix}.py"} <= covered_transformed
+
+            compound_mod = importlib.import_module(f"compound_or_{suffix}")
+            with ModuleCodeCollector.CollectInContext() as ctx_compound:
+                assert compound_mod.touch() == 1
+                covered_compound = {Path(p).name for p in ctx_compound.get_covered_file_paths()}
+            assert {f"compound_or_{suffix}.py", f"real_dep_{suffix}.py"} <= covered_compound
+
+            # Execute code whose co_filename points at the FIFO.
+            fifo_code = compile(
+                f"from typing import TYPE_CHECKING\n"
+                f"import real_dep_{suffix}\n"
+                f"if TYPE_CHECKING:\n"
+                f"    import skipped_dep_{suffix}\n"
+                f"def touch():\n"
+                f"    return real_dep_{suffix}.VALUE\n",
+                str(fifo_path),
+                "exec",
+            )
+            fifo_mod = importlib.util.module_from_spec(
+                importlib.util.spec_from_file_location(f"fifo_mod_{suffix}", fifo_path)
+            )
+            instrumented_fifo = collector.transform(fifo_code, fifo_mod)
+            fifo_ns: dict[str, object] = {}
+            exec(instrumented_fifo, fifo_ns)
+            collector.after_import(fifo_mod)
+
+            with ModuleCodeCollector.CollectInContext() as ctx_fifo:
+                assert fifo_ns["touch"]() == 1
+                covered_fifo = {Path(p).name for p in ctx_fifo.get_covered_file_paths()}
+            assert {f"fifo_mod_{suffix}.py", f"real_dep_{suffix}.py"} <= covered_fifo
+            assert f"skipped_dep_{suffix}.py" not in covered_fifo
+        finally:
+            sys.path.remove(str(workspace))
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
 @pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true", "false"]})
 def test_import_time_name_to_path_mapping():
     """

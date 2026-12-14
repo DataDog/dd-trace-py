@@ -36,13 +36,23 @@ log = get_logger(__name__)
 assert sys.version_info >= (3, 12)  # nosec
 
 EXTENDED_ARG = dis.EXTENDED_ARG
+NOP = dis.opmap["NOP"]
 RESUME = dis.opmap["RESUME"]
 CACHE = 0  # CACHE opcode is always 0 across all CPython versions
 LOAD_CONST = dis.opmap["LOAD_CONST"]
+LOAD_NAME = dis.opmap["LOAD_NAME"]
+LOAD_GLOBAL = dis.opmap["LOAD_GLOBAL"]
+LOAD_ATTR = dis.opmap["LOAD_ATTR"]
+STORE_NAME = dis.opmap["STORE_NAME"]
+STORE_GLOBAL = dis.opmap["STORE_GLOBAL"]
 IMPORT_NAME = dis.opmap["IMPORT_NAME"]
 IMPORT_FROM = dis.opmap["IMPORT_FROM"]
+POP_JUMP_IF_FALSE = dis.opmap["POP_JUMP_IF_FALSE"]
+# TO_BOOL was added in 3.13 before conditional jumps.
+TO_BOOL = dis.opmap.get("TO_BOOL")
 # LOAD_SMALL_INT was added in 3.14, replacing LOAD_CONST for small integer literals.
 LOAD_SMALL_INT = dis.opmap.get("LOAD_SMALL_INT")
+_JUMP_OPCODES = frozenset(dis.hasjrel) | frozenset(dis.hasjabs)
 
 # In Python 3.15 (PEP 810 lazy imports), IMPORT_NAME's arg is bit-packed:
 # bits 2+ = name index into co_names, bits 0-1 = lazy/eager flags.
@@ -76,6 +86,10 @@ if _ACCURATE_IMPORTS_REQUESTED and not _USE_ACCURATE_IMPORTS:
 # works on 3.15+ and is used as the fallback.
 
 EVENT = sys.monitoring.events.PY_START if _USE_FILE_LEVEL_COVERAGE else sys.monitoring.events.LINE
+# On Python 3.14+, BRANCH_LEFT fires only when POP_JUMP_IF_FALSE falls through into the positive body,
+# so untaken TYPE_CHECKING guards incur zero Python callbacks. On 3.12/3.13 only the unified BRANCH event exists.
+_BRANCH_LEFT_EVENT = getattr(sys.monitoring.events, "BRANCH_LEFT", None)
+_BRANCH_EVENT: int = _BRANCH_LEFT_EVENT if _BRANCH_LEFT_EVENT is not None else sys.monitoring.events.BRANCH
 
 # NOTE: We try tool slots in priority order (4, 3, 1) to avoid colliding with other tools.
 # Slot 4 is preferred; slot 1 (COVERAGE_ID) is a last resort since other coverage tools may use it.
@@ -92,6 +106,11 @@ FileHookType = t.Optional[t.Callable[[str], None]]  # noqa: UP006
 ImportHookType = t.Optional[t.Callable[[str, ImportName], None]]  # noqa: UP006
 CodeHookData = t.Tuple[HookType, str, ImportNamesByLine, LineHookType, FileHookType, ImportHookType]  # noqa: UP006
 _CODE_HOOKS: t.Dict[CodeType, CodeHookData] = {}  # noqa: UP006
+# Guarded module-level TYPE_CHECKING branches: {branch_offset: (jump_target, guarded_imports)}.
+# Populated only for <module> code objects with verified typing-guard import candidates in file-level mode.
+GuardedBranches = t.Dict[int, t.Tuple[int, t.Tuple[ImportName, ...]]]  # noqa: UP006
+BranchHookData = t.Tuple[HookType, str, GuardedBranches, ImportHookType]  # noqa: UP006
+_BRANCH_HOOKS: t.Dict[CodeType, BranchHookData] = {}  # noqa: UP006
 
 # NOTE: When True (default), _event_handler returns sys.monitoring.DISABLE after recording a
 # line so Python stops firing that event for this code location — a performance optimisation that
@@ -172,8 +191,9 @@ def _rearm_all_events() -> None:
         return
 
     for code in _CODE_HOOKS:
+        events = EVENT | _BRANCH_EVENT if (_USE_FILE_LEVEL_COVERAGE and code in _BRANCH_HOOKS) else EVENT
         sys.monitoring.set_local_events(_DD_TOOL_ID, code, 0)
-        sys.monitoring.set_local_events(_DD_TOOL_ID, code, EVENT)
+        sys.monitoring.set_local_events(_DD_TOOL_ID, code, events)
 
 
 def update_disable_optimization() -> bool:
@@ -223,6 +243,8 @@ def _ensure_registered() -> bool:
     mode = "file-level" if _USE_FILE_LEVEL_COVERAGE else "line-level"
     log.debug("Registered %s coverage tool (tool_id=%d)", mode, _DD_TOOL_ID)
     sys.monitoring.register_callback(_DD_TOOL_ID, EVENT, _event_handler)
+    if _USE_FILE_LEVEL_COVERAGE:
+        sys.monitoring.register_callback(_DD_TOOL_ID, _BRANCH_EVENT, _branch_event_handler)
     return True
 
 
@@ -305,6 +327,45 @@ def _event_handler(code: CodeType, line: int) -> t.Optional[t.Literal[sys.monito
     return None
 
 
+def _branch_event_handler(
+    code: CodeType, instruction_offset: int, destination_offset: int
+) -> t.Optional[t.Literal[sys.monitoring.DISABLE]]:
+    """Callback for BRANCH / BRANCH_LEFT events on modules with typing-guarded imports.
+
+    Guarded imports are withheld from PY_START and emitted here if and only if execution actually
+    falls through the guard's POP_JUMP_IF_FALSE into its positive body.
+    """
+    branch_data = _BRANCH_HOOKS.get(code)
+    if branch_data is None:
+        return sys.monitoring.DISABLE
+
+    hook, path, guarded_branches, import_hook = branch_data
+    guard = guarded_branches.get(instruction_offset)
+    if guard is None:
+        # Unrelated branch in the same module; silence it when DISABLE optimization is active.
+        if _use_disable_optimization:
+            return sys.monitoring.DISABLE
+        return None
+
+    jump_target, import_names = guard
+    if destination_offset == jump_target:
+        # Guard jumped over its positive body (only reachable on 3.12/3.13 where BRANCH fires for
+        # both directions). Do NOT disable here: a later execution (loop or re-exec) could fall
+        # through if TYPE_CHECKING is mutated at runtime.
+        return None
+
+    for import_name in import_names:
+        if import_hook is not None:
+            import_hook(path, import_name)
+        else:
+            hook((0, path, import_name))
+
+    # Once emitted, the edges remain in the collector; safe to disable when alone.
+    if _use_disable_optimization:
+        return sys.monitoring.DISABLE
+    return None
+
+
 def _instrument_with_monitoring(
     code: CodeType, hook: HookType, path: str, package: str
 ) -> tuple[CodeType, CoverageLines]:
@@ -320,12 +381,13 @@ def _instrument_with_monitoring(
     track_lines = not _USE_FILE_LEVEL_COVERAGE
     accurate_file_imports = _USE_FILE_LEVEL_COVERAGE and _USE_ACCURATE_IMPORTS and collect_import_coverage
 
+    guarded_branches: GuardedBranches = {}
     if accurate_file_imports:
         lines = CoverageLines()
         import_names = {}
     elif track_lines or collect_import_coverage:
         # Keep the default path cheap: use raw co_code scanning for line numbers and conservative import metadata.
-        lines, import_names = _extract_lines_and_imports(
+        lines, import_names, guarded_branches = _extract_lines_and_imports(
             code, package, track_lines=track_lines, collect_imports=collect_import_coverage
         )
     else:
@@ -372,9 +434,15 @@ def _instrument_with_monitoring(
                 # current module's dependency on its containing package is not backed by an import opcode.
                 import_names = {0: import_names[0]} if 0 in import_names else {}
 
-        # Enable local PY_START events for the final code object.
-        sys.monitoring.set_local_events(_DD_TOOL_ID, code, EVENT)  # noqa
+        # Enable local PY_START events (and _BRANCH_EVENT only for <module> code objects with
+        # bytecode-verified TYPE_CHECKING import guards) for the final code object.
+        events = EVENT | _BRANCH_EVENT if guarded_branches else EVENT
+        sys.monitoring.set_local_events(_DD_TOOL_ID, code, events)  # noqa
         _CODE_HOOKS[code] = (hook, path, import_names, line_hook, file_hook, import_hook)
+        if guarded_branches:
+            _BRANCH_HOOKS[code] = (hook, path, guarded_branches, import_hook)
+        else:
+            _BRANCH_HOOKS.pop(code, None)
 
         # Return CoverageLines with line 0 as sentinel to indicate file-level coverage.
         lines = CoverageLines()
@@ -411,17 +479,159 @@ def _add_package_dependency(
         import_names[package_dependency_line] = (package, ("",))
 
 
+def _parse_varint(iterator: t.Iterator[int]) -> int:
+    byte = next(iterator)
+    value = byte & 63
+    while byte & 64:
+        value <<= 6
+        byte = next(iterator)
+        value |= byte & 63
+    return value
+
+
+def _exception_handler_targets(code: CodeType) -> t.Optional[set[int]]:
+    """Decode exception-handler jump targets from CPython 3.11+ co_exceptiontable.
+
+    Returns None if the table is truncated/malformed so callers stay conservative.
+    """
+    table = code.co_exceptiontable
+    if not table:
+        return set()
+
+    targets: set[int] = set()
+    iterator = iter(table)
+    while True:
+        try:
+            _parse_varint(iterator)  # start
+        except StopIteration:
+            return targets
+        try:
+            _parse_varint(iterator)  # length
+            targets.add(_parse_varint(iterator) * 2)  # target byte offset
+            _parse_varint(iterator)  # depth/lasti
+        except StopIteration:
+            return None
+
+
+def _find_typing_guard_ranges(code: CodeType) -> tuple[tuple[int, int], ...]:
+    """Identify module-level TYPE_CHECKING guard branch ranges directly from executing bytecode.
+
+    Returns sorted, disjoint (branch_offset, jump_target) pairs for POP_JUMP_IF_FALSE instructions
+    testing a TYPE_CHECKING name or attribute whose positive body (branch_offset, jump_target) has
+    no incoming external jump or exception-handler target. No source file is read.
+    """
+    exc_targets = _exception_handler_targets(code)
+    if exc_targets is None:
+        return ()
+
+    instructions = [ins for ins in dis.get_instructions(code) if ins.opcode != EXTENDED_ARG and ins.opcode != NOP]
+
+    # Collect module-level aliases bound directly by `from ... import TYPE_CHECKING as <alias>`.
+    tc_names: set[str] = {"TYPE_CHECKING"}
+    jumps: list[tuple[int, int]] = []
+    for idx, ins in enumerate(instructions):
+        if ins.opcode in _JUMP_OPCODES and isinstance(ins.argval, int):
+            jumps.append((ins.offset, ins.argval))
+        elif (
+            ins.opcode == IMPORT_FROM
+            and ins.argval == "TYPE_CHECKING"
+            and idx + 1 < len(instructions)
+            and instructions[idx + 1].opcode in (STORE_NAME, STORE_GLOBAL)
+            and isinstance(instructions[idx + 1].argval, str)
+        ):
+            tc_names.add(instructions[idx + 1].argval)
+
+    candidates: list[tuple[int, int]] = []
+    for idx, ins in enumerate(instructions):
+        if ins.opcode != POP_JUMP_IF_FALSE:
+            continue
+        jump_target = ins.argval
+        if not isinstance(jump_target, int) or jump_target <= ins.offset:
+            continue
+
+        prev_idx = idx - 1
+        if prev_idx >= 0 and TO_BOOL is not None and instructions[prev_idx].opcode == TO_BOOL:
+            prev_idx -= 1
+        if prev_idx < 0:
+            continue
+
+        test_ins = instructions[prev_idx]
+        is_tc_name = test_ins.opcode in (LOAD_NAME, LOAD_GLOBAL) and test_ins.argval in tc_names
+        is_tc_attr = (
+            test_ins.opcode == LOAD_ATTR
+            and test_ins.argval == "TYPE_CHECKING"
+            and test_ins.arg is not None
+            and (test_ins.arg & 1) == 0
+        )
+        if not (is_tc_name or is_tc_attr):
+            continue
+
+        branch_offset = ins.offset
+        # Require the positive body (branch_offset, jump_target) to be reachable only by falling
+        # through this POP_JUMP_IF_FALSE. Any external jump or exception handler targeting inside
+        # the body disqualifies the guard (for example `if cond or TYPE_CHECKING:`).
+        if any(
+            (j_off <= branch_offset or j_off >= jump_target) and branch_offset < j_dst < jump_target
+            for j_off, j_dst in jumps
+        ):
+            continue
+        if any(branch_offset <= target < jump_target for target in exc_targets):
+            continue
+
+        candidates.append((branch_offset, jump_target))
+
+    if not candidates:
+        return ()
+
+    # Keep only outermost disjoint guard ranges (nested guards are covered by the outer branch).
+    disjoint: list[tuple[int, int]] = []
+    last_end = -1
+    for branch_offset, jump_target in candidates:
+        if branch_offset < last_end:
+            continue
+        disjoint.append((branch_offset, jump_target))
+        last_end = jump_target
+
+    return tuple(disjoint)
+
+
+def _guard_for_offset(offset: int, guard_ranges: tuple[tuple[int, int], ...]) -> t.Optional[tuple[int, int]]:
+    for branch_offset, jump_target in guard_ranges:
+        if branch_offset < offset < jump_target:
+            return branch_offset, jump_target
+        if offset <= branch_offset:
+            break
+    return None
+
+
+def _record_import_entry(
+    target_map: ImportNamesByLine,
+    key: int,
+    import_package: str,
+    import_item: str,
+) -> None:
+    if key in target_map:
+        previous_package, previous_names = target_map[key]
+        target_map[key] = (
+            import_package or previous_package,
+            previous_names + (import_item,),
+        )
+    else:
+        target_map[key] = (import_package, (import_item,))
+
+
 def _extract_lines_and_imports(
     code: CodeType,
     package: str,
     track_lines: bool = True,
     collect_imports: bool = True,
-) -> tuple[CoverageLines, ImportNamesByLine]:
-    """Extract executable line numbers and conservative import metadata via raw bytecode iteration.
+) -> tuple[CoverageLines, ImportNamesByLine, GuardedBranches]:
+    """Extract executable line numbers, conservative import metadata, and guarded typing imports.
 
     This intentionally avoids Bytecode.from_code()/dis.get_instructions() in the default path. Accurate import hook
     injection needs richer bytecode objects, but conservative import metadata and line extraction can be decoded from
-    CPython wordcode directly with much lower overhead.
+    CPython wordcode directly with much lower overhead. Only <module> code objects referencing TYPE_CHECKING in
+    file-level mode inspect bytecode branches via dis.get_instructions().
 
     This raw scanner handles CPython 3.12+ bytecode details that are easy to lose when editing:
     CACHE entries must not enter the argument history; 3.14+ LOAD_SMALL_INT stores the integer directly instead of
@@ -430,10 +640,13 @@ def _extract_lines_and_imports(
     """
     lines = CoverageLines()
     import_names: ImportNamesByLine = {}
+    guarded_branches: GuardedBranches = {}
 
     current_arg: int = 0
     current_import_name: t.Optional[str] = None
     current_import_package: t.Optional[str] = None
+    current_import_offset: int = 0
+    current_guard: t.Optional[tuple[int, int]] = None
 
     linestarts = dict(dis.findlinestarts(code))
 
@@ -447,7 +660,17 @@ def _extract_lines_and_imports(
             for offset, start_line in linestarts.items():
                 if start_line is not None and co_code[offset] != RESUME and co_code[offset] != CACHE:
                     lines.add(start_line)
-        return lines, import_names
+        return lines, import_names, guarded_branches
+
+    guard_ranges: tuple[tuple[int, int], ...] = (
+        _find_typing_guard_ranges(code)
+        if not track_lines
+        and code.co_name == "<module>"
+        and "TYPE_CHECKING" in code.co_names
+        and IMPORT_NAME in co_code[::2]
+        else ()
+    )
+    guarded_imports_by_branch: dict[int, ImportNamesByLine] = {}
 
     line: t.Optional[int] = None
     package_dependency_recorded = False
@@ -501,28 +724,28 @@ def _extract_lines_and_imports(
                 current_import_package = (
                     ".".join(package.split(".")[: -import_depth + 1]) if import_depth > 1 else package
                 )
+                current_import_offset = offset
+                current_guard = _guard_for_offset(offset, guard_ranges) if guard_ranges else None
 
-                if line in import_names:
-                    previous_package, previous_names = import_names[line]
-                    import_names[line] = (
-                        current_import_package or previous_package,
-                        previous_names + (current_import_name,),
+                if current_guard is not None:
+                    branch_imports = guarded_imports_by_branch.setdefault(current_guard[0], {})
+                    _record_import_entry(
+                        branch_imports, current_import_offset, current_import_package, current_import_name
                     )
                 else:
-                    import_names[line] = (current_import_package, (current_import_name,))
+                    _record_import_entry(import_names, line, current_import_package, current_import_name)
 
             # Also track import-from statements since the imported attribute can itself be a module, eg:
             # from my_package import my_module
             if opcode == IMPORT_FROM and line is not None and current_import_name is not None:
                 import_from_name = f"{current_import_name}.{code.co_names[current_arg]}"
-                if line in import_names:
-                    previous_package, previous_names = import_names[line]
-                    import_names[line] = (
-                        current_import_package or previous_package,
-                        previous_names + (import_from_name,),
+                if current_guard is not None and current_guard[0] < offset < current_guard[1]:
+                    branch_imports = guarded_imports_by_branch.setdefault(current_guard[0], {})
+                    _record_import_entry(
+                        branch_imports, current_import_offset, current_import_package or package, import_from_name
                     )
                 else:
-                    import_names[line] = (current_import_package or package, (import_from_name,))
+                    _record_import_entry(import_names, line, current_import_package or package, import_from_name)
 
             # Decode argument value and shift history after opcode handling. IMPORT_NAME reads
             # prev_prev_value before this block because the import sequence is level, fromlist, IMPORT_NAME.
@@ -538,4 +761,10 @@ def _extract_lines_and_imports(
     except StopIteration:
         pass
 
-    return lines, import_names
+    if guarded_imports_by_branch:
+        for branch_offset, jump_target in guard_ranges:
+            branch_imports = guarded_imports_by_branch.get(branch_offset)
+            if branch_imports:
+                guarded_branches[branch_offset] = (jump_target, tuple(branch_imports.values()))
+
+    return lines, import_names, guarded_branches
