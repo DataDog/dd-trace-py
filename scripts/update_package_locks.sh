@@ -13,16 +13,21 @@
 # Writes nothing when there is nothing to do, including while CI is still running.
 set -euo pipefail
 
+# Every gh call goes through gh_retry, or gh_retry_capture when the script reads the output of `gh api`.
+# shellcheck source=.gitlab/scripts/gh-retry.sh
+source .gitlab/scripts/gh-retry.sh
+
 BATCH_BRANCH=upgrade-latest-all-versions
 
 lock_outdated_packages() {
-    local outdated names=
+    local outdated open names=
     # A separate assignment, so that a failed discovery (e.g. a PyPI timeout) stops the script under set -e.
     outdated=$(scripts/freshvenvs.py output)
     for name in $outdated; do
-        if [[ -z "$(gh pr list --head "upgrade-latest-$name-version" --state open --json number --jq '.[].number')" ]]; then
-            names="$names $name"
-        fi
+        # A separate assignment, so that a failed lookup stops the script instead of locking a package that has its
+        # own bump PR.
+        open=$(gh_retry pr list --head "upgrade-latest-$name-version" --state open --json number --jq '.[].number')
+        [[ -n "$open" ]] || names="$names $name"
     done
     [[ -n "$names" ]] || return 0
     # shellcheck disable=SC2086 # names are split on purpose
@@ -32,7 +37,7 @@ lock_outdated_packages() {
 
 drop_failed_bumps() {
     local pr head base
-    pr=$(gh pr view "$BATCH_BRANCH" --json number,state,headRefOid,statusCheckRollup) || return 0
+    pr=$(gh_retry pr view "$BATCH_BRANCH" --json number,state,headRefOid,statusCheckRollup) || return 0
     [[ "$(jq -r .state <<<"$pr")" == "OPEN" ]] || return 0
     head=$(jq -r .headRefOid <<<"$pr")
 
@@ -47,9 +52,9 @@ drop_failed_bumps() {
 
     # Restore only the batch PR's lock files. Skip a lock that main changed since the PR branched, so main keeps
     # its change; the next nightly batch bumps it again. The registry files are regenerated afterwards.
-    base=$(gh api "repos/$GH_REPO/compare/main...$BATCH_BRANCH" --jq .merge_base_commit.sha)
+    base=$(gh_retry_capture api "repos/$GH_REPO/compare/main...$BATCH_BRANCH" --jq .merge_base_commit.sha)
     git fetch --depth=1 origin "$head" "$base"
-    gh api --paginate "repos/$GH_REPO/pulls/$(jq .number <<<"$pr")/files" \
+    gh_retry_capture api --paginate "repos/$GH_REPO/pulls/$(jq .number <<<"$pr")/files" \
         --jq '.[] | select(.filename | test("^tests/requirements_locks/[^/]+\\.txt$")) | [.status, .filename] | @tsv' |
         while IFS=$'\t' read -r status path; do
             [[ "$(git rev-parse -q --verify "$base:$path")" == "$(git rev-parse -q --verify "HEAD:$path")" ]] || continue

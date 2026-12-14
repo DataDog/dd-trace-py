@@ -40,6 +40,59 @@ append_field(std::string& s, std::string_view key, const std::optional<T>& value
     }
 }
 
+void
+append_nested_size_field(std::string& s, const char* key, size_t value)
+{
+    s += '"';
+    s += key;
+    s += "\": ";
+    s += std::to_string(value);
+}
+
+void
+append_frame_truncation_json(std::string& s, const Datadog::FrameStats& frame_stats)
+{
+    append_key(s, "frame_truncation");
+    s += '{';
+    bool first = true;
+    for (size_t i = 0; i < Datadog::kFrameCollectorCount; ++i) {
+        const auto& stats = frame_stats.collectors[i];
+        if (stats.samples == 0) {
+            continue;
+        }
+        if (!first) {
+            s += ',';
+        }
+        first = false;
+
+        s += '"';
+        s += Datadog::frame_collector_name(static_cast<Datadog::FrameCollector>(i));
+        s += "\": {";
+        append_nested_size_field(s, "max_frames", stats.max_frames);
+        s += ',';
+        append_nested_size_field(s, "samples", stats.samples);
+        s += ',';
+        append_nested_size_field(s, "samples_truncated", stats.samples_truncated);
+        s += ',';
+        append_nested_size_field(s, "frames_dropped", stats.frames_dropped);
+        s += ',';
+        append_nested_size_field(s, "max_depth", stats.max_depth);
+        // Named keys (le_64, …, gt_599) match the frames.stack_depth depth= tags.
+        s += R"(,"depth_buckets": {)";
+        for (size_t b = 0; b < Datadog::kFrameDepthBucketCount; ++b) {
+            if (b > 0) {
+                s += ',';
+            }
+            s += '"';
+            s += Datadog::frame_depth_bucket_name(b);
+            s += "\": ";
+            s += std::to_string(stats.depth_buckets[b]);
+        }
+        s += "}}";
+    }
+    s += '}';
+}
+
 // Pending counts of the lock-free counters, indexed by Counter (see CounterInfo::lock_free). Only the
 // lock-free rows are used.
 std::array<std::atomic<size_t>, Datadog::ProfilerStats::counter_info.size()> g_pending_counts{};
@@ -51,6 +104,42 @@ take_pending(size_t index)
 }
 
 } // namespace
+
+const char*
+Datadog::frame_collector_name(FrameCollector collector)
+{
+    switch (collector) {
+        case FrameCollector::alloc:
+            return "alloc";
+        case FrameCollector::heap:
+            return "heap";
+        default:
+            return "unknown";
+    }
+}
+
+void
+Datadog::FrameTruncationStats::record(size_t kept_frames, size_t dropped_frames, unsigned int sample_max_frames)
+{
+    max_frames = sample_max_frames;
+    ++samples;
+
+    if (dropped_frames > 0) {
+        ++samples_truncated;
+        frames_dropped += dropped_frames;
+    }
+
+    const size_t depth = kept_frames + dropped_frames;
+    if (depth > max_depth) {
+        max_depth = depth;
+    }
+
+    size_t bucket = 0;
+    while (bucket < kFrameDepthBucketCount - 1 && depth > kFrameDepthBucketEdges[bucket]) {
+        ++bucket;
+    }
+    ++depth_buckets[bucket];
+}
 
 void
 Datadog::ProfilerStats::add(Counter counter, size_t count)
@@ -106,6 +195,7 @@ Datadog::ProfilerStats::reset_state()
     }
     asyncio_loop_tracked = std::nullopt;
     asyncio_task_count = std::nullopt;
+    frame_stats = FrameStats{};
     // serialize_failed_count is not reset: it counts earlier profiles, not this one.
 }
 
@@ -172,6 +262,31 @@ Datadog::ProfilerStats::set_asyncio_task_count(size_t count)
     }
 }
 
+void
+Datadog::ProfilerStats::record_frame_truncation(FrameCollector collector,
+                                                size_t kept_frames,
+                                                size_t dropped_frames,
+                                                unsigned int max_frames)
+{
+    const auto idx = static_cast<size_t>(collector);
+    if (idx >= kFrameCollectorCount) {
+        return;
+    }
+    frame_stats.collectors[idx].record(kept_frames, dropped_frames, max_frames);
+}
+
+void
+Datadog::ProfilerStats::add_memalloc_walk_ns(uint64_t walk_ns)
+{
+    frame_stats.memalloc_walk_ns += walk_ns;
+}
+
+const Datadog::FrameStats&
+Datadog::ProfilerStats::get_frame_stats() const
+{
+    return frame_stats;
+}
+
 std::string
 Datadog::ProfilerStats::get_internal_metadata_json() const
 {
@@ -193,6 +308,10 @@ Datadog::ProfilerStats::get_internal_metadata_json() const
         append_field(internal_metadata_json, flag_info[i].name, flags[i]);
     }
     append_field(internal_metadata_json, "asyncio_loop_tracked", asyncio_loop_tracked);
+
+    append_key(internal_metadata_json, "memalloc_walk_ns");
+    internal_metadata_json += std::to_string(frame_stats.memalloc_walk_ns);
+    append_frame_truncation_json(internal_metadata_json, frame_stats);
 
     internal_metadata_json += "}";
 
