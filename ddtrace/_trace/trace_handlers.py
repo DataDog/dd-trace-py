@@ -3,7 +3,6 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 import functools
 import sys
-from types import GeneratorType
 from types import TracebackType
 from typing import Any
 from typing import Callable
@@ -119,8 +118,7 @@ class _TracedIterable:
         "_self_parent_span",
         "_self_span_finished",
         "_self_closed",
-        "_self_close",
-        "_self_iterator_close",
+        "_self_iterable",
     )
 
     def __init__(
@@ -141,13 +139,7 @@ class _TracedIterable:
         _set(self, "_self_closed", False)
         # PEP 3333 requires calling close() on the iterable the application returned,
         # which differs from the iterator when its __iter__ returns a new object.
-        # A generator iterator is also closed so it exits promptly; closing it twice is a
-        # no-op. Other iterators are closed only when the iterable has no close(), since the
-        # iterable's close() may already close them.
-        close = getattr(wrapped, "close", None)
-        _set(self, "_self_close", close)
-        close_iterator = iterator is not wrapped and (close is None or isinstance(iterator, GeneratorType))
-        _set(self, "_self_iterator_close", getattr(iterator, "close", None) if close_iterator else None)
+        _set(self, "_self_iterable", wrapped)
 
     def __iter__(self) -> "_TracedIterable":
         return self
@@ -173,12 +165,16 @@ class _TracedIterable:
             return
         object.__setattr__(self, "_self_closed", True)
         try:
-            try:
-                if self._self_iterator_close is not None:
-                    self._self_iterator_close()
-            finally:
-                if self._self_close is not None:
-                    self._self_close()
+            # Look up close() only now: an iterable may add it once streaming starts.
+            iterable = self._self_iterable
+            close = getattr(iterable, "close", None)
+            # The iterator is closed only when the iterable has no close(). The iterable's
+            # close() may already close it, and closing a generator forwards to any source
+            # it delegates to, so closing both could reach that source twice.
+            if close is None and (iterator := self._wrapped_iterator) is not iterable:
+                close = getattr(iterator, "close", None)
+            if close is not None:
+                close()
         except Exception:
             # As in __next__, only exceptions mark the response as an error.
             if not self._self_span_finished:

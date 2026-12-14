@@ -635,36 +635,70 @@ def test_wsgi_traced_iterable_closes_returned_iterable() -> None:
     iterable.close()
 
     # PEP 3333: the server's close() must reach the object the application returned.
-    assert close_calls == ["iterator", "response"]
+    # The iterator is left to the response, which may close it itself.
+    assert close_calls == ["response"]
     assert span.finished and parent_span.finished
     assert span.error == 0
 
 
-def test_wsgi_traced_iterable_closes_returned_iterable_when_iterator_close_fails() -> None:
-    close_calls: list[str] = []
+def test_wsgi_traced_iterable_closes_hook_added_while_streaming() -> None:
+    closed: list[None] = []
 
     class Response:
-        def __iter__(self) -> Iterator[bytes]:
-            try:
-                yield b"one"
-            finally:
-                raise RuntimeError("iterator close failure")
+        def __iter__(self) -> "Response":
+            return self
 
-        def close(self) -> None:
-            close_calls.append("response")
+        def __next__(self) -> bytes:
+            # Acquire a resource on the first pull and add its cleanup hook only then.
+            self.close = lambda: closed.append(None)
+            return b"one"
 
     span, parent_span = _spans()
-    iterable = _TracedIterable(Response(), span, parent_span)
+    iterable = _TracedIterable(Response(), span, parent_span, wrapped_is_iterator=True)
     assert next(iterable) == b"one"
-    with pytest.raises(RuntimeError, match="iterator close failure"):
-        iterable.close()
+    iterable.close()
 
-    assert close_calls == ["response"]
-    # The trace is still sent; the failure belongs to the response span only.
+    assert closed == [None]
     assert span.finished and parent_span.finished
-    assert span.error == 1
-    assert span.get_tag(ERROR_TYPE) == "builtins.RuntimeError"
-    assert parent_span.error == 0
+
+
+def test_wsgi_traced_iterable_closes_generator_source_once() -> None:
+    class Source:
+        def __init__(self) -> None:
+            self.closes = 0
+            self.items = iter([b"one", b"two"])
+
+        def __iter__(self) -> "Source":
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self.items)
+
+        def close(self) -> None:
+            self.closes += 1
+            if self.closes > 1:
+                raise RuntimeError("source closed twice")
+
+    class Response:
+        def __init__(self) -> None:
+            self.source = Source()
+
+        def __iter__(self) -> Iterator[bytes]:
+            # Closing this generator forwards close() to the source.
+            yield from self.source
+
+        def close(self) -> None:
+            self.source.close()
+
+    response = Response()
+    span, parent_span = _spans()
+    iterable = _TracedIterable(response, span, parent_span)
+    assert next(iterable) == b"one"
+    iterable.close()
+
+    assert response.source.closes == 1
+    assert span.finished and parent_span.finished
+    assert span.error == 0
 
 
 def test_wsgi_traced_iterable_closes_delegated_iterator_once() -> None:
