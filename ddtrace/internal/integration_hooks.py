@@ -10,9 +10,8 @@ from collections import defaultdict
 import typing as t
 from typing import Protocol
 
-from ddtrace.internal.entry_points import get_entry_points
-from ddtrace.internal.entry_points import is_trusted
 from ddtrace.internal.logger import get_logger
+from ddtrace.internal.utils.entry_points import first_party_entry_points
 
 
 log = get_logger(__name__)
@@ -36,15 +35,12 @@ def _hooks_for(integration: str) -> list[IntegrationHooks]:
     if _entry_points is None:
         # Publish the registry only once it is complete: a concurrent patch reading a partial one
         # would cache an empty hook list for its integration.
+        # Only first-party distributions are read, and only trusted entry points come back, so broken metadata in
+        # an unrelated package (e.g. an undecodable entry_points.txt) can neither abort the caller's patch() nor
+        # hide the hooks.
         entry_points: dict[str, list[t.Any]] = defaultdict(list)
-        try:
-            for plugin, dist in get_entry_points(GROUP):
-                if is_trusted(plugin, dist):
-                    entry_points[plugin.name].append(plugin)
-        except Exception:
-            # Unrelated broken metadata (e.g. an undecodable entry_points.txt) must not abort the caller's patch().
-            log.error("Failed to discover integration hooks", exc_info=True)
-            entry_points.clear()
+        for plugin, _ in first_party_entry_points(GROUP):
+            entry_points[plugin.name].append(plugin)
         _entry_points = entry_points
 
     # Hook modules are only imported once their integration is patched, so applications
