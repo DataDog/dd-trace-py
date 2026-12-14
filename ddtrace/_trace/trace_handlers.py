@@ -576,11 +576,13 @@ def _on_request_complete(
         req_span.set_exc_info(*exc_info)
         req_span.finish()
         # The server never receives an iterable to close, so close the application's response here.
-        if (close := getattr(closing_iterable, "close", None)) is not None:
-            try:
+        # Looking up close() runs application code too, so it is guarded with the call to keep
+        # the original setup failure.
+        try:
+            if (close := getattr(closing_iterable, "close", None)) is not None:
                 close()
-            except Exception:
-                log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+        except Exception:
+            log.debug("Failed to close WSGI response after setup failure", exc_info=True)
         # The middleware re-raises only this failure; other listener errors stay contained.
         ctx.set_item("wsgi.response_setup_exception", exc_info[1])
         raise
