@@ -1510,6 +1510,28 @@ def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, p
     assert all(span.finished for span in test_spans.pop())
 
 
+def test_wsgi_response_setup_error_survives_failing_close_lookup(tracer: Any, test_spans: Any) -> None:
+    failure = RuntimeError("response setup failed")
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            raise failure
+
+        @property
+        def close(self) -> Any:
+            raise RuntimeError("close lookup failed")
+
+    def app(environ: dict[str, Any], start_response: Any) -> Response:
+        start_response("200 OK", [])
+        return Response()
+
+    with pytest.raises(RuntimeError) as raised:
+        DDWSGIMiddleware(app)(_environ(), lambda *args: None)
+    # The server sees the setup failure, not the error from looking up close().
+    assert raised.value is failure
+    assert all(span.finished for span in test_spans.pop())
+
+
 class _GreenletExit(BaseException):
     """Stands in for gevent's GreenletExit, which derives from BaseException."""
 

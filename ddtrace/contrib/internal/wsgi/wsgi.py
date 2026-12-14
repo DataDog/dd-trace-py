@@ -375,11 +375,13 @@ class _DDWSGIMiddlewareBase:
                 finally:
                     ctx.dispatch_ended_event(*application_exc_info)
                 # The server never receives an iterable to close, so close the application's response here.
-                if (close := getattr(closing_iterable, "close", None)) is not None:
-                    try:
+                # Looking up close() runs application code too, so it is guarded with the call to keep
+                # the original setup failure.
+                try:
+                    if (close := getattr(closing_iterable, "close", None)) is not None:
                         close()
-                    except Exception:
-                        log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+                except Exception:
+                    log.debug("Failed to close WSGI response after setup failure", exc_info=True)
                 raise
             else:
                 if stop_iteration_exception:
