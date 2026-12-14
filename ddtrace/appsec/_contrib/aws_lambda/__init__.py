@@ -90,27 +90,20 @@ def _on_lambda_start_response(
 def _on_lambda_parse_body(
     response_body: Optional[Union[str, dict[str, Any]]],
 ) -> None:
+    if asm_config._asm_enabled and not is_blocked():
+        # Runs after aws_lambda.start_response (after WAF evaluation) and mutates the
+        # normalized copy stored at RESPONSE_HEADERS_NO_COOKIES so finalize_asm_env sets the tag.
+        res_headers = get_waf_address(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)
+        if isinstance(res_headers, dict) and "content-length" not in res_headers:
+            content_length = compute_content_length(response_body)
+            if content_length is not None:
+                res_headers["content-length"] = str(content_length)
+
     if asm_config._api_security_feature_active and response_body:
         set_body_response(response_body)
-
-
-def _on_lambda_set_response_content_length(
-    response_body: Optional[Union[str, dict[str, Any]]],
-    is_body_base64: bool = False,
-) -> None:
-    if not asm_config._asm_enabled or is_blocked():
-        return
-    # Runs after aws_lambda.start_response (after WAF evaluation) and mutates the
-    # normalized copy stored at RESPONSE_HEADERS_NO_COOKIES so finalize_asm_env sets the tag.
-    res_headers = get_waf_address(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)
-    if isinstance(res_headers, dict) and "content-length" not in res_headers:
-        content_length = compute_content_length(response_body, is_body_base64)
-        if content_length is not None:
-            res_headers["content-length"] = str(content_length)
 
 
 def listen() -> None:
     core.on("aws_lambda.start_request", _on_lambda_start_request)
     core.on("aws_lambda.start_response", _on_lambda_start_response)
     core.on("aws_lambda.parse_body", _on_lambda_parse_body)
-    core.on("aws_lambda.set_response_content_length", _on_lambda_set_response_content_length)
