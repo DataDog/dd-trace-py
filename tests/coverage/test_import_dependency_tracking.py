@@ -1228,10 +1228,10 @@ def test_file_level_coverage_handles_large_integer_constants_and_many_branches()
     assert sum(len(left) + len(right) for _, left, right in guarded_overlap.values()) == 2_000
 
     # Many branches sharing a target after a long run of NOPs must stay O(1) per branch via prev_non_nop_idx.
-    nop_chain_cond = " and ".join(["x"] * 2_000)
-    nop_chain_body = "".join("    try:\n        y = 1\n    except ValueError:\n        pass\n" for _ in range(500))
+    nop_chain_cond = " and ".join(["x"] * 10_000)
+    nop_chain_body = "    pass\n" * 10_000
     nop_chain_code = compile(
-        f"import sys\nx = 0\nif {nop_chain_cond}:\n{nop_chain_body}", "<nop_shared_target>", "exec"
+        f"import sys\nx = 0\nif {nop_chain_cond}:\n{nop_chain_body}y = 1\n", "<nop_shared_target>", "exec"
     )
     t0 = time.perf_counter()
     instr._extract_lines_and_imports(nop_chain_code, "", track_lines=False, collect_imports=True)
