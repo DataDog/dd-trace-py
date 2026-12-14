@@ -1079,6 +1079,14 @@ AI Guard
        a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock`` on, its default, which passes
        ``--prefer-offline`` before the package.
 
+       MCP calls that OpenAI (remote MCP tools of the Responses API) or the Anthropic MCP connector run for
+       a LangChain chat model, and OpenAI MCP approval requests, are evaluated with the model response and
+       identified by the name of their MCP server. A blocking verdict withholds the response: the provider
+       has already run its calls, but an approval request does not reach the application. For streamed
+       responses, and for what LangChain reports to callbacks (tokens and the end of the run), this
+       requires DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED. Chat models that use the v1 output version of
+       LangChain are not covered.
+
 Code Security
 -------------
 
@@ -1256,15 +1264,24 @@ Test Visibility
      version_added:
         v4.17.0:
 
+   DD_CIVISIBILITY_CODE_COVERAGE_ENABLED:
+     type: Boolean
+     default: None
+
+     description: |
+        Overrides per-test coverage collection for a pytest run. Set to ``true`` to collect coverage or
+        ``false`` to disable it. When unset, this option does not override Test Impact Analysis settings.
+        It does not change test skipping, Test Visibility, or separate coverage report uploads.
+
    DD_CIVISIBILITY_ITR_ENABLED:
      type: Boolean
      default: True
 
      description: |
-        Configures the ``CIVisibility`` service to query the Datadog API to decide whether to enable the Datadog `Test
-        Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_ (formerly Intelligent Test
-        Runner). Setting the variable to ``false`` will skip querying the API and disable code coverage collection and
-        test skipping.
+        Controls Datadog `Test Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_
+        (formerly Intelligent Test Runner). For pytest, setting this to ``false`` disables test skipping and,
+        by default, per-test coverage collection without disabling Test Visibility. The plugin still fetches
+        settings for other Test Optimization features.
 
      version_added:
         v1.13.0:
