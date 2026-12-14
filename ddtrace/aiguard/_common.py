@@ -31,6 +31,36 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
+def _init_sdk_abort_error(
+    error: Any,
+    action: str,
+    reason: str,
+    tags: Any,
+    sds: Any,
+    tag_probs: Any,
+) -> None:
+    error.action = action
+    error.reason = reason
+    error.tags = tags
+    error.sds = sds or []
+    error.tag_probs = tag_probs
+
+    message = f"AIGuardAbortError(action='{action}', reason='{reason}', tags='{tags}')"
+    # The SDK initializer's super() chain would reach AIGuardAbortError without
+    # a reason. Set the SDK fields directly. AI Guard blocked the request, so
+    # there are no SDK request, response, or request ID values.
+    error.message = message
+    error.request = None
+    error.body = {"action": action, "reason": reason, "source": "datadog_ai_guard"}
+    error.code = "ai_guard_block"
+    error.param = None
+    error.type = "ai_guard_abort"
+    error.response = None
+    error.status_code = 422
+    error.request_id = None
+    Exception.__init__(error, message)
+
+
 def wrap_abort_error(cause: AIGuardAbortError, compound_cls: type[AIGuardAbortError]) -> AIGuardAbortError:
     """Wrap *cause* into the provider-specific compound abort error class.
 
@@ -56,15 +86,17 @@ def evaluate_auto(
     messages: list[Message],
     integration: str,
     mcp_servers: Optional[list[MCPServer]] = None,
+    block: Optional[bool] = None,
 ) -> Evaluation:
     """Evaluate messages on behalf of an auto-instrumented AI package.
 
     Every provider listener shares one policy -- block per DD_AI_GUARD_BLOCK, report the call
     path as auto -- so binding it here keeps a listener from forgetting or mismatching a tag.
+    A block value that is not None replaces DD_AI_GUARD_BLOCK for this evaluation.
     """
     return client.evaluate(
         messages,
-        Options(block=aiguard_config._ai_guard_block),
+        Options(block=aiguard_config._ai_guard_block if block is None else block),
         source=AI_GUARD.SOURCE_AUTO,
         integration=integration,
         mcp_servers=mcp_servers,

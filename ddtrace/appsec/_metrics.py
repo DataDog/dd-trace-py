@@ -225,8 +225,9 @@ def report_api_security(route: bool, schemas: int, framework: str = "") -> None:
 
 
 @_safe_metric(WARNING_TAGS.TELEMETRY_METRICS, ":waf:rasp_rule_skipped")
-def report_rasp_skipped(rule_type: str, import_error: bool) -> None:
-    tags = _TYPES_AND_TAGS.get(rule_type, ()) + (("reason", "app-startup" if import_error else "out-of-request"),)
+def report_rasp_skipped(rule_type: str, import_error: bool = False, reason: Optional[str] = None) -> None:
+    skip_reason = reason if reason is not None else ("app-startup" if import_error else "out-of-request")
+    tags = _TYPES_AND_TAGS.get(rule_type, ()) + (("reason", skip_reason),)
     telemetry.telemetry_writer.add_count_metric(TELEMETRY_NAMESPACE.APPSEC, "rasp.rule.skipped", 1, tags=tags)
 
 

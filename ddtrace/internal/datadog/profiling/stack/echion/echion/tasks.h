@@ -90,6 +90,10 @@ class GenInfo
     // Whether the coroutine, or the coroutine it awaits, is currently running (on CPU)
     bool is_running = false;
 
+    // Set on the outermost GenInfo when the chain has more than MAX_RECURSION_DEPTH coroutines, so the innermost
+    // ones were not read.
+    bool chain_cut = false;
+
     [[nodiscard]] static Result<GenInfo::Ptr> create(PyObject* gen_addr);
     GenInfo(PyObject* origin, PyObject* frame, GenInfo::Ptr await, bool is_running)
       : origin(origin)
@@ -145,8 +149,9 @@ class TaskInfo
     {
     }
 
-    // Append up to max_depth coroutine frames to the stack, innermost first.
-    size_t unwind(EchionSampler& echion, FrameStack&, bool using_uvloop, size_t max_depth);
+    // Append up to max_depth coroutine frames to the stack, innermost first. The truncation is Truncated when the
+    // Task has coroutine frames that were not appended.
+    UnwindResult unwind(EchionSampler& echion, FrameStack&, bool using_uvloop, size_t max_depth);
 };
 
 // Checks whether a Frame is the uvloop.run coroutine wrapper.

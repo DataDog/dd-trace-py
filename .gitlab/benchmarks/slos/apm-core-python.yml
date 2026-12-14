@@ -238,7 +238,13 @@ experiments:
           - name: rand-rand64bits
             thresholds:
               - execution_time < 0.015 ms
+          - name: rand-rand64bits-snapstart
+            thresholds:
+              - execution_time < 0.015 ms
           - name: rand-rand128bits
+            thresholds:
+              - execution_time < 0.021 ms
+          - name: rand-rand128bits-snapstart
             thresholds:
               - execution_time < 0.021 ms
 
@@ -303,3 +309,15 @@ experiments:
           - name: startup-ddtrace_run_runtime_metrics
             thresholds:
               - execution_time < 10000 ms
+          # Milliseconds per completed 10-span trace: root finish, trace processing and enqueue.
+          # Calibrated from the first bare-metal CI run of this operation (~63/78/101 µs observed
+          # per config): ~50% headroom over the observed ceilings to absorb run-to-run variance.
+          - name: tracebuffer-finish
+            thresholds:
+              - execution_time < 0.10 ms
+          - name: tracebuffer-finish-meta-struct
+            thresholds:
+              - execution_time < 0.12 ms
+          - name: tracebuffer-finish-many-meta-structs
+            thresholds:
+              - execution_time < 0.15 ms

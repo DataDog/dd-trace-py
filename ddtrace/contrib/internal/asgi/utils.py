@@ -39,7 +39,7 @@ import inspect
 from typing import Any
 from typing import Union
 
-from ddtrace.internal.compat import iscoroutinefunction
+from ddtrace.internal.utils import iscoroutinefunction
 
 
 def is_double_callable(application):

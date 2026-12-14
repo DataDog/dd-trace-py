@@ -1,5 +1,8 @@
+import time
+
 import pytest
 
+from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import patterns
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import sql_sensitive_analyzer
 from ddtrace.appsec._iast._report_types import Evidence
 from ddtrace.appsec._iast._taint_tracking import OriginType
@@ -19,6 +22,22 @@ from tests.appsec.iast.iast_utils import _get_iast_data
 from tests.appsec.iast.taint_sinks._taint_sinks_utils import _taint_pyobject_multiranges
 from tests.appsec.iast.taint_sinks._taint_sinks_utils import get_parametrize
 from tests.utils import override_global_config
+
+
+# Known evidence mismatches (strict xfail):
+# - sql_sensitive_analyzer dialect/escaping gaps: '' and MySQL \" quotes, Oracle q'...' and Postgres dollar-quoting
+# - "Query with multiple ranges and literals": default MySQL dialect treats "super user id" as a string literal,
+#   and its 60-char untainted prefix also exceeds SensitiveHandler's 45-char VALUE_MAX_LENGTH threshold
+_SQL_EVIDENCE_XFAIL_DESCRIPTIONS = frozenset(
+    {
+        "Query with escaped string literal",
+        "$1 query with escaped string literal",
+        "$1 query with arbitrary escaped string literal",
+        "$1 query with matched escaped string literal (< and >)",
+        "$1 query with escaped string literal $2",
+        "Query with multiple ranges and literals",
+    }
+)
 
 
 @pytest.mark.parametrize(
@@ -54,6 +73,14 @@ def test_sqli_redaction_suite(
 
         assert vulnerability["type"] == VULN_SQL_INJECTION
         assert source == sources_expected
+        if element["description"] in _SQL_EVIDENCE_XFAIL_DESCRIPTIONS:
+            if vulnerability["evidence"] != vulnerabilities_expected["evidence"]:
+                pytest.xfail("Known SQL analyzer / VALUE_MAX_LENGTH evidence mismatch")
+            pytest.fail(
+                f"Expected evidence mismatch for {element['description']!r} now passes; "
+                "remove it from _SQL_EVIDENCE_XFAIL_DESCRIPTIONS"
+            )
+        assert vulnerability["evidence"] == vulnerabilities_expected["evidence"]
 
 
 @pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
@@ -74,6 +101,43 @@ def test_sql_sensitive_analyzer_does_not_extend_redaction_past_mantissa(dialect,
     evidence = Evidence(value=prefix + "1" + suffix, dialect=dialect)
 
     assert sql_sensitive_analyzer(evidence, None, None) == [{"start": len(prefix), "end": len(prefix) + 1}]
+
+
+@pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
+def test_sql_sensitive_analyzer_redacts_a_closed_block_comment_then_literals_after_an_unclosed_one(dialect):
+    evidence = Evidence(value="SELECT /* a */ 1 /* '2'", dialect=dialect)
+
+    assert sql_sensitive_analyzer(evidence, None, None) == [
+        {"start": 9, "end": 12},
+        {"start": 15, "end": 16},
+        {"start": 21, "end": 22},
+    ]
+
+
+@pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
+def test_sql_sensitive_analyzer_redacts_literals_after_an_unclosed_block_comment(dialect):
+    evidence = Evidence(value="SELECT 1 /* a '2' /* 3", dialect=dialect)
+
+    assert sql_sensitive_analyzer(evidence, None, None) == [
+        {"start": 7, "end": 8},
+        {"start": 15, "end": 16},
+        {"start": 21, "end": 22},
+    ]
+
+
+@pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
+@pytest.mark.parametrize("value", ["x/*" * 20_000, "$" * 40_000], ids=["unclosed-comments", "dollars"])
+def test_sql_sensitive_analyzer_takes_linear_time(dialect, value):
+    start = time.perf_counter()
+    sql_sensitive_analyzer(Evidence(value=value, dialect=dialect), None, None)
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize("dialect", [DBAPI_SQLITE, DBAPI_PSYCOPG])
+def test_sql_patterns_take_linear_time_on_their_own(dialect):
+    start = time.perf_counter()
+    patterns[dialect][0].sub("", "x/*" * 20_000)
+    assert time.perf_counter() - start < 1
 
 
 def test_redacted_report_no_match(iast_context_defaults):

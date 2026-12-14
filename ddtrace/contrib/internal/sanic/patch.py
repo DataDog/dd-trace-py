@@ -17,10 +17,10 @@ from ddtrace.contrib import trace_utils
 from ddtrace.contrib._events.web_framework import WebFrameworkRequestEvent
 from ddtrace.ext import http
 from ddtrace.internal import core
-from ddtrace.internal.compat import iscoroutinefunction
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.schema import schematize_service_name
 from ddtrace.internal.span_bus import span_from_context
+from ddtrace.internal.utils import iscoroutinefunction
 from ddtrace.internal.utils.wrappers import unwrap as _u
 
 

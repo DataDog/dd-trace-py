@@ -1,8 +1,12 @@
+#include "constants.hpp"
 #include "ddup_interface.hpp"
 #include "sample.hpp"
 #include "sample_manager.hpp"
 #include "test_utils.hpp"
 #include <gtest/gtest.h>
+
+#include <iostream>
+#include <string>
 
 // NOTE: cmake gives us an old gtest, and rather than update I just use the
 //       "workaround" in the following link
@@ -118,6 +122,37 @@ single_toomanyframes_sample()
 TEST(UploadDeathTest, SingleSampleTooManyFrames)
 {
     EXPECT_EXIT(single_toomanyframes_sample(), ::testing::ExitedWithCode(0), "");
+}
+
+void
+direct_sample_over_backend_limit()
+{
+    configure("my_test_service", "my_test_env", "0.0.1", "https://127.0.0.1:9126", "cpython", "3.10.6", "3.100", 64);
+
+    // The memory profiler constructs samples directly, bypassing SampleManager::set_max_nframes.
+    Datadog::Sample sample(Datadog::SampleType::Allocation, g_backend_max_nlocations);
+    sample.push_alloc(1, 1);
+
+    unsigned int kept_frames = 0;
+    for (unsigned int i = 0; i < g_backend_max_nlocations; i++) {
+        if (!sample.frame_limit_reached()) {
+            kept_frames++;
+        }
+        sample.push_frame("my_function", "my_file", 0, i);
+    }
+    sample.flush_sample();
+
+    std::cerr << "kept_frames=" << kept_frames << std::endl;
+    std::exit(0);
+}
+
+// The exported sample also gets a "<N frames omitted>" location, so the kept
+// frames must leave room for it within the backend location limit.
+TEST(UploadDeathTest, DirectSampleClampsMaxNframesToBackendLimit)
+{
+    EXPECT_EXIT(direct_sample_over_backend_limit(),
+                ::testing::ExitedWithCode(0),
+                "kept_frames=" + std::to_string(g_backend_max_nframes));
 }
 
 void

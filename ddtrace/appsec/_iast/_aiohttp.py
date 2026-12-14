@@ -60,7 +60,7 @@ def _taint_source(value: Any, name: Any, origin: OriginType) -> Any:
     try:
         return taint_pyobject(pyobject=value, source_name=name, source_value=value, source_origin=origin)
     except Exception:
-        iast_propagation_listener_log_log("Unexpected exception while tainting aiohttp request data", exc_info=True)  # type: ignore[no-untyped-call]
+        iast_propagation_listener_log_log("Unexpected exception while tainting aiohttp request data", exc_info=True)
         return value
 
 
@@ -518,7 +518,7 @@ def _wrap_cloned_request(
         except Exception:
             iast_propagation_listener_log_log(
                 "Unexpected exception while tainting cloned aiohttp request", exc_info=True
-            )  # type: ignore[no-untyped-call]
+            )
     return clone
 
 
@@ -564,7 +564,7 @@ async def _taint_json_body(wrapped: _AsyncMethod, instance: Any, args: tuple[Any
         try:
             return taint_structure(body, OriginType.BODY, OriginType.BODY, override_pyobject_tainted=True)  # type: ignore[no-untyped-call]
         except Exception:
-            iast_propagation_listener_log_log("Unexpected exception while tainting aiohttp JSON body", exc_info=True)  # type: ignore[no-untyped-call]
+            iast_propagation_listener_log_log("Unexpected exception while tainting aiohttp JSON body", exc_info=True)
     return body
 
 
@@ -595,7 +595,7 @@ def patch_aiohttp_sources() -> None:
     iast_funcs.patch()
     _sources_patched = True
     if not WRAPS_MAPPINGS:
-        iast_instrumentation_wrapt_debug_log("multidict below 6.4: aiohttp header, query and form sources are disabled")  # type: ignore[no-untyped-call]
+        iast_instrumentation_wrapt_debug_log("multidict below 6.4: aiohttp header, query and form sources are disabled")
     for origin in instrumented_origins():
         _set_metric_iast_instrumented_source(origin)
 

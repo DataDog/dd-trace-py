@@ -10,12 +10,14 @@ import pytest
 
 from ddtrace import tracer
 from ddtrace.debugging import _sampling
+from ddtrace.debugging._budget import TotalBudget
 from ddtrace.debugging._config import di_config
 from ddtrace.debugging._exception.replay import SpanExceptionProbe
 from ddtrace.debugging._exception.replay import SpanExceptionSnapshot
 from ddtrace.debugging._origin.span import EntrySpanProbe
 from ddtrace.debugging._sampling import DebuggerSampler
 from ddtrace.debugging._sampling import Decision
+from ddtrace.debugging._sampling import TraceContext
 from ddtrace.debugging._signal.model import SignalState
 from ddtrace.debugging._signal.snapshot import Snapshot
 from ddtrace.internal.rate_limiter import BudgetRateLimiterWithJitter
@@ -60,28 +62,29 @@ def stop_sampler():
     DebuggerSampler.stop()
 
 
-class _Limiter:
-    def __init__(self, allow):
-        self._budget = 1.0 if allow else 0.0
+def _limiter(allow):
+    """A limiter with a fixed number of tokens, which are never replenished.
 
-    def has_budget(self):
-        return self._budget >= 1.0
-
-    def limit(self):
-        if self._budget >= 1.0:
-            self._budget -= 1.0
-            return None
-        return RateLimitExceeded
+    True is a single token, False none, and infinity an unlimited supply.
+    """
+    tokens = float(allow)
+    if tokens == float("inf"):
+        return BudgetRateLimiterWithJitter(limit_rate=tokens, raise_on_exceed=False)
+    # A zero rate never replenishes, and starts with a single token.
+    limiter = BudgetRateLimiterWithJitter(limit_rate=0.0, raise_on_exceed=False)
+    limiter.budget = tokens
+    return limiter
 
 
 class _Probe:
     """Stands in for a probe: sampling only needs an ID and a rate limiter."""
 
-    def __init__(self, probe_id="probe", snapshot=True, allow=True, tags=None):
+    def __init__(self, probe_id="probe", snapshot=True, allow=True, tags=None, budget=None):
         self.probe_id = probe_id
-        self.limiter = _Limiter(allow)
+        self.limiter = _limiter(allow)
         self.tags = tags or {}
         self._snapshot = snapshot
+        self.budget = budget
 
     def is_sampled(self):
         return self._snapshot
@@ -134,8 +137,10 @@ def test_probes_in_a_trace_share_the_decision(spent):
         # at all.
         assert spent.evaluate(_Probe("probe-a")) is Decision.DROP_SAMPLED
         spent._limiter.budget = 100.0
-        assert spent.evaluate(_Probe("probe-b")) is Decision.DROP_SAMPLED
-        assert spent.admit(_Probe("probe-b")) is Decision.DROP_SAMPLED
+        # The rest are told the trace was rejected, rather than charged to the
+        # global limit again, as the first firing already was.
+        assert spent.evaluate(_Probe("probe-b")) is Decision.DROP_REJECTED
+        assert spent.admit(_Probe("probe-b")) is Decision.DROP_REJECTED
 
 
 def test_without_a_trace_each_firing_decides_for_itself():
@@ -149,13 +154,98 @@ def test_without_a_trace_each_firing_decides_for_itself():
     assert budget.admit(_Probe("probe-b")) is Decision.DROP_SAMPLED
 
 
-def test_snapshot_probe_ignores_its_own_rate_limit_in_a_trace(roomy):
+def test_probe_over_its_rate_rejects_the_trace():
+    # Many concurrent traces through the same probe must not all be admitted by
+    # it, or that one probe would take the whole global budget. A probe over its
+    # own rate rejects the trace, without spending the global budget, so that no
+    # later probe admits it with the first capture missing.
+    budget = budget_of(1)
+
+    with tracer.trace("chain") as span:
+        assert budget.admit(_Probe("hot", allow=False)) is Decision.DROP_RATE
+        assert _sampling.TraceContext(span).rejected
+
+        # Not reported against the global limit, which still has room.
+        assert budget.evaluate(_Probe("downstream")) is Decision.DROP_REJECTED
+        assert budget.admit(_Probe("downstream")) is Decision.DROP_REJECTED
+
+    assert budget._limiter.has_budget() is True
+
+
+def test_gate_leaves_the_rate_to_admission(roomy):
+    # The gate runs before the condition, so it must not decide the trace on the
+    # probe's rate: a probe whose condition does not match would otherwise
+    # reject traces that it never captures in, or leave them to be admitted
+    # without it if it did match.
+    with tracer.trace("chain") as span:
+        assert roomy.evaluate(_Probe("hot", allow=False)) is Decision.FIRE
+        assert not _sampling.TraceContext(span).decided
+
+        assert roomy.admit(_Probe("other")) is Decision.FIRE
+
+
+def test_probe_over_its_rate_follows_an_admitted_trace(roomy):
+    # Once another probe admitted the trace, the trace is the unit of sampling,
+    # so a hot probe in it captures like any other.
     with tracer.trace("chain"):
-        # The per-probe rate no longer drives the decision, so one exhausted
-        # probe cannot starve the others sharing its trace.
-        probe = _Probe(allow=False)
-        assert roomy.evaluate(probe) is Decision.FIRE
-        assert roomy.admit(probe) is Decision.FIRE
+        assert roomy.admit(_Probe("admitting")) is Decision.FIRE
+
+        hot = _Probe("hot", allow=False)
+        assert roomy.evaluate(hot) is Decision.FIRE
+        assert roomy.admit(hot) is Decision.FIRE
+
+
+@pytest.mark.parametrize("traced", [True, False])
+def test_probe_rate_is_checked_before_the_global_limit(traced):
+    # With both over their limits, the probe's own rate is what turns the
+    # firing away, so that it is reported against the probe rather than the
+    # global budget.
+    budget = spent_budget()
+    probe = _Probe("hot", allow=False)
+
+    if traced:
+        with tracer.trace("chain"):
+            assert budget.admit(probe) is Decision.DROP_RATE
+    else:
+        assert budget.evaluate(probe) is Decision.DROP_RATE
+        assert budget.admit(probe) is Decision.DROP_RATE
+
+
+def test_only_the_admitting_probe_is_charged_its_rate(roomy):
+    with tracer.trace("chain"):
+        admitting, following = _Probe("admitting"), _Probe("following")
+        assert roomy.admit(admitting) is Decision.FIRE
+        assert roomy.admit(following) is Decision.FIRE
+
+    assert admitting.limiter.has_budget() is False
+    assert following.limiter.has_budget() is True
+
+
+def test_probe_admits_traces_at_its_own_rate(roomy):
+    # With a zero rate the probe has a single token, so of many traces it only
+    # admits the first one, however much global budget there is.
+    probe = create_snapshot_line_probe(probe_id="snapshot-probe", source_file="test.py", line=1, rate=0.0)
+
+    outcomes = []
+    for _ in range(3):
+        with tracer.trace("chain"):
+            outcomes.append(roomy.admit(probe))
+
+    assert outcomes == [Decision.FIRE, Decision.DROP_RATE, Decision.DROP_RATE]
+
+
+def test_trace_global_rejection_does_not_spend_the_probe_rate():
+    # As outside a trace, a trace turned away by the global limit must not
+    # spend the admitting probe's own token.
+    budget = spent_budget()
+    probe = create_snapshot_line_probe(probe_id="snapshot-probe", source_file="test.py", line=1, rate=0.0)
+
+    with tracer.trace("turned-away"):
+        assert budget.admit(probe) is Decision.DROP_SAMPLED
+
+    budget._limiter.budget = 1.0
+    with tracer.trace("admitted"):
+        assert budget.admit(probe) is Decision.FIRE
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +257,7 @@ def test_concurrent_traces_cannot_share_the_last_token():
     # Both traces pass the gate on the same last token, since the gate only
     # peeks. Admission is atomic, so only one of them gets to capture.
     budget = budget_of(1)
-    probe = _Probe("probe")
+    probe = _Probe("probe", allow=float("inf"))
     gated, admitted = Event(), Event()
     outcomes = {}
 
@@ -249,8 +339,8 @@ def test_trace_turned_away_at_admission_stays_dropped():
         assert budget.admit(_Probe("probe")) is Decision.DROP_SAMPLED
         # Budget turning up later must not let the rest of the trace through.
         budget._limiter.budget = 100.0
-        assert budget.evaluate(_Probe("other-probe")) is Decision.DROP_SAMPLED
-        assert budget.admit(_Probe("other-probe")) is Decision.DROP_SAMPLED
+        assert budget.evaluate(_Probe("other-probe")) is Decision.DROP_REJECTED
+        assert budget.admit(_Probe("other-probe")) is Decision.DROP_REJECTED
 
 
 def test_every_capture_in_an_admitted_trace_is_charged():
@@ -447,7 +537,7 @@ def test_cap_is_one_snapshot_per_trace(roomy):
 
 
 def test_cap_resets_between_traces(roomy):
-    probe = _Probe("loop-probe")
+    probe = _Probe("loop-probe", allow=float("inf"))
 
     for _ in range(3):
         with tracer.trace("chain"):
@@ -488,7 +578,7 @@ def test_no_trace_falls_back_to_the_probes_own_rate_limiter(roomy):
 
 def test_traces_do_not_leak_across_threads(roomy):
     with tracer.trace("chain"):
-        probe = _Probe("probe")
+        probe = _Probe("probe", allow=float("inf"))
         roomy.admit(probe)
         assert roomy.evaluate(probe) is Decision.DROP_CAPPED
 
@@ -512,7 +602,7 @@ async def test_traces_do_not_leak_across_tasks(roomy):
     # open at once. The second task starts its trace before the first one
     # captures, so state shared across tasks would have the second find itself
     # capped by its sibling.
-    probe = _Probe("probe")
+    probe = _Probe("probe", allow=float("inf"))
     opened_first, opened_second = asyncio.Event(), asyncio.Event()
     captured, checked = asyncio.Event(), asyncio.Event()
     outcomes = []
@@ -563,8 +653,8 @@ def test_stopped_sampler_fires_nothing_coordinated():
 
 def test_snapshot_probe_honours_its_own_rate_outside_a_trace(roomy):
     # Outside any sampling context a snapshot probe is held to its own rate, one
-    # snapshot per second by default, as probes always were. Inside traces it is
-    # capped at one snapshot per trace instead.
+    # snapshot per second by default, as probes always were. Inside traces that
+    # another probe admitted it is capped at one snapshot per trace instead.
     probe = create_snapshot_line_probe(probe_id="snapshot-probe", source_file="test.py", line=1)
 
     assert roomy.evaluate(probe) is Decision.FIRE
@@ -575,15 +665,24 @@ def test_snapshot_probe_honours_its_own_rate_outside_a_trace(roomy):
 
     for _ in range(3):
         with tracer.trace("chain"):
+            assert roomy.admit(_Probe("admitting")) is Decision.FIRE
             assert roomy.evaluate(probe) is Decision.FIRE
             assert roomy.admit(probe) is Decision.FIRE
 
 
 @pytest.mark.parametrize("traced", [True, False])
-def test_exceeding_the_global_limit_is_logged_outside_the_lock(monkeypatch, traced):
+@pytest.mark.parametrize(
+    "exhausted,decision,message",
+    [
+        ("global", Decision.DROP_SAMPLED, "Global rate limit exceeded"),
+        ("probe", Decision.DROP_RATE, "Rate limit exceeded for probe %s"),
+    ],
+)
+def test_exceeding_a_limit_is_logged_outside_the_lock(monkeypatch, traced, exhausted, decision, message):
     # Logging can call into application code, where a probe could fire and wait
     # for the lock, so it must not happen while the lock is held.
-    budget = spent_budget()
+    budget = spent_budget() if exhausted == "global" else budget_of(float("inf"))
+    probe = _Probe(allow=exhausted != "probe")
     monkeypatch.setattr(DebuggerSampler, "_log_limiter", BudgetRateLimiterWithJitter(limit_rate=1.0))
     logged = []
 
@@ -597,11 +696,11 @@ def test_exceeding_the_global_limit_is_logged_outside_the_lock(monkeypatch, trac
 
     if traced:
         with tracer.trace("chain"):
-            assert budget.admit(_Probe()) is Decision.DROP_SAMPLED
+            assert budget.admit(probe) is decision
     else:
-        assert budget.admit(_Probe()) is Decision.DROP_SAMPLED
+        assert budget.admit(probe) is decision
 
-    assert logged == [("Global rate limit exceeded", True)]
+    assert logged == [(message, True)]
 
 
 def test_gate_does_not_reject_a_context_admitted_meanwhile():
@@ -700,3 +799,117 @@ def test_out_of_scope_products_are_not_coordinated(make_snapshot, sampler):
         _capture(snapshot)
 
         assert snapshot.state is SignalState.DONE
+
+
+# ---------------------------------------------------------------------------
+# The probe event budget
+# ---------------------------------------------------------------------------
+
+
+def _spent_budget():
+    budget = TotalBudget(1)
+    assert budget.try_acquire()
+    assert not budget.try_acquire()
+    return budget
+
+
+@pytest.mark.parametrize("snapshot", [True, False])
+@pytest.mark.parametrize("traced", [True, False])
+def test_budget_is_charged_at_admission(roomy, snapshot, traced):
+    probe = _Probe(snapshot=snapshot, allow=float("inf"), budget=TotalBudget(2))
+
+    def fire():
+        if traced:
+            with tracer.trace("chain"):
+                return roomy.evaluate(probe), roomy.admit(probe)
+        return roomy.evaluate(probe), roomy.admit(probe)
+
+    assert fire() == (Decision.FIRE, Decision.FIRE)
+    assert fire() == (Decision.FIRE, Decision.FIRE)
+    # Once spent, the budget turns every firing away at the gate.
+    assert roomy.evaluate(probe) is Decision.DROP_BUDGET
+
+
+def test_spent_budget_is_turned_away_at_the_gate(roomy, in_session):
+    # Before the condition, even when a session debugs the trace.
+    for tags in ({}, {"session_id": "sid"}):
+        assert roomy.evaluate(_Probe(tags=tags, budget=_spent_budget())) is Decision.DROP_BUDGET
+
+
+def test_spent_budget_leaves_the_trace_undecided(roomy):
+    with tracer.trace("chain"):
+        # The budget ran out between the gate and admission.
+        budget = TotalBudget(1)
+        probe_a = _Probe("probe-a", budget=budget)
+        assert roomy.evaluate(probe_a) is Decision.FIRE
+        assert budget.try_acquire()
+        assert roomy.admit(probe_a) is Decision.DROP_BUDGET
+        assert not TraceContext(tracer.current_root_span()).decided
+
+        # The next probe decides the trace instead.
+        probe_b = _Probe("probe-b", budget=TotalBudget(1))
+        assert roomy.evaluate(probe_b) is Decision.FIRE
+        assert roomy.admit(probe_b) is Decision.FIRE
+
+
+def test_spent_budget_in_an_admitted_trace_is_not_charged_globally():
+    sampler = budget_of(2)
+    with tracer.trace("chain"):
+        assert sampler.admit(_Probe("probe-a")) is Decision.FIRE
+        tokens = sampler._limiter.budget
+
+        budget = TotalBudget(1)
+        assert budget.try_acquire()
+        assert sampler.admit(_Probe("probe-b", budget=budget)) is Decision.DROP_BUDGET
+
+        # The trace stays admitted, and the global limit was not charged.
+        assert sampler._limiter.budget == pytest.approx(tokens, abs=1e-3)
+        assert sampler.admit(_Probe("probe-c")) is Decision.FIRE
+
+
+def test_budget_is_not_charged_when_sampled_out(spent):
+    budget = TotalBudget(1)
+    probe = _Probe(budget=budget)
+    assert spent.admit(probe) is Decision.DROP_SAMPLED
+    # Not charged: its only event is still there.
+    assert budget.try_acquire()
+
+
+def test_budget_is_not_charged_over_rate(roomy):
+    budget = TotalBudget(1)
+    probe = _Probe(snapshot=False, allow=False, budget=budget)
+    assert roomy.admit(probe) is Decision.DROP_RATE
+    # Not charged: its only event is still there.
+    assert budget.try_acquire()
+
+
+def test_session_probes_are_not_charged_their_budget_at_admission(roomy, in_session):
+    # Their signal charges it, after their session budget.
+    budget = TotalBudget(1)
+    assert roomy.admit(_Probe(tags={"session_id": "sid"}, budget=budget)) is Decision.FIRE
+    # Not charged: its only event is still there.
+    assert budget.try_acquire()
+
+
+def test_spent_budget_over_rate_leaves_the_trace_undecided(roomy):
+    with tracer.trace("chain"):
+        # Over its rate and out of budget: the budget leaves the trace for
+        # another probe to decide, rather than the rate rejecting it.
+        assert roomy.admit(_Probe("probe-a", allow=False, budget=_spent_budget())) is Decision.DROP_BUDGET
+        assert not TraceContext(tracer.current_root_span()).decided
+
+
+def test_budget_spent_during_a_rate_refusal_leaves_the_trace_undecided(roomy, monkeypatch):
+    budget = TotalBudget(1)
+    probe = _Probe("probe-a", budget=budget)
+
+    def limit(probe, limiter, peek):
+        # A firing outside of any context spends the last event meanwhile.
+        assert budget.try_acquire()
+        return Decision.DROP_RATE
+
+    monkeypatch.setattr(DebuggerSampler, "_limit", staticmethod(limit))
+
+    with tracer.trace("chain"):
+        assert roomy.admit(probe) is Decision.DROP_BUDGET
+        assert not TraceContext(tracer.current_root_span()).decided

@@ -50,10 +50,10 @@ from ddtrace.constants import ERROR_MSG
 from ddtrace.constants import ERROR_STACK
 from ddtrace.constants import ERROR_TYPE
 from ddtrace.ext import git
-from ddtrace.internal.compat import iscoroutinefunction
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.native import generate_128bit_trace_id
 from ddtrace.internal.native import rand64bits
+from ddtrace.internal.utils import iscoroutinefunction
 from ddtrace.internal.utils.formats import format_trace_id
 from ddtrace.llmobs._constants import DD_SITE_STAGING
 from ddtrace.llmobs._constants import DD_SITES_NEEDING_APP_SUBDOMAIN
@@ -64,6 +64,7 @@ from ddtrace.llmobs._integration_api import get_llmobs_service
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import convert_tags_dict_to_list
 from ddtrace.llmobs._utils import get_asyncio
+from ddtrace.llmobs._utils import offline_experiment_evaluation
 from ddtrace.llmobs._utils import resolve_llmobs_git_metadata
 from ddtrace.llmobs._utils import safe_json
 from ddtrace.llmobs._utils import validate_tags_list
@@ -2902,6 +2903,7 @@ class Experiment:
         self._llmobs_instance.flush()  # Ensure spans get submitted in serverless environments
         return task_results
 
+    @offline_experiment_evaluation
     async def _evaluate_record(
         self,
         record: DatasetRecord,
@@ -3154,6 +3156,7 @@ class Experiment:
         self._llmobs_instance.flush()
         return task_results, evaluations
 
+    @offline_experiment_evaluation
     async def _run_summary_evaluators(
         self,
         task_results: list[TaskResult],
