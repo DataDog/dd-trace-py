@@ -56,6 +56,7 @@ tests/vendor/                       @DataDog/apm-python-guild
 # Benchmark tooling defaults. Product-specific benchmark rules below take precedence.
 benchmarks/                         @DataDog/apm-core-python
 benchmarks/openfeature_flagevaluation/ @DataDog/feature-flagging-and-experimentation-sdk
+benchmarks/datastreams_hooks/       @DataDog/data-streams-monitoring
 benchmarks/openfeature_resolution/ @DataDog/feature-flagging-and-experimentation-sdk
 scripts/perf-*                      @DataDog/apm-core-python
 scripts/perf_*                      @DataDog/apm-core-python
@@ -243,6 +244,7 @@ src/native_heap_gotter/                           @DataDog/profiling-python
 scripts/check_profiling_native_coverage.py        @DataDog/profiling-python
 benchmarks/code_provenance/                       @DataDog/profiling-python
 benchmarks/exception_profiler_monitoring/         @DataDog/profiling-python
+benchmarks/gc_pause_callback/                     @DataDog/profiling-python
 tests/commands/ddtrace_run_profiling.py           @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
 .gitlab/native.yml                                @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
 .gitlab/scripts/upload-debug-symbols-to-backend.sh @DataDog/apm-python-guild @DataDog/apm-core-python @DataDog/profiling-python
@@ -477,3 +479,4 @@ scripts/integration_registry/registry.yaml      @DataDog/apm-python-guild @DataD
 .gitlab/benchmarks/slos/debugger-python.yml              @DataDog/debugger-python
 .gitlab/benchmarks/slos/feature-flagging-and-experimentation-sdk.yml @DataDog/feature-flagging-and-experimentation-sdk
 .gitlab/benchmarks/slos/ci-app-libraries.yml             @DataDog/ci-app-libraries
+.gitlab/benchmarks/slos/data-streams-monitoring.yml      @DataDog/data-streams-monitoring
