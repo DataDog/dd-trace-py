@@ -383,18 +383,38 @@ def _extract_streamed_response_metadata(request: dict[str, Any], streamed_body: 
     """
     provider = request["model_provider"]
     metadata = {}
+    usage = {}
     if provider == _AI21:
         pass  # ai21 does not support streamed responses
     elif provider in [_AMAZON, _ANTHROPIC, _COHERE, _META] and streamed_body:
         metadata = streamed_body[-1].get("amazon-bedrock-invocationMetrics", {})
+        # The final chunk can carry "metadata": null, so treat a non-dict value as absent.
+        stream_metadata = streamed_body[-1].get("metadata")
+        if isinstance(stream_metadata, dict) and isinstance(stream_metadata.get("usage"), dict):
+            usage = stream_metadata["usage"]
     elif provider == _STABILITY:
         # TODO: figure out extraction for image-based models
         pass
 
     input_tokens = metadata.get("inputTokenCount")
     output_tokens = metadata.get("outputTokenCount")
+    cache_read_tokens = None
+    cache_write_tokens = None
+    # Amazon Nova streams report 0 tokens in the invocation metrics; the counts are in metadata.usage
+    if not input_tokens and not output_tokens and usage:
+        input_tokens = usage.get("inputTokens")
+        output_tokens = usage.get("outputTokens")
+        cache_read_tokens = usage.get("cacheReadInputTokenCount")
+        cache_write_tokens = usage.get("cacheWriteInputTokenCount")
 
-    _set_usage(request, safe_token_count(input_tokens), safe_token_count(output_tokens), None, None, None)
+    _set_usage(
+        request,
+        safe_token_count(input_tokens),
+        safe_token_count(output_tokens),
+        None,
+        safe_token_count(cache_read_tokens),
+        safe_token_count(cache_write_tokens),
+    )
     return {
         "response.duration": metadata.get("invocationLatency", None),
         "usage.prompt_tokens": input_tokens,
@@ -607,7 +627,6 @@ def _resolve_application_inference_profile(model_id, model_provider, model_name,
 
 def patched_bedrock_api_call(original_func, instance, args, kwargs, function_vars):
     params = function_vars.get("params")
-    pin = function_vars.get("pin")
     operation = function_vars.get("operation")
     model_id = params.get("modelId")
     model_provider, model_name = parse_model_id(model_id)
@@ -622,7 +641,7 @@ def patched_bedrock_api_call(original_func, instance, args, kwargs, function_var
         integration_config=config.botocore,
         span_name=function_vars.get("trace_operation"),
         service=schematize_service_name(
-            "{}.{}".format(ext_service(pin, int_config=config.botocore), function_vars.get("endpoint_name"))
+            "{}.{}".format(ext_service(None, int_config=config.botocore), function_vars.get("endpoint_name"))
         ),
         resource=operation,
         # Bedrock runtime spans are not measured.

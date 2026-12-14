@@ -1,9 +1,11 @@
 import copy
+import time
 
 import pytest
 
 from ddtrace._trace.utils_botocore.aws_payload_tagging import AWSPayloadTagging
 from ddtrace._trace.utils_botocore.aws_payload_tagging import _compile_redaction_path
+from ddtrace._trace.utils_botocore.aws_payload_tagging import _quote_bare_bracket_names
 
 
 ALL_DEFAULTS = (
@@ -54,6 +56,28 @@ def test_quoted_field_name_containing_dot_bracket():
     # a quoted field name may itself contain ".["
     payload = {"weird.[key]": "secret", "other": "keep"}
     assert _redact(payload, ["$['weird.[key]']"]) == {"weird.[key]": "redacted", "other": "keep"}
+
+
+@pytest.mark.parametrize(
+    "path,expected",
+    [
+        ("$['weird.[key]'][Token]", "$['weird.[key]']['Token']"),
+        ("$.a\"b [Token] 'x [y]' [Other]", "$.a\"b ['Token'] 'x [y]' ['Other']"),
+        ('$.a\\"b"[Token]', "$.a\\\"b\"['Token']"),
+        ("$[Token, Other].c", "$['Token','Other'].c"),
+        ('$.a"b\\"c [Token]', "$.a\"b\\\"c ['Token']"),
+    ],
+)
+def test_quote_bare_bracket_names(path, expected):
+    assert _quote_bare_bracket_names(path) == expected
+
+
+def test_quote_bare_bracket_names_takes_linear_time():
+    path = '$.a["' + '\\"' * 20_000 + "x"
+    start = time.perf_counter()
+    result = _quote_bare_bracket_names(path)
+    assert time.perf_counter() - start < 1
+    assert result == path
 
 
 def test_redacts_list_elements():

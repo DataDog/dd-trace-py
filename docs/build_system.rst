@@ -90,6 +90,9 @@ with an editable or `PYTHONPATH` install would not find the one in the repositor
 
     python -m ddtrace_commands.ddtrace_run python my_traced_app.py
 
+To build and test the profiler's native C++ extensions outside ``setup.py`` (for CTest, sanitizers, Valgrind, or static analysis),
+see the `standalone profiler build guide <https://github.com/DataDog/dd-trace-py/tree/main/ddtrace/internal/datadog/profiling/docs/Standalone.md>`_.
+
 Using `sccache` to Speed Up Builds
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -394,6 +397,40 @@ How the Build Works
     ext_cache.py restore  →  copies .so files into source tree
     pip install -e .      →  skip checks fire, nothing recompiles
     ext_cache.py save     →  copies .so files into cache
+
+macOS Wheel Cache Pilot
+^^^^^^^^^^^^^^^^^^^^^^^
+
+Use a branch under ``macos-cache-pilot/`` to opt its push pipelines into the
+CPython 3.12 macOS ``amd64`` wheel cache. The normal wheel job downloads the cache
+artifact from the latest successful pipeline on protected ``main`` in the same
+project. The main build publishes the artifact after the wheel smoke test.
+
+The job checks tracked build inputs, build flags, Python and compiler versions,
+extension source hashes, and the UUIDs of the binaries and their debug symbols.
+Python package and test modules, documentation, and release notes can change
+between the two builds. A missing or incompatible entry leaves the job to
+compile from source. Packaging still extracts or reuses matching debug symbols
+and smoke-tests the final wheel.
+
+Use the ``macOS wheel cache`` messages in the job trace to identify hits and
+misses and measure artifact download and restore time.
+
+macOS Wheels in PR CI
+^^^^^^^^^^^^^^^^^^^^^
+
+PR and merge queue pipelines use one job per macOS architecture. The Intel job
+builds the CPython 3.12 wheel. The Apple Silicon job builds the CPython 3.10,
+3.12, and 3.14 wheels used by the macOS tests. The package check still requires
+the source distribution and the full wheel matrix for Linux and Windows.
+
+The full macOS matrix runs on ``main``, ``staging``, release branches and tags,
+and in scheduled and nightly pipelines.
+
+In the smaller pipeline, use the pipeline ID to find the combined wheel
+index. Add ``ci:macos-full`` to the latest commit message to request the
+full matrix and the commit SHA index. Use a full run for private pre-release
+publishing, profiling benchmarks, or reliability deployment.
 
 Key Files
 ^^^^^^^^^

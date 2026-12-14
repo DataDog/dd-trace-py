@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from ddtrace._trace.processor.resource_renaming import ResourceRenamingProcessor
@@ -43,11 +45,19 @@ class TestResourceRenaming:
             ("users", "users"),
             ("short", "short"),
             ("xyz123", "xyz123"),
+            ("with%special\nchars", "with%special\nchars"),
+            ("with\nspecial%chars", "with\nspecial%chars"),
+            ("a" * 25 + "\n", "a" * 25 + "\n"),
         ],
     )
     def test_compute_simplified_endpoint_path_element(self, elem, expected):
         result = SimplifiedEndpointComputer()._compute_simplified_endpoint_path_element(elem)
         assert result == expected
+
+    def test_compute_simplified_endpoint_path_element_takes_linear_time(self):
+        start = time.perf_counter()
+        SimplifiedEndpointComputer()._compute_simplified_endpoint_path_element("%" * 64_000 + "\nx")
+        assert time.perf_counter() - start < 1
 
     @pytest.mark.parametrize(
         "url,expected",

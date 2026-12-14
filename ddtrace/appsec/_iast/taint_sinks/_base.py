@@ -2,6 +2,7 @@ from typing import Optional
 from typing import Union
 
 from ddtrace.appsec._iast._taint_tracking import OriginType
+from ddtrace.appsec._iast._taint_tracking import VulnerabilityType
 from ddtrace.appsec._iast._taint_tracking import get_ranges
 from ddtrace.appsec._iast.sampling.vulnerability_detection import rollback_quota
 from ddtrace.appsec._iast.sampling.vulnerability_detection import should_process_vulnerability
@@ -17,8 +18,8 @@ from .._constants import IAST_SPAN_TAGS
 from .._iast_env import _get_iast_env
 from .._iast_request_context import get_iast_reporter
 from .._iast_request_context import set_iast_reporter
+from .._report_types import Evidence
 from .._span_metrics import increment_iast_span_metric
-from ..reporter import Evidence
 from ..reporter import IastSpanReporter
 from ..reporter import Location
 from ..reporter import Vulnerability
@@ -29,18 +30,18 @@ log = get_logger(__name__)
 TEXT_TYPES = Union[str, bytes, bytearray]
 
 
-class taint_sink_deduplication(deduplication):
-    def _check_deduplication(self):
-        return asm_config._iast_deduplication_enabled
+class taint_sink_deduplication(deduplication[bool]):
+    def _check_deduplication(self) -> bool:
+        return bool(asm_config._iast_deduplication_enabled)
 
-    def _extract(self, args):
-        # We skip positions 0 and 1 because they represent the 'cls' and 'span' respectively
+    def _extract(self, args: tuple[object, ...]) -> tuple[object, ...]:
+        # Skip the class and vulnerability type to preserve the existing deduplication key.
         return args[2:]
 
 
 class VulnerabilityBase:
     vulnerability_type = ""
-    secure_mark = 0
+    secure_mark: Optional[VulnerabilityType] = None
 
     @staticmethod
     def has_quota() -> bool:
@@ -56,11 +57,11 @@ class VulnerabilityBase:
         vulnerability_type: str,
         evidence: Evidence,
         file_name: Optional[str],
-        line_number: int,
+        line_number: Optional[int],
         function_name: Optional[str] = None,
         class_name: Optional[str] = None,
-        *args,
-        **kwargs,
+        *args: object,
+        **kwargs: object,
     ) -> bool:
         if line_number is not None and (line_number == 0 or line_number < -1):
             line_number = -1
@@ -98,15 +99,16 @@ class VulnerabilityBase:
     def _create_evidence_and_report(
         cls,
         vulnerability_type: str,
-        evidence_value: Optional[TEXT_TYPES] = None,
+        evidence_value: object = None,
         dialect: Optional[str] = None,
         file_name: Optional[str] = None,
         line_number: Optional[int] = None,
         function_name: Optional[str] = None,
         class_name: Optional[str] = None,
-        *args,
-        **kwargs,
-    ):
+        *args: object,
+        **kwargs: object,
+    ) -> bool:
+        # Some instrumented callers can still provide unexpected runtime values.
         if isinstance(evidence_value, IAST.TEXT_TYPES):
             if isinstance(evidence_value, (bytes, bytearray)):
                 evidence_value = evidence_value.decode("utf-8", "ignore")
@@ -149,13 +151,8 @@ class VulnerabilityBase:
         1. It has one or more taint ranges (indicating user-controlled data)
         2. At least one of these ranges is NOT marked as secure with the current vulnerability type's secure mark
            (cls.secure_mark)
-        3. If origins_to_exclude is provided, at least one range must have an origin NOT in the excluded list
-           for the string to be considered tainted
-
-        The origins_to_exclude parameter allows filtering out specific taint sources:
-        - If any range has an origin different from those in origins_to_exclude, the string is considered tainted
-        - If ALL ranges come from excluded origins, the string is NOT considered tainted
-        - If origins_to_exclude is empty, only conditions 1 and 2 are checked
+        3. If origins_to_exclude is provided, at least one of the unsecured ranges must have an origin NOT in the
+           excluded list. If origins_to_exclude is empty, only conditions 1 and 2 are checked.
 
         Example:
         - origins_to_exclude=[COOKIE]
@@ -175,11 +172,16 @@ class VulnerabilityBase:
         """
         if len(ranges := get_ranges(string_to_check)) == 0:
             return False
-        if not all(_range.has_secure_mark(cls.secure_mark) for _range in ranges):
-            if origins_to_exclude:
-                return not all(_range.source.origin in origins_to_exclude for _range in ranges)
-            else:
+        secure_mark = cls.secure_mark
+        has_unsecured_range = False
+        for taint_range in ranges:
+            if secure_mark is not None and taint_range.has_secure_mark(secure_mark):
+                continue
+            if not origins_to_exclude or taint_range.source.origin not in origins_to_exclude:
                 return True
-        else:
+            has_unsecured_range = True
+
+        # Origin filtering alone should not count as suppression by secure marks.
+        if not has_unsecured_range:
             increment_iast_span_metric(IAST_SPAN_TAGS.TELEMETRY_SUPPRESSED_VULNERABILITY, cls.vulnerability_type)
         return False

@@ -19,7 +19,7 @@ APMCapabilities = (RemoteConfigCapabilities.LlmObsActivation,)
 def enabled() -> bool:
     from ddtrace import config
 
-    return config._llmobs_enabled
+    return bool(config._llmobs_enabled)
 
 
 def activated() -> bool:
@@ -62,8 +62,14 @@ def post_preload() -> None:
 
     telemetry_writer.add_configuration("llmobs_oneclick_supported", llm_oneclick_supported, origin="code")
 
+    # Started here, not in start(): post_preload runs on the main thread after ddtrace-run's module cloning,
+    # so the openfeature import this needs is not dropped afterwards.
+    from ddtrace.llmobs import LLMObs
 
-def apm_tracing_rc(lib_config: dict, dd_config: t.Any) -> None:
+    LLMObs._start_model_ab()
+
+
+def apm_tracing_rc(lib_config: dict[str, t.Any], dd_config: t.Any) -> None:
     """Handle APM_TRACING RC payloads for LLMObs fields.
 
     Expected lib_config shape:

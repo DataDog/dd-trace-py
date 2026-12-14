@@ -20,6 +20,8 @@ class _LLMObsService(Protocol):
 
     def annotate(self, *args: Any, **kwargs: Any) -> None: ...
 
+    def _start_span_as_llm(self, span: Any) -> None: ...
+
 
 # NOTE: The registered object is the LLMObs class, not an instance. Its class
 # methods satisfy the protocol without a reverse dependency on _llmobs.
@@ -46,3 +48,9 @@ def annotate(*args: Any, **kwargs: Any) -> None:
     """Delegate annotations to the registered LLMObs service, when available."""
     if _llmobs_service is not None:
         _llmobs_service.annotate(*args, **kwargs)
+
+
+def start_span_as_llm(span: Any) -> None:
+    """Make an unfinished span an LLM span through the registered LLMObs service, when available."""
+    if _llmobs_service is not None:
+        _llmobs_service._start_span_as_llm(span)
