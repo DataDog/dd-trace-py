@@ -1,0 +1,5 @@
+---
+other:
+  - |
+    data streams monitoring: Reduces the CPU overhead of tracking produced and consumed messages by computing
+    pathway hashes and encoding and decoding pathway contexts natively.
