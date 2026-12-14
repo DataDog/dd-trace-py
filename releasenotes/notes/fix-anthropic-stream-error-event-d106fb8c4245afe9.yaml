@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    anthropic: Fixes an issue where the response of a streamed request is missing from the span and a
+    warning is logged when the stream contains an error event.

@@ -1577,26 +1577,6 @@
         "lineCount": 1
       }
     ],
-    "ddtrace/contrib/internal/anthropic/_streaming.py": [
-      {
-        "rule": "missing-argument",
-        "startColumn": 7,
-        "endColumn": 32,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 41,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-argument",
-        "startColumn": 11,
-        "endColumn": 44,
-        "lineCount": 1
-      }
-    ],
     "ddtrace/contrib/internal/anthropic/patch.py": [
       {
         "rule": "missing-attribute",
