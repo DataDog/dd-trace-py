@@ -456,6 +456,7 @@ class TestOverlapRedaction:
         by_line = {v["location"]["line"]: v["evidence"]["valueParts"] for v in result["vulnerabilities"]}
         assert by_line[1] == [{"value": "SELECT '"}, {"redacted": True, "source": 0, "pattern": "ab"}, {"value": "'"}]
         assert by_line[2] == [{"value": "SELECT '"}, {"redacted": True, "source": 0, "pattern": "cd"}, {"value": "'"}]
+        assert all(v.evidence._ranges == [] for v in report.vulnerabilities)
 
 
 _JWT = (

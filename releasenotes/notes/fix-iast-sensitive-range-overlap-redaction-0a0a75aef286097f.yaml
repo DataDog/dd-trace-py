@@ -6,3 +6,5 @@ fixes:
     Code Security: Fixes an issue where IAST evidence could be attributed to the wrong source when multiple inputs share the same name.
   - |
     Code Security: Fixes incomplete redaction when multiple findings in the same span share the same input.
+  - |
+    Code Security: Fixes an issue where IAST vulnerability reports could be dropped for a request when tainted inputs overlap in the reported evidence.

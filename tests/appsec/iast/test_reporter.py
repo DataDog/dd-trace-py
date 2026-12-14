@@ -242,3 +242,4 @@ class TestSourceIndexAndUnredactedAttribution:
         by_line = {v["location"]["line"]: v["evidence"]["valueParts"] for v in result["vulnerabilities"]}
         assert by_line[1] == [{"value": "/tmp/"}, {"value": "x", "source": 0}]
         assert by_line[2] == [{"value": "/tmp/"}, {"value": "2", "source": 1}]
+        assert all(v.evidence._ranges == [] for v in report.vulnerabilities)

@@ -113,13 +113,9 @@ class Source(_report_types.NotNoneDictable):
     pattern: Optional[str] = dataclasses.field(default=None, repr=False)
 
     def __hash__(self):
-        """origin & name serve as hashes. This approach aims to mitigate false positives when searching for
-        identical sources in a list, especially when sources undergo changes. The provided example illustrates how
-        two sources with different attributes could actually represent the same source. For example:
-        Source(origin=<OriginType.PARAMETER: 0>, name='string1', redacted=False, value="password", pattern=None)
-        could be the same source as the one below:
-        Source(origin=<OriginType.PARAMETER: 0>, name='string1', redacted=True, value=None, pattern='ab')
-        :return:
+        """Hash on (origin, name) so a source keeps its hash after its value is cleared.
+
+        Used for set membership (e.g. IastSpanReporter.__hash__); range attribution uses _SourceIndex.
         """
         return hash((self.origin, self.name))
 
@@ -256,8 +252,7 @@ class IastSpanReporter(_report_types.NotNoneDictable):
                 vuln.evidence.value = None
                 vuln.evidence._ranges = []
         for i in all_redacted_sources:
-            if 0 <= i < len(self.sources):
-                self.sources[i].value = None
+            self.sources[i].value = None
         return self._to_dict()
 
     def get_unredacted_value_parts(self, evidence_value: str, ranges: list[dict], sources: list[Any]) -> list[dict]:

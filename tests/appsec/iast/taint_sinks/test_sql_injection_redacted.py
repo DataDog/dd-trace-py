@@ -24,7 +24,7 @@ from tests.appsec.iast.taint_sinks._taint_sinks_utils import get_parametrize
 from tests.utils import override_global_config
 
 
-# Pre-existing evidence mismatches kept as strict xfails:
+# Known evidence mismatches (strict xfail):
 # - sql_sensitive_analyzer dialect/escaping gaps: '' and MySQL \" quotes, Oracle q'...' and Postgres dollar-quoting
 # - "Query with multiple ranges and literals": default MySQL dialect treats "super user id" as a string literal,
 #   and its 60-char untainted prefix also exceeds SensitiveHandler's 45-char VALUE_MAX_LENGHT threshold
@@ -75,7 +75,7 @@ def test_sqli_redaction_suite(
         assert source == sources_expected
         if element["description"] in _SQL_EVIDENCE_XFAIL_DESCRIPTIONS:
             if vulnerability["evidence"] != vulnerabilities_expected["evidence"]:
-                pytest.xfail("Pre-existing SQL analyzer / VALUE_MAX_LENGHT evidence mismatch")
+                pytest.xfail("Known SQL analyzer / VALUE_MAX_LENGHT evidence mismatch")
             pytest.fail(
                 f"Expected evidence mismatch for {element['description']!r} now passes; "
                 "remove it from _SQL_EVIDENCE_XFAIL_DESCRIPTIONS"
