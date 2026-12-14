@@ -78,7 +78,7 @@ records_truncation_for_memory_samples()
         auto borrowed = Datadog::Sample::profile_borrow();
         before_upload = borrowed.stats().get_frame_stats();
         const std::string json =
-          borrowed.stats().get_internal_metadata_json(Datadog::ProfilerState::get().process_stats);
+          borrowed.stats().internal_metadata_json(Datadog::ProfilerState::get().process_stats, std::nullopt);
         ok &= check(json.find(R"("frame_truncation": {"alloc": {)") != std::string::npos, "json has alloc entry");
         ok &= check(json.find(R"("heap": {)") != std::string::npos, "json has heap entry");
         ok &= check(json.find(R"("memalloc_walk_ns": 1234)") != std::string::npos, "json has memalloc_walk_ns");

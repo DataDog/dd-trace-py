@@ -141,13 +141,6 @@ Datadog::FrameTruncationStats::record(size_t kept_frames, size_t dropped_frames,
     ++depth_buckets[bucket];
 }
 
-Datadog::ProcessStats::ProcessStats()
-{
-    for (auto& value : values) {
-        value.store(value_unset, std::memory_order_relaxed);
-    }
-}
-
 void
 Datadog::ProcessStats::set(Value id, size_t value)
 {
@@ -312,24 +305,8 @@ Datadog::ProfilerStats::get_frame_stats() const
 }
 
 std::string
-Datadog::ProfilerStats::take_internal_metadata_json(ProcessStats& process_stats)
-{
-    collect_pending();
-    std::string json = build_internal_metadata_json(process_stats, process_stats.take_serialize_failures());
-    reset_state();
-    return json;
-}
-
-std::string
-Datadog::ProfilerStats::get_internal_metadata_json(const ProcessStats& process_stats) const
-{
-    // Only the uploaded profile reports serialize failures; telemetry skips the key anyway (_SKIPPED_KEYS).
-    return build_internal_metadata_json(process_stats, std::nullopt);
-}
-
-std::string
-Datadog::ProfilerStats::build_internal_metadata_json(const ProcessStats& process_stats,
-                                                     std::optional<size_t> serialize_failed_count) const
+Datadog::ProfilerStats::internal_metadata_json(const ProcessStats& process_stats,
+                                               std::optional<size_t> serialize_failed_count) const
 {
     std::string internal_metadata_json;
 
