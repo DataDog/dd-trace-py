@@ -488,7 +488,12 @@ def test_ddtrace_log_injection_otlp_enabled():
 )
 @pytest.mark.subprocess(
     ddtrace_run=True,
-    env={"DD_LOGS_OTEL_ENABLED": "true", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc", "DD_LOGS_INJECTION": "false"},
+    env={
+        "DD_LOGS_OTEL_ENABLED": "true",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "grpc",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": GRPC_ENDPOINT,
+        "DD_LOGS_INJECTION": "false",
+    },
 )
 def test_ddtrace_log_injection_disabled_otlp_enabled():
     """Test that DD_LOGS_INJECTION=false is still honored when OpenTelemetry logs are enabled, and that dd.* fields
