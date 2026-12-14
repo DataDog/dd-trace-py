@@ -17,12 +17,17 @@ from typing import Optional
 
 
 class _Claim:
-    """One framework claim; every copy of the Context shares this object."""
+    """One framework claim; every copy of the Context shares this object.
+    With an integration, provider integrations evaluate its provider-managed MCP calls under that name.
+    """
 
-    __slots__ = ("released",)
+    __slots__ = ("released", "integration", "response_evaluated")
 
-    def __init__(self) -> None:
+    def __init__(self, integration: Optional[str] = None) -> None:
         self.released = False
+        self.integration = integration
+        # Set by the provider integration once it evaluated the reply of the claimed call.
+        self.response_evaluated = False
 
 
 _CLAIMS: contextvars.ContextVar[tuple[_Claim, ...]] = contextvars.ContextVar("ai_guard_claims", default=())
@@ -36,9 +41,17 @@ def is_aiguard_context_active() -> bool:
     return False
 
 
-def set_aiguard_context_active() -> _Claim:
+def current_claim() -> Optional[_Claim]:
+    """The innermost live framework claim, or None."""
+    for claim in reversed(_CLAIMS.get()):
+        if not claim.released:
+            return claim
+    return None
+
+
+def set_aiguard_context_active(integration: Optional[str] = None) -> _Claim:
     """Mark the current execution context as under AI Guard evaluation; return the handle that releases it."""
-    claim = _Claim()
+    claim = _Claim(integration)
     # Drop claims released from another context: that release could not prune this context's copy.
     _CLAIMS.set(tuple(c for c in _CLAIMS.get() if not c.released) + (claim,))
     return claim

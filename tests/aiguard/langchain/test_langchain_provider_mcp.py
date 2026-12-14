@@ -59,7 +59,12 @@ CALL = {"id": "mcp_call_1", "function": {"name": "ask_question", "arguments": QU
 CALL_RESULT = {"role": "tool", "tool_call_id": "mcp_call_1", "content": "ddtrace is the Datadog tracer."}
 
 
-def _responses_chat(langchain_openai, output: list[dict[str, Any]], output_version: Any = None):
+DEEPWIKI_TOOL = {"type": "mcp", "server_label": "deepwiki", "server_url": "https://mcp.deepwiki.com/mcp"}
+
+
+def _responses_chat(
+    langchain_openai, output: list[dict[str, Any]], output_version: Any = None, tools: Any = (DEEPWIKI_TOOL,)
+):
     """A ChatOpenAI on the Responses API whose response has the given output items."""
     import httpx
 
@@ -77,7 +82,7 @@ def _responses_chat(langchain_openai, output: list[dict[str, Any]], output_versi
         "output": output,
         "parallel_tool_calls": True,
         "tool_choice": "auto",
-        "tools": [{"type": "mcp", "server_label": "deepwiki", "server_url": "https://mcp.deepwiki.com/mcp"}],
+        "tools": list(tools),
     }
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
     kwargs = {} if output_version is None else {"output_version": output_version}
@@ -545,3 +550,158 @@ def test_chat_anthropic_streamed_mcp_connector_call_is_evaluated_with_its_argume
         CONNECTOR_RESULT,
     ]
     assert response["mcp_servers"] == [DEEPWIKI]
+
+
+# With OpenAI patched too (as ddtrace-run does), the OpenAI integration evaluates the provider-managed MCP
+# calls under the LangChain claim; it reads the request tools, so its evaluation also carries the server URL.
+DEEPWIKI_WITH_URL = {**DEEPWIKI, "url": DEEPWIKI_TOOL["server_url"]}
+
+
+def _spy_evaluate():
+    from ddtrace.aiguard._api_client import AIGuardClient
+
+    return patch.object(AIGuardClient, "evaluate", autospec=True, side_effect=AIGuardClient.evaluate)
+
+
+def _integrations(spy) -> list[str]:
+    return [call.kwargs["integration"] for call in spy.call_args_list]
+
+
+@STREAM_ANALYSIS
+@pytest.mark.parametrize("output_version", ["v0", "responses/v1"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_integration_evaluates_the_mcp_reply_once_for_langchain(
+    mock_execute_request, openai_patched, langchain_openai, output_version, stream_analysis
+):
+    """The OpenAI integration evaluates the reply in LangChain's name, and LangChain does not evaluate it again."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat = _responses_chat(langchain_openai, [MCP_LIST_TOOLS, MCP_CALL, ANSWER], output_version)
+
+    with (
+        override_ai_guard_config(dict(_ai_guard_analyze_stream_responses_enabled=stream_analysis)),
+        _spy_evaluate() as spy,
+    ):
+        chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    prompt, response = evaluate_requests(mock_execute_request)
+    assert "mcp_servers" not in prompt
+    assert response["messages"] == [
+        {"role": "user", "content": "what is ddtrace?"},
+        {"role": "assistant", "tool_calls": [CALL]},
+        CALL_RESULT,
+        {"role": "assistant", "content": "ddtrace traces your application."},
+    ]
+    assert response["mcp_servers"] == [DEEPWIKI_WITH_URL]
+    assert _integrations(spy) == ["langchain", "langchain"]
+
+
+@pytest.mark.parametrize("decision", ["DENY", "ABORT"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_integration_block_raises_the_langchain_error(
+    mock_execute_request, openai_patched, langchain_openai, decision
+):
+    """A block under the claim raises the bare AIGuardAbortError, which with_retry() and with_fallbacks() let pass."""
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    chat = _responses_chat(langchain_openai, [MCP_CALL])
+
+    with pytest.raises(AIGuardAbortError) as exc_info:
+        chat.with_retry().invoke([HumanMessage(content="what is ddtrace?")])
+
+    assert type(exc_info.value) is AIGuardAbortError
+    assert mock_execute_request.call_count == 2
+
+
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_integration_checks_an_approval_sent_back(
+    mock_execute_request, openai_patched, langchain_openai, decision
+):
+    """An approval of a request no evaluation recorded is checked on the replayed request before OpenAI runs it."""
+    approval_id = f"mcpr_sent_back_{decision}"
+
+    def respond(path, payload, *args, **kwargs):
+        last = payload["data"]["attributes"]["messages"][-1]
+        is_approval = any(call["id"] == approval_id for call in last.get("tool_calls") or [])
+        return mock_evaluate_response(decision if is_approval else "ALLOW")
+
+    mock_execute_request.side_effect = respond
+    chat = _responses_chat(langchain_openai, [ANSWER]).bind_tools([DEEPWIKI_TOOL])
+    request = AIMessage(content=[MCP_LIST_TOOLS, {**APPROVAL_REQUEST, "id": approval_id}])
+    approval = HumanMessage(
+        content=[{"type": "mcp_approval_response", "approval_request_id": approval_id, "approve": True}]
+    )
+    messages = [HumanMessage(content="what is ddtrace?"), request, approval]
+
+    with _spy_evaluate() as spy:
+        if decision == "ALLOW":
+            chat.invoke(messages)
+        else:
+            with pytest.raises(AIGuardAbortError) as exc_info:
+                chat.invoke(messages)
+            assert type(exc_info.value) is AIGuardAbortError
+
+    checked = [
+        request
+        for request in evaluate_requests(mock_execute_request)
+        if any(call["id"] == approval_id for call in request["messages"][-1].get("tool_calls") or [])
+    ]
+    assert [request["mcp_servers"] for request in checked] == [[DEEPWIKI_WITH_URL]]
+    assert set(_integrations(spy)) == {"langchain"}
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_integration_multi_prompt_replies_are_evaluated_again_by_langchain(
+    mock_execute_request, openai_patched, langchain_openai
+):
+    """With several prompts LangChain cannot tell which reply OpenAI evaluated, so it evaluates them all again."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat = _responses_chat(langchain_openai, [MCP_CALL, ANSWER])
+
+    chat.generate([[HumanMessage(content="what is ddtrace?")], [HumanMessage(content="and dd-trace-py?")]])
+
+    servers = [request.get("mcp_servers") for request in evaluate_requests(mock_execute_request)]
+    assert servers == [None, None, [DEEPWIKI_WITH_URL], [DEEPWIKI_WITH_URL], [DEEPWIKI], [DEEPWIKI]]
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_failed_openai_evaluation_falls_back_to_langchain(mock_execute_request, openai_patched, langchain_openai):
+    mock_execute_request.side_effect = [
+        mock_evaluate_response("ALLOW"),
+        Exception("intake unreachable"),
+        mock_evaluate_response("ALLOW"),
+    ]
+    chat = _responses_chat(langchain_openai, [MCP_CALL, ANSWER])
+
+    chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    servers = [request.get("mcp_servers") for request in evaluate_requests(mock_execute_request)]
+    assert servers == [None, [DEEPWIKI_WITH_URL], [DEEPWIKI]]
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_previous_response_id_keeps_the_langchain_evaluation(mock_execute_request, openai_patched, langchain_openai):
+    """With use_previous_response_id OpenAI gets only the newest turns, so LangChain evaluates the full history."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat = _responses_chat(langchain_openai, [MCP_CALL, ANSWER])
+    earlier = AIMessage(content="It traces.", response_metadata={"id": "resp_0"})
+    messages = [HumanMessage(content="what is ddtrace?"), earlier, HumanMessage(content="and dd-trace-py?")]
+
+    chat.invoke(messages, previous_response_id="resp_0")
+
+    requests = evaluate_requests(mock_execute_request)
+    assert [request.get("mcp_servers") for request in requests] == [None, [DEEPWIKI_WITH_URL], [DEEPWIKI]]
+    assert requests[-1]["messages"][0] == {"role": "user", "content": "what is ddtrace?"}
+
+
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_openai_integration_leaves_calls_without_mcp_to_langchain(
+    mock_execute_request, openai_patched, langchain_openai
+):
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    chat = _responses_chat(langchain_openai, [ANSWER], tools=())
+
+    with _spy_evaluate() as spy:
+        chat.invoke([HumanMessage(content="what is ddtrace?")])
+
+    assert len(evaluate_requests(mock_execute_request)) == 2
+    assert _integrations(spy) == ["langchain", "langchain"]

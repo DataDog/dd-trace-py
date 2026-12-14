@@ -34,7 +34,7 @@ from ddtrace.aiguard._api_client import ToolCall
 from ddtrace.aiguard._common import _get
 from ddtrace.aiguard._common import evaluate_auto
 from ddtrace.aiguard._constants import AI_GUARD
-from ddtrace.aiguard._context import is_aiguard_context_active
+from ddtrace.aiguard._context import current_claim
 from ddtrace.aiguard._types import Action
 from ddtrace.aiguard._types import Evaluation
 from ddtrace.aiguard.integrations._mcp import ApprovalDecision
@@ -550,15 +550,14 @@ def _evaluate_mcp_approvals(
     approval_ids: list[str],
     mcp_servers: Optional[dict[str, MCPServer]],
     tools: Any = None,
+    integration: str = AI_GUARD.INTEGRATION_OPENAI,
 ) -> Evaluation:
     """Evaluate the conversation ending in pending approval requests and record the decision per ID.
 
     A block is recorded before it propagates, so the approval sent back is not evaluated again.
     """
     try:
-        evaluation = evaluate_auto(
-            client, messages, AI_GUARD.INTEGRATION_OPENAI, _mcp_servers_payload(messages, mcp_servers, tools)
-        )
+        evaluation = evaluate_auto(client, messages, integration, _mcp_servers_payload(messages, mcp_servers, tools))
     except AIGuardAbortError as e:
         # The client raises only for a validated non-ALLOW action; the error itself types it as str.
         action = cast(Action, e.action)
@@ -569,8 +568,18 @@ def _evaluate_mcp_approvals(
     return evaluation
 
 
+def _abort_error(error: AIGuardAbortError, integration: str) -> AIGuardAbortError:
+    # Under a framework claim the bare error, a BaseException, so with_retry() or with_fallbacks() cannot catch it.
+    return _wrap_abort_error(error) if integration == AI_GUARD.INTEGRATION_OPENAI else error
+
+
 def _authorize_mcp_approvals(
-    client: AIGuardClient, input_: Any, messages: list[Message], mcp_servers: dict[str, MCPServer], tools: Any = None
+    client: AIGuardClient,
+    input_: Any,
+    messages: list[Message],
+    mcp_servers: dict[str, MCPServer],
+    tools: Any = None,
+    integration: str = AI_GUARD.INTEGRATION_OPENAI,
 ) -> None:
     """Check approve: true responses: reuse a recorded decision, else evaluate the replayed request.
 
@@ -580,7 +589,7 @@ def _authorize_mcp_approvals(
         decision = approval_decisions.get(approval_id)
         if decision is not None:
             if decision.blocked:
-                raise _wrap_abort_error(AIGuardAbortError(decision.action, decision.reason, decision.tags))
+                raise _abort_error(AIGuardAbortError(decision.action, decision.reason, decision.tags), integration)
             continue
         index = next(
             (
@@ -594,9 +603,9 @@ def _authorize_mcp_approvals(
             logger.debug("AI Guard openai responses: MCP approval with no recorded decision let through")
             continue
         try:
-            _evaluate_mcp_approvals(client, messages[: index + 1], [approval_id], mcp_servers, tools)
+            _evaluate_mcp_approvals(client, messages[: index + 1], [approval_id], mcp_servers, tools, integration)
         except AIGuardAbortError as e:
-            raise _wrap_abort_error(e)
+            raise _abort_error(e, integration)
         except Exception:
             logger.debug("Failed to evaluate OpenAI MCP approval", exc_info=True)
 
@@ -606,8 +615,10 @@ def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]
 
     Streamed response evaluation is gated separately by _openai_stream_created.
     MCP approvals are checked whenever DD_AI_GUARD_MCP_ENABLED is on, because they authorize a tool call.
+    Under a framework claim with an integration, only the approvals of provider-managed MCP servers are checked.
     """
-    if is_aiguard_context_active():
+    claim = current_claim()
+    if claim is not None and claim.integration is None:
         logger.debug("AI Guard openai responses before-hook skipped: framework context active")
         return None
 
@@ -616,16 +627,25 @@ def _openai_response_create_before(client: AIGuardClient, kwargs: dict[str, Any]
     except Exception:
         logger.debug("Failed to read OpenAI hosted MCP servers", exc_info=True)
         mcp_servers = None
+    if claim is not None and not mcp_servers:
+        logger.debug("AI Guard openai responses before-hook skipped: framework context active")
+        return None
+    integration = (claim.integration if claim is not None else None) or AI_GUARD.INTEGRATION_OPENAI
     if mcp_servers is not None:
         try:
             history = _convert_openai_response_input(
                 kwargs.get("instructions"), kwargs.get("input"), prompt=kwargs.get("prompt"), mcp_servers=mcp_servers
             )
-            _authorize_mcp_approvals(client, kwargs.get("input"), history, mcp_servers, kwargs.get("tools"))
+            _authorize_mcp_approvals(
+                client, kwargs.get("input"), history, mcp_servers, kwargs.get("tools"), integration
+            )
         except AIGuardAbortError:
             raise
         except Exception:
             logger.debug("Failed to authorize OpenAI MCP approvals", exc_info=True)
+    if claim is not None:
+        # The framework evaluates the prompt; only the approvals it cannot see are checked here.
+        return None
 
     # Replayed approval requests are history for the approvals above, never the prompt's evaluation
     # target, so fresh prompt variables or user input stay last and are evaluated whatever the approval.
@@ -676,8 +696,10 @@ def _openai_response_create_after(
     Fires for non-streaming responses, and at stream end when stream response evaluation is enabled.
     approvals_only (MCP-only buffered streams) evaluates only responses holding MCP approval requests.
     buffered: a stream whose buffer decided on its first read that no framework owns the call.
+    Under a framework claim with an integration, a reply of provider-managed MCP servers is evaluated in its name.
     """
-    if not buffered and is_aiguard_context_active():
+    claim = None if buffered else current_claim()
+    if claim is not None and claim.integration is None:
         logger.debug("AI Guard openai responses after-hook skipped: framework context active")
         return None
 
@@ -691,8 +713,12 @@ def _openai_response_create_after(
     except Exception:
         logger.debug("Failed to read OpenAI hosted MCP servers or approval requests", exc_info=True)
         mcp_servers, approval_ids = None, []
+    if claim is not None and not mcp_servers:
+        logger.debug("AI Guard openai responses after-hook skipped: framework context active")
+        return None
     if approvals_only and not approval_ids:
         return None
+    integration = (claim.integration if claim is not None else None) or AI_GUARD.INTEGRATION_OPENAI
 
     request_messages = _convert_openai_response_input(
         kwargs.get("instructions"),
@@ -711,17 +737,21 @@ def _openai_response_create_after(
     evaluation: Optional[Evaluation] = None
     try:
         if approval_ids:
-            evaluation = _evaluate_mcp_approvals(client, all_messages, approval_ids, mcp_servers, tools)
+            evaluation = _evaluate_mcp_approvals(client, all_messages, approval_ids, mcp_servers, tools, integration)
         else:
             evaluation = evaluate_auto(
                 client,
                 all_messages,
-                AI_GUARD.INTEGRATION_OPENAI,
+                integration,
                 _mcp_servers_payload(all_messages, mcp_servers, tools),
             )
     except AIGuardAbortError as e:
-        raise _wrap_abort_error(e)
+        raise _abort_error(e, integration)
     except Exception:
         logger.debug("Failed to evaluate OpenAI responses response", exc_info=True)
+    # With server-side state the input holds only the newest turns, so the framework evaluates the full history.
+    server_state = kwargs.get("previous_response_id") or kwargs.get("conversation")
+    if claim is not None and evaluation is not None and not server_state:
+        claim.response_evaluated = True
     mark_agent_mcp_calls(all_messages, evaluation)
     return None

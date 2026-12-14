@@ -612,12 +612,16 @@ def _langchain_chatmodel_generate_after(client: AIGuardClient, message_lists: An
     """
     if _evaluated_at_run_end():
         return
+    handed_off = _response_evaluated_by_provider()
     generations = getattr(result, "generations", None) or []
     for messages, prompt_generations in zip(message_lists, generations):
         mcp_servers: dict[str, MCPServer] = {}
         response_messages = _convert_generations(prompt_generations, mcp_servers)
-        if response_messages and _evaluate_langchain_response(
-            client, _convert_messages(messages, mcp_servers), response_messages, mcp_servers
+        if response_messages and (
+            handed_off
+            or _evaluate_langchain_response(
+                client, _convert_messages(messages, mcp_servers), response_messages, mcp_servers
+            )
         ):
             _mark_generations_evaluated(prompt_generations)
 
@@ -1029,7 +1033,7 @@ def _fastmcp_transport_server(transport: Any, name: Optional[str]) -> Optional[M
 
 def _langchain_chatmodel_generate_before(client: AIGuardClient, message_lists: Any) -> Optional[Any]:
     # Pushed first: if reading the prompts fails, .finally still pops this call's scope, not its caller's.
-    scope = _push_generate_scope(client)
+    scope = _push_generate_scope(client, AI_GUARD.INTEGRATION_LANGCHAIN)
     scope.requests = message_lists = list(message_lists)
     for messages in message_lists:
         result = _evaluate_langchain_messages(client, messages)
@@ -1165,8 +1169,11 @@ class _CallScope:
         generations = (getattr(response, "generations", None) or [[]])[0]
         mcp_servers: dict[str, MCPServer] = {}
         response_messages = _convert_generations(generations, mcp_servers)
-        if response_messages and _evaluate_langchain_response(
-            self.client, _convert_messages(self.requests[0], mcp_servers), response_messages, mcp_servers
+        if response_messages and (
+            (self.claim is not None and self.claim.response_evaluated)
+            or _evaluate_langchain_response(
+                self.client, _convert_messages(self.requests[0], mcp_servers), response_messages, mcp_servers
+            )
         ):
             _mark_generations_evaluated(generations)
             for generation in generations:
@@ -1175,8 +1182,8 @@ class _CallScope:
                     self.fingerprints.extend(_message_tool_call_fingerprints(message))
 
 
-def _push_generate_scope(client: AIGuardClient) -> _CallScope:
-    scope = _CallScope(client, [], set_aiguard_context_active())
+def _push_generate_scope(client: AIGuardClient, integration: Optional[str] = None) -> _CallScope:
+    scope = _CallScope(client, [], set_aiguard_context_active(integration))
     _SCOPES.set(_SCOPES.get() + (scope,))
     return scope
 
@@ -1189,6 +1196,17 @@ def _holding_scope() -> Optional[_CallScope]:
 def _evaluated_at_run_end() -> bool:
     scopes = _SCOPES.get()
     return bool(scopes) and scopes[-1].evaluated
+
+
+def _response_evaluated_by_provider() -> bool:
+    """Whether the provider integration already evaluated the reply of this single-prompt call.
+    With several prompts the flag cannot tell which reply was evaluated, so LangChain evaluates them all.
+    """
+    scopes = _SCOPES.get()
+    if not scopes:
+        return False
+    scope = scopes[-1]
+    return len(scope.requests) == 1 and scope.claim is not None and scope.claim.response_evaluated
 
 
 def _stream_request(is_chat: bool, instance: Any, args: Any, kwargs: Any) -> list[list[Any]]:
