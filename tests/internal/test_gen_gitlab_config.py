@@ -115,6 +115,8 @@ def test_release_baseline_smoke_skips_when_changed_files_are_unavailable(gen_git
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
     monkeypatch.delenv("NIGHTLY_BUILD", raising=False)
+    monkeypatch.delenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", raising=False)
+    monkeypatch.delenv("GITHUB_BASE_REF", raising=False)
     suites = {"benchmarks::span": {}, "benchmarks::trace_buffer": {}}
 
     assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == []
@@ -185,6 +187,8 @@ def test_release_baseline_smoke_selection(
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
     monkeypatch.delenv("NIGHTLY_BUILD", raising=False)
+    monkeypatch.delenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", raising=False)
+    monkeypatch.delenv("GITHUB_BASE_REF", raising=False)
     output = tmp_path / "microbenchmarks-gen.yml"
     smoke_output = tmp_path / "release-baseline-smoke-gen.yml"
     monkeypatch.setattr(module, "MICROBENCHMARKS_GEN", output)
@@ -261,6 +265,8 @@ def test_release_baseline_smoke_shared_startup_helpers(gen_gitlab_config_mod, mo
     monkeypatch.setenv("CI_COMMIT_REF_NAME", "feature")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
     monkeypatch.delenv("NIGHTLY_BUILD", raising=False)
+    monkeypatch.delenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", raising=False)
+    monkeypatch.delenv("GITHUB_BASE_REF", raising=False)
 
     if expected is None:
         expected = sorted(name.split("::")[-1] for name in suites)
@@ -276,6 +282,7 @@ def test_release_baseline_smoke_shared_startup_helpers(gen_gitlab_config_mod, mo
         "long-shallow-branch",
         "pr-lookup-error",
         "pr-lookup-truncated",
+        "explicit-target-lookup-error",
         "compare-error",
         "compare-truncated",
         "compare-limit",
@@ -292,6 +299,9 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
     monkeypatch.setenv("CI_DEFAULT_BRANCH", "main")
     for name in ("CI_COMMIT_TAG", "NIGHTLY_BUILD", "CI_MERGE_REQUEST_TARGET_BRANCH_NAME", "GITHUB_BASE_REF"):
         monkeypatch.delenv(name, raising=False)
+    target_branch = "main" if lookup == "explicit-target-lookup-error" else None
+    if target_branch:
+        monkeypatch.setenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME", target_branch)
     monkeypatch.setitem(sys.modules, "tests.suitespec", types.SimpleNamespace(get_patterns=lambda _: set()))
     needs_testrun = _load_needs_testrun(monkeypatch)
 
@@ -301,7 +311,8 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
             "files": [{"filename": new_path, "previous_filename": old_path}],
             "merge_base_commit": {"sha": "c" * 40},
         }
-        api = mock.Mock(side_effect=[[{"number": 123, "base": {"sha": "b" * 40}}], changes, changes])
+        target_pr = {"number": 123, "base": {"ref": "main", "sha": "b" * 40}}
+        api = mock.Mock(side_effect=[[target_pr], changes, changes])
     else:
         repo = tmp_path / "source"
         repo.mkdir()
@@ -348,8 +359,8 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
                 ]
             )
             monkeypatch.setenv("CI_DEFAULT_BRANCH", "unavailable-default")
-        elif lookup == "pr-lookup-error":
-            api = mock.Mock(side_effect=OSError("GitHub PR lookup unavailable"))
+        elif lookup in ("pr-lookup-error", "explicit-target-lookup-error"):
+            api = mock.Mock(side_effect=TimeoutError("GitHub PR lookup timed out"))
         elif lookup == "pr-lookup-truncated":
             api = mock.Mock(side_effect=IncompleteRead(b"["))
         else:
@@ -371,9 +382,12 @@ def test_release_baseline_smoke_renamed_helper(gen_gitlab_config_mod, monkeypatc
         monkeypatch.chdir(checkout)
 
     monkeypatch.setattr(needs_testrun, "github_api", api)
-    assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == ["flask_streaming"]
-    changed_files, _, _ = needs_testrun.get_checkout_changes(branch_base="main")
-    assert changed_files == {old_path, new_path}
+    target_unknown = lookup in ("pr-lookup-error", "pr-lookup-truncated")
+    expected = [] if target_unknown else ["flask_streaming"]
+    assert gen_gitlab_config_mod._release_baseline_smoke_scenarios(suites) == expected
+    paths, _, resolved_target = needs_testrun.get_checkout_changes(branch_base="main", target_branch=target_branch)
+    assert paths == {old_path, new_path}
+    assert resolved_target == (None if target_unknown else "main")
 
 
 def test_release_baseline_smoke_rejects_incomplete_shallow_merge_base(monkeypatch, tmp_path):
