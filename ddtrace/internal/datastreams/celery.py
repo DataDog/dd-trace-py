@@ -1,15 +1,22 @@
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 from typing import Optional
+import weakref
+
+from kombu.transport import get_transport_cls
 
 from ddtrace.internal import core
 from ddtrace.internal import datastreams as _datastreams
+from ddtrace.internal import forksafe
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 
 
-_hooks_active = False
+_patched_apps: weakref.WeakSet[Any] = weakref.WeakSet()
+_patched_apps_lock = forksafe.Lock()
+_last_publish: ContextVar[Optional[tuple[dict[str, Any], int]]] = ContextVar("dsm_celery_last_publish", default=None)
 
 _BROKER_TYPES = {
     "amqp": "rabbitmq",
@@ -28,10 +35,21 @@ def _broker_type(app: Any, side_url_setting: str) -> Optional[str]:
     if isinstance(url, (list, tuple)):
         url = url[0] if url else None
     url_text = str(url) if url else ""
-    scheme = _transport(conf.get("broker_transport"), url_text)
-    if not isinstance(scheme, str):
+    transport = _transport_name(_transport(conf.get("broker_transport"), url_text))
+    if not isinstance(transport, str):
         return None
-    return _BROKER_TYPES.get(scheme.lower())
+    return _BROKER_TYPES.get(transport.lower())
+
+
+def _transport_name(transport: Any) -> Any:
+    if isinstance(transport, str) and ("." in transport or ":" in transport):
+        try:
+            transport = get_transport_cls(transport)
+        except (AttributeError, ImportError, KeyError, ValueError):
+            return None
+    if isinstance(transport, type):
+        return getattr(transport, "driver_type", None)
+    return transport
 
 
 def _transport(configured: Any, url_text: str) -> Any:
@@ -77,16 +95,38 @@ def _body_size(body: Any) -> int:
     return _calculate_byte_size(body)
 
 
-def hooks_active() -> bool:
-    return _hooks_active
+def _is_patched(app: Any) -> bool:
+    return bool(getattr(app, "__datadog_patch", False)) or any(
+        base.__dict__.get("__datadog_patch", False) for base in type(app).__mro__
+    )
 
 
-def _mark_hooks_active() -> None:
-    global _hooks_active
-    _hooks_active = True
+def _remember_app(app: Any) -> None:
+    if app in _patched_apps:
+        return
+    with _patched_apps_lock:
+        _patched_apps.add(app)
+
+
+def instrumented() -> bool:
+    with _patched_apps_lock:
+        apps = list(_patched_apps)
+    return any(_is_patched(app) for app in apps)
+
+
+def checkpointed_publish_hash(headers: Any) -> Optional[int]:
+    last = _last_publish.get()
+    if last is not None and last[0] is headers:
+        return last[1]
+    return None
 
 
 def dsm_celery_task_publish(app: Any, signal_kwargs: dict[str, Any], span: Optional[Any]) -> None:
+    resolve_app = getattr(app, "_get_current_object", None)
+    if resolve_app is not None:
+        app = resolve_app()
+    if not _is_patched(app):
+        return
     headers = signal_kwargs.get("headers")
     if not isinstance(headers, dict):
         return
@@ -97,12 +137,13 @@ def dsm_celery_task_publish(app: Any, signal_kwargs: dict[str, Any], span: Optio
     p = _datastreams.data_streams_processor()
     if p is None:
         return
-    _mark_hooks_active()
+    _remember_app(app)
 
     tags = _edge_tags("out", exchange, _routing_key(signal_kwargs.get("routing_key")), broker_type)
     payload_size = _body_size(signal_kwargs.get("body")) + _calculate_byte_size(headers)
     ctx = p.set_checkpoint(tags, payload_size=payload_size, span=span)
     DsmPathwayCodec.encode(ctx, headers)
+    _last_publish.set((headers, ctx.hash))
 
 
 def dsm_celery_task_prerun(task: Any, span: Optional[Any]) -> None:
@@ -117,7 +158,7 @@ def dsm_celery_task_prerun(task: Any, span: Optional[Any]) -> None:
     p = _datastreams.data_streams_processor()
     if p is None:
         return
-    _mark_hooks_active()
+    _remember_app(task.app)
 
     carrier = vars(request)
     message_headers = carrier.get("headers")

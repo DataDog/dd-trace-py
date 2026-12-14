@@ -7,8 +7,8 @@ from ddtrace.contrib.internal.kombu.utils import get_exchange_from_args
 from ddtrace.contrib.internal.kombu.utils import get_routing_key_from_args
 from ddtrace.internal import core
 from ddtrace.internal import datastreams as _datastreams
-from ddtrace.internal.datastreams.celery import hooks_active as celery_hooks_active
-from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
+from ddtrace.internal.datastreams.celery import checkpointed_publish_hash as celery_checkpointed_publish_hash
+from ddtrace.internal.datastreams.celery import instrumented as celery_apps_instrumented
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 from ddtrace.internal.logger import get_logger
@@ -16,14 +16,9 @@ from ddtrace.internal.logger import get_logger
 
 log = get_logger(__name__)
 
-_CELERY_EVENTS_EXCHANGE = "celeryev"
-_CELERY_PIDBOX_SUFFIX = ".pidbox"
-
-_CELERY_TASK_HEADER = "task"
-
 
 def _celery_instrumented() -> bool:
-    if celery_hooks_active():
+    if celery_apps_instrumented():
         return True
     celery = sys.modules.get("celery")
     return bool(getattr(getattr(celery, "Celery", None), "__datadog_patch", False))
@@ -34,18 +29,7 @@ def _skip_celery_internal_exchange(exchange: Any) -> bool:
 
 
 def is_celery_internal_exchange(exchange: Any) -> bool:
-    return isinstance(exchange, str) and (
-        exchange == _CELERY_EVENTS_EXCHANGE or exchange.endswith(_CELERY_PIDBOX_SUFFIX)
-    )
-
-
-def _checkpointed_by_celery(headers: Any) -> bool:
-    return (
-        isinstance(headers, dict)
-        and _CELERY_TASK_HEADER in headers
-        and PROPAGATION_KEY_BASE_64 in headers
-        and _celery_instrumented()
-    )
+    return isinstance(exchange, str) and (exchange == "celeryev" or exchange.endswith(".pidbox"))
 
 
 def handle_kombu_produce(args, kwargs, span):
@@ -53,7 +37,10 @@ def handle_kombu_produce(args, kwargs, span):
     if p is None:
         return
 
-    if _checkpointed_by_celery(args[HEADER_POS]):
+    celery_hash = celery_checkpointed_publish_hash(args[HEADER_POS])
+    if celery_hash is not None:
+        if span is not None:
+            span._set_attribute("pathway.hash", str(celery_hash))
         return
     routing_key = get_routing_key_from_args(args)
     exchange = get_exchange_from_args(args)

@@ -133,6 +133,15 @@ def test_celery_internal_exchanges_are_skipped_by_kombu():
         ({"broker_url": "amqp://guest@localhost//", "broker_transport": "redis"}, "redis"),
         ({"broker_url": "redis://localhost:6379/0", "broker_transport": "memory"}, None),
         ({"broker_url": "redis+socket:///tmp/redis.sock", "broker_transport": "amqp"}, "redis"),
+        ({"broker_url": "redis://localhost:6379/0", "broker_transport": "kombu.transport.redis:Transport"}, "redis"),
+        ({"broker_url": "redis://localhost:6379/0", "broker_transport": "kombu.transport.redis.Transport"}, "redis"),
+        (
+            {"broker_url": "amqp://guest@localhost//", "broker_transport": "kombu.transport.pyamqp:Transport"},
+            "rabbitmq",
+        ),
+        ({"broker_url": "redis://s1:26379", "broker_transport": "kombu.transport.redis:SentinelTransport"}, "redis"),
+        ({"broker_url": "redis://localhost:6379/0", "broker_transport": "kombu.transport.memory:Transport"}, None),
+        ({"broker_url": "redis://localhost:6379/0", "broker_transport": "no_such_module.transport:Transport"}, None),
     ],
 )
 def test_broker_type(conf, expected, monkeypatch):
@@ -145,6 +154,29 @@ def test_broker_type(conf, expected, monkeypatch):
 
     app = Celery("dsm_broker_type")
     app.conf.update(conf)
+
+    assert _broker_type(app, "broker_write_url") == expected
+
+
+@pytest.mark.parametrize(
+    "transport_path,expected",
+    [
+        ("kombu.transport.redis:Transport", "redis"),
+        ("kombu.transport.pyamqp:Transport", "rabbitmq"),
+        ("kombu.transport.memory:Transport", None),
+    ],
+)
+def test_broker_type_accepts_a_transport_class(transport_path, expected, monkeypatch):
+    from celery import Celery
+    from kombu.utils.imports import symbol_by_name
+
+    from ddtrace.internal.datastreams.celery import _broker_type
+
+    for name in ("CELERY_BROKER_URL", "CELERY_BROKER_READ_URL", "CELERY_BROKER_WRITE_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+    app = Celery("dsm_broker_class")
+    app.conf.update({"broker_url": "redis://localhost:6379/0", "broker_transport": symbol_by_name(transport_path)})
 
     assert _broker_type(app, "broker_write_url") == expected
 
@@ -287,29 +319,97 @@ def test_amqp_protocol_1_task_checkpoints_are_linked():
 
 
 @pytest.mark.subprocess(env=DSM_ENV, err=None)
-def test_kombu_skips_celery_task_messages_already_checkpointed_by_celery():
+def test_kombu_skips_only_the_publish_celery_checkpointed():
+    from unittest import mock
+
+    from celery import Celery
+
     from ddtrace.contrib.internal.celery.patch import patch
+    from ddtrace.internal.datastreams.celery import dsm_celery_task_publish
+    from ddtrace.internal.datastreams.kombu import handle_kombu_produce
+    from tests.contrib.celery.dsm_helpers import checkpoints
+    from tests.contrib.celery.dsm_helpers import stub_agent_upload
+
+    stub_agent_upload()
+    patch()
+    app = Celery("dsm_dedup", broker="redis://localhost:6379/0")
+
+    def publish(headers, span=None):
+        handle_kombu_produce([b"{}", 0, "application/json", "utf-8", headers, {}, "tasks", False, False, ""], {}, span)
+
+    headers = {"task": "dsm_celery.add", "id": "1"}
+    dsm_celery_task_publish(app, {"headers": headers, "routing_key": "tasks", "body": ((), {}, {})}, None)
+    assert [c[0] for c in checkpoints("out")] == ["direction:out,topic:tasks,type:redis"]
+    celery_hash = checkpoints("out")[0][1]
+
+    kombu_span = mock.Mock()
+    publish(headers, kombu_span)
+    publish(headers)
+    assert len(checkpoints("out")) == 1
+    kombu_span._set_attribute.assert_called_once_with("pathway.hash", str(celery_hash))
+
+    publish(dict(headers))
+    assert len(checkpoints("out")) == 2
+
+
+@pytest.mark.subprocess(env=DSM_ENV, err=None)
+def test_unpatched_app_publish_sets_no_checkpoint():
+    from celery import Celery
+
+    from ddtrace.contrib.celery import patch_app
     from ddtrace.internal.datastreams import data_streams_processor
+    from ddtrace.internal.datastreams.celery import dsm_celery_task_publish
+    from tests.contrib.celery.dsm_helpers import stub_agent_upload
+
+    stub_agent_upload()
+    patched = patch_app(Celery("dsm_patched", broker="redis://localhost:6379/0"))
+    unpatched = Celery("dsm_unpatched", broker="redis://localhost:6379/0")
+
+    dsm_celery_task_publish(unpatched, {"headers": {"id": "1"}, "routing_key": "tasks", "body": ((), {}, {})}, None)
+    assert not data_streams_processor()._buckets
+
+    headers = {"id": "2"}
+    dsm_celery_task_publish(patched, {"headers": headers, "routing_key": "tasks", "body": ((), {}, {})}, None)
+    assert data_streams_processor()._buckets
+    assert "dd-pathway-ctx-base64" in headers
+
+
+@pytest.mark.subprocess(env=DSM_ENV, err=None)
+def test_kombu_checkpoints_celery_internal_exchanges_again_after_unpatch_app():
+    from celery import Celery
+
+    from ddtrace.contrib.celery import patch_app
+    from ddtrace.contrib.celery import unpatch_app
+    from ddtrace.internal.datastreams import data_streams_processor
+    from ddtrace.internal.datastreams.celery import dsm_celery_task_publish
     from ddtrace.internal.datastreams.kombu import handle_kombu_produce
     from tests.contrib.celery.dsm_helpers import stub_agent_upload
 
     stub_agent_upload()
-
-    def publish(headers):
-        handle_kombu_produce([b"{}", 0, "application/json", "utf-8", headers, {}, "tasks", False, False, ""], {}, None)
-
-    publish({"task": "dsm_celery.add", "dd-pathway-ctx-base64": "AAAAAAAAAAA="})
-    assert data_streams_processor()._buckets
-
+    app = patch_app(Celery("dsm_unpatch", broker="redis://localhost:6379/0"))
+    dsm_celery_task_publish(app, {"headers": {"id": "1"}, "routing_key": "tasks", "body": ((), {}, {})}, None)
     data_streams_processor()._buckets.clear()
-    patch()
-    publish({"task": "dsm_celery.add", "dd-pathway-ctx-base64": "AAAAAAAAAAA="})
+
+    def publish_event():
+        handle_kombu_produce([b"{}", 0, "application/json", "utf-8", {}, {}, "", False, False, "celeryev"], {}, None)
+
+    publish_event()
     assert not data_streams_processor()._buckets
 
-    publish({"task": "dsm_celery.add"})
-    publish({"dd-pathway-ctx-base64": "AAAAAAAAAAA="})
-    stats = [s for bucket in data_streams_processor()._buckets.values() for s in bucket.pathway_stats.values()]
-    assert sum(stat.full_pathway_latency.count for stat in stats) == 2
+    unpatch_app(app)
+    publish_event()
+    assert data_streams_processor()._buckets
+
+
+@pytest.mark.subprocess(env=DSM_ENV, err=None)
+def test_amqp_protocol_1_task_with_kombu_patched_sets_one_produce_checkpoint():
+    from tests.contrib.celery.base import AMQP_BROKER_URL
+    from tests.contrib.celery.dsm_helpers import assert_linked_edge
+    from tests.contrib.celery.dsm_helpers import run_one_task
+
+    run_one_task(AMQP_BROKER_URL, with_kombu=True, task_protocol=1)
+
+    assert_linked_edge("rabbitmq")
 
 
 @pytest.mark.subprocess(env=DSM_ENV, err=None)
