@@ -1,3 +1,4 @@
+from collections.abc import Generator
 from collections.abc import Sequence
 from contextlib import contextmanager
 import csv
@@ -11,7 +12,6 @@ import sys
 import time
 from typing import Any
 from typing import Callable
-from typing import Iterator
 from typing import Literal
 from typing import Optional
 from typing import TypeVar
@@ -2203,7 +2203,7 @@ class LLMObs(Service):
         dd_api_key: Optional[str] = None,
         dd_site: Optional[str] = None,
         targets: Optional[list[dict[str, Any]]] = None,
-    ) -> Iterator[None]:
+    ) -> Generator[None, None, None]:
         """Send LLMObs data created in this context to other Datadog organizations.
 
         Pass ``dd_api_key`` to route to a single organization: spans and evaluation metrics
