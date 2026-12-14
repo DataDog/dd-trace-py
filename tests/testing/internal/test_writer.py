@@ -557,50 +557,43 @@ class TestTestOptWriter:
         assert writer.metadata["test"]["_dd.library_capabilities.coverage_report_upload"] == "1"
 
     @patch("ddtrace.testing.internal.http.BackendConnector")
-    @patch("ddtrace.testing.internal.writer.msgpack_packb")
-    def test_send_events(self, mock_packb: Mock, mock_backend_connector: Mock) -> None:
+    def test_send_events(self, mock_backend_connector: Mock) -> None:
         """Test sending events to backend."""
+        # Do not patch the module-level msgpack_packb: under pytest --ddtrace the session's own
+        # writer thread calls it concurrently, so a module-global mock would also record its calls.
         mock_connector = Mock()
         mock_backend_connector.return_value = mock_connector
         mock_connector.request.return_value = BackendResult(
             response=Mock(status=200), response_length=42, elapsed_seconds=1.2
         )
-        mock_packb.return_value = b"packed_data"
 
         writer = TestOptWriter(BackendConnectorAgentlessSetup(site="test", api_key="key"))
         events = [Event(type="test1"), Event(type="test2")]
 
         writer._send_events(events)
 
-        # Check msgpack packaging
+        # Check msgpack packaging and HTTP request
         expected_payload = {
             "version": 1,
             "metadata": writer.metadata,
             "events": events,
         }
-        mock_packb.assert_called_once_with(expected_payload)
-
-        # Check HTTP request
         mock_connector.request.assert_called_once_with(
             "POST",
             "/api/v2/citestcycle",
-            data=b"packed_data",
+            data=msgpack_packb(expected_payload),
             headers={"Content-Type": "application/msgpack"},
             send_gzip=True,
         )
 
     @patch("ddtrace.testing.internal.http.BackendConnector")
-    @patch("ddtrace.testing.internal.writer.msgpack_packb")
-    def test_send_events_truncates_payload_metadata_and_event_meta(
-        self, mock_packb: Mock, mock_backend_connector: Mock
-    ) -> None:
+    def test_send_events_truncates_payload_metadata_and_event_meta(self, mock_backend_connector: Mock) -> None:
         """Test that test-cycle payload tag values are truncated without mutating originals."""
         mock_connector = Mock()
         mock_backend_connector.return_value = mock_connector
         mock_connector.request.return_value = BackendResult(
             response=Mock(status=200), response_length=42, elapsed_seconds=1.2
         )
-        mock_packb.return_value = b"packed_data"
         long_metadata_value = "m" * (MAX_META_TAG_VALUE_LENGTH + 1)
         exact_metadata_value = "e" * MAX_META_TAG_VALUE_LENGTH
         long_event_meta_value = "x" * (MAX_META_TAG_VALUE_LENGTH + 1)
@@ -621,9 +614,22 @@ class TestTestOptWriter:
             },
         )
 
-        writer._send_events([event])
+        # Capture the payload on this writer instance only; patching the module-level msgpack_packb
+        # would also intercept the session writer thread under pytest --ddtrace.
+        payloads: list[dict[str, t.Any]] = []
+        build_payload = writer._test_cycle_payload
 
-        payload = mock_packb.call_args.args[0]
+        def capture_payload(events: list[Event]) -> dict[str, t.Any]:
+            payload = build_payload(events)
+            payloads.append(payload)
+            return payload
+
+        with patch.object(writer, "_test_cycle_payload", side_effect=capture_payload):
+            writer._send_events([event])
+
+        assert len(payloads) == 1
+        payload = payloads[0]
+        assert mock_connector.request.call_args.kwargs["data"] == msgpack_packb(payload)
         metadata = payload["metadata"]["*"]
         meta = payload["events"][0]["content"]["meta"]
         assert metadata["long_metadata"] == "m" * MAX_META_TAG_VALUE_LENGTH
@@ -764,23 +770,18 @@ class TestTestCoverageWriter:
         assert len(event["files"]) == 2
 
     @patch("ddtrace.testing.internal.http.BackendConnector")
-    @patch("ddtrace.testing.internal.writer.msgpack_packb")
-    def test_send_coverage_events(self, mock_packb: Mock, mock_backend_connector: Mock) -> None:
+    def test_send_coverage_events(self, mock_backend_connector: Mock) -> None:
         """Test sending coverage events."""
         mock_connector = Mock()
         mock_backend_connector.return_value = mock_connector
         mock_connector.post_files.return_value = BackendResult(
             response=Mock(status=200), response_length=42, elapsed_seconds=1.2
         )
-        mock_packb.return_value = b"packed_coverage_data"
 
         writer = TestCoverageWriter(BackendConnectorAgentlessSetup(site="test", api_key="key"))
         events = [Event(type="coverage1"), Event(type="coverage2")]
 
         writer._send_events(events)
-
-        # Check msgpack packaging
-        mock_packb.assert_called_once_with({"version": 2, "coverages": events})
 
         # Check file attachment structure
         mock_connector.post_files.assert_called_once()
@@ -791,6 +792,8 @@ class TestTestCoverageWriter:
         assert len(files) == 2
         assert files[0].name == "coverage1"
         assert files[0].content_type == "application/msgpack"
+        # Check msgpack packaging
+        assert files[0].data == msgpack_packb({"version": 2, "coverages": events})
         assert files[1].name == "event"
         assert files[1].content_type == "application/json"
         assert call_args[1]["send_gzip"] is True

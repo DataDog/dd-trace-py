@@ -4,11 +4,11 @@ import contextlib
 import json
 from unittest.mock import patch
 
-import httpx
 import pytest
 
 from ddtrace.aiguard import AIGuardAbortError
 from ddtrace.aiguard._streaming import BufferedEvents
+from tests.aiguard.anthropic.conftest import httpx
 from tests.aiguard.utils import mock_evaluate_response
 from tests.aiguard.utils import override_ai_guard_config
 

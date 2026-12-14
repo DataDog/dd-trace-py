@@ -1046,14 +1046,17 @@ AI Guard
        server is identified from the MCP SDK client transport of its session: the URL of a streamable HTTP
        or SSE server, or the command and package or module name of a stdio server. Headers, environment
        variables and other command arguments are never sent. Calls of sessions on in-memory or
-       unrecognized transports, or on a transport opened before the Anthropic integration was patched, are
-       checked as ordinary tool calls, without MCP server details.
+       unrecognized transports, or on a transport opened before AI Guard wrapped the MCP SDK transports
+       (when the Anthropic or LangChain integration is enabled), are checked as ordinary tool calls,
+       without MCP server details.
 
        LangChain tool calls to MCP tools loaded with ``langchain-mcp-adapters`` (0.2.0 or later) are
        evaluated with their MCP server: its configured name, transport, its URL or, for stdio servers,
-       the command and package or module name, and the tools called through it. Calls made outside an
-       agent are evaluated before the MCP request is sent. Headers, environment variables and other
-       command arguments are never sent.
+       the command and package or module name, and the tools called through it. Tools loaded from a
+       session take these details from the MCP SDK client transport of that session, as for Anthropic;
+       on an in-memory or unrecognized transport they have the server name alone, or are checked as
+       ordinary tool calls without one. Calls made outside an agent are evaluated before the MCP request
+       is sent. Headers, environment variables and other command arguments are never sent.
 
        LangChain tools converted by the beta ``langchain.mcp`` namespace (``MCPAdapter`` and
        ``as_langchain_tool``, langchain 1.4.0 or later with ``fastmcp`` 4.x) are evaluated the same way,
@@ -1075,6 +1078,14 @@ AI Guard
        nor a module with ``python -m``, for example a script run by ``python`` or ``node``. This includes
        a ``fastmcp`` ``NpxStdioTransport`` with ``use_package_lock`` on, its default, which passes
        ``--prefer-offline`` before the package.
+
+       MCP calls that OpenAI (remote MCP tools of the Responses API) or the Anthropic MCP connector run for
+       a LangChain chat model, and OpenAI MCP approval requests, are evaluated with the model response and
+       identified by the name of their MCP server. A blocking verdict withholds the response: the provider
+       has already run its calls, but an approval request does not reach the application. For streamed
+       responses, and for what LangChain reports to callbacks (tokens and the end of the run), this
+       requires DD_AI_GUARD_ANALYZE_STREAM_RESPONSES_ENABLED. Chat models that use the v1 output version of
+       LangChain are not covered.
 
 Code Security
 -------------
@@ -1253,15 +1264,24 @@ Test Visibility
      version_added:
         v4.17.0:
 
+   DD_CIVISIBILITY_CODE_COVERAGE_ENABLED:
+     type: Boolean
+     default: None
+
+     description: |
+        Overrides per-test coverage collection for a pytest run. Set to ``true`` to collect coverage or
+        ``false`` to disable it. When unset, this option does not override Test Impact Analysis settings.
+        It does not change test skipping, Test Visibility, or separate coverage report uploads.
+
    DD_CIVISIBILITY_ITR_ENABLED:
      type: Boolean
      default: True
 
      description: |
-        Configures the ``CIVisibility`` service to query the Datadog API to decide whether to enable the Datadog `Test
-        Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_ (formerly Intelligent Test
-        Runner). Setting the variable to ``false`` will skip querying the API and disable code coverage collection and
-        test skipping.
+        Controls Datadog `Test Impact Analysis <https://docs.datadoghq.com/tests/test_impact_analysis>`_
+        (formerly Intelligent Test Runner). For pytest, setting this to ``false`` disables test skipping and,
+        by default, per-test coverage collection without disabling Test Visibility. The plugin still fetches
+        settings for other Test Optimization features.
 
      version_added:
         v1.13.0:
