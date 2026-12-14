@@ -3547,7 +3547,8 @@ async def test_recovery_observation_ignores_application_sends(inherited, when, f
 
 @pytest.mark.parametrize("shape", ["flat", "nested"])
 @pytest.mark.parametrize("mime,variant", [("audio/pcmu", "ulaw"), ("audio/pcma", "alaw")])
-def test_recovery_queued_audio_uses_selected_codec(monkeypatch, shape, mime, variant):
+@pytest.mark.parametrize("standalone", [False, True])
+def test_recovery_queued_audio_uses_selected_codec(monkeypatch, shape, mime, variant, standalone):
     clock = _Clock()
     monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
@@ -3560,15 +3561,24 @@ def test_recovery_queued_audio_uses_selected_codec(monkeypatch, shape, mime, var
     )
     state.on_client_event({"type": "session.update", "session": config})
     audio = bytes(range(200)) * 4  # 100ms of G.711
-    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(audio)})
+    if standalone:
+        state.on_client_event(
+            {
+                "type": "conversation.item.create",
+                "item": {"role": "user", "content": [{"type": "input_audio", "audio": _b64(audio)}]},
+            }
+        )
+    else:
+        state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(audio)})
     state.on_reconnect_target(session_persists=False, session_is_call=False)
     state.on_server_event(_session_created(transcription=False))  # Default PCM precedes queued update ack.
     state.on_server_event({"type": "session.updated", "session": config})
-    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=0))
-    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+    if not standalone:
+        state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=0))
+        state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
     state.on_server_event(_ns(type="response.created", response=_ns(id="reply")))
     state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
-    assert state._input_buffer_ms == 100
+    assert state._input_buffer_ms == (0 if standalone else 100)
     assert integration.responses[0]["metadata"]["input_audio_format"] == mime
     assert integration.responses[0]["input_messages"][0]["audio_parts"] == [
         {"mime_type": "audio/wav", "content": _wav_b64(g711_to_pcm16(audio, variant), sample_rate=8000)}
@@ -3695,3 +3705,35 @@ def test_recovery_same_call_keeps_cleared_audio_uncertainty(monkeypatch, cause):
     state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
     assert integration.responses[0]["metadata"]["input_audio_alignment"] == "unavailable"
     assert "audio_parts" not in integration.responses[0]["input_messages"][0]
+
+
+@pytest.mark.parametrize("codec", ["pcm16", "g711_ulaw", "g711_alaw"])
+@pytest.mark.parametrize("same_call", [False, True])
+def test_recovery_noop_codec_update_preserves_same_call_recording(monkeypatch, codec, same_call):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    config = {"input_audio_format": codec}
+    state.on_server_event({"type": "session.created", "session": config})
+    state.on_transport_lost(session_persists=True)
+    audio = _agent_pcm(20) if codec == "pcm16" else bytes(range(160))
+    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(audio)})
+    state.on_client_event({"type": "session.update", "session": config})
+    state.on_reconnect_target(session_persists=same_call, session_is_call=same_call)
+    if not same_call:
+        state.on_server_event(_session_created(transcription=False))
+        state.on_server_event({"type": "session.updated", "session": config})
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="reply")))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
+    response = integration.responses[0]
+    if same_call:
+        assert "input_audio_alignment" not in response["metadata"]
+        pcm = audio if codec == "pcm16" else g711_to_pcm16(audio, codec.removeprefix("g711_"))
+        assert response["input_messages"][0]["audio_parts"] == [
+            {"mime_type": "audio/wav", "content": _wav_b64(pcm, sample_rate=24000 if codec == "pcm16" else 8000)}
+        ]
+        assert state._input_buffer_ms == 20
+    else:
+        assert response["metadata"]["input_audio_alignment"] == "unavailable"
+        assert "audio_parts" not in response["input_messages"][0]

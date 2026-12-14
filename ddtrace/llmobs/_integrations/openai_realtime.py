@@ -346,6 +346,9 @@ class _ReconnectOrigin:
         self.audio_delivery_uncertain = False
         self.input_format: Optional[tuple[str, int]] = None
         self.audio_format_mixed = False
+        # A replacement has an unknown codec before its first explicit queued selection;
+        # the original call can still use the format already confirmed before disconnect.
+        self.same_call_audio_format_mixed = False
 
 
 class _TransportEpoch:
@@ -505,7 +508,7 @@ class _RealtimeState:
                 return
             self._reconnect_origin = None
             if session_persists:
-                if (origin.audio_delivery_uncertain or origin.audio_format_mixed) and (
+                if (origin.audio_delivery_uncertain or origin.same_call_audio_format_mixed) and (
                     origin.audio.present or origin.microphone_bytes
                 ):
                     self._pending_input.audio_alignment_unavailable = True
@@ -1322,6 +1325,7 @@ class _RealtimeState:
                 # The initial default precedes an already-delivered queued update and its audio.
                 input_format = None
             if input_format is not None:
+                previous_input_format = (self._input_audio_mime, self._input_audio_rate)
                 self._input_audio_mime = realtime_audio_format_to_mime(input_format)
                 self._session_config["input_audio_format"] = self._input_audio_mime
                 input_rate = _get_attr(input_format, "rate", None)
@@ -1331,8 +1335,11 @@ class _RealtimeState:
                 if client:
                     origin = self._reconnect_origin
                     if origin is not None:
-                        if (origin.audio.present or origin.microphone_bytes) and origin.input_format != selected:
-                            origin.audio_format_mixed = True
+                        if origin.audio.present or origin.microphone_bytes:
+                            if origin.input_format != selected:
+                                origin.audio_format_mixed = True
+                            if previous_input_format != selected:
+                                origin.same_call_audio_format_mixed = True
                         origin.input_format = selected
                     if self._recovery_input_format is not None:
                         self._recovery_input_format = selected
