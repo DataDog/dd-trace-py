@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 import os
+from typing import Any
 from unittest import mock
 
 import pytest
@@ -593,6 +594,264 @@ def test_wsgi_traced_iterable_finishes_spans_on_error(mocker: MockerFixture) -> 
     assert span.finished
     assert parent_span.finished
     assert finish.call_args_list == [mocker.call(span), mocker.call(parent_span)]
+
+
+def _spans() -> tuple[Span, Span]:
+    parent_span = Span("wsgi.request")
+    span = Span("wsgi.response", trace_id=parent_span.trace_id, parent_id=parent_span.span_id)
+    return span, parent_span
+
+
+def _environ(**extra: Any) -> dict[str, Any]:
+    environ: dict[str, Any] = {
+        "REQUEST_METHOD": "GET",
+        "PATH_INFO": "/",
+        "SERVER_NAME": "localhost",
+        "SERVER_PORT": "80",
+        "wsgi.url_scheme": "http",
+    }
+    environ.update(extra)
+    return environ
+
+
+def test_wsgi_traced_iterable_closes_returned_iterable() -> None:
+    close_calls: list[str] = []
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            try:
+                yield b"one"
+                yield b"two"
+            finally:
+                close_calls.append("iterator")
+
+        def close(self) -> None:
+            close_calls.append("response")
+
+    span, parent_span = _spans()
+    iterable = _TracedIterable(Response(), span, parent_span)
+    assert next(iterable) == b"one"
+    iterable.close()
+    iterable.close()
+
+    # PEP 3333: the server's close() must reach the object the application returned.
+    assert close_calls == ["iterator", "response"]
+    assert span.finished and parent_span.finished
+    assert span.error == 0
+
+
+def test_wsgi_traced_iterable_closes_returned_iterable_when_iterator_close_fails() -> None:
+    close_calls: list[str] = []
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            try:
+                yield b"one"
+            finally:
+                raise RuntimeError("iterator close failure")
+
+        def close(self) -> None:
+            close_calls.append("response")
+
+    span, parent_span = _spans()
+    iterable = _TracedIterable(Response(), span, parent_span)
+    assert next(iterable) == b"one"
+    with pytest.raises(RuntimeError, match="iterator close failure"):
+        iterable.close()
+
+    assert close_calls == ["response"]
+    # The trace is still sent; the failure belongs to the response span only.
+    assert span.finished and parent_span.finished
+    assert span.error == 1
+    assert span.get_tag(ERROR_TYPE) == "builtins.RuntimeError"
+    assert parent_span.error == 0
+
+
+def test_wsgi_traced_iterable_closes_delegated_iterator_once() -> None:
+    class Iterator_:
+        def __init__(self) -> None:
+            self.closes = 0
+            self.items = iter([b"one"])
+
+        def __iter__(self) -> "Iterator_":
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self.items)
+
+        def close(self) -> None:
+            self.closes += 1
+            if self.closes > 1:
+                raise RuntimeError("iterator closed twice")
+
+    class Response:
+        def __init__(self) -> None:
+            self.iterator = Iterator_()
+
+        def __iter__(self) -> Iterator_:
+            return self.iterator
+
+        def close(self) -> None:
+            # Closing the response closes its iterator, as many WSGI responses do.
+            self.iterator.close()
+
+    response = Response()
+    span, parent_span = _spans()
+    iterable = _TracedIterable(response, span, parent_span)
+    assert list(iterable) == [b"one"]
+    iterable.close()
+
+    assert response.iterator.closes == 1
+    assert span.error == 0
+
+
+def test_wsgi_traced_iterable_closes_iterator_when_iterable_has_no_close() -> None:
+    class Iterator_:
+        def __init__(self) -> None:
+            self.closes = 0
+            self.items = iter([b"one", b"two"])
+
+        def __iter__(self) -> "Iterator_":
+            return self
+
+        def __next__(self) -> bytes:
+            return next(self.items)
+
+        def close(self) -> None:
+            self.closes += 1
+
+    class Response:
+        def __init__(self) -> None:
+            self.iterator = Iterator_()
+
+        def __iter__(self) -> Iterator_:
+            return self.iterator
+
+    response = Response()
+    span, parent_span = _spans()
+    iterable = _TracedIterable(response, span, parent_span)
+    assert next(iterable) == b"one"
+    # An early close is the iterator's only cleanup hook when the iterable has no close().
+    iterable.close()
+    assert response.iterator.closes == 1
+    assert span.finished and parent_span.finished
+
+
+def test_wsgi_traced_iterable_close_can_reenter(mocker: MockerFixture) -> None:
+    closed: list[None] = []
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            return iter([b"one"])
+
+        def close(self) -> None:
+            closed.append(None)
+            iterable.close()
+
+    span, parent_span = _spans()
+    finish = mocker.spy(Span, "finish")
+    iterable = _TracedIterable(Response(), span, parent_span, wrapped_is_iterator=True)
+    iterable.close()
+    iterable.close()
+    assert closed == [None]
+    assert finish.call_args_list == [mocker.call(span), mocker.call(parent_span)]
+
+
+@pytest.mark.parametrize("phase", ["iterator", "response_modifier"])
+def test_wsgi_response_setup_errors_mark_request(tracer: Any, test_spans: Any, phase: str) -> None:
+    class Failure(BaseException):
+        pass
+
+    failure = RuntimeError("response setup failed") if phase == "iterator" else Failure("response setup failed")
+    roots: list[Span] = []
+    responses: list[Span] = []
+    finished: list[str] = []
+    closed: list[None] = []
+
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            raise failure
+
+        def close(self) -> None:
+            closed.append(None)
+
+    class Middleware(DDWSGIMiddleware):
+        def _response_span_modifier(self, span: Span, response: Any) -> None:
+            responses.append(span)
+            span._on_finish_callbacks.append(lambda _: finished.append("response"))
+            if phase == "response_modifier":
+                raise failure
+
+    def app(environ: dict[str, Any], start_response: Any) -> Response:
+        start_response("200 OK", [])
+        return Response()
+
+    def modifier(span: Span, environ: dict[str, Any]) -> None:
+        roots.append(span)
+        span._on_finish_callbacks.append(lambda _: finished.append("request"))
+
+    middleware = Middleware(app, span_modifier=modifier)
+    with pytest.raises(type(failure)) as raised:
+        middleware(_environ(), lambda *args: None)
+    assert raised.value is failure
+    assert roots[0].error == 1
+    assert responses[0].error == 1
+    assert finished == ["response", "request"]
+    # The server never receives the response, so the middleware closes it.
+    assert closed == [None]
+    assert all(span.finished for span in test_spans.pop())
+
+
+class _GreenletExit(BaseException):
+    """Stands in for gevent's GreenletExit, which derives from BaseException."""
+
+
+@pytest.mark.parametrize("phase", ["iteration", "close"])
+@pytest.mark.parametrize(
+    "failure,is_error",
+    [
+        (_GreenletExit(), False),
+        (SystemExit(0), False),
+        (KeyboardInterrupt(), False),
+        (RuntimeError("stream failed"), True),
+    ],
+)
+def test_wsgi_streaming_terminal_failures_mark_only_exceptions(
+    tracer: Any, test_spans: Any, phase: str, failure: BaseException, is_error: bool
+) -> None:
+    class Response:
+        def __iter__(self) -> Iterator[bytes]:
+            yield b"one"
+            if phase == "iteration":
+                raise failure
+            yield b"two"
+
+        def close(self) -> None:
+            if phase == "close":
+                raise failure
+
+    def app(environ: dict[str, Any], start_response: Any) -> Response:
+        start_response("200 OK", [])
+        return Response()
+
+    response: Any = DDWSGIMiddleware(app)(_environ(), lambda *args: None)
+    assert next(response) == b"one"
+    # Close before exhaustion so a close() failure is the response's terminal event.
+    with pytest.raises(type(failure)):
+        if phase == "iteration":
+            next(response)
+        else:
+            response.close()
+    response.close()
+
+    spans = {span.name: span for span in test_spans.pop()}
+    assert all(span.finished for span in spans.values())
+    assert spans["wsgi.response"].error == int(is_error)
+    if is_error:
+        assert spans["wsgi.response"].get_tag(ERROR_TYPE) == "builtins.RuntimeError"
+        assert spans["wsgi.response"].get_tag(ERROR_MSG) == "stream failed"
+    # Streaming failures belong to the response span only.
+    assert spans["wsgi.request"].error == 0
 
 
 @pytest.mark.parametrize(

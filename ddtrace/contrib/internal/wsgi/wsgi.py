@@ -71,7 +71,7 @@ class _DDWSGIMiddlewareBase:
 
     def __init__(
         self,
-        application: Iterable[Any],
+        application: Callable[..., Iterable[Any]],
         tracer: Optional[Tracer],
         int_config: Config,
         app_is_iterator: bool = False,
@@ -189,6 +189,11 @@ class _DDWSGIMiddlewareBase:
             result = core.dispatch_with_results(  # ast-grep-ignore: core-dispatch-with-results
                 "wsgi.request.complete", (ctx, closing_iterable, self.app_is_iterator)
             ).traced_iterable
+            setup_exception = ctx.get_item("wsgi.response_setup_exception")
+            if setup_exception is not None:
+                # The listener reported this failure on both spans; the server must see it.
+                ctx.discard_local_item("wsgi.response_setup_exception")
+                raise setup_exception
 
             if stop_iteration_exception:
                 if result.value:
@@ -378,7 +383,7 @@ class DDWSGIMiddleware(_DDWSGIMiddlewareBase):
 
     def __init__(
         self,
-        application: Iterable[Any],
+        application: Callable[..., Iterable[Any]],
         tracer: Optional[Tracer] = None,
         span_modifier: Callable[[Span, dict[str, str]], None] = default_wsgi_span_modifier,
         app_is_iterator: bool = False,

@@ -3,6 +3,7 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 import functools
 import sys
+from types import GeneratorType
 from types import TracebackType
 from typing import Any
 from typing import Callable
@@ -111,7 +112,16 @@ class _TracedIterableSpan(Protocol):
 
 
 class _TracedIterable:
-    __slots__ = ("__wrapped__", "_wrapped_iterator", "_self_span", "_self_parent_span", "_self_span_finished")
+    __slots__ = (
+        "__wrapped__",
+        "_wrapped_iterator",
+        "_self_span",
+        "_self_parent_span",
+        "_self_span_finished",
+        "_self_closed",
+        "_self_close",
+        "_self_iterator_close",
+    )
 
     def __init__(
         self,
@@ -120,11 +130,24 @@ class _TracedIterable:
         parent_span: _TracedIterableSpan,
         wrapped_is_iterator: bool = False,
     ) -> None:
-        self._wrapped_iterator: Iterator[Any] = iter(wrapped)
-        self.__wrapped__ = wrapped if wrapped_is_iterator else self._wrapped_iterator
-        self._self_span = span
-        self._self_parent_span = parent_span
-        self._self_span_finished = False
+        # PERF: set slots directly; __setattr__ forwards other names to the wrapped object.
+        _set = object.__setattr__
+        iterator: Iterator[Any] = iter(wrapped)
+        _set(self, "_wrapped_iterator", iterator)
+        _set(self, "__wrapped__", wrapped if wrapped_is_iterator else iterator)
+        _set(self, "_self_span", span)
+        _set(self, "_self_parent_span", parent_span)
+        _set(self, "_self_span_finished", False)
+        _set(self, "_self_closed", False)
+        # PEP 3333 requires calling close() on the iterable the application returned,
+        # which differs from the iterator when its __iter__ returns a new object.
+        # A generator iterator is also closed so it exits promptly; closing it twice is a
+        # no-op. Other iterators are closed only when the iterable has no close(), since the
+        # iterable's close() may already close them.
+        close = getattr(wrapped, "close", None)
+        _set(self, "_self_close", close)
+        close_iterator = iterator is not wrapped and (close is None or isinstance(iterator, GeneratorType))
+        _set(self, "_self_iterator_close", getattr(iterator, "close", None) if close_iterator else None)
 
     def __iter__(self) -> "_TracedIterable":
         return self
@@ -139,17 +162,36 @@ class _TracedIterable:
             self._self_span.set_exc_info(*sys.exc_info())
             self._finish_spans()
             raise
+        except BaseException:
+            # Shutdown signals such as GreenletExit, SystemExit and KeyboardInterrupt
+            # end the response without marking it as an error.
+            self._finish_spans()
+            raise
 
     def close(self) -> None:
-        if (close := getattr(self.__wrapped__, "close", None)) is not None:
-            close()
-        self._finish_spans()
+        if self._self_closed:
+            return
+        object.__setattr__(self, "_self_closed", True)
+        try:
+            try:
+                if self._self_iterator_close is not None:
+                    self._self_iterator_close()
+            finally:
+                if self._self_close is not None:
+                    self._self_close()
+        except Exception:
+            # As in __next__, only exceptions mark the response as an error.
+            if not self._self_span_finished:
+                self._self_span.set_exc_info(*sys.exc_info())
+            raise
+        finally:
+            self._finish_spans()
 
     def _finish_spans(self) -> None:
         if not self._self_span_finished:
             self._self_span.finish()
             self._self_parent_span.finish()
-            self._self_span_finished = True
+            object.__setattr__(self, "_self_span_finished", True)
 
     @property  # type: ignore[misc]
     def __class__(self) -> type[Any]:
@@ -523,9 +565,25 @@ def _on_request_complete(
         if hasattr(middleware, "_response_call_modifier")
         else middleware._response_span_modifier
     )
-    modifier(resp_span, closing_iterable)
-
-    return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
+    try:
+        modifier(resp_span, closing_iterable)
+        return _TracedIterable(closing_iterable, resp_span, req_span, wrapped_is_iterator=app_is_iterator)
+    except BaseException:
+        # No iterable will finish the spans, so a failure while building it is reported on both.
+        exc_info = sys.exc_info()
+        resp_span.set_exc_info(*exc_info)
+        resp_span.finish()
+        req_span.set_exc_info(*exc_info)
+        req_span.finish()
+        # The server never receives an iterable to close, so close the application's response here.
+        if (close := getattr(closing_iterable, "close", None)) is not None:
+            try:
+                close()
+            except Exception:
+                log.debug("Failed to close WSGI response after setup failure", exc_info=True)
+        # The middleware re-raises only this failure; other listener errors stay contained.
+        ctx.set_item("wsgi.response_setup_exception", exc_info[1])
+        raise
 
 
 def _on_response_prepared(resp_span, response):
