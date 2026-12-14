@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -691,17 +692,45 @@ TEST(GCPauseCoreTest, ForkWhileAnotherThreadHoldsTheBufferLock)
     EXPECT_EQ(state_of(*tracker).event_count, 1U);
 }
 
+namespace {
+
+// Valgrind runs one thread at a time and does not schedule them fairly, so a thread that
+// busy-waits can keep another from running for minutes.
+#if defined(DD_VALGRIND)
+constexpr int race_collections = 20'000;
+#else
+constexpr int race_collections = 200'000;
+#endif
+
+// Lets the other thread of a race test run. A sleep, unlike a yield, blocks the thread, so
+// Valgrind schedules the other one.
+void
+let_other_thread_run()
+{
+#if defined(DD_VALGRIND)
+    std::this_thread::sleep_for(std::chrono::microseconds(100));
+#else
+    std::this_thread::yield();
+#endif
+}
+
+} // namespace
+
 // One thread runs collections while another drains and reads the state: ThreadSanitizer
 // checks the locking, and every stop is reported exactly once.
 TEST(GCPauseCoreTest, CallbackAndDrainRace)
 {
-    constexpr int collections = 200'000;
+    constexpr int collections = race_collections;
+    // The collector waits at each checkpoint for a drain to finish, so drains overlap the
+    // collections however the threads are scheduled.
+    constexpr int checkpoints = 8;
+    constexpr int collections_per_checkpoint = collections / checkpoints;
     auto tracker = installed_tracker(0);
     std::atomic<bool> draining{ false };
     std::atomic<bool> done{ false };
+    std::atomic<int> drains_during_collections{ 0 };
 
     std::uint64_t reported = 0;
-    int drains_during_collections = 0;
     auto take = [&reported](const Tracker::Drain& drained) {
         const auto& window = drained.window();
         reported += window.event_count + drained.skipped();
@@ -717,6 +746,12 @@ TEST(GCPauseCoreTest, CallbackAndDrainRace)
         FakeClock clock;
         FakeContext context;
         for (int i = 0; i < collections; ++i) {
+            if (i > 0 && i % collections_per_checkpoint == 0) {
+                const int seen = drains_during_collections.load();
+                while (drains_during_collections.load() == seen) {
+                    let_other_thread_run();
+                }
+            }
             const long generation = i % static_cast<long>(generation_count);
             tracker->on_start(generation, clock);
             clock.now_ns += (i % 7 == 0) ? long_pause_ns : 3;
@@ -730,9 +765,12 @@ TEST(GCPauseCoreTest, CallbackAndDrainRace)
         Tracker::Drain drain(*tracker);
         if (drain.acquired()) {
             take(drain);
-            ++drains_during_collections;
+            drains_during_collections.fetch_add(1);
         }
         (void)tracker->read_state();
+#if defined(DD_VALGRIND)
+        let_other_thread_run();
+#endif
     }
     collector.join();
 
@@ -740,5 +778,5 @@ TEST(GCPauseCoreTest, CallbackAndDrainRace)
     ASSERT_TRUE(last.acquired());
     take(last);
     EXPECT_EQ(reported, static_cast<std::uint64_t>(collections));
-    EXPECT_GT(drains_during_collections, 1);
+    EXPECT_GE(drains_during_collections.load(), checkpoints - 1);
 }

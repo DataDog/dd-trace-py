@@ -155,6 +155,9 @@ add_executable(test_gc_pause_core test_gc_pause_core.cpp)
 target_include_directories(test_gc_pause_core PRIVATE ../..)
 target_link_libraries(test_gc_pause_core PRIVATE gtest_main Threads::Threads)
 add_ddup_config(test_gc_pause_core)
+if(DO_VALGRIND)
+    target_compile_definitions(test_gc_pause_core PRIVATE DD_VALGRIND)
+endif()
 gtest_discover_tests(
     test_gc_pause_core DISCOVERY_MODE PRE_TEST
     PROPERTIES
