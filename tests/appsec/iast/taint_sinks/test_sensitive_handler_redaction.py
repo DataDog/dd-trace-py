@@ -331,6 +331,70 @@ class TestOverlapRedaction:
         res_conflict = handler.to_redacted_json("other", [], [{"start": 0, "end": 5, "source": incoming}], [public])
         assert res_conflict["redacted_value_parts"] == [{"redacted": True}]
 
+    @pytest.mark.parametrize(
+        "canonical_value,incoming_value,evidence,expected_parts,expected_redacted,expected_pattern",
+        [
+            (None, "hello", "hello", [{"value": "hello", "source": 0}], [], None),
+            (
+                None,
+                "Bearer tok123",
+                "Bearer tok123",
+                [{"redacted": True, "source": 0, "pattern": "*" * 13}],
+                [0],
+                None,
+            ),
+            ("hello", None, "hello", [{"value": "hello", "source": 0}], [], None),
+            (
+                "Bearer tok123",
+                None,
+                "Bearer tok123",
+                [{"redacted": True, "source": 0, "pattern": "abcdefghijklm"}],
+                [0],
+                "abcdefghijklm",
+            ),
+        ],
+        ids=[
+            "canonical-cleared-ordinary-incoming",
+            "canonical-cleared-sensitive-incoming",
+            "incoming-cleared-ordinary-canonical",
+            "incoming-cleared-sensitive-canonical",
+        ],
+    )
+    def test_cleared_value_lookup_fallback(
+        self,
+        canonical_value,
+        incoming_value,
+        evidence,
+        expected_parts,
+        expected_redacted,
+        expected_pattern,
+    ):
+        handler = SensitiveHandler()
+        canonical = _make_source(name="q", value=canonical_value)
+        incoming = _make_source(name="q", value=incoming_value)
+
+        result = handler.to_redacted_json(
+            evidence, [], [{"start": 0, "end": len(evidence), "source": incoming}], [canonical]
+        )
+
+        assert result["redacted_value_parts"] == expected_parts
+        assert result["redacted_sources"] == expected_redacted
+        assert canonical.redacted is (True if expected_redacted else None)
+        assert canonical.pattern == expected_pattern
+
+    def test_sensitive_source_substring_slices_pattern_to_chunk(self):
+        handler = SensitiveHandler()
+        src = _make_source(name="password", value="xxsecret123")
+
+        result = handler.to_redacted_json("SELECT secret", [], [{"start": 7, "end": 13, "source": src}], [src])
+
+        assert result["redacted_value_parts"] == [
+            {"value": "SELECT "},
+            {"redacted": True, "source": 0, "pattern": "cdefgh"},
+        ]
+        assert result["redacted_sources"] == [0]
+        assert src.pattern == "abcdefghijk"
+
     def test_same_name_different_value_redacts_matching_source(self):
         handler = SensitiveHandler()
         s0 = _make_source(name="id", value="x")

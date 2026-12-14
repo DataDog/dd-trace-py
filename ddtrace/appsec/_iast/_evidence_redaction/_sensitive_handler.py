@@ -1,5 +1,7 @@
 import re
 import string
+from typing import NamedTuple
+from typing import Optional
 
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings._config import config
@@ -27,6 +29,27 @@ log = get_logger(__name__)
 REDACTED_SOURCE_BUFFER = string.ascii_letters + string.digits
 LEN_SOURCE_BUFFER = len(REDACTED_SOURCE_BUFFER)
 VALUE_MAX_LENGHT = 45
+
+# Priority order for overlapping tainted ranges (lower wins).
+_PRIO_SENSITIVE = 0
+_PRIO_UNRESOLVED = 1
+_PRIO_ORDINARY = 2
+
+
+class _TaintedSpan(NamedTuple):
+    start: int
+    end: int
+    priority: int
+    order: int
+    source_index: int
+
+
+class _SweepRun(NamedTuple):
+    start: int
+    end: int
+    kind: str
+    source_index: Optional[int]
+    owner_order: Optional[int]
 
 
 def get_redacted_source(length):
@@ -216,14 +239,13 @@ class SensitiveHandler:
 
         # Index canonical sources once (O(1) lookup, preferring exact (origin, name, value) match).
         by_exact = {}
-        by_hash = {}
+        by_origin_name = {}
         for idx, src in enumerate(sources):
             by_exact.setdefault((src.origin, src.name, src.value), idx)
-            by_hash.setdefault(hash(src), idx)
+            by_origin_name.setdefault((src.origin, src.name), idx)
 
         # Resolve and classify every tainted range's source (including zero-length/clipped ranges),
         # caching is_sensible_source per canonical index.
-        # Priority: 0 = sensitive source, 1 = unresolved (fail closed), 2 = ordinary source.
         sensible_by_idx = {}
         redacted = set()
         tainted = []
@@ -231,7 +253,7 @@ class SensitiveHandler:
             src = r["source"]
             src_idx = by_exact.get((src.origin, src.name, src.value), -1)
             if src_idx == -1:
-                candidate = by_hash.get(hash(src), -1)
+                candidate = by_origin_name.get((src.origin, src.name), -1)
                 if candidate != -1 and (src.value is None or sources[candidate].value is None):
                     src_idx = candidate
 
@@ -244,72 +266,87 @@ class SensitiveHandler:
                     is_sens = True
                 if is_sens:
                     self._redact_source(sources[src_idx], src_idx, redacted)
-                prio = 0 if is_sens else 2
+                prio = _PRIO_SENSITIVE if is_sens else _PRIO_ORDINARY
             else:
-                src_idx, prio = -1, 1
+                src_idx, prio = -1, _PRIO_UNRESOLVED
 
             a, b = max(0, r["start"]), min(n, r["end"])
             if a < b:
-                tainted.append((a, b, prio, order, src_idx))
-        tainted.sort(key=lambda t: (t[0], t[2], t[1], t[3]))
+                tainted.append(_TaintedSpan(a, b, prio, order, src_idx))
+        tainted.sort()
 
         # Collect every boundary where a range starts or ends; between consecutive cuts the active set is fixed.
         cuts = sorted(
-            {0, n} | empty_at | {p for a, b in sens for p in (a, b)} | {p for a, b, *_ in tainted for p in (a, b)}
+            {0, n}
+            | empty_at
+            | {p for a, b in sens for p in (a, b)}
+            | {p for span in tainted for p in (span.start, span.end)}
         )
 
-        # One left-to-right pass producing coalesced runs: (start, end, kind, src_idx, owner_order).
+        # One left-to-right pass producing coalesced runs.
         runs = []
         active = []
         ti = si = 0
         for a, b in zip(cuts, cuts[1:]):
             while si < len(sens) and sens[si][1] <= a:
                 si += 1
-            while ti < len(tainted) and tainted[ti][0] == a:
+            while ti < len(tainted) and tainted[ti].start == a:
                 active.append(tainted[ti])
                 ti += 1
-            active = [t for t in active if t[1] > a]
+            active = [span for span in active if span.end > a]
 
             in_sens = si < len(sens) and sens[si][0] <= a
-            winner = min(active, key=lambda t: (t[2], t[0], t[3])) if active else None
+            winner = min(active, key=lambda span: (span.priority, span.start, span.order)) if active else None
 
-            if a in empty_at and (winner is None or winner[2] == 2):
-                runs.append((a, a, "marker", None, None))
+            if a in empty_at and (winner is None or winner.priority == _PRIO_ORDINARY):
+                runs.append(_SweepRun(a, a, "marker", None, None))
 
             if winner is None:
-                kind, src_idx, owner = ("untainted_redacted" if in_sens else "untainted_plain"), None, None
+                kind = "untainted_redacted" if in_sens else "untainted_plain"
+                src_idx, owner = None, None
             else:
                 # Mark every covering source whenever the slice is masked (analyzer hit or sensitive/unresolved winner).
-                if in_sens or winner[2] < 2:
-                    for t in active:
-                        if t[4] != -1:
-                            self._redact_source(sources[t[4]], t[4], redacted)
-                src_idx, owner = winner[4], winner[3]
+                if in_sens or winner.priority != _PRIO_ORDINARY:
+                    for span in active:
+                        if span.source_index != -1:
+                            self._redact_source(sources[span.source_index], span.source_index, redacted)
+                src_idx, owner = winner.source_index, winner.order
                 if src_idx == -1:
                     kind, owner = "unresolved", None
-                elif in_sens or winner[2] == 0:
+                elif in_sens or winner.priority == _PRIO_SENSITIVE:
                     kind = "tainted_redacted"
                 else:
                     kind = "tainted_plain"
 
-            if runs and runs[-1][1] == a and runs[-1][2:] == (kind, src_idx, owner):
-                runs[-1] = (runs[-1][0], b, kind, src_idx, owner)
+            last = runs[-1] if runs else None
+            if (
+                last is not None
+                and last.end == a
+                and last.kind == kind
+                and last.source_index == src_idx
+                and last.owner_order == owner
+            ):
+                runs[-1] = _SweepRun(last.start, b, kind, src_idx, owner)
             else:
-                runs.append((a, b, kind, src_idx, owner))
+                runs.append(_SweepRun(a, b, kind, src_idx, owner))
 
         value_parts = []
-        for a, b, kind, src_idx, _ in runs:
-            if kind in ("marker", "untainted_redacted", "unresolved"):
+        for run in runs:
+            if run.kind in ("marker", "untainted_redacted", "unresolved"):
                 value_parts.append({"redacted": True})
-            elif kind == "untainted_plain":
-                self.write_value_part(value_parts, evidence_value[a:b])
-            elif kind == "tainted_redacted":
-                chunk = evidence_value[a:b]
+            elif run.kind == "untainted_plain":
+                self.write_value_part(value_parts, evidence_value[run.start : run.end])
+            elif run.kind == "tainted_redacted":
+                chunk = evidence_value[run.start : run.end]
                 value_parts.append(
-                    {"redacted": True, "source": src_idx, "pattern": self._pattern_for(chunk, sources[src_idx])}
+                    {
+                        "redacted": True,
+                        "source": run.source_index,
+                        "pattern": self._pattern_for(chunk, sources[run.source_index]),
+                    }
                 )
             else:
-                self.write_value_part(value_parts, evidence_value[a:b], src_idx)
+                self.write_value_part(value_parts, evidence_value[run.start : run.end], run.source_index)
 
         return {"redacted_value_parts": value_parts, "redacted_sources": sorted(redacted)}
 

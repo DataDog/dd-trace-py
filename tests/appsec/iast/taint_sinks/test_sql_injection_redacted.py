@@ -24,6 +24,21 @@ from tests.appsec.iast.taint_sinks._taint_sinks_utils import get_parametrize
 from tests.utils import override_global_config
 
 
+# Pre-existing sql_sensitive_analyzer dialect/escaping gaps (unrelated to SensitiveHandler):
+# - '' and MySQL \" escaped quotes, Oracle q'...' and Postgres dollar-quoted literals
+# - Default MySQL dialect treating double-quoted SQL identifiers ("super user id") as string literals
+_SQL_ANALYZER_EVIDENCE_SKIP_DESCRIPTIONS = frozenset(
+    {
+        "Query with escaped string literal",
+        "$1 query with escaped string literal",
+        "$1 query with arbitrary escaped string literal",
+        "$1 query with matched escaped string literal (< and >)",
+        "$1 query with escaped string literal $2",
+        "Query with multiple ranges and literals",
+    }
+)
+
+
 @pytest.mark.parametrize(
     "evidence_input,sources_expected,vulnerabilities_expected,element",
     list(get_parametrize(VULN_SQL_INJECTION)),
@@ -56,6 +71,8 @@ def test_sqli_redaction_suite(
         source["origin"] = origin_to_str(source["origin"])
 
         assert vulnerability["type"] == VULN_SQL_INJECTION
+        if element["description"] not in _SQL_ANALYZER_EVIDENCE_SKIP_DESCRIPTIONS:
+            assert vulnerability["evidence"] == vulnerabilities_expected["evidence"]
         assert source == sources_expected
 
 
