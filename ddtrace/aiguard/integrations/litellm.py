@@ -786,7 +786,8 @@ def _wrap_local_tools(package: str) -> None:
         server = importlib.import_module(f"{package}.server")
         dispatch = getattr(getattr(server, "execute_mcp_tool", None), "__code__", None)
         if dispatch is not None and "pre_call_tool_check" in dispatch.co_names:
-            # Later litellm versions run pre_call_tool_check for these tools too.
+            # Later litellm versions run pre_call_tool_check for these tools too. On some (such as 1.90), only the
+            # legacy local fallback skips it: litellm deprecated that fallback, so it is not evaluated here.
             return
         function = getattr(server, "_handle_local_mcp_tool", None)
         if function is not None and not is_wrapped_with(function, _check_local_tool_call):
