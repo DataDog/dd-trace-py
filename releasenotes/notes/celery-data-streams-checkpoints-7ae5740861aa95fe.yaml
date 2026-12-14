@@ -1,10 +1,10 @@
 ---
 features:
   - |
-    celery: Adds Data Streams Monitoring support for Celery tasks on RabbitMQ and Redis brokers.
-    Data Streams Monitoring is disabled by default. With ``DD_DATA_STREAMS_ENABLED=true``, publishing
-    a task and running it on a worker now show as a pathway between the caller and the worker,
-    without patching kombu.
+    celery: Adds Data Streams Monitoring support for Celery tasks on RabbitMQ and Redis brokers, so
+    publishing a task and running it on a worker show as a pathway between the caller and the
+    worker, without patching kombu. Data Streams Monitoring is disabled by default; enable it with
+    ``DD_DATA_STREAMS_ENABLED=true``.
 upgrade:
   - |
     kombu: When both the Celery and kombu integrations are enabled, the produce checkpoint for a

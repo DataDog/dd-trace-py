@@ -17,7 +17,10 @@ from ddtrace.internal.datastreams.utils import _calculate_byte_size
 
 _patched_apps: weakref.WeakSet[Any] = weakref.WeakSet()
 _patched_apps_lock = forksafe.Lock()
-_last_publish: ContextVar[Optional[tuple[dict[str, Any], int]]] = ContextVar("dsm_celery_last_publish", default=None)
+_MAX_IN_FLIGHT_PUBLISHES = 16
+_in_flight_publishes: ContextVar[tuple[tuple[dict[str, Any], int], ...]] = ContextVar(
+    "dsm_celery_in_flight_publishes", default=()
+)
 
 _BROKER_TYPES = {
     "amqp": "rabbitmq",
@@ -116,10 +119,23 @@ def instrumented() -> bool:
 
 
 def checkpointed_publish_hash(headers: Any) -> Optional[int]:
-    last = _last_publish.get()
-    if last is not None and last[0] is headers:
-        return last[1]
+    for published_headers, pathway_hash in reversed(_in_flight_publishes.get()):
+        if published_headers is headers:
+            return pathway_hash
     return None
+
+
+def dsm_celery_task_published(signal_kwargs: dict[str, Any]) -> None:
+    headers = signal_kwargs.get("headers")
+    in_flight = _in_flight_publishes.get()
+    for index in range(len(in_flight) - 1, -1, -1):
+        if in_flight[index][0] is headers:
+            _in_flight_publishes.set(in_flight[:index] + in_flight[index + 1 :])
+            return
+
+
+def dsm_celery_app_patched(app: Any) -> None:
+    _remember_app(app)
 
 
 def dsm_celery_task_publish(app: Any, signal_kwargs: dict[str, Any], span: Optional[Any]) -> None:
@@ -144,7 +160,7 @@ def dsm_celery_task_publish(app: Any, signal_kwargs: dict[str, Any], span: Optio
     payload_size = _body_size(signal_kwargs.get("body")) + _calculate_byte_size(headers)
     ctx = p.set_checkpoint(tags, payload_size=payload_size, span=span)
     DsmPathwayCodec.encode(ctx, headers)
-    _last_publish.set((headers, ctx.hash))
+    _in_flight_publishes.set((_in_flight_publishes.get() + ((headers, ctx.hash),))[-_MAX_IN_FLIGHT_PUBLISHES:])
 
 
 def dsm_celery_task_prerun(task: Any, span: Optional[Any]) -> None:
@@ -172,5 +188,7 @@ def dsm_celery_task_prerun(task: Any, span: Optional[Any]) -> None:
 
 
 register_celery_state(instrumented, checkpointed_publish_hash)
+core.on("celery.app.patched", dsm_celery_app_patched)
 core.on("celery.task.publish.pre", dsm_celery_task_publish)
+core.on("celery.task.publish.post", dsm_celery_task_published)
 core.on("celery.task.prerun", dsm_celery_task_prerun)

@@ -353,6 +353,67 @@ def test_kombu_skips_only_the_publish_celery_checkpointed():
 
 
 @pytest.mark.subprocess(env=DSM_ENV, err=None)
+def test_kombu_dedup_is_scoped_to_each_in_flight_celery_publish():
+    from celery import Celery
+
+    from ddtrace.contrib.internal.celery.patch import patch
+    from ddtrace.internal.datastreams.celery import dsm_celery_task_publish
+    from ddtrace.internal.datastreams.celery import dsm_celery_task_published
+    from ddtrace.internal.datastreams.kombu import handle_kombu_produce
+    from tests.contrib.celery.dsm_helpers import checkpoints
+    from tests.contrib.celery.dsm_helpers import stub_agent_upload
+
+    stub_agent_upload()
+    patch()
+    app = Celery("dsm_nested", broker="redis://localhost:6379/0")
+
+    def celery_publish(headers, routing_key):
+        dsm_celery_task_publish(app, {"headers": headers, "routing_key": routing_key, "body": ((), {}, {})}, None)
+
+    def kombu_publish(headers, routing_key):
+        handle_kombu_produce(
+            [b"{}", 0, "application/json", "utf-8", headers, {}, routing_key, False, False, ""], {}, None
+        )
+
+    outer = {"id": "outer"}
+    inner = {"id": "inner"}
+    celery_publish(outer, "outer")
+    celery_publish(inner, "inner")
+    kombu_publish(inner, "inner")
+    dsm_celery_task_published({"headers": inner})
+    kombu_publish(outer, "outer")
+    dsm_celery_task_published({"headers": outer})
+    assert sorted(c[0] for c in checkpoints("out")) == [
+        "direction:out,topic:inner,type:redis",
+        "direction:out,topic:outer,type:redis",
+    ]
+
+    kombu_publish(outer, "outer")
+    assert "direction:out,topic:outer,type:rabbitmq" in [c[0] for c in checkpoints("out")]
+
+
+@pytest.mark.subprocess(env=DSM_ENV, err=None)
+def test_celery_imported_before_kombu_loads_both_dsm_hook_modules():
+    import sys
+
+    from ddtrace.internal.datastreams import data_streams_processor
+
+    assert data_streams_processor() is not None
+    assert "kombu" not in sys.modules
+
+    import celery  # noqa: F401
+
+    assert "ddtrace.internal.datastreams.celery" in sys.modules
+    assert "ddtrace.internal.datastreams.kombu" in sys.modules
+
+    from ddtrace.internal.datastreams import celery as celery_dsm
+    from ddtrace.internal.datastreams import kombu as kombu_dsm
+
+    assert kombu_dsm._celery_publish_hash is celery_dsm.checkpointed_publish_hash
+    assert kombu_dsm._celery_apps_instrumented is celery_dsm.instrumented
+
+
+@pytest.mark.subprocess(env=DSM_ENV, err=None)
 def test_unpatched_app_publish_sets_no_checkpoint():
     from celery import Celery
 
@@ -381,14 +442,11 @@ def test_kombu_checkpoints_celery_internal_exchanges_again_after_unpatch_app():
     from ddtrace.contrib.celery import patch_app
     from ddtrace.contrib.celery import unpatch_app
     from ddtrace.internal.datastreams import data_streams_processor
-    from ddtrace.internal.datastreams.celery import dsm_celery_task_publish
     from ddtrace.internal.datastreams.kombu import handle_kombu_produce
     from tests.contrib.celery.dsm_helpers import stub_agent_upload
 
     stub_agent_upload()
     app = patch_app(Celery("dsm_unpatch", broker="redis://localhost:6379/0"))
-    dsm_celery_task_publish(app, {"headers": {"id": "1"}, "routing_key": "tasks", "body": ((), {}, {})}, None)
-    data_streams_processor()._buckets.clear()
 
     def publish_event():
         handle_kombu_produce([b"{}", 0, "application/json", "utf-8", {}, {}, "", False, False, "celeryev"], {}, None)
