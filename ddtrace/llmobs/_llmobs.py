@@ -2788,7 +2788,7 @@ class LLMObs(Service):
     def _on_bidirectional_stream(self, event: Any) -> None:
         on_bidirectional_stream(event, self._llmobs_context_provider, self._current_trace_context)
 
-    def _current_trace_context(self) -> Optional[Context]:
+    def _current_trace_context(self, resolve_sampling: bool = True) -> Optional[Context]:
         """Returns the context for the current LLMObs trace."""
         active = self._llmobs_context_provider.active()
         if isinstance(active, Context):
@@ -2809,9 +2809,12 @@ class LLMObs(Service):
             ml_app = get_llmobs_ml_app(active)
             if ml_app:
                 context._meta[PROPAGATED_ML_APP_KEY] = ml_app
-            # About to hand this trace to another execution context, so the decision has to exist
-            # now. Resolving freezes it; if it was already resolved this just reads it back.
-            sr, sd = self._resolve_sampling(active)
+            if resolve_sampling:
+                # An execution-context handoff needs a final decision now.
+                sr, sd = self._resolve_sampling(active)
+            else:
+                # A snapshot taken during span emission can read the final decision after finish.
+                sr, sd = get_llmobs_sample_rate(active), get_llmobs_sampling_decision(active)
             if sr is not None:
                 context._meta[PROPAGATED_SAMPLE_RATE] = sr
             if sd is not None:

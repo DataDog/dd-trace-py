@@ -49,6 +49,15 @@ attaching audio. Record model contentEnd reasons as finish_reason, keeping
 INTERRUPTED ahead of late END_TURN and terminal reasons ahead of partial blocks.
 User transcript endings do not describe model completion.
 
+Correlate inbound toolUse IDs with toolResult events observed after a successful
+SDK send. The outbound contentStart supplies the ID, and inbound contentEnd
+closes the request block. A result completes observed request-to-result latency
+regardless of the payload's application meaning. Keep correlation bounded and
+owned by the requesting local turn. Snapshot its root context and session for
+pending calls when the root exports so late children need no audio buffers.
+Preserve pending calls across barge-in and input half-close. Mark unresolved
+calls incomplete at terminal shutdown.
+
 Nova 2 Sonic usageEvent audio counts come from details.total.input.speechTokens
 and details.total.output.speechTokens. Difference these cumulative counters using
 the same turn attribution as totalInputTokens/totalOutputTokens. Emit

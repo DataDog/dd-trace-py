@@ -32,6 +32,7 @@ from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_NAME_KEY
 from ddtrace.llmobs._constants import PROPAGATED_PARENT_ID_KEY
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLE_RATE
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLING_DECISION
+from ddtrace.llmobs._integrations import aws_sdk_bedrock_runtime as sonic_integration
 from ddtrace.llmobs._integrations import aws_sdk_bedrock_runtime_utils as sonic_module
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime import AwsSdkBedrockRuntimeIntegration
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime_utils import SonicState
@@ -76,6 +77,223 @@ async def mock_stream(monkeypatch, events):
     stream = DuplexEventStream(input_stream=publisher, output_future=future)
     monkeypatch.setattr(aws_sdk_bedrock_runtime.client.RequestPipeline, "duplex_stream", AsyncMock(return_value=stream))
     return stream
+
+
+def tool_request(tool_id, content_id=None, **fields):
+    content_id = content_id or tool_id
+    return [
+        event("contentStart", dict(fields, contentId=content_id, role="TOOL", type="TOOL", completionId="shared")),
+        event("toolUse", dict(fields, contentId=content_id, toolUseId=tool_id, toolName="lookup", content="{}")),
+        event("contentEnd", dict(fields, contentId=content_id, stopReason="TOOL_USE")),
+    ]
+
+
+def tool_result(tool_id, **fields):
+    return [
+        event(
+            "contentStart",
+            dict(fields, contentName=tool_id, type="TOOL", toolResultInputConfiguration={"toolUseId": tool_id}),
+        ),
+        event("toolResult", dict(fields, contentName=tool_id, content='{"error":"application result"}')),
+    ]
+
+
+def serialized_tools(llmobs):
+    payloads = json.loads(json.dumps([call.args[0] for call in llmobs.enqueue.call_args_list]))
+    tools = [span for span in payloads if span["meta"]["span"]["kind"] == "tool"]
+    by_id = {span["meta"]["metadata"]["tool_use_id"]: span for span in tools}
+    assert len(by_id) == len(tools)
+    return by_id
+
+
+def assert_tool(span, root, start, duration, status):
+    assert span["name"] == "lookup"
+    assert span["parent_id"] == root["span_id"]
+    assert span["trace_id"] == root["trace_id"]
+    assert span["session_id"] == root["session_id"]
+    assert span["start_ns"] == start
+    assert span["duration"] == duration
+    assert span["meta"]["metadata"]["tool_status"] == status
+    assert "input" not in span["meta"]
+    assert "output" not in span["meta"]
+
+
+@pytest.mark.asyncio
+async def test_patched_sdk_correlates_tool_results(monkeypatch, llmobs):
+    now = 1_000_000_000
+    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    events = (
+        tool_request("first", promptName="prompt", sessionId="tool-session")
+        + tool_request("second", promptName="prompt")
+        + tool_request("first", "duplicate", promptName="prompt")
+        + tool_request([], "malformed", promptName="prompt")
+        + tool_request("", "empty", promptName="prompt")
+        + tool_request("wrong-prompt", promptName="different")
+    )
+    await mock_stream(monkeypatch, events)
+    async with AsyncBedrockRuntimeClient() as client:
+        stream = await client.invoke_model_with_bidirectional_stream(
+            InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
+        )
+        await stream.input_stream.send(event("promptStart", {"promptName": "prompt"}))
+        _, output = await stream.await_output()
+        for index, expected in enumerate(events):
+            now = 1_000_000_000 + index * 2_000_001
+            assert await output.receive() == expected
+        second_mapping, second_result = tool_result("second", promptName="prompt")
+        first_mapping, first_result = tool_result("first", promptName="prompt")
+        await stream.input_stream.send(first_result)  # No contentStart mapping yet.
+        for item in tool_result("unknown", promptName="prompt"):
+            await stream.input_stream.send(item)
+        await stream.input_stream.send(
+            event(
+                "contentStart", {"contentName": "second", "toolResultInputConfiguration": None, "promptName": "prompt"}
+            )
+        )
+        await stream.input_stream.send(second_result)
+        await stream.input_stream.send(second_mapping)
+        await stream.input_stream.send(tool_result("second", promptName="different")[1])
+        now = 2_000_000_001
+        await stream.input_stream.send(second_result)
+        now = 3_000_000_003
+        await stream.input_stream.send(first_mapping)
+        await stream.input_stream.send(first_result)
+        await stream.input_stream.send(first_result)
+        assert not llmobs.enqueue.called
+        await stream.input_stream.close()
+        assert not llmobs.enqueue.called
+        assert await output.receive() is None
+        await stream.close()
+
+    payloads = [call.args[0] for call in llmobs.enqueue.call_args_list]
+    root = next(span for span in payloads if span["name"] == "nova sonic audio turn")
+    tools = serialized_tools(llmobs)
+    assert set(tools) == {"first", "second"}
+    assert_tool(tools["first"], root, 1_002_000_001, 1_998_000_002, "result_sent")
+    assert_tool(tools["second"], root, 1_008_000_004, 991_999_997, "result_sent")
+    assert {span["name"] for span in payloads} == {"nova sonic audio turn", "nova sonic response", "lookup"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, RuntimeError("send failed"), asyncio.CancelledError()])
+async def test_patched_sdk_finalizes_incomplete_tool_once(monkeypatch, llmobs, failure):
+    now = 1_000_000_000
+    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    events = tool_request("call", sessionId="unresolved-session")
+    underlying = await mock_stream(monkeypatch, events)
+    async with AsyncBedrockRuntimeClient() as client:
+        stream = await client.invoke_model_with_bidirectional_stream(
+            InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
+        )
+        _, output = await stream.await_output()
+        for expected in events:
+            assert await output.receive() == expected
+        mapping, result = tool_result("call")
+        await stream.input_stream.send(mapping)
+        await stream.input_stream.close()
+        assert not llmobs.enqueue.called
+        now = 3_000_000_000
+        if failure is None:
+            await output.close()
+        else:
+            underlying.input_stream.send.side_effect = failure
+            with pytest.raises(type(failure)) as caught:
+                await stream.input_stream.send(result)
+            assert caught.value is failure
+        await stream.close()
+    payloads = [call.args[0] for call in llmobs.enqueue.call_args_list]
+    root = next(span for span in payloads if span["name"] == "nova sonic audio turn")
+    response = next(span for span in payloads if span["name"] == "nova sonic response")
+    assert len(payloads) == 3
+    assert not any("tool_results" in message for message in response["meta"]["input"]["messages"])
+    assert_tool(serialized_tools(llmobs)["call"], root, 1_000_000_000, 2_000_000_000, "incomplete")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_kind", [None, "workflow", "agent"])
+@pytest.mark.parametrize("routed", [False, True])
+@pytest.mark.parametrize(
+    "llmobs",
+    [{"_llmobs_sampling_rules": '[{"tags":{"http.client_ip":"192.0.2.1"},"sample_rate":0.25},{"sample_rate":0.5}]'}],
+    indirect=True,
+)
+async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, tracer, caller_kind, routed):
+    now = 1_000_000_000
+    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    first = tool_request("late", sessionId="requesting-session") + tool_request("unresolved")
+    second = [
+        event("userSpeechStart", {"inputAudioOffsetMs": 100}),
+        event("userSpeechEnd", {"inputAudioOffsetMs": 500}),
+        event("contentStart", {"contentId": "next", "role": "ASSISTANT", "type": "TEXT", "completionId": "shared"}),
+        event("textOutput", {"contentId": "next", "content": "next turn", "sessionId": "later-session"}),
+    ]
+    await mock_stream(monkeypatch, first + second)
+    caller_route = LLMObs.routing_context(dd_api_key="requesting-key") if routed else nullcontext()
+    provider = LLMObs._instance._llmobs_context_provider
+    enrich_on_finish = caller_kind is None and not routed
+    async with AsyncBedrockRuntimeClient() as client:
+        with ExitStack() as stack:
+            stack.enter_context(caller_route)
+            if enrich_on_finish:
+                stack.enter_context(tracer.trace("request")).set_tag("http.client_ip", "192.0.2.1")
+            caller = (
+                stack.enter_context(getattr(LLMObs, caller_kind)(name="caller", agent_service="requesting-app"))
+                if caller_kind
+                else None
+            )
+            stream = await client.invoke_model_with_bidirectional_stream(
+                InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
+            )
+        _, output = await stream.await_output()
+        for expected in first:
+            assert await output.receive() == expected
+        now = 2_000_000_000
+        for expected in second:
+            assert await output.receive() == expected
+        root_call = next(
+            call for call in llmobs.enqueue.call_args_list if call.args[0]["name"] == "nova sonic audio turn"
+        )
+        root = root_call.args[0]
+        assert root["session_id"] == "requesting-session"
+        assert not serialized_tools(llmobs)
+
+        async def send_from_another_workflow():
+            with LLMObs.routing_context(dd_api_key="sender-key"):
+                routing = get_routing_context()
+                with LLMObs.workflow(name="sender", agent_service="sender-app", session_id="sender-session") as sender:
+                    for item in tool_result("late"):
+                        await stream.input_stream.send(item)
+                    assert provider.active() is sender
+                    assert get_routing_context() is routing
+
+        now = 4_000_000_000
+        await asyncio.create_task(send_from_another_workflow())
+        assert set(serialized_tools(llmobs)) == {"late"}
+        now = 5_000_000_000
+        assert await output.receive() is None
+        await stream.close()
+
+    tools = serialized_tools(llmobs)
+    assert set(tools) == {"late", "unresolved"}
+    assert_tool(tools["late"], root, 1_000_000_000, 3_000_000_000, "result_sent")
+    assert_tool(tools["unresolved"], root, 1_000_000_000, 4_000_000_000, "incomplete")
+    assert root["parent_id"] == (str(caller.span_id) if caller is not None else "undefined")
+    roots = [call.args[0] for call in llmobs.enqueue.call_args_list if call.args[0]["name"] == "nova sonic audio turn"]
+    assert len(roots) == 2
+    assert roots[-1]["session_id"] == "later-session"
+    assert (roots[-1]["trace_id"] == root["trace_id"]) == bool(caller_kind)
+    expected_rate = "0.25" if enrich_on_finish else "0.5"
+    for tool in tools.values():
+        assert tool["_dd"]["sample_rate"] == root["_dd"]["sample_rate"] == expected_rate
+        assert tool["_dd"]["sampling_decision"] == root["_dd"]["sampling_decision"]
+        expected_app = "requesting-app" if caller_kind else "sonic-test"
+        assert f"agent_service:{expected_app}" in tool["tags"]
+        if caller_kind == "agent":
+            assert tool["meta"]["agent_attribution"]["pagent_span_id"] == str(caller.span_id)
+            assert tool["meta"]["agent_attribution"]["pagent_name"] == "caller"
+    tool_calls = [call for call in llmobs.enqueue.call_args_list if call.args[0]["meta"]["span"]["kind"] == "tool"]
+    for call in [root_call] + tool_calls:
+        assert list(call.args[1] if len(call.args) > 1 else []) == ([RoutingTarget("requesting-key")] if routed else [])
 
 
 @pytest.mark.asyncio
@@ -255,7 +473,9 @@ def serialized_turn(llmobs, index=0):
     payloads = json.loads(json.dumps([call.args[0] for call in llmobs.enqueue.call_args_list]))
     roots = sorted((p for p in payloads if p["name"] == "nova sonic audio turn"), key=lambda p: p["start_ns"])
     root = roots[index]
-    children = {p["name"]: p for p in payloads if p["parent_id"] == root["span_id"]}
+    children = {
+        p["name"]: p for p in payloads if p["parent_id"] == root["span_id"] and p["meta"]["span"]["kind"] != "tool"
+    }
     assert set(children) == {"user speech", "nova sonic response", "agent speech"}
     assert root["meta"]["span"]["kind"] == "workflow"
     for child in children.values():
@@ -263,6 +483,7 @@ def serialized_turn(llmobs, index=0):
         assert child["session_id"] == root["session_id"] == "review-session"
     response = children["nova sonic response"]
     assert response["meta"]["span"]["kind"] == "llm"
+    assert all(children[name]["meta"]["span"]["kind"] == "workflow" for name in ("user speech", "agent speech"))
     for phase in (root, children["user speech"], children["agent speech"]):
         assert "audio_parts" not in json.dumps(phase["meta"])
     assert (
@@ -332,6 +553,12 @@ def test_serialized_audio_placement_and_overflow(monkeypatch, llmobs, gap_second
     state.received("contentEnd", {"contentId": "output", "stopReason": "END_TURN"}, last_start + 10_000_000)
     state.finish()
     root, phases, response = serialized_turn(llmobs)
+    inputs = response["meta"]["input"]["messages"]
+    if limit is None:
+        assert audio(inputs[0]) == (16000, b"\x01\x00" * 6400)
+    if gap_seconds:
+        assert inputs[1]["tool_results"][0]["tool_id"] == "tool-1"
+        assert "audio_parts" not in inputs[1]
     agent = phases["agent speech"]
     assert agent["duration"] == last_start + 100_000_000 - agent["start_ns"]
     assert root["start_ns"] + root["duration"] == last_start + 100_000_000
@@ -345,6 +572,40 @@ def test_serialized_audio_placement_and_overflow(monkeypatch, llmobs, gap_second
         assert pcm == b"\x02\x00" * 4800 + bytes(gap_seconds * 48000) + b"\x02\x00" * 2400
         assert len(pcm) * 1_000_000_000 // (2 * rate) == agent["duration"]
     assert len(json.dumps(response).encode()) < 4 * 1024 * 1024 + 8192
+
+
+def test_tool_emission_failure_preserves_audio_and_other_tool_spans(monkeypatch, llmobs):
+    state = speech_state()
+    annotate = sonic_integration._annotate_llmobs_span_data
+    attempts = 0
+
+    def fail_first_tool(span, **kwargs):
+        nonlocal attempts
+        if kwargs.get("kind") == "tool":
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("tool telemetry failed")
+        return annotate(span, **kwargs)
+
+    monkeypatch.setattr(sonic_integration, "_annotate_llmobs_span_data", fail_first_tool)
+    now = 2_800_000_000
+    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    for tool_id in ("failed-telemetry", "other-call"):
+        for item in tool_request(tool_id):
+            state.observe(item)
+        for item in tool_result(tool_id):
+            state.observe(item, outbound=True)
+    output_chunk(state, 3_000_000_000)
+    now = 3_100_000_000
+    state.finish()
+    state.finish()
+    root, _, response = serialized_turn(llmobs)
+    assert audio(response["meta"]["output"]["messages"][0]) == (24000, b"\x02\x00" * 2400)
+    assert len(response["meta"]["output"]["messages"][0]["tool_calls"]) == 2
+    assert attempts == 2
+    tools = serialized_tools(llmobs)
+    assert set(tools) == {"other-call"}
+    assert_tool(tools["other-call"], root, 2_800_000_000, 0, "result_sent")
 
 
 @pytest.mark.parametrize("fields", [{"generationStage": "FINAL"}, "broken{", '["FINAL"]', '"FINAL"', None])
@@ -382,11 +643,18 @@ def test_serialized_content_metadata_fallback(llmobs, fields):
     assert audio(message) == (24000, b"\x02\x00" * 2400)
 
 
-def test_serialized_interruption_ends_before_next_turn(llmobs):
+def test_serialized_interruption_ends_before_next_turn(monkeypatch, llmobs):
     state = speech_state()
     output_chunk(state, 3_000_000_000, samples=48000)
+    now = 3_100_000_000
+    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    for item in tool_request("barge-in"):
+        state.observe(item)
     state.received("contentEnd", {"contentId": "output", "stopReason": "INTERRUPTED"}, 3_250_000_000)
     state.received("userSpeechStart", {"inputAudioOffsetMs": 600}, 3_300_000_000)
+    now = 3_350_000_000
+    for item in tool_result("barge-in"):
+        state.observe(item, outbound=True)
     # A decoded FINAL stage arriving after barge-in still belongs to the interrupted turn.
     state.received(
         "contentStart",
@@ -412,6 +680,8 @@ def test_serialized_interruption_ends_before_next_turn(llmobs):
     assert response["meta"]["metadata"]["partial"]
     assert response["meta"]["metadata"]["interrupted"]
     assert response["meta"]["output"]["messages"][0]["content"] == "late final"
+    assert response["meta"]["output"]["messages"][0]["tool_calls"][0]["tool_id"] == "barge-in"
+    assert audio(response["meta"]["input"]["messages"][0]) == (16000, b"\x01\x00" * 6400)
     assert audio(response["meta"]["output"]["messages"][0]) == (24000, b"\x02\x00" * 6000)
     state.finish()
 
@@ -965,6 +1235,11 @@ def test_audio_placeholder_requires_observed_unrepresented_audio(monkeypatch, ll
         assert "audio_parts" in assistant
     if kind == "tool" or input_audio:
         assert assistant["tool_calls"][0]["tool_id"] == "call"
+    if kind == "tool":
+        spans = [c.args[0] for c in llmobs.enqueue.call_args_list if c.args[0]["meta"]["span"]["kind"] != "tool"]
+        assert {span["name"] for span in spans} == {"nova sonic audio turn", "nova sonic response"}
+        assert "audio_parts" not in user
+        assert "audio_parts" not in assistant
     assert response["metrics"] == {}
 
 

@@ -5,6 +5,7 @@ from typing import Optional
 
 from ddtrace.contrib._events.aws_sdk_bedrock_runtime import BedrockBidirectionalStreamEvent
 from ddtrace.internal.native._native import Context
+from ddtrace.llmobs._constants import LLMOBS_STRUCT
 from ddtrace.llmobs._context import LLMObsContextProvider
 from ddtrace.llmobs._integrations.aws_sdk_bedrock_runtime_utils import SonicState
 from ddtrace.llmobs._integrations.base import BaseLLMIntegration
@@ -29,32 +30,52 @@ class AwsSdkBedrockRuntimeIntegration(BaseLLMIntegration):
     ) -> None:
         """Duplex state annotates each turn; there is no single SDK response to extract."""
 
-    def start_span(self, name: str, kind: str, model: str, session_id: str, parent: Any, start_ns: int) -> Any:
+    def start_span(
+        self,
+        name: str,
+        kind: str,
+        model: str,
+        session_id: str,
+        parent: Any,
+        start_ns: int,
+        *,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> Any:
         span = self.trace(
             name, span_name=name, model=model, submit_to_llmobs=True, activate=False, parent_context=parent
         )
         span.start_ns = start_ns
-        _annotate_llmobs_span_data(
-            span,
-            name=name,
-            kind=kind,
-            session_id=session_id,
-            model_name=model if kind == "llm" else None,
-            model_provider="amazon" if kind == "llm" else None,
-        )
+        try:
+            _annotate_llmobs_span_data(
+                span,
+                name=name,
+                kind=kind,
+                session_id=session_id,
+                model_name=model if kind == "llm" else None,
+                model_provider="amazon" if kind == "llm" else None,
+                metadata=metadata,
+            )
+        except Exception:
+            # An unfinished child would keep its entire APM trace buffered.
+            span._remove_struct_tag(LLMOBS_STRUCT.KEY)
+            span.span_type = None
+            span.finish()
+            raise
         return span
 
 
 def on_bidirectional_stream(
     event: BedrockBidirectionalStreamEvent,
     context_provider: LLMObsContextProvider,
-    capture_context: Callable[[], Optional[Context]],
+    capture_context: Callable[[bool], Optional[Context]],
 ) -> None:
     integration = AwsSdkBedrockRuntimeIntegration(event.integration_config)
     if integration.llmobs_enabled and event.model == "amazon.nova-2-sonic-v1:0":
-        context = capture_context()
+        context = capture_context(True)
         if context is not None:
             # Propagated contexts can be shared with the caller; never retain mutable metadata.
             context = Context(trace_id=context.trace_id, span_id=context.span_id, meta=dict(context._meta))
         routing_context = deepcopy(get_routing_context())
-        event.observer = SonicState(integration, event.model, event.parent, context_provider, context, routing_context)
+        event.observer = SonicState(
+            integration, event.model, event.parent, context_provider, context, routing_context, capture_context
+        )
