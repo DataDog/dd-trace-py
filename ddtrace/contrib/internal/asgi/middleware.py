@@ -33,6 +33,7 @@ from ddtrace.internal.utils.deprecations import DDTraceDeprecationWarning
 from ddtrace.internal.utils.deprecations import deprecate
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.time import Time
+from ddtrace.propagation.http import HTTPPropagator
 from ddtrace.trace import Span
 from ddtrace.trace import tracer
 
@@ -247,7 +248,11 @@ class TraceMiddleware:
         else:
             if not is_subapp:
                 trace_utils.activate_distributed_headers(
-                    tracer, int_config=self.integration_config, request_headers=headers
+                    tracer,
+                    int_config=self.integration_config,
+                    request_headers=headers,
+                    # ASGI header names are lower case by spec and ``headers`` is a dict: no need to copy it
+                    extractor=HTTPPropagator._extract_lowercase,
                 )
         resource = " ".join([method, scope["path"]])
 

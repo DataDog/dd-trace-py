@@ -194,6 +194,7 @@ def _start_span(ctx: core.ExecutionContext, call_trace: bool = True, **kwargs) -
             int_config=integration_config,
             request_headers=ctx.get_item("distributed_headers"),
             override=ctx.get_item("distributed_headers_config_override"),
+            extractor=ctx.get_item("distributed_headers_extractor"),
         )
     distributed_context = ctx.get_item("distributed_context")
     if distributed_context and not call_trace:

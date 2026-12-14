@@ -120,6 +120,7 @@ class _DDWSGIMiddlewareBase:
             middleware_config=self._config,
             integration_config=self._config,
             distributed_headers=environ,
+            distributed_headers_extractor=HTTPPropagator._extract_environ,
             environ=environ,
             middleware=self,
             span_key="req_span",

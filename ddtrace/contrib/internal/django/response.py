@@ -39,6 +39,7 @@ from ddtrace.internal.utils import set_blocked
 from ddtrace.internal.wrapping import is_wrapped_with
 from ddtrace.internal.wrapping import unwrap
 from ddtrace.internal.wrapping import wrap
+from ddtrace.propagation.http import HTTPPropagator
 
 from . import utils
 
@@ -105,7 +106,9 @@ def traced_get_response(func: FunctionType, args: tuple[Any, ...], kwargs: dict[
         span_type=SpanTypes.WEB,
         tags={COMPONENT: config_django.integration_name, SPAN_KIND: SpanKind.SERVER},
         integration_config=config_django,
-        distributed_headers=request_headers,
+        # META is the WSGI environ (or its ASGI equivalent), read the propagation headers from it directly
+        distributed_headers=request.META,
+        distributed_headers_extractor=HTTPPropagator._extract_environ,
         activate_distributed_headers=True,
     ) as ctx:
         if otel_resource is not None:
