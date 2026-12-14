@@ -26,7 +26,7 @@ def test_lambda_response_synthesizes_content_length_without_mutating_caller_head
     raw_headers = {"Content-Type": "text/plain", "Content-Language": "en-US"}
     with asm_context(tracer=tracer, span_type=SpanTypes.SERVERLESS, config=CONFIG_ASM) as span:
         core.dispatch("aws_lambda.start_response", (span, "200", raw_headers))
-        core.dispatch("aws_lambda.parse_body", ("OK",))
+        core.dispatch("aws_lambda.parse_body", ("OK", False, True))
 
     assert span.get_tag("http.response.headers.content-type") == "text/plain"
     assert span.get_tag("http.response.headers.content-language") == "en-US"
@@ -38,14 +38,16 @@ def test_lambda_response_synthesizes_content_length_without_mutating_caller_head
 @pytest.mark.parametrize(
     "args, expected_tag",
     [
-        (("héllo",), "6"),
-        (("",), "0"),
-        ((None,), None),
-        (("\ud800",), None),
-        (({"message": "hello"},), None),
+        (("héllo", False, True), "6"),
+        (("", False, True), "0"),
+        ((None, False, True), None),
+        (("\ud800", False, True), None),
+        (({"message": "hello"}, False, True), None),
         (("aGk=", True, True), "2"),
         (("invalid_base64_string", True, True), None),
+        (("aGk=", None, True), None),
         (("Hello, world!", False, False), None),
+        (("OK",), None),
     ],
 )
 def test_lambda_response_body_variants(tracer, args, expected_tag):
