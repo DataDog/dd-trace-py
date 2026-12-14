@@ -11,6 +11,8 @@ The mode is controlled by the _DD_COVERAGE_FILE_LEVEL environment variable.
 from bisect import bisect_left
 from bisect import bisect_right
 import dis
+from heapq import heappop
+from heapq import heappush
 import sys
 from types import CodeType
 import typing as t
@@ -683,11 +685,16 @@ def _find_conditional_guard_regions(code: CodeType) -> tuple[_GuardRegion, ...]:
 
     sorted_exc = sorted(exc_targets)
     offset_to_index: dict[int, int] = {}
+    prev_non_nop_idx: list[int] = []
     sources_by_dst: dict[int, list[int]] = {}
-    for idx, (offset, _op, target) in enumerate(instructions):
+    last_non_nop = -1
+    for idx, (offset, op, target) in enumerate(instructions):
+        prev_non_nop_idx.append(last_non_nop)
         offset_to_index[offset] = idx
         if target is not None:
             sources_by_dst.setdefault(target, []).append(offset)
+        if op != NOP:
+            last_non_nop = idx
 
     unique_dsts = sorted(sources_by_dst)
     # sources_by_dst[d] is appended in ascending instruction offset order, so [0] is min and [-1] is max.
@@ -725,11 +732,9 @@ def _find_conditional_guard_regions(code: CodeType) -> tuple[_GuardRegion, ...]:
         # Valid only when the instruction immediately before jump_target cannot fall through into
         # jump_target and branch_offset -> jump_target is the sole external entry.
         target_idx = offset_to_index.get(jump_target)
-        if target_idx is None or target_idx == 0:
+        if target_idx is None:
             continue
-        prev_idx = target_idx - 1
-        while prev_idx >= 0 and instructions[prev_idx][1] == NOP:
-            prev_idx -= 1
+        prev_idx = prev_non_nop_idx[target_idx]
         if prev_idx < 0:
             continue
 
@@ -780,19 +785,6 @@ def _find_conditional_guard_regions(code: CodeType) -> tuple[_GuardRegion, ...]:
 
     regions.sort(key=lambda region: region[0])
     return tuple(regions)
-
-
-def _innermost_guard_for_offset(offset: int, guard_regions: t.Sequence[_GuardRegion]) -> t.Optional[_GuardRegion]:
-    best: t.Optional[_GuardRegion] = None
-    best_span = 0
-    for region in guard_regions:
-        start, end = region[0], region[1]
-        if start <= offset < end:
-            span = end - start
-            if best is None or span < best_span or (span == best_span and start > best[0]):
-                best = region
-                best_span = span
-    return best
 
 
 def _record_import_entry(
@@ -864,9 +856,10 @@ def _extract_lines_and_imports(
         if not track_lines and code.co_name == "<module>" and IMPORT_NAME in opcodes and has_conditional_jump
         else ()
     )
-    # Sweep-line state over start-sorted guard_regions as IMPORT_NAME offsets advance monotonically.
+    # Min-heap sweep-line over start-sorted guard_regions keyed by (span, -start, region) so
+    # innermost active region lookup stays O((R + I) log R) even with many overlapping guards.
     next_region_idx = 0
-    active_regions: list[_GuardRegion] = []
+    active_heap: list[tuple[int, int, _GuardRegion]] = []
     # Keyed by (branch_offset, is_right_edge) -> (jump_target, {import_offset: ImportName})
     guarded_imports_by_edge: dict[tuple[int, bool], tuple[int, ImportNamesByLine]] = {}
 
@@ -927,11 +920,11 @@ def _extract_lines_and_imports(
                     while next_region_idx < len(guard_regions) and guard_regions[next_region_idx][0] <= offset:
                         region = guard_regions[next_region_idx]
                         if region[1] > offset:
-                            active_regions.append(region)
+                            heappush(active_heap, (region[1] - region[0], -region[0], region))
                         next_region_idx += 1
-                    if active_regions:
-                        active_regions = [region for region in active_regions if region[1] > offset]
-                    current_guard = _innermost_guard_for_offset(offset, active_regions) if active_regions else None
+                    while active_heap and active_heap[0][2][1] <= offset:
+                        heappop(active_heap)
+                    current_guard = active_heap[0][2] if active_heap else None
                 else:
                     current_guard = None
 

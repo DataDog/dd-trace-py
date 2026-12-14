@@ -1216,6 +1216,28 @@ def test_file_level_coverage_handles_large_integer_constants_and_many_branches()
     assert elapsed_many < 1.0, f"Expected <1.0s for 2,000 conditional imports, took {elapsed_many:.3f}s"
     assert len(guarded_many) == 2_000
 
+    # Many overlapping guards (chained `and` conditions sharing one target) wrapping many imports
+    # must stay fast via the min-heap sweep-line without tripping the budget.
+    overlap_cond = " and ".join(["x"] * 2_000)
+    overlap_body = "".join(f"    import mod_{i}\n" for i in range(2_000))
+    overlap_code = compile(f"x = 0\nif {overlap_cond}:\n{overlap_body}y = 1\n", "<overlapping_guards>", "exec")
+    t0 = time.perf_counter()
+    _, _, guarded_overlap = instr._extract_lines_and_imports(overlap_code, "", track_lines=False, collect_imports=True)
+    elapsed_overlap = time.perf_counter() - t0
+    assert elapsed_overlap < 1.0, f"Expected <1.0s for 2,000 overlapping guards + imports, took {elapsed_overlap:.3f}s"
+    assert sum(len(left) + len(right) for _, left, right in guarded_overlap.values()) == 2_000
+
+    # Many branches sharing a target after a long run of NOPs must stay O(1) per branch via prev_non_nop_idx.
+    nop_chain_cond = " and ".join(["x"] * 2_000)
+    nop_chain_body = "".join("    try:\n        y = 1\n    except ValueError:\n        pass\n" for _ in range(500))
+    nop_chain_code = compile(
+        f"import sys\nx = 0\nif {nop_chain_cond}:\n{nop_chain_body}", "<nop_shared_target>", "exec"
+    )
+    t0 = time.perf_counter()
+    instr._extract_lines_and_imports(nop_chain_code, "", track_lines=False, collect_imports=True)
+    elapsed_nop = time.perf_counter() - t0
+    assert elapsed_nop < 1.0, f"Expected <1.0s for shared-target NOP chain, took {elapsed_nop:.3f}s"
+
     # Exceeding _MAX_BRANCH_ANALYSIS_STEPS must fall back conservatively without losing imports.
     nested_src = "a = 0\nb = 0\nc = 0\nif a:\n    if b:\n        x = 1\n    if c:\n        x = 2\n    import os\n"
     nested_code = compile(nested_src, "<budget_fallback>", "exec")
