@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    App and API Protection: Fixes an issue where the ``http.response.headers.content-length``
+    span tag is missing on AWS Lambda HTTP spans when the Lambda handler does not explicitly
+    return a ``Content-Length`` response header.

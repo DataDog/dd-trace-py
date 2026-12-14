@@ -5,7 +5,10 @@ from typing import Union
 
 from ddtrace.appsec._asm_request_context import _call_waf
 from ddtrace.appsec._asm_request_context import _call_waf_first
+from ddtrace.appsec._asm_request_context import get_waf_address
+from ddtrace.appsec._asm_request_context import is_blocked
 from ddtrace.appsec._asm_request_context import set_body_response
+from ddtrace.appsec._constants import SPAN_DATA_NAMES
 from ddtrace.appsec._handlers import _on_set_http_meta
 from ddtrace.appsec._http_utils import extract_cookies_from_headers
 from ddtrace.appsec._http_utils import normalize_headers
@@ -13,6 +16,17 @@ from ddtrace.appsec._http_utils import parse_http_body
 from ddtrace.internal import core
 from ddtrace.internal.native._native import SpanData
 from ddtrace.internal.settings.asm import config as asm_config
+
+
+def _compute_content_length(response_body: Any) -> Optional[int]:
+    if not isinstance(response_body, str):
+        return None
+    if response_body.isascii():
+        return len(response_body)
+    try:
+        return len(response_body.encode("utf-8"))
+    except UnicodeEncodeError:
+        return None
 
 
 def _on_lambda_start_request(
@@ -86,6 +100,15 @@ def _on_lambda_start_response(
 def _on_lambda_parse_body(
     response_body: Optional[Union[str, dict[str, Any]]],
 ) -> None:
+    if asm_config._asm_enabled and not is_blocked():
+        # Runs after aws_lambda.start_response (after WAF evaluation) and mutates the
+        # normalized copy stored at RESPONSE_HEADERS_NO_COOKIES so finalize_asm_env sets the tag.
+        res_headers = get_waf_address(SPAN_DATA_NAMES.RESPONSE_HEADERS_NO_COOKIES)
+        if isinstance(res_headers, dict) and "content-length" not in res_headers:
+            content_length = _compute_content_length(response_body)
+            if content_length is not None:
+                res_headers["content-length"] = str(content_length)
+
     if asm_config._api_security_feature_active and response_body:
         set_body_response(response_body)
 
