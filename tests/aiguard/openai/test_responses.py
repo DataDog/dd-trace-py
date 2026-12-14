@@ -1123,6 +1123,53 @@ def test_responses_sync_after_block(mock_execute_request, openai_responses_clien
     assert mock_execute_request.call_count == 2
 
 
+def _after_messages(mock_execute_request):
+    return mock_execute_request.call_args_list[1].args[1]["data"]["attributes"]["messages"]
+
+
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_responses_with_raw_response_evaluates_the_reply(mock_execute_request, openai_responses_client_mock, decision):
+    """with_raw_response (used by LangChain's ChatOpenAI) hands the after-hook the parsed reply."""
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    create = openai_responses_client_mock.responses.with_raw_response.create
+
+    if decision == "ALLOW":
+        raw = create(model=RESPONSES_MODEL, input="Hello")
+        # parse() caches its result, so the caller gets the object AI Guard evaluated.
+        assert raw.parse() is raw.parse()
+        assert raw.parse().output_text == "ok"
+    else:
+        with pytest.raises(AIGuardAbortError):
+            create(model=RESPONSES_MODEL, input="Hello")
+
+    assert mock_execute_request.call_count == 2
+    assert _after_messages(mock_execute_request) == [
+        {"role": "user", "content": "Hello"},
+        {"role": "assistant", "content": "ok"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_responses_async_with_raw_response_evaluates_the_reply(
+    mock_execute_request, async_openai_responses_client_mock, decision
+):
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    create = async_openai_responses_client_mock.responses.with_raw_response.create
+
+    if decision == "ALLOW":
+        raw = await create(model=RESPONSES_MODEL, input="Hello")
+        assert raw.parse().output_text == "ok"
+    else:
+        with pytest.raises(AIGuardAbortError):
+            await create(model=RESPONSES_MODEL, input="Hello")
+
+    assert mock_execute_request.call_count == 2
+    assert _after_messages(mock_execute_request)[-1] == {"role": "assistant", "content": "ok"}
+
+
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_responses_sync_streaming_evaluates_input(mock_execute_request, openai_responses_stream_client):
     """Flag off: a streaming request is evaluated once on its inputs; the after-hook never fires."""

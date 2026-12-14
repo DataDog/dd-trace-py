@@ -825,6 +825,46 @@ def test_chat_streaming_after_hook_not_invoked(mock_execute_request, openai_clie
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+def test_chat_with_raw_response_evaluates_the_reply(mock_execute_request, openai_client_mock, decision):
+    """with_raw_response (used by LangChain's ChatOpenAI) hands the after-hook the parsed reply."""
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    create = openai_client_mock.chat.completions.with_raw_response.create
+
+    if decision == "ALLOW":
+        raw = create(messages=_user_messages(), **CHAT_PARAMS)
+        assert raw.parse().choices[0].message.content == "ok"
+    else:
+        with pytest.raises(AIGuardAbortError):
+            create(messages=_user_messages(), **CHAT_PARAMS)
+
+    assert mock_execute_request.call_count == 2
+    after_messages = mock_execute_request.call_args_list[1].args[1]["data"]["attributes"]["messages"]
+    assert after_messages[-1] == {"role": "assistant", "content": "ok"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["ALLOW", "DENY"])
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_chat_async_with_raw_response_evaluates_the_reply(
+    mock_execute_request, async_openai_client_mock, decision
+):
+    mock_execute_request.side_effect = [mock_evaluate_response("ALLOW"), mock_evaluate_response(decision)]
+    create = async_openai_client_mock.chat.completions.with_raw_response.create
+
+    if decision == "ALLOW":
+        raw = await create(messages=_user_messages(), **CHAT_PARAMS)
+        assert raw.parse().choices[0].message.content == "ok"
+    else:
+        with pytest.raises(AIGuardAbortError):
+            await create(messages=_user_messages(), **CHAT_PARAMS)
+
+    assert mock_execute_request.call_count == 2
+    after_messages = mock_execute_request.call_args_list[1].args[1]["data"]["attributes"]["messages"]
+    assert after_messages[-1] == {"role": "assistant", "content": "ok"}
+
+
 @pytest.mark.parametrize("decision", ["DENY", "ABORT"], ids=["deny", "abort"])
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 def test_chat_block_emits_ai_guard_and_openai_spans(mock_execute_request, openai_client_mock, test_spans, decision):
