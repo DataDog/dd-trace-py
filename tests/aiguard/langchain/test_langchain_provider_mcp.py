@@ -421,11 +421,11 @@ def _messages_stream(body: dict[str, Any]) -> bytes:
 
 def _connector_chat(langchain_anthropic, *answers: list[dict[str, Any]], **kwargs: Any):
     """A ChatAnthropic on the MCP connector whose answers have the given content blocks; returns it and its requests."""
+    if "http_client" not in langchain_anthropic.ChatAnthropic.model_fields:
+        pytest.skip("ChatAnthropic(http_client=...) is not supported by this langchain-anthropic")
     # anthropic>=1 builds its HTTP clients on httpx2.
     import httpx2
 
-    if "http_client" not in langchain_anthropic.ChatAnthropic.model_fields:
-        pytest.skip("ChatAnthropic(http_client=...) is not supported by this langchain-anthropic")
     bodies = [
         {
             "id": "msg_1",
