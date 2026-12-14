@@ -14,3 +14,7 @@ fixes:
     kombu: Data Streams Monitoring no longer reports Celery's internal event and remote control
     exchanges when Celery is instrumented, and no longer sets a second produce checkpoint for
     Celery tasks sent with task protocol 2.
+  - |
+    DSM: A consumed message whose pathway header is not valid base64 now starts a new pathway. Before,
+    the consume checkpoint was skipped and the next produce checkpoint could link to the previous
+    message.

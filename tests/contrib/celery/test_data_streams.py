@@ -74,7 +74,9 @@ def test_kombu_sets_no_checkpoints_on_celery_internal_exchanges():
     from ddtrace.internal.datastreams import data_streams_processor
     from ddtrace.internal.datastreams.kombu import handle_kombu_consume
     from ddtrace.internal.datastreams.kombu import handle_kombu_produce
+    from tests.contrib.celery.dsm_helpers import stub_agent_upload
 
+    stub_agent_upload()
     patch()
 
     for exchange in ("celeryev", "celery.pidbox", "reply.celery.pidbox"):
@@ -90,7 +92,9 @@ def test_kombu_sets_no_checkpoints_on_celery_internal_exchanges():
 def test_kombu_keeps_pidbox_checkpoints_without_celery_instrumentation():
     from ddtrace.internal.datastreams import data_streams_processor
     from ddtrace.internal.datastreams.kombu import handle_kombu_produce
+    from tests.contrib.celery.dsm_helpers import stub_agent_upload
 
+    stub_agent_upload()
     publish_args = [b"{}", 0, "application/json", "utf-8", {}, {}, "", False, False, "notifications.pidbox"]
     handle_kombu_produce(publish_args, {}, None)
 
@@ -126,6 +130,9 @@ def test_celery_internal_exchanges_are_skipped_by_kombu():
         ({"broker_url": None, "broker_transport": "redis"}, "redis"),
         ({"broker_url": "amqp://a//", "broker_write_url": "redis://b:6379/0"}, "redis"),
         ({"broker_url": None, "broker_transport": object()}, None),
+        ({"broker_url": "amqp://guest@localhost//", "broker_transport": "redis"}, "redis"),
+        ({"broker_url": "redis://localhost:6379/0", "broker_transport": "memory"}, None),
+        ({"broker_url": "redis+socket:///tmp/redis.sock", "broker_transport": "amqp"}, "redis"),
     ],
 )
 def test_broker_type(conf, expected, monkeypatch):
@@ -284,6 +291,9 @@ def test_kombu_skips_celery_task_messages_already_checkpointed_by_celery():
     from ddtrace.contrib.internal.celery.patch import patch
     from ddtrace.internal.datastreams import data_streams_processor
     from ddtrace.internal.datastreams.kombu import handle_kombu_produce
+    from tests.contrib.celery.dsm_helpers import stub_agent_upload
+
+    stub_agent_upload()
 
     def publish(headers):
         handle_kombu_produce([b"{}", 0, "application/json", "utf-8", headers, {}, "tasks", False, False, ""], {}, None)
@@ -300,3 +310,55 @@ def test_kombu_skips_celery_task_messages_already_checkpointed_by_celery():
     publish({"dd-pathway-ctx-base64": "AAAAAAAAAAA="})
     stats = [s for bucket in data_streams_processor()._buckets.values() for s in bucket.pathway_stats.values()]
     assert sum(stat.full_pathway_latency.count for stat in stats) == 2
+
+
+@pytest.mark.subprocess(env=DSM_ENV, err=None)
+def test_redis_task_from_patched_app_with_kombu_patched_sets_one_produce_checkpoint():
+    from tests.contrib.celery.base import BROKER_URL
+    from tests.contrib.celery.dsm_helpers import assert_linked_edge
+    from tests.contrib.celery.dsm_helpers import run_one_task
+
+    run_one_task(BROKER_URL, with_kombu=True, patch_app_only=True)
+
+    assert_linked_edge("redis")
+
+
+@pytest.mark.subprocess(env=DSM_ENV, err=None)
+def test_amqp_task_from_patched_app_with_kombu_patched_sets_one_produce_checkpoint():
+    from tests.contrib.celery.base import AMQP_BROKER_URL
+    from tests.contrib.celery.dsm_helpers import assert_linked_edge
+    from tests.contrib.celery.dsm_helpers import run_one_task
+
+    run_one_task(AMQP_BROKER_URL, with_kombu=True, patch_app_only=True)
+
+    assert_linked_edge("rabbitmq")
+
+
+@pytest.mark.subprocess(env=DSM_ENV, err=None)
+def test_consume_with_undecodable_pathway_starts_a_new_pathway():
+    from types import SimpleNamespace
+
+    from celery import Celery
+
+    from ddtrace.internal.datastreams import data_streams_processor
+    from ddtrace.internal.datastreams.celery import dsm_celery_task_prerun
+    from tests.contrib.celery.dsm_helpers import checkpoints
+    from tests.contrib.celery.dsm_helpers import stub_agent_upload
+
+    stub_agent_upload()
+    previous = data_streams_processor().set_checkpoint(["direction:out", "topic:previous", "type:redis"])
+    assert previous.hash != 0
+
+    app = Celery("dsm_bad_header", broker="redis://localhost:6379/0")
+    request = SimpleNamespace(
+        is_eager=False,
+        delivery_info={"exchange": "", "routing_key": "tasks"},
+        headers={"dd-pathway-ctx-base64": "not base64!"},
+        args=(),
+        kwargs={},
+    )
+    dsm_celery_task_prerun(SimpleNamespace(app=app, request=request), None)
+
+    ins = checkpoints("in")
+    assert [c[0] for c in ins] == ["direction:in,topic:tasks,type:redis"], ins
+    assert ins[0][2] == 0, ins

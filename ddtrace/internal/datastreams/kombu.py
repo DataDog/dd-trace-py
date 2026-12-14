@@ -7,6 +7,7 @@ from ddtrace.contrib.internal.kombu.utils import get_exchange_from_args
 from ddtrace.contrib.internal.kombu.utils import get_routing_key_from_args
 from ddtrace.internal import core
 from ddtrace.internal import datastreams as _datastreams
+from ddtrace.internal.datastreams.celery import hooks_active as celery_hooks_active
 from ddtrace.internal.datastreams.processor import PROPAGATION_KEY_BASE_64
 from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
@@ -22,6 +23,8 @@ _CELERY_TASK_HEADER = "task"
 
 
 def _celery_instrumented() -> bool:
+    if celery_hooks_active():
+        return True
     celery = sys.modules.get("celery")
     return bool(getattr(getattr(celery, "Celery", None), "__datadog_patch", False))
 

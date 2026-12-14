@@ -9,6 +9,8 @@ from ddtrace.internal.datastreams.processor import DsmPathwayCodec
 from ddtrace.internal.datastreams.utils import _calculate_byte_size
 
 
+_hooks_active = False
+
 _BROKER_TYPES = {
     "amqp": "rabbitmq",
     "amqps": "rabbitmq",
@@ -26,10 +28,19 @@ def _broker_type(app: Any, side_url_setting: str) -> Optional[str]:
     if isinstance(url, (list, tuple)):
         url = url[0] if url else None
     url_text = str(url) if url else ""
-    scheme: Any = url_text.split("://", 1)[0] if "://" in url_text else conf.get("broker_transport") or "amqp"
+    scheme = _transport(conf.get("broker_transport"), url_text)
     if not isinstance(scheme, str):
         return None
-    return _BROKER_TYPES.get(scheme.split("+", 1)[0].lower())
+    return _BROKER_TYPES.get(scheme.lower())
+
+
+def _transport(configured: Any, url_text: str) -> Any:
+    if "://" not in url_text:
+        return configured or "amqp"
+    scheme = url_text.split("://", 1)[0]
+    if "+" in scheme:
+        return scheme.split("+", 1)[0]
+    return configured or scheme
 
 
 def _edge_tags(direction: str, exchange: Optional[str], routing_key: Optional[str], broker_type: str) -> list[str]:
@@ -66,6 +77,15 @@ def _body_size(body: Any) -> int:
     return _calculate_byte_size(body)
 
 
+def hooks_active() -> bool:
+    return _hooks_active
+
+
+def _mark_hooks_active() -> None:
+    global _hooks_active
+    _hooks_active = True
+
+
 def dsm_celery_task_publish(app: Any, signal_kwargs: dict[str, Any], span: Optional[Any]) -> None:
     headers = signal_kwargs.get("headers")
     if not isinstance(headers, dict):
@@ -77,6 +97,7 @@ def dsm_celery_task_publish(app: Any, signal_kwargs: dict[str, Any], span: Optio
     p = _datastreams.data_streams_processor()
     if p is None:
         return
+    _mark_hooks_active()
 
     tags = _edge_tags("out", exchange, _routing_key(signal_kwargs.get("routing_key")), broker_type)
     payload_size = _body_size(signal_kwargs.get("body")) + _calculate_byte_size(headers)
@@ -96,6 +117,7 @@ def dsm_celery_task_prerun(task: Any, span: Optional[Any]) -> None:
     p = _datastreams.data_streams_processor()
     if p is None:
         return
+    _mark_hooks_active()
 
     carrier = vars(request)
     message_headers = carrier.get("headers")

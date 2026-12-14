@@ -6,6 +6,7 @@ from celery.contrib.testing.worker import start_worker
 from kombu import Exchange
 from kombu import Queue
 
+from ddtrace.contrib.celery import patch_app
 from ddtrace.contrib.internal.celery.patch import patch as patch_celery
 from ddtrace.contrib.internal.kombu.patch import patch as patch_kombu
 from ddtrace.internal.datastreams import data_streams_processor
@@ -15,6 +16,12 @@ QUEUE = "dsm-celery-tasks"
 ROUTED_EXCHANGE = "dsm-celery-orders"
 ROUTED_QUEUE = "dsm-celery-orders-queue"
 ROUTING_KEY = "orders.created"
+
+
+def stub_agent_upload():
+    processor = data_streams_processor()
+    if processor is not None:
+        processor._flush_stats_with_backoff = lambda payload: None
 
 
 def pathway_stats():
@@ -44,12 +51,16 @@ def _capture_publish_and_run():
     return published_headers, task_ran
 
 
-def run_one_task(broker_url, with_kombu=False, task_protocol=None, args=(2, 3)):
-    patch_celery()
+def run_one_task(broker_url, with_kombu=False, task_protocol=None, args=(2, 3), patch_app_only=False):
+    stub_agent_upload()
+    if not patch_app_only:
+        patch_celery()
     if with_kombu:
         patch_kombu()
 
     app = Celery("dsm_celery", broker=broker_url)
+    if patch_app_only:
+        patch_app(app)
     app.conf.task_default_queue = QUEUE
     app.conf.broker_connection_retry_on_startup = True
     if task_protocol is not None:
@@ -68,6 +79,7 @@ def run_one_task(broker_url, with_kombu=False, task_protocol=None, args=(2, 3)):
 
 
 def run_task_sent_by_name_with_routing_key(broker_url):
+    stub_agent_upload()
     patch_celery()
 
     worker_app = Celery("dsm_celery_worker", broker=broker_url)
@@ -77,7 +89,7 @@ def run_task_sent_by_name_with_routing_key(broker_url):
     ]
     worker_app.conf.task_default_queue = ROUTED_QUEUE
 
-    @worker_app.task(name="dsm_celery.create_order")
+    @worker_app.task(name="dsm_celery.create_order", shared=False)
     def create_order(order_id):
         return order_id
 
@@ -87,6 +99,8 @@ def run_task_sent_by_name_with_routing_key(broker_url):
     _, task_ran = _capture_publish_and_run()
 
     with start_worker(worker_app, pool="solo", perform_ping_check=False, shutdown_timeout=30):
+        producer_app.set_current()
+        assert "dsm_celery.create_order" not in producer_app.tasks
         producer_app.send_task("dsm_celery.create_order", args=(1,), exchange=ROUTED_EXCHANGE, routing_key=ROUTING_KEY)
         assert task_ran.wait(timeout=30)
 
