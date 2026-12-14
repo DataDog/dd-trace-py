@@ -1,5 +1,6 @@
 from collections.abc import Collection
 from collections.abc import Iterable
+from collections.abc import Mapping
 import io
 import json
 from types import TracebackType
@@ -117,9 +118,24 @@ def _build_headers(lst: Iterable[tuple[str, str]]) -> dict[str, Union[str, list[
     return res
 
 
+def _get_content_type(headers: Any) -> Optional[str]:
+    if not isinstance(headers, Mapping):
+        return None
+    for key, value in headers.items():
+        if (isinstance(key, str) and key.lower() == "content-type") or (
+            isinstance(key, bytes) and key.lower() == b"content-type"
+        ):
+            if isinstance(value, str):
+                return value
+            if isinstance(value, bytes):
+                return value.decode("latin-1")
+            return None
+    return None
+
+
 def _parse_http_response_body(response):
     try:
-        if response.length and response.headers.get("content-type", None) == "application/json":
+        if response.length and classify_media_type(response.headers.get("content-type", None)) is MediaType.JSON:
             length = response.length
             body = response.read()
             response.fp = io.BytesIO(body)
@@ -375,8 +391,7 @@ class _SsrfHttpConnectionRequest(_RaspContext):
                 "DOWN_REQ_METHOD": method,
                 "DOWN_REQ_HEADERS": headers,
             }
-            content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
-            if use_body and content_type == "application/json":
+            if use_body and classify_media_type(_get_content_type(headers)) is MediaType.JSON:
                 try:
                     addresses["DOWN_REQ_BODY"] = json.loads(body)
                 except Exception:
@@ -505,8 +520,7 @@ class _SsrfUrllib3MakeRequest(_ScopedRaspContext):
             "DOWN_REQ_METHOD": self._arg("method"),
             "DOWN_REQ_HEADERS": headers,
         }
-        content_type = headers.get("Content-Type", None) or headers.get("content-type", None)
-        if core.find_item("use_body", False) and content_type == "application/json":
+        if core.find_item("use_body", False) and classify_media_type(_get_content_type(headers)) is MediaType.JSON:
             try:
                 addresses["DOWN_REQ_BODY"] = json.loads(self._arg("body"))
             except Exception:
