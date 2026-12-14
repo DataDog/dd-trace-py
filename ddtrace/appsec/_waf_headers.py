@@ -33,8 +33,8 @@ def normalize_waf_headers(data: Optional[RawHeaders], *, strip_cookies: bool = T
     """Normalize a header address for the WAF.
 
     Header names are lowercased (bytes names are decoded as latin-1) and headers whose names
-    differ only by case are merged into a single list. ``cookie`` and ``set-cookie`` are
-    dropped when ``strip_cookies`` is set. ``None`` yields an empty mapping.
+    differ only by case are merged into a single list. The cookie and set-cookie headers are
+    dropped when strip_cookies is set. None yields an empty mapping.
     """
     if data is None:
         return {}

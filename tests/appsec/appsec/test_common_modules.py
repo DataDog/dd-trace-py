@@ -1,6 +1,7 @@
 import builtins
 import contextlib
 import copy
+import io
 import pathlib
 import types
 from unittest import mock
@@ -1450,27 +1451,17 @@ def test_urllib3_traceback_frames_come_only_from_the_tracing_contrib():
 
 
 @contextlib.contextmanager
-def _wrap_ssrf_hook(ctx_cls, target, *, extra_patches=()):
+def _body_analysis_hook(ctx_cls, target):
+    """Wrap target with ctx_cls inside a downstream request context that analyzes bodies."""
     ctx = ctx_cls(target)
-    env = mock.Mock(downstream_requests=0)
-
-    def find_item(key, default=None):
-        if key == "full_url":
-            return "https://example.test/items"
-        if key == "use_body":
-            return True
-        return default
-
     ctx.wrap()
     try:
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(cmp, "get_rasp_capability", return_value=True))
-            stack.enter_context(mock.patch.object(cmp, "get_active_asm_context", return_value=env))
-            stack.enter_context(mock.patch.object(cmp.core, "find_item", side_effect=find_item))
-            stack.enter_context(mock.patch.object(cmp.core, "discard_item"))
-            for patch_target in extra_patches:
-                stack.enter_context(mock.patch.object(cmp, patch_target))
-            call_waf = stack.enter_context(mock.patch.object(cmp, "call_waf_callback", return_value=None))
+        with (
+            core.context_with_data("test.downstream_request", full_url="https://example.test/items", use_body=True),
+            mock.patch.object(cmp, "get_rasp_capability", return_value=True),
+            mock.patch.object(cmp, "get_active_asm_context", return_value=mock.Mock(downstream_requests=0)),
+            mock.patch.object(cmp, "call_waf_callback", return_value=None) as call_waf,
+        ):
             yield call_waf
     finally:
         ctx.unwrap()
@@ -1489,7 +1480,7 @@ def test_http_client_parses_json_body_with_any_content_type_casing(headers, expe
     def fake_request(self, method, url, body=None, headers=None):
         return None
 
-    with _wrap_ssrf_hook(cmp._SsrfHttpConnectionRequest, fake_request) as call_waf:
+    with _body_analysis_hook(_SsrfHttpConnectionRequest, fake_request) as call_waf:
         fake_request(mock.Mock(), "POST", "/items", body='{"k": 1}', headers=headers)
 
     addresses = call_waf.call_args.args[0]
@@ -1504,9 +1495,7 @@ def test_urllib3_parses_json_body_with_any_content_type_casing():
     def fake_make_request(self, conn, method, url, body=None, headers=None):
         return None
 
-    with _wrap_ssrf_hook(
-        cmp._SsrfUrllib3MakeRequest, fake_make_request, extra_patches=("open_rasp_subcontext_scope",)
-    ) as call_waf:
+    with _body_analysis_hook(_SsrfUrllib3MakeRequest, fake_make_request) as call_waf:
         fake_make_request(
             mock.Mock(),
             mock.Mock(),
@@ -1521,8 +1510,6 @@ def test_urllib3_parses_json_body_with_any_content_type_casing():
 
 
 def test_parse_http_response_body_accepts_json_content_type_with_charset():
-    import io
-
     payload = b'{"ok": true}'
     response = mock.Mock(
         length=len(payload),
