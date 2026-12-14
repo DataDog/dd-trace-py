@@ -940,7 +940,8 @@ def _annotate_llmobs_span_data(
         if dd_sampling_decision is not None:
             llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.SAMPLING_DECISION] = dd_sampling_decision
         if dd_ab_base_model is not None:
-            llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_BASE_MODEL] = dd_ab_base_model
+            # Preserve the request's model string even if its type overrides __str__.
+            llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_BASE_MODEL] = str.__str__(dd_ab_base_model)
         if dd_ab_error is not None:
             llmobs_span_data[LLMOBS_STRUCT.DD][LLMOBS_STRUCT.AB_ERROR] = str(dd_ab_error)
     except Exception as e:

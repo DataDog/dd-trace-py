@@ -15,6 +15,7 @@ cannot produce - an evaluation raising, a provider failing to register.
 
 import asyncio
 from contextlib import contextmanager
+from enum import Enum
 import os
 import threading
 from unittest import mock
@@ -243,6 +244,19 @@ def test_model_ab_fields_share_one_prefix():
 def test_model_ab_field_names_match_the_intake_contract():
     assert LLMOBS_STRUCT.AB_BASE_MODEL == "ab_base_model"
     assert LLMOBS_STRUCT.AB_ERROR == "ab_error"
+
+
+def test_model_ab_base_model_normalizes_string_subclasses(captured, model_ab_enabled, llmobs, test_spans):
+    class ModelName(str, Enum):
+        REQUESTED = ORIGINAL
+
+    openai_chat(captured, model=ModelName.REQUESTED)
+
+    assert captured.models == [ORIGINAL]
+    span = one_llm_span(test_spans)
+    base_model = _get_llmobs_data_metastruct(span)["_dd"][LLMOBS_STRUCT.AB_BASE_MODEL]
+    assert base_model == ORIGINAL
+    assert type(base_model) is str  # The APM MessagePack encoder requires an exact str.
 
 
 # ---------------------------------------------------------------------------
