@@ -69,7 +69,9 @@ Input recordings are trimmed to the provider's speech-start offset, including it
 prefix padding. When an input recording cannot be aligned safely with the speech
 phase, LLM Observability omits its audio attachment and records
 ``input_audio_alignment="unavailable"`` in the response metadata. Transcripts and
-audio presence markers remain available.
+audio presence markers remain available. VAD trimming applies only to microphone
+appends; standalone audio items remain intact. Alignment is retried when microphone
+samples arrive after a speech-start event.
 
 
 Realtime output playback
@@ -88,11 +90,16 @@ phase duration, but does not establish the device's playback start time. Transcr
 remain the provider's generated text because word-level playback boundaries are unavailable.
 
 
-Generation metadata retains the settings in effect when the response started.
-Reconnecting to a different call ends unfinished generations at the original
-disconnect time. Microphone audio queued during recovery is omitted when its
-position in the replacement call cannot be established; input metadata records
-``input_audio_alignment="unavailable"``, while queued text and audio presence remain.
+Generation metadata retains the settings in effect when the response started;
+settings from a replaced session do not carry into a new session. Reconnect targets
+use the actual WebSocket handshake, including client defaults, and take effect only
+after the SDK completes recovery. Unfinished generations from a replaced call or a
+failed recovery end at the original disconnect time.
+
+Recovery preserves queued microphone recordings when their delivery and the new
+input-buffer origin are known. When alignment is uncertain, input metadata records
+``input_audio_alignment="unavailable"`` and omits the recording, while queued text,
+transcripts and audio presence remain.
 
 
 Configuration

@@ -16,6 +16,8 @@ from typing import AsyncIterator
 from typing import Callable
 from typing import Iterator
 from typing import Optional
+from urllib.parse import parse_qsl
+from urllib.parse import urlsplit
 import weakref
 
 from ddtrace.contrib._events.openai_realtime import OpenAIRealtimeSessionEvent
@@ -72,6 +74,21 @@ def _finish_session_on_gc(state: RealtimeSessionObserver) -> None:
         log.debug("error finalizing realtime session on connection drop", exc_info=True)
 
 
+def _connection_call_id(connection: Any, fallback: Any) -> Optional[str]:
+    """Use the actual handshake, including SDK defaults and base-URL parameters."""
+    socket = getattr(connection, "_connection", None)
+    path = getattr(getattr(socket, "request", None), "path", None)
+    if not isinstance(path, str):
+        path = getattr(socket, "path", None)  # Older websockets clients expose the path directly.
+    if isinstance(path, str):
+        try:
+            return next((value or None for key, value in parse_qsl(urlsplit(path).query) if key == "call_id"), None)
+        except ValueError:
+            log.debug("error reading realtime handshake query", exc_info=True)
+    # Custom transports need not expose a handshake request.
+    return fallback if isinstance(fallback, str) and fallback else None
+
+
 def _attach_session(instance: Any, connection: Any) -> None:
     if not core.has_listeners(OpenAIRealtimeSessionEvent.event_name):
         return
@@ -84,7 +101,9 @@ def _attach_session(instance: Any, connection: Any) -> None:
         if state is None:
             return
         connection._dd_realtime_state = state
-        connection._dd_realtime_call_id = getattr(instance, "_dd_realtime_call_id", None)
+        connection._dd_realtime_call_id = _connection_call_id(
+            connection, getattr(instance, "_dd_realtime_call_id", None)
+        )
         connection._dd_realtime_explicit_call_id = getattr(instance, "_dd_realtime_explicit_call_id", None)
         connection._dd_realtime_persistent_session = bool(connection._dd_realtime_call_id)
         # An observer may hold events until a later one, or until `finish_session`, so a caller that
@@ -260,7 +279,7 @@ def _reconnect_target(instance: Any, query: Any) -> None:
     previous = getattr(instance, "_dd_realtime_call_id", None)
     explicit = getattr(instance, "_dd_realtime_explicit_call_id", None)
     call_id = explicit if isinstance(explicit, str) else query.get("call_id") if isinstance(query, Mapping) else None
-    call_id = call_id if isinstance(call_id, str) and call_id else None
+    call_id = _connection_call_id(instance, call_id)
     on_target = getattr(state, "on_reconnect_target", None)
     if callable(on_target):
         try:
@@ -273,64 +292,69 @@ def _reconnect_target(instance: Any, query: Any) -> None:
     instance._dd_realtime_persistent_session = call_id is not None
 
 
-def _reconnect_attempt(instance: Any) -> None:
-    if not getattr(instance, "_dd_realtime_call_id", None):
-        return
-    on_lost = getattr(getattr(instance, "_dd_realtime_state", None), "on_transport_lost", None)
-    if callable(on_lost):
-        try:
+def _reconnect_attempt(instance: Any, *, audio_delivery_uncertain: bool) -> None:
+    state = getattr(instance, "_dd_realtime_state", None)
+    try:
+        on_lost = getattr(state, "on_transport_lost", None)
+        if getattr(instance, "_dd_realtime_call_id", None) and callable(on_lost):
             on_lost(session_persists=True)
-        except Exception:
-            log.debug("error observing realtime reconnect attempt", exc_info=True)
+        on_attempt = getattr(state, "on_reconnect_attempt", None)
+        if callable(on_attempt):
+            on_attempt(audio_delivery_uncertain=audio_delivery_uncertain)
+    except Exception:
+        log.debug("error observing realtime reconnect attempt", exc_info=True)
 
 
 def patched_reconnect(func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-    make_ws = getattr(instance, "_make_ws", None)
     callback = getattr(instance, "_on_reconnecting", None)
-    if getattr(instance, "_dd_realtime_state", None) is None or not callable(make_ws) or not callable(callback):
+    if getattr(instance, "_dd_realtime_state", None) is None or not callable(callback):
         return func(*args, **kwargs)
 
-    def connect(query: Any, headers: Any) -> Any:
-        connection = make_ws(query, headers)
-        _reconnect_target(instance, query)
-        return connection
+    previous_connection = getattr(instance, "_connection", None)
 
     def reconnecting(event: Any) -> Any:
-        _reconnect_attempt(instance)
+        nonlocal previous_connection
+        connection = getattr(instance, "_connection", None)
+        # A failed handshake leaves the old socket; a failed queue flush replaces it.
+        _reconnect_attempt(instance, audio_delivery_uncertain=connection is not previous_connection)
+        previous_connection = connection
         return callback(event)
 
-    instance._make_ws = connect
     instance._on_reconnecting = reconnecting
     try:
-        return func(*args, **kwargs)
+        recovered = func(*args, **kwargs)
+        if recovered:
+            # A successful handshake alone is insufficient: queue delivery can still fail.
+            _reconnect_target(instance, getattr(instance, "_extra_query", None))
+        return recovered
     finally:
-        instance._make_ws = make_ws
         instance._on_reconnecting = callback
 
 
 async def patched_async_reconnect(
     func: Callable[..., Any], instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Any:
-    make_ws = getattr(instance, "_make_ws", None)
     callback = getattr(instance, "_on_reconnecting", None)
-    if getattr(instance, "_dd_realtime_state", None) is None or not callable(make_ws) or not callable(callback):
+    if getattr(instance, "_dd_realtime_state", None) is None or not callable(callback):
         return await func(*args, **kwargs)
 
-    async def connect(query: Any, headers: Any) -> Any:
-        connection = await make_ws(query, headers)
-        _reconnect_target(instance, query)
-        return connection
+    previous_connection = getattr(instance, "_connection", None)
 
     def reconnecting(event: Any) -> Any:
-        _reconnect_attempt(instance)
+        nonlocal previous_connection
+        connection = getattr(instance, "_connection", None)
+        # A failed handshake leaves the old socket; a failed queue flush replaces it.
+        _reconnect_attempt(instance, audio_delivery_uncertain=connection is not previous_connection)
+        previous_connection = connection
         return callback(event)
 
-    instance._make_ws = connect
     instance._on_reconnecting = reconnecting
     try:
-        return await func(*args, **kwargs)
+        recovered = await func(*args, **kwargs)
+        if recovered:
+            _reconnect_target(instance, getattr(instance, "_extra_query", None))
+        return recovered
     finally:
-        instance._make_ws = make_ws
         instance._on_reconnecting = callback
 
 

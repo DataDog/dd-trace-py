@@ -239,11 +239,70 @@ class _AudioAccumulator:
         self.rate = 0
 
 
+class _InputAudioAccumulator(_AudioAccumulator):
+    """Keep standalone item clips outside the microphone's VAD buffer timeline."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.microphone_bytes = 0
+        # Allocate source flags only when a standalone clip shares this input turn.
+        self._microphone_chunks: Optional[list[bool]] = None
+
+    def append(self, b64: str, mime: str = "", rate: int = 0, *, microphone: bool = True) -> None:
+        if not b64:
+            return
+        previous_bytes = self.total_decoded_bytes
+        previous_chunks = len(self.chunks)
+        super().append(b64, mime, rate)
+        if microphone:
+            self.microphone_bytes += self.total_decoded_bytes - previous_bytes
+        elif self._microphone_chunks is None:
+            self._microphone_chunks = [True] * previous_chunks
+        if self._microphone_chunks is not None:
+            if self.oversize:
+                self._microphone_chunks = []
+            else:
+                self._microphone_chunks.append(microphone)
+
+    def trim_leading(self, decoded_bytes: int) -> None:
+        trim = min(max(0, decoded_bytes), self.microphone_bytes)
+        if self._microphone_chunks is None:
+            previous = self.microphone_bytes
+            super().trim_leading(trim)
+            self.microphone_bytes = previous - trim
+            return
+        remaining = trim
+        chunks: list[str] = []
+        sizes: list[int] = []
+        sources: list[bool] = []
+        for chunk, size, microphone in zip(self.chunks, self._chunk_bytes, self._microphone_chunks):
+            if microphone and remaining:
+                if remaining >= size:
+                    remaining -= size
+                    continue
+                raw = base64.b64decode(chunk)[remaining:]
+                chunk, size = base64.b64encode(raw).decode("ascii"), len(raw)
+                remaining = 0
+            chunks.append(chunk)
+            sizes.append(size)
+            sources.append(microphone)
+        self.chunks, self._chunk_bytes, self._microphone_chunks = chunks, sizes, sources
+        self._bytes = sum(sizes)
+        self.oversize = self._bytes > _AUDIO_ACCUM_MAX_BYTES
+        self.total_decoded_bytes -= trim
+        self.microphone_bytes -= trim
+
+    def clear(self) -> None:
+        super().clear()
+        self.microphone_bytes = 0
+        self._microphone_chunks = None
+
+
 class _InputTurn:
     """Accumulated user input (audio + transcript/text) for a single turn."""
 
     def __init__(self) -> None:
-        self.audio = _AudioAccumulator()
+        self.audio = _InputAudioAccumulator()
         self.text: str = ""
         self.transcript: str = ""
         self.item_id: Optional[str] = None
@@ -258,6 +317,7 @@ class _InputTurn:
         # this turn, so a VAD offset can be converted into a byte offset into `audio`.
         self.audio_base_ms: Optional[float] = None
         self.audio_alignment_unavailable = False
+        self.audio_onset: Optional[tuple[float, int]] = None
         # Tool results the app fed back (function_call_output) before the next response.
         self.tool_results: list[ToolResult] = []
 
@@ -270,6 +330,7 @@ class _InputTurn:
         self.speech_start_ns = None
         self.audio_base_ms = None
         self.audio_alignment_unavailable = False
+        self.audio_onset = None
 
 
 class _ReconnectOrigin:
@@ -279,7 +340,9 @@ class _ReconnectOrigin:
         self.text_chars = len(pending.text)
         self.transcript_chars = len(pending.transcript)
         self.tool_results = len(pending.tool_results)
-        self.audio_ns: Optional[int] = None
+        self.audio = _InputAudioAccumulator()
+        self.audio_at_ns: Optional[int] = None
+        self.audio_delivery_uncertain = False
 
 
 class _ResponseTurn:
@@ -390,6 +453,8 @@ class _RealtimeState:
         self._input_audio_mime = self._output_audio_mime = ""
         self._input_audio_rate = self._output_audio_rate = 24000
         self._input_transcription_enabled = False
+        self._session_config.clear()
+        self._model = None
         self._reconnect_origin = None
         return ready
 
@@ -407,6 +472,16 @@ class _RealtimeState:
         for turn in ready:
             self._finalize_turn(turn, force=True)
 
+    def on_reconnect_attempt(self, *, audio_delivery_uncertain: bool = False) -> None:
+        """Keep failed queue flushes distinct from failures before a socket opened."""
+        if not audio_delivery_uncertain:
+            return
+        with self._state_lock:
+            if self._reconnect_origin is not None:
+                self._reconnect_origin.audio_delivery_uncertain = True
+            else:
+                self._pending_input.audio_alignment_unavailable = True
+
     def on_reconnect_target(self, *, session_persists: bool, session_is_call: bool) -> None:
         """Resolve the actual target after the SDK applies reconnect overrides."""
         with self._state_lock:
@@ -419,22 +494,31 @@ class _RealtimeState:
                 return
             self._reconnect_origin = None
             if session_persists:
+                if origin.audio_delivery_uncertain and origin.audio.present:
+                    self._pending_input.audio_alignment_unavailable = True
                 return
             queued = self._pending_input
             same_input = queued is origin.pending
             text = queued.text[origin.text_chars :] if same_input else queued.text
             transcript = queued.transcript[origin.transcript_chars :] if same_input else queued.transcript
             results = queued.tool_results[origin.tool_results :] if same_input else queued.tool_results
-            audio_ns = origin.audio_ns if queued.audio.present else None
+            audio = origin.audio
             ready = self._reset_transport_locked(origin.lost_ns)
             self._pending_input.text = text
             self._pending_input.transcript = transcript
             self._pending_input.tool_results = list(results)
-            if audio_ns is not None:
-                # The new call's media origin is unknown: keep presence, not a misleading recording.
-                self._pending_input.audio.present = True
-                self._pending_input.audio.start_ns = audio_ns
-                self._pending_input.audio_alignment_unavailable = True
+            if audio.present:
+                if not session_is_call and not origin.audio_delivery_uncertain:
+                    # All recovery appends reached a fresh model buffer, whose origin is zero.
+                    self._pending_input.audio = audio
+                    self._pending_input.audio_base_ms = 0.0
+                    self._pending_input_bytes = audio.microphone_bytes
+                    self._pending_input_bytes_at_ns = origin.audio_at_ns
+                else:
+                    # Attached calls and failed queue flushes have no reliable media origin.
+                    self._pending_input.audio.present = True
+                    self._pending_input.audio.start_ns = audio.start_ns
+                    self._pending_input.audio_alignment_unavailable = True
         for turn in ready:
             self._finalize_turn(turn, force=True)
 
@@ -460,7 +544,7 @@ class _RealtimeState:
                 with self._state_lock:
                     self._pending_input.discard_audio()
                     if self._reconnect_origin is not None:
-                        self._reconnect_origin.audio_ns = None
+                        self._reconnect_origin.audio.clear()
             elif event_type == "conversation.item.create":
                 self._absorb_input_item(_get_attr(event, "item", None))
             self._flush_playing()
@@ -500,6 +584,8 @@ class _RealtimeState:
             if event_type == "input_audio_buffer.cleared":
                 with self._state_lock:
                     self._pending_input.discard_audio()
+                    if self._reconnect_origin is not None:
+                        self._reconnect_origin.audio.clear()
                 return
             if event_type == "conversation.item.input_audio_transcription.completed":
                 item_id = _get_attr(event, "item_id", None)
@@ -574,12 +660,10 @@ class _RealtimeState:
         """Buffer a client audio append for the pending turn and advance the input-buffer clock."""
         with self._state_lock:
             pending = self._pending_input
-            if self._reconnect_origin is not None and self._reconnect_origin.audio_ns is None:
-                self._reconnect_origin.audio_ns = time.time_ns()
             # Fold in anything buffered before the format was known first, so the base offset captured
             # below sits on the same timeline the VAD offsets are later projected against.
             self._advance_input_buffer_clock(0)
-            if pending.audio.start_ns is None and self._input_buffer_ms_at_ns is not None:
+            if not pending.audio.microphone_bytes and self._input_buffer_ms_at_ns is not None:
                 # First chunk of this turn and the clock is live: remember where it sits on the session's
                 # input-buffer timeline, so a VAD offset can be turned into a byte offset into what we
                 # buffer here. Left at None while the clock is dead, since a base of 0 would read as
@@ -587,6 +671,10 @@ class _RealtimeState:
                 pending.audio_base_ms = self._input_buffer_ms
             pending.audio.append(b64, self._input_audio_mime, self._input_audio_rate)
             self._advance_input_buffer_clock(_decoded_b64_len(b64))
+            if self._reconnect_origin is not None:
+                self._reconnect_origin.audio.append(b64)
+                self._reconnect_origin.audio_at_ns = time.time_ns()
+            self._align_pending_input()
 
     def _advance_input_buffer_clock(self, decoded_bytes: int) -> None:
         """Track how far into the session's input audio the buffer now extends, and when we got there.
@@ -614,9 +702,7 @@ class _RealtimeState:
             # this segment's origin even if it began before confirmation or after a buffer clear.
             mime, rate = _segment_format(pending.audio, self._input_audio_mime, self._input_audio_rate)
             if _bytes_per_second(mime, rate) == bytes_per_second:
-                pending.audio_base_ms = (
-                    self._input_buffer_ms - pending.audio.total_decoded_bytes / bytes_per_second * 1000
-                )
+                pending.audio_base_ms = self._input_buffer_ms - pending.audio.microphone_bytes / bytes_per_second * 1000
                 if not pending.audio.mime:
                     pending.audio.mime, pending.audio.rate = mime, rate
 
@@ -643,21 +729,34 @@ class _RealtimeState:
             offset_ms = _as_float(audio_start_ms)
             if offset_ms is not None and not 0 <= offset_ms < float("inf"):
                 offset_ms = None
-            onset_ns = self._buffer_offset_to_wall_ns(offset_ms, time.time_ns())
-            pending.speech_start_ns = onset_ns
-            had_audio = pending.audio.start_ns is not None
-            trim_bytes = self._pre_onset_bytes(offset_ms)
-            if trim_bytes is None:
-                # A speech phase cannot place this recording safely. Keep the transcript/audio marker,
-                # but omit the recording and expose the missing alignment in response metadata.
+            observed_ns = time.time_ns()
+            pending.speech_start_ns = self._buffer_offset_to_wall_ns(offset_ms, observed_ns)
+            if offset_ms is None:
                 pending.audio_alignment_unavailable = True
             else:
-                if pending.audio.oversize and trim_bytes < pending.audio.total_decoded_bytes:
-                    pending.audio_alignment_unavailable = True
-                pending.audio.trim_leading(trim_bytes)
-            if had_audio:
-                # Re-anchor the segment on the onset: whatever survived the trim starts there.
-                pending.audio.start_ns = onset_ns
+                pending.audio_onset = (offset_ms, observed_ns)
+                self._align_pending_input()
+
+    def _align_pending_input(self, *, final: bool = False) -> None:
+        """Retry a VAD onset while accepted microphone samples or their format are in flight."""
+        pending = self._pending_input
+        if pending.audio_onset is None:
+            return
+        offset_ms, observed_ns = pending.audio_onset
+        trim_bytes = self._pre_onset_bytes(offset_ms)
+        if trim_bytes is None:
+            if final:
+                pending.audio_alignment_unavailable = True
+            return
+        pending.audio_onset = None
+        onset_ns = self._buffer_offset_to_wall_ns(offset_ms, observed_ns)
+        pending.speech_start_ns = onset_ns
+        had_audio = pending.audio.start_ns is not None
+        if pending.audio.oversize and trim_bytes < pending.audio.total_decoded_bytes:
+            pending.audio_alignment_unavailable = True
+        pending.audio.trim_leading(trim_bytes)
+        if had_audio:
+            pending.audio.start_ns = onset_ns
 
     def _pre_onset_bytes(self, audio_start_ms: Any) -> Optional[int]:
         """Decoded byte count of the audio buffered for this turn ahead of the speech onset."""
@@ -778,6 +877,8 @@ class _RealtimeState:
         # anymore, and that any held playback is over (or was cut off without a truncation reaching
         # us), so flush both rather than let a span hang.
         with self._state_lock:
+            self._advance_input_buffer_clock(0)
+            self._align_pending_input(final=True)
             input_turn = self._pending_input
             self._pending_input = _InputTurn()
             transport_generation = self._transport_generation
@@ -875,7 +976,14 @@ class _RealtimeState:
             if self._closed:
                 return
             self._closed = True
+            end_ns = self._reconnect_origin.lost_ns if self._reconnect_origin is not None else time.time_ns()
+            # Span-creation callbacks may still be returning on another thread.
+            self._transport_generation += 1
+            self._transport_lost_ns = end_ns
             pending = list(self._responses.values())
+            for turn in pending:
+                if turn.response_done_ns is None:
+                    turn.response_done_ns = end_ns
         self._flush_awaiting()
         self._flush_playing(force=True)
         for turn in pending:
@@ -1070,7 +1178,7 @@ class _RealtimeState:
     def _tag_response(self, turn: _ResponseTurn) -> None:
         if turn.span is None:
             return
-        input_audio = turn.input.audio
+        input_audio: _AudioAccumulator = turn.input.audio
         metadata = self._session_metadata(turn)
         if turn.input.audio_alignment_unavailable:
             input_audio = _AudioAccumulator()
@@ -1232,9 +1340,11 @@ class _RealtimeState:
                 elif part_type in ("input_audio", "audio"):
                     audio = _get_attr(part, "audio", None)
                     if audio:
-                        if self._reconnect_origin is not None and self._reconnect_origin.audio_ns is None:
-                            self._reconnect_origin.audio_ns = time.time_ns()
-                        self._pending_input.audio.append(audio, self._input_audio_mime, self._input_audio_rate)
+                        if self._reconnect_origin is not None:
+                            self._reconnect_origin.audio.append(audio, microphone=False)
+                        self._pending_input.audio.append(
+                            audio, self._input_audio_mime, self._input_audio_rate, microphone=False
+                        )
                     transcript = _get_attr(part, "transcript", None)
                     if transcript:
                         self._pending_input.transcript += str(transcript)

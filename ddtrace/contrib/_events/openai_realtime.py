@@ -9,7 +9,10 @@ from ddtrace.internal.core.events import Event
 
 
 class RealtimeSessionObserver(Protocol):
-    """Observers may optionally handle transport-loss and reconnect-target notifications during recovery."""
+    """Required event-only contract. Recovery hooks are optional and discovered with getattr:
+    on_transport_lost(session_persists=...), on_reconnect_attempt(audio_delivery_uncertain=...), and
+    on_reconnect_target(session_persists=..., session_is_call=...).
+    """
 
     def on_client_event(self, event: Any) -> None: ...
     def on_server_event(self, event: Any) -> None: ...

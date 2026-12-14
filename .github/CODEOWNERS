@@ -263,6 +263,7 @@ src/native/crashtracker*                     @DataDog/profiling-python @DataDog/
 .agents/skills/apm-integrations/     @DataDog/apm-python-guild @DataDog/apm-idm-python
 
 # MLObs
+benchmarks/openai_realtime_playback/                          @DataDog/ml-observability
 ddtrace/llmobs/                                               @DataDog/ml-observability
 # Shared integration event contracts also need their product owners.
 ddtrace/contrib/_events/llm.py                               @DataDog/apm-python-guild @DataDog/apm-idm-python @DataDog/ml-observability

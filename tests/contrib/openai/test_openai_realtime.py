@@ -1330,8 +1330,8 @@ def test_realtime_invalid_onset_omits_recording(monkeypatch, offset):
     assert "audio_parts" not in integration.responses[0]["input_messages"][0]
 
 
-@pytest.mark.parametrize("initial_ms,onset", [(0, None), (0, 0), (100, 200)])
-def test_realtime_unmappable_onset_cannot_anchor_later_audio(monkeypatch, initial_ms, onset):
+@pytest.mark.parametrize("initial_ms,onset", [(0, None), (0, 0), (100, 200), (100, 400)])
+def test_realtime_deferred_onset_resolves_only_when_audio_catches_up(monkeypatch, initial_ms, onset):
     clock = _Clock()
     monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
     integration, state = _new_state()
@@ -1340,9 +1340,19 @@ def test_realtime_unmappable_onset_cannot_anchor_later_audio(monkeypatch, initia
     mic.stream(initial_ms)
     state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=onset))
     mic.stream(200)
+    input_end_ms = mic.buffer_ms
+    recorded = b"".join(mic.blocks)
     _respond(state, mic, "unmappable", agent_audio_ms=100)
-    assert integration.responses[0]["metadata"]["input_audio_alignment"] == "unavailable"
-    assert "audio_parts" not in integration.responses[0]["input_messages"][0]
+    response = integration.responses[0]
+    if onset is None or onset > input_end_ms:
+        assert response["metadata"]["input_audio_alignment"] == "unavailable"
+        assert "audio_parts" not in response["input_messages"][0]
+    else:
+        assert "input_audio_alignment" not in response["metadata"]
+        expected = recorded[onset * 48 :]
+        assert response["input_messages"][0]["audio_parts"] == [
+            {"mime_type": "audio/wav", "content": _wav_b64(expected)}
+        ]
 
 
 def test_realtime_capped_input_cannot_export_a_misaligned_suffix(monkeypatch):
@@ -2901,3 +2911,402 @@ def test_realtime_model_recovery_checks_replacement_call_audio_alignment(monkeyp
     else:
         assert response["input_messages"][0]["audio_parts"] == [{"mime_type": "audio/wav", "content": _wav_b64(audio)}]
         assert "input_audio_alignment" not in response["metadata"]
+
+
+@pytest.mark.parametrize("clip_first", [False, True])
+@pytest.mark.parametrize("onset_ms", [0, 5])
+def test_realtime_review_vad_retains_standalone_audio(monkeypatch, clip_first, onset_ms):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    clip, mic = _agent_pcm(10), b"\x02\x00" * 240
+    item = {
+        "type": "conversation.item.create",
+        "item": {"role": "user", "content": [{"type": "input_audio", "audio": _b64(clip)}]},
+    }
+    if clip_first:
+        state.on_client_event(item)
+    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(mic)})
+    if not clip_first:
+        state.on_client_event(item)
+    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=onset_ms))
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="reply")))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
+    trimmed = mic[onset_ms * 48 :]
+    expected = clip + trimmed if clip_first else trimmed + clip
+    assert integration.responses[0]["input_messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(expected)}
+    ]
+
+
+@pytest.mark.skipif(RealtimeConnection is None, reason="openai realtime API not available")
+def test_realtime_review_vad_waits_for_accepted_microphone_append(openai, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    accepted, release, sent = original_Event(), original_Event(), original_Event()
+    errors = []
+
+    class Socket(_FakeWebSocket):
+        def send(self, data):
+            accepted.set()
+            if not release.wait(5):
+                raise RuntimeError("microphone gate timed out")
+
+    conn = RealtimeConnection(Socket([]))
+    conn._dd_realtime_state = state
+    audio = _agent_pcm(20)
+
+    def send():
+        try:
+            conn.send({"type": "input_audio_buffer.append", "audio": _b64(audio)})
+        except BaseException as exc:
+            errors.append(exc)
+        finally:
+            sent.set()
+
+    sender = Thread(target=send)
+    sender.start()
+    try:
+        assert accepted.wait(5)
+        state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=5))
+    finally:
+        release.set()
+        sender.join(5)
+    assert sent.is_set() and not errors
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="reply")))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
+    assert "input_audio_alignment" not in integration.responses[0]["metadata"]
+    assert integration.responses[0]["input_messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(audio[5 * 48 :])}
+    ]
+    conn.close()
+
+
+def test_realtime_review_replacement_session_drops_stale_settings(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="old")))
+    clock.advance_ms(100)
+    state.on_transport_lost()
+    state.on_server_event(
+        {"type": "session.created", "session": {"model": "replacement", "output_modalities": ["text"]}}
+    )
+    state.on_server_event(_ns(type="response.created", response=_ns(id="new")))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="new", status="completed")))
+    assert integration.responses[0]["metadata"]["voice"] == "alloy"
+    assert integration.responses[1]["metadata"] == {"output_modalities": ["text"]}
+    assert integration.responses[1]["model_name"] == "replacement"
+
+
+def test_realtime_review_failed_call_recovery_ends_generation_at_disconnect(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="unfinished")))
+    clock.advance_ms(3000)
+    lost_ns = clock.now
+    state.on_transport_lost(session_persists=True)
+    clock.advance_ms(2000)
+    state.finish_session()
+    _assert_ns(integration.responses[0]["span"].finish_ns, lost_ns)
+
+
+@pytest.mark.parametrize("old_pending", [False, True])
+def test_realtime_review_call_to_model_retains_only_recovery_audio(monkeypatch, old_pending):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    if old_pending:
+        state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(_agent_pcm(10))})
+    state.on_transport_lost(session_persists=True)
+    audio = b"\x02\x00" * 480
+    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(audio)})
+    state.on_reconnect_target(session_persists=False, session_is_call=False)
+    state.on_server_event(_session_created(transcription=False))
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="reply")))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
+    assert "input_audio_alignment" not in integration.responses[0]["metadata"]
+    assert integration.responses[0]["input_messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(audio)}
+    ]
+    assert state._input_buffer_ms == 20
+
+
+@pytest.mark.skipif(RealtimeConnection is None, reason="openai realtime API not available")
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.asyncio
+async def test_realtime_review_failed_flush_does_not_commit_call_switch(openai, monkeypatch, asynchronous):
+    pytest.importorskip("websockets")
+    from websockets.exceptions import ConnectionClosedError
+
+    cls = AsyncRealtimeConnection if asynchronous else RealtimeConnection
+    if "on_reconnecting" not in inspect.signature(cls).parameters:
+        pytest.skip("SDK predates reconnect callbacks")
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    _, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="old")))
+    old = state._responses["old"]
+    clock.advance_ms(100)
+    state.on_transport_lost(session_persists=True)
+    observed = []
+
+    class FailedSocket(_FakeWebSocket):
+        def send(self, data):
+            raise RuntimeError("queue flush failed")
+
+    class FailedAsyncSocket(_FakeAsyncWebSocket):
+        async def send(self, data):
+            raise RuntimeError("queue flush failed")
+
+    sockets = [
+        (FailedAsyncSocket if asynchronous else FailedSocket)([]),
+        (_FakeAsyncWebSocket if asynchronous else _FakeWebSocket)([]),
+    ]
+
+    def make_ws(query, headers):
+        socket = sockets.pop(0)
+        socket.request = _ns(path="/realtime?call_id=" + query["call_id"])
+        return socket
+
+    async def async_make_ws(query, headers):
+        return make_ws(query, headers)
+
+    def reconnecting(event):
+        observed.append(old.finalized)
+        conn._send_queue.enqueue(json.dumps({"type": "input_audio_buffer.append", "audio": _b64(_agent_pcm(10))}))
+        return {"extra_query": {"call_id": "call-b" if len(observed) == 1 else "call-a"}}
+
+    conn = cls(
+        (_FakeAsyncWebSocket if asynchronous else _FakeWebSocket)([]),
+        extra_query={"call_id": "call-a"},
+        make_ws=async_make_ws if asynchronous else make_ws,
+        on_reconnecting=reconnecting,
+        initial_delay=0,
+        max_delay=0,
+        max_retries=2,
+    )
+    conn._dd_realtime_state = state
+    conn._dd_realtime_call_id = "call-a"
+    conn._dd_realtime_persistent_session = True
+    try:
+        result = (
+            await conn._reconnect(ConnectionClosedError(None, None))
+            if asynchronous
+            else conn._reconnect(ConnectionClosedError(None, None))
+        )
+        assert result is True
+        assert observed == [False, False]
+        assert state._responses["old"] is old and not old.finalized
+        assert conn._dd_realtime_call_id == "call-a"
+    finally:
+        if asynchronous:
+            await conn.close()
+        else:
+            conn.close()
+
+
+@pytest.mark.skipif(RealtimeConnection is None, reason="openai realtime API not available")
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("source", ["default", "url", "default_and_query"])
+@pytest.mark.asyncio
+async def test_realtime_review_effective_handshake_call_identity(
+    openai, openai_llmobs, monkeypatch, asynchronous, source
+):
+    pytest.importorskip("websockets")
+    import websockets.asyncio.client
+    from websockets.exceptions import ConnectionClosedError
+    import websockets.sync.client
+
+    cls = AsyncRealtimeConnection if asynchronous else RealtimeConnection
+    if "on_reconnecting" not in inspect.signature(cls).parameters:
+        pytest.skip("SDK predates reconnect callbacks")
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    sockets = []
+
+    def connect(url, **kwargs):
+        socket = (_FakeAsyncWebSocket if asynchronous else _FakeWebSocket)([])
+        socket.request = _ns(path=url)
+        sockets.append(socket)
+        return socket
+
+    async def async_connect(url, **kwargs):
+        return connect(url, **kwargs)
+
+    monkeypatch.setattr(websockets.sync.client, "connect", connect)
+    monkeypatch.setattr(websockets.asyncio.client, "connect", async_connect)
+    try:
+        from openai.lib import _websocket
+    except ImportError:
+        pass  # Older SDKs import websockets directly.
+    else:
+        monkeypatch.setattr(_websocket, "_connect_sync", connect, raising=False)
+        monkeypatch.setattr(_websocket, "_WebSocketConnect", async_connect, raising=False)
+    options = (
+        {"websocket_base_url": "wss://example.test/v1?call_id=call-a"}
+        if source == "url"
+        else {"default_query": {"call_id": "call-a"}}
+    )
+    client = (openai.AsyncOpenAI if asynchronous else openai.OpenAI)(**options)
+    manager = client.realtime.connect(
+        model="gpt-realtime",
+        extra_query={"call_id": "call-a"} if source == "default_and_query" else {},
+        on_reconnecting=lambda event: {"extra_query": {}},
+        initial_delay=0,
+        max_delay=0,
+    )
+    conn = await manager.__aenter__() if asynchronous else manager.__enter__()
+    try:
+        state = conn._dd_realtime_state
+        state.on_server_event(_session_created(transcription=False))
+        state.on_server_event(_ns(type="response.created", response=_ns(id="old")))
+        old = state._responses["old"]
+        assert conn._dd_realtime_persistent_session is True
+        scope = _realtime._Iteration(conn)
+        token = _realtime._iteration.set(scope)
+        try:
+            _realtime._receive_failed(conn)
+        finally:
+            scope.connection = None
+            _realtime._iteration.reset(token)
+        assert not old.finalized
+        result = (
+            await conn._reconnect(ConnectionClosedError(None, None))
+            if asynchronous
+            else conn._reconnect(ConnectionClosedError(None, None))
+        )
+        assert result is True
+        assert conn._dd_realtime_call_id == "call-a"
+        assert state._responses["old"] is old and not old.finalized
+    finally:
+        if asynchronous:
+            await manager.__aexit__(None, None, None)
+        else:
+            manager.__exit__(None, None, None)
+
+
+@pytest.mark.skipif(RealtimeConnection is None, reason="openai realtime API not available")
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("failure", ["handshake", "flush"])
+@pytest.mark.asyncio
+async def test_realtime_review_call_to_model_preserves_known_queue_delivery(openai, monkeypatch, asynchronous, failure):
+    pytest.importorskip("websockets")
+    from websockets.exceptions import ConnectionClosedError
+
+    cls = AsyncRealtimeConnection if asynchronous else RealtimeConnection
+    if "on_reconnecting" not in inspect.signature(cls).parameters:
+        pytest.skip("SDK predates reconnect callbacks")
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_transport_lost(session_persists=True)
+    payloads = [_agent_pcm(20), b"\x02\x00" * 240]
+    tasks, attempts = [], []
+
+    class FailedSocket(_FakeWebSocket):
+        def send(self, data):
+            raise RuntimeError("queue flush failed")
+
+    class FailedAsyncSocket(_FakeAsyncWebSocket):
+        async def send(self, data):
+            raise RuntimeError("queue flush failed")
+
+    async def queue(audio):
+        await conn.send({"type": "input_audio_buffer.append", "audio": _b64(audio)})
+
+    def reconnecting(event):
+        attempts.append(event.attempt)
+        audio = payloads[len(attempts) - 1]
+        if asynchronous:
+            tasks.append(asyncio.create_task(queue(audio)))
+        else:
+            conn.send({"type": "input_audio_buffer.append", "audio": _b64(audio)})
+        return {"extra_query": {"model": "gpt-realtime"}}
+
+    def make_ws(query, headers):
+        if len(attempts) == 1:
+            if failure == "handshake":
+                raise RuntimeError("handshake failed")
+            return (FailedAsyncSocket if asynchronous else FailedSocket)([])
+        return (_FakeAsyncWebSocket if asynchronous else _FakeWebSocket)([])
+
+    async def async_make_ws(query, headers):
+        await asyncio.gather(*tasks)
+        return make_ws(query, headers)
+
+    conn = cls(
+        (_FakeAsyncWebSocket if asynchronous else _FakeWebSocket)([]),
+        extra_query={"call_id": "call-a"},
+        make_ws=async_make_ws if asynchronous else make_ws,
+        on_reconnecting=reconnecting,
+        initial_delay=0,
+        max_delay=0,
+        max_retries=2,
+    )
+    conn._dd_realtime_state = state
+    conn._dd_realtime_call_id = "call-a"
+    conn._dd_realtime_persistent_session = True
+    try:
+        result = (
+            await conn._reconnect(ConnectionClosedError(None, None))
+            if asynchronous
+            else conn._reconnect(ConnectionClosedError(None, None))
+        )
+        assert result is True and attempts == [1, 2]
+        state.on_server_event(_session_created(transcription=False))
+        state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+        state.on_server_event(_ns(type="response.created", response=_ns(id="reply")))
+        state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
+        response = integration.responses[0]
+        if failure == "handshake":
+            assert "input_audio_alignment" not in response["metadata"]
+            assert response["input_messages"][0]["audio_parts"] == [
+                {"mime_type": "audio/wav", "content": _wav_b64(b"".join(payloads))}
+            ]
+        else:
+            assert response["input_messages"] == [{"role": "user", "content": "[audio]"}]
+            assert response["metadata"]["input_audio_alignment"] == "unavailable"
+    finally:
+        if asynchronous:
+            await conn.close()
+        else:
+            conn.close()
+
+
+@pytest.mark.parametrize("call_recovery", [False, True])
+def test_realtime_review_close_during_generation_creation_keeps_endpoint(monkeypatch, call_recovery):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    trace = integration.trace
+    endpoint = []
+
+    def close_during_trace(operation_id, **kwargs):
+        span = trace(operation_id, **kwargs)
+        if operation_id == "createRealtimeResponse":
+            clock.advance_ms(1000)
+            endpoint.append(clock.now)
+            if call_recovery:
+                state.on_transport_lost(session_persists=True)
+                clock.advance_ms(2000)
+            state.finish_session()
+        return span
+
+    monkeypatch.setattr(integration, "trace", close_during_trace)
+    state.on_server_event(_ns(type="response.created", response=_ns(id="late")))
+    assert len(integration.responses) == 1
+    _assert_ns(integration.responses[0]["span"].finish_ns, endpoint[0])
