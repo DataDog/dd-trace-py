@@ -10,4 +10,5 @@ fixes:
     App and API Protection: Fixes an issue where outgoing JSON request bodies sent with
     ``http.client`` or ``urllib3`` (including ``requests``), and JSON response bodies received
     with ``urllib.request``, are not analyzed when the ``Content-Type`` header uses non-standard
-    casing or includes parameters such as ``charset``.
+    casing, includes parameters such as ``charset``, or uses a JSON media type other than
+    ``application/json`` (such as ``application/vnd.api+json``).
