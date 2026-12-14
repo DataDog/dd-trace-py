@@ -290,21 +290,32 @@ def _provider_mcp_payload(
 
 def _provider_mcp_messages(
     message: "AIMessage", mcp_servers: Optional[dict[str, MCPServer]], approval_requests: bool
-) -> tuple[list[Message], list[ToolCall]]:
-    """The MCP calls that OpenAI or Anthropic ran for message, each with its result, and its MCP approval requests.
+) -> tuple[list[Message], list[ToolCall], str]:
+    """The MCP calls that OpenAI or Anthropic ran for message in block order, its approval requests, and the text after.
 
-    Converted as the provider integrations do; approval requests only with approval_requests and MCP metadata on.
+    Text before a call goes on its assistant message, as the provider integrations convert it; approval requests only
+    with approval_requests and MCP metadata on.
     """
-    content = message.content if isinstance(message.content, list) else []
-    # With output_version v0, langchain-openai keeps the Responses API items in additional_kwargs.
+    # With output_version v0, langchain-openai keeps the Responses API items, which precede the answer, in
+    # additional_kwargs.
     tool_outputs = message.additional_kwargs.get("tool_outputs")
+    blocks = list(tool_outputs) if isinstance(tool_outputs, list) else []
+    if isinstance(message.content, list):
+        blocks.extend(message.content)
     calls: list[Message] = []
     approvals: list[ToolCall] = []
-    for block in content + (tool_outputs if isinstance(tool_outputs, list) else []):
+    text = message.content if isinstance(message.content, str) else ""
+    for block in blocks:
         try:
+            if isinstance(block, str):
+                text += block
+                continue
             block_type = block.get("type") if isinstance(block, dict) else None
-            if block_type == "mcp_call":
-                calls.extend(_mcp_call_messages(block, mcp_servers))
+            converted: list[Message] = []
+            if block_type == "text" and isinstance(block.get("text"), str):
+                text += block["text"]
+            elif block_type == "mcp_call":
+                converted = _mcp_call_messages(block, mcp_servers)
             elif block_type == "mcp_tool_use":
                 tool_call = _tool_call_from_block(block)
                 partial_json = block.get("partial_json")
@@ -313,14 +324,18 @@ def _provider_mcp_messages(
                     tool_call["function"]["arguments"] = partial_json
                 if mcp_servers is not None:
                     _reference_connector_server(tool_call, block, mcp_servers)
-                calls.append(Message(role="assistant", tool_calls=[tool_call]))
+                converted = [Message(role="assistant", tool_calls=[tool_call])]
             elif block_type == "mcp_tool_result":
                 calls.extend(_format_tool_result_block(block))
             elif block_type == "mcp_approval_request" and approval_requests and mcp_servers is not None:
                 approvals.extend(_mcp_approval_request_message(block, mcp_servers)["tool_calls"])
+            if converted and text:
+                converted[0]["content"] = text
+                text = ""
+            calls.extend(converted)
         except Exception:
             logger.debug("Failed to convert a provider MCP block", exc_info=True)
-    return calls, approvals
+    return calls, approvals, text
 
 
 def _convert_messages(
@@ -343,9 +358,10 @@ def _convert_messages(
             elif isinstance(message, ChatMessage):
                 result.append(Message(role=message.role, content=_get_message_text(message)))
             elif isinstance(message, AIMessage):
-                # The MCP calls that the provider ran precede its reply. As in the OpenAI integration, replayed
-                # approval requests are not evaluated: they are history, not the evaluation target.
-                result.extend(_provider_mcp_messages(message, mcp_servers, approval_requests=False)[0])
+                # As in the OpenAI integration, replayed approval requests are not evaluated: they are history, not
+                # the evaluation target.
+                mcp_calls, _, text = _provider_mcp_messages(message, mcp_servers, approval_requests=False)
+                result.extend(mcp_calls)
                 tool_calls = [
                     ToolCall(
                         id=call.get("id", ""),
@@ -363,8 +379,8 @@ def _convert_messages(
                         function=Function(name=function_call.get("name"), arguments=function_call.get("arguments")),
                     )
                     result.append(Message(role="assistant", tool_calls=[tool_call]))
-                if message.content:
-                    result.append(Message(role="assistant", content=_get_message_text(message)))
+                if text:
+                    result.append(Message(role="assistant", content=text))
             elif isinstance(message, ToolMessage):
                 result.append(
                     Message(role="tool", tool_call_id=message.tool_call_id, content=_get_message_text(message))
@@ -482,7 +498,7 @@ def _convert_response_message(
     if not isinstance(message, AIMessage):
         return _convert_messages([message], mcp_servers)
 
-    mcp_calls, approvals = _provider_mcp_messages(message, mcp_servers, approval_requests=True)
+    mcp_calls, approvals, text = _provider_mcp_messages(message, mcp_servers, approval_requests=True)
     tool_calls: list[ToolCall] = [
         ToolCall(
             id=call.get("id", ""),
@@ -507,8 +523,8 @@ def _convert_response_message(
     # the last message only.
     tool_calls.extend(approvals)
 
-    text = _get_message_text(message) if message.content else ""
     if not text and not tool_calls:
+        # A reply that ends with an MCP result keeps it last.
         return mcp_calls
     ai_msg = Message(role="assistant")
     if text:
@@ -742,6 +758,9 @@ def _evaluate_langchain_tool_call(
             return
         provider_servers = _provider_mcp_servers()
         messages = _convert_messages(history, provider_servers)
+        if source_message is not None:
+            # The MCP calls that the provider ran in the reply that issued this call come before it.
+            messages.extend(_provider_mcp_messages(source_message, provider_servers, approval_requests=False)[0])
         tool_call = ToolCall(
             id=call.get("id", ""),
             function=Function(

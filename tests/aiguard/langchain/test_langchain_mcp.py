@@ -671,6 +671,44 @@ async def test_create_agent_provider_mcp_call_of_the_history_keeps_its_server(mo
 @requires_create_agent
 @pytest.mark.asyncio
 @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+async def test_create_agent_provider_mcp_call_of_the_same_reply_precedes_the_checked_call(
+    mock_execute_request, langchain
+):
+    """The ToolNode check keeps the MCP calls that the provider ran in the reply that asked for the client call."""
+    mock_execute_request.return_value = mock_evaluate_response("ALLOW")
+    (search,) = await _load(FakeSession(), connection=_remote_connection(), server_name="docs")
+    provider_search = {
+        "type": "mcp_call",
+        "id": "mcp_call_1",
+        "server_label": "deepwiki",
+        "name": "search",
+        "arguments": '{"query": "a"}',
+        "output": "found",
+    }
+    replies = [
+        AIMessage(content=[provider_search], tool_calls=[{"name": "search", "args": {"query": "b"}, "id": "call_1"}]),
+        AIMessage(content="done"),
+    ]
+
+    await scripted_agent([search], replies).ainvoke({"messages": [HumanMessage(content="look it up")]})
+
+    (request,) = [
+        request
+        for request in mcp_requests(mock_execute_request)
+        if request["messages"][-1].get("tool_calls", [{}])[-1].get("id") == "call_1"
+        and "mcp" in request["messages"][-1]["tool_calls"][-1]
+    ]
+    assert request["messages"][-2] == {"role": "tool", "tool_call_id": "mcp_call_1", "content": "found"}
+    calls = [call for message in request["messages"] for call in message.get("tool_calls") or ()]
+    assert [(call["id"], call.get("mcp")) for call in calls] == [
+        ("mcp_call_1", {"server_id": "mcp_1"}),
+        ("call_1", {"server_id": "mcp_2"}),
+    ]
+
+
+@requires_create_agent
+@pytest.mark.asyncio
+@patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
 async def test_wrapper_tool_named_like_the_mcp_tool_keeps_the_inner_check(mock_execute_request, langchain):
     """ToolNode running a non-MCP tool of the same name does not exempt the MCP call it makes."""
     mock_execute_request.return_value = mock_evaluate_response("ALLOW")
