@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock
 from unittest.mock import patch
 
 import anyio
-import httpx
 import pytest
 
 
@@ -32,6 +31,7 @@ from ddtrace.aiguard import AIGuardAbortError  # noqa: E402
 from ddtrace.aiguard.integrations._mcp import mcp_server  # noqa: E402
 from ddtrace.aiguard.integrations._mcp import safe_stdio_args  # noqa: E402
 from ddtrace.aiguard.integrations._mcp import stdio_program  # noqa: E402
+from ddtrace.contrib.internal.anthropic.patch import ANTHROPIC_VERSION  # noqa: E402
 from tests.aiguard.anthropic.conftest import async_client  # noqa: E402
 from tests.aiguard.anthropic.conftest import payloads as _payloads  # noqa: E402
 from tests.aiguard.anthropic.conftest import sync_client  # noqa: E402
@@ -46,7 +46,10 @@ REMOTE_URL = "https://user:s3cr3t@MCP.Example.com:443/mcp/v1?token=t0k3n#frag"
 REMOTE_SENT_URL = "https://mcp.example.com/mcp/v1"
 ECHO_SERVER = os.path.join(os.path.dirname(__file__), "mcp_echo_server.py")
 # mcp>=2 transports use httpx2, mcp<2 httpx.
-HTTP = getattr(mcp_httpx_utils, "httpx2", httpx)
+HTTP = mcp_httpx_utils.httpx2 if hasattr(mcp_httpx_utils, "httpx2") else mcp_httpx_utils.httpx
+# From anthropic 2.2.0 the tool runner sends each turn on a message thread, with beta.messages.create and only the
+# new messages. Before, its non-streaming requests go through beta.messages.parse, which is not instrumented.
+RUNNER_USES_THREADS = ANTHROPIC_VERSION >= (2, 2)
 
 EXECUTE_REQUEST = "ddtrace.aiguard._api_client.AIGuardClient._execute_request"
 
@@ -405,10 +408,21 @@ def _text_body():
     }
 
 
-def _assert_call_check(mock_execute_request, server):
-    """The only tool call evaluation is the call check: neither the parse-based runner nor an unanalyzed stream is."""
-    (payload,) = _tool_call_payloads(mock_execute_request)
-    _assert_direct_call(payload, server)
+def _assert_call_check(mock_execute_request, server, response_evaluated=False):
+    """The call check, after the evaluation of the response that requested the call when there is one."""
+    payloads = _tool_call_payloads(mock_execute_request)
+    if response_evaluated:
+        response, call = payloads
+        _assert_ordinary_response(response)
+    else:
+        (call,) = payloads
+    _assert_direct_call(call, server)
+
+
+def _block_runner_call(mock_execute_request):
+    """DENY the non-streaming runner's call check; with message threads, its prompt and response are allowed first."""
+    actions = ["ALLOW", "ALLOW", "DENY"] if RUNNER_USES_THREADS else ["DENY"]
+    mock_execute_request.side_effect = [mock_evaluate_response(action) for action in actions]
 
 
 @patch(EXECUTE_REQUEST)
@@ -538,7 +552,7 @@ async def test_sync_tool_runner(mock_execute_request, anthropic_sdk):
         await anyio.to_thread.run_sync(lambda: list(runner))
 
     session.call_tool.assert_awaited_once()
-    _assert_call_check(mock_execute_request, _remote_server())
+    _assert_call_check(mock_execute_request, _remote_server(), response_evaluated=RUNNER_USES_THREADS)
 
 
 @patch(EXECUTE_REQUEST)
@@ -552,12 +566,12 @@ async def test_async_tool_runner(mock_execute_request, anthropic_sdk):
             pass
 
     session.call_tool.assert_awaited_once()
-    _assert_call_check(mock_execute_request, _remote_server())
+    _assert_call_check(mock_execute_request, _remote_server(), response_evaluated=RUNNER_USES_THREADS)
 
 
 @patch(EXECUTE_REQUEST)
 async def test_async_tool_runner_block(mock_execute_request, anthropic_sdk):
-    mock_execute_request.return_value = mock_evaluate_response("DENY")
+    _block_runner_call(mock_execute_request)
     async with _remote_session() as session:
         tool = async_mcp_tool(_mcp_tool_def(), session)
         client = async_client(anthropic_sdk, [_tool_use_body(), _text_body()])
@@ -567,6 +581,7 @@ async def test_async_tool_runner_block(mock_execute_request, anthropic_sdk):
                 pass
 
     session.call_tool.assert_not_called()
+    _assert_call_check(mock_execute_request, _remote_server(), response_evaluated=RUNNER_USES_THREADS)
 
 
 @pytest.mark.parametrize("buffered", [False, True], ids=["no_stream_analysis", "stream_analysis"])
@@ -583,16 +598,14 @@ async def test_async_streaming_tool_runner(mock_execute_request, request, buffer
             await stream.get_final_message()
 
     session.call_tool.assert_awaited_once()
-    payloads = _tool_call_payloads(mock_execute_request)
-    if buffered:
-        response, call = payloads
-        _assert_ordinary_response(response)
-    else:
-        (call,) = payloads
-    _assert_direct_call(call, _remote_server())
-    # The next request evaluates the MCP tool call of its history as an ordinary tool call.
+    _assert_call_check(mock_execute_request, _remote_server(), response_evaluated=buffered)
     last_request = [p for p in _payloads(mock_execute_request) if p["messages"][-1]["role"] == "tool"][-1]
-    assert "mcp" not in last_request["messages"][1]["tool_calls"][0]
+    if RUNNER_USES_THREADS:
+        # Known gap (APPSEC-71482): the thread sends only the tool result, evaluated without the conversation.
+        assert [message["role"] for message in last_request["messages"]] == ["tool"]
+    else:
+        # The next request evaluates the MCP tool call of its history as an ordinary tool call.
+        assert "mcp" not in last_request["messages"][1]["tool_calls"][0]
     assert "mcp_servers" not in last_request
 
 
@@ -726,8 +739,8 @@ async def test_unidentified_server_direct_sync_call_block(mock_execute_request, 
 @pytest.mark.parametrize("url", UNIDENTIFIED_URLS)
 @patch(EXECUTE_REQUEST)
 async def test_unidentified_server_tool_runner_block(mock_execute_request, anthropic_sdk, url):
-    """messages.parse has no evaluation, so the call check is the only one of the non-streaming runner."""
-    mock_execute_request.return_value = mock_evaluate_response("DENY")
+    """The call check blocks the runner's call to a server it cannot identify."""
+    _block_runner_call(mock_execute_request)
     async with _remote_session(url) as session:
         tool = async_mcp_tool(_mcp_tool_def(), session)
         client = async_client(anthropic_sdk, [_tool_use_body(), _text_body()])
@@ -737,8 +750,7 @@ async def test_unidentified_server_tool_runner_block(mock_execute_request, anthr
                 pass
 
     session.call_tool.assert_not_called()
-    (payload,) = _tool_call_payloads(mock_execute_request)
-    _assert_direct_call(payload, None)
+    _assert_call_check(mock_execute_request, None, response_evaluated=RUNNER_USES_THREADS)
 
 
 @pytest.mark.parametrize("url", UNIDENTIFIED_URLS)
@@ -755,8 +767,7 @@ async def test_unidentified_server_streaming_tool_runner_block(mock_execute_requ
                 await stream.get_final_message()
 
     session.call_tool.assert_not_called()
-    (payload,) = _tool_call_payloads(mock_execute_request)
-    _assert_direct_call(payload, None)
+    _assert_call_check(mock_execute_request, None)
 
 
 @patch(EXECUTE_REQUEST)
@@ -770,9 +781,7 @@ async def test_unidentified_server_buffered_response_and_call_are_checked(mock_e
             await stream.get_final_message()
 
     session.call_tool.assert_awaited_once()
-    response, call = _tool_call_payloads(mock_execute_request)
-    _assert_ordinary_response(response)
-    _assert_direct_call(call, None)
+    _assert_call_check(mock_execute_request, None, response_evaluated=True)
 
 
 @patch(EXECUTE_REQUEST)
