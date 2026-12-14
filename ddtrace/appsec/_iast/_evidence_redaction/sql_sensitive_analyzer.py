@@ -1,4 +1,3 @@
-from heapq import merge
 import re
 from typing import Optional
 
@@ -84,12 +83,42 @@ def sql_sensitive_analyzer(
     pattern, pattern_without_block_comments = patterns.get(evidence.dialect or DBAPI_MYSQL, patterns[DBAPI_MYSQL])
     tokens: list[dict[str, int]] = []
 
-    regex_result = pattern.search(evidence_value)
+    if evidence.dialect == DBAPI_PSYCOPG and _POSTGRESQL_DOLLAR_TAG.search(evidence_value):
+        dollar_literals = _postgresql_dollar_literals(evidence_value)
+        if dollar_literals:
+            # Scan ordinary SQL tokens only in the gaps so quotes inside dollar literals cannot desync later strings.
+            gap_start = 0
+            for outer_start, body_start, body_end, outer_end in dollar_literals:
+                if gap_start < outer_start:
+                    _scan_sql_tokens(
+                        evidence_value, gap_start, outer_start, pattern, pattern_without_block_comments, tokens
+                    )
+                tokens.append({"start": body_start, "end": body_end})
+                gap_start = outer_end
+            if gap_start < len(evidence_value):
+                _scan_sql_tokens(
+                    evidence_value, gap_start, len(evidence_value), pattern, pattern_without_block_comments, tokens
+                )
+            return tokens
+
+    _scan_sql_tokens(evidence_value, 0, len(evidence_value), pattern, pattern_without_block_comments, tokens)
+    return tokens
+
+
+def _scan_sql_tokens(
+    evidence_value: str,
+    start_pos: int,
+    end_pos: int,
+    pattern: re.Pattern[str],
+    pattern_without_block_comments: re.Pattern[str],
+    tokens: list[dict[str, int]],
+) -> None:
+    regex_result = pattern.search(evidence_value, start_pos, end_pos)
     while regex_result is not None:
         if regex_result.lastgroup == "unclosed":
             # No block comment can close after an unclosed one, so stop trying them.
             pattern = pattern_without_block_comments
-            regex_result = pattern.search(evidence_value, regex_result.start() + 1)
+            regex_result = pattern.search(evidence_value, regex_result.start() + 1, end_pos)
             continue
         start = regex_result.start()
         end = regex_result.end()
@@ -108,25 +137,11 @@ def sql_sensitive_analyzer(
                 start += 3
                 end -= 2
         tokens.append({"start": start, "end": end})
-        regex_result = pattern.search(evidence_value, regex_result.end())
-    if evidence.dialect == DBAPI_PSYCOPG and _POSTGRESQL_DOLLAR_TAG.search(evidence_value):
-        dollar_ranges = _postgresql_dollar_ranges(evidence_value)
-        if not tokens:
-            return dollar_ranges
-        if dollar_ranges:
-            # Add to the ordinary ranges rather than replacing any redaction already applied by this analyzer.
-            combined: list[dict[str, int]] = []
-            for item in merge(tokens, dollar_ranges, key=lambda r: r["start"]):
-                if combined and item["start"] < combined[-1]["end"]:
-                    combined[-1]["end"] = max(combined[-1]["end"], item["end"])
-                else:
-                    combined.append(item)
-            return combined
-    return tokens
+        regex_result = pattern.search(evidence_value, regex_result.end(), end_pos)
 
 
-def _postgresql_dollar_ranges(value: str) -> list[dict[str, int]]:
-    ranges: list[dict[str, int]] = []
+def _postgresql_dollar_literals(value: str) -> list[tuple[int, int, int, int]]:
+    literals: list[tuple[int, int, int, int]] = []
     last_offset_by_tag: Optional[dict[str, int]] = None
     pos = 0
     while token := _POSTGRESQL_DOLLAR_CONTEXT.search(value, pos):
@@ -149,6 +164,7 @@ def _postgresql_dollar_ranges(value: str) -> list[dict[str, int]]:
                 # Successful searches span disjoint literal bodies. Index the suffix only after the first miss.
                 last_offset_by_tag = {m[1]: m.start() for m in _POSTGRESQL_DOLLAR_TAGS.finditer(value, pos)}
                 continue
-            ranges.append({"start": pos, "end": close})
-            pos = close + len(tag)
-    return ranges
+            outer_end = close + len(tag)
+            literals.append((token.start(), pos, close, outer_end))
+            pos = outer_end
+    return literals

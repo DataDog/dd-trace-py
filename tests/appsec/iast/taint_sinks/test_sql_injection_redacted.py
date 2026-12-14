@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import _postgresql_dollar_ranges
+from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import _postgresql_dollar_literals
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import patterns
 from ddtrace.appsec._iast._evidence_redaction.sql_sensitive_analyzer import sql_sensitive_analyzer
 from ddtrace.appsec._iast._report_types import Evidence
@@ -179,13 +179,27 @@ def test_postgresql_reused_tag_preserves_ordinary_ranges() -> None:
     [r"E'April\'s $q$label$q$'", "E'April'\n" + r"'May\'s $q$label$q$'", "/* outer /* inner */ $q$label$q$ */"],
 )
 def test_postgresql_labels_in_strings_and_comments_are_not_dollar_literals(fragment: str) -> None:
-    assert _postgresql_dollar_ranges(fragment) == []
+    assert _postgresql_dollar_literals(fragment) == []
 
 
 @pytest.mark.parametrize("newline", ["\r", "\n", "\r\n"])
 def test_postgresql_dollar_literal_after_line_comment(newline: str) -> None:
     prefix = "-- heading" + newline + "SELECT $$"
-    assert _postgresql_dollar_ranges(prefix + "label$$") == [{"start": len(prefix), "end": len(prefix) + len("label")}]
+    assert _postgresql_dollar_literals(prefix + "label$$") == [
+        (len(prefix) - 2, len(prefix), len(prefix) + len("label"), len(prefix) + len("label$$"))
+    ]
+
+
+def test_postgresql_dollar_literal_with_quote_does_not_desync_later_literals() -> None:
+    query = (
+        "select * from users where username = $$I'm an escaped string$$ "
+        "and common_name = 'doe' or last_name = $TEST$I'm another escaped string$$$TEST$"
+    )
+    assert [query[r["start"] : r["end"]] for r in _sql_ranges(query)] == [
+        "I'm an escaped string",
+        "doe",
+        "I'm another escaped string$$",
+    ]
 
 
 def test_dollar_quoted_literals_are_postgresql_only() -> None:
