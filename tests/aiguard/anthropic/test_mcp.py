@@ -89,7 +89,7 @@ def _assert_direct_call(payload, server):
     assert len(payload["messages"]) == 1
     assert message["role"] == "assistant"
     (tool_call,) = message["tool_calls"]
-    assert tool_call["id"].startswith("call_")
+    assert tool_call["id"].startswith("dd_mcp_")
     assert tool_call["function"] == {"name": "echo", "arguments": '{"text": "hi"}'}
     if server is None:
         assert "mcp" not in tool_call

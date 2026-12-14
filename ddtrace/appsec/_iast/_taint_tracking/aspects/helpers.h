@@ -4,8 +4,8 @@
 #include <pybind11/stl.h>
 
 #include <iostream>
-#include <regex>
 #include <sstream>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -231,6 +231,23 @@ process_flag_added_args(PyObject* orig_function, const int flag_added_args, PyOb
     return py::reinterpret_borrow<py::object>(args);
 }
 
+namespace detail {
+
+inline bool
+is_taint_tag_char(const char c) noexcept
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '.' || c == '-';
+}
+
+inline bool
+matches_at(const std::string_view text, const size_t pos, const std::string_view pattern) noexcept
+{
+    return pos + pattern.size() <= text.size() &&
+           std::char_traits<char>::compare(text.data() + pos, pattern.data(), pattern.size()) == 0;
+}
+
+} // namespace detail
+
 /**
  * @brief Splits a string containing taint markers into its textual components and the markers.
  *
@@ -251,12 +268,60 @@ process_flag_added_args(PyObject* orig_function, const int flag_added_args, PyOb
 inline vector<string>
 split_taints(const string& str_to_split)
 {
-    const std::regex rgx(R"((:\+-(<[0-9.a-z\-]+>)?|(<[0-9.a-z\-]+>)?-\+:))");
-    std::sregex_token_iterator iter(str_to_split.begin(), str_to_split.end(), rgx, { -1, 0 });
+    constexpr std::string_view start_mark{ EVIDENCE_MARKS::START_EVIDENCE };
+    constexpr std::string_view end_mark{ EVIDENCE_MARKS::END_EVIDENCE };
+    constexpr char less_ch = EVIDENCE_MARKS::LESS[0];
+    constexpr char greater_ch = EVIDENCE_MARKS::GREATER[0];
+
+    const std::string_view text{ str_to_split };
+    const size_t n = text.size();
+    const char* data = text.data();
     vector<string> res;
 
-    for (const std::sregex_token_iterator end; iter != end; ++iter) {
-        res.push_back(*iter);
+    size_t last = 0;
+    size_t i = 0;
+
+    while (i < n) {
+        size_t match_end = 0;
+
+        if (data[i] == start_mark[0] && detail::matches_at(text, i, start_mark)) {
+            // Start marker: :+-(<[0-9.a-z\-]+>)?
+            match_end = i + start_mark.size();
+            if (match_end < n && data[match_end] == less_ch) {
+                size_t j = match_end + 1;
+                while (j < n && detail::is_taint_tag_char(data[j])) {
+                    ++j;
+                }
+                if (j > match_end + 1 && j < n && data[j] == greater_ch) {
+                    match_end = j + 1;
+                }
+            }
+        } else if (data[i] == less_ch) {
+            // Tagged end marker: <[0-9.a-z\-]+>-+:
+            size_t j = i + 1;
+            while (j < n && detail::is_taint_tag_char(data[j])) {
+                ++j;
+            }
+            if (j > i + 1 && j < n && data[j] == greater_ch && detail::matches_at(text, j + 1, end_mark)) {
+                match_end = j + 1 + end_mark.size();
+            }
+        } else if (data[i] == end_mark[0] && detail::matches_at(text, i, end_mark)) {
+            // Bare end marker: -+:
+            match_end = i + end_mark.size();
+        }
+
+        if (match_end != 0) {
+            res.emplace_back(data + last, i - last);
+            res.emplace_back(data + i, match_end - i);
+            last = match_end;
+            i = match_end;
+        } else {
+            ++i;
+        }
+    }
+
+    if (res.empty() || last < n) {
+        res.emplace_back(data + last, n - last);
     }
 
     return res;
