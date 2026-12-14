@@ -403,8 +403,9 @@ class LazyTaintList:
     def reverse(self, *args):
         return self._obj.reverse(*args)
 
-    def sort(self, *args):
-        return self._obj.sort(*args)
+    def sort(self, *args, **kwargs):
+        # list.sort() only accepts keyword arguments (key=, reverse=).
+        return self._obj.sort(*args, **kwargs)
 
     # psycopg2 support
     def __conform__(self, proto):

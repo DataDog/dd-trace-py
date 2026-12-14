@@ -327,6 +327,24 @@ def test_lazy_taint_reflected_operators(iast_context_defaults):
     assert is_pyobject_tainted(result["first"])
 
 
+def test_lazy_taint_list_sort_keyword_arguments(iast_context_defaults):
+    tainted_list = LazyTaintList(
+        ["".join(("bb", "")), "".join(("a", "")), "".join(("ccc", ""))],
+        origins=(OriginType.PARAMETER, OriginType.PARAMETER),
+    )
+
+    # list.sort() only accepts keyword arguments.
+    assert tainted_list.sort(key=len) is None
+    assert tainted_list == ["a", "bb", "ccc"]
+
+    tainted_list.sort(reverse=True)
+    assert tainted_list == ["ccc", "bb", "a"]
+
+    tainted_list.sort(key=len, reverse=False)
+    assert tainted_list == ["a", "bb", "ccc"]
+    assert all(is_pyobject_tainted(value) for value in tainted_list)
+
+
 @pytest.mark.usefixtures("lazy_taint_json_patch")
 def test_json_encode_dict(iast_context_defaults):
     import json
