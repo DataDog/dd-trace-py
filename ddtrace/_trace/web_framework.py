@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
@@ -15,6 +16,7 @@ from ddtrace.internal.schema import schematize_url_operation
 class WebFrameworkEvents(str, Enum):
     WEB_REQUEST = "web.request"
     WEB_REQUEST_STARTING = WEB_REQUEST_STARTING_EVENT
+    WEB_REQUEST_INSPECT = "web.request.inspect"
 
 
 @dataclass
@@ -54,6 +56,9 @@ class WebFrameworkRequestEvent(HttpRequestBaseEvent, TracingEvent):
 
     # Tag the request headers and the peer IP when the span starts, so listeners see them while the handler runs.
     tag_request_on_start: bool = event_field(default=False)
+
+    # Set by a web.request.inspect listener to replace callback execution with a status, headers, and byte body.
+    response_override: Optional[tuple[int, Mapping[str, str], bytes]] = event_field(default=None)
 
     def __post_init__(self) -> None:
         self.operation_name = schematize_url_operation(

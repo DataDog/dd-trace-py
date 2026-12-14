@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from types import TracebackType
 from typing import TYPE_CHECKING
 from typing import Optional
@@ -20,6 +21,7 @@ except ImportError:
     logging.getLogger(__name__).debug("[profiling] failed to import memalloc", exc_info=True)
     _memalloc = None  # type: ignore[assignment]
 
+from ddtrace.internal import forksafe
 from ddtrace.internal import service
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
@@ -27,6 +29,23 @@ from ddtrace.profiling import collector
 
 
 LOG = logging.getLogger(__name__)
+
+# Telemetry: last snapshot wall time in nanoseconds, reset on each read.
+_telemetry_snapshot_wall_time_ns: int = 0
+
+
+@forksafe.register
+def _reset_telemetry_after_fork() -> None:
+    global _telemetry_snapshot_wall_time_ns
+    _telemetry_snapshot_wall_time_ns = 0
+
+
+def _get_and_reset_memalloc_telemetry() -> int:
+    """Return the last snapshot wall time in nanoseconds and reset it."""
+    global _telemetry_snapshot_wall_time_ns
+    val = _telemetry_snapshot_wall_time_ns
+    _telemetry_snapshot_wall_time_ns = 0
+    return val
 
 
 class MemoryCollector:
@@ -103,7 +122,9 @@ class MemoryCollector:
 
     def snapshot(self) -> None:
         """Take a snapshot of collected data, to be exported."""
+        global _telemetry_snapshot_wall_time_ns
 
+        start = time.monotonic_ns()
         try:
             if _memalloc is None:
                 raise ValueError("Memalloc is not initialized")
@@ -111,6 +132,8 @@ class MemoryCollector:
         except (RuntimeError, ValueError):
             # DEV: This can happen if either _memalloc has not been started or has been stopped.
             LOG.debug("[profiling] Unable to collect heap events from process %d", os.getpid(), exc_info=True)
+        finally:
+            _telemetry_snapshot_wall_time_ns = time.monotonic_ns() - start
 
     def snapshot_and_parse_pprof(self, output_filename: str, assert_samples: bool = True) -> pprof_pb2.Profile:
         """Export samples to profile, upload, and parse the pprof profile.

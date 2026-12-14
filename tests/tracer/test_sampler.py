@@ -260,6 +260,17 @@ def test_sampling_rule_eq(rule_1, rule_2, expected_to_be_equal):
     assert bool(rule_1 == rule_2) == expected_to_be_equal
 
 
+@pytest.mark.parametrize("rules", ["", "[]"])
+def test_set_sampling_rules_empty(rules):
+    sampler = DatadogSampler(rules=[SamplingRule(sample_rate=0.5)])
+
+    with mock.patch("ddtrace._trace.sampler.log") as mock_log:
+        sampler.set_sampling_rules(rules)
+
+    assert sampler.rules == []
+    mock_log.error.assert_not_called()
+
+
 def test_sampling_rule_init_via_env():
     with override_global_config(dict(_trace_sampling_rules='[{"sample_rate":1.0,"service":"xyz","name":"abc"}]')):
         sampling_rule = DatadogSampler().rules

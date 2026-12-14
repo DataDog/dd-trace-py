@@ -179,6 +179,185 @@ def test_process_tags_propagated() -> None:
 
 
 @pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_serialize_failures_are_counted_in_next_profile() -> None:
+    import base64
+    import json
+    import os
+    import tempfile
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from tests.profiling.collector import pprof_utils
+
+    def push_samples(count: int, frame_name_bytes: int) -> None:
+        for _ in range(count):
+            handle = ddup.SampleHandle()
+            handle.push_walltime(1, 1)
+            handle.push_frame(base64.b64encode(os.urandom(frame_name_bytes)).decode(), "f.py", 0, 1)
+            handle.flush_sample()
+
+    prefix = os.path.join(tempfile.mkdtemp(), "profile")
+    ddup.config(service="test", output_filename=prefix)
+    ddup.start()
+    failure_reasons = []
+    for _ in range(2):
+        # Random frame names do not compress: about 20 MiB of them exceeds libdatadog's 16 MiB limit on
+        # the encoded profile, so serializing fails.
+        push_samples(20, 1024 * 1024)
+        failure_reasons.append(ddup.upload()[1])
+    for _ in range(2):
+        push_samples(1, 16)
+        failure_reasons.append(ddup.upload()[1])
+    assert failure_reasons == ["serialize", "serialize", None, None]
+
+    counts = []
+    for path in pprof_utils.get_internal_metadata_files(prefix + "." + str(os.getpid())):
+        with open(path) as f:
+            counts.append(json.load(f)["serialize_failed_count"])
+    assert counts == [2, 0]
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_serialize_failures_are_not_counted_in_forked_child() -> None:
+    import base64
+    import json
+    import os
+    import tempfile
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from tests.profiling.collector import pprof_utils
+
+    def push_samples(count: int, frame_name_bytes: int) -> None:
+        for _ in range(count):
+            handle = ddup.SampleHandle()
+            handle.push_walltime(1, 1)
+            handle.push_frame(base64.b64encode(os.urandom(frame_name_bytes)).decode(), "f.py", 0, 1)
+            handle.flush_sample()
+
+    def serialize_failed_counts(pid: int) -> list[int]:
+        counts = []
+        for path in pprof_utils.get_internal_metadata_files(prefix + "." + str(pid)):
+            with open(path) as f:
+                counts.append(json.load(f)["serialize_failed_count"])
+        return counts
+
+    prefix = os.path.join(tempfile.mkdtemp(), "profile")
+    ddup.config(service="test", output_filename=prefix)
+    ddup.start()
+    push_samples(20, 1024 * 1024)  # too large to serialize, see test_serialize_failures_are_counted_in_next_profile
+    ddup.upload()
+
+    pid = os.fork()
+    if pid == 0:
+        push_samples(1, 16)
+        ddup.upload()
+        os._exit(0 if serialize_failed_counts(os.getpid()) == [0] else 1)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, serialize_failed_counts(pid)
+
+    push_samples(1, 16)
+    ddup.upload()
+    assert serialize_failed_counts(os.getpid()) == [1]
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_file_upload_failure_reasons() -> None:
+    import os
+    import tempfile
+
+    from ddtrace.internal.datadog.profiling import ddup
+
+    tmp_dir = tempfile.mkdtemp()
+    failure_reasons = [ddup.upload()[1]]  # not started: there is no profile, so nothing failed
+    # libdatadog rejects a trailing ":"
+    ddup.config(service="test", tags={"key": "bad:"}, output_filename=os.path.join(tmp_dir, "profile"))
+    ddup.start()
+    failure_reasons.append(ddup.upload()[1])
+    ddup.config(service="test", tags={"key": "good"}, output_filename=os.path.join(tmp_dir, "missing", "profile"))
+    failure_reasons.append(ddup.upload()[1])
+    assert failure_reasons == [None, "build", "export"]
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/dev/full is Linux only")
+@pytest.mark.subprocess(out=None, err=None)
+def test_file_upload_reports_write_failure_at_close() -> None:
+    import os
+    import tempfile
+
+    from ddtrace.internal.datadog.profiling import ddup
+    from tests.profiling.collector import pprof_utils
+
+    prefix = os.path.join(tempfile.mkdtemp(), "profile")
+    ddup.config(service="test", output_filename=prefix)
+    ddup.start()
+    assert ddup.upload()[1] is None
+    (internal_metadata_file,) = pprof_utils.get_internal_metadata_files(prefix + "." + str(os.getpid()))
+    seq = int(internal_metadata_file.rsplit(".", 3)[-3])
+    # Writing to /dev/full fails with ENOSPC. The small profile stays in the stream buffer until close().
+    os.symlink("/dev/full", f"{prefix}.{os.getpid()}.{seq + 1}.pprof")
+    assert ddup.upload()[1] == "export"
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
+@pytest.mark.subprocess(out=None, err=None)
+def test_http_upload_failure_reasons() -> None:
+    from http.server import BaseHTTPRequestHandler
+    from http.server import HTTPServer
+    import socket
+    import threading
+    from typing import cast
+
+    from ddtrace._trace.tracer import Tracer as DDTracer
+    from ddtrace.internal.datadog.profiling import ddup
+
+    # A non-200 success status, so that a check for exactly 200 would wrongly report it as rejected.
+    statuses = [202, 500]
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(statuses.pop(0))
+            self.end_headers()
+
+        def log_message(self, _format: str, *args: object) -> None:
+            pass
+
+    class EndpointProcessor:
+        def reset(self) -> tuple[dict[str, int], dict[str, list[int]]]:
+            return {}, {}
+
+    class Tracer:
+        _endpoint_call_counter_span_processor: EndpointProcessor = EndpointProcessor()
+
+        def __init__(self, agent_trace_url: str) -> None:
+            self.agent_trace_url: str = agent_trace_url
+
+    # Bound but not listening, so connecting to it is refused and no other process can take the port.
+    with HTTPServer(("127.0.0.1", 0), Handler) as server, socket.socket() as dead_socket:
+        dead_socket.bind(("127.0.0.1", 0))
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+        server_tracer = cast(DDTracer, Tracer(f"http://127.0.0.1:{server.server_address[1]}"))
+        dead_tracer = cast(DDTracer, Tracer(f"http://127.0.0.1:{dead_socket.getsockname()[1]}"))
+
+        ddup.config(service="test", timeout=2000)
+        ddup.start()
+        failure_reasons = [
+            ddup.upload(tracer=server_tracer)[1],  # 202
+            ddup.upload(tracer=server_tracer)[1],  # 500
+            ddup.upload(tracer=dead_tracer)[1],
+        ]
+        server.shutdown()
+        server_thread.join()
+
+    assert statuses == [], f"the server did not receive both uploads, unsent statuses: {statuses}"
+    assert failure_reasons == [None, "rejected", "export"]
+
+
+@pytest.mark.skipif(not ddup.is_available, reason="ddup not available")
 def test_push_span_without_span_id() -> None:
     """
     Test that push_span handles span objects without span_id attribute gracefully.
