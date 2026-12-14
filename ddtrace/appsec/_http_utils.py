@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from collections.abc import MutableMapping
 from http.cookies import SimpleCookie
 import json
+from typing import Any
 from typing import Optional
 from urllib.parse import parse_qs
 
@@ -55,6 +56,26 @@ def parse_http_body(
             return None
 
     except Exception:
+        return None
+
+
+def compute_content_length(
+    body: Any,
+    is_body_base64: bool = False,
+) -> Optional[int]:
+    """Return the HTTP payload byte length for a string body, or None if unknown."""
+    if not isinstance(body, str):
+        return None
+    if is_body_base64:
+        try:
+            return len(base64.b64decode(body, validate=True))
+        except (ValueError, TypeError):
+            return None
+    if body.isascii():
+        return len(body)
+    try:
+        return len(body.encode("utf-8"))
+    except UnicodeEncodeError:
         return None
 
 
