@@ -401,30 +401,64 @@ def test_file_level_false_guarded_import_not_tracked():
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
 @pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true"], "_DD_COVERAGE_ACCURATE_IMPORTS": [None]})
 def test_file_level_accurate_imports_disabled_by_default():
-    """The accurate import hook is disabled by default to keep conservative static import dependencies."""
+    """Bytecode import-hook injection is disabled by default; functions stay conservative without branch hooks."""
+    import importlib
     import os
     from pathlib import Path
+    import sys
+    import tempfile
+    import uuid
 
     from ddtrace.internal.coverage.code import ModuleCodeCollector
     from ddtrace.internal.coverage.installer import install
+    import ddtrace.internal.coverage.instrumentation_py3_12 as instr
     from tests.coverage.utils import _get_relpath_dict
+
+    assert instr._USE_ACCURATE_IMPORTS is False
 
     cwd_path = os.getcwd()
     include_path = Path(cwd_path + "/tests/coverage/included_path/")
+    suffix = uuid.uuid4().hex
 
-    install(include_paths=[include_path], collect_import_time_coverage=True)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir).resolve()
+        (workspace / f"fn_dep_{suffix}.py").write_text("VALUE = 1\n")
+        (workspace / f"fn_guarded_{suffix}.py").write_text(
+            f"RUNTIME_FALSE = bool(0)\n"
+            f"def run():\n"
+            f"    if RUNTIME_FALSE:\n"
+            f"        import fn_dep_{suffix}\n"
+            f"    return 42\n"
+        )
 
-    # Pre-import the false-guarded target after installing coverage so static import tracking can resolve it.
-    from tests.coverage.included_path import imported_in_function_lib  # noqa:F401
-    from tests.coverage.included_path.false_guarded_import import called_after_import
+        sys.path.insert(0, str(workspace))
+        try:
+            install(include_paths=[include_path, workspace], collect_import_time_coverage=True)
 
-    with ModuleCodeCollector.CollectInContext() as context:
-        called_after_import()
-        covered_with_imports = _get_relpath_dict(cwd_path, context.get_covered_lines())
+            # Module-level guarded imports are filtered via branch monitoring even without bytecode rewriting.
+            from tests.coverage.included_path import imported_in_function_lib  # noqa:F401
+            from tests.coverage.included_path.false_guarded_import import called_after_import
 
-    assert "tests/coverage/included_path/imported_in_function_lib.py" in covered_with_imports, (
-        "Disabled accurate import tracking should keep conservative static import dependencies"
-    )
+            with ModuleCodeCollector.CollectInContext() as context:
+                called_after_import()
+                covered_with_imports = _get_relpath_dict(cwd_path, context.get_covered_lines())
+
+            assert "tests/coverage/included_path/import_time_lib.py" in covered_with_imports
+            assert "tests/coverage/included_path/imported_in_function_lib.py" not in covered_with_imports
+
+            # Function-level guarded imports remain conservative by default (no branch callbacks on functions).
+            importlib.import_module(f"fn_dep_{suffix}")
+            fn_mod = importlib.import_module(f"fn_guarded_{suffix}")
+            with ModuleCodeCollector.CollectInContext() as fn_context:
+                assert fn_mod.run() == 42
+                fn_covered = {Path(p).name for p in fn_context.get_covered_file_paths()}
+
+            assert {f"fn_guarded_{suffix}.py", f"fn_dep_{suffix}.py"} <= fn_covered
+            assert instr._DD_TOOL_ID is not None
+            assert sys.monitoring.get_local_events(instr._DD_TOOL_ID, fn_mod.run.__code__) == instr.EVENT
+            assert fn_mod.run.__code__ not in instr._BRANCH_HOOKS
+        finally:
+            sys.path.remove(str(workspace))
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
@@ -722,6 +756,394 @@ def test_file_level_coverage_uses_executing_bytecode_not_disk_source():
                 covered_fifo = {Path(p).name for p in ctx_fifo.get_covered_file_paths()}
             assert {f"fifo_mod_{suffix}.py", f"real_dep_{suffix}.py"} <= covered_fifo
             assert f"skipped_dep_{suffix}.py" not in covered_fifo
+        finally:
+            sys.path.remove(str(workspace))
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
+@pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true"], "_DD_COVERAGE_ACCURATE_IMPORTS": [None]})
+def test_file_level_coverage_filters_general_conditional_module_imports():
+    """Module-level conditional imports (if/not/is None/elif/else/nested/match/EXTENDED_ARG) filter untaken arms."""
+    import importlib
+    from pathlib import Path
+    import sys
+    import tempfile
+    import uuid
+
+    from ddtrace.internal.coverage.code import ModuleCodeCollector
+    from ddtrace.internal.coverage.installer import install
+
+    suffix = uuid.uuid4().hex
+    dep_names = [f"dep_{i}_{suffix}" for i in range(12)]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir).resolve()
+        for idx, name in enumerate(dep_names):
+            (workspace / f"{name}.py").write_text(f"VALUE = {idx}\n")
+
+        # 1. All four POP_JUMP_IF_* opcodes (FALSE, TRUE, NONE, NOT_NONE) + duplicate unconditional/guarded import.
+        (workspace / f"jump_kinds_{suffix}.py").write_text(
+            f"import {dep_names[0]}\n"
+            f"flag_false = bool(0)\n"
+            f"flag_true = bool(1)\n"
+            f"val_none = None\n"
+            f"val_obj = object()\n"
+            f"if flag_false:\n"
+            f"    import {dep_names[0]}\n"
+            f"    import {dep_names[1]}\n"
+            f"if not flag_true:\n"
+            f"    import {dep_names[2]}\n"
+            f"if not flag_false:\n"
+            f"    import {dep_names[3]}\n"
+            f"if val_obj is None:\n"
+            f"    import {dep_names[4]}\n"
+            f"if val_none is None:\n"
+            f"    import {dep_names[5]}\n"
+            f"if val_none is not None:\n"
+            f"    import {dep_names[6]}\n"
+            f"if val_obj is not None:\n"
+            f"    import {dep_names[7]}\n"
+            f"def touch():\n"
+            f"    return 1\n"
+        )
+
+        # 2. Mid-module if/elif/else + end-of-module nested if/else + else starting with try (NOP target).
+        for branch_choice in (1, 2, 3):
+            (workspace / f"elif_choice_{branch_choice}_{suffix}.py").write_text(
+                f"choice = int({branch_choice})\n"
+                f"if choice == 1:\n"
+                f"    import {dep_names[0]}\n"
+                f"elif choice == 2:\n"
+                f"    import {dep_names[1]}\n"
+                f"else:\n"
+                f"    try:\n"
+                f"        import {dep_names[2]}\n"
+                f"    except ImportError:\n"
+                f"        pass\n"
+                f"import {dep_names[3]}\n"
+                f"def touch():\n"
+                f"    return choice\n"
+            )
+
+        # 3. End-of-module nested if/else (RETURN_VALUE / RETURN_CONST terminators).
+        for c1, c2, tag in ((True, True, "tt"), (True, False, "tf"), (False, True, "ft")):
+            (workspace / f"nested_end_{tag}_{suffix}.py").write_text(
+                f"def touch():\n"
+                f"    return 1\n"
+                f"c1 = bool({int(c1)})\n"
+                f"c2 = bool({int(c2)})\n"
+                f"if c1:\n"
+                f"    if c2:\n"
+                f"        import {dep_names[0]}\n"
+                f"    else:\n"
+                f"        import {dep_names[1]}\n"
+                f"else:\n"
+                f"    import {dep_names[2]}\n"
+            )
+
+        # 4. Module-level match/case.
+        (workspace / f"match_case_{suffix}.py").write_text(
+            f"mode = 'b'\n"
+            f"match mode:\n"
+            f"    case 'a':\n"
+            f"        import {dep_names[0]}\n"
+            f"    case 'b':\n"
+            f"        import {dep_names[1]}\n"
+            f"    case _:\n"
+            f"        import {dep_names[2]}\n"
+            f"def touch():\n"
+            f"    return 1\n"
+        )
+
+        # 5. Huge branch body requiring EXTENDED_ARG on POP_JUMP_IF_FALSE.
+        padding = "\n".join(f"    _pad_{i} = {i}" for i in range(160))
+        (workspace / f"extended_arg_{suffix}.py").write_text(
+            f"take_huge = bool(0)\n"
+            f"if take_huge:\n"
+            f"{padding}\n"
+            f"    import {dep_names[8]}\n"
+            f"else:\n"
+            f"    import {dep_names[9]}\n"
+            f"def touch():\n"
+            f"    return 1\n"
+        )
+
+        sys.path.insert(0, str(workspace))
+        try:
+            install(include_paths=[workspace], collect_import_time_coverage=True)
+            for name in dep_names:
+                importlib.import_module(name)
+
+            def _covered_for(mod_name: str) -> set[str]:
+                mod = importlib.import_module(mod_name)
+                with ModuleCodeCollector.CollectInContext() as ctx:
+                    mod.touch()
+                    return {Path(p).name for p in ctx.get_covered_file_paths()}
+
+            cov_jumps = _covered_for(f"jump_kinds_{suffix}")
+            assert {f"{dep_names[i]}.py" for i in (0, 3, 5, 7)} <= cov_jumps
+            assert {f"{dep_names[i]}.py" for i in (1, 2, 4, 6)}.isdisjoint(cov_jumps)
+
+            cov_c1 = _covered_for(f"elif_choice_1_{suffix}")
+            assert {f"{dep_names[0]}.py", f"{dep_names[3]}.py"} <= cov_c1
+            assert {f"{dep_names[1]}.py", f"{dep_names[2]}.py"}.isdisjoint(cov_c1)
+
+            cov_c2 = _covered_for(f"elif_choice_2_{suffix}")
+            assert {f"{dep_names[1]}.py", f"{dep_names[3]}.py"} <= cov_c2
+            assert {f"{dep_names[0]}.py", f"{dep_names[2]}.py"}.isdisjoint(cov_c2)
+
+            cov_c3 = _covered_for(f"elif_choice_3_{suffix}")
+            assert {f"{dep_names[2]}.py", f"{dep_names[3]}.py"} <= cov_c3
+            assert {f"{dep_names[0]}.py", f"{dep_names[1]}.py"}.isdisjoint(cov_c3)
+
+            cov_tt = _covered_for(f"nested_end_tt_{suffix}")
+            assert f"{dep_names[0]}.py" in cov_tt
+            assert {f"{dep_names[1]}.py", f"{dep_names[2]}.py"}.isdisjoint(cov_tt)
+
+            cov_tf = _covered_for(f"nested_end_tf_{suffix}")
+            assert f"{dep_names[1]}.py" in cov_tf
+            assert {f"{dep_names[0]}.py", f"{dep_names[2]}.py"}.isdisjoint(cov_tf)
+
+            cov_ft = _covered_for(f"nested_end_ft_{suffix}")
+            assert f"{dep_names[2]}.py" in cov_ft
+            assert {f"{dep_names[0]}.py", f"{dep_names[1]}.py"}.isdisjoint(cov_ft)
+
+            cov_match = _covered_for(f"match_case_{suffix}")
+            assert f"{dep_names[1]}.py" in cov_match
+            assert {f"{dep_names[0]}.py", f"{dep_names[2]}.py"}.isdisjoint(cov_match)
+
+            cov_ext = _covered_for(f"extended_arg_{suffix}")
+            assert f"{dep_names[9]}.py" in cov_ext
+            assert f"{dep_names[8]}.py" not in cov_ext
+        finally:
+            sys.path.remove(str(workspace))
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
+@pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true"], "_DD_COVERAGE_ACCURATE_IMPORTS": [None]})
+def test_file_level_coverage_filters_try_except_and_compound_guards():
+    """try/except ImportError fallbacks, cold handlers after end-of-module else, and compound guards stay sound."""
+    import importlib
+    from pathlib import Path
+    import sys
+    import tempfile
+    import uuid
+
+    from ddtrace.internal.coverage.code import ModuleCodeCollector
+    from ddtrace.internal.coverage.installer import install
+
+    suffix = uuid.uuid4().hex
+    dep_names = [f"exc_dep_{i}_{suffix}" for i in range(6)]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir).resolve()
+        for idx, name in enumerate(dep_names):
+            (workspace / f"{name}.py").write_text(f"VALUE = {idx}\n")
+
+        # 1. try/except ImportError where primary succeeds -> fallback excluded.
+        (workspace / f"try_ok_{suffix}.py").write_text(
+            f"try:\n"
+            f"    import {dep_names[0]}\n"
+            f"except ImportError:\n"
+            f"    import {dep_names[1]}\n"
+            f"def touch():\n"
+            f"    return 1\n"
+        )
+
+        # 2. try/except ImportError where ImportError is raised -> fallback included.
+        (workspace / f"try_fallback_{suffix}.py").write_text(
+            f"try:\n"
+            f"    import nonexistent_mod_{suffix}\n"
+            f"except ImportError:\n"
+            f"    import {dep_names[1]}\n"
+            f"except ValueError:\n"
+            f"    import {dep_names[2]}\n"
+            f"def touch():\n"
+            f"    return 1\n"
+        )
+
+        # 3. Bare except stays conservative (no false negative when taken).
+        (workspace / f"try_bare_{suffix}.py").write_text(
+            f"try:\n    raise RuntimeError('boom')\nexcept:\n    import {dep_names[2]}\ndef touch():\n    return 1\n"
+        )
+
+        # 4. try/except BEFORE an end-of-module if/else (cold except handler sits after else's RETURN).
+        (workspace / f"try_then_end_else_{suffix}.py").write_text(
+            f"def touch():\n"
+            f"    return 1\n"
+            f"try:\n"
+            f"    x = 1\n"
+            f"except ValueError:\n"
+            f"    import {dep_names[3]}\n"
+            f"flag = bool(1)\n"
+            f"if flag:\n"
+            f"    import {dep_names[0]}\n"
+            f"else:\n"
+            f"    import {dep_names[1]}\n"
+        )
+
+        # 5. Compound boolean guards: `and` with else (multi-predecessor else stays conservative) and `or`.
+        (workspace / f"compound_bool_{suffix}.py").write_text(
+            f"a = bool(1)\n"
+            f"b = bool(0)\n"
+            f"if a and b:\n"
+            f"    import {dep_names[0]}\n"
+            f"else:\n"
+            f"    import {dep_names[1]}\n"
+            f"if a or b:\n"
+            f"    import {dep_names[2]}\n"
+            f"if b and a:\n"
+            f"    import {dep_names[3]}\n"
+            f"def touch():\n"
+            f"    return 1\n"
+        )
+
+        sys.path.insert(0, str(workspace))
+        try:
+            install(include_paths=[workspace], collect_import_time_coverage=True)
+            for name in dep_names:
+                importlib.import_module(name)
+
+            def _covered_for(mod_name: str) -> set[str]:
+                mod = importlib.import_module(mod_name)
+                with ModuleCodeCollector.CollectInContext() as ctx:
+                    mod.touch()
+                    return {Path(p).name for p in ctx.get_covered_file_paths()}
+
+            cov_ok = _covered_for(f"try_ok_{suffix}")
+            assert f"{dep_names[0]}.py" in cov_ok
+            assert f"{dep_names[1]}.py" not in cov_ok
+
+            cov_fb = _covered_for(f"try_fallback_{suffix}")
+            assert f"{dep_names[1]}.py" in cov_fb
+            assert f"{dep_names[2]}.py" not in cov_fb
+
+            cov_bare = _covered_for(f"try_bare_{suffix}")
+            assert f"{dep_names[2]}.py" in cov_bare
+
+            cov_end = _covered_for(f"try_then_end_else_{suffix}")
+            assert f"{dep_names[0]}.py" in cov_end
+            assert {f"{dep_names[1]}.py", f"{dep_names[3]}.py"}.isdisjoint(cov_end)
+
+            cov_bool = _covered_for(f"compound_bool_{suffix}")
+            assert {f"{dep_names[1]}.py", f"{dep_names[2]}.py"} <= cov_bool
+            assert {f"{dep_names[0]}.py", f"{dep_names[3]}.py"}.isdisjoint(cov_bool)
+        finally:
+            sys.path.remove(str(workspace))
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Test specific to Python 3.12+ monitoring API")
+@pytest.mark.subprocess(parametrize={"_DD_COVERAGE_FILE_LEVEL": ["true"], "_DD_COVERAGE_ACCURATE_IMPORTS": [None]})
+def test_file_level_coverage_conditional_imports_in_loops_and_reexec():
+    """Guards inside loops and two-sided if/else re-exec must stay armed for opposite directions."""
+    import importlib
+    import importlib.util
+    from pathlib import Path
+    import sys
+    import tempfile
+    import uuid
+
+    from ddtrace.internal.coverage.code import ModuleCodeCollector
+    from ddtrace.internal.coverage.installer import install
+
+    suffix = uuid.uuid4().hex
+    dep_names = [f"loop_dep_{i}_{suffix}" for i in range(6)]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        workspace = Path(tmpdir).resolve()
+        for idx, name in enumerate(dep_names):
+            (workspace / f"{name}.py").write_text(f"VALUE = {idx}\n")
+
+        # 1. while False (untaken) + while True (taken) + for loop flipping False->True and True->False.
+        (workspace / f"loop_mod_{suffix}.py").write_text(
+            f"run_never = bool(0)\n"
+            f"while run_never:\n"
+            f"    import {dep_names[0]}\n"
+            f"run_once = bool(1)\n"
+            f"while run_once:\n"
+            f"    import {dep_names[1]}\n"
+            f"    run_once = False\n"
+            f"for idx in (0, 1):\n"
+            f"    if idx == 1:\n"
+            f"        import {dep_names[2]}\n"
+            f"    if idx == 0:\n"
+            f"        import {dep_names[3]}\n"
+            f"    else:\n"
+            f"        import {dep_names[4]}\n"
+            f"    _keep_in_loop = idx\n"
+            f"def touch():\n"
+            f"    return 1\n"
+        )
+
+        # 2. Two-sided if/else code object re-executed in both orders (False->True and True->False).
+        reexec_a_path = workspace / f"reexec_ft_{suffix}.py"
+        reexec_b_path = workspace / f"reexec_tf_{suffix}.py"
+        reexec_src = (
+            f"if flag:\n    import {dep_names[0]}\nelse:\n    import {dep_names[1]}\ndef touch():\n    return 1\n"
+        )
+        reexec_a_path.write_text(reexec_src)
+        reexec_b_path.write_text(reexec_src)
+
+        sys.path.insert(0, str(workspace))
+        try:
+            install(include_paths=[workspace], collect_import_time_coverage=True)
+            for name in dep_names:
+                importlib.import_module(name)
+
+            loop_mod = importlib.import_module(f"loop_mod_{suffix}")
+            with ModuleCodeCollector.CollectInContext() as ctx_loop:
+                loop_mod.touch()
+                cov_loop = {Path(p).name for p in ctx_loop.get_covered_file_paths()}
+
+            assert {f"{dep_names[i]}.py" for i in (1, 2, 3, 4)} <= cov_loop
+            assert f"{dep_names[0]}.py" not in cov_loop
+
+            collector = ModuleCodeCollector._instance
+            assert collector is not None
+
+            # Order A: False first (only dep_1), then True (both dep_0 and dep_1).
+            code_a = compile(reexec_src, str(reexec_a_path), "exec")
+            mod_a = importlib.util.module_from_spec(
+                importlib.util.spec_from_file_location(f"reexec_ft_{suffix}", reexec_a_path)
+            )
+            inst_a = collector.transform(code_a, mod_a)
+            ns_a1: dict[str, object] = {"flag": False}
+            exec(inst_a, ns_a1)
+            collector.after_import(mod_a)
+            with ModuleCodeCollector.CollectInContext() as ctx_a1:
+                ns_a1["touch"]()
+                cov_a1 = {Path(p).name for p in ctx_a1.get_covered_file_paths()}
+            assert f"{dep_names[1]}.py" in cov_a1
+            assert f"{dep_names[0]}.py" not in cov_a1
+
+            ns_a2: dict[str, object] = {"flag": True}
+            exec(inst_a, ns_a2)
+            with ModuleCodeCollector.CollectInContext() as ctx_a2:
+                ns_a2["touch"]()
+                cov_a2 = {Path(p).name for p in ctx_a2.get_covered_file_paths()}
+            assert {f"{dep_names[0]}.py", f"{dep_names[1]}.py"} <= cov_a2
+
+            # Order B: True first (only dep_0), then False (both dep_0 and dep_1).
+            code_b = compile(reexec_src, str(reexec_b_path), "exec")
+            mod_b = importlib.util.module_from_spec(
+                importlib.util.spec_from_file_location(f"reexec_tf_{suffix}", reexec_b_path)
+            )
+            inst_b = collector.transform(code_b, mod_b)
+            ns_b1: dict[str, object] = {"flag": True}
+            exec(inst_b, ns_b1)
+            collector.after_import(mod_b)
+            with ModuleCodeCollector.CollectInContext() as ctx_b1:
+                ns_b1["touch"]()
+                cov_b1 = {Path(p).name for p in ctx_b1.get_covered_file_paths()}
+            assert f"{dep_names[0]}.py" in cov_b1
+            assert f"{dep_names[1]}.py" not in cov_b1
+
+            ns_b2: dict[str, object] = {"flag": False}
+            exec(inst_b, ns_b2)
+            with ModuleCodeCollector.CollectInContext() as ctx_b2:
+                ns_b2["touch"]()
+                cov_b2 = {Path(p).name for p in ctx_b2.get_covered_file_paths()}
+            assert {f"{dep_names[0]}.py", f"{dep_names[1]}.py"} <= cov_b2
         finally:
             sys.path.remove(str(workspace))
 

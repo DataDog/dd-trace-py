@@ -195,6 +195,7 @@ def test_file_level_typing_guards_with_real_coverage_py():
         (workspace / f"real_dep_{suffix}.py").write_text("VALUE = 10\n")
         (workspace / f"typing_dep_{suffix}.py").write_text("VALUE = 20\n")
         (workspace / f"mutated_dep_{suffix}.py").write_text("VALUE = 30\n")
+        (workspace / f"untaken_else_dep_{suffix}.py").write_text("VALUE = 40\n")
 
         early_mod_path = workspace / f"early_guarded_{suffix}.py"
         early_mod_path.write_text(
@@ -210,7 +211,13 @@ def test_file_level_typing_guards_with_real_coverage_py():
         )
         late_mod_path = workspace / f"late_mutated_{suffix}.py"
         late_mod_path.write_text(
-            f"import typing\nif typing.TYPE_CHECKING:\n    import mutated_dep_{suffix}\ndef run():\n    return 1\n"
+            f"import typing\n"
+            f"if typing.TYPE_CHECKING:\n"
+            f"    import mutated_dep_{suffix}\n"
+            f"else:\n"
+            f"    import untaken_else_dep_{suffix}\n"
+            f"def run():\n"
+            f"    return 1\n"
         )
 
         sys.path.insert(0, str(workspace))
@@ -220,6 +227,7 @@ def test_file_level_typing_guards_with_real_coverage_py():
             importlib.import_module(f"real_dep_{suffix}")
             importlib.import_module(f"typing_dep_{suffix}")
             importlib.import_module(f"mutated_dep_{suffix}")
+            importlib.import_module(f"untaken_else_dep_{suffix}")
 
             # Early-window import before coverage.py starts (ddtrace DISABLE optimization active).
             early_mod = importlib.import_module(f"early_guarded_{suffix}")
@@ -251,7 +259,7 @@ def test_file_level_typing_guards_with_real_coverage_py():
             assert f"typing_dep_{suffix}.py" not in covered1
 
             assert {f"late_mutated_{suffix}.py", f"mutated_dep_{suffix}.py"} <= covered2
-            assert f"typing_dep_{suffix}.py" not in covered2
+            assert {f"typing_dep_{suffix}.py", f"untaken_else_dep_{suffix}.py"}.isdisjoint(covered2)
 
             # Verify coverage.py's own statement and branch accounting stayed intact.
             _, early_stmts, _, early_missing, _ = cov.analysis2(str(early_mod_path))
@@ -259,8 +267,8 @@ def test_file_level_typing_guards_with_real_coverage_py():
             assert {7, 8, 9}.isdisjoint(early_missing)
 
             _, late_stmts, _, late_missing, _ = cov.analysis2(str(late_mod_path))
-            assert {1, 4, 5} <= set(late_stmts)
-            assert {1, 4, 5}.isdisjoint(late_missing)
+            assert {1, 6, 7} <= set(late_stmts)
+            assert {1, 6, 7}.isdisjoint(late_missing)
 
             if use_branch:
                 branch_stats = cov.branch_stats(str(early_mod_path))
