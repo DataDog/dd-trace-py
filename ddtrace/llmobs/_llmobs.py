@@ -2786,7 +2786,9 @@ class LLMObs(Service):
         return active if isinstance(active, Span) else None
 
     def _on_bidirectional_stream(self, event: Any) -> None:
-        on_bidirectional_stream(event, self._llmobs_context_provider, self._current_trace_context)
+        on_bidirectional_stream(
+            event, self._llmobs_context_provider, self._current_trace_context, self.tracer.context_provider
+        )
 
     def _current_trace_context(self, resolve_sampling: bool = True) -> Optional[Context]:
         """Returns the context for the current LLMObs trace."""

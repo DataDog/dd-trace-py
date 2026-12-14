@@ -79,10 +79,10 @@ async def mock_stream(monkeypatch, events):
     return stream
 
 
-def tool_request(tool_id, content_id=None, **fields):
-    content_id = content_id or tool_id
+def tool_request(tool_id, content_id=None, block_type="TOOL", **fields):
+    content_id = tool_id if content_id is None else content_id
     return [
-        event("contentStart", dict(fields, contentId=content_id, role="TOOL", type="TOOL", completionId="shared")),
+        event("contentStart", dict(fields, contentId=content_id, role="TOOL", type=block_type, completionId="shared")),
         event("toolUse", dict(fields, contentId=content_id, toolUseId=tool_id, toolName="lookup", content="{}")),
         event("contentEnd", dict(fields, contentId=content_id, stopReason="TOOL_USE")),
     ]
@@ -120,8 +120,10 @@ def assert_tool(span, root, start, duration, status):
 
 @pytest.mark.asyncio
 async def test_patched_sdk_correlates_tool_results(monkeypatch, llmobs):
-    now = 1_000_000_000
-    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    clock = SimpleNamespace(wall=1_000_000_000, elapsed=1_000_000_000)
+    monkeypatch.setattr(
+        sonic_module, "time", SimpleNamespace(time_ns=lambda: clock.wall, monotonic_ns=lambda: clock.elapsed)
+    )
     events = (
         tool_request("first", promptName="prompt", sessionId="tool-session")
         + tool_request("second", promptName="prompt")
@@ -129,6 +131,8 @@ async def test_patched_sdk_correlates_tool_results(monkeypatch, llmobs):
         + tool_request([], "malformed", promptName="prompt")
         + tool_request("", "empty", promptName="prompt")
         + tool_request("wrong-prompt", promptName="different")
+        + tool_request("non-tool-block", block_type="TEXT", promptName="prompt")
+        + tool_request("empty-content-id", "", promptName="prompt")
     )
     await mock_stream(monkeypatch, events)
     async with AsyncBedrockRuntimeClient() as client:
@@ -138,7 +142,7 @@ async def test_patched_sdk_correlates_tool_results(monkeypatch, llmobs):
         await stream.input_stream.send(event("promptStart", {"promptName": "prompt"}))
         _, output = await stream.await_output()
         for index, expected in enumerate(events):
-            now = 1_000_000_000 + index * 2_000_001
+            clock.wall = clock.elapsed = 1_000_000_000 + index * 2_000_001
             assert await output.receive() == expected
         second_mapping, second_result = tool_result("second", promptName="prompt")
         first_mapping, first_result = tool_result("first", promptName="prompt")
@@ -151,11 +155,25 @@ async def test_patched_sdk_correlates_tool_results(monkeypatch, llmobs):
             )
         )
         await stream.input_stream.send(second_result)
+        await stream.input_stream.send(
+            event(
+                "contentStart",
+                {
+                    "contentName": "second",
+                    "type": "TEXT",
+                    "role": "USER",
+                    "promptName": "prompt",
+                    "toolResultInputConfiguration": {"toolUseId": "second"},
+                },
+            )
+        )
+        await stream.input_stream.send(second_result)
         await stream.input_stream.send(second_mapping)
         await stream.input_stream.send(tool_result("second", promptName="different")[1])
-        now = 2_000_000_001
+        clock.wall = clock.elapsed = 2_000_000_001
         await stream.input_stream.send(second_result)
-        now = 3_000_000_003
+        clock.wall = 1_000_000_000
+        clock.elapsed = 3_000_000_003
         await stream.input_stream.send(first_mapping)
         await stream.input_stream.send(first_result)
         await stream.input_stream.send(first_result)
@@ -177,8 +195,10 @@ async def test_patched_sdk_correlates_tool_results(monkeypatch, llmobs):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [None, RuntimeError("send failed"), asyncio.CancelledError()])
 async def test_patched_sdk_finalizes_incomplete_tool_once(monkeypatch, llmobs, failure):
-    now = 1_000_000_000
-    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    clock = SimpleNamespace(wall=1_000_000_000, elapsed=1_000_000_000)
+    monkeypatch.setattr(
+        sonic_module, "time", SimpleNamespace(time_ns=lambda: clock.wall, monotonic_ns=lambda: clock.elapsed)
+    )
     events = tool_request("call", sessionId="unresolved-session")
     underlying = await mock_stream(monkeypatch, events)
     async with AsyncBedrockRuntimeClient() as client:
@@ -192,7 +212,8 @@ async def test_patched_sdk_finalizes_incomplete_tool_once(monkeypatch, llmobs, f
         await stream.input_stream.send(mapping)
         await stream.input_stream.close()
         assert not llmobs.enqueue.called
-        now = 3_000_000_000
+        clock.wall = 500_000_000
+        clock.elapsed = 3_000_000_000
         if failure is None:
             await output.close()
         else:
@@ -219,7 +240,17 @@ async def test_patched_sdk_finalizes_incomplete_tool_once(monkeypatch, llmobs, f
 )
 async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, tracer, caller_kind, routed):
     now = 1_000_000_000
-    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now, monotonic_ns=lambda: now))
+    tool_spans = []
+    start_span = AwsSdkBedrockRuntimeIntegration.start_span
+
+    def record_tool_span(integration, name, kind, *args, **kwargs):
+        span = start_span(integration, name, kind, *args, **kwargs)
+        if kind == "tool":
+            tool_spans.append(span)
+        return span
+
+    monkeypatch.setattr(AwsSdkBedrockRuntimeIntegration, "start_span", record_tool_span)
     first = tool_request("late", sessionId="requesting-session") + tool_request("unresolved")
     second = [
         event("userSpeechStart", {"inputAudioOffsetMs": 100}),
@@ -235,12 +266,16 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
         with ExitStack() as stack:
             stack.enter_context(caller_route)
             if enrich_on_finish:
-                stack.enter_context(tracer.trace("request")).set_tag("http.client_ip", "192.0.2.1")
+                request = stack.enter_context(tracer.trace("request"))
+                request.set_tag("http.client_ip", "192.0.2.1")
+                request.set_tag("usr.id", "requesting-user")
             caller = (
                 stack.enter_context(getattr(LLMObs, caller_kind)(name="caller", agent_service="requesting-app"))
                 if caller_kind
                 else None
             )
+            if caller is not None:
+                caller.set_tag("usr.id", "requesting-user")
             stream = await client.invoke_model_with_bidirectional_stream(
                 InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
             )
@@ -258,13 +293,21 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
         assert not serialized_tools(llmobs)
 
         async def send_from_another_workflow():
-            with LLMObs.routing_context(dd_api_key="sender-key"):
+            with ExitStack() as stack:
+                stack.enter_context(LLMObs.routing_context(dd_api_key="sender-key"))
                 routing = get_routing_context()
-                with LLMObs.workflow(name="sender", agent_service="sender-app", session_id="sender-session") as sender:
-                    for item in tool_result("late"):
-                        await stream.input_stream.send(item)
-                    assert provider.active() is sender
-                    assert get_routing_context() is routing
+                if caller is not None:
+                    # A different workflow may still share the original APM trace and its baggage.
+                    stack.enter_context(tracer.start_span("sender-request", child_of=caller.context, activate=True))
+                sender = stack.enter_context(
+                    LLMObs.workflow(name="sender", agent_service="sender-app", session_id="sender-session")
+                )
+                stack.enter_context(LLMObs.annotation_context(tags={"sender_context": "unrelated"}))
+                for item in tool_result("late"):
+                    await stream.input_stream.send(item)
+                assert provider.active() is sender
+                assert tracer.current_span() is sender
+                assert get_routing_context() is routing
 
         now = 4_000_000_000
         await asyncio.create_task(send_from_another_workflow())
@@ -288,9 +331,17 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
         assert tool["_dd"]["sampling_decision"] == root["_dd"]["sampling_decision"]
         expected_app = "requesting-app" if caller_kind else "sonic-test"
         assert f"agent_service:{expected_app}" in tool["tags"]
+        assert "sender_context:unrelated" not in tool["tags"]
+        assert tool.get("usr") == root.get("usr")
         if caller_kind == "agent":
             assert tool["meta"]["agent_attribution"]["pagent_span_id"] == str(caller.span_id)
             assert tool["meta"]["agent_attribution"]["pagent_name"] == "caller"
+    if caller_kind or enrich_on_finish:
+        assert root["usr"] == {"id": "requesting-user"}
+    for span in tool_spans:
+        assert span.get_tag(PROPAGATED_PARENT_AGENT_ID_KEY) is None
+        assert span.get_tag(PROPAGATED_PARENT_AGENT_NAME_KEY) is None
+        assert span.get_tag("usr.id") is None
     tool_calls = [call for call in llmobs.enqueue.call_args_list if call.args[0]["meta"]["span"]["kind"] == "tool"]
     for call in [root_call] + tool_calls:
         assert list(call.args[1] if len(call.args) > 1 else []) == ([RoutingTarget("requesting-key")] if routed else [])
@@ -495,12 +546,15 @@ def serialized_turn(llmobs, index=0):
     return root, children, response
 
 
-def speech_state(input_configuration=INPUT):
+def speech_state(input_configuration=INPUT, *, parent=None):
+    service = LLMObs._instance
     state = SonicState(
         AwsSdkBedrockRuntimeIntegration(config.aws_sdk_bedrock_runtime),
         MODEL,
-        Context(),
-        LLMObs._instance._llmobs_context_provider,
+        parent or Context(),
+        service._llmobs_context_provider,
+        capture_context=service._current_trace_context,
+        apm_context_provider=service.tracer.context_provider,
     )
     state.sent(
         "contentStart",
@@ -524,6 +578,36 @@ def output_chunk(state, now, samples=2400):
     state.received(
         "audioOutput", {"contentId": "output", "content": base64.b64encode(b"\x02\x00" * samples).decode()}, now
     )
+
+
+@pytest.mark.parametrize(
+    "llmobs",
+    [{"_llmobs_sampling_rules": '[{"tags":{"http.client_ip":"192.0.2.1"},"sample_rate":1},{"sample_rate":0}]'}],
+    indirect=True,
+)
+def test_completed_tool_preserves_turn_sampling_at_partial_flush_threshold(monkeypatch, llmobs, tracer):
+    tracer._span_aggregator.partial_flush_enabled = True
+    tracer._span_aggregator.partial_flush_min_spans = 4
+    with tracer.trace("request") as parent:
+        parent.set_tag("http.client_ip", "192.0.2.1")
+    state = speech_state(parent=parent)
+    now = 2_800_000_000
+    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now, monotonic_ns=lambda: now))
+    for item in tool_request("sampled"):
+        state.observe(item)
+    for item in tool_result("sampled"):
+        state.observe(item, outbound=True)
+    now = 3_000_000_000
+    output_chunk(state, now)
+    state.finish()
+
+    root, phases, _ = serialized_turn(llmobs)
+    tool = serialized_tools(llmobs)["sampled"]
+    assert_tool(tool, root, 2_800_000_000, 0, "result_sent")
+    assert "http.client_ip:192.0.2.1" in root["tags"]
+    for span in (root, tool, *phases.values()):
+        assert span["_dd"]["sample_rate"] == "1"
+        assert span["_dd"]["sampling_decision"] == "1"
 
 
 @pytest.mark.parametrize("gap_seconds,limit", [(1, None), (40, None), (70, None), (0, 6000)])
@@ -589,7 +673,7 @@ def test_tool_emission_failure_preserves_audio_and_other_tool_spans(monkeypatch,
 
     monkeypatch.setattr(sonic_integration, "_annotate_llmobs_span_data", fail_first_tool)
     now = 2_800_000_000
-    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now, monotonic_ns=lambda: now))
     for tool_id in ("failed-telemetry", "other-call"):
         for item in tool_request(tool_id):
             state.observe(item)
@@ -647,7 +731,7 @@ def test_serialized_interruption_ends_before_next_turn(monkeypatch, llmobs):
     state = speech_state()
     output_chunk(state, 3_000_000_000, samples=48000)
     now = 3_100_000_000
-    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now))
+    monkeypatch.setattr(sonic_module, "time", SimpleNamespace(time_ns=lambda: now, monotonic_ns=lambda: now))
     for item in tool_request("barge-in"):
         state.observe(item)
     state.received("contentEnd", {"contentId": "output", "stopReason": "INTERRUPTED"}, 3_250_000_000)

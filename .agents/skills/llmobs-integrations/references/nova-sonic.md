@@ -7,7 +7,7 @@ input half-close, and finish once on output EOF, close, cancellation, or error.
 Keep turn state separate from provider completion IDs, which can be shared by
 many responses. Snapshot the caller's parent; do not activate long-lived turns.
 
-Use explicit LLMObs parent/trace/session identity on the three direct children
+Use explicit LLMObs parent/trace/session identity on the audio and tool children
 of each audio-turn workflow. Speech offsets select the input WAV; speech-end
 event receipt defines the initial latency boundary. Projected assistant playback
 is an estimate, not a device acknowledgement. Keep total samples separate from
@@ -53,8 +53,10 @@ Correlate inbound toolUse IDs with toolResult events observed after a successful
 SDK send. The outbound contentStart supplies the ID, and inbound contentEnd
 closes the request block. A result completes observed request-to-result latency
 regardless of the payload's application meaning. Keep correlation bounded and
-owned by the requesting local turn. Snapshot its root context and session for
-pending calls when the root exports so late children need no audio buffers.
+owned by the requesting local turn. Snapshot the separate APM and LLMObs
+contexts before export. Finish the ordinary turn spans before emitting any tool
+children so tools preserve the turn's sampling decision. The snapshot lets
+pending calls keep their original parent without retaining audio buffers.
 Preserve pending calls across barge-in and input half-close. Mark unresolved
 calls incomplete at terminal shutdown.
 
