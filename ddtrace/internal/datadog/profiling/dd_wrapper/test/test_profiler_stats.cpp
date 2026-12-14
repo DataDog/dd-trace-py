@@ -5,6 +5,7 @@
 
 #include <map>
 #include <string>
+#include <utility>
 
 using Counter = Datadog::ProfilerStats::Counter;
 using Flag = Datadog::ProfilerStats::Flag;
@@ -15,7 +16,7 @@ using ProcessValue = Datadog::ProcessStats::Value;
 
 namespace {
 
-// Splits the flat {"key": value,...} object written by take_internal_metadata_json into key -> raw value.
+// Splits the flat {"key": value,...} object written by internal_metadata_json into key -> raw value.
 std::map<std::string, std::string>
 parse_fields(const std::string& json)
 {
@@ -54,6 +55,16 @@ fresh_fields()
         fields[std::string(info.name)] = "0";
     }
     return fields;
+}
+
+// Takes the stats of a profile that serialized the way UploaderBuilder::build does: collects the pending
+// counts and moves the stats out, leaving fresh stats, then builds the JSON with the ProcessStats counts it takes.
+std::string
+take_json(Datadog::ProfilerStats& stats, Datadog::ProcessStats& process_stats)
+{
+    stats.collect_pending();
+    const Datadog::ProfilerStats taken = std::exchange(stats, Datadog::ProfilerStats{});
+    return taken.internal_metadata_json(process_stats, process_stats.take_counters());
 }
 
 void
@@ -155,20 +166,20 @@ TEST_F(ProfilerStatsTest, InternalMetadataJsonGolden)
         { "memalloc_walk_ns", "0" },
         { "frame_truncation", "{}" },
     };
-    EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)), expected);
+    EXPECT_EQ(parse_fields(take_json(stats, process_stats)), expected);
 }
 
-TEST_F(ProfilerStatsTest, ResetStateAndTakeInternalMetadataJsonLeaveFreshStats)
+TEST_F(ProfilerStatsTest, ResetStateAndTakeLeaveFreshStats)
 {
     Datadog::ProcessStats process_stats;
     Datadog::ProfilerStats stats;
-    EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)), fresh_fields());
+    EXPECT_EQ(parse_fields(take_json(stats, process_stats)), fresh_fields());
     set_every_stat(stats);
     stats.reset_state();
-    EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)), fresh_fields());
+    EXPECT_EQ(parse_fields(take_json(stats, process_stats)), fresh_fields());
     set_every_stat(stats);
-    (void)stats.take_internal_metadata_json(process_stats);
-    EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)), fresh_fields());
+    (void)take_json(stats, process_stats);
+    EXPECT_EQ(parse_fields(take_json(stats, process_stats)), fresh_fields());
 }
 
 TEST_F(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
@@ -177,16 +188,16 @@ TEST_F(ProfilerStatsTest, ProcessStatsSurviveTakeAndReset)
     process_stats.set(ProcessValue::sampling_interval_us, 100);
     process_stats.set(ProcessFlag::fast_copy_memory_enabled, true);
     Datadog::ProfilerStats stats;
-    (void)stats.take_internal_metadata_json(process_stats);
+    (void)take_json(stats, process_stats);
     stats.reset_state();
 
-    const auto fields = parse_fields(stats.take_internal_metadata_json(process_stats));
+    const auto fields = parse_fields(take_json(stats, process_stats));
     EXPECT_EQ(fields.at("sampling_interval_us"), "100");
     EXPECT_EQ(fields.at("fast_copy_memory_enabled"), "true");
 
-    // 0 is a set interval, not unset.
+    // 0 means unset: Sampler::set_interval never stores it.
     process_stats.set(ProcessValue::sampling_interval_us, 0);
-    EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("sampling_interval_us"), "0");
+    EXPECT_EQ(parse_fields(take_json(stats, process_stats)).count("sampling_interval_us"), 0u);
 }
 
 TEST_F(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
@@ -194,19 +205,19 @@ TEST_F(ProfilerStatsTest, AsyncioTaskCountKeepsPeakAndLoopTrackedStaysTrue)
     Datadog::ProcessStats process_stats;
     Datadog::ProfilerStats stats;
     stats.set_asyncio_loop_tracked(false);
-    EXPECT_EQ(parse_fields(stats.take_internal_metadata_json(process_stats)).at("asyncio_loop_tracked"), "false");
+    EXPECT_EQ(parse_fields(take_json(stats, process_stats)).at("asyncio_loop_tracked"), "false");
     stats.set_asyncio_task_count(5);
     stats.set_asyncio_task_count(3);
     stats.set_asyncio_loop_tracked(true);
     stats.set_asyncio_loop_tracked(false);
 
-    const auto fields = parse_fields(stats.take_internal_metadata_json(process_stats));
+    const auto fields = parse_fields(take_json(stats, process_stats));
     EXPECT_EQ(fields.at("asyncio_task_count"), "5");
     EXPECT_EQ(fields.at("asyncio_loop_tracked"), "true");
 }
 
-// UploaderBuilder::build takes the JSON of a profile that serialized, which collects the pending counts
-// onto its stats, and reset_state() discards them with the profile.
+// UploaderBuilder::build collects the pending counts onto the stats it moves out, and reset_state()
+// discards them with the profile.
 TEST_F(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
 {
     Datadog::ProcessStats process_stats;
@@ -217,7 +228,7 @@ TEST_F(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
     EXPECT_EQ(first.get(Counter::intern_failed_count), 3u);
     Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count, 2);
     Datadog::ProfilerStats second;
-    EXPECT_EQ(parse_fields(second.take_internal_metadata_json(process_stats)).at("intern_failed_count"), "2");
+    EXPECT_EQ(parse_fields(take_json(second, process_stats)).at("intern_failed_count"), "2");
     EXPECT_EQ(first.get(Counter::intern_failed_count), 3u);
     Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
     Datadog::ProfilerStats().reset_state();
@@ -226,9 +237,22 @@ TEST_F(ProfilerStatsTest, CollectPendingTakesCountsSinceLastCollectOrReset)
     EXPECT_EQ(third.get(Counter::intern_failed_count), 0u);
 }
 
-// UploaderBuilder::build counts a failed serialize and discards that profile's stats (reset_state); Sampler::stop()
-// counts a timeout. The next profile that serializes reports each count once; a forked child does not report the
-// parent's.
+// UploaderBuilder::build collects the pending counts and moves the stats out under the profile lock, then
+// builds the JSON outside it. A lock-free count added after the move-out lands in the next profile.
+TEST_F(ProfilerStatsTest, LockFreeCountAddedAfterMoveOutLandsInNextProfile)
+{
+    Datadog::ProcessStats process_stats;
+    Datadog::ProfilerStats stats;
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count);
+    stats.collect_pending();
+    const Datadog::ProfilerStats taken = std::exchange(stats, Datadog::ProfilerStats{});
+    Datadog::ProfilerStats::add_lock_free(Counter::intern_failed_count, 2);
+    EXPECT_EQ(parse_fields(taken.internal_metadata_json(process_stats, std::nullopt)).at("intern_failed_count"), "1");
+    EXPECT_EQ(parse_fields(take_json(stats, process_stats)).at("intern_failed_count"), "2");
+}
+
+// UploaderBuilder::build counts a failed serialize and discards that profile's stats; Sampler::stop() counts a
+// timeout. The next profile that serializes reports each count once; a forked child does not report the parent's.
 TEST_F(ProfilerStatsTest, ProcessCountersReportedOnceByNextProfile)
 {
     Datadog::ProcessStats process_stats;
@@ -240,8 +264,8 @@ TEST_F(ProfilerStatsTest, ProcessCountersReportedOnceByNextProfile)
         process_stats.add(info.id);
     }
     stats.reset_state();
-    const auto fields = parse_fields(stats.take_internal_metadata_json(process_stats));
-    const auto next_fields = parse_fields(stats.take_internal_metadata_json(process_stats));
+    const auto fields = parse_fields(take_json(stats, process_stats));
+    const auto next_fields = parse_fields(take_json(stats, process_stats));
     for (const auto& info : Datadog::ProcessStats::counter_info) {
         EXPECT_EQ(fields.at(std::string(info.name)), "2") << info.name;
         EXPECT_EQ(next_fields.at(std::string(info.name)), "0") << info.name;
@@ -249,7 +273,7 @@ TEST_F(ProfilerStatsTest, ProcessCountersReportedOnceByNextProfile)
     }
 
     process_stats.postfork_child();
-    const auto child_fields = parse_fields(stats.take_internal_metadata_json(process_stats));
+    const auto child_fields = parse_fields(take_json(stats, process_stats));
     for (const auto& info : Datadog::ProcessStats::counter_info) {
         EXPECT_EQ(child_fields.at(std::string(info.name)), "0") << info.name;
     }
@@ -259,7 +283,7 @@ TEST_F(ProfilerStatsTest, ProcessCountersReportedOnceByNextProfile)
 
 // UploaderBuilder::build reads the stats of a profile that failed to serialize, for telemetry, before
 // it drops them; the ProcessStats counts stay for the next profile that serializes to report.
-TEST_F(ProfilerStatsTest, GetInternalMetadataJsonTakesNothing)
+TEST_F(ProfilerStatsTest, InternalMetadataJsonTakesNothing)
 {
     Datadog::ProcessStats process_stats;
     for (const auto& info : Datadog::ProcessStats::counter_info) {
@@ -267,9 +291,9 @@ TEST_F(ProfilerStatsTest, GetInternalMetadataJsonTakesNothing)
     }
     Datadog::ProfilerStats stats;
     stats.add(Counter::sample_count, 3);
-    const auto fields = parse_fields(stats.get_internal_metadata_json(process_stats));
+    const auto fields = parse_fields(stats.internal_metadata_json(process_stats, std::nullopt));
     EXPECT_EQ(fields.at("sample_count"), "3");
-    const auto taken_fields = parse_fields(stats.take_internal_metadata_json(process_stats));
+    const auto taken_fields = parse_fields(take_json(stats, process_stats));
     EXPECT_EQ(taken_fields.at("sample_count"), "3");
     for (const auto& info : Datadog::ProcessStats::counter_info) {
         EXPECT_EQ(fields.count(std::string(info.name)), 0u) << info.name;

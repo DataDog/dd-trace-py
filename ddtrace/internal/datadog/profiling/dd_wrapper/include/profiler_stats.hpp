@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -95,9 +94,9 @@ its own.
 class ProcessStats
 {
   public:
-    // Totals since the last profile that serialized: add() counts from any thread,
-    // ProfilerStats::take_internal_metadata_json() takes them, and the JSON always includes them in the
-    // uploaded profile. One X(name) per Counter.
+    // Totals since the last profile that serialized: add() counts from any thread, UploaderBuilder::build()
+    // takes them for the profile that serialized, and the JSON always includes them in the uploaded profile.
+    // One X(name) per Counter.
 #define DD_PROCESS_STATS_COUNTERS(X)                                                                                   \
     /* Sampler::stop() calls that timed out before the sampling thread exited. Process-wide so the count survives      \
        the ddup.reset() of a profiler restart. */                                                                      \
@@ -141,8 +140,6 @@ class ProcessStats
 #undef DD_PROCESS_STATS_VALUE_INFO
 #undef DD_PROCESS_STATS_VALUES
     static_assert(names_sorted(value_info), "Value entries must be in alphabetical order");
-
-    ProcessStats();
 
     void set(Value id, size_t value);
     std::optional<size_t> get(Value id) const;
@@ -188,6 +185,10 @@ class ProcessStats
     void add(Counter counter, size_t count = 1);
     // Returns the count added since the last call, for the next profile that serializes to report.
     size_t take(Counter counter);
+    // Counts indexed by Counter.
+    using Counts = std::array<size_t, counter_info.size()>;
+    // Takes every counter, as take() does.
+    Counts take_counters();
 
     // In the child after a fork, drops the parent's counts, which the parent reports.
     void postfork_child();
@@ -195,9 +196,9 @@ class ProcessStats
   private:
     std::array<std::atomic<size_t>, counter_info.size()> counters{};
 
-    // Unset is not 0: Sampler::set_interval does not clamp, so an interval below 1us stores 0.
-    static constexpr size_t value_unset = std::numeric_limits<size_t>::max();
-    std::array<std::atomic<size_t>, value_info.size()> values;
+    // 0 means unset, because Sampler::set_interval clamps to at least g_min_sampling_period_us.
+    static constexpr size_t value_unset = 0;
+    std::array<std::atomic<size_t>, value_info.size()> values{};
 
     static constexpr std::uint8_t unset = 0;
     static constexpr std::uint8_t false_value = 1;
@@ -255,8 +256,8 @@ class ProfilerStats
         std::string_view name;
         // Counted lock-free, then folded under the profile lock: code that does not hold the profile
         // lock calls add_lock_free(counter) from any thread, which adds to a process-wide pending count.
-        // take_internal_metadata_json(), called under the profile lock once the profile serialized, moves
-        // the pending counts onto this object, and reset_state() drops them with the discarded profile.
+        // UploaderBuilder::build() moves the pending counts onto this object under the profile lock, then
+        // moves this object out, and reset_state() drops them with the discarded profile.
         bool lock_free;
     };
 #define DD_PROFILER_STATS_COUNTER_INFO(name, lock_free) CounterInfo{ Counter::name, #name, lock_free },
@@ -326,10 +327,6 @@ class ProfilerStats
   private:
     static void add_pending(Counter counter, size_t count);
 
-    using ProcessCounts = std::array<size_t, ProcessStats::counter_info.size()>;
-    std::string build_internal_metadata_json(const ProcessStats& process_stats,
-                                             const std::optional<ProcessCounts>& process_counts) const;
-
     std::array<size_t, counter_info.size()> counters{};
     std::array<std::optional<size_t>, gauge_info.size()> gauges{};
     std::array<std::optional<bool>, flag_info.size()> flags{};
@@ -351,6 +348,9 @@ class ProfilerStats
     ~ProfilerStats() = default;
     ProfilerStats(const ProfilerStats&) = delete;
     ProfilerStats& operator=(const ProfilerStats&) = delete;
+    // UploaderBuilder::build() moves the stats of a profile out under the profile lock, leaving fresh stats.
+    ProfilerStats(ProfilerStats&&) = default;
+    ProfilerStats& operator=(ProfilerStats&&) = default;
 
     void add(Counter counter, size_t count = 1);
     size_t get(Counter counter) const;
@@ -392,14 +392,11 @@ class ProfilerStats
     void add_memalloc_walk_ns(uint64_t walk_ns);
     const FrameStats& get_frame_stats() const;
 
-    // Returns the JSON included in the libdatadog payload of the profile that just serialized: these
-    // stats with the pending lock-free counts, the process_stats and the counters taken from it. Then
-    // resets these stats for the next profile.
-    std::string take_internal_metadata_json(ProcessStats& process_stats);
-    // Returns the same JSON without the ProcessStats counters, and without taking or resetting anything,
-    // for the telemetry of a profile that failed to serialize. Call collect_pending() first to include the
-    // pending lock-free counts.
-    std::string get_internal_metadata_json(const ProcessStats& process_stats) const;
+    // Returns the JSON of these stats and process_stats, for the libdatadog payload and the telemetry of a
+    // profile. The ProcessStats counters are left out when process_counts is unset: only an uploaded profile
+    // reports them. Call collect_pending() first to include the pending lock-free counts.
+    std::string internal_metadata_json(const ProcessStats& process_stats,
+                                       const std::optional<ProcessStats::Counts>& process_counts) const;
 
     void reset_state();
 };

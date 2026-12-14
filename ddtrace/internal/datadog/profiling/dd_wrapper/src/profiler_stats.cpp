@@ -141,13 +141,6 @@ Datadog::FrameTruncationStats::record(size_t kept_frames, size_t dropped_frames,
     ++depth_buckets[bucket];
 }
 
-Datadog::ProcessStats::ProcessStats()
-{
-    for (auto& value : values) {
-        value.store(value_unset, std::memory_order_relaxed);
-    }
-}
-
 void
 Datadog::ProcessStats::set(Value id, size_t value)
 {
@@ -190,6 +183,16 @@ size_t
 Datadog::ProcessStats::take(Counter counter)
 {
     return counters[static_cast<size_t>(counter)].exchange(0, std::memory_order_relaxed);
+}
+
+Datadog::ProcessStats::Counts
+Datadog::ProcessStats::take_counters()
+{
+    Counts counts{};
+    for (size_t i = 0; i < counts.size(); ++i) {
+        counts[i] = take(static_cast<Counter>(i));
+    }
+    return counts;
 }
 
 void
@@ -314,28 +317,8 @@ Datadog::ProfilerStats::get_frame_stats() const
 }
 
 std::string
-Datadog::ProfilerStats::take_internal_metadata_json(ProcessStats& process_stats)
-{
-    collect_pending();
-    ProcessCounts process_counts{};
-    for (size_t i = 0; i < process_counts.size(); ++i) {
-        process_counts[i] = process_stats.take(static_cast<ProcessStats::Counter>(i));
-    }
-    std::string json = build_internal_metadata_json(process_stats, process_counts);
-    reset_state();
-    return json;
-}
-
-std::string
-Datadog::ProfilerStats::get_internal_metadata_json(const ProcessStats& process_stats) const
-{
-    // Only the uploaded profile reports the ProcessStats counters; telemetry skips their keys (_SKIPPED_KEYS).
-    return build_internal_metadata_json(process_stats, std::nullopt);
-}
-
-std::string
-Datadog::ProfilerStats::build_internal_metadata_json(const ProcessStats& process_stats,
-                                                     const std::optional<ProcessCounts>& process_counts) const
+Datadog::ProfilerStats::internal_metadata_json(const ProcessStats& process_stats,
+                                               const std::optional<ProcessStats::Counts>& process_counts) const
 {
     std::string internal_metadata_json;
 

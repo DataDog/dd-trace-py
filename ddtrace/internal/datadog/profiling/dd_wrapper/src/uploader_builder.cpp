@@ -131,7 +131,7 @@ join(const std::vector<std::string>& vec, const std::string& delim)
                            });
 }
 
-std::variant<Datadog::Uploader, std::string>
+std::variant<Datadog::Uploader, Datadog::UploaderBuildError>
 Datadog::UploaderBuilder::build()
 {
     auto& state = ProfilerState::get();
@@ -174,7 +174,9 @@ Datadog::UploaderBuilder::build()
 
     if (!reasons.empty()) {
         ddog_Vec_Tag_drop(tags);
-        return "Error initializing exporter, missing or bad configuration: " + join(reasons, ", ");
+        return UploaderBuildError{ UploaderBuildError::Kind::Config,
+                                   "Error initializing exporter, missing or bad configuration: " +
+                                     join(reasons, ", ") };
     }
 
     // If we're here, the tags are good, so we can initialize the exporter
@@ -190,40 +192,52 @@ Datadog::UploaderBuilder::build()
         auto& err = res.err;
         std::string errmsg = Datadog::err_to_msg(&err, "Error initializing exporter");
         ddog_Error_drop(&err); // errmsg contains a copy of err.message
-        return errmsg;
+        return UploaderBuildError{ UploaderBuildError::Kind::Config, std::move(errmsg) };
     }
 
     auto* ddog_exporter = &res.ok;
 
     // Perform profile encoding before creating the Uploader
-    // Also take the internal metadata of the profile and reset the Profiler Stats being written to
+    // Also take the stats of the profile, leaving fresh stats for the next one
     ddog_prof_Profile_SerializeResult encoded;
-    std::string internal_metadata_json;
+    ProfilerStats taken_stats;
     {
         // Only keep the lock for the duration of the encoding operation.
         auto borrowed = state.profile_state.borrow();
 
         // Try to encode the Profile (which will also reset it)
         encoded = ddog_prof_Profile_serialize(&borrowed.profile(), nullptr, nullptr);
-        if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
-            // The profile is dropped with its stats. Keep them for telemetry, which reports the
-            // profiler's overhead whether or not the profile is uploaded. If allocation fails,
-            // proceed without telemetry rather than crashing.
-            borrowed.stats().collect_pending();
-            try {
-                state.last_upload_stats_json = borrowed.stats().get_internal_metadata_json(state.process_stats);
-            } catch (const std::bad_alloc&) {
-                state.last_upload_stats_json.clear();
-            }
-            borrowed.stats().reset_state();
-            state.process_stats.add(Datadog::ProcessStats::Counter::serialize_failed_count);
-            auto err = encoded.err;
-            std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
-            ddog_Error_drop(&err);
-            ddog_prof_Exporter_drop(ddog_exporter);
-            return errmsg;
+        // Lock-free counts added from here on go to the next profile.
+        borrowed.stats().collect_pending();
+        taken_stats = std::exchange(borrowed.stats(), ProfilerStats{});
+    }
+
+    if (encoded.tag != DDOG_PROF_PROFILE_SERIALIZE_RESULT_OK) {
+        // The profile is dropped with its stats. Keep them for telemetry, which reports the
+        // profiler's overhead whether or not the profile is uploaded. If allocation fails,
+        // proceed without telemetry rather than crashing.
+        try {
+            state.last_upload_stats_json = taken_stats.internal_metadata_json(state.process_stats, std::nullopt);
+        } catch (const std::bad_alloc&) {
+            state.last_upload_stats_json.clear();
         }
-        internal_metadata_json = borrowed.stats().take_internal_metadata_json(state.process_stats);
+        state.process_stats.add(Datadog::ProcessStats::Counter::serialize_failed_count);
+        auto err = encoded.err;
+        std::string errmsg = Datadog::err_to_msg(&err, "Error serializing profile");
+        ddog_Error_drop(&err);
+        ddog_prof_Exporter_drop(ddog_exporter);
+        return UploaderBuildError{ UploaderBuildError::Kind::Serialize, std::move(errmsg) };
+    }
+
+    // If allocation fails, upload without internal metadata or telemetry; the ProcessStats counts taken for
+    // this profile are then lost. "{}" fits in the small-string buffer, so it does not allocate; an empty
+    // string would fail libdatadog's JSON parse.
+    std::string internal_metadata_json;
+    try {
+        internal_metadata_json =
+          taken_stats.internal_metadata_json(state.process_stats, state.process_stats.take_counters());
+    } catch (const std::bad_alloc&) {
+        internal_metadata_json = "{}";
     }
 
     // Telemetry reports the same stats as the upload, frame truncation included (no separate take
@@ -241,7 +255,7 @@ Datadog::UploaderBuilder::build()
     // when the temporary Uploader object goes out of scope.
     // This was necessary to avoid double-free from calling ddog_prof_Exporter_drop()
     // in the destructor of Uploader. See comments in uploader.hpp for more details.
-    return std::variant<Datadog::Uploader, std::string>{
+    return std::variant<Datadog::Uploader, UploaderBuildError>{
         std::in_place_type<Datadog::Uploader>, state.output_filename, *ddog_exporter, encoded.ok,
         std::move(internal_metadata_json),     state.process_tags
     };
