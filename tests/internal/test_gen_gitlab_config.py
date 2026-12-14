@@ -215,6 +215,7 @@ def test_release_baseline_smoke_selection(
     "path, expected",
     [
         ("benchmarks/base/requirements.txt", None),
+        ("benchmarks/base/requirements_scenario.txt", None),
         ("benchmarks/bm/__init__.py", None),
         ("benchmarks/bm/_scenario.py", None),
         (
@@ -271,6 +272,9 @@ def test_release_baseline_smoke_shared_startup_helpers(gen_gitlab_config_mod, mo
 
     if expected is None:
         expected = sorted(name.split("::")[-1] for name in suites)
+    if path == "benchmarks/base/requirements_scenario.txt":
+        overrides = {manifest.parent.name for manifest in module.BENCHMARKS.glob("*/requirements_scenario.txt")}
+        expected = [name for name in expected if name not in overrides]
     assert expected
     assert module._release_baseline_smoke_scenarios(suites) == expected
 

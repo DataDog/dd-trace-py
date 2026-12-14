@@ -503,12 +503,14 @@ def _release_baseline_smoke_scenarios(suites: dict) -> list[str]:
         newly_enabled = _newly_enabled_benchmark_suites(suites, base)
 
     changed_helpers = {path for path in changed_files if path.startswith("benchmarks/bm/")}
+    fallback_requirements_changed = "benchmarks/base/requirements_scenario.txt" in changed_files
     scenarios = []
     for suite, config in suites.items():
         name = suite.split("::")[-1]
         if (
             suite in newly_enabled
             or "benchmarks/base/requirements.txt" in changed_files
+            or (fallback_requirements_changed and not (BENCHMARKS / name / "requirements_scenario.txt").is_file())
             or any(path.startswith(f"benchmarks/{name}/") for path in changed_files)
             or any(fnmatchcase(path, pattern) for path in changed_helpers for pattern in config.get("paths", ()))
         ):

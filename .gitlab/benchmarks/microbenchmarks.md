@@ -46,6 +46,7 @@ Execution, once per pipeline:
    `release-baseline-smoke` checks that the scenario imports and registers its arguments
    against the same release baseline as the performance run on `main`.
    A change to `benchmarks/base/requirements.txt` selects every enabled scenario.
+   A change to `benchmarks/base/requirements_scenario.txt` selects enabled scenarios that inherit that file.
    The smoke child pipeline starts after `tests-gen` and shares the baseline jobs with
    the performance pipeline. The smoke check and performance runs on `main` select the
    latest final release tag and obtain its wheel from PyPI, S3, or a source build.
