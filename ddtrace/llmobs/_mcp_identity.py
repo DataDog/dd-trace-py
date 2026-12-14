@@ -61,14 +61,18 @@ def _middleware_user_id(user: Any) -> Optional[str]:
     except Exception:
         return None
     for attr in ("identity", "username", "display_name"):
-        try:
-            value = _clean(getattr(user, attr, None))
-        except Exception:
-            # Starlette's BaseUser.identity raises NotImplementedError
-            continue
+        value = _user_attribute(user, attr)
         if value:
             return value
     return None
+
+
+def _user_attribute(user: Any, attr: str) -> Optional[str]:
+    try:
+        return _clean(getattr(user, attr, None))
+    except Exception:
+        # Starlette's BaseUser.identity raises NotImplementedError
+        return None
 
 
 def user_tags(http_request: Any, tool_name: Optional[str]) -> tuple[Optional[str], dict[str, str]]:
