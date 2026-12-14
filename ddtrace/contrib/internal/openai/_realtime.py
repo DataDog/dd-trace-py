@@ -7,6 +7,7 @@ each observed event to the session observer that a product (LLM Observability) a
 connection opens. Nothing is observed when no product attaches one.
 """
 
+from asyncio import current_task
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -28,6 +29,7 @@ from ddtrace.contrib.trace_utils import wrap
 from ddtrace.internal import core
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.settings import env
+from ddtrace.internal.threads import current_thread
 from ddtrace.internal.utils.formats import asbool
 from ddtrace.internal.utils.formats import deep_getattr
 
@@ -306,6 +308,9 @@ def _reconnect_attempt(instance: Any, *, audio_delivery_uncertain: bool) -> None
         log.debug("error observing realtime reconnect attempt", exc_info=True)
 
 
+_recovery_flush: ContextVar[Optional[object]] = ContextVar("openai_realtime_recovery_flush", default=None)
+
+
 @contextmanager
 def _observe_recovery_send(instance: Any, *, asynchronous: bool = False) -> Iterator[bool]:
     """Older SDKs swallow flush failures; observe the transport without changing its result."""
@@ -313,33 +318,58 @@ def _observe_recovery_send(instance: Any, *, asynchronous: bool = False) -> Iter
     original_send: Any = None
     installed = False
     remove_override = False
+    scope = object()
+    active = True
+    owner_ident = None
+    owner_task = None
     try:
+        owner_ident = current_thread().ident
+        owner_task = current_task() if asynchronous else None
         socket = instance._connection
         original_send = socket.send
         attributes = getattr(socket, "__dict__", {})
-        remove_override = isinstance(attributes, dict) and "send" not in attributes
+        descriptor = getattr(type(socket), "send", None)
+        remove_override = (
+            isinstance(attributes, dict) and "send" not in attributes and not hasattr(descriptor, "__set__")
+        )
 
         def send(*args: Any, **kwargs: Any) -> Any:
+            observing = active and _recovery_flush.get() is scope and current_thread().ident == owner_ident
             try:
                 return original_send(*args, **kwargs)
             except BaseException:
-                _reconnect_attempt(instance, audio_delivery_uncertain=True)
+                if observing and active:
+                    _reconnect_attempt(instance, audio_delivery_uncertain=True)
                 raise
 
         async def async_send(*args: Any, **kwargs: Any) -> Any:
+            observing = (
+                active
+                and _recovery_flush.get() is scope
+                and current_thread().ident == owner_ident
+                and current_task() is owner_task
+            )
             try:
                 return await original_send(*args, **kwargs)
             except BaseException:
-                _reconnect_attempt(instance, audio_delivery_uncertain=True)
+                if observing and active:
+                    _reconnect_attempt(instance, audio_delivery_uncertain=True)
                 raise
 
         socket.send = async_send if asynchronous else send
         installed = True
     except Exception:
         log.debug("unable to observe realtime recovery delivery", exc_info=True)
+    token = _recovery_flush.set(scope) if installed else None
     try:
         yield installed
     finally:
+        # A coroutine can retain this wrapper after restoration, or inherit its context.
+        active = False
+        owner_task = None
+        owner_ident = None
+        if token is not None:
+            _recovery_flush.reset(token)
         if installed:
             try:
                 if remove_override:
@@ -357,7 +387,10 @@ def patched_reconnect(func: Callable[..., Any], instance: Any, args: tuple[Any, 
 
     original_flush: Any = getattr(instance, "_flush_send_queue", None)
     attributes = getattr(instance, "__dict__", {})
-    remove_flush_override = isinstance(attributes, dict) and "_flush_send_queue" not in attributes
+    descriptor = getattr(type(instance), "_flush_send_queue", None)
+    remove_flush_override = (
+        isinstance(attributes, dict) and "_flush_send_queue" not in attributes and not hasattr(descriptor, "__set__")
+    )
     delivery_observable = callable(original_flush)
 
     def reconnecting(event: Any) -> Any:
@@ -398,7 +431,10 @@ async def patched_async_reconnect(
 
     original_flush: Any = getattr(instance, "_flush_send_queue", None)
     attributes = getattr(instance, "__dict__", {})
-    remove_flush_override = isinstance(attributes, dict) and "_flush_send_queue" not in attributes
+    descriptor = getattr(type(instance), "_flush_send_queue", None)
+    remove_flush_override = (
+        isinstance(attributes, dict) and "_flush_send_queue" not in attributes and not hasattr(descriptor, "__set__")
+    )
     delivery_observable = callable(original_flush)
 
     def reconnecting(event: Any) -> Any:

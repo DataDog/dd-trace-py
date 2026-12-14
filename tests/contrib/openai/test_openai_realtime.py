@@ -8,6 +8,7 @@ patched `RealtimeConnection` backed by a fake websocket (integration test).
 import asyncio
 import base64
 from contextlib import nullcontext
+from contextvars import copy_context
 import gc
 import inspect
 import json
@@ -3453,3 +3454,244 @@ def test_realtime_recovery_freezes_confirmed_input_codec(monkeypatch, mime, vari
     assert integration.responses[0]["input_messages"][0]["audio_parts"] == [
         {"mime_type": "audio/wav", "content": _wav_b64(g711_to_pcm16(audio, variant), sample_rate=8000)}
     ]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("hybrid", [False, True])
+@pytest.mark.asyncio
+async def test_recovery_observation_restores_slotted_send(asynchronous, hybrid):
+    sent = []
+
+    def send(data):
+        sent.append(data)
+        return "sent " + data
+
+    async def async_send(data):
+        return send(data)
+
+    class SlottedSocket:
+        __slots__ = ("send",)
+
+    class HybridSocket(SlottedSocket):
+        __slots__ = ("__dict__",)
+
+    socket = (HybridSocket if hybrid else SlottedSocket)()
+    socket.send = async_send if asynchronous else send
+    original = socket.send
+    conn = _ns(_connection=socket)
+    with _realtime._observe_recovery_send(conn, asynchronous=asynchronous) as observed:
+        assert observed
+        result = await socket.send("queued") if asynchronous else socket.send("queued")
+        assert result == "sent queued"
+    assert socket.send is original
+    result = await socket.send("application") if asynchronous else socket.send("application")
+    assert result == "sent application" and sent == ["queued", "application"]
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+@pytest.mark.parametrize("when", ["during", "after"])
+@pytest.mark.parametrize("failure", ["error", "cancel"])
+@pytest.mark.asyncio
+async def test_recovery_observation_ignores_application_sends(inherited, when, failure):
+    flush_started, release_flush, app_started, release_app = (asyncio.Event() for _ in range(4))
+    notices, spawned = [], []
+
+    class Socket:
+        async def send(self, data):
+            if data == "queued":
+                if inherited:
+                    spawned.append(asyncio.create_task(self.send("application")))
+                flush_started.set()
+                await release_flush.wait()
+            else:
+                app_started.set()
+                await release_app.wait()
+                raise RuntimeError("application send failed")
+
+    socket = Socket()
+    state = _ns(
+        on_transport_lost=lambda **kwargs: notices.append(("lost", kwargs)),
+        on_reconnect_attempt=lambda **kwargs: notices.append(("attempt", kwargs)),
+    )
+    conn = _ns(_connection=socket, _dd_realtime_state=state, _dd_realtime_call_id="call-a")
+
+    async def flush():
+        with _realtime._observe_recovery_send(conn, asynchronous=True):
+            await socket.send("queued")
+
+    flushing = asyncio.create_task(flush())
+    application = None
+    try:
+        await asyncio.wait_for(flush_started.wait(), 2)
+        application = spawned[0] if inherited else asyncio.create_task(socket.send("application"))
+        await asyncio.wait_for(app_started.wait(), 2)
+        if when == "after":
+            release_flush.set()
+            await asyncio.wait_for(flushing, 2)
+        if failure == "cancel":
+            application.cancel()
+            expected = asyncio.CancelledError
+        else:
+            release_app.set()
+            expected = RuntimeError
+        with pytest.raises(expected):
+            await application
+        release_flush.set()
+        await asyncio.wait_for(flushing, 2)
+        assert not notices
+    finally:
+        release_flush.set()
+        release_app.set()
+        await asyncio.gather(flushing, *([application] if application is not None else spawned), return_exceptions=True)
+
+
+@pytest.mark.parametrize("shape", ["flat", "nested"])
+@pytest.mark.parametrize("mime,variant", [("audio/pcmu", "ulaw"), ("audio/pcma", "alaw")])
+def test_recovery_queued_audio_uses_selected_codec(monkeypatch, shape, mime, variant):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_transport_lost(session_persists=True)
+    config = (
+        {"input_audio_format": "g711_" + variant}
+        if shape == "flat"
+        else {"audio": {"input": {"format": {"type": mime}}}}
+    )
+    state.on_client_event({"type": "session.update", "session": config})
+    audio = bytes(range(200)) * 4  # 100ms of G.711
+    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(audio)})
+    state.on_reconnect_target(session_persists=False, session_is_call=False)
+    state.on_server_event(_session_created(transcription=False))  # Default PCM precedes queued update ack.
+    state.on_server_event({"type": "session.updated", "session": config})
+    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=0))
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="reply")))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
+    assert state._input_buffer_ms == 100
+    assert integration.responses[0]["metadata"]["input_audio_format"] == mime
+    assert integration.responses[0]["input_messages"][0]["audio_parts"] == [
+        {"mime_type": "audio/wav", "content": _wav_b64(g711_to_pcm16(audio, variant), sample_rate=8000)}
+    ]
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.asyncio
+async def test_recovery_restores_slotted_flush_handler(asynchronous):
+    class Connection:
+        __slots__ = ("_flush_send_queue", "__dict__")
+
+    conn = Connection()
+    sent = []
+    conn._connection = _ns(send=lambda data: sent.append(data))
+    if asynchronous:
+
+        async def send(data):
+            sent.append(data)
+
+        conn._connection.send = send
+
+    def flush():
+        conn._connection.send("queued")
+
+    async def async_flush():
+        await conn._connection.send("queued")
+
+    def reconnect():
+        conn._flush_send_queue()
+        return True
+
+    async def async_reconnect():
+        await conn._flush_send_queue()
+        return True
+
+    conn._flush_send_queue = async_flush if asynchronous else flush
+    original = conn._flush_send_queue
+
+    def callback(event):
+        return None
+
+    conn._on_reconnecting = callback
+    conn._dd_realtime_state = object()
+    conn._extra_query = {"call_id": "call-a"}
+    result = (
+        await _realtime.patched_async_reconnect(async_reconnect, conn, (), {})
+        if asynchronous
+        else _realtime.patched_reconnect(reconnect, conn, (), {})
+    )
+    assert result is True and sent == ["queued"]
+    assert conn._flush_send_queue is original and conn._on_reconnecting is callback
+
+
+def test_recovery_observation_ignores_inherited_thread_context():
+    notices, errors = [], []
+    done = original_Event()
+
+    def send(data):
+        if data == "application":
+            raise RuntimeError("application send failed")
+
+    conn = _ns(
+        _connection=_ns(send=send),
+        _dd_realtime_call_id="call-a",
+        _dd_realtime_state=_ns(on_transport_lost=lambda **kwargs: notices.append(kwargs)),
+    )
+    with _realtime._observe_recovery_send(conn):
+        context = copy_context()
+
+        def application():
+            try:
+                context.run(conn._connection.send, "application")
+            except RuntimeError as exc:
+                errors.append(str(exc))
+            finally:
+                done.set()
+
+        worker = Thread(target=application)
+        worker.start()
+        try:
+            assert done.wait(2)
+        finally:
+            worker.join(2)
+    assert errors == ["application send failed"] and not notices
+
+
+def test_recovery_mixed_queue_codecs_omit_ambiguous_recording(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_transport_lost(session_persists=True)
+    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(_agent_pcm(20))})
+    state.on_client_event({"type": "session.update", "session": {"input_audio_format": "g711_ulaw"}})
+    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(bytes(range(160)))})
+    state.on_reconnect_target(session_persists=False, session_is_call=False)
+    state.on_server_event(_session_created(transcription=False))
+    state.on_server_event(_ns(type="input_audio_buffer.speech_started", audio_start_ms=0))
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="reply")))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
+    assert integration.responses[0]["metadata"]["input_audio_alignment"] == "unavailable"
+    assert "audio_parts" not in integration.responses[0]["input_messages"][0]
+
+
+@pytest.mark.parametrize("cause", ["failed_delivery", "mixed_format"])
+def test_recovery_same_call_keeps_cleared_audio_uncertainty(monkeypatch, cause):
+    clock = _Clock()
+    monkeypatch.setattr(openai_realtime.time, "time_ns", clock)
+    integration, state = _new_state()
+    state.on_server_event(_session_created(transcription=False))
+    state.on_transport_lost(session_persists=True)
+    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(_agent_pcm(20))})
+    if cause == "failed_delivery":
+        state.on_reconnect_attempt(audio_delivery_uncertain=True)
+    else:
+        state.on_client_event({"type": "session.update", "session": {"input_audio_format": "g711_ulaw"}})
+    state.on_client_event({"type": "input_audio_buffer.clear"})
+    state.on_reconnect_target(session_persists=True, session_is_call=True)
+    state.on_client_event({"type": "input_audio_buffer.append", "audio": _b64(_agent_pcm(20))})
+    state.on_server_event(_ns(type="input_audio_buffer.committed", item_id="input"))
+    state.on_server_event(_ns(type="response.created", response=_ns(id="reply")))
+    state.on_server_event(_ns(type="response.done", response=_ns(id="reply", status="completed")))
+    assert integration.responses[0]["metadata"]["input_audio_alignment"] == "unavailable"
+    assert "audio_parts" not in integration.responses[0]["input_messages"][0]

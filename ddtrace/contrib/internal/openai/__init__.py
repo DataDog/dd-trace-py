@@ -97,7 +97,10 @@ after the SDK completes recovery. Unfinished generations from a replaced call or
 failed recovery end at the original disconnect time.
 
 Recovery preserves queued microphone recordings when their delivery and the new
-input-buffer origin are known. When alignment is uncertain, input metadata records
+input-buffer origin are known. Audio queued after an explicit format update keeps
+that selected codec through the replacement session's initial default settings.
+If the codec changes after audio has entered the recovery queue, the recording
+is omitted and its alignment is marked unavailable. When alignment is uncertain, input metadata records
 ``input_audio_alignment="unavailable"`` and omits the recording, while queued text,
 transcripts and audio presence remain.
 

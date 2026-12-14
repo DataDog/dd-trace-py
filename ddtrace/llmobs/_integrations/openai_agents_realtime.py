@@ -503,8 +503,8 @@ class _AgentsRealtimeState(_RealtimeState):
             self.items[item_id] = item
         return item
 
-    def _update_session_config(self, session: Any) -> None:
-        super()._update_session_config(session)
+    def _update_session_config(self, session: Any, *, client: bool = False, initial: bool = False) -> None:
+        super()._update_session_config(session, client=client, initial=initial)
         audio = _get_attr(session, "audio", None)
         speed = _get_attr(_get_attr(audio, "output", None), "speed", _MISSING)
         if speed is not _MISSING and speed is not None:

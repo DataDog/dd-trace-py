@@ -344,6 +344,8 @@ class _ReconnectOrigin:
         self.audio_at_ns: Optional[int] = None
         self.microphone_bytes = 0
         self.audio_delivery_uncertain = False
+        self.input_format: Optional[tuple[str, int]] = None
+        self.audio_format_mixed = False
 
 
 class _TransportEpoch:
@@ -397,6 +399,7 @@ class _RealtimeState:
         self._output_audio_mime: str = ""
         # Realtime PCM is 24kHz mono by spec; overridden from the format object when present.
         self._input_audio_rate: int = 24000
+        self._recovery_input_format: Optional[tuple[str, int]] = None
         self._output_audio_rate: int = 24000
         # Whether the session enabled input-audio transcription. We only defer a turn's span to wait
         # for a transcript when it's actually configured — otherwise no transcript is ever coming.
@@ -458,6 +461,7 @@ class _RealtimeState:
         self._input_audio_mime = self._output_audio_mime = ""
         self._input_audio_rate = self._output_audio_rate = 24000
         self._input_transcription_enabled = False
+        self._recovery_input_format = None
         self._session_config.clear()
         self._model = None
         self._reconnect_origin = None
@@ -501,7 +505,9 @@ class _RealtimeState:
                 return
             self._reconnect_origin = None
             if session_persists:
-                if origin.audio_delivery_uncertain and origin.audio.present:
+                if (origin.audio_delivery_uncertain or origin.audio_format_mixed) and (
+                    origin.audio.present or origin.microphone_bytes
+                ):
                     self._pending_input.audio_alignment_unavailable = True
                 return
             queued = self._pending_input
@@ -511,10 +517,14 @@ class _RealtimeState:
             results = queued.tool_results[origin.tool_results :] if same_input else queued.tool_results
             audio = origin.audio
             ready = self._reset_transport_locked(origin.lost_ns)
+            if origin.input_format is not None:
+                self._input_audio_mime, self._input_audio_rate = origin.input_format
+                self._recovery_input_format = origin.input_format
+                self._session_config["input_audio_format"] = self._input_audio_mime
             self._pending_input.text = text
             self._pending_input.transcript = transcript
             self._pending_input.tool_results = list(results)
-            if not session_is_call and not origin.audio_delivery_uncertain:
+            if not session_is_call and not origin.audio_delivery_uncertain and not origin.audio_format_mixed:
                 # Cleared appends still advance the replacement session's VAD clock.
                 self._pending_input.audio = audio
                 self._pending_input_bytes = origin.microphone_bytes
@@ -542,7 +552,7 @@ class _RealtimeState:
                 # Client -> server: "the listener only got this far into that item."
                 self._on_truncate(_get_attr(event, "item_id", None), _get_attr(event, "audio_end_ms", None))
             elif event_type == "session.update":
-                self._update_session_config(_get_attr(event, "session", None))
+                self._update_session_config(_get_attr(event, "session", None), client=True)
             elif event_type == "input_audio_buffer.append":
                 audio = _get_attr(event, "audio", None)
                 if audio:
@@ -566,7 +576,7 @@ class _RealtimeState:
                     return
             event_type = _event_type(event)
             if event_type in ("session.created", "session.updated"):
-                self._update_session_config(_get_attr(event, "session", None))
+                self._update_session_config(_get_attr(event, "session", None), initial=event_type == "session.created")
                 return
             if event_type == "conversation.item.truncated":
                 # The server's acknowledgement of a client truncation; `cap_to` is absolute, so
@@ -680,7 +690,8 @@ class _RealtimeState:
             pending.audio.append(b64, self._input_audio_mime, self._input_audio_rate)
             self._advance_input_buffer_clock(_decoded_b64_len(b64))
             if self._reconnect_origin is not None:
-                self._reconnect_origin.audio.append(b64)
+                queued_mime, queued_rate = self._reconnect_origin.input_format or ("", 0)
+                self._reconnect_origin.audio.append(b64, queued_mime, queued_rate)
                 self._reconnect_origin.microphone_bytes += _decoded_b64_len(b64)
                 self._reconnect_origin.audio_at_ns = time.time_ns()
             self._align_pending_input()
@@ -1273,7 +1284,7 @@ class _RealtimeState:
 
     # -- config extraction --------------------------------------------------
 
-    def _update_session_config(self, session: Any) -> None:
+    def _update_session_config(self, session: Any, *, client: bool = False, initial: bool = False) -> None:
         with self._state_lock:
             if session is None:
                 return
@@ -1307,12 +1318,26 @@ class _RealtimeState:
             )
             voice = voice if voice is not None else _get_attr(session, "voice", None)
 
+            if initial and self._recovery_input_format is not None:
+                # The initial default precedes an already-delivered queued update and its audio.
+                input_format = None
             if input_format is not None:
                 self._input_audio_mime = realtime_audio_format_to_mime(input_format)
                 self._session_config["input_audio_format"] = self._input_audio_mime
                 input_rate = _get_attr(input_format, "rate", None)
                 if input_rate:
                     self._input_audio_rate = int(input_rate)
+                selected = (self._input_audio_mime, self._input_audio_rate)
+                if client:
+                    origin = self._reconnect_origin
+                    if origin is not None:
+                        if (origin.audio.present or origin.microphone_bytes) and origin.input_format != selected:
+                            origin.audio_format_mixed = True
+                        origin.input_format = selected
+                    if self._recovery_input_format is not None:
+                        self._recovery_input_format = selected
+                else:
+                    self._recovery_input_format = None
             if output_format is not None:
                 self._output_audio_mime = realtime_audio_format_to_mime(output_format)
                 self._session_config["output_audio_format"] = self._output_audio_mime
@@ -1355,7 +1380,8 @@ class _RealtimeState:
                     audio = _get_attr(part, "audio", None)
                     if audio:
                         if self._reconnect_origin is not None:
-                            self._reconnect_origin.audio.append(audio, microphone=False)
+                            queued_mime, queued_rate = self._reconnect_origin.input_format or ("", 0)
+                            self._reconnect_origin.audio.append(audio, queued_mime, queued_rate, microphone=False)
                         self._pending_input.audio.append(
                             audio, self._input_audio_mime, self._input_audio_rate, microphone=False
                         )
