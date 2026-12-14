@@ -1332,6 +1332,10 @@ async def _pre_call(guardrail, data, call_type="acompletion"):
     return await guardrail.async_pre_call_hook(user_api_key_dict=Mock(), cache=Mock(), data=data, call_type=call_type)
 
 
+async def _moderation(guardrail, data, call_type="acompletion"):
+    return await guardrail.async_moderation_hook(data=data, user_api_key_dict=Mock(), call_type=call_type)
+
+
 async def _post_call_success(guardrail, data):
     response = make_model_response(choices=[make_choice(content="Hi!")])
     return await guardrail.async_post_call_success_hook(data=data, user_api_key_dict=Mock(), response=response)
@@ -2300,15 +2304,24 @@ class TestMCPGatewayToolCall:
                 with pytest.raises(GuardrailRaisedException):
                     asyncio.run(_pre_call(guardrail, self._hook_data(), call_type="call_mcp_tool"))
 
+    _MCP_MODES = pytest.mark.parametrize(
+        "mode, hook",
+        [
+            pytest.param("pre_mcp_call", _pre_call, id="pre_mcp_call"),
+            pytest.param("during_mcp_call", _moderation, id="during_mcp_call"),
+        ],
+    )
+
+    @_MCP_MODES
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-    def test_hook_runs_for_a_guardrail_of_only_pre_mcp_call(self, mock_req):
+    def test_hook_runs_for_a_guardrail_of_only_an_mcp_mode(self, mock_req, mode, hook):
         mock_req.return_value = mock_evaluate_response("ALLOW")
-        guardrail = self._guardrail(gateway_checked=False, event_hook=("pre_mcp_call",))
+        guardrail = self._guardrail(gateway_checked=False, event_hook=(mode,))
 
         with override_ai_guard_config(_AI_GUARD_CONFIG):
-            asyncio.run(_pre_call(guardrail, self._hook_data(), call_type="call_mcp_tool"))
-            # Not an MCP tool call: the pre_call mode decides.
-            asyncio.run(_pre_call(guardrail, make_request_data([user_msg("hi")])))
+            asyncio.run(hook(guardrail, self._hook_data(), call_type="call_mcp_tool"))
+            # Not an MCP tool call: the pre_call or during_call mode decides.
+            asyncio.run(hook(guardrail, make_request_data([user_msg("hi")])))
 
         mock_req.assert_called_once()
         assert mock_req.call_args[0][1]["data"]["attributes"]["messages"][0]["tool_calls"]
@@ -2327,12 +2340,16 @@ class TestMCPGatewayToolCall:
         [message] = mock_req.call_args[0][1]["data"]["attributes"]["messages"]
         assert message["tool_calls"][0]["function"]["arguments"] == '{"q": "[REDACTED]"}'
 
+    @_MCP_MODES
     @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
-    def test_hook_of_only_pre_mcp_call_does_not_run_with_mcp_disabled(self, mock_req):
-        guardrail = self._guardrail(gateway_checked=False, event_hook=("pre_mcp_call",))
+    def test_hook_of_only_an_mcp_mode_does_not_run_with_mcp_disabled(self, mock_req, mode, hook):
+        guardrail = self._guardrail(gateway_checked=False, event_hook=(mode,))
+        data = self._hook_data()
 
         with override_ai_guard_config(dict(_AI_GUARD_CONFIG, _ai_guard_mcp_enabled=False)):
-            asyncio.run(_pre_call(guardrail, self._hook_data(), call_type="call_mcp_tool"))
+            # The hook would evaluate the synthetic prompt if the MCP mode selected the guardrail.
+            with patch.object(guardrail, "get_guardrails_messages_for_call_type", return_value=data["messages"]):
+                asyncio.run(hook(guardrail, data, call_type="call_mcp_tool"))
 
         mock_req.assert_not_called()
 
