@@ -21,24 +21,6 @@ S3_INDEX_URLS=(
 BASELINE_S3_WAIT_MAX_SECONDS="${BASELINE_S3_WAIT_MAX_SECONDS:-360}"
 BASELINE_S3_WAIT_INTERVAL_SECONDS="${BASELINE_S3_WAIT_INTERVAL_SECONDS:-60}"
 
-poll_s3() {
-  local wheel_dir=$1 delay=$2 index_url
-  shift 2
-  while true; do
-    for index_url in "$@"; do
-      # Only promote the wheel from a successful probe.
-      rm -f -- "${wheel_dir}"/*.whl || return 1
-      if python3.12 -m pip download --no-index --no-deps --only-binary=:all: --retries 0 \
-        --find-links "${index_url}" --dest "${wheel_dir}" --pre ddtrace; then
-        echo "Successfully downloaded wheel from S3 (${index_url})"
-        return 0
-      fi
-    done
-    echo "No S3 wheel yet; retrying in ${delay}s..."
-    sleep "${delay}" || return 1
-  done
-}
-
 build_from_source() {
   echo "Building wheel from scratch for ${BASELINE_BRANCH}:${BASELINE_COMMIT_SHA}"
   echo "WARNING: from-scratch baseline builds bias short microbenchmarks by 5-9%"
@@ -80,10 +62,11 @@ else
 
   if (( BASELINE_S3_WAIT_MAX_SECONDS > 0 )) && s3_wheel_dir=$(mktemp -d); then
     trap 'rm -rf -- "${s3_wheel_dir}"' EXIT
-    export -f poll_s3
-    # Apply a single deadline to all probes and sleeps, leaving time for the source build.
+    # Keep a hard cap on all probes and sleeps, including subprocess startup.
     if timeout --signal=KILL "${BASELINE_S3_WAIT_MAX_SECONDS}s" \
-      bash -c 'poll_s3 "$@"' -- "${s3_wheel_dir}" "${BASELINE_S3_WAIT_INTERVAL_SECONDS}" "${S3_INDEX_URLS[@]}"; then
+      python3.12 "$(dirname -- "${BASH_SOURCE[0]}")/poll-s3-wheel.py" \
+      "${s3_wheel_dir}" "${BASELINE_S3_WAIT_MAX_SECONDS}" "${BASELINE_S3_WAIT_INTERVAL_SECONDS}" \
+      "${S3_INDEX_URLS[@]}"; then
       mv "${s3_wheel_dir}"/*.whl ./
       echo "s3" > wheel-source.txt
       exit 0

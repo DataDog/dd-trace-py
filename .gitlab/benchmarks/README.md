@@ -64,9 +64,9 @@ repository by the manual `build-benchmark-ci-images` job (see
   runs it picks the merge base with the target branch.
 * `build-baseline.sh` — obtains the baseline wheel from PyPI when it has a compatible wheel
   for the selected tag, then tries the `dd-trace-py-builds` S3 bucket by commit SHA. When an
-  S3 wheel is still uploading, the job polls for up to six minutes by default, including
-  download attempts. If that fails, the job builds from source. A source build biases short
-  scenarios by 5-9% and its wheel is kept out of the cache.
+  S3 wheel is still uploading, the job polls for up to six minutes by default and reserves
+  time for a final download attempt. If that fails, the job builds from source. A source
+  build biases short scenarios by 5-9% and its wheel is kept out of the cache.
 * `combine-results.sh` — merges the per-config `results.*.json` files a scenario produces
   into one `results.json`, keeping a single copy of the shared metadata.
 
