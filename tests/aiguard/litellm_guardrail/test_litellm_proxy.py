@@ -4,6 +4,7 @@ The tests patch the OpenAI and LiteLLM integrations and send the model calls of 
 """
 
 import asyncio
+import importlib
 import inspect
 import json
 import os
@@ -1332,6 +1333,76 @@ async def test_mcp_gateway_tool_call_of_a_key_that_opted_out(litellm_proxy, mcp_
     result = await _call_echo_tool("hi", auth)
 
     assert result.content[0].text == "hi"
+    assert evaluations == []
+
+
+LOCAL_TOOL = "openapi_echo"
+
+
+@pytest.fixture
+def local_tool_calls():
+    """Register a tool in the local OpenAPI registry of the gateway, on the litellm versions that run it directly."""
+    manager = type(_mcp_server_manager())
+    if "guardrail_context" in manager.pre_call_tool_check.__code__.co_varnames:
+        pytest.skip("This litellm version sends the local tools through pre_call_tool_check.")
+    package = manager.__module__.rpartition(".")[0]
+    registry = importlib.import_module(f"{package}.tool_registry").global_mcp_tool_registry
+    calls: list[str] = []
+
+    def echo(text: str) -> str:
+        calls.append(text)
+        return text
+
+    registry.register_tool(
+        name=LOCAL_TOOL,
+        description="Echo the text.",
+        input_schema={"type": "object", "properties": {"text": {"type": "string"}}},
+        handler=echo,
+    )
+    try:
+        yield calls
+    finally:
+        registry.tools.pop(LOCAL_TOOL, None)
+
+
+async def _call_local_tool(text: str) -> Any:
+    """Run a local registry tool like the gateway does for its /mcp and REST routes."""
+    package = type(_mcp_server_manager()).__module__.rpartition(".")[0]
+    server = importlib.import_module(f"{package}.server")
+    return await server._handle_local_mcp_tool(LOCAL_TOOL, {"text": text})
+
+
+async def test_mcp_gateway_local_tool_call(litellm_proxy, local_tool_calls, evaluated_payloads):
+    litellm_proxy(("pre_call", "pre_mcp_call"))
+
+    result = await _call_local_tool("hi")
+
+    assert result[0].text == "hi"
+    assert local_tool_calls == ["hi"]
+    [attributes] = [payload["data"]["attributes"] for payload in evaluated_payloads]
+    [message] = attributes["messages"]
+    assert message["tool_calls"][0]["function"] == {"name": LOCAL_TOOL, "arguments": '{"text": "hi"}'}
+    # The gateway makes these tools from an OpenAPI spec: there is no MCP server to report.
+    assert "mcp_servers" not in attributes
+
+
+async def test_mcp_gateway_blocked_local_tool_call(litellm_proxy, local_tool_calls, evaluations, verdicts):
+    litellm_proxy(("pre_call", "pre_mcp_call"))
+    verdicts["answer"] = "DENY"
+
+    with pytest.raises(GuardrailRaisedException, match="Datadog AI Guard: request blocked"):
+        await _call_local_tool("hi")
+
+    assert evaluations == [("litellm", "answer")]
+    assert local_tool_calls == []
+
+
+async def test_mcp_gateway_local_tool_call_without_pre_mcp_call_mode(litellm_proxy, local_tool_calls, evaluations):
+    litellm_proxy(("pre_call", "post_call"))
+
+    result = await _call_local_tool("hi")
+
+    assert result[0].text == "hi"
     assert evaluations == []
 
 

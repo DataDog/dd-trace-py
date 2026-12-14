@@ -2311,6 +2311,29 @@ class TestMCPGatewayToolCall:
         mock_req.assert_called_once()
         assert mock_req.call_args[0][1]["data"]["attributes"]["messages"][0]["tool_calls"]
 
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hook_evaluates_the_arguments_that_an_earlier_guardrail_changed(self, mock_req):
+        """litellm sends modified_arguments to the MCP server when an earlier guardrail sets them."""
+        mock_req.return_value = mock_evaluate_response("ALLOW")
+        guardrail = self._guardrail(gateway_checked=False)
+        data = self._hook_data()
+        data["modified_arguments"] = {"q": "[REDACTED]"}
+
+        with override_ai_guard_config(_AI_GUARD_CONFIG):
+            asyncio.run(_pre_call(guardrail, data, call_type="call_mcp_tool"))
+
+        [message] = mock_req.call_args[0][1]["data"]["attributes"]["messages"]
+        assert message["tool_calls"][0]["function"]["arguments"] == '{"q": "[REDACTED]"}'
+
+    @patch("ddtrace.aiguard._api_client.AIGuardClient._execute_request")
+    def test_hook_of_only_pre_mcp_call_does_not_run_with_mcp_disabled(self, mock_req):
+        guardrail = self._guardrail(gateway_checked=False, event_hook=("pre_mcp_call",))
+
+        with override_ai_guard_config(dict(_AI_GUARD_CONFIG, _ai_guard_mcp_enabled=False)):
+            asyncio.run(_pre_call(guardrail, self._hook_data(), call_type="call_mcp_tool"))
+
+        mock_req.assert_not_called()
+
     def test_no_wrap_when_the_hooks_get_the_request_context(self, monkeypatch):
         """The litellm versions with guardrail_context send the MCP server name and the request context to the hooks."""
 

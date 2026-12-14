@@ -433,7 +433,9 @@ class DatadogAIGuardGuardrail(CustomGuardrail):  # type: ignore[misc]
         """Return True if the hook runs: litellm selects a guardrail by its MCP mode for an MCP gateway tool call."""
         if self.should_run_guardrail(data=data, event_type=event_type):
             return True
-        mcp_event_type = getattr(GuardrailEventHooks, mcp_mode, None) if call_type in _MCP_TOOL_CALL_TYPES else None
+        if not aiguard_config._ai_guard_mcp_enabled or call_type not in _MCP_TOOL_CALL_TYPES:
+            return False
+        mcp_event_type = getattr(GuardrailEventHooks, mcp_mode, None)
         return mcp_event_type is not None and self.should_run_guardrail(data=data, event_type=mcp_event_type)
 
     async def _on_request(
@@ -739,6 +741,7 @@ def _wrap_mcp_gateway() -> bool:
                 return False
             if not is_wrapped_with(function, _check_gateway_tool_call):
                 wrap(function, _check_gateway_tool_call)
+            _wrap_local_tools(package)
             return True
         except ImportError:
             # The gateway also needs the mcp package.
@@ -760,11 +763,7 @@ async def _check_gateway_tool_call(f: Any, args: tuple[Any, ...], kwargs: dict[s
     # Like litellm, run no guardrail without a logging object.
     if not aiguard_config._ai_guard_mcp_enabled or len(args) < 7 or args[5] is None:
         return result
-    guardrails = [
-        callback
-        for callback in litellm.callbacks
-        if isinstance(callback, DatadogAIGuardGuardrail) and callback._runs_in_mcp_gateway()
-    ]
+    guardrails = _gateway_guardrails()
     if not guardrails:
         return result
     manager, name, arguments, server_name, _, _, server = args[:7]
@@ -781,6 +780,44 @@ async def _check_gateway_tool_call(f: Any, args: tuple[Any, ...], kwargs: dict[s
     return result
 
 
+def _wrap_local_tools(package: str) -> None:
+    """Also evaluate the tools of the local OpenAPI registry of the gateway, which do not reach pre_call_tool_check."""
+    try:
+        function = getattr(importlib.import_module(f"{package}.server"), "_handle_local_mcp_tool", None)
+        if function is not None and not is_wrapped_with(function, _check_local_tool_call):
+            wrap(function, _check_local_tool_call)
+    except Exception:
+        verbose_proxy_logger.debug("Datadog AI Guard: cannot wrap the local MCP tools of %s", package, exc_info=True)
+
+
+async def _check_local_tool_call(f: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """Evaluate a tool call of the local OpenAPI registry for each Datadog guardrail of pre_mcp_call, before it runs.
+
+    These tools have no MCP server: the gateway makes them from an OpenAPI spec and runs them itself.
+    """
+    guardrails = _gateway_guardrails() if aiguard_config._ai_guard_mcp_enabled else []
+    if guardrails:
+        try:
+            name = args[0] if args else kwargs["name"]
+            arguments = args[1] if len(args) > 1 else kwargs.get("arguments")
+            messages, _ = _gateway_tool_call(None, name, arguments, None, None)
+        except Exception:
+            verbose_proxy_logger.debug("Datadog AI Guard: cannot read the local MCP tool call", exc_info=True)
+        else:
+            for guardrail in guardrails:
+                await guardrail._check_mcp_tool_call(messages, None, {})
+    return await f(*args, **kwargs)
+
+
+def _gateway_guardrails() -> list["DatadogAIGuardGuardrail"]:
+    """Return the Datadog guardrails that the wraps of the gateway run."""
+    return [
+        callback
+        for callback in litellm.callbacks
+        if isinstance(callback, DatadogAIGuardGuardrail) and callback._runs_in_mcp_gateway()
+    ]
+
+
 def _hook_tool_call(data: dict[str, Any]) -> tuple[list[Message], Optional[list[MCPServer]]]:
     """Return the gateway tool call of the hook data, with the MCP server that the gateway registry has for it."""
     server_name = data.get("mcp_server_name")
@@ -791,7 +828,9 @@ def _hook_tool_call(data: dict[str, Any]) -> tuple[list[Message], Optional[list[
         if manager is not None:
             break
     server = manager.get_mcp_server_by_name(server_name) if manager is not None and server_name else None
-    return _gateway_tool_call(manager, data["mcp_tool_name"], data.get("mcp_arguments"), server_name, server)
+    # The gateway sends the arguments that an earlier guardrail of litellm put in modified_arguments.
+    arguments = data.get("modified_arguments") or data.get("mcp_arguments")
+    return _gateway_tool_call(manager, data["mcp_tool_name"], arguments, server_name, server)
 
 
 def _gateway_tool_call(
