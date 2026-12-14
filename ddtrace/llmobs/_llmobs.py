@@ -77,6 +77,7 @@ from ddtrace.llmobs._constants import CACHED_LLMOBS_EVENT_CTX_KEY
 from ddtrace.llmobs._constants import CACHED_LLMOBS_EXPORT_MODE_CTX_KEY
 from ddtrace.llmobs._constants import CACHED_LLMOBS_ROUTING_CTX_KEY
 from ddtrace.llmobs._constants import CACHED_LLMOBS_TRACE_ID_CTX_KEY
+from ddtrace.llmobs._constants import CAPTURED_USER
 from ddtrace.llmobs._constants import CLAUDE_AGENT_SDK_APM_SPAN_NAME
 from ddtrace.llmobs._constants import CREWAI_APM_SPAN_NAME
 from ddtrace.llmobs._constants import DEFAULT_PROJECT_NAME
@@ -131,6 +132,8 @@ from ddtrace.llmobs._constants import UNKNOWN_MODEL_NAME
 from ddtrace.llmobs._constants import UNKNOWN_MODEL_PROVIDER
 from ddtrace.llmobs._constants import VERTEXAI_APM_SPAN_NAME
 from ddtrace.llmobs._constants import LLMObsExportMode
+from ddtrace.llmobs._context import _ACTIVE_ANNOTATION_IDS
+from ddtrace.llmobs._context import _DEFERRED_ANNOTATION_IDS
 from ddtrace.llmobs._context import LLMObsContextProvider
 from ddtrace.llmobs._eval_metric import _build_evaluation_metric_event
 from ddtrace.llmobs._eval_metric import _build_feedback_metric_event
@@ -977,7 +980,8 @@ class LLMObs(Service):
         if config is not None:
             llmobs_data[LLMOBS_STRUCT.CONFIG] = _sanitize_span_event_data(config)
         # Read at finish: set_user writes usr.id on the local root, often after this span started.
-        user_id = (span._local_root or span).get_tag(user.ID)
+        captured_user = span._get_ctx_item(CAPTURED_USER)
+        user_id = captured_user.get("id") if captured_user is not None else (span._local_root or span).get_tag(user.ID)
         if user_id:
             llmobs_data[LLMOBS_STRUCT.USR] = {"id": user_id}
             # The backend still derives @usr.id from this tag, so keep sending it; one the user set wins.
@@ -1076,9 +1080,10 @@ class LLMObs(Service):
         if current_context is None:
             return
         current_context_id = current_context.get_baggage_item(ANNOTATIONS_CONTEXT_ID)
+        allowed = _DEFERRED_ANNOTATION_IDS.get()
         with self._annotation_context_lock:
-            for _, context_id, annotation_kwargs in self._instance._annotations:
-                if current_context_id == context_id:
+            for annotation_id, context_id, annotation_kwargs in self._instance._annotations:
+                if current_context_id == context_id and (allowed is None or annotation_id in allowed):
                     self.annotate(span, **annotation_kwargs, _suppress_span_kind_error=True)
 
     def _child_after_fork(self) -> None:
@@ -2333,6 +2338,7 @@ class LLMObs(Service):
                         },
                     )
                 )
+            _ACTIVE_ANNOTATION_IDS.set(_ACTIVE_ANNOTATION_IDS.get() + (annotation_id,))
 
         def deregister_annotation() -> None:
             with cls._instance._annotation_context_lock:
@@ -2342,6 +2348,10 @@ class LLMObs(Service):
                         break
                 else:
                     log.debug("Failed to pop annotation context")
+            active_ids = list(_ACTIVE_ANNOTATION_IDS.get())
+            if annotation_id in active_ids:
+                active_ids.remove(annotation_id)
+                _ACTIVE_ANNOTATION_IDS.set(tuple(active_ids))
             # Disable reactivation on context we created to prevent it from being
             # restored after exiting the annotation_context block
             created_context = state["created_context"]

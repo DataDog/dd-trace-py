@@ -20,8 +20,12 @@ from ddtrace.internal.native._native import BaseContextProvider
 from ddtrace.internal.native._native import Context
 from ddtrace.llmobs._constants import AUDIO_FALLBACK_MARKER
 from ddtrace.llmobs._constants import LLMOBS_SAMPLING
+from ddtrace.llmobs._constants import PARENT_AGENT_VERSION
+from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_ID_KEY
+from ddtrace.llmobs._constants import PROPAGATED_PARENT_AGENT_NAME_KEY
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLE_RATE
 from ddtrace.llmobs._constants import PROPAGATED_SAMPLING_DECISION
+from ddtrace.llmobs._context import _DEFERRED_ANNOTATION_IDS
 from ddtrace.llmobs._context import LLMObsContextProvider
 from ddtrace.llmobs._integrations.audio_utils import LLMOBS_AUDIO_INLINE_MAX_BYTES
 from ddtrace.llmobs._integrations.audio_utils import format_audio_part_with_guard
@@ -30,6 +34,7 @@ from ddtrace.llmobs._routing import _ROUTING_CONTEXTVAR
 from ddtrace.llmobs._routing import RoutingContextType
 from ddtrace.llmobs._utils import _annotate_llmobs_span_data
 from ddtrace.llmobs._utils import _get_llmobs_data_metastruct
+from ddtrace.llmobs._utils import _resolve_parent_agent
 from ddtrace.llmobs.types import ToolDefinition
 
 
@@ -40,6 +45,10 @@ MAX_TEXT = 65536
 MAX_BLOCKS = 256
 MAX_TOOLS = 16
 MAX_TOOL_TEXT = 4096
+
+
+def _is_llmobs_propagation_key(key: Any) -> bool:
+    return isinstance(key, str) and key.startswith(("_dd.p.llmobs_", "_ml_obs."))
 
 
 def pcm_rate(configuration: dict[str, Any]) -> int:
@@ -233,6 +242,7 @@ class SonicState:
         routing_context: Optional[RoutingContextType] = None,
         capture_context: Optional[Callable[[bool], Optional[Context]]] = None,
         apm_context_provider: Optional[BaseContextProvider] = None,
+        annotation_ids: frozenset[int] = frozenset(),
     ) -> None:
         self.integration = integration
         self.model = model
@@ -242,6 +252,7 @@ class SonicState:
         self.routing_context = routing_context
         self.capture_context = capture_context
         self.apm_context_provider = apm_context_provider
+        self.annotation_ids = annotation_ids
         self.session_id = uuid4()
         self.audio = InputAudio()
         self.pending = Turn()
@@ -403,7 +414,8 @@ class SonicState:
             invocation.end_ns = max(invocation.start_ns, now)
         invocation.result_sent = result_sent
         if invocation.parent is not None:
-            self._emit_tool(invocation, invocation.end_ns, invocation.parent)
+            span = self._start_tool_span(invocation, invocation.parent)
+            self._finish_tool_span(span, invocation.end_ns, invocation.parent)
 
     def _set_tool_definitions(self, configuration: Any) -> None:
         self.tool_definitions = []
@@ -738,35 +750,52 @@ class SonicState:
         except Exception:
             log.debug("Cannot emit Nova Sonic turn", exc_info=True)
 
-    def _emit_tool(self, invocation: ToolInvocation, end_ns: int, parent: ToolSpanParent) -> None:
+    @contextmanager
+    def _tool_context(self, parent: ToolSpanParent, llmobs_parent: Any) -> Iterator[None]:
+        with self._span_context(llmobs_parent):
+            provider = self.apm_context_provider
+            previous = provider.active() if provider is not None else None
+            token = _DEFERRED_ANNOTATION_IDS.set(self.annotation_ids)
+            try:
+                if provider is not None:
+                    provider.activate(parent.apm_context)
+                yield
+            finally:
+                _DEFERRED_ANNOTATION_IDS.reset(token)
+                if provider is not None:
+                    provider.activate(previous)
+
+    def _start_tool_span(self, invocation: ToolInvocation, parent: ToolSpanParent, root: Any = None) -> Any:
         try:
-            with self._span_context(parent.llmobs_context):
-                provider = self.apm_context_provider
-                previous = provider.active() if provider is not None else None
-                try:
-                    # Span-start annotations must use the origin, even when a
-                    # different application task is returning the tool result.
-                    if provider is not None:
-                        provider.activate(parent.apm_context)
-                    span = self.integration.start_span(
-                        invocation.name,
-                        "tool",
-                        self.model,
-                        parent.session_id,
-                        parent.apm_context,
-                        invocation.start_ns,
-                        metadata={
-                            "tool_use_id": invocation.tool_id,
-                            "tool_status": "result_sent" if invocation.result_sent else "incomplete",
-                        },
-                        user_id=parent.user_id,
-                    )
-                    span._finish_ns(end_ns)
-                finally:
-                    if provider is not None:
-                        provider.activate(previous)
+            with self._tool_context(parent, root if root is not None else parent.llmobs_context):
+                captured_user = None if root is not None else ({"id": parent.user_id} if parent.user_id else {})
+                return self.integration.start_span(
+                    invocation.name,
+                    "tool",
+                    self.model,
+                    parent.session_id,
+                    root if root is not None else parent.apm_context,
+                    invocation.start_ns,
+                    metadata={
+                        "tool_use_id": invocation.tool_id,
+                        "tool_status": "result_sent" if invocation.result_sent else "incomplete",
+                    },
+                    captured_user=captured_user,
+                    strip_apm_tags=self.routing_context is not None,
+                    defer_annotation_cleanup=root is not None,
+                )
         except Exception:
-            log.debug("Cannot emit Nova Sonic tool span", exc_info=True)
+            log.debug("Cannot start Nova Sonic tool span", exc_info=True)
+            return None
+
+    def _finish_tool_span(self, span: Any, end_ns: int, parent: ToolSpanParent) -> None:
+        if span is None:
+            return
+        try:
+            with self._tool_context(parent, span):
+                span._finish_ns(end_ns)
+        except Exception:
+            log.debug("Cannot finish Nova Sonic tool span", exc_info=True)
 
     def _capture_tool_parent(self, root: Any, session_id: str) -> Optional[ToolSpanParent]:
         # Export can scrub the root's metadata. Capture identity before that,
@@ -776,35 +805,44 @@ class SonicState:
             if self.capture_context is not None:
                 with self._span_context(root):
                     llmobs_context = self.capture_context(False)
-            if self.context_provider is not None and llmobs_context is None:
-                return None
+            if llmobs_context is not None:
+                # This context stays in-process. Keep names and versions that
+                # cannot be represented in a distributed propagation header.
+                name, span_id, version = _resolve_parent_agent(root)
+                for key, value in (
+                    (PROPAGATED_PARENT_AGENT_NAME_KEY, name),
+                    (PROPAGATED_PARENT_AGENT_ID_KEY, span_id),
+                    (PARENT_AGENT_VERSION, version),
+                ):
+                    if value is None:
+                        llmobs_context._meta.pop(key, None)
+                    else:
+                        llmobs_context._meta[key] = value
             apm_context = root.context.copy(root.trace_id, root.span_id)
             apm_context._baggage = dict(apm_context.get_all_baggage_items())
-            if self.routing_context is not None:
-                # LLMObs propagation tags can otherwise ride the local APM trace.
-                apm_context._meta = {
-                    key: value
-                    for key, value in apm_context._meta.copy().items()
-                    if not isinstance(key, str) or not key.startswith(("_dd.p.llmobs_", "_ml_obs."))
-                }
+            # APM metadata is trace-scoped. Detach it before retaining the
+            # context, and keep LLMObs propagation on its own snapshot.
+            apm_context._meta = {
+                key: value for key, value in apm_context._meta.copy().items() if not _is_llmobs_propagation_key(key)
+            }
             user_id = (root._local_root or root).get_tag(user.ID)
             return ToolSpanParent(llmobs_context, apm_context, session_id, user_id)
         except Exception:
             log.debug("Cannot capture Nova Sonic tool parent", exc_info=True)
             return None
 
-    def _emit_turn_tools(self, turn: Turn, root: Any, parent: ToolSpanParent) -> None:
+    def _retain_pending_tool_parent(self, turn: Turn, root: Any, parent: ToolSpanParent) -> None:
         llmobs_context = parent.llmobs_context
+        if llmobs_context is None:
+            return
         sampling = root._get_ctx_item(LLMOBS_SAMPLING)
-        if llmobs_context is not None and sampling is not None and sampling.frozen is not None:
+        if sampling is not None and sampling.frozen is not None:
             rate, decision = sampling.frozen
             llmobs_context._meta[PROPAGATED_SAMPLE_RATE] = rate
             llmobs_context._meta[PROPAGATED_SAMPLING_DECISION] = decision
         for invocation in turn.tool_invocations:
             if invocation.end_ns is None:
                 invocation.parent = parent
-            else:
-                self._emit_tool(invocation, invocation.end_ns, parent)
 
     def _emit_turn(self, turn: Turn, now: int, error: Any = None) -> None:
         unknown = turn.missing_metrics | {key for key, owner in self.usage_gaps.items() if owner is turn}
@@ -827,6 +865,7 @@ class SonicState:
         )
         spans = [(root, end)]
         tool_parent = None
+        completed_tool_spans: list[tuple[Any, int]] = []
         try:
             if self.context_provider is not None:
                 self.context_provider.activate(root)
@@ -880,15 +919,25 @@ class SonicState:
                 spans.append((phase, finish))
             if turn.tool_invocations:
                 tool_parent = self._capture_tool_parent(root, self.session_id)
+            if tool_parent is not None:
+                for invocation in turn.tool_invocations:
+                    if invocation.end_ns is not None:
+                        tool_span = self._start_tool_span(invocation, tool_parent, root)
+                        completed_tool_spans.append((tool_span, invocation.end_ns))
         finally:
-            for span, finish in reversed(spans):
-                if error is not None:
-                    span.set_exc_info(*error)
-                span.finish(finish_time=max(span.start_ns, finish) / 1e9)
+            try:
+                for span, finish in reversed(spans):
+                    if error is not None:
+                        span.set_exc_info(*error)
+                    span.finish(finish_time=max(span.start_ns, finish) / 1e9)
+            finally:
+                if tool_parent is not None:
+                    # Completed tools join the live APM trace, but only finish
+                    # after the root so they cannot freeze sampling early.
+                    for tool_span, finish in completed_tool_spans:
+                        self._finish_tool_span(tool_span, finish, tool_parent)
         if tool_parent is not None:
-            # An extra child could trigger partial flush before the audio turn
-            # root has finished and resolved its sampling rules.
-            self._emit_turn_tools(turn, root, tool_parent)
+            self._retain_pending_tool_parent(turn, root, tool_parent)
 
     def finish_error(self, error: Any = None) -> None:
         self.finish(error=error or sys.exc_info())

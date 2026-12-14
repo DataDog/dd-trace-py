@@ -54,9 +54,10 @@ SDK send. The outbound contentStart supplies the ID, and inbound contentEnd
 closes the request block. A result completes observed request-to-result latency
 regardless of the payload's application meaning. Keep correlation bounded and
 owned by the requesting local turn. Snapshot the separate APM and LLMObs
-contexts before export. Finish the ordinary turn spans before emitting any tool
-children so tools preserve the turn's sampling decision. The snapshot lets
-pending calls keep their original parent without retaining audio buffers.
+contexts before export. Register completed tools as live children and finish
+them after the ordinary turn spans to preserve APM filtering and the turn's
+sampling decision. Pending calls retain only the snapshots. Tool annotations
+come from scopes active in the task that invoked the stream.
 Preserve pending calls across barge-in and input half-close. Mark unresolved
 calls incomplete at terminal shutdown.
 

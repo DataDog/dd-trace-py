@@ -41,6 +41,7 @@ from ddtrace.llmobs._routing import get_routing_context
 from ddtrace.llmobs._utils import get_llmobs_trace_id
 from ddtrace.llmobs._writer import LLMObsSpanWriter
 from ddtrace.trace import Context
+from ddtrace.trace import TraceFilter
 from tests.contrib.aws_sdk_bedrock_runtime.test_sonic import INPUT
 from tests.contrib.aws_sdk_bedrock_runtime.test_sonic import MODEL
 from tests.contrib.aws_sdk_bedrock_runtime.test_sonic import OUTPUT
@@ -135,7 +136,7 @@ async def test_patched_sdk_correlates_tool_results(monkeypatch, llmobs):
         + tool_request("empty-content-id", "", promptName="prompt")
     )
     await mock_stream(monkeypatch, events)
-    async with AsyncBedrockRuntimeClient() as client:
+    async with AsyncBedrockRuntimeClient() as client, LLMObs.annotation_context(tags={"origin_context": "request"}):
         stream = await client.invoke_model_with_bidirectional_stream(
             InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
         )
@@ -189,6 +190,7 @@ async def test_patched_sdk_correlates_tool_results(monkeypatch, llmobs):
     assert set(tools) == {"first", "second"}
     assert_tool(tools["first"], root, 1_002_000_001, 1_998_000_002, "result_sent")
     assert_tool(tools["second"], root, 1_008_000_004, 991_999_997, "result_sent")
+    assert all("origin_context:request" in tool["tags"] for tool in tools.values())
     assert {span["name"] for span in payloads} == {"nova sonic audio turn", "nova sonic response", "lookup"}
 
 
@@ -251,6 +253,7 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
         return span
 
     monkeypatch.setattr(AwsSdkBedrockRuntimeIntegration, "start_span", record_tool_span)
+    tracer.set_tags({"usr.id": "tracer-default"})
     first = tool_request("late", sessionId="requesting-session") + tool_request("unresolved")
     second = [
         event("userSpeechStart", {"inputAudioOffsetMs": 100}),
@@ -276,6 +279,9 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
             )
             if caller is not None:
                 caller.set_tag("usr.id", "requesting-user")
+                # Seed an APM baggage ID that a later sibling scope can reuse.
+                with LLMObs.annotation_context(tags={"expired_context": "unrelated"}):
+                    pass
             stream = await client.invoke_model_with_bidirectional_stream(
                 InvokeModelWithBidirectionalStreamOperationInput(model_id=MODEL)
             )
@@ -283,14 +289,20 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
         for expected in first:
             assert await output.receive() == expected
         now = 2_000_000_000
-        for expected in second:
-            assert await output.receive() == expected
+        with ExitStack() as sibling:
+            if caller is not None:
+                sibling.enter_context(tracer.start_span("sibling", child_of=caller.context, activate=True))
+                sibling.enter_context(LLMObs.annotation_context(tags={"rollover_context": "unrelated"}))
+            for expected in second:
+                assert await output.receive() == expected
         root_call = next(
             call for call in llmobs.enqueue.call_args_list if call.args[0]["name"] == "nova sonic audio turn"
         )
         root = root_call.args[0]
         assert root["session_id"] == "requesting-session"
         assert not serialized_tools(llmobs)
+        if caller is not None:
+            caller.context._meta[PROPAGATED_PARENT_AGENT_NAME_KEY] = "a-later-apm-agent"
 
         async def send_from_another_workflow():
             with ExitStack() as stack:
@@ -332,6 +344,8 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
         expected_app = "requesting-app" if caller_kind else "sonic-test"
         assert f"agent_service:{expected_app}" in tool["tags"]
         assert "sender_context:unrelated" not in tool["tags"]
+        assert "rollover_context:unrelated" not in tool["tags"]
+        assert "expired_context:unrelated" not in tool["tags"]
         assert tool.get("usr") == root.get("usr")
         if caller_kind == "agent":
             assert tool["meta"]["agent_attribution"]["pagent_span_id"] == str(caller.span_id)
@@ -341,7 +355,7 @@ async def test_late_tool_result_preserves_requesting_turn(monkeypatch, llmobs, t
     for span in tool_spans:
         assert span.get_tag(PROPAGATED_PARENT_AGENT_ID_KEY) is None
         assert span.get_tag(PROPAGATED_PARENT_AGENT_NAME_KEY) is None
-        assert span.get_tag("usr.id") is None
+        assert span.get_tag("usr.id") == "tracer-default"
     tool_calls = [call for call in llmobs.enqueue.call_args_list if call.args[0]["meta"]["span"]["kind"] == "tool"]
     for call in [root_call] + tool_calls:
         assert list(call.args[1] if len(call.args) > 1 else []) == ([RoutingTarget("requesting-key")] if routed else [])
@@ -608,6 +622,33 @@ def test_completed_tool_preserves_turn_sampling_at_partial_flush_threshold(monke
     for span in (root, tool, *phases.values()):
         assert span["_dd"]["sample_rate"] == "1"
         assert span["_dd"]["sampling_decision"] == "1"
+
+
+def test_completed_tool_is_filtered_with_the_apm_turn(monkeypatch, llmobs, tracer):
+    chunks = []
+
+    class FilterTurn(TraceFilter):
+        def process_trace(self, trace):
+            chunks.append(trace)
+            if any(span.name == "nova sonic audio turn" for span in trace):
+                return None
+            return trace
+
+    monkeypatch.setattr(tracer._span_aggregator, "partial_flush_enabled", False)
+    monkeypatch.setattr(tracer._span_aggregator, "user_processors", [FilterTurn()])
+    state = speech_state()
+    for item in tool_request("filtered"):
+        state.observe(item)
+    for item in tool_result("filtered"):
+        state.observe(item, outbound=True)
+    output_chunk(state, 3_000_000_000)
+    state.finish()
+
+    assert len(chunks) == 1
+    spans = {span.name: span for span in chunks[0]}
+    assert spans["lookup"]._parent is spans["nova sonic audio turn"]
+    assert not spans["lookup"]._is_top_level
+    assert not llmobs.enqueue.called
 
 
 @pytest.mark.parametrize("gap_seconds,limit", [(1, None), (40, None), (70, None), (0, 6000)])
@@ -1027,8 +1068,12 @@ async def test_unparented_stream_does_not_adopt_or_displace_receiver(monkeypatch
 
 @pytest.mark.asyncio
 async def test_propagated_caller_snapshot_is_independent(monkeypatch, llmobs, tracer):
-    events = [event("contentStart", {"contentId": "answer", "role": "ASSISTANT", "type": "TEXT"})]
-    await mock_stream(monkeypatch, events)
+    first = tool_request("inline") + tool_request("late")
+    second = [
+        event("userSpeechStart", {"inputAudioOffsetMs": 0}),
+        event("contentStart", {"contentId": "answer", "role": "ASSISTANT", "type": "TEXT"}),
+    ]
+    await mock_stream(monkeypatch, first + second)
     context = Context(trace_id=123, span_id=456)
     context._meta.update(
         {
@@ -1047,6 +1092,7 @@ async def test_propagated_caller_snapshot_is_independent(monkeypatch, llmobs, tr
             "x-datadog-parent-id": "456",
             "x-datadog-sampling-priority": "1",
             "x-datadog-tags": ",".join(f"{key}={value}" for key, value in context._meta.items()),
+            "baggage": "llmobs.parent_id=456,llmobs.parent_agent_name=Support%2C%20EMEA",
         }
     )
     provider = LLMObs._instance._llmobs_context_provider
@@ -1059,17 +1105,28 @@ async def test_propagated_caller_snapshot_is_independent(monkeypatch, llmobs, tr
         propagated_context._meta.clear()
         provider.activate(None)
         _, output = await stream.await_output()
-        assert [item async for item in output] == events
+        for event_ in first:
+            assert await output.receive() == event_
+        for item in tool_result("inline"):
+            await stream.input_stream.send(item)
+        for event_ in second:
+            assert await output.receive() == event_
+        for item in tool_result("late"):
+            await stream.input_stream.send(item)
+        assert await output.receive() is None
         assert provider.active() is None
         await stream.close()
     emitted = [call.args[0] for call in llmobs.enqueue.call_args_list]
     root = next(span for span in emitted if span["name"] == "nova sonic audio turn")
     assert root["parent_id"] == "456"
+    tools = serialized_tools(llmobs)
+    assert set(tools) == {"inline", "late"}
+    assert all(tool["parent_id"] == root["span_id"] for tool in tools.values())
     for span in emitted:
         assert span["trace_id"] == "ef017ddb6db557ea44fb6ce732fd0687"
         assert "agent_service:remote-app" in span["tags"]
         assert span["meta"]["agent_attribution"]["pagent_span_id"] == "111"
-        assert span["meta"]["agent_attribution"]["pagent_name"] == "remote-agent"
+        assert span["meta"]["agent_attribution"]["pagent_name"] == "Support, EMEA"
         assert span["_dd"]["sample_rate"] == "0.25"
         assert span["_dd"]["sampling_decision"] == "0"
 
