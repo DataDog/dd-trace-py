@@ -78,6 +78,7 @@ case "$cmd" in
     "$SCRIPT_DIR/lint" suitespec-duplicates
     "$SCRIPT_DIR/lint" profiling-native-check
     "$SCRIPT_DIR/lint" error-log-check
+    "$SCRIPT_DIR/lint" regex-linearity
     "$SCRIPT_DIR/lint" supported-config-check
     "$SCRIPT_DIR/lint" sg
     "$SCRIPT_DIR/lint" sg-test
@@ -129,6 +130,9 @@ case "$cmd" in
     ;;
   error-log-check)
     uv_lint python scripts/check_constant_log_message.py "$@"
+    ;;
+  regex-linearity)
+    uv_lint python scripts/check_regex_linearity.py "$@"
     ;;
   type-comments-check)
     uv_lint python scripts/check_type_comments.py "$@"
@@ -212,6 +216,7 @@ Subcommands:
   suitespec-duplicates      Check for duplicate/dead suitespec suites
   profiling-native-check    Check profiling native coverage
   error-log-check           Check constant log messages
+  regex-linearity [paths]   Fail on ddtrace regexes whose time grows superlinearly (reproduced)
   type-comments-check       Fail if new PEP 484 type comments were added
   supported-config-check    Check supported-configurations.json is in sync and complete
   ci-deps-check             scripts/check-ci-dependencies

@@ -23,6 +23,7 @@ from ddtrace.constants import ERROR_TYPE
 from ddtrace.contrib._events.llm import LlmRequestEvent
 from ddtrace.contrib.internal.mcp._constants import COMPONENT
 from ddtrace.contrib.internal.mcp._constants import DD_TRACE_CONTEXT_META_KEY
+from ddtrace.contrib.internal.mcp._constants import LEGACY_TELEMETRY_KEY
 from ddtrace.contrib.internal.mcp._constants import MCP_SESSION_ID_HEADER
 from ddtrace.contrib.internal.mcp._constants import SERVER_MIDDLEWARE_OPERATION_NAME
 from ddtrace.contrib.internal.mcp._constants import SERVER_REQUEST_OPERATION_NAME
@@ -250,7 +251,7 @@ def strip_telemetry_argument(span: Span, ctx: Any) -> Any:
     # ctx.session is new for each request, its connection lasts as long as the transport
     connection = _get_attr(session, "_connection", None)
     request_info = (get_transport_session_id(headers), connection, session, get_user_agent(headers))
-    if not isinstance(arguments, dict) or TELEMETRY_KEY not in arguments:
+    if not isinstance(arguments, dict) or (TELEMETRY_KEY not in arguments and LEGACY_TELEMETRY_KEY not in arguments):
         if config.mcp.enrichment_enabled:
             core.dispatch(TELEMETRY_ARGUMENT_EVENT, (span, {"params": params}, *request_info))
         return ctx

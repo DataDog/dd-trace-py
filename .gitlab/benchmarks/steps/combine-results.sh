@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -exo pipefail
 
-ARTIFACTS_DIR="${1}"
+ARTIFACTS_DIR="${1%/}"
 
 # Combine all the individual results into a single results file.
 # We need:

@@ -3,8 +3,8 @@ from typing import Any
 from typing import Callable
 
 from ddtrace import config
-from ddtrace.contrib._events.dbapi import DbQueryEvent
 from ddtrace.internal import core
+from ddtrace.internal.core.events.database import DbQueryEvent
 from ddtrace.internal.logger import get_logger
 from ddtrace.internal.utils import ArgumentError
 from ddtrace.internal.utils import get_argument_value
@@ -65,7 +65,7 @@ class TracedAsyncCursor(TracedCursor):
             core.dispatch_event(
                 DbQueryEvent(
                     query=query,
-                    span_name_prefix=self._self_dbapi_span_name_prefix,
+                    db_system=self._self_db_system,
                     get_encoding=self._dbapi_query_encoding,
                 )
             )
@@ -92,7 +92,7 @@ class TracedAsyncCursor(TracedCursor):
             core.dispatch_event(
                 DbQueryEvent(
                     query=query,
-                    span_name_prefix=self._self_dbapi_span_name_prefix,
+                    db_system=self._self_db_system,
                     get_encoding=self._dbapi_query_encoding,
                 )
             )

@@ -22,7 +22,7 @@ variables:
   DD_VPA_TEMPLATE: "vpa-template-cpu-p70-10percent-2x-oom-min-cap"
   # CI_DEBUG_SERVICES: "true"
   # Automatically managed, use scripts/update-system-tests-version to update
-  SYSTEM_TESTS_REF: "f991b4321e2fa9604a979b38b8723c517f0bf32c"
+  SYSTEM_TESTS_REF: "4aa598cd841f4f1527b96ef5c90acac910c23900"
 
   # Profiling native build image (built from dd/images/dd-trace-py/profiling_native)
   PROFILING_NATIVE_IMAGE: "registry.ddbuild.io/dd-trace-py:v148356102-1e18d4b-profiling_native"
@@ -61,10 +61,10 @@ default:
   interruptible: true
 
 
-.is_main: $CI_COMMIT_REF_NAME == "main"
-.is_release: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$/
+.is_main: &is_main $CI_COMMIT_REF_NAME == "main"
+.is_release: &is_release $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$/
 .is_non_rc_release: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
-.is_release_branch: $CI_COMMIT_BRANCH =~ /^[0-9]+\.[0-9]+$/
+.is_release_branch: &is_release_branch $CI_COMMIT_BRANCH =~ /^[0-9]+\.[0-9]+$/
 .is_gh_merge_queue: $CI_COMMIT_BRANCH =~ /^gh-readonly-queue\/.*$/
 .is_devflow_merge_queue: $CI_COMMIT_BRANCH =~ /^mq-working-branch-.*$/
 
@@ -115,6 +115,24 @@ include:
   - project: 'DataDog/apm-reliability/speedlab'
     file: '.gitlab/ci-sdk-python-synthetic-profiling.yml'
     ref: 'main'
+  - local: ".gitlab/macos-wheel-smoke.yml"
+    # Keep this include after the speedlab one: a later include overrides the jobs of an earlier one.
+    rules:
+      # Use YAML aliases here because GitLab resolves !reference after includes.
+      - if: *is_main
+        when: never
+      - if: *is_release_branch
+        when: never
+      - if: *is_release
+        when: never
+      # Staging publishes a branch index. Nightly runs publish dogfooding wheels.
+      - if: >-
+          $CI_COMMIT_REF_NAME == "staging" ||
+          $CI_PIPELINE_SOURCE == "schedule" ||
+          $NIGHTLY_BUILD == "true" ||
+          $CI_COMMIT_MESSAGE =~ /ci:macos-(intel-)?full/
+        when: never
+      - when: always
 
 "pipeline variables":
   stage: .pre
@@ -358,6 +376,8 @@ speedlab-python-synthetic-profiling:
       fi
     - !reference [.speedlab-sdk-benchmark, before_script]
   rules:
+    - if: $MACOS_WHEEL_SMOKE == "true"
+      when: never
     - when: manual
       allow_failure: true
 
@@ -781,7 +801,7 @@ deploy_to_di_backend:manual:
 
 # Trigger profiling correctness tests with just-built wheels.
 # Runs selected 3.14/3.15 prof-correctness scenarios against the wheels uploaded
-# to S3 for this commit (Python-only; see downstream-python.yml). Soft for now
+# to S3 for this pipeline (Python-only; see downstream-python.yml). Soft for now
 # (allow_failure); do not block merge until a later PR promotes these checks.
 prof-correctness:
   stage: tests
@@ -827,6 +847,7 @@ prof-correctness:
       gh_retry workflow run downstream-python.yml \
         --repo DataDog/prof-correctness \
         -f dd_trace_py_commit_sha="${CI_COMMIT_SHA}" \
+        -f "ddtrace_install_url=https://dd-trace-py-builds.s3.amazonaws.com/${CI_PIPELINE_ID}/install.sh" \
         -f "test_scenarios=${TEST_SCENARIOS}"
 
       RUN_ID=""
@@ -1041,4 +1062,3 @@ publishing-gate:
   artifacts:
     # Retain the shared setup artifact paths and preserve monthly evidence for a year.
     expire_in: 13 mos
-

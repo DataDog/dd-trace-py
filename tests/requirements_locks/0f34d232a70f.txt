@@ -8,14 +8,14 @@ h11==0.16.0
 httpcore==1.0.9
 httpx==0.27.2
 hypothesis==6.45.0
-idna==3.20
+idna==3.21
 iniconfig==2.3.1
 mock==5.2.0
 numpy==2.4.6
 openai[datalib, embeddings]==1.0.0
 packaging==26.4
 pandas==3.1.2
-pandas-stubs==3.1.0.261029
+pandas-stubs==3.1.2.261202
 pillow==9.5.0
 pluggy==1.7.0
 pydantic==2.14.4
