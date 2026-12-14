@@ -131,9 +131,10 @@ answers, without the approval decision cache. Keep these invariants when changin
 `AIGuardClient._evaluate_policies()` evaluates one target against the AI Guard policies, for example an MCP
 server connection. It is protected: no integration calls it yet, and it is not part of the public SDK.
 - It sends one target to `{endpoint}/policies/evaluate`, with the `custom_agents` profile and `meta`.
-- It uses the result whose `target_index` is the int 0, or a single result without `target_index`.
-  A missing or ambiguous result is a `bad_response` error and never an `ALLOW`.
-- It applies the blocking rule of `evaluate()`. Middlewares do not run for it. It shares only
+- It uses the only result of the response: results follow the order of the targets, without an index.
+  No result or more than one is a `bad_response` error and never an `ALLOW`.
+- It reads `is_blocking_enabled` from the top level of the response, not from the result, and
+  applies the blocking rule of `evaluate()`. Middlewares do not run for it. It shares only
   `_copy_request_tags()` with `evaluate()`, for the client IP and the anomaly-detection tags.
 - It sends the target as it gets it. The integration builds the target from its sanitized `mcp_servers` entry.
 

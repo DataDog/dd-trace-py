@@ -48,8 +48,8 @@ def _response(status=200, body=None, json_error=None):
     return response
 
 
-def _results(*results):
-    return _response(body={"data": {"attributes": {"results": list(results)}}})
+def _results(*results, **attributes):
+    return _response(body={"data": {"attributes": {**attributes, "results": list(results)}}})
 
 
 def _metrics(add_count_metric, metric):
@@ -76,27 +76,35 @@ def test_request_is_the_rfc_payload_sent_to_the_policies_endpoint(mock_execute_r
 
 
 @pytest.mark.parametrize(
-    "results,expected",
+    "response,blocked",
     [
-        pytest.param([{"target_index": 0, "action": "DENY"}], "DENY", id="target_index 0"),
-        pytest.param([{"action": "DENY"}], "DENY", id="list position without target_index"),
         pytest.param(
-            [{"target_index": 1, "action": "ALLOW"}, {"target_index": 0, "action": "DENY"}],
-            "DENY",
-            id="target_index wins over the list position",
+            _results(
+                {"action": "DENY", "reason": "MCP server denied by policy"},
+                action="DENY",
+                is_blocking_enabled=True,
+            ),
+            True,
+            id="top-level setting",
         ),
         pytest.param(
-            ["not a result", {"target_index": 0, "action": "ABORT"}], "ABORT", id="entries that are not objects"
+            _results({"action": "DENY", "reason": "MCP server denied by policy", "is_blocking_enabled": True}),
+            False,
+            id="setting inside the result",
         ),
     ],
 )
 @patch(EXECUTE_REQUEST)
-def test_result_is_selected_by_target_index(mock_execute_request, ai_guard_client, results, expected):
-    mock_execute_request.return_value = _results(*results)
+def test_blocking_setting_is_read_from_the_top_level(mock_execute_request, ai_guard_client, response, blocked):
+    mock_execute_request.return_value = response
 
-    evaluation = ai_guard_client._evaluate_policies(TARGET, Options(block=False))
-
-    assert evaluation["action"] == expected
+    if blocked:
+        with pytest.raises(AIGuardAbortError) as exc_info:
+            ai_guard_client._evaluate_policies(TARGET, Options(block=True))
+        assert (exc_info.value.action, exc_info.value.reason) == ("DENY", "MCP server denied by policy")
+    else:
+        evaluation = ai_guard_client._evaluate_policies(TARGET, Options(block=True))
+        assert evaluation == {"action": "DENY", "reason": "MCP server denied by policy"}
 
 
 @pytest.mark.parametrize(
@@ -137,7 +145,7 @@ def test_block_needs_the_remote_and_the_local_settings(
 
 @patch(EXECUTE_REQUEST)
 def test_missing_remote_blocking_setting_does_not_block(mock_execute_request, ai_guard_client):
-    mock_execute_request.return_value = _results({"target_index": 0, "action": "DENY"})
+    mock_execute_request.return_value = _results({"action": "DENY"}, action="DENY")
 
     assert ai_guard_client._evaluate_policies(TARGET)["action"] == "DENY"
 
@@ -193,7 +201,7 @@ def test_span_identifies_the_connection_evaluation(mock_execute_request, ai_guar
 def test_policy_is_reported_when_the_service_identifies_it(
     mock_execute_request, ai_guard_client, test_spans, policy, expected
 ):
-    mock_execute_request.return_value = _results({"target_index": 0, "action": "ALLOW", "policy": policy})
+    mock_execute_request.return_value = _results({"action": "ALLOW", "policy": policy})
 
     evaluation = ai_guard_client._evaluate_policies(TARGET)
 
@@ -252,46 +260,15 @@ def test_transport_failures_are_classified_as_in_evaluate(
             id="results not a list",
         ),
         pytest.param(_results(), AI_GUARD.ERROR_BAD_RESPONSE, None, id="empty results"),
-        pytest.param(
-            _results({"target_index": 1, "action": "ALLOW"}), AI_GUARD.ERROR_BAD_RESPONSE, None, id="other target"
-        ),
-        pytest.param(
-            _results({"target_index": 0, "action": "GO_TO_SLEEP"}), AI_GUARD.ERROR_BAD_RESPONSE, None, id="bad action"
-        ),
-        pytest.param(_results({"target_index": 0}), AI_GUARD.ERROR_BAD_RESPONSE, None, id="no action"),
-        # One target gets one result: an ambiguous answer is a failure, not the first match.
-        pytest.param(
-            _results({"action": "ALLOW"}, {"target_index": 0, "action": "DENY"}),
-            AI_GUARD.ERROR_BAD_RESPONSE,
-            None,
-            id="list position and target_index both match",
-        ),
-        pytest.param(
-            _results({"target_index": 0, "action": "ALLOW"}, {"action": "DENY"}),
-            AI_GUARD.ERROR_BAD_RESPONSE,
-            None,
-            id="target_index then a result without target_index",
-        ),
+        pytest.param(_results("not a result"), AI_GUARD.ERROR_BAD_RESPONSE, None, id="result not an object"),
+        pytest.param(_results({"action": "GO_TO_SLEEP"}), AI_GUARD.ERROR_BAD_RESPONSE, None, id="bad action"),
+        pytest.param(_results({}), AI_GUARD.ERROR_BAD_RESPONSE, None, id="no action"),
+        # One target gets one result: two results are a failure, not the first one.
         pytest.param(
             _results({"action": "ALLOW"}, {"action": "DENY"}),
             AI_GUARD.ERROR_BAD_RESPONSE,
             None,
-            id="two results without target_index",
-        ),
-        pytest.param(
-            _results({"target_index": 0, "action": "ALLOW"}, {"target_index": 0, "action": "DENY"}),
-            AI_GUARD.ERROR_BAD_RESPONSE,
-            None,
-            id="two results with target_index 0",
-        ),
-        pytest.param(
-            _results({"target_index": False, "action": "DENY"}), AI_GUARD.ERROR_BAD_RESPONSE, None, id="bool index"
-        ),
-        pytest.param(
-            _results({"target_index": 0.0, "action": "DENY"}), AI_GUARD.ERROR_BAD_RESPONSE, None, id="float index"
-        ),
-        pytest.param(
-            _results({"target_index": None, "action": "DENY"}), AI_GUARD.ERROR_BAD_RESPONSE, None, id="null index"
+            id="two results for one target",
         ),
     ],
 )
@@ -381,7 +358,7 @@ def test_request_tags_reach_the_root_and_ai_guard_spans(mock_execute_request, ai
 def test_non_boolean_blocking_flag_is_a_bad_response(
     mock_execute_request, add_count_metric, ai_guard_client, test_spans, flag
 ):
-    mock_execute_request.return_value = _results({"target_index": 0, "action": "DENY", "is_blocking_enabled": flag})
+    mock_execute_request.return_value = _results({"action": "DENY"}, action="DENY", is_blocking_enabled=flag)
 
     with pytest.raises(AIGuardClientError, match="non-boolean is_blocking_enabled"):
         ai_guard_client._evaluate_policies(TARGET)

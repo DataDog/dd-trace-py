@@ -199,28 +199,17 @@ def _status_tag(status: Optional[int]) -> str:
 
 
 def _target_result(body: Any) -> Optional[dict[str, Any]]:
-    """The result for the first target of a policy evaluation, or None unless exactly one result matches it.
+    """The result for the only target of a policy evaluation, or None unless the body has exactly one result.
 
-    A result matches if its target_index is the int 0, or if it has no target_index and is the only result.
+    Results follow the order of the targets sent, without an index.
     """
     try:
         results = body["data"]["attributes"]["results"]
     except Exception:
         return None
-    if not isinstance(results, list):
-        return None
-    if len(results) == 1 and isinstance(results[0], dict) and "target_index" not in results[0]:
+    if isinstance(results, list) and len(results) == 1 and isinstance(results[0], dict):
         return results[0]
-    # With several results, any result without target_index makes the answer ambiguous, in any order.
-    if any(isinstance(result, dict) and "target_index" not in result for result in results):
-        return None
-    # bool is a subclass of int, so the exact type check also rejects False.
-    matches = [
-        result
-        for result in results
-        if isinstance(result, dict) and type(result["target_index"]) is int and result["target_index"] == 0
-    ]
-    return matches[0] if len(matches) == 1 else None
+    return None
 
 
 def _policy_field(policy: Any, key: str) -> Optional[str]:
@@ -813,7 +802,8 @@ class AIGuardClient:
                         f"AI Guard service returned unrecognized action: '{action}'. Expected {ACTIONS}",
                         status=response.status,
                     )
-                blocking_enabled = result.get("is_blocking_enabled", False)
+                # The setting covers the whole response, as in evaluate: the results do not carry it.
+                blocking_enabled = body["data"]["attributes"].get("is_blocking_enabled", False)
                 if not isinstance(blocking_enabled, bool):
                     # A string such as "false" is truthy, so a non-boolean flag must not decide the block.
                     error_type = AI_GUARD.ERROR_BAD_RESPONSE
