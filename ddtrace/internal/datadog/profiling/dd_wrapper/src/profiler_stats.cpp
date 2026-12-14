@@ -320,20 +320,16 @@ Datadog::ProfilerStats::internal_metadata_json(const ProcessStats& process_stats
     for (size_t i = 0; i < gauges.size(); ++i) {
         append_field(internal_metadata_json, gauge_info[i].name, gauges[i]);
     }
-    for (size_t i = 0; i < ProcessStats::value_info.size(); ++i) {
-        append_field(internal_metadata_json,
-                     ProcessStats::value_info[i].name,
-                     process_stats.get(static_cast<ProcessStats::Value>(i)));
+    for (const auto& info : ProcessStats::value_info) {
+        append_field(internal_metadata_json, info.name, process_stats.get(info.id));
     }
     append_field(internal_metadata_json, "asyncio_task_count", asyncio_task_count);
 
     for (size_t i = 0; i < flags.size(); ++i) {
         append_field(internal_metadata_json, flag_info[i].name, flags[i]);
     }
-    for (size_t i = 0; i < ProcessStats::flag_info.size(); ++i) {
-        append_field(internal_metadata_json,
-                     ProcessStats::flag_info[i].name,
-                     process_stats.get(static_cast<ProcessStats::Flag>(i)));
+    for (const auto& info : ProcessStats::flag_info) {
+        append_field(internal_metadata_json, info.name, process_stats.get(info.id));
     }
     append_field(internal_metadata_json, "asyncio_loop_tracked", asyncio_loop_tracked);
 
