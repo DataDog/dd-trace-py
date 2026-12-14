@@ -7,11 +7,13 @@ from typing import Optional
 
 from libc.stdint cimport uint64_t
 
+from ddtrace.profiling.collector._fast_sampling cimport GeometricSampler
+
+from ddtrace.internal import forksafe
 from ddtrace.internal import uwsgi as _uwsgi
 from ddtrace.internal.datadog.profiling import ddup
 from ddtrace.internal.settings.profiling import config
 from ddtrace.profiling import collector
-from ddtrace.profiling.collector._fast_sampling import GeometricSampler
 
 
 LOG = logging.getLogger(__name__)
@@ -51,7 +53,7 @@ cdef class _SamplerState:
     cdef bint collect_message
     cdef uint64_t counter
     cdef uint64_t next_sample
-    cdef object sampler  # GeometricSampler
+    cdef GeometricSampler sampler
 
     def __init__(self, int sampling_interval, bint collect_message) -> None:
         self.sampling_interval = sampling_interval
@@ -77,6 +79,31 @@ cdef _SamplerState _state = None
 # (via str(exc_value) raising, or ddup internals). Without this guard,
 # the callback would recurse.
 cdef bint _collecting = False
+
+# Telemetry counters for exception profiler overhead, reset on each read.
+cdef long long _telemetry_events_seen = 0
+cdef long long _telemetry_events_sampled = 0
+
+
+@forksafe.register
+def _reset_telemetry_after_fork():
+    global _telemetry_events_seen, _telemetry_events_sampled
+    _telemetry_events_seen = 0
+    _telemetry_events_sampled = 0
+
+
+def _get_and_reset_exception_telemetry():
+    """Return accumulated exception telemetry counters and reset them.
+
+    Called once per flush cycle from the scheduler.
+    Returns (events_seen, events_sampled).
+    """
+    global _telemetry_events_seen, _telemetry_events_sampled
+    cdef long long seen = _telemetry_events_seen
+    cdef long long sampled = _telemetry_events_sampled
+    _telemetry_events_seen = 0
+    _telemetry_events_sampled = 0
+    return seen, sampled
 
 
 cdef void _collect_exception(_SamplerState state, object exc_type, object exc_value, object frame, int count) except *:
@@ -122,9 +149,12 @@ cpdef void _on_exception(object code, int instruction_offset, object exception):
     # __class__ or __traceback__ lookup would fire another RAISE callback; without
     # the guard that secondary exception could recurse and leak back into user
     # code, replacing the original exception being raised.
+    global _telemetry_events_seen, _telemetry_events_sampled
     cdef _SamplerState state
     _collecting = True
     try:
+        _telemetry_events_seen += 1
+
         # Skip control-flow exceptions (iterator/generator termination).
         if isinstance(exception, (StopIteration, GeneratorExit, StopAsyncIteration)):
             return
@@ -142,7 +172,6 @@ cpdef void _on_exception(object code, int instruction_offset, object exception):
         state = _state
         if state is None:
             return
-
         state.counter += 1
 
         if state.counter < state.next_sample:
@@ -155,6 +184,7 @@ cpdef void _on_exception(object code, int instruction_offset, object exception):
         # reported count is an unbiased estimator of the true exception volume
         # E[k * R] = (N/R) * R = N.
         _collect_exception(state, type(exception), exception, tb.tb_frame, state.sampling_interval)
+        _telemetry_events_sampled += 1
     except Exception:
         LOG.debug("[profiling] Failed to collect exception", exc_info=True)
     finally:

@@ -70,6 +70,9 @@ unwind_frame(EchionSampler& echion,
 
     auto result = UnwindResult::Unknown();
     size_t frames_probed_after_limit = 0;
+    // An unreadable frame ends the chain (Frame::read returns no previous frame for it), but proves nothing
+    // about where the thread stack ends.
+    bool last_frame_is_invalid = false;
     PyObject* current_frame_addr = frame_addr;
     while (current_frame_addr != NULL) {
         const bool at_limit = result.frames_added >= max_frames_to_add || stack.size() >= MAX_STACK_UNWIND_SAFETY_LIMIT;
@@ -100,6 +103,7 @@ unwind_frame(EchionSampler& echion,
         if (!maybe_frame) {
             return result;
         }
+        last_frame_is_invalid = &maybe_frame->get() == &INVALID_FRAME;
 
         if (maybe_frame->get().name == StringTable::C_FRAME) {
             continue;
@@ -118,9 +122,10 @@ unwind_frame(EchionSampler& echion,
         sampled_frame.is_in_gc = is_in_gc;
         stack.push_back(sampled_frame);
         result.frames_added++;
+        result.has_generator_frame |= sampled_frame.is_generator;
     }
 
-    if (detect_truncation) {
+    if (detect_truncation && !last_frame_is_invalid) {
         result.truncation = TruncationStatus::NotTruncated;
     }
     return result;

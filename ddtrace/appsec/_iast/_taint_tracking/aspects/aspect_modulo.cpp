@@ -1,5 +1,123 @@
 #include "aspect_modulo.h"
 
+static py::object
+resolve_class_independent_attr(PyTypeObject* type, PyObject* name)
+{
+    // Match CPython's type_getattro only when resolution is guaranteed to be
+    // class-independent and free of user-defined lookups or descriptor __get__ calls.
+    PyTypeObject* metatype = Py_TYPE(type);
+    if (metatype != &PyType_Type &&
+        (metatype->tp_getattro != PyType_Type.tp_getattro || _PyType_Lookup(metatype, name) != nullptr)) {
+        return {};
+    }
+    PyObject* attr = _PyType_Lookup(type, name);
+    if (attr == nullptr) {
+        return {};
+    }
+    PyTypeObject* attr_type = Py_TYPE(attr);
+    if (attr_type->tp_descr_get == nullptr || attr_type == &PyFunction_Type || attr_type == &PyWrapperDescr_Type ||
+        attr_type == &PyMethodDescr_Type) {
+        return py::reinterpret_borrow<py::object>(attr);
+    }
+    if (attr_type == &PyStaticMethod_Type) {
+        PyObject* unwrapped = attr_type->tp_descr_get(attr, nullptr, reinterpret_cast<PyObject*>(type));
+        if (unwrapped == nullptr) {
+            PyErr_Clear();
+            return {};
+        }
+        return py::reinterpret_steal<py::object>(unwrapped);
+    }
+    // Conservatively reject class-dependent descriptors (such as classmethod or custom
+    // descriptors) whose bound result can differ between subtype and base.
+    return {};
+}
+
+static py::object
+intern_dunder_name(const char* dunder_name)
+{
+    py::object name = py::reinterpret_steal<py::object>(PyUnicode_InternFromString(dunder_name));
+    if (!name) {
+        PyErr_Clear();
+        return {};
+    }
+    return name;
+}
+
+static bool
+uses_builtin_dunder(PyTypeObject* type, PyTypeObject* builtin_type, PyObject* name)
+{
+    PyObject* found = _PyType_Lookup(type, name);
+    return found != nullptr && found == _PyType_Lookup(builtin_type, name);
+}
+
+static bool
+inherits_dunder_unchanged(PyTypeObject* type, PyTypeObject* base, PyObject* name)
+{
+    py::object resolved = resolve_class_independent_attr(type, name);
+    if (resolved.ptr() == nullptr) {
+        return false;
+    }
+    py::object base_resolved = resolve_class_independent_attr(base, name);
+    return base_resolved.ptr() != nullptr && resolved.ptr() == base_resolved.ptr();
+}
+
+static bool
+uses_builtin_text_remainder(PyObject* left, PyObject* right, const PyTextType py_str_type)
+{
+    PyTypeObject* builtin_type = nullptr;
+    switch (py_str_type) {
+        case PyTextType::UNICODE:
+            builtin_type = &PyUnicode_Type;
+            break;
+        case PyTextType::BYTES:
+            builtin_type = &PyBytes_Type;
+            break;
+        case PyTextType::BYTEARRAY:
+            builtin_type = &PyByteArray_Type;
+            break;
+        default:
+            return false;
+    }
+    const binaryfunc builtin_slot = builtin_type->tp_as_number->nb_remainder;
+
+    // nb_remainder is shared between __mod__ and __rmod__ on subclasses; only bail out when
+    // the method relevant to each operand position is actually overridden.
+    PyTypeObject* left_type = Py_TYPE(left);
+    const binaryfunc left_slot = left_type->tp_as_number != nullptr ? left_type->tp_as_number->nb_remainder : nullptr;
+    if (left_slot == nullptr) {
+        return false;
+    }
+    if (left_slot != builtin_slot) {
+        py::object mod_name = intern_dunder_name("__mod__");
+        if (!mod_name || !uses_builtin_dunder(left_type, builtin_type, mod_name.ptr())) {
+            return false;
+        }
+    }
+
+    PyTypeObject* right_type = Py_TYPE(right);
+    if (right_type != left_type && PyType_IsSubtype(right_type, left_type)) {
+        const binaryfunc right_slot =
+          right_type->tp_as_number != nullptr ? right_type->tp_as_number->nb_remainder : nullptr;
+        if (right_slot == nullptr) {
+            return false;
+        }
+        if (right_slot != builtin_slot) {
+            py::object rmod_name = intern_dunder_name("__rmod__");
+            if (!rmod_name) {
+                return false;
+            }
+            // Mirrors CPython's method_is_overloaded: when both share the same slot, a subtype
+            // inheriting left_type's __rmod__ unchanged is not dispatched reflected-first.
+            if (!uses_builtin_dunder(right_type, builtin_type, rmod_name.ptr()) &&
+                (right_slot != left_slot || !inherits_dunder_unchanged(right_type, left_type, rmod_name.ptr()))) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
+
 static PyObject*
 do_modulo(PyObject* text, PyObject* insert_tuple_or_obj)
 {
@@ -68,6 +186,12 @@ api_modulo_aspect(PyObject* self, PyObject* const* args, const Py_ssize_t nargs)
 
         const auto tx_map = safe_get_tainted_object_map_from_list_of_pyobjects({ candidate_text, candidate_tuple });
         if (!tx_map || tx_map->empty()) {
+            return result_o.release().ptr();
+        }
+
+        if (!uses_builtin_text_remainder(candidate_text, candidate_tuple, py_str_type)) {
+            // A subclass overrode % (__mod__ or __rmod__); return the native result untouched
+            // instead of re-formatting with plain str/bytes/bytearray formatting.
             return result_o.release().ptr();
         }
 
