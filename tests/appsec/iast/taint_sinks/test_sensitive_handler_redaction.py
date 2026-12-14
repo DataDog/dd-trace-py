@@ -310,6 +310,26 @@ class TestOverlapRedaction:
         result = SensitiveHandler().to_redacted_json(evidence, sensitive, tainted, [])
         assert result["redacted_value_parts"] == expected
 
+    def test_empty_marker_inside_tainted_ranges(self):
+        handler = SensitiveHandler()
+        ordinary = _make_source(name="q", value="ab")
+        res_ordinary = handler.to_redacted_json(
+            "ab", [{"start": 1, "end": 1}], [{"start": 0, "end": 2, "source": ordinary}], [ordinary]
+        )
+        assert res_ordinary["redacted_value_parts"] == [
+            {"value": "a", "source": 0},
+            {"redacted": True},
+            {"value": "b", "source": 0},
+        ]
+        assert res_ordinary["redacted_sources"] == []
+
+        secret = _make_source(name="password", value="ab")
+        res_secret = handler.to_redacted_json(
+            "ab", [{"start": 1, "end": 1}], [{"start": 0, "end": 2, "source": secret}], [secret]
+        )
+        assert res_secret["redacted_value_parts"] == [{"redacted": True, "source": 0, "pattern": "ab"}]
+        assert res_secret["redacted_sources"] == [0]
+
     @pytest.mark.parametrize("bounds", [(1, 1), (50, 55)], ids=["zero-length", "clipped"])
     def test_zero_length_or_clipped_sensitive_taint_still_redacts_source(self, bounds):
         src = _make_source(name="password", value="secret")

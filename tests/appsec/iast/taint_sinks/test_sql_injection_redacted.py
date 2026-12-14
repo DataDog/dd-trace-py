@@ -24,10 +24,11 @@ from tests.appsec.iast.taint_sinks._taint_sinks_utils import get_parametrize
 from tests.utils import override_global_config
 
 
-# Pre-existing sql_sensitive_analyzer dialect/escaping gaps (unrelated to SensitiveHandler):
-# - '' and MySQL \" escaped quotes, Oracle q'...' and Postgres dollar-quoted literals
-# - Default MySQL dialect treating double-quoted SQL identifiers ("super user id") as string literals
-_SQL_ANALYZER_EVIDENCE_XFAIL_DESCRIPTIONS = frozenset(
+# Pre-existing evidence mismatches kept as strict xfails:
+# - sql_sensitive_analyzer dialect/escaping gaps: '' and MySQL \" quotes, Oracle q'...' and Postgres dollar-quoting
+# - "Query with multiple ranges and literals": default MySQL dialect treats "super user id" as a string literal,
+#   and its 60-char untainted prefix also exceeds SensitiveHandler's 45-char VALUE_MAX_LENGHT threshold
+_SQL_EVIDENCE_XFAIL_DESCRIPTIONS = frozenset(
     {
         "Query with escaped string literal",
         "$1 query with escaped string literal",
@@ -39,23 +40,9 @@ _SQL_ANALYZER_EVIDENCE_XFAIL_DESCRIPTIONS = frozenset(
 )
 
 
-def _sqli_redaction_suite_params():
-    for case in get_parametrize(VULN_SQL_INJECTION):
-        if case[3]["description"] in _SQL_ANALYZER_EVIDENCE_XFAIL_DESCRIPTIONS:
-            yield pytest.param(
-                *case,
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    reason="Pre-existing sql_sensitive_analyzer dialect/escaping gap",
-                ),
-            )
-        else:
-            yield case
-
-
 @pytest.mark.parametrize(
     "evidence_input,sources_expected,vulnerabilities_expected,element",
-    list(_sqli_redaction_suite_params()),
+    list(get_parametrize(VULN_SQL_INJECTION)),
 )
 def test_sqli_redaction_suite(
     evidence_input, sources_expected, vulnerabilities_expected, iast_context_defaults, element
@@ -86,6 +73,13 @@ def test_sqli_redaction_suite(
 
         assert vulnerability["type"] == VULN_SQL_INJECTION
         assert source == sources_expected
+        if element["description"] in _SQL_EVIDENCE_XFAIL_DESCRIPTIONS:
+            if vulnerability["evidence"] != vulnerabilities_expected["evidence"]:
+                pytest.xfail("Pre-existing SQL analyzer / VALUE_MAX_LENGHT evidence mismatch")
+            pytest.fail(
+                f"Expected evidence mismatch for {element['description']!r} now passes; "
+                "remove it from _SQL_EVIDENCE_XFAIL_DESCRIPTIONS"
+            )
         assert vulnerability["evidence"] == vulnerabilities_expected["evidence"]
 
 

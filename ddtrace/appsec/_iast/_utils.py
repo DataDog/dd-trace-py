@@ -33,10 +33,6 @@ class _SourceIndex:
         return -1
 
 
-def _get_source_index(sources: Sequence[Any], source: Any) -> int:
-    return _SourceIndex(sources).find(source)
-
-
 def _is_iast_debug_enabled() -> bool:
     enabled: bool = asm_config._iast_debug
     return enabled

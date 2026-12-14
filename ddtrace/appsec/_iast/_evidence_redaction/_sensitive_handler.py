@@ -246,7 +246,7 @@ class SensitiveHandler:
         n = len(evidence_value)
         sens, empty_at = _normalize_sensitive(sensitive, n)
 
-        source_index = _SourceIndex(sources)
+        source_index_lookup = _SourceIndex(sources)
 
         # Resolve and classify every tainted range's source (including zero-length/clipped ranges),
         # caching is_sensible_source per canonical index.
@@ -255,7 +255,7 @@ class SensitiveHandler:
         tainted = []
         for order, r in enumerate(tainted_ranges or ()):
             src = r["source"]
-            src_idx = source_index.find(src)
+            src_idx = source_index_lookup.find(src)
 
             if 0 <= src_idx < len(sources):
                 is_sens = sensible_by_idx.get(src_idx)

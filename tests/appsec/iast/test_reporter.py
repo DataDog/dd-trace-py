@@ -7,7 +7,6 @@ from ddtrace.appsec._iast._report_types import Evidence
 from ddtrace.appsec._iast._taint_tracking import OriginType
 from ddtrace.appsec._iast._taint_tracking._taint_objects import taint_pyobject
 from ddtrace.appsec._iast._taint_tracking.aspects import add_aspect
-from ddtrace.appsec._iast._utils import _get_source_index
 from ddtrace.appsec._iast._utils import _SourceIndex
 from ddtrace.appsec._iast.constants import VULN_PATH_TRAVERSAL
 from ddtrace.appsec._iast.constants import VULN_SQL_INJECTION
@@ -208,7 +207,6 @@ class TestSourceIndexAndUnredactedAttribution:
         assert index.find(Source(origin=OriginType.PARAMETER, name="id", value="other")) == -1
         assert index.find(Source(origin=OriginType.PARAMETER, name="id", value=None)) == 0
         assert index.find(Source(origin=OriginType.PARAMETER, name="cleared", value="any")) == 2
-        assert _get_source_index([s0, s1], Source(origin=OriginType.PARAMETER, name="id", value="2")) == 1
 
     @pytest.mark.parametrize(
         "vuln_type,redaction_enabled",
