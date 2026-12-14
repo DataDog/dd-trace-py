@@ -399,6 +399,19 @@ def test_lazy_taint_list_sort_dict_elements_preserve_views_and_taint(iast_contex
     assert len(backing) == 0
     assert "missing" not in backing
 
+    # Item membership must stay consistent with items() when get() differs from __getitem__ (e.g. Django QueryDict).
+    class _EmptyListMultiDict(dict):
+        def get(self, key, default=None):
+            val = super().get(key, default)
+            return default if val == [] else val
+
+    lazy_multidict = LazyTaintDict(
+        _EmptyListMultiDict({"field": []}),
+        origins=(OriginType.PARAMETER_NAME, OriginType.PARAMETER),
+    )
+    assert list(lazy_multidict.items()) == [("field", [])]
+    assert ("field", []) in lazy_multidict.items()
+
     # Nested values accessed inside the sort key callback are lazily tainted.
     seen_nested_tainted = []
 

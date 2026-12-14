@@ -443,10 +443,8 @@ class _LazyTaintItemsView(abc.ItemsView):
     def __contains__(self, item):
         if not isinstance(item, tuple) or len(item) != 2:
             return False
-        key, expected = item
-        missing = object()
-        value = self._mapping.get(key, missing)
-        return value is not missing and (value is expected or value == expected)
+        key, _ = item
+        return key in self._mapping and super().__contains__(item)
 
     def __reversed__(self):
         for k in reversed(self._mapping):
